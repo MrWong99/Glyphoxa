@@ -200,11 +200,23 @@ func TestTokenizerFallbackFailsClosed(t *testing.T) {
 
 // TestSecretBelowDepthCap: a secret nested deeper than the walk recurses is
 // reached by the flattening loop, which must keep it apart all the same.
+// FromHTML reads text nested that deep by token, where a secret runs to the
+// end of the text.
 func TestSecretBelowDepthCap(t *testing.T) {
 	t.Parallel()
 	for _, tag := range []string{"div", "b", "span", "blockquote"} {
 		in := "<p>public</p>" + strings.Repeat("<"+tag+">", 300) + `shallow<section class="secret"><p>needle</p></section>tail`
-		r := FromHTML(in, Options{})
+		byToken := FromHTML(in, Options{})
+		checkOutput(t, tag, byToken)
+		if got := strings.Join(byToken.Secrets, "|"); strings.Contains(byToken.Markdown, "needle") || !strings.Contains(got, "needle") {
+			t.Errorf("%s by token: Markdown %.120q, Secrets %q", tag, byToken.Markdown, got)
+		}
+		for _, want := range []string{"public", "shallow"} {
+			if !strings.Contains(byToken.Markdown, want) {
+				t.Errorf("%s by token: %q lost from Markdown %.120q", tag, want, byToken.Markdown)
+			}
+		}
+		r := treeOnly(in)
 		checkOutput(t, tag, r)
 		if strings.Contains(r.Markdown, "needle") {
 			t.Errorf("%s: secret text leaked into Markdown %.120q", tag, r.Markdown)

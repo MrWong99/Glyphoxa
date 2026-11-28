@@ -71,7 +71,36 @@ type Result struct {
 	// after is not in Markdown, Secrets or Links. What is there is complete up
 	// to the cut, and a secret block open at the cut is secret to its end.
 	Truncated bool
+	// Work is how much the conversion did, in units that cost about the same
+	// each (a few nanoseconds; between two and sixteen where it was
+	// measured): WorkBase for the conversion itself, one for every byte of
+	// source read, WorkPerTag for every tag and every enricher in it and
+	// more for a tag inside many open elements, one for every byte of output
+	// made, and one for every character a pass over a finished line looked
+	// at. It depends on the source and the options
+	// alone, never on the machine or its load, so a caller can hold many
+	// conversions to a budget of real work rather than of source bytes. It is
+	// at most WorkBase plus MaxWorkPerByte for each byte of source and of
+	// output (as written, before it is cut to its limit), and the output is
+	// bounded by Options.MaxOutput whatever the source.
+	Work int
 }
+
+const (
+	// WorkBase is the part of Result.Work every conversion has, however
+	// short its text.
+	WorkBase = 512
+	// WorkPerTag is what a tag adds to Result.Work beyond its bytes, and what
+	// an enricher adds (anything that may be one: an `@`, an `&`, a `[[`): a
+	// tag costs a parser about as much as thirty characters of text, and so
+	// does reading an enricher.
+	WorkPerTag = 32
+	// MaxWorkPerByte bounds Result.Work: no text makes a conversion do more
+	// work than this for each byte of its source and each byte it writes
+	// (links are what makes a text write more than it holds: a name or an
+	// address many times its length).
+	MaxWorkPerByte = 64
+)
 
 const (
 	// maxDepth caps how deep the element tree is walked recursively. Below it
@@ -105,28 +134,63 @@ const (
 // FromHTML converts Foundry HTML.
 func FromHTML(src string, opts Options) Result {
 	c := newConv(opts)
+	c.work = WorkBase + len(src)
 	if cut := tagLimit(src, maxTags); cut < len(src) {
 		// Text is only ever lost behind a cut, and a secret block the cut
 		// leaves open is secret to its end for the parser and the tokenizer
 		// alike.
 		src, c.truncated = src[:cut], true
 	}
+	c.work += WorkPerTag * strings.Count(src, "<")
 	var markdown string
+	if sv := surveyHTML(src); sv.deep {
+		markdown = c.fromTokens(src, false)
+	} else {
+		c.work += workPerLevel * sv.walk
+		markdown = c.treeHTML(src, sv.secrets, 0)
+	}
+	return c.result(markdown)
+}
+
+// treeHTML converts src through the parser. secrets are the offsets of the
+// start tags of unrevealed secret blocks as the tokenizer alone reads them
+// (see surveyHTML). The parser has to have made an element of every one of
+// them: where it dropped one, another parser may not have, and nothing says
+// where that one would end the block. So the text from the first such tag on
+// is secret as a whole, and only what stands before it is converted as a
+// tree.
+func (c *conv) treeHTML(src string, secrets []int, attempt int) string {
+	parsed, mark := src, ""
+	if len(secrets) > 0 {
+		mark = markName()
+		parsed = markSecrets(src, secrets, mark)
+	}
 	// The body context makes the parser accept a fragment and a whole document
 	// alike. It refuses input nested deeper than 512 open elements; such input
 	// still yields its text through the tokenizer.
-	nodes, err := html.ParseFragment(strings.NewReader(src), &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body})
+	nodes, err := html.ParseFragment(strings.NewReader(parsed), &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body})
 	if err != nil {
-		markdown = c.fromTokens(src)
-	} else {
-		f := &flow{}
-		for _, n := range nodes {
-			c.blockNode(n, f, 0, 0)
-		}
-		c.flush(f)
-		markdown = finish(joinBlocks(f.out))
+		return c.fromTokens(src, false)
 	}
-	return c.result(markdown)
+	if k := firstUnmarked(nodes, mark, len(secrets)); k >= 0 {
+		if attempt >= 2 {
+			// Cutting the text changes nothing about the tags before the
+			// cut, so this is not expected to happen; if it does, the
+			// first secret's start is the one cut that needs no tree.
+			k = 0
+		}
+		cut := secrets[k]
+		c.work += cut
+		markdown := c.treeHTML(src[:cut], secrets[:k], attempt+1)
+		c.fromTokens(src[cut:], true)
+		return markdown
+	}
+	f := &flow{}
+	for _, n := range nodes {
+		c.blockNode(n, f, 0, 0)
+	}
+	c.flush(f)
+	return finish(joinBlocks(f.out))
 }
 
 // tagLimit returns the index of the tag after the first limit ones in src, or
@@ -152,6 +216,7 @@ func tagLimit(src string, limit int) int {
 // page with it.
 func FromMarkdown(src string, opts Options) Result {
 	c := newConv(opts)
+	c.work = WorkBase + len(src) + WorkPerTag*strings.Count(src, "<")
 	// Line ends as Foundry's Markdown converter normalizes them: where a line
 	// starts decides what is code to it.
 	if strings.Contains(src, "\r") {
@@ -183,8 +248,11 @@ type conv struct {
 	limit int
 	// truncated: something was left out; see Result.Truncated.
 	truncated bool
-	res       resolver
-	brackets  bracketMatch
+	// work counts the source bytes read and the output bytes made; see
+	// Result.Work.
+	work     int
+	res      resolver
+	brackets bracketMatch
 	// tagRaw holds the tag being read on the Markdown path, as written, and
 	// enriched the text being read there once its enrichers are rewritten.
 	tagRaw, enriched []byte
@@ -196,7 +264,7 @@ func newConv(opts Options) *conv {
 		limit = MaxOutputBytes
 	}
 	limit /= 2
-	return &conv{opts: opts, room: [2]int{limit, limit}, limit: limit, res: resolver{work: resolveWork}}
+	return &conv{opts: opts, room: [2]int{limit, limit}, limit: limit}
 }
 
 // side returns the room of the text being written: public or secret.
@@ -219,6 +287,7 @@ func (c *conv) take(s string) string {
 		s = cutString(s, max(*room, 0))
 	}
 	*room -= len(s)
+	c.work += len(s)
 	return s
 }
 
@@ -282,6 +351,7 @@ func (c *conv) result(markdown string) Result {
 		room -= len(s)
 	}
 	r.Truncated = c.truncated
+	r.Work = c.work + c.res.steps
 	return r
 }
 
@@ -331,7 +401,7 @@ func (f *flow) add(blocks ...block) {
 // plaintext), which is why they are dropped rather than walked: what looks
 // like a secret block in there is text to this parser, and may be a real one
 // to another. <select> is dropped for the same reason from the other side —
-// this parser discards the tags inside it, newer browsers keep them.
+// parsers differ in which tags inside it they keep.
 var dropped = map[string]bool{
 	"script": true, "style": true, "template": true, "head": true, "title": true, "noscript": true,
 	"iframe": true, "noframes": true, "noembed": true, "object": true, "embed": true, "svg": true,
@@ -1150,8 +1220,9 @@ func (c *conv) rawText(root *html.Node) string {
 // paragraphs without formatting. A tokenizer cannot tell which </section> a
 // parser would pair with a secret's start tag (one inside a table cell is
 // ignored, for a start), so this path does not try: from the first unrevealed
-// secret start tag on, everything is secret.
-func (c *conv) fromTokens(src string) string {
+// secret start tag on, everything is secret. With allSecret the text is secret
+// from its first byte.
+func (c *conv) fromTokens(src string, allSecret bool) string {
 	z := html.NewTokenizer(strings.NewReader(src))
 	main := &inlineBuf{}
 	il := main
@@ -1164,6 +1235,9 @@ func (c *conv) fromTokens(src string) string {
 		}
 	}
 	defer func() { c.inSecret = false }()
+	if allSecret {
+		enterSecret()
+	}
 	for {
 		tt := z.Next()
 		if tt == html.ErrorToken {

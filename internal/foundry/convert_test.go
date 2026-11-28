@@ -198,7 +198,8 @@ func TestConvertRichWorld(t *testing.T) {
 		if !cave.GMPrivate || cave.ImageBase64 != "" || cave.ContentType != "" {
 			t.Errorf("cave = %+v; want a private map without image", cave)
 		}
-		if want := []bundle.Pin{{NodeID: "j:" + idSildar}}; !slices.Equal(cave.Pins, want) {
+		// Sildar's entry is GM-private, and so is the Pin to it.
+		if want := []bundle.Pin{{NodeID: "j:" + idSildar, GMPrivate: true}}; !slices.Equal(cave.Pins, want) {
 			t.Errorf("cave pins = %+v", cave.Pins)
 		}
 		if tower := findMap(t, b, "s:"+idTower); tower.ContentType != "image/jpeg" || len(tower.Pins) != 0 {
@@ -500,8 +501,30 @@ func TestActorVisibility(t *testing.T) {
 		{"npc", fvtt.Ownership{Known: true, Default: fvtt.OwnershipInherit}, false, true},
 		{"npc", fvtt.Ownership{Known: true, Default: fvtt.OwnershipLimited}, false, false},
 		{"npc", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"u": 3}}, false, true},
-		{"character", fvtt.Ownership{}, false, false},
+		{"npc", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 3}}, false, true},
 		{"npc", fvtt.Ownership{}, true, false},
+
+		// A player character is the players' own: public by the rule for
+		// any actor, or when two users hold it — the GM who made it and
+		// the player it was made for.
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 3}}, false, false},
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 2}}, false, false},
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipObserver}, false, false},
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipLimited}, false, false},
+		// A villain built on a character sheet has its maker and no one
+		// else: systems with one actor type keep every NPC that way.
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3}}, false, true},
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone}, false, true},
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipInherit, Users: map[string]int{"gm": 3}}, false, true},
+		// A second user who may only see the token does not count.
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 1, "bob": 0}}, false, true},
+		{"PC", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3}}, false, true},
+		// An export without ownership (a v11 right-click export strips it)
+		// says nothing about who holds the sheet: a player character stays
+		// public then, as before.
+		{"character", fvtt.Ownership{}, false, false},
+		// Open mode imports every entry as known.
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3}}, true, false},
 	} {
 		w := &fvtt.World{Actors: []fvtt.Actor{{ID: "a", Name: "A", Type: tc.typ, System: bio, Ownership: tc.own}}}
 		opts := foundry.Options{}
@@ -803,7 +826,8 @@ func TestPinTargets(t *testing.T) {
 		{NodeID: "j:inn", X: 0.25, Y: 1200.0 / 3000},
 		{NodeID: "p:s:n3", X: 0.25, Y: 1200.0 / 3000},
 		{NodeID: "p:s:n6", X: 0.25, Y: 1200.0 / 3000},
-		{NodeID: "j:bare", X: 0.25, Y: 1200.0 / 3000, LabelOverride: "Storeroom"},
+		// The journal carries no ownership: its entry is private, and the Pin.
+		{NodeID: "j:bare", X: 0.25, Y: 1200.0 / 3000, LabelOverride: "Storeroom", GMPrivate: true},
 		{NodeID: "p:s:n9", X: 0.25, Y: 1200.0 / 3000},
 	}
 	if !slices.Equal(m.Pins, want) {

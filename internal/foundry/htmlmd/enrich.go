@@ -62,12 +62,14 @@ func (c *conv) enrich(s string, emit func(string) bool) {
 						lineEnd = i + nl
 					}
 				}
+				c.work += WorkPerTag
 				repl, end = inlineRoll(s, i, lineEnd)
 				if end < 0 {
 					rollDead = -end
 				}
 			}
 		case '@', '&':
+			c.work += WorkPerTag
 			repl, end = c.bracketEnricher(s, i)
 		}
 		if end < 0 {

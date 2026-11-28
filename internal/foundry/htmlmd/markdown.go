@@ -28,10 +28,15 @@ import (
 // tag for one can be read, in the page as written or with its character
 // references decoded, even inside text or an attribute this tokenizer does not
 // read as markup. And once open, a secret closes only where its end is beyond
-// doubt: nothing since its start but plain text and elements that cannot keep
-// a </section> from closing it, nothing the Markdown converter could have
-// taken the end tag into. Anything else, and the rest of the page goes with it
-// into Result.Secrets rather than into the Markdown.
+// doubt, which is decided by what may stand inside it rather than by what is
+// known to go wrong: plain text, and tags that are written plainly (plainTag:
+// one line, nothing in them Markdown could act on) of elements that cannot
+// keep a </section> from closing it (simpleTag). Anything else between its
+// start and its end — a tag with any other character in it, code, a comment,
+// a table row, a link, an image or a link definition, wherever in the secret
+// it stands and whatever comes after — and the rest of the page goes with it
+// into Result.Secrets rather than into the Markdown. A blank line does not
+// clear that: what such a construct did to the tags around it, it did.
 
 // mdOut is one output document of the Markdown path: the public text, or one
 // secret block.
@@ -404,7 +409,9 @@ type mdLine struct {
 	depth int
 	// tail: a bracket closed in front of `(` or `:`, or an image started. A
 	// target or a title may run from there to anywhere in the paragraph.
-	tail bool
+	// linked is the same, and stays set over the end of the paragraph until
+	// the caller clears it.
+	tail, linked bool
 	// after: the last thing read was a closing bracket, give or take spaces
 	// and one line break; newline says that break was read.
 	after, newline bool
@@ -445,7 +452,7 @@ func (m *mdLine) feed(raw []byte, text bool) (code bool) {
 		if m.after {
 			switch b {
 			case '(', ':':
-				m.tail = true
+				m.tail, m.linked = true, true
 				m.after = false
 			case ' ', '\t':
 			case '\n':
@@ -478,6 +485,7 @@ func (m *mdLine) feed(raw []byte, text bool) (code bool) {
 		case '[':
 			m.depth++
 			m.tail = m.tail || bang
+			m.linked = m.linked || bang
 			m.defined = m.defined || m.start
 		case ']':
 			if m.depth > 0 {
@@ -491,6 +499,22 @@ func (m *mdLine) feed(raw []byte, text bool) (code bool) {
 		}
 	}
 	return code
+}
+
+// doubtful reports whether a token inside an open secret leaves it open to
+// doubt where the secret ends: a tag that is not written plainly, a table row
+// (a cell keeps an end tag from closing anything outside it), or the syntax of
+// a link, an image or a link definition anywhere up to here in the paragraph.
+// Code, comments, and elements off the list of simple ones are found by
+// fromMarkdown itself.
+func doubtful(tt html.TokenType, raw []byte, line *mdLine) bool {
+	if line.linked {
+		return true
+	}
+	if tt == html.TextToken {
+		return bytes.IndexByte(raw, '|') >= 0
+	}
+	return !plainTag(raw)
 }
 
 // validTag reports a name an HTML element can have. What the tokenizer reads as
@@ -637,10 +661,15 @@ func (c *conv) fromMarkdown(src string) string {
 	line := mdLine{start: true}
 	skipTag, skipDepth := "", 0
 
-	openSecret := func() {
+	// openSecret starts a secret at a start tag. One that is not written
+	// plainly, or that stands where a link or a definition may have taken it
+	// in, has no end that can be told.
+	openSecret := func(raw []byte, before *mdLine) {
 		pub.brk()
 		cur = c.newMdOut()
 		sec = secretScan{open: true, depth: 1}
+		sec.terminal = raw == nil || !plainTag(raw) || before.doubt()
+		line.linked = false
 		c.inSecret = true
 	}
 	closeSecret := func() {
@@ -653,7 +682,7 @@ func (c *conv) fromMarkdown(src string) string {
 	// lose gives up on telling where the secret ends.
 	lose := func() {
 		if !sec.open {
-			openSecret()
+			openSecret(nil, nil)
 		}
 		sec.terminal = true
 	}
@@ -668,6 +697,9 @@ func (c *conv) fromMarkdown(src string) string {
 		// before this token decides whether an end tag here is one.
 		before := line
 		if line.feed(raw, tt == html.TextToken) && sec.open {
+			sec.terminal = true
+		}
+		if sec.open && !sec.terminal && doubtful(tt, raw, &line) {
 			sec.terminal = true
 		}
 		if tt == html.TextToken {
@@ -759,7 +791,7 @@ func (c *conv) fromMarkdown(src string) string {
 			case start && sec.open:
 				sec.depth++
 			case secretStart:
-				openSecret()
+				openSecret(raw, &before)
 				continue
 			case sec.open && !sec.terminal:
 				// The end of a section inside the secret, or of the secret:

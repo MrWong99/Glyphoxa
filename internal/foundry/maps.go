@@ -29,7 +29,7 @@ type placement struct {
 	label  string
 	x, y   float64
 	// private: the Note is the GM's alone although its entry is not; see
-	// hiddenPages.
+	// hiddenPages. (A Note whose entry is private is the GM's too; see pins.)
 	private bool
 }
 
@@ -171,6 +171,9 @@ func (c *converter) emitMaps(scenes []*sceneMap) []bundle.Map {
 		if !sm.kept {
 			continue
 		}
+		if c.stopped() {
+			return nil
+		}
 		s := sm.scene
 		m := bundle.Map{
 			ID:           c.ref("s:", s.ID),
@@ -270,13 +273,21 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 
 // pins creates a kept scene's Pins, and the Location entry of each free-text
 // Note among them.
+//
+// A Pin is GM-private when the Note is (see placement) and whenever the entry
+// it points at is, on any Map: the Pin's label is the GM's wording for
+// something players do not know exists. The store's player view leaves such a
+// Pin out by looking at the entry; the flag says it on the Pin itself, so the
+// label does not rest on that one query.
 func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 	var out []bundle.Pin
 	for _, p := range sm.places {
 		ref := c.journalRef[p.entry]
+		d := c.byRef[ref]
 		pin := bundle.Pin{NodeID: ref, X: p.x, Y: p.y, GMPrivate: p.private}
-		if p.entry == "" {
-			d := &doc{node: bundle.Node{
+		switch {
+		case p.entry == "":
+			d = &doc{node: bundle.Node{
 				ID:        c.ref("p:", sm.scene.ID+":"+p.noteID),
 				Type:      kgvocab.NodeTypeLocation,
 				Name:      p.label,
@@ -284,11 +295,12 @@ func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 			}}
 			c.add(d)
 			pin.NodeID = d.node.ID
-		} else if d := c.byRef[ref]; d == nil {
+		case d == nil:
 			continue // only when the conversion was stopped half way
-		} else if p.label != d.node.Name {
+		case p.label != d.node.Name:
 			pin.LabelOverride = p.label
 		}
+		pin.GMPrivate = pin.GMPrivate || d.node.GMPrivate
 		out = append(out, pin)
 	}
 	return out

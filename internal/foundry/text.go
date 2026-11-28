@@ -54,9 +54,20 @@ func isStripped(r rune) bool {
 
 // cleanLine is clean for a one-line field: all whitespace runs collapse to
 // one space, and the result is cut to maxRunes.
+//
+// The line it returns holds on to nothing but itself. Every step before the
+// last may hand back a piece of its input instead of a copy (a field that is
+// one word comes through all of them as a slice of s), and a line goes into
+// the bundle, which outlives the upload: two hundred characters of name would
+// keep megabytes of a crafted field alive. So a line shorter than its source
+// is copied. One as long as its source is the source, or a piece of a cleaned
+// copy at most three times its own size.
 func cleanLine(s string, maxRunes int) string {
-	s = strings.Join(strings.Fields(clean(s)), " ")
-	return strings.TrimSpace(cutRunes(s, maxRunes))
+	line := strings.TrimSpace(cutRunes(strings.Join(strings.Fields(clean(s)), " "), maxRunes))
+	if len(line) < len(s) {
+		line = strings.Clone(line)
+	}
+	return line
 }
 
 // cleanName is cleanLine for a name that must not be empty.
@@ -67,7 +78,8 @@ func cleanName(s string) string {
 	return untitled
 }
 
-// cutRunes returns the first maxRunes runes of s.
+// cutRunes returns the first maxRunes runes of s: a piece of s, not a copy,
+// so whoever keeps it copies it (cleanLine, cutParagraphs and gmNotes do).
 func cutRunes(s string, maxRunes int) string {
 	if len(s) <= maxRunes { // bytes >= runes, so this is already short enough
 		return s
@@ -107,15 +119,21 @@ func cutParagraphs(text string, maxRunes int) (string, bool) {
 
 // splitParagraphs breaks text into pieces of at most maxRunes runes, packing
 // whole paragraphs into a piece while they fit. A single paragraph longer than
-// a piece is split by length: nothing is dropped.
+// a piece is split by length: nothing is dropped. A piece of several
+// paragraphs is written once, when it is full, so the work is the text's
+// length however short its paragraphs are.
 func splitParagraphs(text string, maxRunes int) []string {
-	var out []string
-	cur, curRunes := "", 0
+	var (
+		out      []string
+		cur      strings.Builder
+		curRunes int
+	)
 	flush := func() {
-		if cur != "" {
-			out = append(out, cur)
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
 		}
-		cur, curRunes = "", 0
+		cur.Reset()
+		curRunes = 0
 	}
 	for para := range strings.SplitSeq(text, paragraphStop) {
 		para = strings.TrimSpace(para)
@@ -131,14 +149,17 @@ func splitParagraphs(text string, maxRunes int) []string {
 					out = append(out, piece)
 				}
 			}
-		case cur == "":
-			cur, curRunes = para, n
+		case curRunes == 0:
+			cur.WriteString(para)
+			curRunes = n
 		case curRunes+len(paragraphStop)+n <= maxRunes:
-			cur += paragraphStop + para
+			cur.WriteString(paragraphStop)
+			cur.WriteString(para)
 			curRunes += len(paragraphStop) + n
 		default:
 			flush()
-			cur, curRunes = para, n
+			cur.WriteString(para)
+			curRunes = n
 		}
 	}
 	flush()

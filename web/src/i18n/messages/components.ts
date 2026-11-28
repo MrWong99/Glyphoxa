@@ -129,6 +129,10 @@ export const en = {
     "No journal entries, actors or scenes were found in these files. Upload a zip of the world folder, or JSON files from Export Data.",
   "components.foundryErrorTooManyEntries":
     "This export holds more entries than one import can take (2,000). Import it in parts, for example folder by folder.",
+  "components.foundryErrorTooMuchText":
+    "This export holds more text than one import can take. Import it in parts, for example folder by folder.",
+  "components.foundryErrorTooSlow":
+    "Converting this export took too long and was stopped. Import it in parts, for example folder by folder.",
   "components.foundryErrorBadOption":
     "The visibility choice was not understood. Reload the page and try again.",
   "components.foundryCountsLabel": "What was imported",
@@ -325,6 +329,10 @@ export const de: Record<keyof typeof en, string> = {
     "In diesen Dateien wurden keine Journaleinträge, Akteure oder Szenen gefunden. Lade ein Zip des Weltordners hoch oder JSON-Dateien aus „Daten exportieren“.",
   "components.foundryErrorTooManyEntries":
     "Dieser Export enthält mehr Einträge, als ein Import fasst (2.000). Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
+  "components.foundryErrorTooMuchText":
+    "Dieser Export enthält mehr Text, als ein Import fasst. Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
+  "components.foundryErrorTooSlow":
+    "Die Umwandlung dieses Exports hat zu lange gedauert und wurde abgebrochen. Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
   "components.foundryErrorBadOption":
     "Die gewählte Sichtbarkeit konnte nicht verarbeitet werden. Lade die Seite neu und versuche es noch einmal.",
   "components.foundryCountsLabel": "Was importiert wurde",

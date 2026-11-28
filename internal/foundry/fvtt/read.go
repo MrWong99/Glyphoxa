@@ -108,8 +108,20 @@ type reader struct {
 	entries   int
 	directory int64
 
-	seen map[kind]map[string]struct{}
-	anon int
+	// seen maps the ids taken within each kind to where their document is
+	// stored in the World's slice of that kind (0 for a folder, which lives
+	// in a map). pending lists the documents still waiting for an id; anon
+	// counts them.
+	seen    map[kind]map[string]int
+	pending []pendingID
+	anon    int
+	// pageAt and noteAt index the pages and notes of documents that met a
+	// second copy of themselves, by the document's place in its slice;
+	// splitNotes marks the notes such a copy put in doubt. See mergeJournal
+	// and mergeScene.
+	pageAt     map[int]map[string]int
+	noteAt     map[int]map[string]int
+	splitNotes map[int]map[int]struct{}
 
 	// manifestDepth is the path depth of the world.json already taken, -1
 	// when none was.
@@ -130,7 +142,7 @@ func newReader(lim limits) *reader {
 		assets:        newAssetStore(lim.asset, lim.assetWork),
 		prune:         pruner{left: lim.decoded, subtree: lim.subtree},
 		left:          lim.expanded,
-		seen:          map[kind]map[string]struct{}{},
+		seen:          map[kind]map[string]int{},
 		manifestDepth: -1,
 		systemVotes:   map[string]int{},
 	}
@@ -193,6 +205,9 @@ func (r *reader) finish() (*World, error) {
 	if w.CoreVersion == "" {
 		w.CoreVersion = r.bestCore
 	}
+	// Both go by the documents' places in their slices, so before any sort.
+	r.dropSplitNotes()
+	r.nameAnonymous()
 	slices.SortStableFunc(w.Journals, func(a, b Journal) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
@@ -388,31 +403,24 @@ func compareVersions(a, b string) int {
 	return 0
 }
 
-// claim reserves a document id within its kind and reports whether it was
-// free; a duplicate document is dropped, first one wins.
-func (r *reader) claim(k kind, id string) bool {
-	ids := r.seen[k]
-	if ids == nil {
-		ids = map[string]struct{}{}
-		r.seen[k] = ids
-	}
-	if _, dup := ids[id]; dup {
-		return false
-	}
-	ids[id] = struct{}{}
-	return true
+// pendingID is a document read without an id: its kind, its place in the
+// World's slice of that kind, and its number among the upload's anonymous
+// documents.
+type pendingID struct {
+	kind  kind
+	at, n int
 }
 
-// synthID invents an id for a document that carries none (a right-click
-// export under a renamed file). It is deterministic for a given upload.
-func (r *reader) synthID(k kind) string {
-	for {
-		r.anon++
-		id := k.String() + "-" + strconv.Itoa(r.anon)
-		if _, taken := r.seen[k][id]; !taken {
-			return id
-		}
+// claim reserves a document id within its kind for the document stored at
+// index at. A second document with a claimed id is a copy of the first: the
+// first one wins and answers for both (see ownership.go).
+func (r *reader) claim(k kind, id string, at int) {
+	ids := r.seen[k]
+	if ids == nil {
+		ids = map[string]int{}
+		r.seen[k] = ids
 	}
+	ids[id] = at
 }
 
 // toInt converts a decoded number to an int, rejecting what does not fit so a

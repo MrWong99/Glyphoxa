@@ -389,6 +389,12 @@ func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte) error
 // last line for an _id wins and a $$deleted line retracts it. found reports
 // whether any line was a document, blank whether the file held nothing at all.
 //
+// The lines for one _id are that document's history, not copies of it: the
+// last is what the world holds, exactly as Foundry reads the file, and the
+// ownership of an earlier line does not tighten it (a journal the GM has
+// since shown to the players stays shown). Copies are what two files of one
+// upload hold under one id; those meet in identify.
+//
 // A world's file can be far larger than any one document in it, and decoding
 // every line only to throw most away would hold them all. So the file is
 // streamed twice: the first pass notes which line is the last word on each
@@ -408,6 +414,13 @@ func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error
 		m, _ := head.json(line, nedbHeadShape, 0).(map[string]any)
 		id := getStr(m, "_id")
 		if id == "" || hasKey(m, "$$indexCreated") || hasKey(m, "$$indexRemoved") {
+			return nil
+		}
+		if !exactText(id) {
+			// An id that did not decode to what the file holds (see shortID)
+			// cannot be matched with the lines that update or delete it: two
+			// such ids look alike here. Reading the line anyway could bring
+			// back a document the world deleted, so it is not read.
 			return nil
 		}
 		if _, known := last[id]; !known && !r.prune.charge(costMember+int64(len(id))) {

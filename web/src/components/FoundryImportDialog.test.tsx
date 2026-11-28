@@ -359,6 +359,8 @@ describe("FoundryImportDialog", () => {
     it.each([
       ["foundry_empty", /No journal entries, actors or scenes were found/],
       ["foundry_too_many_entries", /more entries than one import can take/],
+      ["foundry_too_much_text", /more text than one import can take/],
+      ["foundry_too_slow", /took too long and was stopped/],
       ["foundry_bad_option", /visibility choice was not understood/],
       // A stale page, or a count the client check let through.
       ["upload_too_many_files", /at most 64 files/],

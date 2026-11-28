@@ -64,15 +64,51 @@ type File struct {
 
 // World is everything read from an upload.
 //
-// Two rules hold for every document in it, whatever format it was read from.
-// A one-line field — a name, a label, a type — is cut to 1024 bytes, and an
-// id or a reference to one that is longer than that counts as absent (a
-// document then gets a synthesized id, a folder is dropped, and a Note whose
-// link is that long is dropped rather than read as a free-text one). And
-// within one parent an embedded id contributes once: of several pages, notes
-// or levels with the same _id the first listed is kept and the rest dropped,
-// as is a LevelDB parent's second listing of an id. Text (a page's HTML or
-// Markdown, an actor's System) is never cut by the reader.
+// These rules hold for every document in it, whatever format it was read
+// from.
+//
+// Ids are exact. An id, and every reference to one, is the string its source
+// held, byte for byte: never trimmed, case-folded or Unicode-normalized, so
+// "Abc", "abc" and "abc " are three documents, as they are to Foundry. An id
+// or reference that cannot be handed on that way counts as absent: one
+// longer than 1024 bytes, and one that holds U+FFFD or bytes that are not
+// UTF-8 (a lone surrogate spelled in JSON, which Go cannot represent, or raw
+// bytes in a LevelDB key). A document then gets a synthesized id, a folder
+// is dropped, and a Note whose link is such a string is dropped rather than
+// read as a free-text one. Synthesized and stand-in ids are never ids that
+// another document of the upload (for a stand-in: of the same parent) really
+// has.
+//
+// A one-line field — a name, a label, a type — is cut to 1024 bytes. Text (a
+// page's HTML or Markdown, an actor's System) is never cut by the reader.
+//
+// An id contributes once, and what is kept is at least as private as every
+// copy. Of several journals, actors or scenes with one id — in one file or
+// across the files of an upload — the first read is kept; of several pages,
+// notes or levels with one _id in one parent, the first listed. The rest are
+// dropped, but not what they say about visibility:
+//
+//   - The kept document's Ownership is the most restrictive reading of all
+//     copies'. Copies with identical ownership keep it; otherwise the result
+//     is {Known: true, Default: L} without Users, L being the lowest level
+//     any copy gives anyone, by default or by name. A copy without ownership
+//     counts as OwnershipNone there (so Known stays false only when no copy
+//     has ownership), and so does OwnershipInherit on a document that has no
+//     parent.
+//   - For pages, a copy that inherits (OwnershipInherit, or no ownership)
+//     counts as the lowest level of the journal it was listed in. Pages that
+//     all inherit wholly are left inheriting; as soon as one copy has levels
+//     of its own, the kept page becomes explicit at the lowest. When a
+//     journal is read twice, each page of the kept one is merged with the
+//     page of the same id in the other copy, each measured against its own
+//     journal.
+//   - A Note has no ownership; its visibility follows its link. A note id
+//     that is listed with two different links (EntryID, PageID) — within one
+//     scene, or by two copies of a scene — yields no Note at all.
+//
+// The lines of one NeDB file are a document's history, not copies: the last
+// line for an id is the document, as in Foundry, and earlier ones are not
+// merged in.
 type World struct {
 	// Title is world.json's title, else the name of the single Adventure
 	// document, else empty.
@@ -127,7 +163,9 @@ func (w *World) Asset(src string) ([]byte, bool) {
 	return w.assets.lookup(src)
 }
 
-// Ownership is a document's ownership map.
+// Ownership is a document's ownership map. When the upload held several
+// copies of the document it is the most restrictive reading of all of them
+// (see [World]), not necessarily the map any one copy carried.
 type Ownership struct {
 	// Known is false when the export carried no ownership at all (a v11
 	// right-click export strips it), in which case Default is meaningless.
@@ -172,7 +210,8 @@ type Journal struct {
 // Page is a JournalEntryPage.
 type Page struct {
 	// ID is _id (for a page of a LevelDB world that stores none, the id in
-	// its key), else a positional stand-in ("page-3").
+	// its key), else a positional stand-in ("page-3", or "page-3-2" when
+	// another page of the journal really has the id "page-3").
 	ID   string
 	Name string
 	// Type is "text", "image", "pdf", "video" or a system-defined type. A
@@ -187,7 +226,8 @@ type Page struct {
 	// Src is the image/pdf/video source; Caption is image.caption.
 	Src     string
 	Caption string
-	// Ownership may be Default == OwnershipInherit, meaning the Journal's.
+	// Ownership may be Default == OwnershipInherit, meaning the Journal's; a
+	// page without ownership (Known false) inherits too.
 	Ownership Ownership
 	Sort      float64
 }
@@ -245,7 +285,8 @@ type Scene struct {
 	// Level with an empty ID; a scene with no background image yields none.
 	// Non-empty IDs are unique within the Scene.
 	Levels []Level
-	// Notes have IDs unique within the Scene.
+	// Notes have IDs unique within the Scene. A note id that the upload
+	// lists with two different links is left out (see [World]).
 	Notes []Note
 }
 

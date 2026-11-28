@@ -4,6 +4,7 @@ import (
 	"html"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
@@ -65,11 +66,14 @@ const (
 
 // run converts one source text, asking resolve for the name an unlabelled
 // link shows. Every conversion goes through here and is charged to the work
-// budget, by the bytes the HTML converter is given plus a sixteenth of the
-// source's own length for the pass that shortens an oversized one. Once the
-// budget is spent the conversion is refused and nothing more is converted.
+// budget for the work it really was (see maxWork): what the HTML converter
+// reports, which has a fixed part for the call itself, plus a sixteenth of
+// the source's own length for the pass that shortens an oversized one. The
+// charge is known only afterwards, so the conversion that spends the last of
+// the budget still runs; none is started once it is spent, or once the
+// conversion was stopped.
 func (c *converter) run(key richKey, resolve func(htmlmd.Link) string) text {
-	if c.stopped() || !c.charge(min(len(key.src), maxSourceBytes)+len(key.src)>>4) {
+	if c.stopped() {
 		return text{}
 	}
 	c.stats.conversions++
@@ -81,6 +85,7 @@ func (c *converter) run(key richKey, resolve func(htmlmd.Link) string) text {
 	} else {
 		r = htmlmd.FromHTML(src, opts)
 	}
+	c.charge(int64(r.Work) + int64(len(key.src)>>4))
 	t := cleanResult(r)
 	t.cut = cut || r.Truncated
 	c.sourceCut = c.sourceCut || t.cut
@@ -88,15 +93,13 @@ func (c *converter) run(key richKey, resolve func(htmlmd.Link) string) text {
 	return t
 }
 
-// charge counts n bytes of source text against the work budget and reports
-// whether the budget still holds; when it does not, the conversion is refused.
-func (c *converter) charge(n int) bool {
-	c.work += int64(n)
-	if c.work > c.lim.workBytes {
+// charge counts work against the work budget; once the budget is spent the
+// conversion is refused, and stopped says so to every loop.
+func (c *converter) charge(work int64) {
+	c.work += work
+	if c.work > c.lim.work {
 		c.fail(tooMuchText())
-		return false
 	}
-	return true
 }
 
 const (
@@ -122,15 +125,20 @@ const (
 // picture at the top would lose all its text. What is still too long is cut at
 // the limit.
 //
-// Neither step can turn GM-only text public. A shortened run keeps a remnant
-// that is no word of markup, so the pieces around it cannot join into a tag or
-// a class name that was not there; and whatever follows a cut is gone, while a
-// secret block the cut leaves open is secret to its end for the converter.
+// Neither step turns GM-only text public. Runs are shortened by
+// [htmlmd.ShortenBlobs], which reads the tags and touches only the text
+// between them and the quoted values of the attributes that hold addresses or
+// data: no tag name, no attribute name and no class is ever part of a run, so
+// every tag means after it what it meant before. (A plain scan for base64
+// characters did not hold that: `/` and `=` are tag syntax too, and a run of
+// junk between a tag's name and its class took the class with it.) And
+// whatever follows a cut is gone, while a secret block the cut leaves open is
+// secret to its end for the converter.
 func boundSource(src string) (string, bool) {
 	if len(src) <= maxSourceBytes {
 		return src, false
 	}
-	src = shortenBlobs(src)
+	src = htmlmd.ShortenBlobs(src, blobRun, blobKept)
 	if len(src) <= maxSourceBytes {
 		return src, false
 	}
@@ -152,38 +160,6 @@ func cutBytes(s string, n int) string {
 		n--
 	}
 	return s[:n]
-}
-
-func isBase64(b byte) bool {
-	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '+' || b == '/' || b == '='
-}
-
-// shortenBlobs replaces every run of blobRun or more base64 characters by its
-// first blobKept and an ellipsis.
-func shortenBlobs(s string) string {
-	var b strings.Builder
-	start := 0 // of what is not yet written
-	for i := 0; i < len(s); {
-		if !isBase64(s[i]) {
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(s) && isBase64(s[j]) {
-			j++
-		}
-		if j-i >= blobRun {
-			b.WriteString(s[start : i+blobKept])
-			b.WriteString("…")
-			start = j
-		}
-		i = j
-	}
-	if start == 0 {
-		return s
-	}
-	b.WriteString(s[start:])
-	return b.String()
 }
 
 // The three resolvers: which name an unlabelled link shows depends on who
@@ -238,22 +214,24 @@ func (c *converter) resolver(d *draft, gmOnly, final bool) func(htmlmd.Link) str
 }
 
 // plainMarkdown renders a plain string (a page name) as Markdown text that
-// the renderer shows verbatim, on one line.
-func plainMarkdown(s string) string {
+// the renderer shows verbatim, on one line, and reports the work it was.
+func plainMarkdown(s string) (string, int) {
 	s = cleanLine(s, maxNameRunes)
 	if s == "" {
-		return ""
+		return "", 0
 	}
-	md := htmlmd.FromHTML(html.EscapeString(s), htmlmd.Options{}).Markdown
-	return strings.Join(strings.Fields(clean(md)), " ")
+	r := htmlmd.FromHTML(html.EscapeString(s), htmlmd.Options{})
+	return strings.Join(strings.Fields(clean(r.Markdown)), " "), r.Work
 }
 
 // heading is plainMarkdown for a page name, charged like any conversion.
 func (c *converter) heading(name string) string {
-	if !c.charge(len(name)) {
+	if c.stopped() {
 		return ""
 	}
-	return plainMarkdown(name)
+	md, work := plainMarkdown(name)
+	c.charge(int64(work))
+	return md
 }
 
 // survey is the first pass over the journals and actors: it converts their
@@ -271,7 +249,7 @@ func (c *converter) survey() {
 		if c.stopped() {
 			return
 		}
-		d := &draft{private: c.journalPrivate(j)}
+		d := c.newDraft(c.journalPrivate(j))
 		for k := range j.Pages {
 			// If two pages share an id, either being hidden hides the Note.
 			if p := &j.Pages[k]; c.pageHidden(p, d.private) {
@@ -286,7 +264,7 @@ func (c *converter) survey() {
 		d.notes, cutNotes = gmNotes(jt.notes, kgvocab.MaxAspectsPerNode)
 		d.cutBody = d.cutBody || jt.cutBody
 		d.cut = cutNotes || jt.cutNotes || c.sourceCut
-		d.links, d.skipped = jt.links, jt.skipped
+		d.skipped = jt.skipped
 		c.journals[j.ID] = d
 		c.drafts(d)
 	}
@@ -303,7 +281,7 @@ func (c *converter) survey() {
 			c.actors[a.ID] = &draft{}
 			continue
 		}
-		d := &draft{private: c.actorPrivate(a, typ)}
+		d := c.newDraft(c.actorPrivate(a, typ))
 		c.sourceCut = false
 		body, notes := c.biography(a.System, d)
 		d.hasText = body != "" || len(notes) > 0
@@ -317,6 +295,12 @@ func (c *converter) survey() {
 		c.actors[a.ID] = d
 		c.drafts(d)
 	}
+}
+
+// newDraft starts the draft of the next document.
+func (c *converter) newDraft(private bool) *draft {
+	c.draftSeq++
+	return &draft{private: private, seq: c.draftSeq}
 }
 
 // drafts counts a finished draft's text against the text budget.
@@ -339,10 +323,34 @@ func (c *converter) journalPrivate(j *fvtt.Journal) bool {
 	return c.private(j.Ownership, fvtt.OwnershipObserver)
 }
 
-// actorPrivate: a player character is the players' own; anything else is
-// theirs to know about once Foundry lets them see more than its token.
+// actorPrivate: an actor is the players' to know about once Foundry lets all
+// of them see more than its token. A player character is that, too, when two
+// users hold its sheet (at observer or above): the GM who made it and the
+// player it was made for. One user alone is its maker — a villain built on a
+// character sheet, or any NPC in a system that has only the one actor type —
+// and the default level decides, as for every other actor. A user's level
+// counts for nothing else: a GM's own entry cannot be told from a player's.
+//
+// An export that carries no ownership at all says nothing about who holds the
+// sheet. A player character is public then, as it always was; any other actor
+// is private.
 func (c *converter) actorPrivate(a *fvtt.Actor, typ string) bool {
-	return typ != kgvocab.NodeTypeCharacter && c.private(a.Ownership, fvtt.OwnershipLimited)
+	if !c.private(a.Ownership, fvtt.OwnershipLimited) {
+		return false
+	}
+	if typ != kgvocab.NodeTypeCharacter {
+		return true
+	}
+	if !a.Ownership.Known {
+		return false
+	}
+	holders := 0
+	for _, level := range a.Ownership.Users {
+		if level >= fvtt.OwnershipObserver {
+			holders++
+		}
+	}
+	return holders < 2
 }
 
 func (c *converter) scenePrivate(s *fvtt.Scene) bool {
@@ -350,11 +358,64 @@ func (c *converter) scenePrivate(s *fvtt.Scene) bool {
 }
 
 // pageHidden reports a page players may not read inside a journal they may:
-// it is kept from the body exactly like a secret block.
+// it is kept from the body exactly like a secret block. (So is a Markdown
+// page whose two readings disagree, in either visibility mode; see agrees.)
 func (c *converter) pageHidden(p *fvtt.Page, journalPrivate bool) bool {
 	return !c.open && !journalPrivate && p.Ownership.Known &&
 		p.Ownership.Default != fvtt.OwnershipInherit && p.Ownership.Default < fvtt.OwnershipObserver
 }
+
+// agrees reports whether the Markdown reading of a page (md, as converted for
+// the survey) shows players nothing that the reading of its HTML keeps from
+// them.
+//
+// A Markdown page stores its Markdown and, beside it, HTML. What players saw
+// in Foundry is the HTML its Markdown converter made of the page — and if the
+// stored HTML is that, as it is believed to be, then where a secret block
+// ends is decided there, by a converter this package does not run: a table
+// row, an autolink or a link definition can move a tag in ways only that
+// converter knows. That the stored HTML is the rendering could not be checked
+// against Foundry's sources, so the Markdown stays the source of the text;
+// but the HTML is read too, and the page counts as public only if the two
+// readings do not disagree about it:
+//
+//   - neither finds a secret block and both were read whole: nothing is
+//     hidden either way;
+//   - otherwise every word the Markdown reading shows must be shown by the
+//     HTML reading at least as often. A secret the Markdown reading lets out
+//     is words the HTML reading does not show, or shows less often.
+//
+// Words and not text, because the two readings write the same sentence
+// differently (a list's numbers, a link's form). A page whose HTML is stale or
+// something else entirely fails the comparison as soon as either reading
+// holds a secret, and is the GM's as a whole: it cannot be told what of it
+// players saw.
+func (c *converter) agrees(md text, pageHTML string) bool {
+	// With every name shown, as the survey's reading of the Markdown has it.
+	// What this reading had to cut is not text the entry lost.
+	cut := c.sourceCut
+	h := c.run(richKey{src: pageHTML}, c.nameOf)
+	c.sourceCut = cut
+	if c.stopped() {
+		return false
+	}
+	if len(md.secrets) == 0 && len(h.secrets) == 0 && !md.cut && !h.cut {
+		return true
+	}
+	shown := map[string]int{}
+	for word := range strings.FieldsFuncSeq(h.markdown, notWord) {
+		shown[word]++
+	}
+	for word := range strings.FieldsFuncSeq(md.markdown, notWord) {
+		if shown[word] == 0 {
+			return false
+		}
+		shown[word]--
+	}
+	return true
+}
+
+func notWord(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 
 // mediaPage reports a page type that never carries text of its own.
 func mediaPage(pageType string) bool {
@@ -403,8 +464,6 @@ type journalText struct {
 	// notes are the GM-only texts: secret blocks and hidden pages, in the
 	// order of the pages they came from.
 	notes []string
-	// links are the ones that may become Edges; see doc.
-	links []htmlmd.Link
 	// skipped counts the pages that carry no text: pictures, PDFs.
 	skipped int
 	// cutBody and cutNotes: text was left out because the entry could not
@@ -415,7 +474,8 @@ type journalText struct {
 // journalText converts a journal's pages. final is false for the survey,
 // which converts every page; true when only the body is wanted again, with
 // the names players may see (see draft) — then the hidden pages, the secrets
-// and the links, none of which depend on that, are left alone.
+// and the links, none of which depend on that, are left alone. The links that
+// may become Edges go to the draft as they are found (see keep).
 //
 // It holds on to no more text than the entry can keep: a body's worth of
 // player-visible text and as much of GM notes. Further pages are still
@@ -448,7 +508,7 @@ func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalTe
 			}
 			continue
 		}
-		hidden := c.pageHidden(p, d.private)
+		hidden := c.pageHidden(p, d.private) || c.demoted[p]
 		gmOnly := d.private || hidden
 		if final && gmOnly {
 			continue
@@ -458,11 +518,20 @@ func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalTe
 			key = richKey{src: p.Markdown, markdown: true}
 		}
 		t := c.run(key, c.resolver(d, gmOnly, final))
+		if hasMarkdown && !gmOnly && !final && strings.TrimSpace(p.HTML) != "" && !c.agrees(t, p.HTML) {
+			// The page is the GM's from here on, like one players may not
+			// read: in the survey, in the second conversion of the body and
+			// for a Note that links it.
+			c.demoted[p] = true
+			c.hiddenPages[pageRef{j.ID, p.ID}] = true
+			hidden = true
+		}
 		switch {
+		case final:
 		case d.private:
-			out.links = append(out.links, t.links...)
+			c.keep(d, t.links)
 		case !hidden:
-			out.links = append(out.links, t.public...)
+			c.keep(d, t.public)
 		}
 		if t.empty() {
 			continue
@@ -478,7 +547,11 @@ func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalTe
 			}
 			if *room <= most {
 				pc.sec, pc.hasText = section{name: p.Name, markdown: t.markdown}, true
-				*room += len(t.markdown)
+				// The name counts too: it may become a heading, which is
+				// text of the entry and a conversion of its own, and a
+				// journal of twenty thousand one-letter pages would get
+				// twenty thousand of them.
+				*room += len(t.markdown) + min(len(p.Name), maxNameRunes*utf8.UTFMax)
 			} else {
 				*cut = true
 			}
@@ -664,15 +737,15 @@ func (c *converter) biography(system map[string]any, d *draft) (body string, not
 		d.bodySrc = src
 		notes = append(notes, t.secrets...)
 		if d.private {
-			d.links = append(d.links, t.links...)
+			c.keep(d, t.links)
 		} else {
-			d.links = append(d.links, t.public...)
+			c.keep(d, t.public)
 		}
 	}
 	takeGMOnly := func(t text) {
 		notes = append(notes, t.whole()...)
 		if d.private {
-			d.links = append(d.links, t.links...)
+			c.keep(d, t.links)
 		}
 	}
 	details := object(system, "details")

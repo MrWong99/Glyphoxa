@@ -88,23 +88,38 @@ var markdownLeakShapes = []struct{ name, in string }{
 	{"definition target on the next line", "Intro <section class=\"secret\">GM\n[x]:\n</section>\n" + zz + "</section> public"},
 	{"definition in a quote", "> Intro <section class=\"secret\">GM\n> [a]{b} </section>]: http://y\n> " + zz + "</section> public"},
 	{"link target in angle brackets", "Intro <section class=\"secret\">GM [a]( <x y </section>> \"t\") " + zz + "</section> public"},
+	// Second recheck: what a table cell, an autolink and a definition line do
+	// to the tags around them.
+	{"end tag in a table cell", "Intro <section class=\"secret\">GM\n\n| a | b |\n|---|---|\n| </section> | x |\n\n" + zz + "</section> pub"},
+	{"table without outer pipes", "Intro <section class=\"secret\">GM\n\na | b\n--|--\n</section> | x\n\n" + zz + "</section> pub"},
+	{"autolink inside an attribute", "Intro <section class=\"secret\">GM <b title=\"<http://x> <section>\">q</b> </section> " + zz + " </section> pub"},
+	{"www autolink inside an attribute", "Intro <section class=\"secret\">GM <b title=\"<www.x.y> <section>\">q</b> </section> " + zz + " </section> pub"},
+	{"autolink inside an image's alt", "Intro <section class=\"secret\">GM <img alt=\"<http://x> <section>\"> </section> " + zz + " </section> pub"},
+	{"link inside an attribute, then a blank line", "Intro <section class=\"secret\">GM <b title=\"[x](http://y) <section>\">q</b>\n\n</section> " + zz + " </section> pub"},
+	{"link before a blank line", "Intro <section class=\"secret\">GM [x](http://y \"<section>\")\n\n</section> " + zz + " </section> pub"},
+	{"definition line swallowing a tag end", "Intro <section class=\"secret\">GM <b title=\"abc\n[x]: http://y \">\"\n\n</section> " + zz + "\" ></b> </section> pub"},
+	{"autolink in the secret's own start tag", "Intro <section class=\"secret\" title=\"<http://x> <section>\">GM</section> " + zz + " </section> pub"},
+	{"secret started inside a link", "[a](http://x \"t <section class=\"secret\">GM\n\n</section>\") " + zz + "</section> pub"},
 	{"link text over a bracket pair", "Intro <section class=\"secret\">GM [a [b] c](</section>) " + zz + "</section> public"},
 }
 
 func deepPrefix(n int) string { return strings.Repeat("<div>", n) }
 
 // TestSecretNeverLeaks runs the regression shapes through every path a text
-// can take: the parser, the flattening below the walk's depth cap, the
-// tokenizer fallback for input the parser refuses, and the Markdown path.
+// can take: the parser, the tokenizer for text nested deeper than maxOpen,
+// the flattening below the tree walk's own depth cap, the tokenizer fallback
+// for input the parser refuses, and the Markdown path.
 func TestSecretNeverLeaks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range leakShapes {
 		for name, got := range map[string]Result{
-			"FromHTML":            FromHTML(tc.in, Options{}),
-			"FromHTML, flattened": FromHTML("pub"+deepPrefix(205)+tc.in, Options{}),
-			"FromHTML, tokens":    FromHTML("pub"+deepPrefix(600)+tc.in, Options{}),
-			"FromMarkdown":        FromMarkdown(tc.in, Options{}),
-			"FromMarkdown, deep":  FromMarkdown("pub"+deepPrefix(600)+tc.in, Options{}),
+			"FromHTML":             FromHTML(tc.in, Options{}),
+			"FromHTML, deep":       FromHTML("pub"+deepPrefix(maxOpen+1)+tc.in, Options{}),
+			"FromHTML, at depth":   FromHTML("pub"+deepPrefix(maxOpen-4)+tc.in, Options{}),
+			"tree walk, flattened": treeOnly("pub" + deepPrefix(205) + tc.in),
+			"FromHTML, tokens":     FromHTML("pub"+deepPrefix(600)+tc.in, Options{}),
+			"FromMarkdown":         FromMarkdown(tc.in, Options{}),
+			"FromMarkdown, deep":   FromMarkdown("pub"+deepPrefix(600)+tc.in, Options{}),
 		} {
 			if strings.Contains(got.Markdown, zz) {
 				t.Errorf("%s: %s put secret text into Markdown\n in:  %q\n out: %q", tc.name, name, tc.in, got.Markdown)
@@ -134,7 +149,7 @@ func TestMarkdownSecretStillCloses(t *testing.T) {
 		{"indented text, flush end tag", "A\n\n<section class=\"secret\">\n    GM\n</section>\n\nB", "A\n\nB", []string{"    GM"}},
 		{"enrichers beside the end tag", "A\n\n<section class=\"secret\">\nsee @UUID[Actor." + oid + "]{Bob} and [[/r 1d20]]\n</section>\n\nB", "A\n\nB", []string{"see Bob and 1d20"}},
 		{"enrichers on the line of the end tag", "A <section class=\"secret\"><p>see @UUID[Actor." + oid + "]{Bob} [sic]</p></section> B", "A\n\n B", []string{"see Bob [sic]"}},
-		{"a link in an earlier paragraph", "A\n\n<section class=\"secret\">\n\nsee [the map](https://e.com/a.png)\n\n</section>\n\nB", "A\n\nB", []string{"see [the map](https://e.com/a.png)"}},
+		{"brackets that are no link", "A\n\n<section class=\"secret\">\n\nsee [the map], page 3\n\n</section>\n\nB", "A\n\nB", []string{"see [the map], page 3"}},
 		{"revealed, with an id", "A\n\n<section class=\"secret revealed\" id=\"secret-AbC123\">\n\nKnown.\n\n</section>\n\nB", "A\n\nKnown.\n\nB", nil},
 		{"nested plain section", "<section class=\"secret\">a<section>b</section>c</section>d", "d", []string{"a\n\nb\n\nc"}},
 		{"two secrets", "<section class=\"secret\">one</section>mid<section class=\"secret\">two</section>end", "mid\n\nend", []string{"one", "two"}},
@@ -145,10 +160,16 @@ func TestMarkdownSecretStillCloses(t *testing.T) {
 			t.Errorf("%s:\n got:  %q %q\n want: %q %q", tc.name, got.Markdown, got.Secrets, tc.want, tc.secrets)
 		}
 	}
-	// What cannot be told takes the rest of the page, and says nothing else.
-	got := FromMarkdown("A\n\n<section class=\"secret\">\nsee [the map](https://e.com/a.png)\n</section>\n\nB", Options{})
-	if got.Markdown != "A" || !slices.Equal(got.Secrets, []string{"see [the map](https://e.com/a.png)\n\nB"}) {
-		t.Errorf("link beside the end tag: %q %q", got.Markdown, got.Secrets)
+	// What cannot be told takes the rest of the page, and says nothing else:
+	// a link, also one in an earlier paragraph of the secret.
+	for _, in := range []string{
+		"A\n\n<section class=\"secret\">\nsee [the map](https://e.com/a.png)\n</section>\n\nB",
+		"A\n\n<section class=\"secret\">\n\nsee [the map](https://e.com/a.png)\n\n</section>\n\nB",
+	} {
+		got := FromMarkdown(in, Options{})
+		if got.Markdown != "A" || !slices.Equal(got.Secrets, []string{"see [the map](https://e.com/a.png)\n\nB"}) {
+			t.Errorf("link in the secret: %q gives %q %q", in, got.Markdown, got.Secrets)
+		}
 	}
 }
 

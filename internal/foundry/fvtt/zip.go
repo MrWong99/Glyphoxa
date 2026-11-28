@@ -152,16 +152,25 @@ func (r *reader) readZip(data []byte) error {
 		if p == "" || isArchiveJunk(lower) {
 			continue
 		}
-		if _, dup := names[lower]; dup {
+		// Assets are matched without regard to case, so of two paths that
+		// differ only in case one asset is kept. A document file is not an
+		// asset: an export carries its id in its name, where case tells two
+		// documents apart, so those are deduplicated by their exact path.
+		key := lower
+		switch path.Ext(lower) {
+		case ".json", ".yml", ".yaml", ".db":
+			key = p
+		}
+		if _, dup := names[key]; dup {
 			continue
 		}
-		names[lower] = struct{}{}
+		names[key] = struct{}{}
 		entries = append(entries, archiveEntry{path: p, lower: lower, depth: strings.Count(lower, "/"), file: f})
 	}
 	// Archive order is whatever the zip tool chose; sorting makes the result
 	// independent of it.
 	slices.SortFunc(entries, func(a, b archiveEntry) int {
-		return cmp.Or(cmp.Compare(a.depth, b.depth), cmp.Compare(a.lower, b.lower))
+		return cmp.Or(cmp.Compare(a.depth, b.depth), cmp.Compare(a.lower, b.lower), cmp.Compare(a.path, b.path))
 	})
 
 	// A directory holding CURRENT is a LevelDB database. Its files are

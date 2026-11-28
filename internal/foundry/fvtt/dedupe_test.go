@@ -140,7 +140,7 @@ func repeatedInline() (journal, scene obj) {
 			obj{"_id": "a", "name": "A second", "sort": 5, "text": obj{"content": "<p>other</p>"}},
 			obj{"name": "anonymous one", "sort": 30},
 			obj{"name": "anonymous two", "sort": 40},
-			// A real id that looks like the stand-in an anonymous page got.
+			// A real id that looks like the stand-in an anonymous page would get.
 			obj{"_id": "page-4", "name": "named like a stand-in", "sort": 50},
 			obj{"_id": "b", "name": "B again", "sort": 60},
 		},
@@ -169,7 +169,9 @@ func repeatedInline() (journal, scene obj) {
 func TestInlineRepeatedEmbeddedIDs(t *testing.T) {
 	t.Parallel()
 	journal, scene := repeatedInline()
-	wantPages := []string{"b=B", "a=A first", "page-4=anonymous one", "page-5=anonymous two", "page-6=named like a stand-in"}
+	// The page that really is "page-4" keeps its id; the anonymous page listed
+	// fourth makes way for it.
+	wantPages := []string{"b=B", "a=A first", "page-4-2=anonymous one", "page-5=anonymous two", "page-4=named like a stand-in"}
 	wantNotes := []string{"n=first", "m=placed", "note-5=anonymous", "note-6=anonymous too"}
 	wantLevels := []string{"l=first", "k=other"}
 

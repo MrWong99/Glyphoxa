@@ -388,6 +388,7 @@ func TestUnlabelledLinkNames(t *testing.T) {
 		"friend:" + link("Actor", "friend"),
 		"spy:" + link("Actor", "spy"),
 		"hero:" + link("Actor", "hero"),
+		"villain:" + link("Actor", "villain"),
 		"statblock:" + link("Actor", "statblock"),
 		"cart:" + link("Actor", "cart"),
 		"square:" + link("Scene", "square"),
@@ -420,7 +421,10 @@ func TestUnlabelledLinkNames(t *testing.T) {
 			Actors: []fvtt.Actor{
 				{ID: "friend", Name: "Friendly Smith", Type: "npc", Ownership: limited, System: bio("<p>Smith.</p>")},
 				{ID: "spy", Name: "Zhentarim Spy", Type: "npc", Ownership: nobody, System: bio("<p>Spy.</p>")},
-				{ID: "hero", Name: "Akra", Type: "character", Ownership: nobody, System: bio("<p>Cleric.</p>")},
+				{ID: "hero", Name: "Akra", Type: "character", System: bio("<p>Cleric.</p>"),
+					Ownership: fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 3}}},
+				{ID: "villain", Name: "Lord Azar", Type: "character", System: bio("<p>On a hero's sheet.</p>"),
+					Ownership: fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3}}},
 				{ID: "statblock", Name: "Gray Ooze", Type: "npc", Ownership: limited},
 				{ID: "cart", Name: "Supply Cart", Type: "vehicle", Ownership: observer, System: bio("<p>Wheels.</p>")},
 			},
@@ -433,6 +437,8 @@ func TestUnlabelledLinkNames(t *testing.T) {
 	withheld := map[string]string{
 		"vault": "Vault of Azar", "blank": "Blank Page", "spy": "Zhentarim Spy", "statblock": "Gray Ooze",
 		"cart": "Supply Cart", "ambush": "Ambush: bandits betray party", "nomap": "Unused Scene",
+		// A character sheet only its maker holds is no player's character.
+		"villain": "Lord Azar",
 	}
 	checkPublic := func(t *testing.T, where, got string) {
 		t.Helper()
@@ -619,8 +625,10 @@ func TestMarkdownPageSecrets(t *testing.T) {
 	for _, vis := range []foundry.Visibility{foundry.VisibilityFoundry, foundry.VisibilityOpen} {
 		j := fvtt.Journal{ID: "j", Name: "Butler", Ownership: observer, Pages: []fvtt.Page{
 			// Foundry keeps the rendered HTML beside the Markdown; the
-			// Markdown is the source.
-			{ID: "p", Name: "Butler", Type: "text", Markdown: md, HTML: "<h1>The butler</h1><p>stale</p>"},
+			// Markdown is the source, and here the two agree.
+			{ID: "p", Name: "Butler", Type: "text", Markdown: md, HTML: "<h1>The butler</h1><p>Serves <strong>tea</strong>.</p>" +
+				`<section class="secret"><p>The butler did it. @UUID[Actor.bob]{Bob} knows.</p></section>` +
+				`<section class="secret revealed"><p>Everyone suspects him.</p></section>`},
 		}}
 		b, _ := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}}, foundry.Options{Visibility: vis})
 		n := findNode(t, b, "j:j")
@@ -637,6 +645,125 @@ func TestMarkdownPageSecrets(t *testing.T) {
 		if !ok || !notes.GMPrivate || notes.Value != "The butler did it. Bob knows." || len(n.Aspects) != 1 {
 			t.Errorf("%s: aspects = %+v", vis, n.Aspects)
 		}
+	}
+}
+
+// TestMarkdownPageAgainstItsHTML: a Markdown page that also carries HTML is
+// read both ways, and where the Markdown reading shows players something the
+// HTML reading does not, the whole page is the GM's. What players saw in
+// Foundry was the HTML that Foundry's Markdown converter made; this package
+// does not run that converter, and reads a secret block's end out of the
+// Markdown by rules of its own.
+func TestMarkdownPageAgainstItsHTML(t *testing.T) {
+	t.Parallel()
+	secretHTML := `<p>Intro.</p><section class="secret"><p>GM</p><table><tr><td>a</td><td>ZZ vault 4711</td></tr></table></section><p>Outro.</p>`
+	for name, tc := range map[string]struct {
+		markdown, html string
+		public         bool
+	}{
+		// The Markdown reading takes "ZZ vault 4711" for public.
+		"the Markdown shows what the HTML hides": {"Intro.\n\nZZ vault 4711\n\nOutro.", secretHTML, false},
+		// Only words the HTML shows too, but one of them more often.
+		"a secret of public words": {"Intro. Outro. Intro.", `<p>Intro. Outro.</p><section class="secret">Intro.</section>`, false},
+		// Stale or foreign HTML beside a Markdown secret: it cannot be told.
+		"a secret and unrelated HTML": {"Intro.\n\n<section class=\"secret\">GM</section>", "<p>Something else.</p>", false},
+		"the readings agree":          {"Intro.\n\n<section class=\"secret\">\nGM\n\nZZ vault 4711\n</section>\n\nOutro.", secretHTML, true},
+		// The Markdown holds more back than the HTML: that is no leak.
+		"the Markdown is the stricter": {"Intro.\n\n<section class=\"secret\">Outro.</section>", "<p>Intro.</p><p>Outro.</p>", true},
+		"no secret either way":         {"Intro *here*.", "<p>stale</p>", true},
+		"no HTML":                      {"Intro.\n\n<section class=\"secret\">GM</section>", "  ", true},
+	} {
+		for _, vis := range []foundry.Visibility{foundry.VisibilityFoundry, foundry.VisibilityOpen} {
+			j := fvtt.Journal{ID: "j", Name: "J", Ownership: observer, Pages: []fvtt.Page{
+				{ID: "p", Name: "P", Type: "text", Markdown: tc.markdown, HTML: tc.html},
+				{ID: "q", Name: "Q", Type: "text", HTML: "<p>Second page.</p>"},
+			}}
+			s := sceneOf("s", fvtt.Note{ID: "n", EntryID: "j", PageID: "p", Text: "The vault", X: 2000, Y: 2000},
+				fvtt.Note{ID: "m", EntryID: "j", PageID: "q", Text: "Elsewhere", X: 2100, Y: 2100})
+			b, notices := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}, Scenes: []fvtt.Scene{s}}, foundry.Options{Visibility: vis})
+			n := findNode(t, b, "j:j")
+			if n.GMPrivate || !strings.Contains(n.Body, "Second page.") {
+				t.Fatalf("%s (%s): private = %v, body = %q", name, vis, n.GMPrivate, n.Body)
+			}
+			if got := strings.Contains(n.Body, "Intro"); got != tc.public {
+				t.Errorf("%s (%s): the page is in the body: %v, want %v (%q)", name, vis, got, tc.public, n.Body)
+			}
+			if strings.Contains(n.Body, "ZZ") || strings.Contains(n.Body, "GM") {
+				t.Errorf("%s (%s): secret in the body: %q", name, vis, n.Body)
+			}
+			var notes []string
+			for _, a := range n.Aspects {
+				if !a.GMPrivate {
+					t.Errorf("%s (%s): aspect %q is not private", name, vis, a.Key)
+				}
+				notes = append(notes, a.Value)
+			}
+			if !tc.public && !strings.Contains(strings.Join(notes, "\n"), "Intro") {
+				t.Errorf("%s (%s): the page is in neither the body nor the GM notes: %q", name, vis, notes)
+			}
+			// A Note that links the page is as hidden as the page.
+			for _, pin := range findMap(t, b, "s:s").Pins {
+				if want := pin.LabelOverride == "The vault" && !tc.public; pin.GMPrivate != want {
+					t.Errorf("%s (%s): pin %q: gm_private = %v, want %v", name, vis, pin.LabelOverride, pin.GMPrivate, want)
+				}
+			}
+			checkBundle(t, b, notices)
+		}
+	}
+}
+
+// TestPinToPrivateEntryIsPrivate: a Pin that points at a GM-private entry is
+// GM-private itself, whatever its Map is. Its label is the GM's wording for
+// something players do not know exists, and without the flag only one query's
+// look at the entry kept it from them.
+func TestPinToPrivateEntryIsPrivate(t *testing.T) {
+	t.Parallel()
+	world := func() *fvtt.World {
+		hidden := textJournal("hidden", "The Vault", "<p>Gold.</p>")
+		hidden.Ownership = nobody
+		empty := fvtt.Journal{ID: "empty", Name: "Unwritten", Ownership: nobody}
+		open := sceneOf("open",
+			fvtt.Note{ID: "a", EntryID: "hidden", Text: "Vault door", X: 2000, Y: 2000},
+			fvtt.Note{ID: "b", EntryID: "empty", Text: "Unwritten spot", X: 2100, Y: 2000},
+			fvtt.Note{ID: "c", EntryID: "pub", Text: "Notice board", X: 2200, Y: 2000},
+			fvtt.Note{ID: "d", Text: "A fountain", X: 2300, Y: 2000})
+		closed := sceneOf("closed",
+			fvtt.Note{ID: "a", EntryID: "pub", Text: "Notice board", X: 2000, Y: 2000},
+			fvtt.Note{ID: "d", Text: "A trap", X: 2300, Y: 2000})
+		closed.Ownership = nobody
+		return &fvtt.World{
+			Journals: []fvtt.Journal{textJournal("pub", "Public Notice", "<p>Hear ye.</p>"), hidden, empty},
+			Scenes:   []fvtt.Scene{open, closed},
+		}
+	}
+	for vis, private := range map[foundry.Visibility]map[string]bool{
+		foundry.VisibilityFoundry: {"open/Vault door": true, "open/Unwritten spot": true, "closed/A trap": true},
+		// Nothing is private in open mode, so no Pin has a private entry.
+		foundry.VisibilityOpen: {},
+	} {
+		b, notices := mustConvert(t, world(), foundry.Options{Visibility: vis})
+		seen := 0
+		for _, m := range b.Campaign.Maps {
+			for _, pin := range m.Pins {
+				seen++
+				n := findNode(t, b, pin.NodeID)
+				label := pin.LabelOverride
+				if label == "" {
+					label = n.Name
+				}
+				key := strings.TrimPrefix(m.ID, "s:") + "/" + label
+				if pin.GMPrivate != private[key] {
+					t.Errorf("%s: pin %s: gm_private = %v, want %v", vis, key, pin.GMPrivate, private[key])
+				}
+				if n.GMPrivate && !pin.GMPrivate {
+					t.Errorf("%s: pin %s points at a private entry and is not private", vis, key)
+				}
+			}
+		}
+		if seen != 6 {
+			t.Errorf("%s: %d pins, want 6", vis, seen)
+		}
+		checkBundle(t, b, notices)
 	}
 }
 

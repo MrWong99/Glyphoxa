@@ -68,15 +68,6 @@ func toSentinel(r rune) rune {
 // stays literal text.
 const rendererMaxDepth = 4
 
-// restoreBudget bounds the work of the one-by-one restore pass: at most
-// restoreBudget/len(line) trial scans, so a multi-megabyte line of marker soup
-// costs a handful of linear scans instead of one per character.
-const restoreBudget = 2_000_000
-
-// minTrials is the fewest trial scans the one-by-one pass is worth starting
-// with.
-const minTrials = 16
-
 // jsSpace reports what JavaScript's \s matches. The renderer's regexes decide
 // with it whether a marker can open, so the port has to agree exactly.
 func jsSpace(r rune) bool {
@@ -439,12 +430,15 @@ const (
 	markGuarded uint8 = 8 // it was restored with a guard
 )
 
-// resolveWork is how many characters one conversion may scan over to restore
-// literal markup characters, beyond the two scans every line gets. A line is
-// scanned whole for every restore it tries, so a text that is all marker soup
-// could otherwise cost a multiple of its length for every character in it;
-// when the work is used up, what is left keeps its lookalikes.
-const resolveWork = 2 << 20
+// lineTrials is how many trial scans one line gets to restore literal markup
+// characters that could not be restored a class at a time. Every scan is one
+// pass over the line, so with the passes every line gets (the reference, all
+// at once, each class plain and guarded) a line costs at most a fixed number
+// of passes over its own length, whatever it holds: the cost of a text is
+// proportional to its size, and there is no allowance a short text of nothing
+// but markers could spend in full. What the trials do not reach keeps its
+// lookalikes.
+const lineTrials = 10
 
 // resolver turns the sentinels of finished lines into output characters. It
 // belongs to one conversion and keeps its buffers between lines: restoring
@@ -470,8 +464,10 @@ type resolver struct {
 	ref []span
 	// runs is the scanner's list of backtick runs, kept between scans.
 	runs []tickRun
-	// work is what is left of resolveWork.
-	work int
+	// idx lists the sentinels a restore pass works on, and steps counts the
+	// characters all scans of the conversion went over: see Result.Work.
+	idx   []int32
+	steps int
 	// lines is the slice inlineBuf.lines returns, reused from call to call.
 	lines []string
 }
@@ -534,6 +530,7 @@ func (r *resolver) build() {
 // same reports whether the renderer formats the line under the current states
 // exactly as it formats the reference.
 func (r *resolver) same() bool {
+	r.steps += len(r.src)
 	r.build()
 	sc := scan{ref: r.ref, r: r, runs: r.runs}
 	sc.inline(r.out, 0, 0)
@@ -569,7 +566,7 @@ func grow[T any](s []T, n int) []T {
 
 // resolveLine resolves one line outside a conversion.
 func resolveLine(s string) string {
-	r := resolver{work: resolveWork}
+	var r resolver
 	return r.resolve([]byte(s))
 }
 
@@ -579,11 +576,14 @@ func resolveLine(s string) string {
 // real character exactly when the renderer's formatting stays identical to
 // that reference. All at once is tried first (ordinary prose passes), then
 // character class by class — plain, then with a guard behind each marker —
-// then one by one within a work budget. Guards that turn out not to be needed
-// are taken back; whatever could not be restored at all keeps its lookalike,
-// which is left for the cases where the character really would pair up with
-// markup: a literal `*` inside the converter's own emphasis, a backtick or a
-// bracket (no guard exists for those).
+// then group by group within lineTrials (see refine). Guards that turn out not
+// to be needed are taken back the same way; whatever could not be restored at
+// all keeps its lookalike, which is left for the cases where the character
+// really would pair up with markup: a literal `*` inside the converter's own
+// emphasis, a backtick or a bracket (no guard exists for those).
+//
+// Every step is one pass over the line and their number is fixed, so the cost
+// of a line is proportional to its length.
 func (r *resolver) resolve(line []byte) string {
 	if !hasSentinel(line) {
 		return string(line)
@@ -610,19 +610,12 @@ func (r *resolver) resolve(line []byte) string {
 	r.out = grow(r.out, n+guards)
 	words := (n+guards)>>6 + 2
 	r.guards, r.rank = grow(r.guards, words)[:words], grow(r.rank, words)[:words]
+	r.steps += 2 * n
 	r.build()
 	r.ref = r.ref[:0]
 	sc := scan{out: &r.ref, runs: r.runs}
 	sc.inline(r.out, 0, 0)
 	r.runs = sc.runs[:0]
-	// spend charges one scan of the line to the conversion's budget.
-	spend := func() bool {
-		if r.work < n {
-			return false
-		}
-		r.work -= n
-		return true
-	}
 
 	r.setAll(asReal)
 	if r.same() {
@@ -638,12 +631,12 @@ func (r *resolver) resolve(line []byte) string {
 			continue
 		}
 		r.setClass(class, asReal)
-		if built = spend() && r.same(); built {
+		if built = r.same(); built {
 			continue
 		}
 		if class == phStar || class == phUnder || class == phTilde {
 			r.setClass(class, asGuard|markGuarded)
-			if built = spend() && r.same(); built {
+			if built = r.same(); built {
 				guarded = true
 				continue
 			}
@@ -651,46 +644,96 @@ func (r *resolver) resolve(line []byte) string {
 		r.setClass(class, asSafe|markPending)
 		pending = true
 	}
-	trials := restoreBudget / n
-	if trials < minTrials {
-		// A line this long gets too few to matter, and each costs a pass
-		// over all of it.
-		trials = 0
-	}
-	try := func(i int, st uint8) bool {
-		if trials <= 0 || !spend() {
-			return false
-		}
-		trials--
-		prev := r.state[i]
-		r.state[i] = st
-		if built = r.same(); built {
-			return true
-		}
-		r.state[i] = prev
-		return false
-	}
+	trials := lineTrials
 	if pending {
-		for i := range r.src {
-			if r.state[i]&markPending == 0 || try(i, asReal) {
-				continue
-			}
-			if r.guardable(i) && try(i, asGuard|markGuarded) {
-				guarded = true
-			}
-		}
+		ok, any := r.refine(markPending, &trials)
+		built = ok
+		guarded = guarded || any
 	}
-	if guarded {
-		for i := range r.src {
-			if r.state[i]&markGuarded != 0 && r.guardable(i) {
-				try(i, asReal)
-			}
-		}
+	if guarded && trials > 0 {
+		built, _ = r.refine(markGuarded, &trials)
 	}
 	if !built {
+		r.steps += n
 		r.build()
 	}
 	return string(r.out)
+}
+
+// refine restores the sentinels carrying mark as far as the trials reach:
+// pending ones (markPending) to the real character or, one alone, to the
+// character with a guard; guarded ones (markGuarded) to the character without
+// its guard. It works on groups: a whole stretch of them is tried at once, and
+// only a stretch that fails is split in two. A line with one character that
+// has to stay as it is gets all the others back but a handful around it,
+// whatever its length, and a line where nothing can be restored costs the
+// trials and no more.
+//
+// It reports whether out holds the line under the states it leaves, and
+// whether it wrote a guard.
+func (r *resolver) refine(mark uint8, trials *int) (built, guarded bool) {
+	idx := r.idx[:0]
+	for i := range r.src {
+		if r.state[i]&mark == 0 || (mark == markGuarded && (r.state[i]&asMask != asGuard || !r.guardable(i))) {
+			continue
+		}
+		idx = push(idx, int32(i))
+	}
+	r.idx = idx
+	if len(idx) == 0 {
+		return false, false
+	}
+	back := asSafe | markPending
+	if mark == markGuarded {
+		back = asGuard | markGuarded
+	}
+	set := func(lo, hi int, st uint8) {
+		for _, i := range idx[lo:hi] {
+			r.state[i] = st
+		}
+	}
+	// The stretches wait in a queue, so the two halves of a failed stretch
+	// are both tried before either is split further: the half that holds
+	// nothing in the way is restored in one trial, and the trials close in on
+	// what has to stay. Each trial adds at most two stretches.
+	type stretch struct{ lo, hi int }
+	var queue [2*lineTrials + 2]stretch
+	head, tail := 0, 0
+	split := func(s stretch) {
+		mid := (s.lo + s.hi) / 2
+		queue[tail], queue[tail+1] = stretch{s.lo, mid}, stretch{mid, s.hi}
+		tail += 2
+	}
+	// All of them at once is what the class passes tried.
+	if len(idx) > 1 {
+		split(stretch{0, len(idx)})
+	} else {
+		queue[0], tail = stretch{0, 1}, 1
+	}
+	for head < tail && *trials > 0 {
+		s := queue[head]
+		head++
+		*trials--
+		set(s.lo, s.hi, asReal)
+		if built = r.same(); built {
+			continue
+		}
+		set(s.lo, s.hi, back)
+		if s.hi-s.lo > 1 {
+			split(s)
+			continue
+		}
+		if i := int(idx[s.lo]); mark == markPending && *trials > 0 && r.guardable(i) {
+			*trials--
+			r.state[i] = asGuard | markGuarded
+			if built = r.same(); built {
+				guarded = true
+				continue
+			}
+			r.state[i] = back
+		}
+	}
+	return built, guarded
 }
 
 // hasSentinel reports whether b holds one of the sentinel runes, which are

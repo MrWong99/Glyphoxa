@@ -125,6 +125,15 @@ func actor(id, name, typ string, defaultOwnership int, system obj) obj {
 	}
 }
 
+// owned gives a document owners by user id, beside its default level.
+func owned(doc obj, users ...string) obj {
+	ownership, _ := doc["ownership"].(obj)
+	for _, user := range users {
+		ownership[user] = fvtt.OwnershipOwner
+	}
+	return doc
+}
+
 func note(id, entry, label string, x, y float64) obj {
 	d := obj{"_id": id, "x": x, "y": y, "text": label}
 	if entry != "" {
@@ -197,9 +206,10 @@ func richWorld(t testing.TB) *fvtt.World {
 		journal(idHarbour, "The Harbour", fvtt.OwnershipObserver,
 			page("pHarbour00000001", "Harbour", `<p>Ships from @Scene[`+idTown+`] dock here.</p>`)),
 		gundren,
-		actor(idAkra, "Akra", "character", fvtt.OwnershipNone, obj{"details": obj{
+		// A player's character: the GM who made it and the player hold it.
+		owned(actor(idAkra, "Akra", "character", fvtt.OwnershipNone, obj{"details": obj{
 			"biography": obj{"value": `<p>A dragonborn cleric.</p>`, "public": ""},
-		}}),
+		}}), "gmUser0000000001", "player0000000001"),
 		actor(idWagon, "Supply Wagon", "vehicle", fvtt.OwnershipNone, obj{"details": obj{
 			"biography": obj{"value": `<p>Four wheels.</p>`},
 		}}),
@@ -289,7 +299,7 @@ var (
 		"foundry_pages_skipped", "foundry_journals_empty", "foundry_actors_skipped", "foundry_actors_no_bio",
 		"foundry_scenes_skipped", "foundry_images_missing", "foundry_images_unsupported",
 		"foundry_images_over_budget", "foundry_pins_dropped", "foundry_pins_approximate",
-		"foundry_text_truncated", "foundry_module_content", "foundry_files_ignored",
+		"foundry_text_truncated", "foundry_module_content", "foundry_files_ignored", "foundry_links_dropped",
 	}
 )
 

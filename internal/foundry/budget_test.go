@@ -10,6 +10,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
 	"github.com/MrWong99/Glyphoxa/internal/foundry"
 	"github.com/MrWong99/Glyphoxa/internal/foundry/fvtt"
+	"github.com/MrWong99/Glyphoxa/internal/foundry/htmlmd"
 )
 
 // TestPinToAHiddenPage: a Note that links one page of a journal is shown to
@@ -55,7 +56,11 @@ func TestPinToAHiddenPage(t *testing.T) {
 		vis     foundry.Visibility
 		private map[string]bool // by label
 	}{
-		{foundry.VisibilityFoundry, map[string]bool{"GM cellar door": true, "GM rumour spot": true, "GM sketch spot": true}},
+		{foundry.VisibilityFoundry, map[string]bool{
+			"GM cellar door": true, "GM rumour spot": true, "GM sketch spot": true,
+			// Its entry is GM-private, and so is every Pin to it.
+			"GM hideout": true,
+		}},
 		{foundry.VisibilityOpen, map[string]bool{}},
 	} {
 		b, _ := mustConvert(t, world(), foundry.Options{Visibility: tc.vis})
@@ -71,8 +76,6 @@ func TestPinToAHiddenPage(t *testing.T) {
 				t.Errorf("%s: pin %q: gm_private = %v, want %v", tc.vis, pin.LabelOverride, pin.GMPrivate, tc.private[pin.LabelOverride])
 			}
 		}
-		// The Pin to a GM-private entry needs no flag of its own: a Pin is
-		// shown only with its entry.
 		if hideout := findNode(t, b, "j:j2"); hideout.GMPrivate != (tc.vis == foundry.VisibilityFoundry) {
 			t.Errorf("%s: hideout gm_private = %v", tc.vis, hideout.GMPrivate)
 		}
@@ -242,6 +245,31 @@ func TestBundlePinsNothing(t *testing.T) {
 			}
 			return w
 		},
+		// A one-line field that is one word of megabytes: the Aspect keeps
+		// its first 2000 characters. So do the name, the tag of the folder
+		// and the label of a Pin, each cut out of a long line.
+		"lines cut short": func() *fvtt.World {
+			w := &fvtt.World{Folders: map[string]fvtt.Folder{}}
+			for i := range 4 {
+				big := func(what string) string { return fmt.Sprintf("%s%d", what, i) + strings.Repeat("x", 2<<20) }
+				id := fmt.Sprintf("a%d", i)
+				w.Folders[id] = fvtt.Folder{ID: id, Name: big("folder"), Type: "Actor"}
+				w.Actors = append(w.Actors, fvtt.Actor{
+					ID: id, Name: big("name"), Type: "npc", Folder: id, Ownership: observer,
+					System: map[string]any{"details": map[string]any{
+						"biography": map[string]any{"value": "<p>bio</p>"},
+						"alignment": big("alignment"), "blurb": big("blurb"),
+						"type": map[string]any{"value": big("type")},
+					}},
+				})
+				w.Scenes = append(w.Scenes, fvtt.Scene{
+					ID: id, Name: big("scene"), Width: 100, Height: 100, Ownership: observer,
+					Notes: []fvtt.Note{{ID: "n", Text: big("label"), X: 50, Y: 50}},
+				})
+			}
+			w.Title, w.System = strings.Repeat("t", 2<<20), strings.Repeat("s", 2<<20)
+			return w
+		},
 	} {
 		heap, text := retained(t, build)
 		t.Logf("%s: the bundle keeps %d KiB of heap for %d KiB of text", name, heap>>10, text>>10)
@@ -356,12 +384,13 @@ func TestWorkBudget(t *testing.T) {
 
 	t.Run("refused past the budget", func(t *testing.T) {
 		t.Parallel()
-		// 4 MiB of source against a budget of one.
+		// 4 MiB of source against a budget of one: a conversion of plain
+		// text is at least one unit for each byte read and each written.
 		_, _, work, err := foundry.ConvertBudgeted(manyPages(256, html), foundry.Options{}, foundry.MaxTextBytes, 1<<20)
 		if uploadCode(err) != "foundry_too_much_text" {
 			t.Fatalf("err = %v, want foundry_too_much_text", err)
 		}
-		if work.Conversions > 64 {
+		if work.Conversions > 33 {
 			t.Errorf("%d conversions of 16 KiB under a budget of 1 MiB", work.Conversions)
 		}
 	})
@@ -370,7 +399,7 @@ func TestWorkBudget(t *testing.T) {
 		// Players may not know the actor, so every body is converted twice.
 		w := linkWorld(8, 500, observer)
 		w.Actors[0].Ownership = nobody
-		b, _, work, err := foundry.ConvertBudgeted(w, foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWorkBytes)
+		b, _, work, err := foundry.ConvertBudgeted(w, foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWork)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,18 +407,46 @@ func TestWorkBudget(t *testing.T) {
 		for _, j := range w.Journals {
 			source += int64(len(j.Pages[0].HTML))
 		}
-		if work.Conversions != 17 || work.WorkBytes < 2*source {
-			t.Errorf("%d conversions charged %d bytes; want 17 (8 bodies twice, 1 biography) and at least %d",
-				work.Conversions, work.WorkBytes, 2*source)
+		if work.Conversions != 17 || work.Units < 2*source {
+			t.Errorf("%d conversions charged %d units; want 17 (8 bodies twice, 1 biography) and at least %d",
+				work.Conversions, work.Units, 2*source)
 		}
 		if body := findNode(t, b, "j:j000000000000000").Body; strings.Contains(body, longName) || !strings.Contains(body, "(link)") {
 			t.Errorf("body shows the name of a GM-private actor: %.80q", body)
 		}
 		// The same world a little over what it needs is refused in the
 		// second round: the budget is one for the whole import.
-		_, _, _, err = foundry.ConvertBudgeted(w, foundry.Options{}, foundry.MaxTextBytes, work.WorkBytes-1)
+		_, _, _, err = foundry.ConvertBudgeted(w, foundry.Options{}, foundry.MaxTextBytes, work.Units-1)
 		if uploadCode(err) != "foundry_too_much_text" {
-			t.Errorf("err = %v with a budget one byte short, want foundry_too_much_text", err)
+			t.Errorf("err = %v with a budget one unit short, want foundry_too_much_text", err)
+		}
+	})
+	t.Run("every text is charged, however short", func(t *testing.T) {
+		t.Parallel()
+		// 3000 pages of one letter: three kilobytes of source, and 3000
+		// conversions. Charged by the byte they were free.
+		_, _, work, err := foundry.ConvertBudgeted(manyPages(3000, "x"), foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if work.Conversions != 3000 || work.Units < 3000*htmlmd.WorkBase {
+			t.Errorf("%d conversions charged %d units; want at least %d for each", work.Conversions, work.Units, htmlmd.WorkBase)
+		}
+	})
+	t.Run("work is charged, not length", func(t *testing.T) {
+		t.Parallel()
+		// The same length of prose and of marker characters: restoring the
+		// markers is several passes over the line.
+		charged := func(unit string) int64 {
+			_, _, work, err := foundry.ConvertBudgeted(manyPages(8, strings.Repeat(unit, 2000/len(unit))), foundry.Options{},
+				foundry.MaxTextBytes, foundry.MaxWork)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return work.Units
+		}
+		if prose, markers := charged("word "), charged("~~a~~"); markers < 3*prose {
+			t.Errorf("charged %d units for prose and %d for marker characters of the same length", prose, markers)
 		}
 	})
 	t.Run("headings are charged", func(t *testing.T) {
@@ -400,14 +457,15 @@ func TestWorkBudget(t *testing.T) {
 			j.Pages[0].Name = name
 			j.Pages = append(j.Pages, fvtt.Page{ID: "q", Name: name, Type: "text", HTML: "<p>two</p>"})
 			_, _, work, err := foundry.ConvertBudgeted(&fvtt.World{Journals: []fvtt.Journal{j}}, foundry.Options{},
-				foundry.MaxTextBytes, foundry.MaxWorkBytes)
+				foundry.MaxTextBytes, foundry.MaxWork)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return work.WorkBytes
+			return work.Units
 		}
-		if short, long := charged("P"), charged(strings.Repeat("P", 800)); long-short != 2*799 {
-			t.Errorf("charged %d bytes with one-letter page names and %d with names of 800", short, long)
+		// A name is cut to 200 characters: 199 more read and written, twice.
+		if short, long := charged("P"), charged(strings.Repeat("P", 800)); long-short < 2*2*199 {
+			t.Errorf("charged %d units with one-letter page names and %d with names of 800", short, long)
 		}
 	})
 	t.Run("names and labels count as text", func(t *testing.T) {
@@ -423,7 +481,7 @@ func TestWorkBudget(t *testing.T) {
 			notes = append(notes, fvtt.Note{ID: fmt.Sprintf("n%d", i), EntryID: j.ID, Text: strings.Repeat("l", 200), X: 2000, Y: 2000})
 		}
 		w.Scenes = []fvtt.Scene{sceneOf("s", notes...)}
-		b, _, work, err := foundry.ConvertBudgeted(w, foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWorkBytes)
+		b, _, work, err := foundry.ConvertBudgeted(w, foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWork)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,7 +489,7 @@ func TestWorkBudget(t *testing.T) {
 		if want := bundleText(b); work.TextBytes != want || want < 50*(193+40+200+1) {
 			t.Errorf("counted %d bytes of text, the bundle carries %d", work.TextBytes, want)
 		}
-		_, _, _, err = foundry.ConvertBudgeted(w, foundry.Options{}, work.TextBytes-1, foundry.MaxWorkBytes)
+		_, _, _, err = foundry.ConvertBudgeted(w, foundry.Options{}, work.TextBytes-1, foundry.MaxWork)
 		if uploadCode(err) != "foundry_too_much_text" {
 			t.Errorf("err = %v with a text budget one byte short, want foundry_too_much_text", err)
 		}
@@ -441,17 +499,17 @@ func TestWorkBudget(t *testing.T) {
 		// 3 MiB of pasted picture and a line of text: little is converted,
 		// but shortening the source reads all of it.
 		page := `<img src="data:image/png;base64,` + strings.Repeat("A", 3<<20) + `"><p>Text.</p>`
-		_, _, work, err := foundry.ConvertBudgeted(manyPages(4, page), foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWorkBytes)
+		_, _, work, err := foundry.ConvertBudgeted(manyPages(4, page), foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWork)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if work.WorkBytes < 4*(3<<20)/16 {
-			t.Errorf("charged %d bytes for reading 12 MiB of source", work.WorkBytes)
+		if work.Units < 4*(3<<20)/16 {
+			t.Errorf("charged %d units for reading 12 MiB of source", work.Units)
 		}
 	})
 	t.Run("the text budget stops the survey", func(t *testing.T) {
 		t.Parallel()
-		_, _, work, err := foundry.ConvertBudgeted(linkWorld(64, 400, nobody), foundry.Options{}, 2<<20, foundry.MaxWorkBytes)
+		_, _, work, err := foundry.ConvertBudgeted(linkWorld(64, 400, nobody), foundry.Options{}, 2<<20, foundry.MaxWork)
 		if uploadCode(err) != "foundry_too_much_text" {
 			t.Fatalf("err = %v, want foundry_too_much_text", err)
 		}
@@ -463,20 +521,25 @@ func TestWorkBudget(t *testing.T) {
 }
 
 // TestWorkBudgetAtDefaults is the reproduction the budget was made for, at
-// the real caps: one page handed on six thousand times, 96 MiB of source.
-// Before, every listing but the first was converted again, joined and kept.
+// the real caps: one page handed on many thousand times, half a gigabyte of
+// source. Before, every listing but the first was converted again, joined and
+// kept. A conversion is charged when it is done, so the budget is overrun by
+// one conversion at most.
 func TestWorkBudgetAtDefaults(t *testing.T) {
 	if testing.Short() || raceEnabled {
-		t.Skip("converts 64 MiB of text")
+		t.Skip("converts 270 MiB of text")
 	}
 	t.Parallel()
 	html := "<p>" + strings.Repeat("x", 16<<10-7) + "</p>"
-	_, _, work, err := foundry.ConvertBudgeted(manyPages(6000, html), foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWorkBytes)
+	_, _, work, err := foundry.ConvertBudgeted(manyPages(40_000, html), foundry.Options{}, foundry.MaxTextBytes, foundry.MaxWork)
 	if uploadCode(err) != "foundry_too_much_text" {
 		t.Fatalf("err = %v, want foundry_too_much_text", err)
 	}
-	if work.WorkBytes > foundry.MaxWorkBytes+foundry.MaxSourceBytes*2 {
-		t.Errorf("converted %d bytes of source under a budget of %d", work.WorkBytes, foundry.MaxWorkBytes)
+	if work.Units > foundry.MaxWork+htmlmd.WorkBase+htmlmd.MaxWorkPerByte*2*16<<10 {
+		t.Errorf("did %d units of work under a budget of %d", work.Units, foundry.MaxWork)
+	}
+	if foundry.MaxWork != 512<<20 {
+		t.Errorf("the work budget is %d", foundry.MaxWork)
 	}
 }
 

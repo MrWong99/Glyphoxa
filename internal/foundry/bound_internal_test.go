@@ -1,9 +1,14 @@
 package foundry
 
 import (
+	"context"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/MrWong99/Glyphoxa/internal/foundry/fvtt"
 )
 
 func TestBoundSource(t *testing.T) {
@@ -52,14 +57,15 @@ func TestBoundSource(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a shortened run joins nothing", func(t *testing.T) {
+	t.Run("a class is never cut", func(t *testing.T) {
 		t.Parallel()
 		// Were the run deleted outright, the class would read "secret
-		// revealed" and the block would turn public.
+		// revealed" and the block would turn public; it is left alone.
 		run := strings.Repeat("A", blobRun)
-		src := `<section class="secret re` + run + `vealed"><p>hidden</p></section>` + strings.Repeat(para, maxSourceBytes/len(para))
+		start := `<section class="secret re` + run + `vealed">`
+		src := start + `<p>hidden</p></section>` + strings.Repeat(para, maxSourceBytes/len(para))
 		got, _ := boundSource(src)
-		if strings.Contains(got, "revealed") || !strings.Contains(got, `class="secret reAAAAAA…"`) {
+		if !strings.HasPrefix(got, start) {
 			t.Errorf("got %q", got[:80])
 		}
 	})
@@ -67,10 +73,46 @@ func TestBoundSource(t *testing.T) {
 		t.Parallel()
 		word := strings.Repeat("a", blobRun-1)
 		src := strings.Repeat(word+" ", maxSourceBytes/blobRun+2)
-		if got := shortenBlobs(src); got != src {
+		if got, _ := boundSource(src); !strings.HasPrefix(src, got) {
 			t.Error("a run shorter than blobRun was shortened")
 		}
 	})
+}
+
+// TestBoundSourceKeepsTags: shortening embedded data changes no tag. `/` and
+// `=` are base64 characters and tag syntax both, so a run of junk between a
+// tag's name and its class once took the class with it, and the secret block
+// came out public.
+func TestBoundSourceKeepsTags(t *testing.T) {
+	t.Parallel()
+	junk := strings.Repeat("A", 600)
+	pad := strings.Repeat("word ", maxSourceBytes/5+1000)
+	for name, start := range map[string]string{
+		"junk before a quoted class":   `<section/` + junk + `/class="secret">`,
+		"junk before an unquoted one":  `<section/` + junk + `/class=secret>`,
+		"junk after an attribute name": `<section data-x/` + junk + `/class="secret">`,
+		"junk in the tag name":         `<section` + junk + ` class="secret">`,
+		"junk in an attribute name":    `<section ` + junk + `="1" class="secret">`,
+		"junk in the class":            `<section class="secret ` + junk + `">`,
+	} {
+		for _, markdown := range []bool{false, true} {
+			src := `<p>a</p>` + start + `<p>GMS</p></section>` + pad
+			got, _ := boundSource(src)
+			if !strings.Contains(got, start) {
+				t.Errorf("%s: the tag was changed: %q", name, got[:min(len(got), 120)])
+			}
+			c := newConverter(&fvtt.World{}, false)
+			c.ctx, c.lim = context.Background(), defaultLimits()
+			whole := c.run(richKey{src: `<p>a</p>` + start + `<p>GMS</p></section>`, markdown: markdown}, nil)
+			cut := c.run(richKey{src: src, markdown: markdown}, nil)
+			if strings.Contains(whole.markdown, "GMS") {
+				continue // not a secret to begin with (the junk made another element of it)
+			}
+			if strings.Contains(cut.markdown, "GMS") {
+				t.Errorf("%s (markdown=%v): the secret is public once the page is long: %q", name, markdown, cut.markdown[:40])
+			}
+		}
+	}
 }
 
 // TestCutParagraphs: a body is cut where a paragraph ends, unless that would
@@ -98,6 +140,46 @@ func TestCutParagraphs(t *testing.T) {
 		}
 		if n := utf8.RuneCountInString(got); n > 100 {
 			t.Errorf("%s: %d runes", name, n)
+		}
+	}
+}
+
+// TestSplitParagraphsCopiesOnce: packing paragraphs into pieces costs the
+// text once, however short the paragraphs. Each used to be appended to the
+// piece so far, a new string every time: for one-letter paragraphs that was
+// three hundred bytes copied for every byte of text, the slowest thing the
+// converter did to a page of GM notes.
+//
+// Not parallel: it reads what the process allocated.
+func TestSplitParagraphsCopiesOnce(t *testing.T) {
+	text := strings.Repeat("a\n\n", 20_000)
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	before := m.TotalAlloc
+	pieces := splitParagraphs(text, 2000)
+	runtime.ReadMemStats(&m)
+	if got := m.TotalAlloc - before; got > 8*uint64(len(text)) {
+		t.Errorf("allocated %d bytes to pack %d bytes of paragraphs", got, len(text))
+	}
+	// 667 paragraphs of one letter and 666 stops between them are 1999.
+	if len(pieces) != 30 || pieces[0] != strings.TrimSpace(strings.Repeat("a\n\n", 667)) {
+		t.Errorf("%d pieces, the first of %d bytes", len(pieces), len(pieces[0]))
+	}
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"", nil},
+		{" \n\n \n\n", nil},
+		{"one", []string{"one"}},
+		{"one\n\ntwo", []string{"one\n\ntwo"}},
+		{"12345\n\n123\n\n1", []string{"12345", "123\n\n1"}},
+		{"12\n\n1234567890123\n\n12", []string{"12", "12345678", "90123", "12"}},
+		{"ääää\n\nää", []string{"ääää\n\nää"}},
+		{"ääää\n\nää\n\nä", []string{"ääää\n\nää", "ä"}},
+	} {
+		if got := splitParagraphs(tc.text, 8); !slices.Equal(got, tc.want) {
+			t.Errorf("splitParagraphs(%q, 8) = %q, want %q", tc.text, got, tc.want)
 		}
 	}
 }

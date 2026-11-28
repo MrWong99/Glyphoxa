@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
 	"github.com/MrWong99/Glyphoxa/internal/foundry/fvtt"
@@ -75,14 +76,28 @@ const (
 	// million words. A world past it is refused, like one with too many
 	// entries: which half to keep is not the converter's call.
 	maxTextBytes = 16 << 20
-	// maxWorkBytes bounds the source text that goes through the HTML
-	// converter in one import, counting a text again each time it is
-	// converted: the conversion holds the process-wide import slot, and
-	// converting is the expensive step. The reader hands on at most 24 MiB of
-	// text and no text is converted more than twice (see survey), so no
-	// upload the reader accepts comes near it; it is the converter's own
-	// bound, for whatever it is handed.
-	maxWorkBytes = 64 << 20
+	// maxWork bounds the work of converting text in one import, in the units
+	// the HTML converter counts its own work in ([htmlmd.Result.Work]): one
+	// for a byte read or written, more for a tag, a link or a pass over a
+	// line of marker characters, and a fixed part for every text however
+	// short, so that a hundred thousand one-line pages are charged too. The
+	// conversion holds the process-wide import slot, and what a text costs
+	// is not a function of its size: counted in source bytes, as it once
+	// was, a 148 KB upload of marker characters was let through and took two
+	// minutes.
+	//
+	// A unit took between 0.2 and 10.5 ns where the converter measured it
+	// (tags with attributes and tags deep inside other elements are the
+	// dearest; prose is 5.5) and at most 16 where the HTML converter did, so
+	// this many are five and a half seconds at the dearest measured and
+	// under nine at that bound: with the time the reader takes, the ten
+	// seconds one import may hold the slot. The slowest upload found that
+	// stays inside the budget took three and a half (the attacks in the
+	// tests). Prose is three units to the byte, so the most text the reader
+	// hands on (24 MiB), all of it converted twice, is 150 million: no world
+	// a person wrote comes near the budget. What does is markup or marker
+	// characters by the megabyte, twice over.
+	maxWork = 512 << 20
 
 	defaultCampaignName = "Foundry import"
 	campaignLanguage    = "en"
@@ -131,16 +146,20 @@ type limits struct {
 	maps         int
 	imageBytes   int64
 	imageLookups int
-	// textBytes is the text the bundle may carry, workBytes the source text
-	// the HTML converter may be given; see maxTextBytes and maxWorkBytes.
+	// textBytes is the text the bundle may carry, work what converting text
+	// may cost; see maxTextBytes and maxWork.
 	textBytes int64
-	workBytes int64
+	work      int64
+	// entryLinks and edges: see maxEntryLinks and maxEdges.
+	entryLinks int
+	edges      int
 }
 
 func defaultLimits() limits {
 	return limits{
 		nodes: maxNodes, maps: maxMaps, imageBytes: maxImageBytes, imageLookups: maxImageLookups,
-		textBytes: maxTextBytes, workBytes: maxWorkBytes,
+		textBytes: maxTextBytes, work: maxWork,
+		entryLinks: maxEntryLinks, edges: maxEdges,
 	}
 }
 
@@ -162,7 +181,8 @@ func defaultLimits() limits {
 //     Then the Maps.
 //
 // Everything stops at the first budget that runs out (fail), and the
-// conversion is refused.
+// conversion is refused; and everything stops when ctx is done, which every
+// loop over the upload's documents, pages and entries asks (stopped).
 //
 // stats reports how much work it did, for the tests that bound it.
 func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string, lim limits) (*bundle.Bundle, []bundle.Notice, stats, error) {
@@ -180,11 +200,11 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 	c.convertActors()
 	maps := c.emitMaps(scenes)
 	c.stats.collections = c.pace.forced
-	c.stats.workBytes = c.work
+	c.stats.work = c.work
 	// Checked once, here: every loop above stops early once the request is
 	// gone or a budget ran out, and what they built by then is thrown away.
-	if err := ctx.Err(); err != nil {
-		return nil, nil, c.stats, fmt.Errorf("foundry: %w", err)
+	if ctx.Err() != nil {
+		return nil, nil, c.stats, stopError(ctx)
 	}
 	if c.err != nil {
 		return nil, nil, c.stats, c.err
@@ -234,11 +254,13 @@ type stats struct {
 	imageLookups int
 	// conversions is how many rich texts went through the HTML converter.
 	conversions int
+	// links is how many link targets the drafts kept.
+	links int
 	// collections is how often the conversion asked for a garbage collection.
 	collections int
-	// workBytes is the source text that went through the HTML converter,
-	// every conversion counted; textBytes is the text of the bundle.
-	workBytes int64
+	// work is what converting text cost, every conversion counted, in the
+	// units of maxWork; textBytes is the text of the bundle.
+	work      int64
 	textBytes int64
 }
 
@@ -291,20 +313,61 @@ func emptyError() *bundle.UploadError {
 	}
 }
 
+// convertTimeout is how long one upload may take from the moment it is handed
+// over, reading and converting together. The budgets above bound the work by
+// what is known to cost; this bounds it by the clock, for whatever is not
+// known yet: the request holds the process-wide import slot, and must give it
+// back whatever the upload turns out to be. The slowest upload the budgets
+// let through takes under ten seconds on one core (the attacks in the tests
+// measure it); a minute leaves room for a machine several times slower and
+// busy with other things.
+const convertTimeout = time.Minute
+
+const codeTooSlow = "foundry_too_slow"
+
+// errTooSlow is the cause of a context that convertTimeout ended, which tells
+// it from a request that went away or ran into a deadline of its own.
+var errTooSlow = errors.New("foundry: the conversion took too long")
+
+// stopError is the error of a conversion whose context is done: the refusal
+// the GM is shown when the conversion ran out of its own time, and the
+// context's error for a request that ended any other way.
+func stopError(ctx context.Context) error {
+	if errors.Is(context.Cause(ctx), errTooSlow) {
+		return &bundle.UploadError{
+			Code:    codeTooSlow,
+			Message: "converting the export took too long and was stopped — export fewer folders at a time",
+		}
+	}
+	return fmt.Errorf("foundry: %w", ctx.Err())
+}
+
 // ConvertUpload is the [bundle.Converter] for a Foundry upload: it reads the
 // uploaded files with [fvtt.Read] and runs [Convert]. The "visibility" option
 // selects the [Visibility]. A request that goes away stops the conversion at
-// the next document, so an abandoned upload does not hold the import slot.
+// the next document, so an abandoned upload does not hold the import slot;
+// and no upload holds it for longer than a minute, whatever it contains: one
+// that is not converted by then is refused with the code "foundry_too_slow",
+// a [*bundle.UploadError] like the other refusals.
 func ConvertUpload(ctx context.Context, uploads []bundle.Upload, options map[string]string) (*bundle.Bundle, []bundle.Notice, error) {
+	b, notices, _, err := convertUpload(ctx, uploads, options, convertTimeout)
+	return b, notices, err
+}
+
+// convertUpload is ConvertUpload with the time it may take, and the count of
+// what it did, for the tests.
+func convertUpload(ctx context.Context, uploads []bundle.Upload, options map[string]string, timeout time.Duration) (*bundle.Bundle, []bundle.Notice, stats, error) {
 	opts := Options{Visibility: Visibility(options["visibility"])}
 	switch opts.Visibility {
 	case "", VisibilityFoundry, VisibilityOpen:
 	default:
 		// Refused before the upload is unpacked: a typo should not cost a read.
-		return nil, nil, &bundle.UploadError{Code: codeBadOption, Message: "unknown visibility option"}
+		return nil, nil, stats{}, &bundle.UploadError{Code: codeBadOption, Message: "unknown visibility option"}
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, nil, fmt.Errorf("foundry: %w", err)
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errTooSlow)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil, nil, stats{}, stopError(ctx)
 	}
 	files := make([]fvtt.File, len(uploads))
 	for i, u := range uploads {
@@ -316,22 +379,24 @@ func ConvertUpload(ctx context.Context, uploads []bundle.Upload, options map[str
 	w, err := fvtt.Read(files)
 	switch {
 	case errors.Is(err, fvtt.ErrNoDocuments):
-		return nil, nil, &bundle.UploadError{
+		return nil, nil, stats{}, &bundle.UploadError{
 			Code:    codeEmpty,
 			Message: "no Foundry journal entries, actors or scenes were found in the upload",
 		}
 	case errors.Is(err, fvtt.ErrTooLarge):
-		return nil, nil, fmt.Errorf("foundry: read upload: %w: %w", bundle.ErrTooLarge, err)
+		return nil, nil, stats{}, fmt.Errorf("foundry: read upload: %w: %w", bundle.ErrTooLarge, err)
 	case err != nil:
-		return nil, nil, fmt.Errorf("foundry: read upload: %w", err)
+		return nil, nil, stats{}, fmt.Errorf("foundry: read upload: %w", err)
 	}
-	// Reading is the long part; a request that went away meanwhile should not
-	// go on to convert (and then import) for nobody.
-	if err := ctx.Err(); err != nil {
-		return nil, nil, fmt.Errorf("foundry: %w", err)
+	// The reader takes no context: it is bounded by its own budgets (five
+	// seconds for the worst upload measured), and this is the first moment
+	// the clock and the request are looked at again. A request that went
+	// away meanwhile should not go on to convert (and then import) for
+	// nobody.
+	if ctx.Err() != nil {
+		return nil, nil, stats{}, stopError(ctx)
 	}
-	b, notices, _, err := convert(ctx, w, opts.Visibility == VisibilityOpen, opts.FallbackName, defaultLimits())
-	return b, notices, err
+	return convert(ctx, w, opts.Visibility == VisibilityOpen, opts.FallbackName, defaultLimits())
 }
 
 var _ bundle.Converter = ConvertUpload
@@ -375,18 +440,30 @@ type converter struct {
 	// sourceCut is set when a text of the document being converted was too
 	// long to convert whole; the document then counts as truncated.
 	sourceCut bool
+	// targets are the documents a link can point at and become an Edge, with
+	// the two indexes that find one; linkSeen and draftSeq tell a link the
+	// draft has already (see keep).
+	targets      []linkTarget
+	targetByID   map[targetKey]int32
+	targetByName map[targetKey]int32
+	linkSeen     []int32
+	draftSeq     int32
 	// journals and actors are the drafts the survey made, by Foundry id.
 	journals map[string]*draft
 	actors   map[string]*draft
 	// hiddenPages are the pages players may not read inside a journal they
-	// may (see pageHidden), whether or not they carry text. A Note that links
+	// may (see pageHidden and demoted), whether or not they carry text. A Note that links
 	// one is as hidden as the page: its label and its position are the GM's.
 	hiddenPages map[pageRef]bool
+	// demoted are the Markdown pages whose text is the GM's because it could
+	// not be told what of it players saw; see agrees. Each is in hiddenPages
+	// as well.
+	demoted map[*fvtt.Page]bool
 	// folders remembers what each folder id comes to, so a folder chain is
 	// walked once however many documents sit in it.
 	folders map[string]folderInfo
-	// work is the source text converted so far and drafted the text the
-	// drafts hold, against lim.workBytes and lim.textBytes.
+	// work is what converting text has cost so far and drafted the text the
+	// drafts hold, against lim.work and lim.textBytes.
 	work    int64
 	drafted int64
 	// err is the refusal that stopped the conversion; see fail.
@@ -419,8 +496,10 @@ type draft struct {
 	body    string
 	// notes are the GM-only texts as Aspects.
 	notes []bundle.Aspect
-	// links are the ones that may become Edges; see doc.
-	links []htmlmd.Link
+	// links are the targets of the links that may become Edges (see doc and
+	// keep); seq numbers the draft, for telling a repeated link.
+	links []int32
+	seq   int32
 	// cutBody: the body lost text to the entry's length cap. cut: something
 	// else did, a GM note or a source too long to convert.
 	cutBody, cut bool
@@ -472,7 +551,10 @@ func (c *converter) redo(d *draft) bool {
 // player-visible text of any other.
 type doc struct {
 	node  bundle.Node
-	links []htmlmd.Link
+	links []int32
+	// edgeTo is the entry (its place in docs, plus one) the last Edge from
+	// this one went to; see edges.
+	edgeTo int
 }
 
 func newConverter(w *fvtt.World, open bool) *converter {
@@ -491,6 +573,7 @@ func newConverter(w *fvtt.World, open bool) *converter {
 		actors:        map[string]*draft{},
 		folders:       map[string]folderInfo{},
 		hiddenPages:   map[pageRef]bool{},
+		demoted:       map[*fvtt.Page]bool{},
 		needed:        map[string]bool{},
 		anchors:       map[string]bool{},
 		images:        map[string]*imageResult{},
@@ -511,6 +594,7 @@ func newConverter(w *fvtt.World, open bool) *converter {
 	for i := range w.Scenes {
 		remember(kindScene, w.Scenes[i].ID, w.Scenes[i].Name)
 	}
+	c.indexTargets()
 	return c
 }
 
@@ -670,54 +754,6 @@ func (c *converter) folderTags(chain []string) []string {
 	return tagsOf(outer)
 }
 
-// edges turns the links in every entry's text into mentioned_in Edges from
-// the entry a link points at to the entry whose text holds it. A link to
-// something that was not imported is no Edge, and neither is one that only
-// GM-only text of a player-visible entry holds (see doc): an Edge has no
-// privacy of its own and shows wherever both its ends do.
-func (c *converter) edges() []bundle.Edge {
-	var out []bundle.Edge
-	type pair struct{ from, to string }
-	seen := map[pair]struct{}{}
-	for _, d := range c.docs {
-		for _, l := range d.links {
-			from := c.target(l)
-			p := pair{from, d.node.ID}
-			if _, dup := seen[p]; from == "" || from == d.node.ID || dup {
-				continue
-			}
-			seen[p] = struct{}{}
-			out = append(out, bundle.Edge{From: from, To: d.node.ID, Type: edgeMentionedIn})
-		}
-	}
-	return out
-}
-
-const edgeMentionedIn = "mentioned_in"
-
-// target resolves a link to the ref key of an imported entry, or "".
-func (c *converter) target(l htmlmd.Link) string {
-	if l.Compendium {
-		return ""
-	}
-	var byID, byName map[string]string
-	switch l.Kind {
-	case kindJournal:
-		byID, byName = c.journalRef, c.journalByName
-	case kindActor:
-		byID, byName = c.actorRef, c.actorByName
-	default:
-		return ""
-	}
-	if l.ID != "" {
-		return byID[l.ID]
-	}
-	if name := foldName(l.Name); name != "" {
-		return byName[name]
-	}
-	return ""
-}
-
 // foldName is the key a legacy by-name link is matched on.
 func foldName(name string) string {
 	return strings.ToLower(cleanLine(name, maxNameRunes))
@@ -733,7 +769,7 @@ type counts struct {
 	imagesOverBudget             int
 	pinsDropped, pinsApproximate int
 	textTruncated, moduleContent int
-	filesIgnored                 int
+	filesIgnored, linksDropped   int
 }
 
 // notices lists the non-zero counts in a fixed order.
@@ -752,6 +788,7 @@ func (n *counts) notices() []bundle.Notice {
 		{Code: "foundry_text_truncated", Count: n.textTruncated},
 		{Code: "foundry_module_content", Count: n.moduleContent},
 		{Code: "foundry_files_ignored", Count: n.filesIgnored},
+		{Code: "foundry_links_dropped", Count: n.linksDropped},
 	}
 	var out []bundle.Notice
 	for _, notice := range all {

@@ -698,7 +698,10 @@ func yamlScalar(n *yaml.Node) any {
 		}
 		return t
 	case time.Time:
-		return t.Format(time.RFC3339)
+		// A plain scalar that reads as a date is kept as it was written.
+		// Reformatting it would make one string of several spellings, and
+		// where the scalar is an _id, one document of several.
+		return n.Value
 	default:
 		return nil
 	}

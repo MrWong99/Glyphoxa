@@ -45,6 +45,8 @@ const SHOWN_FILES = 6;
 const ERROR_COPY: Record<string, MessageKey> = {
   foundry_empty: "components.foundryErrorEmpty",
   foundry_too_many_entries: "components.foundryErrorTooManyEntries",
+  foundry_too_much_text: "components.foundryErrorTooMuchText",
+  foundry_too_slow: "components.foundryErrorTooSlow",
   foundry_bad_option: "components.foundryErrorBadOption",
   upload_too_many_files: "components.foundryTooManyFiles",
 };
