@@ -95,7 +95,8 @@ describe("useSessionEvents live tail recovery (W5)", () => {
     vi.useRealTimers();
 
     // Once a replacement connects, the gap it bridged is unbounded — the
-    // snapshot is re-read rather than trusting the ring replay.
+    // snapshot is re-read rather than trusting the relay's replay from
+    // ?last_event_id=, which reaches back only as far as its ring.
     const third = MockEventSource.last()!;
     expect(fetchMock).toHaveBeenCalledTimes(1);
     act(() => third.emit("open", {}));
@@ -109,6 +110,42 @@ describe("useSessionEvents live tail recovery (W5)", () => {
       expect(result.current.lines.map((l) => l.text)).toEqual(["hello", "missed", "after"]),
     );
     expect(streams()).toHaveLength(1);
+  });
+
+  it("re-creates the stream as a RECONNECT: it tells the relay the last frame it saw", async () => {
+    const { calls } = deferredFetch();
+    mountHook();
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0]!.resolve(snapshot([])));
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const first = MockEventSource.last()!;
+    // A source that has seen nothing has nothing to resume from.
+    expect(first.url).toBe("/api/v1/sessions/s1/events");
+    act(() => first.emit("open", {}));
+    // Frames of every kind carry an id; the highest one is where to resume.
+    act(() => first.emit("line", line("1", "hello"), 41));
+    act(() => first.emit("status", { status: "live", typing: { active: false, label: "" } }, 42));
+    act(() => first.emit("line", line("1", "hello there"), 40)); // never backwards
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    act(() => first.fail(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    // A new EventSource sends no Last-Event-ID header, and without one the
+    // relay takes it for a page that was never open and holds back the
+    // stand-in announcements it missed.
+    const second = MockEventSource.last()!;
+    expect(second).not.toBe(first);
+    expect(second.url).toBe("/api/v1/sessions/s1/events?last_event_id=42");
+
+    // The cursor carries over every replacement, also one that saw nothing.
+    act(() => second.fail(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(MockEventSource.instances).toHaveLength(3);
+    expect(MockEventSource.last()!.url).toBe("/api/v1/sessions/s1/events?last_event_id=42");
   });
 
   it("leaves a dropped connection the browser is already retrying alone", async () => {

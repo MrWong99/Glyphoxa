@@ -56,9 +56,12 @@ type standInFake struct {
 	onActivate  func() // runs before the row write, outside the fake's lock
 	deleteErr   error
 	idsErr      error
-	deletes     []uuid.UUID
-	cleared     []uuid.UUID
-	idsReads    int // SessionStandInIDs calls, failed ones included
+	// onIDs, when set, runs twice around a SessionStandInIDs read, outside the
+	// fake's lock: before the rows are read (read=false) and after (read=true).
+	onIDs    func(read bool)
+	deletes  []uuid.UUID
+	cleared  []uuid.UUID
+	idsReads int // SessionStandInIDs calls, failed ones included
 }
 
 func newStandInFake(log *callLog) *standInFake {
@@ -137,6 +140,13 @@ func (f *standInFake) ClearSessionStandIns(_ context.Context, sessionID uuid.UUI
 }
 
 func (f *standInFake) SessionStandInIDs(context.Context, uuid.UUID) ([]uuid.UUID, error) {
+	f.mu.Lock()
+	hook := f.onIDs
+	f.mu.Unlock()
+	if hook != nil {
+		hook(false)
+		defer hook(true)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.idsReads++

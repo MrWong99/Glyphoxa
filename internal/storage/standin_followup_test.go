@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -272,5 +273,79 @@ func TestRecordCharacterJournal_EntryAndProposalsShareOneTimestamp(t *testing.T)
 		if !p.CreatedAt.Equal(entries[0].CreatedAt) {
 			t.Errorf("proposal created_at = %v, entry created_at = %v: the journal job can no longer match them", p.CreatedAt, entries[0].CreatedAt)
 		}
+	}
+}
+
+// TestCharacterJournalFiledAt_IncludesBlankEntries: the journal job matches a
+// pending proposal to the entry it was filed with by created_at. That entry may
+// be all-empty (the model returned facts only) or deleted (blanked), and the
+// lists a person reads leave both out — this read must not, or the player's own
+// pending facts stop being named to the model. It stays scoped to one player's
+// entries of one Character.
+func TestCharacterJournalFiledAt_IncludesBlankEntries(t *testing.T) {
+	w := newPCWorld(t)
+	ctx := context.Background()
+	butler := seedButlerAgent(t, w.st, w.campaign)
+	const player, previous = "111111111111111111", "222222222222222222"
+	c := w.pc(t, "Aravel", player)
+	at := func(day int) time.Time { return time.Date(2026, 7, day, 22, 0, 0, 0, time.UTC) }
+	record := func(snowflake, wanted string, createdAt time.Time, facts ...string) {
+		t.Helper()
+		var proposals []storage.JournalProposal
+		for _, f := range facts {
+			proposals = append(proposals, storage.JournalProposal{AuthoringAgentID: butler, ProposedWrite: journalPayload(t, f)})
+		}
+		if ok, err := w.st.RecordCharacterJournal(ctx, storage.NewCharacterJournal{
+			CampaignID: w.campaign, CharacterID: c.ID, VoiceSessionID: w.session(t, w.campaign),
+			DiscordUserID: snowflake, Wanted: wanted, CreatedAt: createdAt,
+		}, proposals); err != nil || !ok {
+			t.Fatalf("RecordCharacterJournal = (%v, %v)", ok, err)
+		}
+	}
+	record(previous, "Sell the map.", at(1))
+	record(player, "", at(2)) // facts only: the row is blank from the start
+	record(player, "Find the map.", at(3))
+	// The blank entry filed a proposal with now() — its own created_at.
+	record(player, "", time.Time{}, "Fears deep water")
+
+	// The player deletes the entry that had text: it is blanked too.
+	readable, err := w.st.ListCharacterJournal(ctx, w.campaign, c.ID, player, 50)
+	if err != nil || len(readable) != 1 {
+		t.Fatalf("ListCharacterJournal = (%d, %v), want the one entry with text", len(readable), err)
+	}
+	if err := w.st.DeleteOwnJournalEntry(ctx, w.campaign, player, readable[0].ID); err != nil {
+		t.Fatalf("DeleteOwnJournalEntry: %v", err)
+	}
+	if left, err := w.st.ListCharacterJournal(ctx, w.campaign, c.ID, player, 50); err != nil || len(left) != 0 {
+		t.Fatalf("a reader sees (%d, %v) after the delete, want nothing", len(left), err)
+	}
+
+	got, err := w.st.CharacterJournalFiledAt(ctx, w.campaign, c.ID, player, 50)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("CharacterJournalFiledAt = (%v, %v), want the player's 3 entries, blank ones included", got, err)
+	}
+	// Newest first; the previous player's entry (day 1) is not among them.
+	if !got[1].Equal(at(3)) || !got[2].Equal(at(2)) || !got[0].After(at(3)) {
+		t.Errorf("CharacterJournalFiledAt = %v, want [now, day 3, day 2]", got)
+	}
+	pending, err := w.st.ListPendingKnowledgeProposals(ctx, w.campaign)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("ListPendingKnowledgeProposals = (%d, %v), want 1", len(pending), err)
+	}
+	if !pending[0].CreatedAt.Equal(got[0]) {
+		t.Errorf("proposal filed at %v, its blank entry at %v: the job could not match them", pending[0].CreatedAt, got[0])
+	}
+
+	if old, err := w.st.CharacterJournalFiledAt(ctx, w.campaign, c.ID, previous, 50); err != nil || len(old) != 1 || !old[0].Equal(at(1)) {
+		t.Errorf("the previous player's filing times = (%v, %v), want only day 1", old, err)
+	}
+	if capped, err := w.st.CharacterJournalFiledAt(ctx, w.campaign, c.ID, player, 2); err != nil || len(capped) != 2 || !capped[1].Equal(at(3)) {
+		t.Errorf("limit 2 = (%v, %v), want the two newest", capped, err)
+	}
+	if other, err := w.st.CharacterJournalFiledAt(ctx, w.otherCampaign(t), c.ID, player, 50); err != nil || len(other) != 0 {
+		t.Errorf("in another Campaign = (%v, %v), want none", other, err)
+	}
+	if _, err := w.st.CharacterJournalFiledAt(ctx, w.campaign, c.ID, player, 0); err == nil {
+		t.Error("limit 0 was accepted")
 	}
 }

@@ -55,9 +55,12 @@ export class MockEventSource {
     (this.listeners["error"] || []).forEach((cb) => cb({} as MessageEvent));
   }
 
-  /** Dispatch a named SSE event carrying JSON-encoded data, like the relay. */
-  emit(type: string, data: unknown) {
-    const e = { data: JSON.stringify(data) } as MessageEvent;
+  /**
+   * Dispatch a named SSE event carrying JSON-encoded data, like the relay.
+   * `id` is the frame's SSE `id:`, which the browser reports as lastEventId.
+   */
+  emit(type: string, data: unknown, id?: number) {
+    const e = { data: JSON.stringify(data), ...(id === undefined ? {} : { lastEventId: String(id) }) } as MessageEvent;
     (this.listeners[type] || []).forEach((cb) => cb(e));
   }
 }

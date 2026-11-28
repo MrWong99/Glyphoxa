@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -114,4 +115,17 @@ func (m *Manager) LiveRosterNamesForTest(tenantID uuid.UUID) []string {
 		return nil
 	}
 	return append([]string(nil), as.rosterNames...)
+}
+
+// DeactivateStandInForTest runs one whole deactivation of characterID in
+// tenantID's session, with the caller's still predicate — the seam through which
+// [Manager.standInHeard] spares a Stand-in that was switched back on after the
+// words that would have stepped it back. Test-only.
+func (m *Manager) DeactivateStandInForTest(tenantID, characterID uuid.UUID, reason string, still func(wirenpc.StandIn) bool) {
+	m.mu.Lock()
+	as := m.active[tenantID]
+	m.mu.Unlock()
+	if as != nil {
+		m.deactivateStandIn(as, characterID, reason, still)
+	}
 }

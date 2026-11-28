@@ -81,6 +81,8 @@ function mockTransport(opts: Opts = {}) {
     }),
   ];
   let nodeReads = 0;
+  // A test parks the entry reads here to look at the screen while one is in flight.
+  const nodesGate: { hold?: Promise<void> } = {};
   const standInCalls: StandInCall[] = [];
   const profileCalls: { id: string; profile: string }[] = [];
   const nodeCalls: { id: string; nodeId: string }[] = [];
@@ -92,6 +94,7 @@ function mockTransport(opts: Opts = {}) {
       listNodes: async () => {
         nodeReads++;
         if (opts.hangNodes) await new Promise(() => {});
+        await nodesGate.hold;
         if (opts.failNodes) throw new ConnectError("db is down", Code.Unavailable);
         return create(ListNodesResponseSchema, { nodes });
       },
@@ -141,7 +144,7 @@ function mockTransport(opts: Opts = {}) {
         }),
     });
   });
-  return { transport, kira, standInCalls, profileCalls, nodeCalls, nodeReads: () => nodeReads };
+  return { transport, kira, standInCalls, profileCalls, nodeCalls, nodesGate, nodeReads: () => nodeReads };
 }
 
 async function openKira(opts: Opts = {}) {
@@ -328,6 +331,62 @@ describe("Players: stand-in consent", () => {
     expect(standInCalls).toEqual([]);
   });
 
+  it("drops the GM's unsaved flip even when the stored consent ends where it began", async () => {
+    // Given on the player's behalf; the GM flips it off without saving. In
+    // another tab it is withdrawn and then given again: stored is back to ON,
+    // which is NOT what the draft says. The draft was made against a value
+    // that has moved since, so it must not survive to withdraw the new consent.
+    const { kira, standInCalls, fieldset, refetchCharacters } = await openKira({
+      character: { standinConsent: true, standinConsentBy: "gm", standinAllowed: true },
+    });
+    fireEvent.click(consent());
+    expect(consent()).not.toBeChecked();
+
+    kira.standinConsent = false;
+    kira.standinConsentBy = "";
+    kira.standinAllowed = false;
+    await refetchCharacters();
+    await waitFor(() => expect(fieldset).toHaveTextContent("Stand-in: no consent"));
+
+    kira.standinConsent = true;
+    kira.standinConsentBy = "gm";
+    kira.standinAllowed = true;
+    await refetchCharacters();
+    await waitFor(() => expect(fieldset).not.toHaveTextContent("Stand-in: no consent"));
+
+    expect(consent()).toBeChecked();
+    expect(saveStandIn()).toBeDisabled();
+
+    await pickVoice(/^Marcus\b/);
+    fireEvent.click(saveStandIn());
+    await waitFor(() => expect(standInCalls).toHaveLength(1));
+    expect(standInCalls[0]).toEqual({ id: "ch-1", voice: "marcus", consent: undefined });
+  });
+
+  it("drops an unsaved consent the GM may no longer give: the player now has an account", async () => {
+    // No account yet, so the GM flips consent on — and has not saved when the
+    // player signs in (or the Character is rebound to an account holder).
+    const { kira, standInCalls, fieldset, refetchCharacters } = await openKira();
+    fireEvent.click(consent());
+    expect(consent()).toBeChecked();
+    expect(saveStandIn()).toBeEnabled();
+
+    kira.playerHasAccount = true;
+    await refetchCharacters();
+    await within(fieldset).findByText("This player decides this under My character.");
+
+    // The switch is locked now, so a draft left on it could never be undone
+    // and every Save would be refused whole.
+    expect(consent()).toBeDisabled();
+    expect(consent()).not.toBeChecked();
+    expect(saveStandIn()).toBeDisabled();
+
+    await pickVoice(/^Marcus\b/);
+    fireEvent.click(saveStandIn());
+    await waitFor(() => expect(standInCalls).toHaveLength(1));
+    expect(standInCalls[0]).toEqual({ id: "ch-1", voice: "marcus", consent: undefined });
+  });
+
   it("points at Sharing for a player who has an account: My character only exists for a guest", async () => {
     const { fieldset, openView } = await openKira({ character: { playerHasAccount: true } });
     expect(fieldset).toHaveTextContent(
@@ -343,8 +402,14 @@ describe("Players: stand-in consent", () => {
     expect(within(fieldset).queryByRole("button", { name: "Open Sharing" })).toBeNull();
   });
 
-  it("does not send the GM to Sharing for a player without an account, or for their own Character", async () => {
+  it("does not send the GM to Sharing for a player without an account", async () => {
     const { fieldset } = await openKira();
+    expect(within(fieldset).queryByRole("button", { name: "Open Sharing" })).toBeNull();
+  });
+
+  it("does not send the GM to Sharing for their own Character: they are no guest of their own campaign", async () => {
+    const { fieldset } = await openKira({ character: { playerHasAccount: true, isOwn: true } });
+    expect(fieldset).toHaveTextContent("This is your own Character, so the choice is yours.");
     expect(within(fieldset).queryByRole("button", { name: "Open Sharing" })).toBeNull();
   });
 
@@ -370,6 +435,22 @@ describe("Players: stand-in voice", () => {
     // `consent` absent on the wire: the server leaves the player's own consent alone.
     expect(standInCalls[0]).toEqual({ id: "ch-1", voice: "marcus", consent: undefined });
     await waitFor(() => expect(row()).toHaveTextContent("Stand-in ready"));
+  });
+
+  it("drops the GM's unsaved pick when the stored voice moves to another one", async () => {
+    const { kira, standInCalls, fieldset, refetchCharacters } = await openKira();
+    await pickVoice(/^Marcus\b/);
+    expect(fieldset).toHaveTextContent("ElevenLabs · Marcus");
+    expect(saveStandIn()).toBeEnabled();
+
+    // Saved from another tab: a different voice than the one drafted here.
+    kira.standinVoice = "rachel";
+    await refetchCharacters();
+    await waitFor(() => expect(fieldset).toHaveTextContent("ElevenLabs · Rachel"));
+
+    expect(fieldset).not.toHaveTextContent("ElevenLabs · Marcus");
+    expect(saveStandIn()).toBeDisabled();
+    expect(standInCalls).toEqual([]);
   });
 });
 
@@ -448,16 +529,27 @@ describe("Players: the character's wiki entry", () => {
   });
 
   it("shows a new Character's profile at once: creating it also created its wiki entry", async () => {
-    await openKira();
+    const { nodesGate } = await openKira();
     // The entry list is cached and fresh — exactly when a re-read is skipped.
     expect(await screen.findByRole("textbox", { name: "Player profile" })).toHaveValue("Speaks softly.");
 
     fireEvent.click(screen.getByRole("button", { name: "Add player" }));
     fireEvent.change(screen.getByLabelText("Character name"), { target: { value: "Bram" } });
     fireEvent.change(screen.getByLabelText("Discord user ID"), { target: { value: "222222222222222222" } });
+    // The re-read of the entries that creating starts is held in flight.
+    let release = () => {};
+    nodesGate.hold = new Promise<void>((resolve) => (release = resolve));
     fireEvent.click(screen.getByRole("button", { name: "Create player" }));
 
-    await screen.findByRole("group", { name: "Stand-in" });
+    // The new Character's editor is open on a list from before its entry
+    // existed: that is "still reading", not "couldn't be loaded".
+    const fieldset = await screen.findByRole("group", { name: "Stand-in" });
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Player profile" })).toBeNull());
+    const entry = fieldset.querySelector(".gx-standin__entry") as HTMLElement;
+    expect(within(entry).getByRole("status", { name: "Loading…" })).toBeInTheDocument();
+    expect(screen.queryByText(/The profile couldn't be loaded/)).toBeNull();
+
+    release();
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Player profile" })).toHaveValue(""));
     expect(screen.queryByText(/The profile couldn't be loaded/)).toBeNull();
   });

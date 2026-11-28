@@ -1,6 +1,7 @@
 package journal_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,16 +42,15 @@ type fakeStore struct {
 
 	entries   map[uuid.UUID]storage.NewCharacterJournal
 	proposals map[uuid.UUID][]storage.JournalProposal
-	// earlier is the Journal Entries of EARLIER sessions, as ListCharacterJournal
-	// returns them.
+	// earlier is the Journal Entries of EARLIER sessions, all-empty ones included.
 	earlier []storage.CharacterJournalEntry
 }
 
-func (f *fakeStore) ListCharacterJournal(_ context.Context, _, characterID uuid.UUID, discordUserID string, limit int) ([]storage.CharacterJournalEntry, error) {
-	var out []storage.CharacterJournalEntry
+func (f *fakeStore) CharacterJournalFiledAt(_ context.Context, _, characterID uuid.UUID, discordUserID string, limit int) ([]time.Time, error) {
+	var out []time.Time
 	for _, e := range f.earlier {
-		if e.CharacterID == characterID && (discordUserID == "" || e.DiscordUserID == discordUserID) && len(out) < limit {
-			out = append(out, e)
+		if e.CharacterID == characterID && e.DiscordUserID == discordUserID && len(out) < limit {
+			out = append(out, e.CreatedAt)
 		}
 	}
 	return out, nil
@@ -147,6 +147,8 @@ type fixture struct {
 	llm     *fakeLLM
 	session uuid.UUID
 	kira    storage.Character
+	// logs, when set, receives the handler's log output (JSON lines).
+	logs *bytes.Buffer
 }
 
 func newFixture(reply string) *fixture {
@@ -182,7 +184,11 @@ func (f *fixture) run(t *testing.T) error {
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	h := journal.Handler(f.store, f.llm, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	out := io.Discard
+	if f.logs != nil {
+		out = f.logs
+	}
+	h := journal.Handler(f.store, f.llm, slog.New(slog.NewJSONHandler(out, nil)))
 	return h(context.Background(), payload)
 }
 
@@ -451,9 +457,41 @@ func TestHandler_RefusalIsRecordedOnceAndNeverAskedAgain(t *testing.T) {
 	refusal := fmt.Errorf("assist: llm stream error: %w",
 		&llmcall.StreamError{Msg: "anthropic: refused", Class: llm.ErrClassRefusal})
 	f.llm.reply = func(int, string) (string, error) { return "", refusal }
+	f.logs = &bytes.Buffer{}
 
 	if err := f.run(t); err != nil {
 		t.Fatalf("a refusal returned %v, want nil: the runner must not retry it", err)
+	}
+	// The pair is now processed for good, so the refusal must leave a trace that
+	// says what was dropped and why — and the marker is not a written entry.
+	var warned bool
+	for _, raw := range strings.Split(strings.TrimSpace(f.logs.String()), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+			t.Fatalf("log line %q: %v", raw, err)
+		}
+		if rec["msg"] == "journal: session journalled" {
+			t.Errorf("a refusal marker was counted as a journalled entry: %s", raw)
+		}
+		if rec["level"] != "WARN" {
+			continue
+		}
+		warned = true
+		for key, want := range map[string]string{
+			"voice_session_id": f.session.String(),
+			"campaign_id":      f.store.campaign.ID.String(),
+			"character_id":     f.kira.ID.String(),
+		} {
+			if rec[key] != want {
+				t.Errorf("refusal log %s = %v, want %s", key, rec[key], want)
+			}
+		}
+		if msg, _ := rec["err"].(string); !strings.Contains(msg, "anthropic: refused") {
+			t.Errorf("refusal log err = %q, want the provider's message", msg)
+		}
+	}
+	if !warned {
+		t.Errorf("a refusal logged no warning:\n%s", f.logs)
 	}
 	if len(f.store.entries) != 1 {
 		t.Fatalf("entries after a refusal = %+v, want one empty marker", f.store.entries)
@@ -843,5 +881,57 @@ func TestHandler_AlreadyKnownEchoIsBounded(t *testing.T) {
 	}
 	if !strings.Contains(known, "- k00: xxx") {
 		t.Errorf("the first Aspect is missing from the echo:\n%.200s", known)
+	}
+	// Each item is clipped to one short line, so the cap holds many Aspects
+	// instead of the first three at full length.
+	items := 0
+	for _, l := range strings.Split(known, "\n") {
+		item, ok := strings.CutPrefix(l, "- ")
+		if !ok {
+			continue
+		}
+		items++
+		if n := utf8.RuneCountInString(item); n > journal.EchoLineRunes {
+			t.Fatalf("echoed item is %d runes, want at most %d: %.80s", n, journal.EchoLineRunes, item)
+		}
+	}
+	if want := journal.EchoCap / journal.EchoLineRunes; items != want {
+		t.Errorf("echoed %d of 50 Aspects, want the %d that fit when each is clipped", items, want)
+	}
+}
+
+// The echo of a player's own pending proposals must not depend on the entry
+// they were filed with still having text: the model may have returned facts
+// with every field empty, and a deleted Journal Entry is a blanked row.
+func TestHandler_OwnPendingProposalIsEchoedWhenItsEntryIsBlank(t *testing.T) {
+	f := newFixture(goodReply)
+	nodeID := f.linkNode()
+	filedAt := time.Date(2026, 11, 21, 23, 0, 0, 0, time.UTC)
+	f.store.earlier = []storage.CharacterJournalEntry{
+		{ID: uuid.New(), CharacterID: f.kira.ID, DiscordUserID: kiraUser, CreatedAt: filedAt},
+	}
+	f.store.pending = []storage.KnowledgeProposal{pendingFact(nodeID, f.kira.ID, "Keeps a tame crow", filedAt)}
+	if err := f.run(t); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if user := f.llm.calls[0].user; !strings.Contains(user, "- Keeps a tame crow\n") {
+		t.Errorf("the player's own pending fact, filed with a blank entry, is not echoed:\n%s", user)
+	}
+}
+
+// A proposal with no filing time proves nothing about who it was filed for, even
+// when an entry of the current player has none either (two zero times are equal).
+func TestHandler_ProposalWithoutAFilingTimeIsNotEchoed(t *testing.T) {
+	f := newFixture(goodReply)
+	nodeID := f.linkNode()
+	f.store.earlier = []storage.CharacterJournalEntry{
+		{ID: uuid.New(), CharacterID: f.kira.ID, DiscordUserID: kiraUser, WasAt: "the inn"},
+	}
+	f.store.pending = []storage.KnowledgeProposal{pendingFact(nodeID, f.kira.ID, "Owes the harbourmaster a favour", time.Time{})}
+	if err := f.run(t); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if user := f.llm.calls[0].user; strings.Contains(user, "Owes the harbourmaster a favour") {
+		t.Errorf("a proposal with a zero created_at was echoed as the player's own:\n%s", user)
 	}
 }

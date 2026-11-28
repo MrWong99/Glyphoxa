@@ -76,10 +76,10 @@ type Store interface {
 	// the Character's linked Node with its PUBLIC Aspects, ok=false when there is
 	// none or the GM made it private.
 	CharacterNode(ctx context.Context, campaignID, characterID uuid.UUID) (storage.KGNode, bool, error)
-	// ListCharacterJournal with a non-empty discordUserID returns only the
-	// entries written from THAT player's speech — what "this player's own" means
-	// for a Character that may have been rebound.
-	ListCharacterJournal(ctx context.Context, campaignID, characterID uuid.UUID, discordUserID string, limit int) ([]storage.CharacterJournalEntry, error)
+	// CharacterJournalFiledAt returns when the entries written from THAT
+	// player's speech were recorded — what "this player's own" means for a
+	// Character that may have been rebound. All-empty entries are included.
+	CharacterJournalFiledAt(ctx context.Context, campaignID, characterID uuid.UUID, discordUserID string, limit int) ([]time.Time, error)
 }
 
 // FromStorage adapts the real store: every read is the Store's own, except
@@ -186,7 +186,7 @@ func Handler(store Store, llm TextCaller, log *slog.Logger) jobs.HandlerFunc {
 		}
 		lines = dropStandIn(lines)
 
-		run := &run{store: store, llm: llm, campaign: campaign, sessionID: sess.ID, lines: lines}
+		run := &run{store: store, llm: llm, log: log, campaign: campaign, sessionID: sess.ID, lines: lines}
 		written := 0
 		// One Character's failure must not cost the others their entry: the
 		// Characters come in a fixed order, so returning at the first error would
@@ -243,6 +243,7 @@ func dropStandIn(lines []storage.JournalLine) []storage.JournalLine {
 type run struct {
 	store     Store
 	llm       TextCaller
+	log       *slog.Logger
 	campaign  storage.Campaign
 	sessionID uuid.UUID
 	lines     []storage.JournalLine
@@ -253,7 +254,7 @@ type run struct {
 }
 
 // character journals one Character. done reports that an entry was written by
-// this call. Everything a proposal needs is read BEFORE the model call, so a
+// this call; the empty marker a refusal leaves is not one. Everything a proposal needs is read BEFORE the model call, so a
 // database error surfaces before any spend.
 func (r *run) character(ctx context.Context, c storage.Character) (done bool, err error) {
 	own := r.ownLines(c)
@@ -277,11 +278,15 @@ func (r *run) character(ctx context.Context, c storage.Character) (done bool, er
 	text, err := r.llm.CallText(callCtx, r.campaign, feature, r.system(), userPrompt(c, known.echo, r.excerpt(own)), maxTokens)
 	cancel()
 	var out reply
+	refused := llmcall.IsRefusal(err)
 	switch {
-	case llmcall.IsRefusal(err):
+	case refused:
 		// The model declined this excerpt. Asking again gets the same answer and
 		// is billed again, so the session is marked processed with an empty
 		// entry (no proposals) instead of failing the job into its retries.
+		// Nothing will ever look at this pair again: say so.
+		r.log.Warn("journal: model refused, character gets no entry for this session",
+			"voice_session_id", r.sessionID, "campaign_id", r.campaign.ID, "character_id", c.ID, "err", err)
 	case err != nil:
 		return false, err
 	default:
@@ -301,7 +306,7 @@ func (r *run) character(ctx context.Context, c storage.Character) (done bool, er
 	if err != nil {
 		return false, err
 	}
-	return inserted, nil
+	return inserted && !refused, nil
 }
 
 // ownLines returns the indices of the Lines the Character's player spoke. A
@@ -498,23 +503,14 @@ func (r *run) known(ctx context.Context, c storage.Character) (knownFacts, error
 }
 
 // ownFiledAt returns when the current player's latest Journal Entries for the
-// Character were recorded.
+// Character were recorded. An entry with no text counts: a session whose reply
+// held facts only, or an entry since deleted, still filed its proposals.
 func (r *run) ownFiledAt(ctx context.Context, c storage.Character) ([]time.Time, error) {
 	if c.DiscordUserID == "" {
-		// An empty snowflake asks the store for EVERY player's entries.
+		// Nobody plays the Character, so no entry is "the current player's".
 		return nil, nil
 	}
-	entries, err := r.store.ListCharacterJournal(ctx, r.campaign.ID, c.ID, c.DiscordUserID, ownEntryWindow)
-	if err != nil {
-		return nil, err
-	}
-	var at []time.Time
-	for _, e := range entries {
-		if e.DiscordUserID == c.DiscordUserID {
-			at = append(at, e.CreatedAt)
-		}
-	}
-	return at, nil
+	return r.store.CharacterJournalFiledAt(ctx, r.campaign.ID, c.ID, c.DiscordUserID, ownEntryWindow)
 }
 
 // filedForPlayer reports whether a pending journal proposal was filed together

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { PlayerBindForm } from "@/components/PlayerBindForm";
 import type { PlayerBindFields } from "@/components/PlayerBindForm";
-import { invalidateMethodQueries } from "@/lib/queryClient";
+import { invalidateCharacterWrites } from "@/screens/campaign/knowledgeCache";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 
@@ -76,8 +76,10 @@ export function SessionBindAffordance({
 
   const target = characters.find((c) => c.id === targetId) ?? null;
 
-  const invalidateCharacters = () =>
-    invalidateMethodQueries(queryClient, CampaignService.method.listCharacters);
+  // The Character list AND the wiki entries written with it (ADR-0066): the
+  // Session board keeps those entries read, and the Players view would look a
+  // just-bound Character's entry up in that list.
+  const invalidateCharacters = () => invalidateCharacterWrites(queryClient);
 
   const close = () => {
     setOpen(false);
@@ -86,7 +88,7 @@ export function SessionBindAffordance({
 
   const createCharacter = useMutation(CampaignService.method.createCharacter, {
     onSuccess: () => {
-      void invalidateCharacters();
+      invalidateCharacters();
       toast.success(t("session.boundPlayer"));
       close();
     },
@@ -94,7 +96,7 @@ export function SessionBindAffordance({
   });
   const updateCharacter = useMutation(CampaignService.method.updateCharacter, {
     onSuccess: () => {
-      void invalidateCharacters();
+      invalidateCharacters();
       toast.success(t("session.reassignedCharacter"));
       close();
     },

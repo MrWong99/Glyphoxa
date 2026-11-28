@@ -11,6 +11,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -21,8 +22,8 @@ import (
 // Manager over the REAL [Run] with only Discord replaced.
 
 // TestCycles is the voice loop with Discord taken out: every connect cycle that
-// [Run] starts builds its Conversation through the real [buildCycle] and
-// registers its reactors on the session's bus, but joins no voice channel.
+// [Run] starts gets its Conversation from the real [serveJoined], the call site
+// production serves from, and registers its reactors on the session's bus, but joins no voice channel.
 type TestCycles struct {
 	synth tts.Synthesizer
 	up    chan *TestCycle
@@ -50,22 +51,19 @@ func ServeCyclesWithoutDiscord(t *testing.T, provider llm.Provider, synth tts.Sy
 }
 
 func (tc *TestCycles) serve(ctx context.Context, cfg Config, _, _ snowflake.ID, log *slog.Logger, connected func(), _ *sessionOnce) error {
-	conv, roster, release, err := buildCycle(cfg.Bus, log, cfg, tc.synth, &fakeCyclePump{}, nil)
-	if err != nil {
-		return err
-	}
-	defer release()
-	defer conv.Register(ctx)()
-	connected()
+	return serveJoined(cfg.Bus, log, cfg, tc.synth, &fakeCyclePump{}, nil, func(conv *orchestrator.Conversation, roster *Roster) error {
+		defer conv.Register(ctx)()
+		connected()
 
-	cycle := &TestCycle{bus: cfg.Bus, roster: roster, drop: make(chan struct{})}
-	tc.up <- cycle
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-cycle.drop:
-		return errors.New("wirenpc test: voice connection dropped")
-	}
+		cycle := &TestCycle{bus: cfg.Bus, roster: roster, drop: make(chan struct{})}
+		tc.up <- cycle
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-cycle.drop:
+			return errors.New("wirenpc test: voice connection dropped")
+		}
+	})
 }
 
 // Next waits for the next connect cycle to be up.

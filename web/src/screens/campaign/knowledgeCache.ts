@@ -75,6 +75,23 @@ export function invalidateKnowledgeReads(queryClient: QueryClient): void {
 }
 
 /**
+ * invalidateCharacterWrites drops what creating, renaming, rebinding or deleting
+ * a Character changes.
+ *
+ * A Character and its wiki entry are written together (ADR-0066): creating a
+ * Character creates the entry, renaming renames it, deleting deletes or unlinks
+ * it. So the reads of the Knowledge Graph go with the Character list —
+ * otherwise the Stand-in fieldset looks a new Character's entry up in a list
+ * from before it existed and reports that the profile "couldn't be loaded", and
+ * the wiki keeps the old name or a deleted entry. Two surfaces write Characters
+ * (the Players view and the Session screen's bind affordance); both call this.
+ */
+export function invalidateCharacterWrites(queryClient: QueryClient): void {
+  // listCharacters is one of the reads invalidateKnowledgeReads drops.
+  invalidateKnowledgeReads(queryClient);
+}
+
+/**
  * invalidateProposalReview drops everything a reviewed Knowledge Proposal changes:
  * the pending queue itself, plus every read of the KG the approved write lands in.
  *

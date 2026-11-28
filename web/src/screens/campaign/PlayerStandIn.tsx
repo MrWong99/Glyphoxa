@@ -137,6 +137,14 @@ export function PlayerStandIn({
     setSeenConsent(character.standinConsent);
     setConsentDraft(null);
   }
+  // Withdrawing is always the GM's to do; giving is theirs only for a player
+  // with no account, or for the Character they play themselves (isOwn).
+  const consentLocked = character.playerHasAccount && !character.isOwn && !character.standinConsent;
+  // The lock can turn on under an unsaved "on" (the player signed in, or the
+  // Character was rebound to an account holder). A locked switch cannot be
+  // flipped back, and the server refuses the whole save over that consent —
+  // the voice with it — so the draft goes.
+  if (consentLocked && consentDraft !== null) setConsentDraft(null);
   const voice = voiceDraft ?? character.standinVoice;
   const consent = consentDraft ?? character.standinConsent;
 
@@ -169,9 +177,6 @@ export function PlayerStandIn({
   };
 
   const blockers = standInBlockers(character);
-  // Withdrawing is always the GM's to do; giving is theirs only for a player
-  // with no account, or for the Character they play themselves (isOwn).
-  const consentLocked = character.playerHasAccount && !character.isOwn && !character.standinConsent;
   // The player decides — under My character, which exists only for someone the
   // campaign is shared with. Having an account is not that (they may have
   // signed up for a table of their own), and binding a Character shares

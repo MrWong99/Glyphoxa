@@ -394,3 +394,58 @@ func TestSSE_FreshAttachSkipsStandInHistory(t *testing.T) {
 		t.Errorf("a reconnect replayed %d stand-in frames, want all 3 it missed", seen)
 	}
 }
+
+// TestSSE_QueryCursorReplaysMissedStandInFrames (ADR-0066): an EventSource the
+// page re-creates sends no Last-Event-ID header, so the client names its cursor
+// as ?last_event_id=. Such an attach is a reconnect, not a fresh one: it gets
+// the stand-in announcements after the cursor — the step-back it missed while
+// the connection was down — and nothing at or before it.
+func TestSSE_QueryCursorReplaysMissedStandInFrames(t *testing.T) {
+	bus := voiceevent.NewBus()
+	fs := &fakeSessions{id: uuid.New(), active: true}
+	relay := transcript.NewRelay(fwd(t, bus, fs), fs, nil, nil)
+	srv := httptest.NewServer(mux(relay))
+	defer srv.Close()
+	id := fs.id.String()
+
+	bus.Publish(voiceevent.StandInChanged{At: time.Now(), CharacterID: "c1", Name: "Kira", Active: true, Reason: voiceevent.StandInReasonGM})
+	bus.Publish(voiceevent.STTFinal{At: time.Now(), Text: "seen", TurnID: "t1"})
+	seen := relay.Frames(id, 0)
+	cursor := seen[len(seen)-1].Seq
+	// The connection is down while the Stand-in steps back.
+	bus.Publish(voiceevent.StandInChanged{At: time.Now(), CharacterID: "c1", Name: "Kira", Active: false, Reason: voiceevent.StandInReasonPlayerSpoke})
+	missed := relay.Frames(id, cursor)
+	if len(missed) != 1 || missed[0].Event != "standin" {
+		t.Fatalf("frames after the cursor = %+v, want the one stand-in frame", missed)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		srv.URL+"/api/v1/sessions/"+id+"/events?last_event_id="+strconv.FormatUint(cursor, 10), nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	select {
+	case f, ok := <-readFrames(resp.Body):
+		if !ok {
+			t.Fatal("stream ended")
+		}
+		if f.event != "standin" || f.id != missed[0].Seq {
+			t.Errorf("first frame = %q id %d, want the missed stand-in frame (id %d)", f.event, f.id, missed[0].Seq)
+		}
+		if !strings.Contains(f.data, `"player_spoke"`) {
+			t.Errorf("replayed frame = %s, want the step-back with its reason", f.data)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no frame within 2s: the missed stand-in frame was not replayed")
+	}
+}

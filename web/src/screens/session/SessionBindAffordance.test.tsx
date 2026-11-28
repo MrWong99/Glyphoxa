@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { createRouterTransport } from "@connectrpc/connect";
+import { useQuery } from "@connectrpc/connect-query";
 import { create } from "@bufbuild/protobuf";
 
 import {
@@ -12,6 +13,7 @@ import {
   CreateCharacterResponseSchema,
   UpdateCharacterResponseSchema,
   ListDiscordVoiceMembersResponseSchema,
+  ListNodesResponseSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
@@ -32,11 +34,16 @@ function mockTransport() {
   const created: { name: string; discordUserId: string }[] = [];
   const reassigned: { id: string; discordUserId: string }[] = [];
   let nextId = 2;
+  let nodeReads = 0;
 
   const transport = createRouterTransport(({ service }) => {
     service(CampaignService, {
       listCharacters: () => create(ListCharactersResponseSchema, { characters }),
       listDiscordVoiceMembers: () => create(ListDiscordVoiceMembersResponseSchema, { members }),
+      listNodes: () => {
+        nodeReads++;
+        return create(ListNodesResponseSchema, { nodes: [] });
+      },
       createCharacter: (req) => {
         created.push({ name: req.name, discordUserId: req.discordUserId });
         const character = create(CharacterSchema, {
@@ -68,13 +75,20 @@ function mockTransport() {
       },
     });
   });
-  return { transport, sessionControlCalls, created, reassigned };
+  return { transport, sessionControlCalls, created, reassigned, nodeReads: () => nodeReads };
+}
+
+// The Session board keeps the wiki entries read (and fresh) next to the affordance.
+function EntriesReader() {
+  useQuery(CampaignService.method.listNodes, {});
+  return null;
 }
 
 function renderAffordance() {
   const ctx = mockTransport();
   render(
     <Providers transport={ctx.transport} queryClient={makeQueryClient()}>
+      <EntriesReader />
       <SessionBindAffordance />
     </Providers>,
   );
@@ -119,5 +133,34 @@ describe("SessionBindAffordance", () => {
     // Reassign is an UPDATE, never a create, and never restarts the session.
     expect(created).toEqual([]);
     expect(sessionControlCalls).toEqual([]);
+  });
+
+  // A Character and its wiki entry are written together (ADR-0066): a bind from
+  // here creates or renames the entry too, so a fresh entry list is stale.
+  it("re-reads the wiki entries after creating a Character: its entry was created with it", async () => {
+    const { created, nodeReads } = renderAffordance();
+    await waitFor(() => expect(nodeReads()).toBe(1));
+
+    fireEvent.click(screen.getByTestId("bind-player-open"));
+    fireEvent.change(await screen.findByLabelText("Character name"), { target: { value: "Borin" } });
+    fireEvent.change(screen.getByLabelText("Discord user ID"), { target: { value: "222222222222222222" } });
+    fireEvent.click(screen.getByRole("button", { name: /create & link/i }));
+
+    await waitFor(() => expect(created).toHaveLength(1));
+    await waitFor(() => expect(nodeReads()).toBe(2));
+  });
+
+  it("re-reads the wiki entries after reassigning a Character: a rename renames its entry", async () => {
+    const { reassigned, nodeReads } = renderAffordance();
+    await waitFor(() => expect(nodeReads()).toBe(1));
+
+    fireEvent.click(screen.getByTestId("bind-player-open"));
+    fireEvent.keyDown(await screen.findByRole("combobox", { name: "Character" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "Aravel" }));
+    fireEvent.change(await screen.findByLabelText("Discord user ID"), { target: { value: "999999999999999999" } });
+    fireEvent.click(screen.getByRole("button", { name: /reassign/i }));
+
+    await waitFor(() => expect(reassigned).toHaveLength(1));
+    await waitFor(() => expect(nodeReads()).toBe(2));
   });
 });

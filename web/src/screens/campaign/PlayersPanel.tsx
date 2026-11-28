@@ -18,10 +18,9 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { useDirtyGuard } from "@/components/ui/useDirtyGuard";
 import { PlayerBindForm } from "@/components/PlayerBindForm";
 import type { PlayerBindFields } from "@/components/PlayerBindForm";
-import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
-import { invalidateKnowledgeReads } from "./knowledgeCache";
+import { invalidateCharacterWrites } from "./knowledgeCache";
 import { PlayerStandIn, StandInChip } from "./PlayerStandIn";
 
 import "./players.css";
@@ -81,20 +80,12 @@ export function PlayersPanel() {
   const [confirmDelete, setConfirmDelete] = useState<Character | null>(null);
   const editing = characters.find((c) => c.id === editingId) ?? null;
 
-  // A Character and its wiki entry are written together (ADR-0066): creating a
-  // Character creates the entry, renaming renames it, deleting deletes or
-  // unlinks it. So every one of these also drops the reads of the Knowledge
-  // Graph — otherwise the Stand-in fieldset looks a new Character's entry up in
-  // a list from before it existed and reports that the profile "couldn't be
-  // loaded", and the wiki keeps the old name or a deleted entry.
-  const invalidateCharacters = () => {
-    invalidateKnowledgeReads(queryClient);
-    return invalidateMethodQueries(queryClient, CampaignService.method.listCharacters);
-  };
+  // The Character list AND the wiki entries written with it (ADR-0066).
+  const invalidateCharacters = () => invalidateCharacterWrites(queryClient);
 
   const createCharacter = useMutation(CampaignService.method.createCharacter, {
     onSuccess: (res) => {
-      void invalidateCharacters();
+      invalidateCharacters();
       setCreating(null);
       // The new Character's editor must not open wearing the previous one's
       // "Saved" / "Couldn't save" line (see show below).
@@ -103,12 +94,12 @@ export function PlayersPanel() {
     },
   });
   const updateCharacter = useMutation(CampaignService.method.updateCharacter, {
-    onSuccess: () => void invalidateCharacters(),
+    onSuccess: () => invalidateCharacters(),
   });
   const deleteCharacter = useMutation(CampaignService.method.deleteCharacter, {
     onSuccess: () => {
       setEditingId(null);
-      void invalidateCharacters();
+      invalidateCharacters();
     },
     // The confirm dialog closes on confirm, so a rejected delete needs its own
     // voice (ADR-0017: sonner) — silence here reads as a completed delete.

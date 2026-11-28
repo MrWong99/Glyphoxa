@@ -4,5 +4,6 @@ package journal
 const (
 	ExcerptCap          = excerptCap
 	EchoCap             = echoCap
+	EchoLineRunes       = echoLineRunes
 	PerCharacterTimeout = perCharacterTimeout
 )

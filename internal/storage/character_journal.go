@@ -150,6 +150,31 @@ func (s *Store) ListCharacterJournal(ctx context.Context, campaignID, characterI
 	return collectCharacterJournal(rows)
 }
 
+// CharacterJournalFiledAt returns when the Journal Entries written from one
+// player's speech for a Character were recorded, newest first, at most limit of
+// them. Unlike [Store.ListCharacterJournal] it INCLUDES the all-empty rows: the
+// journal job matches a pending proposal to the entry it was filed with by this
+// time, and that entry may carry no text (the model gave facts only) or have
+// been deleted, which blanks it. It returns times and nothing a person reads.
+func (s *Store) CharacterJournalFiledAt(ctx context.Context, campaignID, characterID uuid.UUID, discordUserID string, limit int) ([]time.Time, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("storage: character journal filed at: limit must be > 0, got %d", limit)
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT created_at FROM character_journal
+		  WHERE campaign_id = $1 AND character_id = $2 AND discord_user_id = $3
+		  ORDER BY created_at DESC, id
+		  LIMIT $4`, campaignID, characterID, discordUserID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: journal filing times of character %s: %w", characterID, err)
+	}
+	at, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return nil, fmt.Errorf("storage: journal filing times of character %s: %w", characterID, err)
+	}
+	return at, nil
+}
+
 // ListCampaignJournal returns every Journal Entry of a Campaign, oldest session
 // first, INCLUDING the all-empty rows — the deterministic read the Campaign
 // Bundle exporter serialises.

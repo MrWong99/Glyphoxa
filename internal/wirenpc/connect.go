@@ -285,14 +285,33 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// TextSink is set on butler-role specs only inside rosterDepsForLive.
 	textPoster := newVoiceChannelPoster(client, channel)
 
-	// The Conversation comes with its roster already following the session's
-	// mutes and Stand-ins ([buildCycle]); release undoes all of it at cycle end.
-	conv, _, release, err := buildCycle(bus, log, cfg, teeSynth, pump, textPoster)
+	// Everything above is the Discord side of the cycle; from here on it serves
+	// the Conversation [serveJoined] hands it.
+	return serveJoined(bus, log, cfg, teeSynth, pump, textPoster, func(conv *orchestrator.Conversation, _ *Roster) error {
+		return servePipeline(cycleCtx, cfg, bus, log, client, channel, disclosed, conv, cdc, sess)
+	})
+}
+
+// serveJoined is the half of a connect cycle that does not care how the cycle
+// got its voice connection: it builds the Conversation — with its roster already
+// following the session's mutes and Stand-ins ([buildCycle]) — hands it to serve,
+// and undoes the wiring when serve returns. It is the ONE place a cycle gets its
+// Conversation from: [connectAndServe] calls it once Discord is joined, and the
+// Discord-less cycle of the end-to-end tests (TestCycles) calls it too, so what
+// those tests prove about a cycle's roster is proven about this call site.
+func serveJoined(bus *voiceevent.Bus, log *slog.Logger, cfg Config, synth tts.Synthesizer, pump playbackPump, textPoster func(ctx context.Context, text string) error, serve func(conv *orchestrator.Conversation, roster *Roster) error) error {
+	conv, roster, release, err := buildCycle(bus, log, cfg, synth, pump, textPoster)
 	if err != nil {
 		return err
 	}
 	defer release()
+	return serve(conv, roster)
+}
 
+// servePipeline is the Discord side of serving a built Conversation: the tape
+// consent wiring, the session-start disclosure, the highlight detector and the
+// inbound pipeline, which runs until the cycle ends.
+func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, log *slog.Logger, client *bot.Client, channel snowflake.ID, disclosed *sessionOnce, conv *orchestrator.Conversation, cdc *codec.Codec, sess *gxvoice.Session) error {
 	// Rollover-tape consent (#306, ADR-0051): reseed the tape from the durable
 	// consent rows at cycle start and reconcile on every (campaign-filtered)
 	// TapeConsentChanged. A nil Tape (campaign not armed) makes it inert. The
@@ -351,7 +370,7 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 // in it; a cycle that served on that roster as-is would be wrong in ways nothing
 // else shows — a Stand-in announced in the channel, recorded in the read model,
 // shown as live in the web app, and never answering. So the two are one step,
-// and the connect cycle has no other way to obtain a Conversation.
+// and [serveJoined] is its only caller outside the tests of this function.
 //
 // release unsubscribes the wiring and then closes the per-cycle VAD session
 // (not the shared Silero engine — see buildConversation; without it each

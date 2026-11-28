@@ -467,3 +467,92 @@ func TestStandInActivationAndWithdrawalSerialize(t *testing.T) {
 		assertWithdrawn(t)
 	})
 }
+
+// TestProxyWritesWaitForAnOpenRebind pins the row lock the proxy rule is judged
+// under ([storage.Store.SetCharacterStandIn], [storage.Store.SetCharacterProfile]):
+// a GM's write that starts while a rebind is still uncommitted must WAIT for it
+// and then be judged on the new binding. The GM plays the Character when the
+// write starts, so a rule read without the lock would call it the GM's own and
+// let a consent, or a Profile, land in the new player's name.
+func TestProxyWritesWaitForAnOpenRebind(t *testing.T) {
+	w := newPCWorld(t)
+	ctx := context.Background()
+	const gm, player = "999999999999999999", "111111111111111111"
+	w.account(t, gm)
+	w.account(t, player)
+
+	// duringRebind holds the rebind gm -> player open in a transaction, starts
+	// write and releases the rebind once write is waiting (or has overtaken it).
+	duringRebind := func(t *testing.T, c storage.Character, write func() error) error {
+		t.Helper()
+		held, release := make(chan struct{}), make(chan struct{})
+		rebindDone, writeDone := make(chan error, 1), make(chan error, 1)
+		go func() {
+			rebindDone <- w.st.InTx(ctx, func(tx *storage.Store) error {
+				_, err := tx.UpdateCharacter(ctx, storage.CharacterUpdate{
+					ID: c.ID, CampaignID: w.campaign, Name: c.Name, DiscordUserID: player,
+				})
+				close(held)
+				if err != nil {
+					return err
+				}
+				<-release
+				return nil
+			})
+		}()
+		<-held
+		go func() { writeDone <- write() }()
+		var err error
+		select {
+		case err = <-writeDone:
+			t.Error("the write finished while the rebind was still open")
+			close(release)
+		case <-time.After(750 * time.Millisecond):
+			close(release)
+			err = <-writeDone
+		}
+		if rerr := <-rebindDone; rerr != nil {
+			t.Fatalf("rebind: %v", rerr)
+		}
+		return err
+	}
+
+	t.Run("consent", func(t *testing.T) {
+		c := w.pc(t, "Kira", gm)
+		yes := true
+		err := duringRebind(t, c, func() error {
+			_, err := w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
+				CampaignID: w.campaign, ID: c.ID, Consent: &yes, CallerDiscordUserID: gm,
+			})
+			return err
+		})
+		if !errors.Is(err, storage.ErrStandInConsentPlayerOwned) {
+			t.Errorf("GM's yes across the rebind: err = %v, want ErrStandInConsentPlayerOwned", err)
+		}
+		got := w.get(t, c.ID)
+		if got.DiscordUserID != player {
+			t.Fatalf("bound to %q, want the new player", got.DiscordUserID)
+		}
+		if got.StandInConsent || got.StandInConsentBy != "" || got.StandInAllowed() {
+			t.Errorf("consent=%v by=%q allowed=%v on the new player's Character, want none",
+				got.StandInConsent, got.StandInConsentBy, got.StandInAllowed())
+		}
+	})
+	t.Run("profile", func(t *testing.T) {
+		// The first sub-test left the player bound to Kira; free them for Borin.
+		if _, err := w.pool.Exec(ctx, `DELETE FROM character WHERE campaign_id = $1`, w.campaign); err != nil {
+			t.Fatalf("clear characters: %v", err)
+		}
+		c := w.pc(t, "Borin", gm)
+		err := duringRebind(t, c, func() error {
+			_, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "GM text", gm)
+			return err
+		})
+		if !errors.Is(err, storage.ErrCharacterProfilePlayerOwned) {
+			t.Errorf("GM's Profile across the rebind: err = %v, want ErrCharacterProfilePlayerOwned", err)
+		}
+		if body, _, err := w.st.CharacterProfileBody(ctx, w.campaign, c.ID); err != nil || body != "" {
+			t.Errorf("Profile after the refusal = (%q, %v), want empty: it was written in the new player's name", body, err)
+		}
+	})
+}

@@ -131,9 +131,10 @@ func (h *standInHarness) parkNotice(text string) (parked <-chan struct{}, releas
 
 // TestStandIn_StepBackDoesNotWaitBehindAnotherOpsIO pins the roster drop and the
 // floor cut against the OTHER Stand-in ops of the session: while one op is inside
-// a slow Discord post, a second Stand-in's player speaking, its withdrawal, and
-// the GM switching a third one off must each publish their deactivation at once.
-// The event is the only trigger of the roster reconcile and the floor cut.
+// a slow Discord post, a second Stand-in's player speaking and the GM switching a
+// third one off must each publish their deactivation at once. The event is the
+// only trigger of the roster reconcile and the floor cut. (A withdrawal:
+// [TestStandIn_WithdrawalDoesNotWaitBehindAnotherOpsIO].)
 func TestStandIn_StepBackDoesNotWaitBehindAnotherOpsIO(t *testing.T) {
 	h := newStandInHarness(t, nil)
 	kira, finn, mira, vex := h.character("Kira", nil), h.character("Finn", nil), h.character("Mira", nil), h.character("Vex", nil)
@@ -396,5 +397,261 @@ func TestSetStandIn_NoticeSaysWhoseConsentItIs(t *testing.T) {
 	}
 	if want[0] == standin.NoticeOnFor("Kira", true) {
 		t.Fatal("the two notices do not differ; the test proves nothing")
+	}
+}
+
+// deactivated reports whether a deactivation of id for reason has been published.
+func (h *standInHarness) deactivated(id uuid.UUID, reason string) func() bool {
+	return func() bool {
+		for _, e := range h.seen() {
+			if !e.Active && e.CharacterID == id.String() && e.Reason == reason {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// queueRedundantOn sets up the overtaken switch-on: Kira and Finn are live, Finn's
+// switch-off is parked inside its step-back notice (so it holds the Stand-in op
+// lock), and a second "on" for the already live Kira is queued behind it. It
+// returns Kira, the queued op's result and the func releasing the parked notice.
+func queueRedundantOn(t *testing.T, h *standInHarness) (kira storage.Character, on <-chan error, release func()) {
+	t.Helper()
+	kira, finn := h.character("Kira", nil), h.character("Finn", nil)
+	h.mustActivate(kira)
+	h.mustActivate(finn)
+	parked, release := h.parkNotice(standin.NoticeOff("Finn", voiceevent.StandInReasonGM))
+	go func() { _, _ = h.set(finn.ID, false) }()
+	<-parked
+
+	done := make(chan error, 1)
+	go func() { _, err := h.set(kira.ID, true); done <- err }() // changes nothing: Kira is live
+	time.Sleep(50 * time.Millisecond)                           // queued behind Finn's op
+	return kira, done, release
+}
+
+// assertSteppedBackForGood: after the overtaken "on" has run, Kira is off, her
+// row is gone, she was announced once, and nothing was reported as withdrawn.
+func assertSteppedBackForGood(t *testing.T, h *standInHarness, kira storage.Character, on <-chan error) {
+	t.Helper()
+	select {
+	case err := <-on:
+		if err != nil {
+			t.Fatalf("the overtaken switch-on: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the queued switch-on never returned")
+	}
+	waitFor(t, 2*time.Second, func() bool { return !h.si.hasRow(kira.ID) })
+	time.Sleep(100 * time.Millisecond) // 20 reconcile intervals
+	if slices.Contains(h.activeIDs(), kira.ID.String()) {
+		t.Fatalf("active = %v: the stand-in came back on after it stepped back", h.activeIDs())
+	}
+	if h.si.hasRow(kira.ID) {
+		t.Fatal("the stepped-back stand-in has a row again")
+	}
+	announced := 0
+	for _, text := range h.notes.posted() {
+		if text == standin.NoticeOn("Kira") {
+			announced++
+		}
+	}
+	if announced != 1 {
+		t.Fatalf("Kira was announced %d times, want once: %q", announced, h.notes.posted())
+	}
+	for _, e := range h.seen() {
+		if e.Reason == voiceevent.StandInReasonWithdrawn {
+			t.Fatalf("a withdrawal that never happened was reported: %+v", e)
+		}
+	}
+}
+
+// TestSetStandIn_OffAfterAQueuedRedundantOnWins: a switch-on that changed nothing
+// when the GM issued it (the Stand-in was live) must not turn into an activation
+// because it waited behind another op while a LATER switch-off took the Stand-in
+// down. The GM's last word was "off".
+func TestSetStandIn_OffAfterAQueuedRedundantOnWins(t *testing.T) {
+	h := newStandInHarness(t, nil)
+	kira, on, release := queueRedundantOn(t, h)
+
+	off := make(chan []string, 1)
+	go func() { ids, _ := h.set(kira.ID, false); off <- ids }() // issued strictly later
+	waitFor(t, 2*time.Second, h.deactivated(kira.ID, voiceevent.StandInReasonGM))
+	release()
+
+	assertSteppedBackForGood(t, h, kira, on)
+	select {
+	case ids := <-off:
+		if slices.Contains(ids, kira.ID.String()) {
+			t.Fatalf("the switch-off answered with %v: the stand-in it switched off is in it", ids)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the switch-off never returned")
+	}
+}
+
+// TestSetStandIn_PlayerSpeakingAfterAQueuedRedundantOnWins is the same race with
+// the player's first word instead of the GM's switch-off: the AI must not start
+// voicing a player who is back.
+func TestSetStandIn_PlayerSpeakingAfterAQueuedRedundantOnWins(t *testing.T) {
+	h := newStandInHarness(t, nil)
+	kira, on, release := queueRedundantOn(t, h)
+
+	now := time.Now()
+	h.mgr.PublishToCampaign(h.campaign, voiceevent.STTFinal{At: now, SpeechEndAt: now, SpeakerID: "player-Kira", Text: "I'm back"})
+	waitFor(t, 2*time.Second, h.deactivated(kira.ID, voiceevent.StandInReasonPlayerSpoke))
+	release()
+
+	assertSteppedBackForGood(t, h, kira, on)
+	waitFor(t, 2*time.Second, func() bool {
+		return slices.Contains(h.notes.posted(), standin.NoticeOff("Kira", voiceevent.StandInReasonPlayerSpoke))
+	})
+}
+
+// TestStandIn_WithdrawalDoesNotWaitBehindAnotherOpsIO: the reconcile pass that
+// finds a Stand-in's row gone takes it out of the roster without waiting for the
+// Stand-in op lock, so a withdrawal is not held up by another op's Discord post.
+func TestStandIn_WithdrawalDoesNotWaitBehindAnotherOpsIO(t *testing.T) {
+	h := newStandInHarness(t, nil)
+	finn, vex := h.character("Finn", nil), h.character("Vex", nil)
+	h.mustActivate(finn)
+	h.mustActivate(vex)
+	parked, release := h.parkNotice(standin.NoticeOff("Finn", voiceevent.StandInReasonGM))
+	finnOff := make(chan error, 1)
+	go func() { _, err := h.set(finn.ID, false); finnOff <- err }()
+	<-parked
+
+	// Consent is withdrawn elsewhere: storage deletes the row.
+	h.si.with(func(f *standInFake) { delete(f.rows, vex.ID) })
+	waitFor(t, time.Second, h.deactivated(vex.ID, voiceevent.StandInReasonWithdrawn)) // 200 reconcile intervals
+	if got := h.activeIDs(); len(got) != 0 {
+		t.Fatalf("active while Finn's notice is still in flight = %v, want none", got)
+	}
+	select {
+	case err := <-finnOff:
+		t.Fatalf("Finn's op returned (%v) before its notice was released: the test parked nothing", err)
+	default:
+	}
+
+	release()
+	// The slow part still runs once the lock is free.
+	waitFor(t, 2*time.Second, func() bool {
+		return slices.Contains(h.notes.posted(), standin.NoticeOff("Vex", voiceevent.StandInReasonWithdrawn))
+	})
+}
+
+// TestStandIn_LapsedConsentRemovesTheOnlyStandInsRow: when the Stand-in whose
+// consent lapsed is the only one, no later reconcile pass reads the rows — the
+// pass that steps it back must delete its row itself.
+func TestStandIn_LapsedConsentRemovesTheOnlyStandInsRow(t *testing.T) {
+	h := newStandInHarness(t, nil)
+	kira := h.character("Kira", func(c *storage.Character) { c.StandInConsentBy = storage.StandInConsentByGM })
+	h.mustActivate(kira)
+
+	h.editCharacter(kira.ID, func(c *storage.Character) { c.PlayerHasAccount = true })
+	waitFor(t, 2*time.Second, h.deactivated(kira.ID, voiceevent.StandInReasonWithdrawn))
+	time.Sleep(100 * time.Millisecond) // 20 reconcile intervals
+	if got := h.activeIDs(); len(got) != 0 {
+		t.Fatalf("active = %v, want the lapsed stand-in gone", got)
+	}
+	if h.si.hasRow(kira.ID) {
+		t.Fatal("the lapsed stand-in kept its row")
+	}
+	if n := h.si.deleteCount(kira.ID); n != 1 {
+		t.Fatalf("row deletes = %d, want exactly one, from the pass that stepped it back", n)
+	}
+}
+
+// TestStandIn_CharacterGoneWithItsRowLeftStepsBack: a live Stand-in whose
+// Character can no longer be read (deleted) has no consent behind it, even when
+// its row is still there — in the database the delete cascades to the row, but
+// the consent re-read must not depend on that.
+func TestStandIn_CharacterGoneWithItsRowLeftStepsBack(t *testing.T) {
+	h := newStandInHarness(t, nil)
+	kira := h.character("Kira", nil)
+	h.mustActivate(kira)
+
+	h.si.with(func(f *standInFake) { delete(f.chars, kira.ID) })
+	waitFor(t, 2*time.Second, h.deactivated(kira.ID, voiceevent.StandInReasonWithdrawn))
+	waitFor(t, 2*time.Second, func() bool { return !h.si.hasRow(kira.ID) })
+	if got := h.activeIDs(); len(got) != 0 {
+		t.Fatalf("active = %v, want the stand-in of the deleted Character gone", got)
+	}
+}
+
+// TestStandIn_SparedStandInKeepsItsRow pins the second half of a deactivation
+// that dropped nothing because the Stand-in it finds is not the one it was
+// decided for (it was switched back on since): the row and the "on" notice are
+// that activation's. Deleting the row would have the reconcile watch report a
+// withdrawal that never happened and take a live Stand-in down.
+func TestStandIn_SparedStandInKeepsItsRow(t *testing.T) {
+	h := newStandInHarness(t, nil)
+	kira := h.character("Kira", nil)
+	h.mustActivate(kira)
+
+	notThisOne := func(wirenpc.StandIn) bool { return false }
+	h.mgr.DeactivateStandInForTest(h.tenant, kira.ID, voiceevent.StandInReasonPlayerSpoke, notThisOne)
+
+	time.Sleep(100 * time.Millisecond) // 20 reconcile intervals
+	if !slices.Equal(h.activeIDs(), sortedIDs(kira.ID)) {
+		t.Fatalf("active = %v, want the spared stand-in still live", h.activeIDs())
+	}
+	if !h.si.hasRow(kira.ID) || h.si.deleteCount(kira.ID) != 0 {
+		t.Fatalf("row present = %v after %d deletes, want the spared stand-in's row untouched",
+			h.si.hasRow(kira.ID), h.si.deleteCount(kira.ID))
+	}
+	if got := h.notes.posted(); !slices.Equal(got, []string{standin.NoticeOn("Kira")}) {
+		t.Fatalf("notices = %q, want only the activation's", got)
+	}
+	for _, e := range h.seen() {
+		if !e.Active {
+			t.Fatalf("a deactivation was published for the spared stand-in: %+v", e)
+		}
+	}
+}
+
+// TestStandIn_ReconcileSparesAStandInSwitchedBackOnDuringItsRead: the reconcile
+// pass decides without the Stand-in op lock, so a switch-off and a new switch-on
+// can both land between its snapshot of the set and its drop. The row it missed
+// was the OLD Stand-in's; the new one has its own and must stay.
+func TestStandIn_ReconcileSparesAStandInSwitchedBackOnDuringItsRead(t *testing.T) {
+	h := newStandInHarness(t, nil)
+	kira := h.character("Kira", nil)
+	h.mustActivate(kira)
+
+	var once sync.Once
+	raced := make(chan struct{})
+	h.si.with(func(f *standInFake) {
+		armed := false
+		f.onIDs = func(read bool) {
+			if !read {
+				once.Do(func() {
+					armed = true
+					if _, err := h.set(kira.ID, false); err != nil { // the read finds no row
+						t.Errorf("switch off: %v", err)
+					}
+				})
+				return
+			}
+			if armed {
+				armed = false
+				if _, err := h.set(kira.ID, true); err != nil { // live again before the pass acts
+					t.Errorf("switch back on: %v", err)
+				}
+				close(raced)
+			}
+		}
+	})
+	<-raced
+	time.Sleep(100 * time.Millisecond) // 20 reconcile intervals
+
+	if !slices.Equal(h.activeIDs(), sortedIDs(kira.ID)) || !h.si.hasRow(kira.ID) {
+		t.Fatalf("active = %v, row = %v: the stand-in switched back on was taken down", h.activeIDs(), h.si.hasRow(kira.ID))
+	}
+	for _, e := range h.seen() {
+		if e.Reason == voiceevent.StandInReasonWithdrawn {
+			t.Fatalf("a withdrawal that never happened was reported: %+v", e)
+		}
 	}
 }

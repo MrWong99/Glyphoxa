@@ -7,11 +7,12 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 )
 
 // directiveHeading is the section the agent puts a real /direct note under, in
 // the same system message the facts land in (agent.directiveBlock).
-const directiveHeading = "## Private direction from your GM"
+const directiveHeading = "## " + agent.DirectiveHeading
 
 // TestFactsFencesPersonWrittenText: the Player Profile, the notes on the entry
 // and the Journal Entries are written by people (or by a model from what people

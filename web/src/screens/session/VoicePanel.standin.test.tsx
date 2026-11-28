@@ -121,11 +121,9 @@ async function stream() {
 }
 
 // A frame as the relay sends it: with the SSE `id:` the browser reports as
-// lastEventId. MockEventSource.emit carries none, so this reaches past it.
+// lastEventId.
 function emitWithId(es: MockEventSource, id: number, data: unknown) {
-  const listeners = (es as unknown as { listeners: Record<string, ((e: MessageEvent) => void)[]> }).listeners;
-  const e = { data: JSON.stringify(data), lastEventId: String(id) } as MessageEvent;
-  (listeners["standin"] ?? []).forEach((cb) => cb(e));
+  es.emit("standin", data, id);
 }
 
 const reasonError = (reason: string) =>
@@ -357,8 +355,10 @@ describe("VoicePanel stand-ins (ADR-0066)", () => {
     await waitFor(() => expect(switchOf("Kira")).toBeChecked());
     expect(toast).toHaveBeenCalledTimes(1);
 
-    // The page is opened again: a fresh EventSource has no Last-Event-ID, so
-    // the relay replays its whole ring.
+    // The page is opened again. The fresh attach itself brings no stand-in
+    // frames (the relay holds them back as history) — but the new stream then
+    // reconnects from the last id it saw, which lies below them, and the relay
+    // replays them as missed.
     cleanup();
     vi.mocked(toast).mockClear();
     mount({ active: true, sessionId: "vs-replay", standins: ["kira-1"] });

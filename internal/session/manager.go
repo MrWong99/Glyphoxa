@@ -277,6 +277,11 @@ type activeSession struct {
 	// per Start and gone with the session; the voice_session_standin rows are its
 	// read model for other processes. Guarded by Manager.mu.
 	standIns map[string]wirenpc.StandIn
+	// standInDrops counts, per Character id, how often its Stand-in was taken out
+	// of standIns. A switch-on compares the count from when it was issued with the
+	// one it finds at its turn, so a drop that overtook it wins
+	// ([LiveSession.SetStandIn]). Guarded by Manager.mu.
+	standInDrops map[string]uint64
 	// standInStale records that a read-model row delete failed, so the reconcile
 	// watch keeps reading until the row is gone even with no Stand-in left.
 	// Guarded by Manager.mu.
@@ -327,11 +332,12 @@ type activeSession struct {
 	pubMu sync.Mutex
 
 	// standInMu serializes the SLOW work of THIS session's Stand-in ops — an
-	// activation holds it from its checks through the notice to the event, a
-	// reconcile pass across its reads, a deactivation across its row delete and
-	// notice — so rows and notices never interleave. It is held across database
-	// and Discord round trips, which is why a deactivation's roster drop does not
-	// wait for it: that part runs under standInPubMu alone. Independent of pubMu
+	// activation holds it from its checks through the notice to the event; a
+	// deactivation and a reconcile pass across their row deletes and notices —
+	// so rows and notices never interleave. It is held across database and
+	// Discord round trips, which is why no roster drop waits for it — not the
+	// GM's, not the player's first word, not a withdrawal the reconcile pass
+	// found: that part runs under standInPubMu alone. Independent of pubMu
 	// (a notice post must not hold up a mute). Ordered BEFORE standInPubMu and
 	// Manager.mu.
 	standInMu sync.Mutex
@@ -851,18 +857,19 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	}
 
 	as := &activeSession{
-		campaignID:  campaignID,
-		tenantID:    tenantID,
-		channelID:   channelID,
-		sessionID:   vs.ID,
-		session:     vs,
-		cancel:      cancel,
-		done:        make(chan struct{}),
-		bus:         sessionBus,
-		stopForward: stopForward,
-		muted:       map[string]struct{}{},        // fresh: every new session starts all-unmuted (AC5)
-		directives:  map[string]*directiveState{}, // fresh: no directive survives a session boundary (ADR-0059)
-		standIns:    map[string]wirenpc.StandIn{}, // fresh: a Stand-in lasts one session at most (ADR-0066)
+		campaignID:   campaignID,
+		tenantID:     tenantID,
+		channelID:    channelID,
+		sessionID:    vs.ID,
+		session:      vs,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		bus:          sessionBus,
+		stopForward:  stopForward,
+		muted:        map[string]struct{}{},        // fresh: every new session starts all-unmuted (AC5)
+		directives:   map[string]*directiveState{}, // fresh: no directive survives a session boundary (ADR-0059)
+		standIns:     map[string]wirenpc.StandIn{}, // fresh: a Stand-in lasts one session at most (ADR-0066)
+		standInDrops: map[string]uint64{},
 	}
 
 	// Idle Close (ADR-0061): enroll this session in the Voice Instance's watchdog

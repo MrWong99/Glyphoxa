@@ -270,7 +270,8 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
 - **One Character's failure is its own.** A failed call is logged and the job
   goes on to the next Character; the failures are returned together so the
   runner retries only what is missing. A provider *refusal* is not retried:
-  the session is marked processed for that Character with an empty entry. The
+  the session is marked processed for that Character with an empty entry,
+  logged as a warning and not counted among the entries written. The
   transcript excerpt and the "already known" echo are both size-capped, and
   each call has its own deadline.
 - **Deleting an entry keeps its marker.** The (Character, Voice Session) row
@@ -380,7 +381,10 @@ another Character references.
   retraction is posted best-effort.
   A spurious notice was judged better than a missing one.
 - A withdrawal reaches a live Stand-in within one reconcile interval (five
-  seconds), not instantly.
+  seconds) plus that pass's own reads, not instantly. The pass does not wait
+  for other Stand-in operations to take the Stand-in out of the roster; only
+  its notice and row delete queue behind them, and the next pass starts once
+  those are done.
 - In the split deployment the web learns that a Stand-in stepped back from
   its next session poll, without the reason; the channel notice carries it.
 - A Character name spoken as a topic addresses the Stand-in, exactly as it
