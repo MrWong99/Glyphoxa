@@ -38,6 +38,7 @@ func FuzzRead(f *testing.F) {
 	f.Add("s14.json", mustJSON(f, sceneV14()))
 	f.Add("adv.json", mustJSON(f, adventure()))
 	f.Add("a.yml", []byte("name: Akra\ntype: character\nprototypeToken: {name: Akra}\nsystem: {details: {biography: {value: x}}}\n"))
+	f.Add("a.txt", []byte("name: Akra\ntype: character\nprototypeToken: {name: Akra}\n"))
 	f.Add("journal.db", []byte(`{"_id":"j1","name":"x","content":"y"}`+"\n"+`{"_id":"j1","$$deleted":true}`+"\n"))
 	f.Add("world.json", []byte(`{"title":"t","system":"s"}`))
 	f.Add("w.zip", zipOf(f, entry{"w/j.json", mustJSON(f, journalWithID("j", "J"))}, entry{"../a.png", []byte("x")}))

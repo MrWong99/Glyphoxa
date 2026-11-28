@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // limits is the set of caps one Read runs under. Production uses
@@ -23,9 +22,8 @@ import (
 // able to push the heap past 384 MiB. What Read holds at one time, on top of
 // the upload, is at most the sum of:
 //
-//   - one inflated document (document, 16 MiB), or one parsed YAML document
-//     (some 20 MiB at the caps yaml and yamlNodes), or one database
-//     directory (database, 32 MiB) with its log replayed into a second copy
+//   - one inflated document (document, 16 MiB), or one database directory
+//     (database, 32 MiB) with its log replayed into a second copy
 //     (databaseLog, 8 MiB), its tables' index blocks and one table block the
 //     size of a document;
 //   - everything decoded so far (decoded, 24 MiB by the decoder's estimate);
@@ -54,30 +52,6 @@ type limits struct {
 	directory int64
 	// document caps one JSON document: a file, a NeDB line or a LevelDB value.
 	document int64
-	// yaml and yamlNodes cap one YAML document, by size and by what
-	// [yamlNodeEstimate] makes of it; yamlTotal caps the YAML parsed over the
-	// whole Read. They are far below document and expanded because yaml.v3
-	// allocates up to 330 bytes for a byte of input and takes up to 300 ns
-	// over it, whatever the text is made of (comments are the worst), so
-	// what a parse costs is bounded by how much is parsed and by nothing
-	// else. Measured over the corpus of TestYAMLWorstCases: a document that
-	// passes both of its caps allocates at most 32 MiB, and yamlTotal bytes
-	// take under two seconds. Only `fvtt package unpack --yaml` writes YAML,
-	// one document of kilobytes to a file.
-	//
-	// "Whatever the text is made of" holds for what is parsed, and two parts
-	// of the language are not, because they break it: a %TAG directive makes
-	// yaml.v3 allocate without bound, and aliases make a walk over the
-	// parsed tree one. See yamlRefused and yamlPlain.
-	//
-	// yamlSniffed is the same cap for the loose files that only might be
-	// YAML: text under some other name. They have a budget of their own, a
-	// small one, so that a GM's notes beside an export cannot use up what
-	// the export's documents need.
-	yaml        int64
-	yamlNodes   int
-	yamlTotal   int64
-	yamlSniffed int64
 	// database caps the files of one LevelDB directory, which are held in
 	// memory together; databaseLog caps its write-ahead logs, which are
 	// replayed into a second copy; manifest caps its manifests, every record
@@ -105,10 +79,6 @@ func defaultLimits() limits {
 		entries:     MaxArchiveEntries,
 		directory:   2 << 20,
 		document:    MaxDocumentBytes,
-		yaml:        256 << 10,
-		yamlNodes:   120_000,
-		yamlTotal:   4 << 20,
-		yamlSniffed: 1 << 20,
 		database:    32 << 20,
 		databaseLog: 8 << 20,
 		manifest:    1 << 20,
@@ -138,11 +108,8 @@ type reader struct {
 	unpolled int64
 	pacer    *gcPacer
 
-	// left is what remains of lim.expanded, yamlLeft of lim.yamlTotal and
-	// sniffLeft of lim.yamlSniffed.
-	left      int64
-	yamlLeft  int64
-	sniffLeft int64
+	// left is what remains of lim.expanded.
+	left int64
 	// inflated counts the bytes actually produced by decompressors. Nothing
 	// reads it but the tests, which pin that a bomb is refused before it is
 	// inflated, not after.
@@ -188,8 +155,6 @@ func newReader(lim limits) *reader {
 		ctx:           context.Background(),
 		pacer:         newGCPacer(),
 		left:          lim.expanded,
-		yamlLeft:      lim.yamlTotal,
-		sniffLeft:     lim.yamlSniffed,
 		seen:          map[kind]map[string]int{},
 		manifestDepth: -1,
 		systemVotes:   map[string]int{},
@@ -232,26 +197,30 @@ func readWithContext(ctx context.Context, files []File, lim limits) (*World, err
 	return w, nil
 }
 
-// isYAMLName reports a file that says by its name that it is YAML.
+// isYAMLName reports a file that says by its name that it is YAML: what
+// `fvtt package unpack --yaml` writes instead of the JSON that is the tool's
+// default. lower is the name or path in lower case.
+//
+// YAML is not read. Three rounds of caps did not make yaml.v3's cost
+// a function of the text's size (comments, tag directives, aliases and at
+// last a run of flow openers each broke it), and a format one optional flag
+// of one tool writes is not worth a fourth. A file with this name is never
+// opened, inflated or sniffed: it is counted, in [World.YAMLFiles] and in
+// [World.IgnoredFiles], so that the GM can be told to unpack without --yaml.
 func isYAMLName(lower string) bool {
 	ext := path.Ext(lower)
 	return ext == ".yml" || ext == ".yaml"
 }
 
+// skipYAML counts a file passed over for its YAML name.
+func (r *reader) skipYAML() {
+	r.world.YAMLFiles++
+	r.world.IgnoredFiles++
+}
+
 func (r *reader) readAll(files []File) error {
 	if err := r.poll(); err != nil {
 		return err
-	}
-	// More YAML than one Read parses is refused on the sizes alone, before
-	// anything is read: the loose files here, each archive's in readZip.
-	var declared int64
-	for _, f := range files {
-		if n := int64(len(f.Data)); !isZip(f.Data) && n <= r.lim.yaml && isYAMLName(strings.ToLower(f.Name)) {
-			declared += n
-		}
-	}
-	if declared > r.yamlLeft {
-		return ErrTooLarge
 	}
 	for _, f := range files {
 		var err error
@@ -326,7 +295,8 @@ var nedbCollections = map[string]kind{
 }
 
 // readLoose handles one upload that is not a zip: a document, a world.json, a
-// NeDB file, or (failing all of those) an asset a document may point at.
+// NeDB file, a YAML file (which is counted and not read), or (failing all of
+// those) an asset a document may point at.
 func (r *reader) readLoose(f File) error {
 	if r.entries++; r.entries > r.lim.entries {
 		return ErrTooLarge
@@ -356,14 +326,18 @@ func (r *reader) readLoose(f File) error {
 		}
 		return nil
 	}
-	docLike := ext == ".json" || ext == ".yml" || ext == ".yaml" || ext == ".db"
+	if isYAMLName(base) {
+		r.skipYAML()
+		return nil
+	}
+	docLike := ext == ".json" || ext == ".db"
 	if int64(len(f.Data)) > r.lim.document {
 		if docLike || looksJSON(f.Data) {
 			r.world.IgnoredFiles++
 		}
 		return nil
 	}
-	v, parsed, err := r.parseLoose(f.Data, ext)
+	v, parsed, err := r.parseLoose(f.Data)
 	if err != nil {
 		return err
 	}
@@ -380,26 +354,10 @@ func (r *reader) readLoose(f File) error {
 	return nil
 }
 
-// parseLoose decodes an upload by its content: JSON when it opens like JSON,
-// else YAML when it is text. The extension only breaks the tie for YAML, where
-// content alone cannot tell a document from prose. The only errors are the
-// fatal ones.
-func (r *reader) parseLoose(data []byte, ext string) (any, bool, error) {
-	asJSON := looksJSON(data)
-	named := ext == ".yml" || ext == ".yaml"
-	asYAML := ext != ".json" && ext != ".db" && int64(len(data)) <= r.lim.yaml &&
-		(named || looksText(data))
-	// A file that only might be YAML (a note, an SVG map) is tried while the
-	// budget for such files lasts and is an asset after that; only a file
-	// that says it is YAML can fail the Read for being too much of it.
-	budget := &r.yamlLeft
-	if !named {
-		budget = &r.sniffLeft
-		if asYAML && int64(len(data)) > *budget {
-			asYAML = false
-		}
-	}
-	if !asJSON && !asYAML {
+// parseLoose decodes an upload that opens like JSON, whatever its name. The
+// only errors are the fatal ones.
+func (r *reader) parseLoose(data []byte) (any, bool, error) {
+	if !looksJSON(data) {
 		return nil, false, nil
 	}
 	// The bytes are in memory already, but parsing them is work like any
@@ -407,19 +365,7 @@ func (r *reader) parseLoose(data []byte, ext string) (any, bool, error) {
 	if !r.take(int64(len(data))) {
 		return nil, false, ErrTooLarge
 	}
-	if asJSON {
-		if v, ok, err := r.decodeJSON(data, rootShape); ok || err != nil {
-			return v, ok, err
-		}
-	}
-	if !asYAML {
-		return nil, false, nil
-	}
-	return r.decodeYAML(data, rootShape, budget)
-}
-
-func looksText(data []byte) bool {
-	return len(data) > 0 && bytes.IndexByte(data, 0) < 0 && utf8.Valid(data)
+	return r.decodeJSON(data, rootShape)
 }
 
 // readManifest takes Title, System and CoreVersion from a world.json. The

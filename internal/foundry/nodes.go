@@ -408,19 +408,35 @@ func (c *converter) pageHidden(p *fvtt.Page, journalPrivate bool) bool {
 // killer") passed. Only a Markdown page without any HTML is read as Markdown,
 // by this package's own rules for where a secret block ends — or one whose
 // HTML holds no text at all, which pageText finds out.
+//
+// "Without any HTML" is HTML that is not there, is empty, or is nothing but
+// the white space of a source file (see noMarkup). Anything else that shows
+// nothing — a no-break space, a zero-width one — is HTML that was stored, and
+// goes to pageText as that.
 func pageSource(p *fvtt.Page) (key richKey, ok bool) {
+	hasMarkdown := strings.TrimSpace(p.Markdown) != ""
 	switch {
-	case strings.TrimSpace(p.HTML) != "":
+	case strings.TrimSpace(p.HTML) != "", hasMarkdown && !noMarkup(p.HTML):
 		return richKey{src: p.HTML}, true
-	case strings.TrimSpace(p.Markdown) != "":
+	case hasMarkdown:
 		return richKey{src: p.Markdown, markdown: true}, true
 	default:
 		return richKey{}, false
 	}
 }
 
+// noMarkup reports stored HTML that is none: empty, or only the white space
+// HTML itself calls white space (space, tab, line feed, form feed, carriage
+// return). A page in that state never had its Markdown rendered.
+func noMarkup(src string) bool {
+	return strings.Trim(src, " \t\n\f\r") == ""
+}
+
 // pageText converts a page's text: the source pageSource picked, or the
-// Markdown after all when the page's HTML turns out to hold no text.
+// Markdown after all when the page's HTML turns out to hold no text. gmOnly
+// and final are what the resolver is picked by (see resolver). unshown
+// reports that the text is the Markdown of a page Foundry showed blank, read
+// for the GM alone: the caller treats it like a hidden page's.
 //
 // HTML that is not blank can still show nothing: a no-break space, an empty
 // paragraph, a comment, a zero-width space. Read from that alone, the page's
@@ -428,10 +444,12 @@ func pageSource(p *fvtt.Page) (key richKey, ok bool) {
 // a page is read from its Markdown instead, at the cost of the one conversion
 // that found the HTML empty.
 //
-// Secrecy outranks that. The Markdown is read only when the HTML has no text
-// in it at all, hidden or shown, and two tests have to agree that it has
-// none. The converter's reading must be blank: nothing visible in the body or
-// in a secret, no link, nothing cut. That alone would not do, because the
+// Secrecy outranks that, twice over.
+//
+// First, the Markdown is read only when the HTML has no text in it at all,
+// hidden or shown, and two tests have to agree that it has none. The
+// converter's reading must be blank: nothing visible in the body or in a
+// secret, no link, nothing cut. That alone would not do, because the
 // converter drops text it has no place for — what a script, a template or a
 // select holds, an input's value — and a secret block of nothing else comes
 // out as empty as no block. So the source itself must be bare as well (see
@@ -439,21 +457,41 @@ func pageSource(p *fvtt.Page) (key richKey, ok bool) {
 // been seen to convert to text. HTML that fails either is what Foundry
 // showed, as before, and its Markdown stays unread.
 //
+// Second, who the Markdown is then read for. Foundry shows a page's stored
+// HTML, so of a page whose HTML is there and shows nothing the players saw a
+// blank page, and its Markdown — a draft the editor never rendered, or text
+// somebody emptied the page of — is nothing any of them read. With Foundry's
+// visibility kept all of it is GM-only text, as a hidden page's is: the whole
+// reading, not just its secret blocks. (It was the body once, and that
+// published text Foundry's own view showed nobody.) With the open option the
+// rule of that option holds: the secret blocks stay with the GM and the rest
+// is known, like every other text. A page with no stored HTML at all (see
+// noMarkup) never comes here; its Markdown is the page.
+//
 // Which pages were read from their Markdown is remembered: a body that is
-// converted a second time (see draft) goes straight to it.
-func (c *converter) pageText(p *fvtt.Page, key richKey, resolve func(htmlmd.Link) string) text {
-	markdown := richKey{src: p.Markdown, markdown: true}
+// converted a second time (see draft) goes straight to it, or, when the
+// Markdown is the GM's alone, has nothing to convert.
+func (c *converter) pageText(p *fvtt.Page, key richKey, d *draft, gmOnly, final bool) (t text, unshown bool) {
+	resolve := c.resolver(d, gmOnly, final)
 	switch {
 	case key.markdown || strings.TrimSpace(p.Markdown) == "" || !bareMarkup(p.HTML):
-		return c.run(key, resolve)
-	case c.unrendered[p]:
-		return c.run(markdown, resolve)
+		return c.run(key, resolve), false
+	case !c.unrendered[p]:
+		if t := c.run(key, resolve); !t.blank() {
+			return t, false
+		}
+		c.unrendered[p] = true
 	}
-	if t := c.run(key, resolve); !t.blank() {
-		return t
+	markdown := richKey{src: p.Markdown, markdown: true}
+	switch {
+	case c.open || gmOnly:
+		// Open, or GM-only text already: the entry is private as a whole.
+		return c.run(markdown, resolve), false
+	case final:
+		return text{}, true // only the body is wanted, and none of this is in it
+	default:
+		return c.run(markdown, c.nameOf), true
 	}
-	c.unrendered[p] = true
-	return c.run(markdown, resolve)
 }
 
 // bareTags are the elements bareMarkup lets pass: the ones an editor leaves
@@ -613,7 +651,10 @@ func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalTe
 		if final && gmOnly {
 			continue
 		}
-		t := c.pageText(p, key, c.resolver(d, gmOnly, final))
+		t, unshown := c.pageText(p, key, d, gmOnly, final)
+		// The Markdown of a page Foundry showed blank goes where a hidden
+		// page's text goes: to the GM notes, links and all.
+		hidden = hidden || unshown
 		switch {
 		case final:
 		case d.private:

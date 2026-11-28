@@ -103,7 +103,7 @@ export const en = {
   "components.foundryFilesLabel": "Files",
   "components.foundryChooseFiles": "Choose files…",
   "components.foundryChooseOtherFiles": "Choose other files…",
-  "components.foundryNoFiles": "Nothing chosen yet. Zip, JSON and YAML files are accepted.",
+  "components.foundryNoFiles": "Nothing chosen yet. Zip and JSON files are accepted.",
   "components.foundryChosenFiles": "Chosen files",
   "components.foundryFilesTotalOne": "1 file, {size}",
   "components.foundryFilesTotalMany": "{n} files, {size} in total",
@@ -127,6 +127,10 @@ export const en = {
     "This upload is too large, or unpacks to more than one import can take. Leave out large images or videos, or import the world in parts.",
   "components.foundryErrorEmpty":
     "No journal entries, actors or scenes were found in these files. Upload a zip of the world folder, or JSON files from Export Data.",
+  // The Foundry CLI's `fvtt package unpack --yaml`; without the option it
+  // writes JSON.
+  "components.foundryErrorOnlyYaml":
+    "These files hold no journal entries, actors or scenes that could be read, only YAML files, which are not read. Unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and upload those files.",
   "components.foundryErrorTooManyEntries":
     "This export holds more entries than one import can take (2,000). Import it in parts, for example folder by folder.",
   "components.foundryErrorTooMuchText":
@@ -171,6 +175,11 @@ export const en = {
   // Names the visibility choice by its label (foundryVisibilityOpen).
   "components.foundryNoticeOwnershipMissing":
     "Documents with no sharing information (Foundry's single-document exports leave it out) that therefore came in GM-only: {count}. Choose “Let NPCs know everything” to import them as public.",
+  // See foundryErrorOnlyYaml. What such a file held is not known, so a map
+  // note that points at a journal entry missing from the import stays GM-only
+  // (internal/foundry, place).
+  "components.foundryNoticeYamlSkipped":
+    "YAML files are not read: {count}. Unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and import those files.",
 
   // — PlayerBindForm (Character bind, #279) —
   "components.characterNameLabel": "Character name",
@@ -310,7 +319,7 @@ export const de: Record<keyof typeof en, string> = {
   "components.foundryFilesLabel": "Dateien",
   "components.foundryChooseFiles": "Dateien auswählen…",
   "components.foundryChooseOtherFiles": "Andere Dateien auswählen…",
-  "components.foundryNoFiles": "Noch nichts ausgewählt. Möglich sind Zip-, JSON- und YAML-Dateien.",
+  "components.foundryNoFiles": "Noch nichts ausgewählt. Möglich sind Zip- und JSON-Dateien.",
   "components.foundryChosenFiles": "Ausgewählte Dateien",
   "components.foundryFilesTotalOne": "1 Datei, {size}",
   "components.foundryFilesTotalMany": "{n} Dateien, insgesamt {size}",
@@ -334,6 +343,8 @@ export const de: Record<keyof typeof en, string> = {
     "Dieser Upload ist zu groß oder wird entpackt größer, als ein Import fasst. Lass große Bilder oder Videos weg oder importiere die Welt in Teilen.",
   "components.foundryErrorEmpty":
     "In diesen Dateien wurden keine Journaleinträge, Akteure oder Szenen gefunden. Lade ein Zip des Weltordners hoch oder JSON-Dateien aus „Daten exportieren“.",
+  "components.foundryErrorOnlyYaml":
+    "Diese Dateien enthalten keine lesbaren Journaleinträge, Akteure oder Szenen, nur YAML-Dateien, und die werden nicht gelesen. Entpacke das Kompendium noch einmal ohne die Option --yaml (JSON ist der Standard der Foundry-CLI) und lade diese Dateien hoch.",
   "components.foundryErrorTooManyEntries":
     "Dieser Export enthält mehr Einträge, als ein Import fasst (2.000). Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
   "components.foundryErrorTooMuchText":
@@ -375,6 +386,8 @@ export const de: Record<keyof typeof en, string> = {
     "Verknüpfungen zwischen Einträgen, die ausgelassen wurden, weil der Import mehr enthielt, als er behält (1.000 Ziele pro Eintrag, 20.000 Verbindungen pro Import): {count}. Der Text der Einträge ist davon nicht betroffen.",
   "components.foundryNoticeOwnershipMissing":
     "Dokumente ohne Freigabe-Informationen (Einzelexporte aus Foundry lassen sie weg), die deshalb nur für GM importiert wurden: {count}. Wähle „NPCs alles wissen lassen“, um sie als öffentlich zu importieren.",
+  "components.foundryNoticeYamlSkipped":
+    "YAML-Dateien werden nicht gelesen: {count}. Entpacke das Kompendium noch einmal ohne die Option --yaml (JSON ist der Standard der Foundry-CLI) und importiere diese Dateien.",
 
   // — PlayerBindForm —
   "components.characterNameLabel": "Charaktername",

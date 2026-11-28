@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -189,92 +188,6 @@ func TestDecodedBudgetIsSharedAcrossDocuments(t *testing.T) {
 	}
 }
 
-// TestHeapYAMLFiller is the review's YAML reproduction: just under the old
-// 4 MiB limit, each of these cost 330 to 490 MiB.
-func TestHeapYAMLFiller(t *testing.T) {
-	for _, element := range []string{"[],", "0,", "{},", "a,"} {
-		for name, size := range map[string]int{"old limit": 4*mib - 64, "new limit": 2*mib - 64} {
-			doc := []byte("name: x\npages: []\nz: [" + strings.Repeat(element, size/len(element)) + "]\n")
-			var err error
-			peak := peakHeap(t, func() { _, err = Read([]File{{Name: "j.yml", Data: doc}}) })
-			if !errors.Is(err, ErrNoDocuments) {
-				t.Errorf("%q at the %s: err = %v, want the file ignored", element, name, err)
-			}
-			checkPeak(t, fmt.Sprintf("yaml %q at the %s", element, name), peak, 2)
-		}
-	}
-}
-
-// TestHeapYAMLAtTheNodeLimit parses the most nodes the estimate lets
-// through, which is the most a YAML document can cost.
-func TestHeapYAMLAtTheNodeLimit(t *testing.T) {
-	lim := defaultLimits()
-	// "a," is one indicator, so three estimated nodes, per real node.
-	elements := (lim.yamlNodes - 64) / 3
-	doc := []byte("name: x\npages: []\nz: [" + strings.Repeat("a,", elements) + "]\n")
-	if est := yamlNodeEstimate(doc); est > lim.yamlNodes {
-		t.Fatalf("fixture estimates %d nodes, over the limit %d", est, lim.yamlNodes)
-	}
-	var (
-		w   *World
-		err error
-	)
-	peak := peakHeap(t, func() { w, err = Read([]File{{Name: "j.yml", Data: doc}}) })
-	if err != nil || len(w.Journals) != 1 {
-		t.Fatalf("err = %v", err)
-	}
-	checkPeak(t, "yaml at the node limit", peak, 40)
-}
-
-// TestYAMLLimits pins what the YAML caps let through and what they stop.
-func TestYAMLLimits(t *testing.T) {
-	t.Parallel()
-	lim := smallLimits() // yaml 8 KiB, 3000 estimated nodes
-	journal := "name: Y\n_id: y\npages:\n  - name: P\n    text:\n      content: >-\n        "
-	read := func(doc string) (*World, error) {
-		return readWith([]File{{Name: "j.yml", Data: []byte(doc)}}, lim)
-	}
-	// Prose is long and has few indicators: 7 KiB of it passes.
-	w, err := read(journal + strings.Repeat("lorem ipsum dolor sit amet ", 250) + "\n")
-	if err != nil || len(w.Journals[0].Pages) != 1 || len(w.Journals[0].Pages[0].HTML) < 6000 {
-		t.Fatalf("a text-heavy YAML journal was not read: %v", err)
-	}
-	// Few bytes, many nodes: refused before the parse.
-	if _, err := read("name: Y\npages: []\nz: [" + strings.Repeat("a,", 2000) + "]\n"); !errors.Is(err, ErrNoDocuments) {
-		t.Errorf("node-heavy YAML: err = %v, want the file ignored", err)
-	}
-	// Under the node cap but in a member the model keeps: decoded, charged.
-	lim.yamlNodes, lim.decoded = 30000, 16<<10
-	if _, err := read("name: Y\npages: [" + strings.Repeat("{},", 900) + "]\n"); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("kept-member YAML filler: err = %v, want ErrTooLarge", err)
-	}
-	// Aliases are never followed: a document with one is ignored, wherever
-	// the alias stands (TestYAMLAliasesAreRefused has the rest).
-	lim.decoded = 256 << 10
-	bomb := "o: &o {" + strings.Repeat("u: 1, ", 20) + "v: 1}\n" +
-		"p: &p {ownership: *o}\n" +
-		"d: &d {name: x, pages: [" + strings.Repeat("*p, ", 20) + "*p]}\n" +
-		"actors: []\nscenes: []\njournal: [" + strings.Repeat("*d, ", 200) + "*d]\n"
-	if _, err := read(bomb); !errors.Is(err, ErrNoDocuments) {
-		t.Errorf("alias bomb in kept members: err = %v, want the file ignored", err)
-	}
-	nested := "a: &a [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}]\n"
-	prev := "a"
-	for _, n := range []string{"b", "c", "d", "e", "f", "g"} {
-		nested += n + ": &" + n + " [" + strings.Repeat("*"+prev+", ", 9) + "*" + prev + "]\n"
-		prev = n
-	}
-	if _, err := read("name: Y\n" + nested + "pages: []\nsystem: {junk: *" + prev + "}\n"); !errors.Is(err, ErrNoDocuments) {
-		t.Errorf("alias bomb in a skipped member: err = %v, want the file ignored", err)
-	}
-	// A subtree of system data that is too large is dropped by itself.
-	big := "[" + strings.Repeat("{}, ", 300) + "{}]"
-	w, err = read("name: A\ntype: npc\nprototypeToken: {name: A}\nsystem: {details: " + big + ", bio: kept}\n")
-	if err != nil || len(w.Actors) != 1 || w.Actors[0].System["details"] != nil || w.Actors[0].System["bio"] != "kept" {
-		t.Errorf("oversized system data: err = %v, world = %+v", err, w)
-	}
-}
-
 // logOnlyDB writes a LevelDB database whose write-ahead log holds docs plus
 // fillerMiB megabytes under keys outside every collection, and returns its
 // files as they are while the database is open: closing it would flush the
@@ -298,20 +211,11 @@ func logOnlyDB(t testing.TB, dir string, fillerMiB int, docs map[string]any) []e
 			t.Fatal(err)
 		}
 	}
-	files, err := os.ReadDir(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []entry
-	for _, f := range files {
-		if strings.HasSuffix(f.Name(), ".ldb") {
+	out := levelFiles(t, tmp, dir)
+	for _, e := range out {
+		if strings.HasSuffix(e.name, ".ldb") {
 			t.Fatalf("fixture: %s was flushed to a table", dir)
 		}
-		data, err := os.ReadFile(filepath.Join(tmp, f.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, entry{name: dir + "/" + f.Name(), data: data})
 	}
 	return out
 }
@@ -659,19 +563,10 @@ func worstCaseUpload(t *testing.T, lim limits) []File {
 			t.Fatal(err)
 		}
 	}
-	files, err := os.ReadDir(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var world []entry
+	world := levelFiles(t, tmp, "w/data/journal")
 	total := 0
-	for _, f := range files {
-		data, err := os.ReadFile(filepath.Join(tmp, f.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		total += len(data)
-		world = append(world, entry{"w/data/journal/" + f.Name(), data})
+	for _, e := range world {
+		total += len(e.data)
 	}
 	_ = db.Close()
 	t.Logf("database directory: %.1f MiB", float64(total)/mib)

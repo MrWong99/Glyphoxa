@@ -28,8 +28,10 @@ type placement struct {
 	noteID string
 	label  string
 	x, y   float64
-	// private: the Note is the GM's alone although its entry is not; see
-	// hiddenPages. (A Note whose entry is private is the GM's too; see pins.)
+	// private: the Note is the GM's alone although its entry is not: it
+	// links a hidden page (see hiddenPages), or a journal that is not in the
+	// world while files of the upload went unread (see place). (A Note whose
+	// entry is private is the GM's too; see pins.)
 	private bool
 }
 
@@ -258,6 +260,14 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 			p.private = n.PageID != "" && c.hiddenPages[pageRef{n.EntryID, n.PageID}]
 		} else if p.label != "" {
 			key = "text\x00" + p.label
+			// A Note that names a journal the world does not hold. Foundry
+			// shows such a Note to everybody when the journal was deleted,
+			// and to whoever may see the journal when it exists; and it may
+			// exist, in a file of the upload that was not read (a YAML file,
+			// one that did not parse, a database that did not open). The
+			// converter cannot tell the two apart, so while any file went
+			// unread the label is the GM's: the Pin and its Location both.
+			p.private = n.EntryID != "" && c.unread
 		} else {
 			dropped++ // points at nothing that was imported and says nothing
 			continue
@@ -292,7 +302,7 @@ func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 				ID:        c.ref("p:", sm.scene.ID+":"+p.noteID),
 				Type:      kgvocab.NodeTypeLocation,
 				Name:      p.label,
-				GMPrivate: sm.private,
+				GMPrivate: sm.private || p.private,
 			}}
 			c.add(d)
 			pin.NodeID = d.node.ID

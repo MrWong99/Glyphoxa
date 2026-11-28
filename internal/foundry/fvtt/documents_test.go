@@ -294,54 +294,32 @@ func TestSceneV14Levels(t *testing.T) {
 	}
 }
 
-func TestYAMLDocument(t *testing.T) {
+// TestGenericSystemData: the parts of an actor's system data a biography can
+// live in are decoded whole, with the types encoding/json gives them, and
+// the rest of it is not decoded at all.
+func TestGenericSystemData(t *testing.T) {
 	t.Parallel()
-	yml := `
-name: Disclaimer
-_id: yamlJournal00001
-pages:
-  - _id: yamlPage00000001
-    name: Text
-    type: text
-    sort: 100000
-    text:
-      format: 1
-      content: >-
-        <p>Folded
-        scalar</p>
-    ownership:
-      default: -1
-ownership:
-  default: 2
-_stats:
-  coreVersion: '12.331'
-  systemId: dnd5e
-_key: '!journal!yamlJournal00001'
-`
-	actor := `
-name: Akra
-type: character
-_id: yamlActor0000001
-system:
-  details:
-    biography:
-      value: <p>cleric</p>
-    level: 3
-    born: 2001-12-14
-    hp: .inf
-    1: numeric key
-  attributes:
-    hp: 12
-prototypeToken:
-  name: Akra
-_key: '!actors!yamlActor0000001'
-`
-	w, err := Read([]File{{Name: "disclaimer.yml", Data: []byte(yml)}, {Name: "akra", Data: []byte(actor)}})
+	journal := `{
+		"name": "Disclaimer", "_id": "plainJournal0001",
+		"pages": [{"_id": "plainPage0000001", "name": "Text", "type": "text", "sort": 100000,
+			"text": {"format": 1, "content": "<p>Folded scalar</p>"}, "ownership": {"default": -1}}],
+		"ownership": {"default": 2},
+		"_stats": {"coreVersion": "12.331", "systemId": "dnd5e"},
+		"_key": "!journal!plainJournal0001"}`
+	actor := `{
+		"name": "Akra", "type": "character", "_id": "plainActor000001",
+		"system": {
+			"details": {"biography": {"value": "<p>cleric</p>"}, "level": 3, "born": "2001-12-14", "hp": null, "1": "numeric key"},
+			"attributes": {"hp": 12}},
+		"prototypeToken": {"name": "Akra"},
+		"_key": "!actors!plainActor000001"}`
+	// Content decides, not the name: a document needs no extension.
+	w, err := Read([]File{{Name: "disclaimer.json", Data: []byte(journal)}, {Name: "akra", Data: []byte(actor)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	j := w.Journals[0]
-	if j.ID != "yamlJournal00001" || j.Ownership.Default != 2 || len(j.Pages) != 1 {
+	if j.ID != "plainJournal0001" || j.Ownership.Default != 2 || len(j.Pages) != 1 {
 		t.Fatalf("journal = %+v", j)
 	}
 	if p := j.Pages[0]; p.HTML != "<p>Folded scalar</p>" || p.Sort != 100000 || p.Ownership.Default != -1 {
@@ -350,13 +328,13 @@ _key: '!actors!yamlActor0000001'
 	a := w.Actors[0]
 	details := a.System["details"].(map[string]any)
 	if level, ok := details["level"].(float64); !ok || level != 3 {
-		t.Errorf("level = %#v, want float64(3) like JSON would give", details["level"])
+		t.Errorf("level = %#v, want float64(3)", details["level"])
 	}
 	if _, ok := details["born"].(string); !ok {
 		t.Errorf("born = %#v, want a string", details["born"])
 	}
 	if v, present := details["hp"]; !present || v != nil {
-		t.Errorf("hp = %#v, want nil for an infinity", v)
+		t.Errorf("hp = %#v, want a nil that is present", v)
 	}
 	if details["1"] != "numeric key" {
 		t.Errorf("numeric key lost: %#v", details)
@@ -366,6 +344,15 @@ _key: '!actors!yamlActor0000001'
 	}
 	if w.CoreVersion != "12.331" {
 		t.Errorf("core = %q", w.CoreVersion)
+	}
+
+	// A part of the system data that is too large is dropped by itself; the
+	// actor and the parts beside it stay.
+	lim := smallLimits() // a subtree of 200 values
+	big := "[" + strings.Repeat("{},", 300) + "{}]"
+	w, err = readWith([]File{{Name: "a.json", Data: []byte(`{"name":"A","type":"npc","prototypeToken":{"name":"A"},"system":{"details":` + big + `,"bio":"kept"}}`)}}, lim)
+	if err != nil || len(w.Actors) != 1 || w.Actors[0].System["details"] != nil || w.Actors[0].System["bio"] != "kept" {
+		t.Errorf("oversized system data: err = %v, world = %+v", err, w)
 	}
 }
 
@@ -565,6 +552,8 @@ func TestIgnoredAndEmpty(t *testing.T) {
 		{Name: "table.json", Data: mustJSON(t, obj{"results": []any{}})},
 		{Name: "broken.json", Data: []byte(`{"pages": [`)},
 		{Name: "notes.yml", Data: []byte("just: prose\n")},
+		{Name: "notes.md", Data: []byte("name: prose\npages: []\n")},
+		{Name: "LICENSE", Data: []byte("name: prose\npages: []\n")},
 		{Name: "module.json", Data: mustJSON(t, obj{"id": "m"})},
 		{Name: "readme.txt", Data: []byte("hello there")},
 		{Name: "map.png", Data: []byte("\x89PNG\r\n\x1a\n\x00\x00")},
@@ -573,8 +562,18 @@ func TestIgnoredAndEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.IgnoredFiles != 4 {
-		t.Errorf("ignored = %d, want 4 (table.json, broken.json, notes.yml, the unnamed JSON)", w.IgnoredFiles)
+	if w.IgnoredFiles != 4 || w.YAMLFiles != 1 {
+		t.Errorf("ignored = %d, YAML = %d, want 4 (table.json, broken.json, notes.yml, the unnamed JSON) and 1", w.IgnoredFiles, w.YAMLFiles)
+	}
+	if len(w.Journals) != 1 {
+		t.Errorf("%d journals, want 1: text that is not JSON is no document, whatever it would parse as", len(w.Journals))
+	}
+	// Text under another name than a document's is an asset like any other
+	// file; a YAML file is not even that.
+	for name, want := range map[string]bool{"readme.txt": true, "notes.md": true, "LICENSE": true, "notes.yml": false} {
+		if _, ok := w.Asset(name); ok != want {
+			t.Errorf("asset %s: found = %v, want %v", name, ok, want)
+		}
 	}
 	if data, ok := w.Asset("worlds/w/map.png"); !ok || !strings.HasPrefix(string(data), "\x89PNG") {
 		t.Errorf("a loose image upload should serve as an asset")
@@ -639,9 +638,5 @@ func TestDeepNestingIsCapped(t *testing.T) {
 	hostile := strings.Repeat("[", 200000)
 	if _, err := Read([]File{{Name: "a.json", Data: []byte(hostile)}}); !errors.Is(err, ErrNoDocuments) {
 		t.Errorf("err = %v", err)
-	}
-	yamlDeep := strings.Repeat("[", 5000) + strings.Repeat("]", 5000)
-	if _, err := Read([]File{{Name: "a.yml", Data: []byte(yamlDeep)}}); !errors.Is(err, ErrNoDocuments) {
-		t.Errorf("yaml err = %v", err)
 	}
 }

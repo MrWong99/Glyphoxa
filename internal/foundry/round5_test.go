@@ -3,6 +3,7 @@ package foundry_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,18 +22,28 @@ var (
 // TestMarkdownPageWithBlankHTML: a Markdown page whose stored HTML is there
 // but holds no text is read from its Markdown. Read from the HTML alone, as
 // every page with HTML is, it came to nothing, and the Markdown was dropped
-// whole without a word, GM notes included. The Markdown is read by this
-// package's own rules, so its secret block stays one, and the reading costs
-// one conversion more than the page would have.
+// whole without a word, GM notes included.
+//
+// Who it is read for depends on the visibility. Foundry shows a page's stored
+// HTML, so of such a page the players saw nothing: with Foundry's visibility
+// kept, the whole Markdown is GM-only text, like a hidden page's — not just
+// its secret block — and no link in it makes an Edge. (It was the body once:
+// text Foundry's own view showed nobody, published.) With the open option the
+// rule of that option holds: the secret block stays the GM's, the rest is
+// known. Either way the Markdown is read by this package's own rules, and the
+// reading costs one conversion more than the page would have.
 func TestMarkdownPageWithBlankHTML(t *testing.T) {
 	t.Parallel()
 	const (
 		target, hidden = "tttttttttttttttt", "hhhhhhhhhhhhhhhh"
-		markdown       = "Intro *here*.\n\n" +
+		markdown       = "Intro *here*, by @UUID[JournalEntry." + target + "]{the cellar}.\n\n" +
 			"<section class=\"secret\">\nGM here. @UUID[JournalEntry." + target + "]{the hideout}\n</section>\n"
+		second = "<p>Second page.</p>"
 	)
 	for name, html := range map[string]string{
 		"an entity":                        "&nbsp;",
+		"a no-break space":                 nbsp,
+		"a no-break space in white space":  " \n" + nbsp + "\t",
 		"a no-break space in tags":         "<p>" + nbsp + "</p>",
 		"a comment":                        "<!-- rendered by a module -->",
 		"an empty paragraph":               "<p></p>",
@@ -47,11 +58,12 @@ func TestMarkdownPageWithBlankHTML(t *testing.T) {
 		"all of them":                      bom + "<!-- a --><p>&nbsp;" + zwsp + "</p>\x00<br>",
 	} {
 		for _, vis := range []foundry.Visibility{foundry.VisibilityFoundry, foundry.VisibilityOpen} {
-			world := func(pageOwnership fvtt.Ownership, md string) *fvtt.World {
+			strict := vis == foundry.VisibilityFoundry
+			world := func(pageOwnership fvtt.Ownership, md, other string) *fvtt.World {
 				return &fvtt.World{Journals: []fvtt.Journal{
 					{ID: "j", Name: "J", Ownership: observer, Pages: []fvtt.Page{
 						{ID: "p", Name: "P", Type: "text", Markdown: md, HTML: html, Ownership: pageOwnership},
-						{ID: "q", Name: "Q", Type: "text", HTML: "<p>Second page.</p>"},
+						{ID: "q", Name: "Q", Type: "text", HTML: other},
 					}},
 					textJournal(target, "Hideout", "<p>A cellar.</p>"),
 					{ID: hidden, Name: "The Hidden Hand", Ownership: nobody, Pages: []fvtt.Page{{ID: "p", Name: "P", Type: "text", HTML: "<p>Theirs.</p>"}}},
@@ -78,50 +90,126 @@ func TestMarkdownPageWithBlankHTML(t *testing.T) {
 				return n.Body, sb.String(), edgeSet(b), work.Conversions
 			}
 
-			// The page's Markdown is the page: its text in the body, its
-			// secret in the GM notes, and the link that only the secret
-			// holds makes no Edge.
-			body, notes, edges, conversions := convert(world(fvtt.Ownership{}, markdown))
-			if !strings.Contains(body, "Intro *here*.") || !strings.Contains(body, "Second page.") {
-				t.Errorf("%s (%s): the Markdown is not in the body: %q", name, vis, body)
-			}
+			// The page's Markdown is read: the HTML and then the Markdown of
+			// the one page, and the three other pages once each. Its secret
+			// is in the GM notes, and the link only the secret holds makes
+			// no Edge, in either mode.
+			body, notes, edges, conversions := convert(world(fvtt.Ownership{}, markdown, second))
 			if strings.Contains(body, "GM here") || strings.Contains(body, "hideout") || strings.Contains(body, "section") {
 				t.Errorf("%s (%s): secret in the body: %q", name, vis, body)
 			}
 			if !strings.Contains(notes, "GM here. the hideout") {
 				t.Errorf("%s (%s): the secret is not in the GM notes: %q", name, vis, notes)
 			}
-			if len(edges) != 0 {
-				t.Errorf("%s (%s): edges %v from a link that is secret", name, vis, edges)
-			}
-			// The HTML and then the Markdown of the one page, and the three
-			// other pages once each.
 			if conversions != 5 {
 				t.Errorf("%s (%s): %d conversions, want 5: one more than the pages", name, vis, conversions)
 			}
+			if strict {
+				// Players saw a blank page: all of it is the GM's, under
+				// the page's name, and what it links is linked by nobody.
+				if body != "Second page." {
+					t.Errorf("%s (%s): body = %q; the Markdown of a page that showed nothing is in it", name, vis, body)
+				}
+				if !strings.Contains(notes, "Intro *here*, by the cellar.") || !strings.Contains(notes, "## P") {
+					t.Errorf("%s (%s): the Markdown is not in the GM notes: %q", name, vis, notes)
+				}
+				if len(edges) != 0 {
+					t.Errorf("%s (%s): edges %v from links in GM-only text", name, vis, edges)
+				}
+			} else {
+				if !strings.Contains(body, "Intro *here*, by the cellar.") || !strings.Contains(body, "Second page.") {
+					t.Errorf("%s (%s): the Markdown is not in the body: %q", name, vis, body)
+				}
+				if strings.Contains(notes, "Intro") {
+					t.Errorf("%s (%s): the public text is in the GM notes as well: %q", name, vis, notes)
+				}
+				if want := []string{"j:" + target + ">j:j"}; !slices.Equal(edges, want) {
+					t.Errorf("%s (%s): edges %v, want %v: the link outside the secret", name, vis, edges, want)
+				}
+			}
 
 			// A page players may not read goes to the GM notes whole, and
-			// its link counts for nothing.
-			body, notes, edges, _ = convert(world(nobody, markdown))
-			if hiddenPage := vis == foundry.VisibilityFoundry; hiddenPage {
-				if strings.Contains(body, "Intro") || !strings.Contains(notes, "Intro *here*.") || !strings.Contains(notes, "GM here") || len(edges) != 0 {
+			// its links count for nothing.
+			body, notes, edges, _ = convert(world(nobody, markdown, second))
+			if strict {
+				if strings.Contains(body, "Intro") || !strings.Contains(notes, "Intro *here*") || !strings.Contains(notes, "GM here") || len(edges) != 0 {
 					t.Errorf("%s (%s): hidden page: body %q, notes %q, edges %v", name, vis, body, notes, edges)
 				}
-			} else if !strings.Contains(body, "Intro *here*.") || strings.Contains(body, "GM here") || !strings.Contains(notes, "GM here") {
+			} else if !strings.Contains(body, "Intro *here*") || strings.Contains(body, "GM here") || !strings.Contains(notes, "GM here") {
 				t.Errorf("%s (%s): hidden page, open: body %q, notes %q", name, vis, body, notes)
 			}
 
-			// A body that names what players may not know is converted a
-			// second time, and that time from the Markdown at once: five
-			// conversions in the survey (this page twice) and two for the
-			// body's two pages. In open mode nothing is unknown to them.
-			strict := vis == foundry.VisibilityFoundry
-			body, _, _, conversions = convert(world(fvtt.Ownership{}, "Sent by @UUID[JournalEntry."+hidden+"] at dawn.\n\n"+markdown))
-			if !strings.Contains(body, "at dawn.") || strings.Contains(body, "Hidden Hand") == strict || strings.Contains(body, "GM here") {
+			// Markdown that names what players may not know. As GM-only text
+			// it shows the name and the body is not touched by it; open,
+			// nothing is unknown to anybody. No second conversion either way.
+			body, notes, _, conversions = convert(world(fvtt.Ownership{}, "Sent by @UUID[JournalEntry."+hidden+"] at dawn.\n\n"+markdown, second))
+			if strict {
+				if body != "Second page." || !strings.Contains(notes, "Sent by The Hidden Hand at dawn.") {
+					t.Errorf("%s (%s): body = %q, notes = %q", name, vis, body, notes)
+				}
+			} else if !strings.Contains(body, "Sent by The Hidden Hand at dawn.") || strings.Contains(body, "GM here") {
+				t.Errorf("%s (%s): body = %q", name, vis, body)
+			}
+			if conversions != 5 {
+				t.Errorf("%s (%s): %d conversions, want 5", name, vis, conversions)
+			}
+
+			// A body that is converted a second time, because the other page
+			// names what players may not know: that time the page is read
+			// from its Markdown at once when the Markdown is in the body
+			// (open, where nothing is redone), and not at all when it is the
+			// GM's. Five conversions in the survey, and one for the body.
+			body, notes, _, conversions = convert(world(fvtt.Ownership{}, markdown, "<p>Second page, for @UUID[JournalEntry."+hidden+"].</p>"))
+			if strings.Contains(body, "Hidden Hand") == strict || strings.Contains(body, "Intro") == strict || strings.Contains(body, "GM here") || !strings.Contains(body, "Second page, for") {
 				t.Errorf("%s (%s): redone body = %q", name, vis, body)
 			}
-			if want := map[bool]int{true: 7, false: 5}[strict]; conversions != want {
+			if strings.Contains(notes, "Intro *here*") != strict || !strings.Contains(notes, "GM here") {
+				t.Errorf("%s (%s): redone, notes = %q", name, vis, notes)
+			}
+			if want := map[bool]int{true: 6, false: 5}[strict]; conversions != want {
 				t.Errorf("%s (%s): %d conversions with the body done twice, want %d", name, vis, conversions, want)
+			}
+
+			// The same page in a journal that is the GM's as a whole: the
+			// entry's body, links and all, as any page of it.
+			w := world(fvtt.Ownership{}, markdown, second)
+			w.Journals[0].Ownership = nobody
+			b, _ := mustConvert(t, w, foundry.Options{Visibility: vis})
+			if n := findNode(t, b, "j:j"); n.GMPrivate != strict || !strings.Contains(n.Body, "Intro *here*, by the cellar.") || strings.Contains(n.Body, "GM here") {
+				t.Errorf("%s (%s): private journal: private = %v, body = %q", name, vis, n.GMPrivate, n.Body)
+			}
+		}
+	}
+}
+
+// TestMarkdownPageWithoutHTML: a Markdown page whose stored HTML is not there
+// — absent, empty, or the white space of a file — never had its Markdown
+// rendered, and the Markdown is the page: its text is the body in either
+// mode, its secret block the GM's, and it is converted once.
+func TestMarkdownPageWithoutHTML(t *testing.T) {
+	t.Parallel()
+	const markdown = "Intro *here*.\n\n<section class=\"secret\">\nGM here.\n</section>\n"
+	for name, html := range map[string]string{
+		"absent": "", "a space": " ", "white space": " \t\r\n\f\n",
+	} {
+		for _, vis := range []foundry.Visibility{foundry.VisibilityFoundry, foundry.VisibilityOpen} {
+			w := &fvtt.World{Journals: []fvtt.Journal{{ID: "j", Name: "J", Ownership: observer, Pages: []fvtt.Page{
+				{ID: "p", Name: "P", Type: "text", Markdown: markdown, HTML: html},
+			}}}}
+			b, notices, work, err := foundry.ConvertBudgeted(w, foundry.Options{Visibility: vis}, foundry.MaxTextBytes, foundry.MaxWork)
+			if err != nil {
+				t.Fatalf("%s (%s): %v", name, vis, err)
+			}
+			checkBundle(t, b, notices)
+			n := findNode(t, b, "j:j")
+			if n.GMPrivate || n.Body != "Intro *here*." {
+				t.Errorf("%s (%s): private = %v, body = %q", name, vis, n.GMPrivate, n.Body)
+			}
+			if len(n.Aspects) != 1 || !n.Aspects[0].GMPrivate || !strings.Contains(n.Aspects[0].Value, "GM here.") {
+				t.Errorf("%s (%s): aspects = %+v", name, vis, n.Aspects)
+			}
+			if work.Conversions != 1 {
+				t.Errorf("%s (%s): %d conversions for one page", name, vis, work.Conversions)
 			}
 		}
 	}

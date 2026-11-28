@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // TestInflationIsBounded pins that a bomb is refused before it is inflated,
@@ -41,7 +39,8 @@ func TestInflationIsBounded(t *testing.T) {
 		}, ErrTooLarge, 60 << 10},
 		// Over the per-document cap the entry is skipped unread.
 		{"document over the document cap", []entry{{"big.json", zeros}, {"j.json", journal}}, nil, int64(len(journal))},
-		{"yaml over the yaml cap", []entry{{"big.yml", zeros[:9<<10]}, {"j.json", journal}}, nil, int64(len(journal))},
+		// YAML is not read, so not inflated, whatever its size.
+		{"yaml", []entry{{"small.yml", zeros[:1<<10]}, {"big.YAML", zeros}, {"j.json", journal}}, nil, int64(len(journal))},
 		{"manifest over the document cap", []entry{{"w/world.json", zeros}, {"j.json", journal}}, nil, int64(len(journal))},
 		// Database files are refused on their declared sizes.
 		{"database log", []entry{{"w/data/journal/CURRENT", []byte("MANIFEST-000001\n")}, {"w/data/journal/000002.log", zeros}}, ErrTooLarge, 0},
@@ -155,9 +154,9 @@ func TestNeDBStreaming(t *testing.T) {
 // others. The pack databases beside them stay closed.
 func TestUnpackedCompendiumUnderPacks(t *testing.T) {
 	t.Parallel()
-	yml := []byte("name: Mill\n_id: mill\npages: []\n_key: '!journal!mill'\n")
-	for _, name := range []string{"lore/_source/mill.yml", "packs/lore/_source/mill.yml", "mymodule/packs/lore/_source/mill.yml"} {
-		w, err := Read([]File{{Name: "w.zip", Data: zipOf(t, entry{name, yml})}})
+	mill := mustJSON(t, obj{"name": "Mill", "_id": "mill", "pages": []any{}, "_key": "!journal!mill"})
+	for _, name := range []string{"lore/_source/mill.json", "packs/lore/_source/mill.json", "mymodule/packs/lore/_source/mill.json"} {
+		w, err := Read([]File{{Name: "w.zip", Data: zipOf(t, entry{name, mill})}})
 		if err != nil || len(w.Journals) != 1 || w.Journals[0].ID != "mill" {
 			t.Errorf("%s: err = %v, want the journal read", name, err)
 		}
@@ -344,47 +343,6 @@ func FuzzPruneJSON(f *testing.F) {
 		got := all.json(data, keepAll, 0)
 		if !reflect.DeepEqual(got, want) && fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("pruner kept-all = %#v\nencoding/json = %#v\ninput %q", got, want, data)
-		}
-	})
-}
-
-func countYAMLNodes(n *yaml.Node, seen map[*yaml.Node]bool) int {
-	if n == nil || seen[n] {
-		return 0
-	}
-	seen[n] = true
-	total := 1
-	for _, c := range n.Content {
-		total += countYAMLNodes(c, seen)
-	}
-	return total
-}
-
-// FuzzYAMLNodeEstimate holds the estimate to its one promise: it is never
-// below the number of nodes the text really parses into. The cap on YAML
-// documents rests on that.
-func FuzzYAMLNodeEstimate(f *testing.F) {
-	for _, seed := range []string{
-		"a: b\n", "- a\n- b\n", "[a, b, [c, {d: e}]]", "{a, b}", "? a\n: b\n", "a: &x [1, 2]\nb: *x\n",
-		"- - - - a\n", "a:\n  b:\n    - c\n", "--- a\n--- b\n", "a: |\n  text\n  more\n", "!!map {a: !!str b}",
-		"[,,,]", "- ? - a\n  : - b\n", "a: 'x: y, z'\n", "{a: , b: }", "- \n- \n- \n", "- -\n- -\n",
-		"? \n? \n? \n", "a:\nb:\nc:\n", "{? a, ? b}", "[? a, ? b]",
-	} {
-		f.Add([]byte(seed))
-	}
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) > 1<<16 {
-			return
-		}
-		var doc yaml.Node
-		func() {
-			defer func() { _ = recover() }()
-			if err := yaml.Unmarshal(data, &doc); err != nil {
-				doc = yaml.Node{}
-			}
-		}()
-		if got, est := countYAMLNodes(&doc, map[*yaml.Node]bool{}), yamlNodeEstimate(data); got > est {
-			t.Fatalf("%d nodes parsed from a text estimated at %d: %q", got, est, data)
 		}
 	})
 }

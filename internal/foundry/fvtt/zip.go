@@ -215,19 +215,6 @@ func (r *reader) readZip(data []byte) error {
 			loose = append(loose, e)
 		}
 	}
-	// More YAML than the Read may still parse is refused here, on the sizes
-	// the archive declares and before a byte of it is inflated: an upload
-	// that will be refused should not first cost what it is refused for. A
-	// file over the cap on one document is not parsed and does not count.
-	var yamlBytes uint64
-	for _, e := range loose {
-		if size := e.file.UncompressedSize64; isYAMLName(e.lower) && size <= uint64(r.lim.yaml) {
-			yamlBytes += size
-		}
-	}
-	if yamlBytes > uint64(r.yamlLeft) {
-		return ErrTooLarge
-	}
 	if err := r.poll(); err != nil {
 		return err
 	}
@@ -282,8 +269,10 @@ func (r *reader) readZip(data []byte) error {
 
 	for _, e := range loose {
 		ext := path.Ext(e.lower)
-		document := ext == ".json" || ext == ".yml" || ext == ".yaml"
 		switch {
+		case isYAMLName(e.lower):
+			// Not read, and so not inflated either: see isYAMLName.
+			r.skipYAML()
 		case ext == ".db":
 			// A NeDB file under packs/ is a compendium: module content the GM
 			// did not put on the table, like the LevelDB packs skipped above.
@@ -300,14 +289,14 @@ func (r *reader) readZip(data []byte) error {
 			if !found && !blank {
 				r.world.IgnoredFiles++
 			}
-		case document:
+		case ext == ".json":
 			// Loose documents are read wherever they lie, under packs/ too:
 			// that is where `fvtt package unpack` writes a compendium the GM
 			// chose to unpack and upload.
 			if skippedManifests[e.base()] {
 				continue
 			}
-			if err := r.readArchivedDocument(e, ext); err != nil {
+			if err := r.readArchivedDocument(e); err != nil {
 				return err
 			}
 		default:
@@ -323,24 +312,15 @@ func (r *reader) readZip(data []byte) error {
 // maxManifestBytes caps a world.json, which is a page of metadata.
 const maxManifestBytes = 1 << 20
 
-func (r *reader) readArchivedDocument(e archiveEntry, ext string) error {
-	limit := r.lim.document
-	if ext != ".json" {
-		limit = min(limit, r.lim.yaml)
-	}
-	raw, ok, err := r.inflate(e.file, limit)
+func (r *reader) readArchivedDocument(e archiveEntry) error {
+	raw, ok, err := r.inflate(e.file, r.lim.document)
 	if err != nil {
 		return err
 	}
 	n := 0
 	if ok {
 		var v any
-		if ext == ".json" {
-			v, ok, err = r.decodeJSON(raw, rootShape)
-		} else {
-			v, ok, err = r.decodeYAML(raw, rootShape, &r.yamlLeft)
-		}
-		if err != nil {
+		if v, ok, err = r.decodeJSON(raw, rootShape); err != nil {
 			return err
 		}
 		if ok {

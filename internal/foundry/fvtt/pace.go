@@ -15,8 +15,8 @@ const gcPace = 16 << 20
 // import has to hold anyway.
 //
 // A Read drops memory in large pieces: an inflated document of megabytes is
-// garbage once it is decoded, a parsed YAML document is two hundred times
-// its text, a database directory goes when its last document was read. The
+// garbage once it is decoded, a database directory goes when its last
+// document was read. The
 // collector paces itself by the live heap, and during an import that is the
 // upload — tens of megabytes — so it would let as much garbage again
 // accumulate before it runs, which is the headroom the web process does not
@@ -66,9 +66,7 @@ func (p *gcPacer) tick() {
 
 // pollEvery is how many bytes of work the reader does between two looks at
 // its context and its pacer; stepCost is what one step counts for besides
-// its bytes, so that a million empty lines are polled like a megabyte. At
-// the reader's slowest (some 300 ns per byte, in YAML) pollEvery bytes are
-// 20 ms.
+// its bytes, so that a million empty lines are polled like a megabyte.
 const (
 	pollEvery = 64 << 10
 	stepCost  = 64

@@ -20,9 +20,12 @@ import (
 //	glyphoxa convert foundry [-visibility foundry|open] [-o <file>] <file>...
 //
 // The files are what the web import takes: a zip of a Foundry VTT world
-// folder, or JSON/YAML documents from Foundry's "Export Data". The gzipped
-// bundle goes to stdout unless -o names a file; what the conversion skipped or
-// cut is listed on stderr. It needs no $GLYPHOXA_DATABASE_URL and no secret.
+// folder, or JSON documents from Foundry's "Export Data" or from `fvtt package
+// unpack`. YAML is not read: files named *.yml or *.yaml (what `unpack --yaml`
+// writes) are passed over and counted in the notice foundry_yaml_skipped, and
+// an upload of nothing else is refused. The gzipped bundle goes to stdout
+// unless -o names a file; what the conversion skipped or cut is listed on
+// stderr. It needs no $GLYPHOXA_DATABASE_URL and no secret.
 func RunConvert(ctx context.Context, args []string) error {
 	return runConvert(ctx, args, os.Stdout, os.Stderr)
 }

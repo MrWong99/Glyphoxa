@@ -128,7 +128,8 @@ describe("FoundryImportDialog", () => {
     // The picker takes several files of the kinds Foundry exports.
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
     expect(input.multiple).toBe(true);
-    expect(input.accept).toBe(".zip,.json,.yml,.yaml,application/zip,application/json");
+    // No YAML: the server does not read it, and says so when it gets some.
+    expect(input.accept).toBe(".zip,.json,application/zip,application/json");
     expect(within(dialog).getByRole("button", { name: "Choose files…" })).toBeInTheDocument();
 
     // Foundry's own visibility is the default.
@@ -245,6 +246,7 @@ describe("FoundryImportDialog", () => {
     "foundry_files_ignored",
     "foundry_links_dropped",
     "foundry_ownership_missing",
+    "foundry_yaml_skipped",
   ];
 
   it("has a sentence for every notice code the server can send", async () => {
@@ -291,6 +293,19 @@ describe("FoundryImportDialog", () => {
     expect(ownership).toContain(`“${en["components.foundryVisibilityOpen"]}”`);
     expect(links).toMatch(/Links between entries.*1,000.*20,000.*: 3,456\./);
     expect(links).toMatch(/text of the entries is unaffected/);
+  });
+
+  it("says that YAML files were not read, and what to do about it", async () => {
+    mockImport.mockResolvedValue({ ...summaryFixture, notices: [{ code: "foundry_yaml_skipped", count: 1234 }] });
+    renderDialog();
+    pick(zip());
+    fireEvent.click(importButton());
+
+    const result = await screen.findByRole("dialog", { name: "Imported “Stormwreck Isle”" });
+    const notices = within(result).getByRole("list", { name: "Worth knowing" });
+    const [yaml] = within(notices).getAllByRole("listitem").map((item) => item.textContent);
+    expect(yaml).toMatch(/^YAML files are not read: 1,234\. Unpack the compendium again without the --yaml option/);
+    expect(yaml).toMatch(/JSON is the Foundry CLI's default/);
   });
 
   it("sends the visibility the GM chose", async () => {
@@ -426,6 +441,7 @@ describe("FoundryImportDialog", () => {
 
     it.each([
       ["foundry_empty", /No journal entries, actors or scenes were found/],
+      ["foundry_only_yaml", /only YAML files, which are not read\. Unpack the compendium again without the --yaml option/],
       ["foundry_too_many_entries", /more entries than one import can take/],
       ["foundry_too_much_text", /more text than one import can take/],
       ["foundry_too_slow", /took too long and was stopped/],

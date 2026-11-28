@@ -29,10 +29,14 @@ import { invalidateMethodQueries } from "@/lib/queryClient";
 
 import "./foundryImportDialog.css";
 
-// What the picker offers. Foundry exports are a zip of the world folder, JSON
-// from right-click → Export Data, or YAML from the Foundry CLI; the server
-// sniffs the content and does not trust the extension either way.
-const ACCEPT = ".zip,.json,.yml,.yaml,application/zip,application/json";
+// What the picker offers. Foundry exports are a zip of the world folder, or
+// JSON from right-click → Export Data or from the Foundry CLI. YAML (the CLI's
+// `unpack --yaml`) is not offered: the server does not read it, and a picker
+// that lists .yml files says it does. A YAML file that arrives anyway, inside
+// a zip or picked through "All files", is counted in a notice
+// (foundry_yaml_skipped), and an upload of nothing else is refused with a
+// sentence of its own (foundry_only_yaml), so the GM is told either way.
+const ACCEPT = ".zip,.json,application/zip,application/json";
 
 // A multi-select of exported documents can be dozens of names (one upload takes
 // FOUNDRY_MAX_FILES of them); the list shows the first few and counts the rest.
@@ -44,6 +48,7 @@ const SHOWN_FILES = 6;
 // that is not here falls back to the server's message.
 const ERROR_COPY: Record<string, MessageKey> = {
   foundry_empty: "components.foundryErrorEmpty",
+  foundry_only_yaml: "components.foundryErrorOnlyYaml",
   foundry_too_many_entries: "components.foundryErrorTooManyEntries",
   foundry_too_much_text: "components.foundryErrorTooMuchText",
   foundry_too_slow: "components.foundryErrorTooSlow",
@@ -70,6 +75,7 @@ const NOTICE_COPY: Record<string, MessageKey> = {
   foundry_files_ignored: "components.foundryNoticeFilesIgnored",
   foundry_links_dropped: "components.foundryNoticeLinksDropped",
   foundry_ownership_missing: "components.foundryNoticeOwnershipMissing",
+  foundry_yaml_skipped: "components.foundryNoticeYamlSkipped",
 };
 
 // formatSize says a byte count the way a file manager does: whole kilobytes

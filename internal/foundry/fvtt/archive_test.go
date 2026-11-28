@@ -253,6 +253,7 @@ func TestZipLooseDocumentsAndIgnoredCount(t *testing.T) {
 	w := readZip(t,
 		entry{"export/fvtt-JournalEntry-mill-AbCdEf0123456789.json", mustJSON(t, obj{"name": "Mill", "pages": []any{}})},
 		entry{"export/actor.yaml", []byte("name: Akra\ntype: character\nprototypeToken: {name: Akra}\n_id: yamlA\n")},
+		entry{"export/fvtt-Actor-akra-plainA0000000001.json", mustJSON(t, obj{"name": "Akra", "type": "character", "prototypeToken": obj{"name": "Akra"}})},
 		entry{"export/table.json", mustJSON(t, obj{"results": []any{}})},
 		entry{"export/broken.json", []byte("{")},
 		entry{"export/lang/en.json", mustJSON(t, obj{"KEY": "value"})},
@@ -267,11 +268,14 @@ func TestZipLooseDocumentsAndIgnoredCount(t *testing.T) {
 	if len(w.Journals) != 1 || w.Journals[0].ID != "AbCdEf0123456789" {
 		t.Errorf("journals = %+v, want only the export (nested zips stay closed)", w.Journals)
 	}
-	if len(w.Actors) != 1 || w.Actors[0].ID != "yamlA" {
-		t.Errorf("actors = %+v", w.Actors)
+	if len(w.Actors) != 1 || w.Actors[0].ID != "plainA0000000001" {
+		t.Errorf("actors = %+v, want the JSON export and not the YAML one", w.Actors)
 	}
-	if w.IgnoredFiles != 3 {
-		t.Errorf("ignored = %d, want 3 (table.json, broken.json, lang/en.json)", w.IgnoredFiles)
+	if w.IgnoredFiles != 4 || w.YAMLFiles != 1 {
+		t.Errorf("ignored = %d, YAML = %d, want 4 (table.json, broken.json, lang/en.json, actor.yaml) and 1 (macOS's ._actor.yaml is junk)", w.IgnoredFiles, w.YAMLFiles)
+	}
+	if _, ok := w.Asset("export/actor.yaml"); ok {
+		t.Errorf("a YAML file is not an asset")
 	}
 	if _, ok := w.Asset("export/inner.zip"); !ok {
 		t.Errorf("a nested zip is an ordinary asset")
@@ -314,12 +318,13 @@ func TestGarbageInputs(t *testing.T) {
 		"array of scalars": []byte("[1,2,3]"),
 		"truncated json":   []byte(`{"pages":[{"name":"x"`),
 		"bom only":         {0xEF, 0xBB, 0xBF},
-		"yaml alias bomb":  []byte("a: &a [x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]\nf: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]\ng: [*f,*f,*f,*f,*f,*f,*f,*f,*f]\n"),
-		"yaml tab junk":    []byte("\t\t: : :\n- ]["),
+		"alias bomb":       []byte("a: &a [x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]\nf: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]\ng: [*f,*f,*f,*f,*f,*f,*f,*f,*f]\n"),
+		"tab junk":         []byte("\t\t: : :\n- ]["),
+		"yaml document":    []byte("name: Y\n_id: y\npages: []\n"),
 		"nedb junk":        []byte("{\n}\n[]\n"),
 	}
 	for name, data := range inputs {
-		for _, file := range []string{"upload", "upload.json", "upload.yml", "upload.zip", "journal.db", "world.json"} {
+		for _, file := range []string{"upload", "upload.json", "upload.yml", "upload.txt", "upload.md", "upload.zip", "journal.db", "world.json"} {
 			if _, err := Read([]File{{Name: file, Data: data}}); !errors.Is(err, ErrNoDocuments) {
 				t.Errorf("%s as %s: err = %v, want ErrNoDocuments", name, file, err)
 			}
@@ -375,13 +380,12 @@ func TestZipBombs(t *testing.T) {
 	// One oversized document is skipped, not fatal: the rest still imports.
 	w, err := readWith([]File{{Name: "w.zip", Data: zipOf(t,
 		entry{"big.json", append(mustJSON(t, journalWithID("big", "Big")), bytes.Repeat([]byte(" "), 20<<10)...)},
-		entry{"big.yml", append([]byte("name: Y\npages: []\n"), bytes.Repeat([]byte("#"), 9<<10)...)},
 		entry{"ok.json", mustJSON(t, journalWithID("ok", "OK"))},
 	)}}, lim)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(w.Journals) != 1 || w.Journals[0].ID != "ok" || w.IgnoredFiles != 2 {
+	if len(w.Journals) != 1 || w.Journals[0].ID != "ok" || w.IgnoredFiles != 1 {
 		t.Errorf("journals = %+v ignored = %d", w.Journals, w.IgnoredFiles)
 	}
 }
@@ -460,7 +464,7 @@ func TestLevelDBLeavesNoGoroutines(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

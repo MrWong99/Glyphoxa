@@ -187,38 +187,6 @@ func TestInlineRepeatedEmbeddedIDs(t *testing.T) {
 			entry{"w/data/journal.db", nedb(journal)},
 			entry{"w/data/scenes.db", nedb(scene)},
 		)}},
-		"yaml": {{Name: "j.yml", Data: []byte(`
-_id: jjjjjjjjjjjjjjjj
-name: J
-_key: '!journal!jjjjjjjjjjjjjjjj'
-pages:
-  - {_id: a, name: A first, sort: 20}
-  - {_id: b, name: B, sort: 10}
-  - {_id: a, name: A second, sort: 5}
-  - {name: anonymous one, sort: 30}
-  - {name: anonymous two, sort: 40}
-  - {_id: page-4, name: named like a stand-in, sort: 50}
-  - {_id: b, name: B, sort: 10}
-  - {_id: b, name: B, sort: 10}
-`)}, {Name: "s.yml", Data: []byte(`
-_id: ssssssssssssssss
-name: S
-_key: '!scenes!ssssssssssssssss'
-width: 100
-height: 100
-grid: {type: 1, size: 50}
-notes:
-  - {_id: n, text: first, x: 1, y: 1}
-  - {_id: n, text: second, x: 2, y: 2}
-  - {_id: m, text: no position}
-  - {_id: m, text: placed, x: 3, y: 3}
-  - {text: anonymous, x: 4, y: 4}
-  - {text: anonymous too, x: 5, y: 5}
-levels:
-  - {_id: l, name: first, sort: 2, background: {src: a.webp}}
-  - {_id: l, name: second, sort: 1, background: {src: b.webp}}
-  - {_id: k, name: other, sort: 3, background: {src: c.webp}}
-`)}},
 	}
 	for name, files := range sources {
 		w, err := Read(files)

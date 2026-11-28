@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -77,14 +75,13 @@ func slowUploads(t testing.TB) map[string]func() []File {
 	}
 	large := []byte(`{"_id":"big","name":"B","pages":[],"z":` + filler(int(MaxDocumentBytes)-mib) + `}`)
 	return map[string]func() []File{
-		// As much YAML as an upload may hold, of the text yaml.v3 is slowest
-		// on, and one document nested as deep as yaml.v3 goes.
-		"yaml": func() []File {
-			lim := defaultLimits()
-			doc := yamlUnit{"zz: {", "-,"}.admitted(lim)
-			deep := []byte("name: x\npages: []\nzz: " + strings.Repeat("[", 9000) + strings.Repeat("]", 9000) + "\nyy: " + strings.Repeat("b ", 100<<10) + "\n")
-			n := (int(lim.yamlTotal) - len(deep)) / len(doc) / light
-			return zipped(append(many(n, "y/y%03d.yml", doc), entry{"y/deep.yml", deep}))
+		// A document at the size cap that is all brackets, nested as deep as
+		// encoding/json goes, in a member the model steps over: the text that
+		// is slowest to validate and to skip.
+		"zip of deep documents": func() []File {
+			unit := strings.Repeat("[", 9990) + strings.Repeat("]", 9990) + ","
+			deep := []byte(`{"_id":"deep","name":"D","pages":[],"walls":[` + strings.Repeat(unit, (int(MaxDocumentBytes)-mib)/len(unit)) + `1]}`)
+			return zipped(many(max(1, 2*scale/light), "d/%03d.json", deep))
 		},
 		"nedb of one id, zipped": func() []File {
 			return zipped([]entry{{"w/data/journal.db", nedb(max(4, 30*scale/light), mib-64)}})
@@ -138,21 +135,36 @@ func slowUploads(t testing.TB) map[string]func() []File {
 }
 
 // TestReadContextDeadline: whatever a Read is busy with, it returns soon
-// after its context ends, with the context's error and no World. The
-// longest stretch between two looks at the context is what "soon" is made
-// of, so that is measured too, on a Read that runs to its end.
+// after its context ends, with the context's error and no World.
+//
+// What is asserted by default is free of the clock, because a clock on a
+// busy machine proves nothing: every upload is read once with a context that
+// ends after half the looks the whole Read takes at it, and must return at
+// the very next look; and how often the reader looks is held against the
+// work the upload is. The same uploads are then read under a real deadline
+// of 20 ms, where only the shape of the answer is checked: a World and no
+// error, or the deadline's error and no World, never anything in between.
+//
+// How long the reader went without a look, and how late it returned, are
+// logged, and asserted only in a full-scale run (see timed), which is to be
+// made on a machine that is doing nothing else.
 func TestReadContextDeadline(t *testing.T) {
-	// How long after a 20 ms deadline a Read may return, and how long it may
-	// go without consulting its context. The race detector slows the
-	// uninterruptible pieces (one inflate chunk, one validation) tenfold,
-	// and a CI runner is no stopwatch.
-	const deadline = 20 * time.Millisecond
-	within, gap := 150*time.Millisecond, 100*time.Millisecond
-	if !timed() {
-		within, gap = 1500*time.Millisecond, time.Second
-	}
+	const (
+		deadline = 20 * time.Millisecond
+		// within is how long after the deadline a Read may return, gap how
+		// long it may go without consulting its context. The longest stretch
+		// nothing interrupts is encoding/json validating one document at the
+		// size cap: 35 ms when it is flat, 65 to 130 ms measured when it is
+		// nested as deep as encoding/json goes.
+		within = 250 * time.Millisecond
+		gap    = 250 * time.Millisecond
+	)
 	for name, build := range slowUploads(t) {
 		files := build()
+		var work int
+		for _, f := range files {
+			work += len(f.Data)
+		}
 
 		// Up to three times, for the run a busy machine did not stretch.
 		var (
@@ -167,26 +179,46 @@ func TestReadContextDeadline(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s: err = %v without a deadline", name, err)
 			}
-			if whole.longest <= gap {
+			if !timed() || whole.longest <= gap {
 				break
 			}
 		}
-		if whole.longest > gap {
+		if timed() && whole.longest > gap {
 			t.Errorf("%s: the context was not consulted for %v, want at most %v", name, whole.longest, gap)
 		}
+		// Every fixture is megabytes of work at the least, whatever it
+		// deflates to; a reader that looked a handful of times has a loop
+		// that does not look at all.
+		if whole.asked < 20 {
+			t.Errorf("%s: the context was consulted %d times over %d bytes of upload, want at least 20", name, whole.asked, work)
+		}
 
-		// The best of five: a busy machine can delay any one of them.
-		late := time.Duration(-1)
-		for range 5 {
+		// Ended halfway, by the count of looks: no clock involved.
+		half := &countdownContext{Context: context.Background(), left: whole.asked / 2}
+		if w, err := ReadContext(half, files); !errors.Is(err, context.Canceled) || w != nil {
+			t.Errorf("%s: ended at the %d. look of %d: err = %v (world %v), want context.Canceled and no world", name, whole.asked/2+1, whole.asked, err, w != nil)
+		}
+		if half.after > 1 {
+			t.Errorf("%s: ended at the %d. look of %d: the reader looked %d more times before returning", name, whole.asked/2+1, whole.asked, half.after)
+		}
+
+		// Under a real deadline, the best of five: a busy machine can delay
+		// any one of them.
+		late, runs := time.Duration(-1), 1
+		if timed() {
+			runs = 5
+		}
+		for range runs {
 			ctx, cancel := context.WithTimeout(context.Background(), deadline)
 			start := time.Now()
 			w, err := ReadContext(ctx, files)
 			took := time.Since(start)
 			cancel()
-			if took < deadline {
-				// Faster than the deadline on this machine: nothing to stop.
-				if err != nil {
-					t.Errorf("%s: err = %v from a Read that beat its deadline", name, err)
+			if err == nil {
+				// It was done before the deadline fell, or as it fell: the
+				// last look a Read takes is before it returns, not after.
+				if w == nil {
+					t.Fatalf("%s: neither a world nor an error after %v", name, took)
 				}
 				continue
 			}
@@ -206,8 +238,11 @@ func TestReadContextDeadline(t *testing.T) {
 		}
 		t.Logf("%-26s %8v in full, consulted %5d times, longest stretch %8v; under a %v deadline: %s",
 			name, full.Round(time.Millisecond), whole.asked, whole.longest.Round(100*time.Microsecond), deadline, stopped)
-		if late > within {
-			t.Errorf("%s: returned %v after a %v deadline, want within %v", name, late, deadline, within)
+		if !timed() {
+			continue
+		}
+		if late > deadline+within {
+			t.Errorf("%s: returned %v after the start under a %v deadline, want within %v of it", name, late, deadline, within)
 		}
 		if full > 4*deadline && late < 0 {
 			t.Errorf("%s: takes %v but was never stopped by the deadline", name, full)
@@ -251,7 +286,8 @@ func TestReadContextStopsEveryLoop(t *testing.T) {
 	entries := levelDB(t, "w/data/journal", true, docs)
 	entries = append(entries, entry{"w/data/actors.db", []byte(strings.Repeat(`{"_id":"a","name":"A","type":"npc","prototypeToken":{}}`+"\n", 3000))})
 	entries = append(entries, many(30, "d/%02d.json", mustJSON(t, obj{"name": "J", "pages": []any{}, "z": strings.Repeat("z", 8<<10)}))...)
-	entries = append(entries, many(30, "y/%02d.yml", []byte("name: Y\npages: []\nz: "+strings.Repeat("y", 8<<10)+"\n"))...)
+	// Large enough for the decoder to report its work from inside them.
+	entries = append(entries, many(4, "z/%02d.json", mustJSON(t, obj{"name": "J", "pages": []any{}, "walls": make([]obj, 40<<10), "z": strings.Repeat("z", 40<<10)}))...)
 	files := []File{{Name: "w.zip", Data: zipOf(t, entries...)}, {Name: "scenes.db", Data: []byte(strings.Repeat(`{"_id":"s","name":"S"}`+"\n", 3000))}}
 
 	whole := &gapContext{Context: context.Background()}
@@ -301,10 +337,10 @@ func TestReaderPacesTheCollector(t *testing.T) {
 	uploads := slowUploads(t)
 	for name, limit := range map[string]uint64{
 		// gcPace of garbage, the piece being worked on and the next one
-		// arriving: a document of 16 MiB and its successor, a YAML parse of
-		// 21 MiB, a database with its log replayed.
-		"yaml":                   72,
+		// arriving: a document of 16 MiB and its successor, a database with
+		// its log replayed.
 		"zip of large documents": 64,
+		"zip of deep documents":  64,
 		"zip of many documents":  40,
 		"nedb of one id, zipped": 40,
 		"leveldb":                72,
@@ -351,17 +387,51 @@ func tinyBlockDB(t testing.TB, dir string, keys int) []entry {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	files, err := os.ReadDir(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []entry
-	for _, f := range files {
-		data, err := os.ReadFile(filepath.Join(tmp, f.Name()))
-		if err != nil {
-			t.Fatal(err)
+	return levelFiles(t, tmp, dir)
+}
+
+// TestDecoderConsultsTheContext: stepping over the parts of a document the
+// model does not keep is work the context can end. One document of four
+// megabytes, nearly all of it a member that is skipped, used to be two
+// stretches nothing could interrupt (the validation and the decode); the
+// decode now looks at the context as it goes. Counted in looks, not in time.
+func TestDecoderConsultsTheContext(t *testing.T) {
+	t.Parallel()
+	const size = 4 << 20
+	for name, skipped := range map[string]string{
+		"an array of objects": filler(size),
+		"nested arrays":       strings.Repeat("[", 5000) + filler(size) + strings.Repeat("]", 5000),
+		"an object":           `{"a":` + filler(size) + `}`,
+	} {
+		doc := []byte(`{"_id":"big","name":"B","pages":[],"walls":` + skipped + `}`)
+		for where, files := range map[string][]File{
+			"loose":    {{Name: "big.json", Data: doc}},
+			"zipped":   {{Name: "w.zip", Data: zipOf(t, entry{"big.json", doc})}},
+			"nedb":     {{Name: "journal.db", Data: append(doc, '\n')}},
+			"nedb zip": {{Name: "w.zip", Data: zipOf(t, entry{"w/data/journal.db", append(doc, '\n')})}},
+		} {
+			whole := &gapContext{Context: context.Background()}
+			w, err := ReadContext(whole, files)
+			if err != nil || len(w.Journals) != 1 {
+				t.Errorf("%s, %s: err = %v", name, where, err)
+				continue
+			}
+			// One look for every pollEvery bytes stepped over, give or take
+			// what the reader looks around the document.
+			if want := len(skipped) / pollEvery / 2; whole.asked < want {
+				t.Errorf("%s, %s: the context was consulted %d times over a document of %d bytes, want at least %d", name, where, whole.asked, len(doc), want)
+			}
+			// Ended in the middle of the decode: no document comes of it.
+			for _, at := range []int{whole.asked / 2, whole.asked * 3 / 4, whole.asked - 2} {
+				ctx := &countdownContext{Context: context.Background(), left: at}
+				w, err := ReadContext(ctx, files)
+				if !errors.Is(err, context.Canceled) || w != nil {
+					t.Errorf("%s, %s: ended at the %d. look of %d: err = %v (world %v), want context.Canceled and no world", name, where, at+1, whole.asked, err, w != nil)
+				}
+				if ctx.after > 1 {
+					t.Errorf("%s, %s: ended at the %d. look of %d: the reader looked %d more times before returning", name, where, at+1, whole.asked, ctx.after)
+				}
+			}
 		}
-		out = append(out, entry{dir + "/" + f.Name(), data})
 	}
-	return out
 }

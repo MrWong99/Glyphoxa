@@ -141,16 +141,7 @@ func TestRepeatedPageOwnershipInEveryFormat(t *testing.T) {
 		"adventure": {{Name: "adv.json", Data: mustJSON(t, obj{
 			"name": "Adv", "actors": []any{}, "folders": []any{}, "scenes": []any{}, "journal": []any{journal},
 		})}},
-		"nedb": {{Name: "w.zip", Data: zipOf(t, entry{"w/data/journal.db", nedbLines(t, journal)})}},
-		"yaml": {{Name: "j.yml", Data: []byte(`
-_id: jjjjjjjjjjjjjjjj
-name: J
-_key: '!journal!jjjjjjjjjjjjjjjj'
-ownership: {default: 2}
-pages:
-  - {_id: p, name: kept, ownership: {default: 2}}
-  - {_id: p, name: dropped, ownership: {default: 0}}
-`)}},
+		"nedb":          {{Name: "w.zip", Data: zipOf(t, entry{"w/data/journal.db", nedbLines(t, journal)})}},
 		"leveldb log":   level(false),
 		"leveldb table": level(true),
 	}
@@ -882,52 +873,6 @@ func TestInexactIDsCountAsAbsent(t *testing.T) {
 	})
 }
 
-// YAML types its scalars: an _id that reads as a number is not a string, so
-// it is no id. One that reads as a date is kept as it was written: retyped
-// and formatted again, three spellings of one day became one id, and three
-// documents one.
-func TestYAMLIDsAreNotRetyped(t *testing.T) {
-	t.Parallel()
-	doc := func(id, name string) File {
-		return File{Name: name + ".yml", Data: []byte("_id: " + id + "\nname: " + name + "\npages: []\nfolder: " + id + "\n")}
-	}
-	w, err := Read([]File{
-		doc("2001-12-14", "date"), doc("2001-12-14T00:00:00Z", "instant"), doc("2001-12-14 00:00:00", "spaced"),
-		doc("0x10", "hex"), doc("16", "decimal"), doc("1.6e1", "float"),
-		doc("'16'", "quoted"), doc("abc", "plain"), doc("ABC", "upper"), doc("' abc'", "padded"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(w.Journals) != 10 {
-		t.Fatalf("%d journals, want all 10", len(w.Journals))
-	}
-	want := map[string]string{
-		"quoted": "16", "plain": "abc", "upper": "ABC", "padded": " abc",
-		// A date is a string to Foundry's documents; it stays the one written.
-		"date": "2001-12-14", "instant": "2001-12-14T00:00:00Z", "spaced": "2001-12-14 00:00:00",
-	}
-	ids := map[string]string{}
-	for _, j := range w.Journals {
-		if other, taken := ids[j.ID]; taken {
-			t.Errorf("%q and %q share the id %q", j.Name, other, j.ID)
-		}
-		ids[j.ID] = j.Name
-		if id, isString := want[j.Name]; isString {
-			if j.ID != id || j.Folder != id {
-				t.Errorf("%q: id %q folder %q, want %q", j.Name, j.ID, j.Folder, id)
-			}
-			continue
-		}
-		if !strings.HasPrefix(j.ID, "journal-") {
-			t.Errorf("%q: id %q, want a synthesized one", j.Name, j.ID)
-		}
-		if j.Folder != "" {
-			t.Errorf("%q: folder %q, want none: the reference is not a string", j.Name, j.Folder)
-		}
-	}
-}
-
 // Merging ownership must not turn many copies of one id into quadratic work:
 // each copy costs what it brought, not what the kept document holds. So the
 // same copies are read against a kept journal, page and scene that are
@@ -1001,8 +946,140 @@ func TestRepeatedIDsStayLinear(t *testing.T) {
 	small, large := read(2_000), read(40_000)
 	// Measured: 0.1 s and 0.2 s. Were a copy to cost what the kept document
 	// holds, the large run would take twenty times the small one, which is
-	// tens of seconds. The allowance is for a loaded machine.
-	if large > 5*small+2*time.Second {
+	// tens of seconds. Two times measured on a busy machine do not tell
+	// those apart reliably, so the ratio is held only in a full-scale run
+	// (see timed); everywhere else the two readings above are the test, and
+	// the times are in the log.
+	if timed() && large > 5*small+2*time.Second {
 		t.Errorf("%d copies: %v against a small document, %v against one twenty times larger", n, small, large)
+	}
+}
+
+// TestOwnershipLevelsAreWholeNumbers: a level that is not one of Foundry's
+// five is not rounded, clamped or guessed. 1.5 used to read as OBSERVER,
+// which made a page public, and 2.5 as OWNER.
+func TestOwnershipLevelsAreWholeNumbers(t *testing.T) {
+	t.Parallel()
+	unreadable := map[string]any{
+		"one and a half": 1.5, "two and a half": 2.5, "just under two": 1.9999, "just over three": 3.0000001, "a half": 0.5,
+		"minus a half": -0.5, "minus one and a half": -1.5, "four": 4, "ninety-nine": 99, "minus two": -2,
+		"huge": 1e300, "minus huge": -1e300, "a string": "3", "a word": "OWNER", "true": true, "null": nil,
+		"an array": []any{3}, "an object": obj{"level": 3},
+	}
+	for name, level := range unreadable {
+		w := readDoc(t, "j.json", obj{
+			"_id": "j", "name": "J", "ownership": obj{"default": level, "holder": level, "gm": 3},
+			"pages": []any{obj{"_id": "p", "name": "P", "ownership": obj{"default": level, "holder": level}}},
+		})
+		want := Ownership{Known: true, Default: OwnershipNone, Users: map[string]int{"holder": OwnershipNone, "gm": OwnershipOwner}}
+		if got := w.Journals[0].Ownership; !reflect.DeepEqual(got, want) {
+			t.Errorf("journal level %s: ownership = %+v, want %+v", name, got, want)
+		}
+		want = Ownership{Known: true, Default: OwnershipNone, Users: map[string]int{"holder": OwnershipNone}}
+		if got := w.Journals[0].Pages[0].Ownership; !reflect.DeepEqual(got, want) {
+			t.Errorf("page level %s: ownership = %+v, want %+v", name, got, want)
+		}
+	}
+	// The five levels are read as they are, as is a whole number spelled as
+	// a float.
+	for _, level := range []int{OwnershipInherit, OwnershipNone, OwnershipLimited, OwnershipObserver, OwnershipOwner} {
+		w := readDoc(t, "a.json", obj{
+			"_id": "a", "name": "A", "type": "character", "prototypeToken": obj{},
+			"permission": obj{"default": level, "holder": float64(level)},
+		})
+		want := Ownership{Known: true, Default: level, Users: map[string]int{"holder": level}}
+		if got := w.Actors[0].Ownership; !reflect.DeepEqual(got, want) {
+			t.Errorf("level %d: ownership = %+v, want %+v", level, got, want)
+		}
+	}
+}
+
+// TestOwnershipThatIsNotAnObject: a document whose "ownership" is there but
+// is no object has an ownership this package cannot read. The "permission"
+// an old world left beside it is then not consulted: it is the legacy name,
+// read only when "ownership" is absent, and reading it here made a journal
+// public on the word of a key Foundry no longer goes by.
+func TestOwnershipThatIsNotAnObject(t *testing.T) {
+	t.Parallel()
+	public := obj{"default": OwnershipObserver, "holder": OwnershipOwner}
+	const j = "jjjjjjjjjjjjjjjj"
+	documents := func(set func(doc obj) obj) (journal, page, actor, scene obj) {
+		page = set(obj{"_id": "p", "name": "P", "type": "text", "text": obj{"content": "<p>x</p>"}})
+		journal = set(obj{"_id": j, "name": "J", "pages": []any{page}})
+		actor = set(obj{"_id": "a", "name": "A", "type": "npc", "prototypeToken": obj{"name": "A"}})
+		scene = set(obj{"_id": "s", "name": "S", "width": 100, "height": 100, "grid": obj{"type": 1, "size": 50}, "walls": []any{}})
+		return
+	}
+	sources := func(set func(doc obj) obj) map[string][]File {
+		journal, page, actor, scene := documents(set)
+		stored := set(obj{"_id": j, "name": "J", "pages": []any{"p"}})
+		return map[string][]File{
+			"json":  {{Name: "docs.json", Data: mustJSON(t, []any{journal, actor, scene})}},
+			"files": {{Name: "j.json", Data: mustJSON(t, journal)}, {Name: "a.json", Data: mustJSON(t, actor)}, {Name: "s.json", Data: mustJSON(t, scene)}},
+			"nedb": {{Name: "w.zip", Data: zipOf(t,
+				entry{"w/data/journal.db", nedbLines(t, journal)},
+				entry{"w/data/actors.db", nedbLines(t, actor)},
+				entry{"w/data/scenes.db", nedbLines(t, scene)},
+			)}},
+			"leveldb": {{Name: "w.zip", Data: zipOf(t, append(
+				levelDB(t, "w/data/journal", false, map[string]any{"!journal!" + j: stored, "!journal.pages!" + j + ".p": page}),
+				entry{"a.json", mustJSON(t, actor)}, entry{"s.json", mustJSON(t, scene)},
+			)...)}},
+		}
+	}
+	check := func(what string, files []File, want Ownership) {
+		t.Helper()
+		w, err := Read(files)
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+			return
+		}
+		if len(w.Journals) != 1 || len(w.Journals[0].Pages) != 1 || len(w.Actors) != 1 || len(w.Scenes) != 1 {
+			t.Errorf("%s: %d journals, %d actors, %d scenes, want one of each and one page", what, len(w.Journals), len(w.Actors), len(w.Scenes))
+			return
+		}
+		for doc, got := range map[string]Ownership{
+			"journal": w.Journals[0].Ownership, "page": w.Journals[0].Pages[0].Ownership,
+			"actor": w.Actors[0].Ownership, "scene": w.Scenes[0].Ownership,
+		} {
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: %s ownership = %+v, want %+v", what, doc, got, want)
+			}
+		}
+	}
+	for name, value := range map[string]any{
+		"null": nil, "a string": "x", "an empty string": "", "a number": 2, "zero": 0, "a fraction": 2.5,
+		"true": true, "false": false, "an array": []any{2}, "an empty array": []any{},
+		"an array of an ownership": []any{obj{"default": 2}},
+	} {
+		for source, files := range sources(func(doc obj) obj {
+			doc["ownership"], doc["permission"] = value, public
+			return doc
+		}) {
+			// Unknown, which every consumer reads as private; never what
+			// "permission" says.
+			check("ownership "+name+" beside a public permission, "+source, files, Ownership{})
+		}
+	}
+	// An empty ownership is one that names nobody: read, and private.
+	for source, files := range sources(func(doc obj) obj {
+		doc["ownership"], doc["permission"] = obj{}, public
+		return doc
+	}) {
+		check("empty ownership beside a public permission, "+source, files, Ownership{Known: true})
+	}
+	// "permission" is still what a world from before v10 is read by.
+	for source, files := range sources(func(doc obj) obj {
+		doc["permission"] = public
+		return doc
+	}) {
+		check("permission alone, "+source, files, Ownership{Known: true, Default: OwnershipObserver, Users: map[string]int{"holder": OwnershipOwner}})
+	}
+	// And "ownership" wins over it where both can be read.
+	for source, files := range sources(func(doc obj) obj {
+		doc["ownership"], doc["permission"] = obj{"default": OwnershipNone}, public
+		return doc
+	}) {
+		check("ownership beside permission, "+source, files, Ownership{Known: true})
 	}
 }

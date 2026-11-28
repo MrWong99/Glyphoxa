@@ -6,7 +6,9 @@
 package foundry
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"path"
@@ -119,6 +121,12 @@ const (
 	// came in GM-private only because their export said nothing about who
 	// may see them; see unowned.
 	codeOwnershipMissing = "foundry_ownership_missing"
+	// codeOnlyYAML is the refusal of an upload with nothing in it to import
+	// and YAML files among what it does hold: see onlyYAML. codeYAMLSkipped
+	// is the notice that counts the YAML files of an upload that was
+	// imported without them.
+	codeOnlyYAML    = "foundry_only_yaml"
+	codeYAMLSkipped = "foundry_yaml_skipped"
 )
 
 // Convert maps a read Foundry world onto a Campaign Bundle.
@@ -267,7 +275,10 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 			Maps:     maps,
 		},
 	}
-	c.n.filesIgnored = w.IgnoredFiles
+	// The reader counts a YAML file among the ignored ones as well; here it
+	// is told apart, because the GM can do something about it.
+	c.n.yamlSkipped = w.YAMLFiles
+	c.n.filesIgnored = max(w.IgnoredFiles-w.YAMLFiles, 0)
 	return b, c.n.notices(), c.stats, nil
 }
 
@@ -373,6 +384,10 @@ func stopError(ctx context.Context, err error) error {
 // minute, reading and converting together, whatever it contains: one that is
 // not converted by then is refused with the code "foundry_too_slow", a
 // [*bundle.UploadError] like the other refusals.
+//
+// YAML is not read. Files named *.yml or *.yaml are passed over unopened and
+// counted in the notice "foundry_yaml_skipped"; an upload in which nothing
+// else was found to import is refused with the code "foundry_only_yaml".
 func ConvertUpload(ctx context.Context, uploads []bundle.Upload, options map[string]string) (*bundle.Bundle, []bundle.Notice, error) {
 	b, notices, _, err := convertUpload(ctx, uploads, options, convertTimeout)
 	return b, notices, err
@@ -411,6 +426,9 @@ func convertUpload(ctx context.Context, uploads []bundle.Upload, options map[str
 		// import, for nobody.
 		return nil, nil, stats{}, stopError(ctx, stop)
 	case errors.Is(err, fvtt.ErrNoDocuments):
+		if n := yamlNames(uploads); n > 0 {
+			return nil, nil, stats{}, onlyYAML(n)
+		}
 		return nil, nil, stats{}, &bundle.UploadError{
 			Code:    codeEmpty,
 			Message: "no Foundry journal entries, actors or scenes were found in the upload",
@@ -424,6 +442,106 @@ func convertUpload(ctx context.Context, uploads []bundle.Upload, options map[str
 }
 
 var _ bundle.Converter = ConvertUpload
+
+// onlyYAML is the refusal of an upload in which the reader found no document
+// and which holds n files named as YAML. YAML is not read (see
+// [fvtt.World.YAMLFiles]), so those files are in all likelihood the documents
+// the GM meant to import, unpacked with the one option that writes them so;
+// "nothing was found" would send them looking for the wrong fault.
+func onlyYAML(n int) *bundle.UploadError {
+	return &bundle.UploadError{
+		Code: codeOnlyYAML,
+		Message: fmt.Sprintf("the upload holds no Foundry document that could be read, and %d YAML file(s), which are not read — "+
+			"unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and upload those files", n),
+	}
+}
+
+// yamlNames counts the files of an upload that are named as YAML: the loose
+// ones by their own names, those inside a zip by the names in its directory.
+// The reader counts them too ([fvtt.World.YAMLFiles]), but an upload without a
+// single document comes back from it as an error and no World, so for the
+// refusal the converter has to look itself. It reads names and nothing else:
+// no file is opened or inflated, and nothing is allocated, however many
+// entries an archive lists.
+func yamlNames(uploads []bundle.Upload) int {
+	n := 0
+	for _, u := range uploads {
+		if bytes.HasPrefix(u.Data, []byte(zipLocalMagic)) {
+			n += zipYAMLNames(u.Data)
+		} else if isYAMLName([]byte(u.Filename)) {
+			n++
+		}
+	}
+	return n
+}
+
+// isYAMLName reports a path whose last element ends in .yml or .yaml, in any
+// case, and is not one of the files macOS adds to an archive beside the real
+// ones (the reader passes those over uncounted, too).
+func isYAMLName(name []byte) bool {
+	if i := bytes.LastIndexAny(name, `/\`); i >= 0 {
+		const junk = "__macosx/"
+		for k := 0; k+len(junk) <= i+1; k++ {
+			if strings.EqualFold(string(name[k:k+len(junk)]), junk) {
+				return false
+			}
+		}
+		name = name[i+1:]
+	}
+	if bytes.HasPrefix(name, []byte("._")) {
+		return false
+	}
+	for _, ext := range []string{".yml", ".yaml"} {
+		if len(name) > len(ext) && strings.EqualFold(string(name[len(name)-len(ext):]), ext) {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	zipLocalMagic = "PK\x03\x04"
+	zipEndMagic   = "PK\x05\x06"
+	zipEntryMagic = "PK\x01\x02"
+	// zipEndBytes is the end record without its comment, zipEntryBytes one
+	// directory entry without its name, extra field and comment.
+	zipEndBytes   = 22
+	zipEntryBytes = 46
+)
+
+// zipYAMLNames counts the entries of a zip's directory that are named as
+// YAML. It walks the directory where the end record says it is and stops at
+// the first thing that is not an entry: an archive it cannot follow (a zip64
+// one, a damaged one) counts for nothing, and the refusal is then the plain
+// one.
+func zipYAMLNames(data []byte) int {
+	tail := data[max(len(data)-(zipEndBytes+0xffff), 0):]
+	end := bytes.LastIndex(tail, []byte(zipEndMagic))
+	if end < 0 || len(tail)-end < zipEndBytes {
+		return 0
+	}
+	end += len(data) - len(tail)
+	size := int(binary.LittleEndian.Uint32(data[end+12:]))
+	comment := int(binary.LittleEndian.Uint16(data[end+20:]))
+	if size > end || end+zipEndBytes+comment > len(data) {
+		return 0 // an archive cut short, which the reader does not open either
+	}
+	// The directory ends where the end record begins, whatever was put in
+	// front of the archive.
+	dir, n := data[end-size:end], 0
+	for len(dir) >= zipEntryBytes && string(dir[:4]) == zipEntryMagic {
+		name := int(binary.LittleEndian.Uint16(dir[28:]))
+		next := zipEntryBytes + name + int(binary.LittleEndian.Uint16(dir[30:])) + int(binary.LittleEndian.Uint16(dir[32:]))
+		if next > len(dir) {
+			break
+		}
+		if isYAMLName(dir[zipEntryBytes : zipEntryBytes+name]) {
+			n++
+		}
+		dir = dir[next:]
+	}
+	return n
+}
 
 // fileStem is a file name without its directory and extension. Backslashes
 // count as separators: the name comes from the GM's machine.
@@ -475,6 +593,11 @@ type converter struct {
 	// journals and actors are the drafts the survey made, by Foundry id.
 	journals map[string]*draft
 	actors   map[string]*draft
+	// unread: with Foundry's visibility kept, the upload held files that were
+	// not read (ignored ones, YAML). A document that is missing from the world
+	// may then be one that sat in such a file, with an ownership nobody saw;
+	// see place.
+	unread bool
 	// hiddenPages are the pages players may not read inside a journal they
 	// may (see pageHidden), whether or not they carry text. A Note that links
 	// one is as hidden as the page: its label and its position are the GM's.
@@ -586,6 +709,7 @@ func newConverter(w *fvtt.World, open bool) *converter {
 	c := &converter{
 		w:             w,
 		open:          open,
+		unread:        !open && (w.IgnoredFiles > 0 || w.YAMLFiles > 0),
 		refs:          map[string]struct{}{},
 		byRef:         map[string]*doc{},
 		journalRef:    map[string]string{},
@@ -755,6 +879,7 @@ type counts struct {
 	textTruncated, moduleContent int
 	filesIgnored, linksDropped   int
 	ownershipMissing             int
+	yamlSkipped                  int
 }
 
 // unowned counts a document that was imported, or a scene that became a Map,
@@ -788,6 +913,7 @@ func (n *counts) notices() []bundle.Notice {
 		{Code: "foundry_files_ignored", Count: n.filesIgnored},
 		{Code: "foundry_links_dropped", Count: n.linksDropped},
 		{Code: codeOwnershipMissing, Count: n.ownershipMissing},
+		{Code: codeYAMLSkipped, Count: n.yamlSkipped},
 	}
 	var out []bundle.Notice
 	for _, notice := range all {

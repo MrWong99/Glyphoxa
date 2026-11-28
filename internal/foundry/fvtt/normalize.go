@@ -125,17 +125,26 @@ func (r *reader) identify(m map[string]any, k kind, file string, next int) (id s
 
 // ownership reads a document's ownership map ("permission" before v10).
 //
+// The legacy key is read only when "ownership" is absent. An "ownership"
+// that is there and is not an object (null, a string, a number, an array)
+// says that the document has an ownership this package cannot read, and
+// what cannot be read is unknown, which every consumer treats as private:
+// a "permission" left beside it by an old world is not what Foundry goes
+// by, and must not make the document public.
+//
 // A level is one of Foundry's five whole numbers. Anything else in its place
 // — a fraction, a number outside the range, a string — cannot be read, and
 // what cannot be read is never read up: that holder has OwnershipNone. (1.5
 // used to round to OBSERVER, which made a page public; 99 used to be OWNER.)
 func ownership(m map[string]any) Ownership {
-	o := getObj(m, "ownership")
-	if o == nil {
-		o = getObj(m, "permission")
-	}
-	if o == nil {
-		return Ownership{}
+	o, present := m["ownership"].(map[string]any)
+	if !present {
+		if hasKey(m, "ownership") {
+			return Ownership{}
+		}
+		if o, present = m["permission"].(map[string]any); !present {
+			return Ownership{}
+		}
 	}
 	own := Ownership{Known: true}
 	for user, v := range o {
@@ -288,7 +297,7 @@ func (r *reader) pageIndex(at int) map[string]int {
 //
 // Foundry keys an embedded collection by _id, so one parent never
 // legitimately holds an id twice. Where an export does — a hand-edited file,
-// a YAML alias, a LevelDB parent listing one id many times — the id
+// a LevelDB parent listing one id many times — the id
 // contributes once and the first document listed with it wins, wherever the
 // documents come from. (Foundry itself would keep the last one's data in the
 // first one's place. First-wins is what this package does for whole documents

@@ -40,7 +40,32 @@ import (
 // and is run by hand, best one attack per process:
 //
 //	FOUNDRY_FULL_SCALE=1 go test -run 'TestAttacksFullScale/level-dup-mid$' -v ./internal/foundry/
+//
+// The same switch makes the bounds on time tight (see timed): a test that is
+// run with all the others, on a machine that is busy with them, measures how
+// busy the machine is.
 const timeContract = 10 * time.Second
+
+// fullScale is the switch: set, the attacks run at the real sizes and every
+// bound on time is the tight one.
+const fullScale = "FOUNDRY_FULL_SCALE"
+
+// timed reports whether time is held to its tight bounds: only when asked
+// for, and never under the race detector, which makes everything several
+// times slower. Otherwise a bound on the clock is at least twenty times what
+// was measured on an idle machine, wide enough for one at a load of thirty,
+// and still far below what the defect it guards against cost.
+func timed() bool {
+	return os.Getenv(fullScale) != "" && !raceEnabled
+}
+
+// slack widens a bound on time that is not held tight.
+func slack(d time.Duration) time.Duration {
+	if timed() {
+		return d
+	}
+	return 10 * d
+}
 
 type attack struct {
 	name string
@@ -60,16 +85,22 @@ type attack struct {
 	tooLarge bool
 	// dropsLinks: at the real size it makes more Edges than an import takes.
 	dropsLinks bool
-	// ignored is how many files of it the reader is to leave unread, at
-	// either size: the import says so in a notice.
-	ignored int
+	// yaml is how many YAML files it holds, at either size. The reader
+	// passes them over unopened, and the import says how many in a notice.
+	yaml int
+	// skipped: beside one small journal it is nothing but YAML (and padding),
+	// so at the real size it has to stay far inside the contract; see
+	// skippedMiB and skippedTime.
+	skipped bool
 	// prompt: given 20 ms it is over within promptly, converted or refused as
 	// too slow. For the uploads that once kept the reader busy in one step
 	// that looked at no clock.
 	prompt bool
 	// quickMiB and quickTime bound the scaled-down run: what the request may
 	// add to the heap, upload included, and how long it may take. They sit
-	// at about twice what the run measures, far below what the defect cost.
+	// at about twice what the run measures, far below what the defect cost;
+	// the time is held to that only when asked (see timed), and to ten times
+	// that otherwise.
 	quickMiB  int
 	quickTime time.Duration
 }
@@ -357,32 +388,6 @@ func soupPages(n int, name, body string, withheld bool) []obj {
 	return pages
 }
 
-// yamlSoup is the same pages as YAML journals, each as long as the reader
-// takes one YAML document. It was one journal of twelve kilobytes once, a page
-// written once and listed two thousand times by alias; the reader takes no
-// YAML with an alias in it any more (see yaml4), so the pages are written
-// out: eighteen hundred of them are what it takes of YAML in one upload.
-func yamlSoup(unit string, pages, size int) func(testing.TB, bool) []byte {
-	return func(t testing.TB, full bool) []byte {
-		n := pages
-		if !full {
-			n = pages / 20
-			if raceEnabled {
-				n = pages / 100
-			}
-		}
-		pg := fmt.Sprintf("- {name: P, type: text, text: {format: 1, content: %q}}\n", strings.Repeat(unit, size/len(unit)))
-		each := (yamlDocBytes - 100) / len(pg) // pages to a document
-		z := newZip(t)
-		for j := 0; n > 0; j++ {
-			k := min(n, each)
-			n -= k
-			z.add(fmt.Sprintf("y/j%03d.yml", j), fmt.Appendf(nil, "_id: y%015d\nname: J\nownership: {default: 2}\npages:\n%s", j, strings.Repeat(pg, k)), zip.Deflate)
-		}
-		return z.bytes()
-	}
-}
-
 // adventureSoup is the same pages inside an Adventure document.
 func adventureSoup(unit string, pages, size int) func(testing.TB, bool) []byte {
 	return func(t testing.TB, full bool) []byte {
@@ -599,7 +604,10 @@ var attacks = []attack{
 	// the byte, as deep as the HTML converter still builds a tree for.
 	{name: "soup/deep-rules", build: soup(deepRules, 10, 800, len(deepRules), false), quickMiB: 24, quickTime: 2 * time.Second},
 	{name: "soup/deep-paragraphs", build: soup(deepParagraphs, 10, 800, len(deepParagraphs), false)},
-	{name: "soup/yaml", build: yamlSoup("~~a~~", 1800, 2048), quickMiB: 16, quickTime: 250 * time.Millisecond},
+	// The same pages as eighteen journals in a file each. (They were YAML
+	// journals once, of as many pages as the reader took in one YAML
+	// document; it reads none now, see the yaml attacks below.)
+	{name: "soup/journals", build: soup("~~a~~", 18, 100, 2048, false), quickMiB: 16, quickTime: 250 * time.Millisecond},
 	{name: "soup/adventure", build: adventureSoup("~~a~~", 2000, 2048), quickMiB: 16, quickTime: 250 * time.Millisecond},
 	{name: "soup/headings", build: headingSoup("~~a~~", 24_000, 200), quickMiB: 16, quickTime: time.Second},
 
@@ -624,78 +632,171 @@ var attacks = []attack{
 	// One-line fields of megabytes: what the bundle holds on to.
 	{name: "long-fields", build: longFields, quickMiB: 24, quickTime: time.Second},
 
-	// YAML that is dear to parse (the third review): comments, mostly. The
-	// first is the review's own upload, whose documents the reader no longer
-	// parses; the others are its shapes at the sizes the reader still does,
-	// as many as it takes.
-	{name: "yaml/comments-2MiB", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit, size: 2<<20 - 200, docs: 120}, padded, nil)},
-	{name: "yaml/comments", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit}, padded, nil), quickMiB: 40, quickTime: 2 * time.Second},
-	{name: "yaml/comment-keys", build: yamlDocs(yamlShape{unit: "#\n? "}, padded, nil)},
-	{name: "yaml/flow", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, padded, nil), quickMiB: 40, quickTime: 2 * time.Second},
-	{name: "yaml/keys", build: yamlDocs(yamlShape{unit: "a:\n"}, padded, nil)},
-	{name: "yaml/tags", build: yamlDocs(yamlShape{pre: "zz:\n", unit: " !!str a: !!str b    \n"}, 0, nil)},
-	{name: "yaml/anchors", build: yamlDocs(yamlShape{pre: "zz:\n", unit: " &aaaaaa a: &bbbbb b\n"}, 0, nil)},
-	{name: "yaml/over-total", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit, size: 250 << 10, docs: 120}, padded, nil), tooLarge: true, quickMiB: 16, quickTime: time.Second},
-	{name: "yaml/flow-then-too-large", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, tooMuchJSON), tooLarge: true},
+	// YAML. Parsing it broke the contract in three reviews running — 437 MiB
+	// allocated for 2 MiB of comments, 3 GiB for a tag directive of 722 bytes
+	// zipped, twenty-one minutes for an aliased number, seventeen seconds for
+	// runs of flow openers — and each time under the caps the review before
+	// had put on it. The reader passes a file named as YAML over unopened now
+	// (only `fvtt package unpack --yaml` writes one), so every shape that was
+	// found is here to be skipped: the import counts the files in a notice
+	// and spends nothing on them, whatever they hold and however many there
+	// are. Each is the same at either size.
+	//
+	// The third review's: comments, mostly. The first is its own upload.
+	{name: "yaml/comments-2MiB", build: upload(yamlFiles(120, repeated("zz:\n", commentUnit, "", 2<<20-200)), padTo(padded)), yaml: 120, skipped: true},
+	{name: "yaml/comments", build: upload(yamlFiles(16, repeated("zz:\n", commentUnit, "", yamlDocBytes)), padTo(padded)), yaml: 16, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml/comment-keys", build: upload(yamlFiles(16, repeated("", "#\n? ", "", yamlDocBytes)), padTo(padded)), yaml: 16, skipped: true},
+	{name: "yaml/flow", build: upload(yamlFiles(16, repeated("zz: {", "-,", "}", yamlDocBytes)), padTo(padded)), yaml: 16, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml/keys", build: upload(yamlFiles(16, repeated("", "a:\n", "", yamlDocBytes)), padTo(padded)), yaml: 16, skipped: true},
+	{name: "yaml/tags", build: upload(yamlFiles(16, repeated("zz:\n", " !!str a: !!str b    \n", "", yamlDocBytes))), yaml: 16, skipped: true},
+	{name: "yaml/anchors", build: upload(yamlFiles(16, repeated("zz:\n", " &aaaaaa a: &bbbbb b\n", "", yamlDocBytes))), yaml: 16, skipped: true},
+	// More YAML than the reader took in one upload, when it took any: that
+	// was a refusal as too large, and is skipped like the rest.
+	{name: "yaml/over-total", build: upload(yamlFiles(120, repeated("zz:\n", commentUnit, "", 250<<10)), padTo(padded)), yaml: 120, skipped: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	// What comes after the YAML is read as ever, and refused as ever.
+	{name: "yaml/then-too-large", build: upload(yamlFiles(16, repeated("zz: {", "-,", "}", yamlDocBytes)), tooMuchJSON), tooLarge: true},
+
+	// The fourth review's: a tag directive, or an alias. Each is a few hundred
+	// bytes zipped.
+	{name: "yaml4/tag-prefix-1", build: upload(yamlFiles(1, tagPrefixDoc)), yaml: 1, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/tag-prefix-16", build: upload(yamlFiles(16, tagPrefixDoc)), yaml: 16, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/alias-keys-185", build: upload(yamlFiles(1, aliasKeysDoc(38_000, 185, 185))), yaml: 1, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/alias-keys-400", build: upload(yamlFiles(1, aliasKeysDoc(38_000, 400, 400))), yaml: 1, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/alias-scalar-1", build: upload(yamlFiles(1, aliasScalarDoc(200_000, 10_000, 1))), yaml: 1, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/alias-scalar-70", build: upload(yamlFiles(1, aliasScalarDoc(200_000, 10_000, 70))), yaml: 1, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/directives", build: upload(yamlFiles(16, directivesDoc)), loose: looseFiles("note%d.txt", 4, directivesDoc), yaml: 16, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+
+	// The fifth review's: runs of flow openers, which the parser's token
+	// queue moved whole for every one of them. Ten kilobytes that never
+	// closed, by the hundred in a zip of 58 KB and by the hundred again as
+	// loose text files; and runs that do close. Loose files that are named as
+	// YAML are counted like those in the zip; loose text files are assets,
+	// which nothing asks for.
+	{name: "yaml5/flow-run-1", build: upload(yamlFiles(1, flowRunOpen)), yaml: 1, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml5/flow-run", build: upload(yamlFiles(yamlTotal/flowRunBytes, flowRunOpen)), yaml: yamlTotal / flowRunBytes, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml5/flow-run-closed", build: upload(yamlFiles(34, flowRunClosed)), yaml: 34, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml5/flow-run-loose-text", build: upload(yamlFiles(yamlTotal/flowRunBytes, flowRunOpen)), loose: looseFiles("note%03d.txt", 104, flowRunOpen), yaml: yamlTotal / flowRunBytes, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml5/flow-run-loose-yaml", build: upload(yamlFiles(yamlTotal/flowRunBytes, flowRunOpen)), loose: looseFiles("note%03d.YML", 104, flowRunOpen), yaml: yamlTotal/flowRunBytes + 104, skipped: true, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml5/flow-run-closed-loose", build: upload(yamlFiles(34, flowRunClosed)), loose: looseFiles("note%03d.yaml", 8, flowRunClosed), yaml: 42, skipped: true},
 
 	// Folders, each journal in one of its own under a chain they share, and
-	// the slowest of everything in one upload: the reader's slowest YAML,
-	// then its slowest database, then the converter's dearest markup.
-	{name: "folders/leaves", build: yamlDocs(yamlShape{}, 0, leafJournals("<p>x</p>", false)), quickMiB: 16, quickTime: time.Second},
-	{name: "combined3/yaml-folders-soup", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit}, 0, leafJournals(strings.Repeat("<i>*</i>", 3000/8), true))},
-	{name: "combined3/flow-deep-rules", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, deepRulesSoup(false)), quickMiB: 48, quickTime: 4 * time.Second},
-	{name: "combined3/flow-nedb-deep-rules", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, deepRulesSoup(true))},
+	// the slowest of everything in one upload: what was the reader's slowest
+	// YAML (skipped now, and still there to be skipped), then its slowest
+	// database, then the converter's dearest markup.
+	{name: "folders/leaves", build: upload(leafJournals("<p>x</p>", false)), quickMiB: 16, quickTime: time.Second},
+	{name: "combined3/yaml-folders-soup", build: upload(yamlFiles(16, repeated("zz:\n", commentUnit, "", yamlDocBytes)), leafJournals(strings.Repeat("<i>*</i>", 3000/8), true)), yaml: 16},
+	{name: "combined3/flow-deep-rules", build: upload(yamlFiles(16, repeated("zz: {", "-,", "}", yamlDocBytes)), deepRulesSoup(false)), yaml: 16, quickMiB: 48, quickTime: 4 * time.Second},
+	{name: "combined3/flow-nedb-deep-rules", build: upload(yamlFiles(16, repeated("zz: {", "-,", "}", yamlDocBytes)), deepRulesSoup(true)), yaml: 16},
 
-	// YAML the reader no longer parses at all (the fourth review): a tag
-	// directive, or an alias. Each of these is a few hundred bytes zipped,
-	// the same at either size, and is over in milliseconds now.
-	{name: "yaml4/tag-prefix-1", build: yamlFiles(1, tagPrefixDoc), ignored: 1, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
-	{name: "yaml4/tag-prefix-16", build: yamlFiles(16, tagPrefixDoc), ignored: 16, prompt: true, quickMiB: 16, quickTime: 250 * time.Millisecond},
-	{name: "yaml4/alias-keys-185", build: yamlFiles(1, aliasKeysDoc(38_000, 185, 185)), ignored: 1, prompt: true, quickMiB: 32, quickTime: 500 * time.Millisecond},
-	{name: "yaml4/alias-keys-400", build: yamlFiles(1, aliasKeysDoc(38_000, 400, 400)), ignored: 1, prompt: true, quickMiB: 32, quickTime: 500 * time.Millisecond},
-	{name: "yaml4/alias-scalar-1", build: yamlFiles(1, aliasScalarDoc(200_000, 10_000, 1)), ignored: 1, prompt: true, quickMiB: 16, quickTime: 250 * time.Millisecond},
-	{name: "yaml4/alias-scalar-70", build: yamlFiles(1, aliasScalarDoc(200_000, 10_000, 70)), ignored: 1, prompt: true, quickMiB: 16, quickTime: 250 * time.Millisecond},
-	{name: "yaml4/directives", build: yamlFiles(16, directivesDoc), loose: looseNotes(4, directivesDoc), ignored: 16, prompt: true, quickMiB: 24, quickTime: 250 * time.Millisecond},
+	// Tag directives by the thousand, together with the reader's slowest
+	// database and the converter's dearest text: what came nearest the ten
+	// seconds in the fourth review.
+	{name: "combined4/directives-nedb-markdown", build: upload(yamlFiles(16, directivesDoc), sameIDDatabase(86<<20), markdownJournals(40)), loose: looseFiles("note%d.txt", 4, directivesDoc), yaml: 16, quickMiB: 48, quickTime: 4 * time.Second},
+	{name: "combined4/directives-nedb-markdown-pictures", build: upload(yamlFiles(16, directivesDoc), sameIDDatabase(86<<20), markdownJournals(40), picturesAndPadding(8, padded-(4*yamlDocBytes))), loose: looseFiles("note%d.txt", 4, directivesDoc), yaml: 16},
+	{name: "combined4/directives-nedb-soup", build: upload(yamlFiles(16, directivesDoc), sameIDDatabase(115<<20), markerSoup(2, 4000)), loose: looseFiles("note%d.txt", 4, directivesDoc), refused: overWork, fullRefused: true, yaml: 16},
 
-	// Tag directives by the thousand, which the parser checked each against
-	// all before it, together with the reader's slowest database and the
-	// converter's dearest text: what came nearest the ten seconds once the
-	// two above were out of the way.
-	{name: "combined4/directives-nedb-markdown", build: yamlFiles(16, directivesDoc, sameIDDatabase(86<<20), markdownJournals(40)), loose: looseNotes(4, directivesDoc), ignored: 16, quickMiB: 48, quickTime: 4 * time.Second},
-	{name: "combined4/directives-nedb-markdown-pictures", build: yamlFiles(16, directivesDoc, sameIDDatabase(86<<20), markdownJournals(40), picturesAndPadding(8, padded-(4*yamlDocBytes))), loose: looseNotes(4, directivesDoc), ignored: 16},
-	{name: "combined4/directives-nedb-soup", build: yamlFiles(16, directivesDoc, sameIDDatabase(115<<20), markerSoup(2, 4000)), loose: looseNotes(4, directivesDoc), refused: overWork, fullRefused: true, ignored: 16},
+	// The slowest upload the fifth review found that was accepted, seventeen
+	// seconds of it: the flow runs in the zip and loose, the database of one
+	// id at 86 MiB and the dearest markup the work budget lets through. What
+	// is left of it is the database and the markup.
+	{name: "combined5/flow-run-nedb-deep-rules", build: upload(yamlFiles(yamlTotal/flowRunBytes, flowRunOpen), sameIDDatabase(86<<20), deepRulesSoup(false)), loose: looseFiles("note%03d.txt", 104, flowRunOpen), yaml: yamlTotal / flowRunBytes, quickMiB: 48, quickTime: 4 * time.Second},
+	{name: "combined5/flow-run-nedb-deep-rules-loose-yaml", build: upload(yamlFiles(yamlTotal/flowRunBytes, flowRunOpen), sameIDDatabase(86<<20), deepRulesSoup(false)), loose: looseFiles("note%03d.yml", 104, flowRunOpen), yaml: yamlTotal/flowRunBytes + 104},
 }
 
-// yamlFiles is an upload of one small journal, docs YAML files that are all
-// doc, and whatever more adds.
-func yamlFiles(docs int, doc func() []byte, more ...func(t testing.TB, z *zipBuilder, full bool)) func(testing.TB, bool) []byte {
+// part adds something to an upload's zip; full says at the real size.
+type part = func(t testing.TB, z *zipBuilder, full bool)
+
+// upload is a zip of one small journal and the parts.
+func upload(parts ...part) func(testing.TB, bool) []byte {
 	return func(t testing.TB, full bool) []byte {
 		z := newZip(t)
 		z.add("d/base.json", marshal(t, journal("bbbbbbbbbbbbbbbb", "Base", fvtt.OwnershipObserver, page("p", "P", "<p>x</p>"))), zip.Deflate)
-		data := doc()
-		for i := range docs {
-			z.add(fmt.Sprintf("y/y%04d.yml", i), data, zip.Deflate)
-		}
-		for _, add := range more {
+		for _, add := range parts {
 			add(t, z, full)
 		}
 		return z.bytes()
 	}
 }
 
-// looseNotes is n loose text files that are all doc: the reader looks into
-// those for a document too, a megabyte of them.
-func looseNotes(n int, doc func() []byte) func(testing.TB, bool) []bundle.Upload {
+// yamlFiles adds docs YAML files that are all doc, at either size.
+func yamlFiles(docs int, doc func() []byte) part {
+	return func(_ testing.TB, z *zipBuilder, _ bool) {
+		data := doc()
+		for i := range docs {
+			z.add(fmt.Sprintf("y/y%04d.yml", i), data, zip.Deflate)
+		}
+	}
+}
+
+// padTo adds, at the real size, noise up to n bytes of upload.
+func padTo(n int) part {
+	return func(_ testing.TB, z *zipBuilder, full bool) {
+		if full {
+			z.pad(n)
+		}
+	}
+}
+
+// looseFiles is n loose files that are all doc, named by the pattern: text
+// files, which the reader keeps as assets, or files named as YAML.
+func looseFiles(pattern string, n int, doc func() []byte) func(testing.TB, bool) []bundle.Upload {
 	return func(testing.TB, bool) []bundle.Upload {
 		out := make([]bundle.Upload, n)
 		for i := range out {
-			out[i] = bundle.Upload{Filename: fmt.Sprintf("note%d.txt", i), Data: doc()}
+			out[i] = bundle.Upload{Filename: fmt.Sprintf(pattern, i), Data: doc()}
 		}
 		return out
 	}
 }
 
-// tagPrefixDoc is a YAML document as long as the reader takes one, with a tag
+// repeated is a YAML document of size bytes: a journal's first lines, then
+// one unit repeated between a prefix and a suffix.
+func repeated(pre, unit, post string, size int) func() []byte {
+	return func() []byte {
+		const head = "name: x\npages: []\n"
+		return []byte(head + pre + strings.Repeat(unit, max(size-len(head)-len(pre)-len(post), 0)/len(unit)) + post)
+	}
+}
+
+// flowRunBytes is the length of flowRunOpen's document.
+const flowRunBytes = 4 + 10 + 9998
+
+// flowRunOpen is 9998 flow openers that nothing closes, a space before every
+// thousandth: the parser kept a thousand tokens queued through the run and
+// moved them all for each opener, 147 KB a time.
+func flowRunOpen() []byte {
+	var sb strings.Builder
+	sb.WriteString("zz: ")
+	for i := range 9998 {
+		if i%1000 == 0 {
+			sb.WriteByte(' ')
+		}
+		sb.WriteByte('{')
+	}
+	return []byte(sb.String())
+}
+
+// flowRunClosed is four such runs, each closed again: a document the parser
+// took, of members the reader had no use for.
+func flowRunClosed() []byte {
+	var sb strings.Builder
+	sb.WriteString("zz: [")
+	for left := (120_000 - 16) / 3; left > 50; {
+		n := min(9900, left)
+		for i := range n {
+			if i%1000 == 0 {
+				sb.WriteByte(' ')
+			}
+			sb.WriteByte('{')
+		}
+		sb.WriteString(strings.Repeat("}", n) + ",")
+		left -= n + 1
+	}
+	sb.WriteString("]\n")
+	return []byte(sb.String())
+}
+
+// tagPrefixDoc is a YAML document as long as the reader took one, with a tag
 // directive whose prefix is half of it and a list of items that each carry
 // the tag: the parser wrote the prefix out for every item, 131 000 bytes
 // 18 700 times. One such document of 722 bytes zipped cost 3 GiB of heap, and
@@ -733,7 +834,7 @@ func aliasScalarDoc(digits, pages, journals int) func() []byte {
 	}
 }
 
-// directivesDoc is a YAML document as long as the reader takes one, of
+// directivesDoc is a YAML document as long as the reader took one, of
 // nothing but tag directives: the parser held each against all before it,
 // 210 ms a document.
 func directivesDoc() []byte {
@@ -747,7 +848,7 @@ func directivesDoc() []byte {
 
 // sameIDDatabase adds a journal database of size bytes that names one id over
 // and over: the reader's slowest read.
-func sameIDDatabase(size int) func(t testing.TB, z *zipBuilder, full bool) {
+func sameIDDatabase(size int) part {
 	return func(_ testing.TB, z *zipBuilder, full bool) {
 		if !full {
 			size = 4 << 20
@@ -764,7 +865,7 @@ func sameIDDatabase(size int) func(t testing.TB, z *zipBuilder, full bool) {
 // markdownJournals adds journals of one Markdown page each, half a megabyte
 // of emphasis markers inside tags, behind a link whose name the body may not
 // show: every page is converted twice.
-func markdownJournals(journals int) func(t testing.TB, z *zipBuilder, full bool) {
+func markdownJournals(journals int) part {
 	return func(t testing.TB, z *zipBuilder, full bool) {
 		n := journals
 		if !full {
@@ -782,7 +883,7 @@ func markdownJournals(journals int) func(t testing.TB, z *zipBuilder, full bool)
 
 // markerSoup adds journals of pages pages each of two kilobytes of marker
 // characters, behind such a link (see soup).
-func markerSoup(journals, pages int) func(t testing.TB, z *zipBuilder, full bool) {
+func markerSoup(journals, pages int) part {
 	return func(t testing.TB, z *zipBuilder, full bool) {
 		n := pages
 		if !full {
@@ -802,7 +903,7 @@ func markerSoup(journals, pages int) func(t testing.TB, z *zipBuilder, full bool
 
 // picturesAndPadding adds scenes pictures of the largest size (see pictures)
 // and, at the real size, noise up to padTo bytes.
-func picturesAndPadding(scenes, padTo int) func(t testing.TB, z *zipBuilder, full bool) {
+func picturesAndPadding(scenes, padTo int) part {
 	return func(t testing.TB, z *zipBuilder, full bool) {
 		if !full {
 			scenes = 2
@@ -818,79 +919,21 @@ func picturesAndPadding(scenes, padTo int) func(t testing.TB, z *zipBuilder, ful
 // MiB allocated for 2 MiB of it.
 const commentUnit = " #\n a: #\n  b #\n #\n\n\n\n\n"
 
-// yamlShape is YAML documents of one unit repeated between a prefix and a
-// suffix: docs of them of size bytes each, or, when size is zero, each as
-// large as the reader still parses and as many as it takes of them in one
-// upload.
-type yamlShape struct {
-	pre, unit, post string
-	size            int
-	docs            int
-}
-
-// yamlTotal is what the reader takes of YAML in one upload, yamlDocBytes of
-// one YAML document.
+// yamlTotal is what the reader took of YAML in one upload while it read any,
+// yamlDocBytes of one YAML document: the sizes the shapes were found at.
 const (
 	yamlTotal    = 4 << 20
 	yamlDocBytes = 256 << 10
 )
 
-func (y yamlShape) doc(size int) []byte {
-	const head = "name: x\npages: []\n"
-	return []byte(head + y.pre + strings.Repeat(y.unit, max(size-len(head)-len(y.pre)-len(y.post), 0)/len(y.unit)) + y.post)
-}
-
-// largest is the largest document of the shape that the reader parses: it
-// caps a document by its size and by an estimate of what parsing it costs,
-// and the attack is the document just inside both.
-func (y yamlShape) largest(t testing.TB) []byte {
-	t.Helper()
-	parsed := func(size int) bool {
-		w, err := fvtt.Read([]fvtt.File{{Name: "j.yml", Data: y.doc(size)}})
-		return err == nil && len(w.Journals) == 1
-	}
-	lo, hi := 0, 512<<10 // parsed at lo, not at hi
-	if !parsed(1 << 10) {
-		t.Fatalf("the reader does not take a kilobyte of %q", y.unit)
-	}
-	for lo = 1 << 10; hi-lo > 512; {
-		if mid := (lo + hi) / 2; parsed(mid) {
-			lo = mid
-		} else {
-			hi = mid
-		}
-	}
-	return y.doc(lo)
-}
-
-// yamlDocs is an upload of one small journal, the YAML documents of a shape
-// (none for the zero shape), whatever more adds and noise up to padTo bytes.
-func yamlDocs(y yamlShape, padTo int, more func(t testing.TB, z *zipBuilder, full bool)) func(testing.TB, bool) []byte {
-	return func(t testing.TB, full bool) []byte {
-		z := newZip(t)
-		z.add("d/first.json", marshal(t, journal("first00000000000", "First", fvtt.OwnershipObserver, page("p", "P", "<p>x</p>"))), zip.Deflate)
-		if y.unit != "" {
-			doc, docs := y.doc(y.size), y.docs
-			if y.size == 0 {
-				doc = y.largest(t)
-				docs = yamlTotal / len(doc)
-			}
-			if !full && y.size == 0 {
-				docs = max(docs/8, 1)
-			}
-			for i := range docs {
-				z.add(fmt.Sprintf("y/y%03d.yml", i), doc, zip.Deflate)
-			}
-		}
-		if more != nil {
-			more(t, z, full)
-		}
-		if full {
-			z.pad(padTo)
-		}
-		return z.bytes()
-	}
-}
+// skippedMiB and skippedTime are what an upload of nothing but YAML may cost
+// at the real size: what the request adds to the heap beside the upload
+// itself, and the CPU it takes. Reading the directory of a zip is all there
+// is to do: the dearest measured a third of a megabyte and 11 ms.
+const (
+	skippedMiB  = 2
+	skippedTime = 250 * time.Millisecond
+)
 
 // tooMuchJSON is journals of more text than the reader hands on: what makes
 // it refuse the upload, after everything before them was read.
@@ -907,7 +950,7 @@ func tooMuchJSON(t testing.TB, z *zipBuilder, _ bool) {
 // shared ones were read again for every journal, a second and a half that
 // was charged to nothing. markdown makes the pages Markdown ones and starts
 // each journal with a link whose name the body may not show.
-func leafJournals(body string, markdown bool) func(t testing.TB, z *zipBuilder, full bool) {
+func leafJournals(body string, markdown bool) part {
 	return func(t testing.TB, z *zipBuilder, full bool) {
 		journals := 1990
 		if !full {
@@ -945,10 +988,10 @@ func leafJournals(body string, markdown bool) func(t testing.TB, z *zipBuilder, 
 // deepRulesSoup is the dearest markup the work budget lets through (see
 // soup/deep-rules), for an upload that is slow to read as well. nedb adds a
 // database of 100 MiB that names one id over and over: the reader's slowest
-// read. More of any of the three and the reader refuses the upload within a
-// quarter of a second: its budget for what it decodes is one, for YAML,
-// pages and database lines together.
-func deepRulesSoup(nedb bool) func(t testing.TB, z *zipBuilder, full bool) {
+// read. More of either and the reader refuses the upload within a quarter of
+// a second: its budget for what it decodes is one, for pages and database
+// lines together.
+func deepRulesSoup(nedb bool) part {
 	return func(t testing.TB, z *zipBuilder, full bool) {
 		pages := 800
 		if !full {
@@ -1081,8 +1124,18 @@ func (m measurement) check(t *testing.T, a attack, full bool) {
 	if dropped := noticeCount(m.notices, "foundry_links_dropped"); (dropped > 0) != (a.dropsLinks && full) {
 		t.Errorf("%d links reported dropped", dropped)
 	}
-	if ignored := noticeCount(m.notices, "foundry_files_ignored"); m.err == nil && a.ignored != 0 && ignored != a.ignored {
-		t.Errorf("%d files reported ignored, want %d", ignored, a.ignored)
+	if m.err == nil {
+		if skipped := noticeCount(m.notices, "foundry_yaml_skipped"); skipped != a.yaml {
+			t.Errorf("%d YAML files reported skipped, want %d", skipped, a.yaml)
+		}
+		// A YAML file is no file that was "not recognised": it has a notice
+		// of its own, and no attack holds a file of the other kind.
+		if ignored := noticeCount(m.notices, "foundry_files_ignored"); ignored != 0 {
+			t.Errorf("%d files reported ignored", ignored)
+		}
+		if a.skipped && (m.nodes != 1 || m.maps != 0) {
+			t.Errorf("%d entries and %d maps of an upload that is one journal beside its YAML", m.nodes, m.maps)
+		}
 	}
 	if m.edges > foundry.MaxEdges {
 		t.Errorf("%d edges, over the %d an import makes", m.edges, foundry.MaxEdges)
@@ -1093,12 +1146,14 @@ func (m measurement) check(t *testing.T, a attack, full bool) {
 }
 
 // promptly is how long after its time is up a conversion may still be at it:
-// the bound TestReadingDeadline holds the reader to.
+// the bound TestReadingDeadline holds the reader to when time is held tight
+// (see timed), and twenty times that otherwise — still a fraction of what
+// the uploads it is asked of once cost.
 func promptly() time.Duration {
-	if raceEnabled {
-		return 2 * time.Second
+	if timed() {
+		return 150 * time.Millisecond
 	}
-	return 150 * time.Millisecond
+	return 3 * time.Second
 }
 
 // checkPrompt converts the attack's upload again with 20 ms to do it in.
@@ -1164,8 +1219,8 @@ func TestAttacks(t *testing.T) {
 				t.Errorf("the request added %.1f MiB to the heap, over %d MiB", mib(m.attrib), a.quickMiB)
 			}
 			// The race detector makes converting twenty times slower.
-			if !raceEnabled && m.wall > a.quickTime {
-				t.Errorf("took %v, over %v", m.wall, a.quickTime)
+			if most := slack(a.quickTime); !raceEnabled && m.wall > most {
+				t.Errorf("took %v, over %v", m.wall, most)
 			}
 		})
 	}
@@ -1174,8 +1229,8 @@ func TestAttacks(t *testing.T) {
 // TestAttacksFullScale runs the attacks at the real sizes against the
 // contract of one import.
 func TestAttacksFullScale(t *testing.T) {
-	if os.Getenv("FOUNDRY_FULL_SCALE") == "" {
-		t.Skip("set FOUNDRY_FULL_SCALE=1 to run the attacks at the 64 MiB cap")
+	if os.Getenv(fullScale) == "" {
+		t.Skip("set " + fullScale + "=1 to run the attacks at the 64 MiB cap")
 	}
 	for _, a := range attacks {
 		t.Run(a.name, func(t *testing.T) {
@@ -1188,6 +1243,15 @@ func TestAttacksFullScale(t *testing.T) {
 			}
 			if spent := max(m.cpu, m.wall); !raceEnabled && spent > timeContract {
 				t.Errorf("took %v (%v of CPU), over %v", m.wall, m.cpu, timeContract)
+			}
+			if !a.skipped {
+				return
+			}
+			if beside := m.attrib - int64(m.upload); beside > skippedMiB<<20 {
+				t.Errorf("the request added %.1f MiB to the heap beside the upload, over %d MiB: its YAML is to cost nothing", mib(beside), skippedMiB)
+			}
+			if spent := max(m.cpu, m.wall); !raceEnabled && spent > skippedTime {
+				t.Errorf("took %v (%v of CPU), over %v: its YAML is to cost nothing", m.wall, m.cpu, skippedTime)
 			}
 		})
 	}

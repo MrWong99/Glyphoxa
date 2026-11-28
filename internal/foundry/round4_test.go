@@ -17,16 +17,15 @@ import (
 )
 
 // slowToRead is an upload that takes long to read and no time to convert: a
-// one-page journal beside docs YAML documents of the kind the reader's parser
-// is slowest at, each as large as the reader still parses.
-func slowToRead(t testing.TB, docs int) []bundle.Upload {
+// one-page journal beside a journal database of size bytes that names one id
+// over and over, the slowest thing there is for the reader to read. (It was
+// YAML once, of the kind the parser was slowest at; the reader passes YAML
+// over unopened now.)
+func slowToRead(t testing.TB, size int) []bundle.Upload {
 	t.Helper()
 	z := newZip(t)
 	z.add("d/j.json", marshal(t, journal("j000000000000000", "J", fvtt.OwnershipObserver, page("p", "P", "<p>x</p>"))), zip.Deflate)
-	doc := []byte("name: x\npages: []\nzz: {" + strings.Repeat("-,", 19_000))
-	for i := range docs {
-		z.add(fmt.Sprintf("y/y%03d.yml", i), doc, zip.Deflate)
-	}
+	sameIDDatabase(size)(t, z, true)
 	return []bundle.Upload{{Filename: "world.zip", Data: z.bytes()}}
 }
 
@@ -34,64 +33,78 @@ func slowToRead(t testing.TB, docs int) []bundle.Upload {
 // reader once took no context, so an upload that was slow to read held the
 // import slot for the whole read — thirteen seconds for one that was given
 // one — and only then was told it had been too slow.
+//
+// That a read was stopped, and did not just end, is told by the work it did:
+// the CPU time of a read that is given 20 ms, against that of the whole read.
+// The clock would say the same on an idle machine and something else on a
+// busy one, so it is asked only when time is held tight (see timed).
+//
+// Not parallel: the CPU time is the whole process's.
 func TestReadingDeadline(t *testing.T) {
-	t.Parallel()
-	uploads := slowToRead(t, 60)
-	if !raceEnabled {
-		start := time.Now()
-		b, _, _, err := foundry.ConvertUploadWithin(context.Background(), uploads, nil, 0)
-		if err != nil || len(b.Campaign.Nodes) != 1 {
-			t.Fatalf("unhurried: err = %v", err)
-		}
-		whole := time.Since(start)
-		t.Logf("unhurried, the upload takes %v", whole)
-		if whole < 300*time.Millisecond {
-			t.Fatalf("the upload reads in %v; it is not slow enough to tell a stopped read from a finished one", whole)
-		}
+	uploads := slowToRead(t, 32<<20)
+	start, cpu := time.Now(), cpuTime()
+	b, _, _, err := foundry.ConvertUploadWithin(context.Background(), uploads, nil, 0)
+	whole, wholeCPU := time.Since(start), cpuTime()-cpu
+	if err != nil || len(b.Campaign.Nodes) != 2 {
+		t.Fatalf("unhurried: err = %v", err)
 	}
-	// The race detector makes the reader's steps several times longer.
-	most := 150 * time.Millisecond
-	if raceEnabled {
-		most = 2 * time.Second
+	t.Logf("unhurried, the upload takes %v (%v of CPU)", whole, wholeCPU)
+	const given = 20 * time.Millisecond
+	if whole < 5*given {
+		t.Fatalf("the upload reads in %v; it is not slow enough to tell a stopped read from a finished one", whole)
 	}
-	t.Run("refused when the time is up", func(t *testing.T) {
-		best := time.Hour
-		for range 5 { // a busy machine: the best of a few
-			start := time.Now()
-			b, _, work, err := foundry.ConvertUploadWithin(context.Background(), uploads, nil, 20*time.Millisecond)
-			took := time.Since(start)
-			var upErr *bundle.UploadError
-			if !errors.As(err, &upErr) || upErr.Code != "foundry_too_slow" || b != nil {
-				t.Fatalf("err = %v (bundle %v), want a refusal with the code foundry_too_slow", err, b != nil)
+	// stopped runs the conversion again, up to five times on a busy machine,
+	// and holds the best of them to the bounds.
+	stopped := func(t *testing.T, run func() error) {
+		t.Helper()
+		best, bestCPU := time.Hour, time.Hour
+		for range 5 {
+			start, cpu := time.Now(), cpuTime()
+			err := run()
+			best, bestCPU = min(best, time.Since(start)), min(bestCPU, cpuTime()-cpu)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bundle.ErrTooLarge) {
-				t.Fatalf("err = %v; the refusal must read as the upload's fault and nothing else", err)
-			}
-			if work.Conversions != 0 {
-				t.Fatalf("%d texts were converted; the time was up while the upload was read", work.Conversions)
-			}
-			if best = min(best, took); best <= most {
+			if bestCPU <= wholeCPU/4 && best <= given+promptly() {
 				break
 			}
 		}
-		t.Logf("given 20ms, the read stopped after %v", best)
-		if best > most {
-			t.Errorf("given 20ms, the read went on for %v, over %v", best, most)
+		t.Logf("given %v, the read stopped after %v (%v of CPU)", given, best, bestCPU)
+		// Zero where the CPU time is not measured.
+		if wholeCPU > 0 && bestCPU > wholeCPU/2 {
+			t.Errorf("given %v, the read took %v of CPU; the whole read takes %v: it was not stopped", given, bestCPU, wholeCPU)
 		}
+		if most := given + promptly(); timed() && best > most {
+			t.Errorf("given %v, the read went on for %v, over %v", given, best, most)
+		}
+	}
+	t.Run("refused when the time is up", func(t *testing.T) {
+		stopped(t, func() error {
+			b, _, work, err := foundry.ConvertUploadWithin(context.Background(), uploads, nil, given)
+			var upErr *bundle.UploadError
+			switch {
+			case !errors.As(err, &upErr) || upErr.Code != "foundry_too_slow" || b != nil:
+				return fmt.Errorf("err = %v (bundle %v), want a refusal with the code foundry_too_slow", err, b != nil)
+			case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, bundle.ErrTooLarge):
+				return fmt.Errorf("err = %v; the refusal must read as the upload's fault and nothing else", err)
+			case work.Conversions != 0:
+				return fmt.Errorf("%d texts were converted; the time was up while the upload was read", work.Conversions)
+			}
+			return nil
+		})
 	})
 	t.Run("a request that goes away stops the read", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		time.AfterFunc(20*time.Millisecond, cancel)
-		start := time.Now()
-		_, _, _, err := foundry.ConvertUploadWithin(ctx, uploads, nil, time.Minute)
-		took := time.Since(start)
-		var upErr *bundle.UploadError
-		if !errors.Is(err, context.Canceled) || errors.As(err, &upErr) {
-			t.Errorf("err = %v, want context.Canceled and no upload error", err)
-		}
-		if took > most+100*time.Millisecond {
-			t.Errorf("cancelled after 20ms, the read went on for %v", took)
-		}
+		stopped(t, func() error {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			time.AfterFunc(given, cancel)
+			_, _, _, err := foundry.ConvertUploadWithin(ctx, uploads, nil, time.Minute)
+			var upErr *bundle.UploadError
+			if !errors.Is(err, context.Canceled) || errors.As(err, &upErr) {
+				return fmt.Errorf("err = %v, want context.Canceled and no upload error", err)
+			}
+			return nil
+		})
 	})
 }
 

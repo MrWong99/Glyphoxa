@@ -3,19 +3,14 @@ package fvtt
 import (
 	"bytes"
 	"encoding/json"
-	"math"
 	"strconv"
-	"time"
 	"unicode/utf8"
-
-	"gopkg.in/yaml.v3"
 )
 
 // A Foundry document is mostly data this package never looks at: a scene's
 // walls, an actor's items, every module's flags. Decoding a document into a
-// generic tree materializes all of it, and a tree costs thirty times (JSON)
-// to a hundred times (YAML) the bytes it came from, which turns a small
-// upload into gigabytes of heap. So documents are never decoded whole. A
+// generic tree materializes all of it, and a tree costs thirty times the
+// bytes it came from, which turns a small upload into gigabytes of heap. So documents are never decoded whole. A
 // shape names the members the model reads; the pruning decoder walks the raw
 // text, materializes those and steps over everything else without
 // allocating. What it does materialize is charged against one budget for the
@@ -192,15 +187,20 @@ type pruner struct {
 	// spent is set once a charge did not fit; the decode in progress is then
 	// worthless and its caller reports ErrTooLarge.
 	spent bool
-	// work, when set, is told of the bytes of work a YAML walk has done and
-	// answers whether to go on. stopped is set once it said no; the decode
-	// in progress is then worthless too.
+	// work, when set, is told of the bytes the decoder has passed over and
+	// answers whether to go on: it is how the Read's context reaches into a
+	// decode. stopped is set once it said no; the decode in progress is then
+	// worthless too, and its caller reports why the Read ended.
 	work    func(n int) bool
 	stopped bool
 }
 
-// worked reports n bytes of work on a YAML tree and whether the walk may go
-// on.
+// skipPoll is how many bytes of one value the decoder steps over between
+// two reports of its work; a value shorter than that is not reported by
+// itself, the caller accounts for the text as a whole.
+const skipPoll = 16 << 10
+
+// worked reports n bytes passed over and whether the decode may go on.
 func (p *pruner) worked(n int) bool {
 	if p.stopped {
 		return false
@@ -251,17 +251,25 @@ func scanString(d []byte, i int) int {
 }
 
 // skipValue returns the index just past the JSON value that starts at d[i],
-// or -1 when the text ends first. It keeps no stack: the text was validated
-// before, so counting brackets is enough to find where a value ends.
-func skipValue(d []byte, i int) int {
+// or -1 when the text ends first or the decode was stopped. It keeps no
+// stack: the text was validated before, so counting brackets is enough to
+// find where a value ends.
+//
+// Stepping over a value is the one stretch of a decode that can be as long
+// as the document, so it is where the work is reported from.
+func (p *pruner) skipValue(d []byte, i int) int {
 	if i >= len(d) {
 		return -1
 	}
 	switch d[i] {
 	case '"':
-		return scanString(d, i)
+		end := scanString(d, i)
+		if end-i >= skipPoll && !p.worked(end-i) {
+			return -1
+		}
+		return end
 	case '{', '[':
-		depth := 0
+		depth, mark := 0, i
 		for j := i; j < len(d); j++ {
 			switch d[j] {
 			case '"':
@@ -273,8 +281,17 @@ func skipValue(d []byte, i int) int {
 				depth++
 			case '}', ']':
 				if depth--; depth == 0 {
+					if j-mark >= skipPoll && !p.worked(j-mark) {
+						return -1
+					}
 					return j + 1
 				}
+			}
+			if j-mark >= skipPoll {
+				if !p.worked(j - mark) {
+					return -1
+				}
+				mark = j
 			}
 		}
 		return -1
@@ -292,7 +309,7 @@ func skipValue(d []byte, i int) int {
 
 // walkObject calls visit with the raw key (quotes included) and raw value of
 // each member of the object that opens at d[0], until visit returns false.
-func walkObject(d []byte, visit func(key, value []byte) bool) {
+func (p *pruner) walkObject(d []byte, visit func(key, value []byte) bool) {
 	i := skipSpace(d, 1)
 	for i < len(d) && d[i] == '"' {
 		end := scanString(d, i)
@@ -305,7 +322,7 @@ func walkObject(d []byte, visit func(key, value []byte) bool) {
 			return
 		}
 		i = skipSpace(d, i+1)
-		end = skipValue(d, i)
+		end = p.skipValue(d, i)
 		if end < 0 {
 			return
 		}
@@ -322,10 +339,10 @@ func walkObject(d []byte, visit func(key, value []byte) bool) {
 
 // walkArray calls visit with each raw element of the array that opens at
 // d[0], until visit returns false.
-func walkArray(d []byte, visit func(value []byte) bool) {
+func (p *pruner) walkArray(d []byte, visit func(value []byte) bool) {
 	i := skipSpace(d, 1)
 	for i < len(d) && d[i] != ']' {
-		end := skipValue(d, i)
+		end := p.skipValue(d, i)
 		if end < 0 {
 			return
 		}
@@ -366,8 +383,11 @@ func unquote(tok []byte) (string, bool) {
 // json decodes the JSON value d under shape s. d must be valid JSON without
 // leading space. A value the shape does not keep, or of another type than the
 // shape expects, comes back as the empty value of its JSON type.
+//
+// What it returns is worthless once spent or stopped is set: the caller
+// must look at both before it uses the value.
 func (p *pruner) json(d []byte, s *shape, depth int) any {
-	if len(d) == 0 || p.spent {
+	if len(d) == 0 || p.spent || p.stopped {
 		return nil
 	}
 	switch d[0] {
@@ -391,12 +411,12 @@ func (p *pruner) json(d []byte, s *shape, depth int) any {
 				return nil
 			}
 			out := []any{}
-			walkArray(d, func(value []byte) bool {
+			p.walkArray(d, func(value []byte) bool {
 				if !p.charge(costElement) {
 					return false
 				}
 				out = append(out, p.json(value, s.elem, depth+1))
-				return !p.spent
+				return !p.spent && !p.stopped
 			})
 			return out
 		case s.whole:
@@ -436,7 +456,7 @@ func (p *pruner) jsonObject(d []byte, s *shape, depth int) any {
 		return nil
 	}
 	out := map[string]any{}
-	walkObject(d, func(key, value []byte) bool {
+	p.walkObject(d, func(key, value []byte) bool {
 		var (
 			m     member
 			known bool
@@ -460,7 +480,7 @@ func (p *pruner) jsonObject(d []byte, s *shape, depth int) any {
 			}
 			out[name] = p.json(value, s.each, depth+1)
 		}
-		return !p.spent
+		return !p.spent && !p.stopped
 	})
 	return out
 }
@@ -486,8 +506,12 @@ func (p *pruner) jsonWhole(d []byte) any {
 		case ',', ':':
 			values++
 		}
+		// Too large already: the rest of it need not be counted.
+		if values > p.subtree {
+			return nil
+		}
 	}
-	if values > p.subtree || deepest > maxTreeDepth {
+	if deepest > maxTreeDepth {
 		return nil
 	}
 	if !p.charge(int64(values)*costWholeNode + int64(len(d))) {
@@ -498,239 +522,4 @@ func (p *pruner) jsonWhole(d []byte) any {
 		return nil
 	}
 	return v
-}
-
-// yamlNodeEstimate bounds the nodes a YAML text can parse into, from above
-// and without parsing: every node but the root is introduced by one of these
-// indicator characters, and none of them introduces more than three (a ":"
-// makes a mapping, a key and a value). Prose is full of commas and colons
-// too, so this overestimates text; the cap it is held against allows for
-// that.
-//
-// A comment makes no node, but yaml.v3 pays for one like for five (some 900
-// bytes, against 170 for a node), so each "#" counts as six nodes: every
-// comment starts with one. That overestimates too — a colour or a character
-// reference in a text is no comment — and by little, because the YAML
-// Foundry's tools write has no comments at all. The estimate is not what
-// keeps a parse affordable, the cap on a document's size is; it only keeps
-// the cheap majority of documents from being held to the worst one's price.
-func yamlNodeEstimate(data []byte) int {
-	n := 0
-	for _, c := range data {
-		switch c {
-		case ':', '-', '?', ',', '[', '{', '*':
-			n += 3
-		case '#':
-			n += 6
-		}
-	}
-	return 2 + n
-}
-
-// yaml decodes a parsed YAML node under shape s into the Go types
-// encoding/json would have produced, so the rest of the package (and
-// Actor.System's consumers) see one set of types whatever the source.
-//
-// The tree it is given has no alias in it (see yamlPlain), so every node is
-// met at most once and the walk is linear in the text. An alias node, should
-// one get here all the same, decodes to nothing: it is never followed.
-func (p *pruner) yaml(n *yaml.Node, s *shape, depth int) any {
-	if n == nil || p.spent || !p.worked(len(n.Value)) {
-		return nil
-	}
-	switch n.Kind {
-	case yaml.DocumentNode:
-		if len(n.Content) == 0 {
-			return nil
-		}
-		return p.yaml(n.Content[0], s, depth)
-	case yaml.MappingNode:
-		switch {
-		case depth >= maxTreeDepth:
-			return emptyObject
-		case s.fields != nil || s.each != nil:
-			return p.yamlObject(n, s, depth)
-		case s.whole:
-			left := p.subtree
-			return p.yamlWhole(n, 0, &left)
-		default:
-			return emptyObject
-		}
-	case yaml.SequenceNode:
-		switch {
-		case depth >= maxTreeDepth:
-			return emptyArray
-		case s.elem != nil:
-			if !p.charge(costElement) {
-				return nil
-			}
-			out := []any{}
-			for _, e := range n.Content {
-				if !p.charge(costElement) {
-					return nil
-				}
-				out = append(out, p.yaml(e, s.elem, depth+1))
-				if p.stopped {
-					return nil
-				}
-			}
-			return out
-		case s.whole:
-			left := p.subtree
-			return p.yamlWhole(n, 0, &left)
-		default:
-			return emptyArray
-		}
-	case yaml.ScalarNode:
-		v := yamlScalar(n)
-		if s.scalar || s.whole {
-			if str, ok := v.(string); ok && !p.charge(costScalar+int64(len(str))) {
-				return nil
-			}
-			return v
-		}
-		switch v.(type) {
-		case string:
-			return ""
-		case float64:
-			return float64(0)
-		case bool:
-			return false
-		default:
-			return nil
-		}
-	default:
-		return nil
-	}
-}
-
-func (p *pruner) yamlObject(n *yaml.Node, s *shape, depth int) any {
-	if !p.charge(costObject + s.cost) {
-		return nil
-	}
-	out := map[string]any{}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		key := n.Content[i]
-		// Every member is looked at, kept or not, and that is work too.
-		if !p.worked(len(key.Value)) {
-			return nil
-		}
-		if key.Kind != yaml.ScalarNode {
-			continue
-		}
-		m, known := s.fields[key.Value]
-		switch {
-		case known:
-			if !p.charge(costMember) {
-				return nil
-			}
-			out[m.key] = p.yaml(n.Content[i+1], m.shape, depth+1)
-		case s.each != nil:
-			if !p.charge(costMember + int64(len(key.Value))) {
-				return nil
-			}
-			out[key.Value] = p.yaml(n.Content[i+1], s.each, depth+1)
-		}
-		if p.spent || p.stopped {
-			return nil
-		}
-	}
-	return out
-}
-
-// yamlWhole decodes a subtree generically. left counts down the values it
-// may still produce; a subtree that runs out (or nests too deep) is dropped
-// as a whole, reported by left going negative.
-func (p *pruner) yamlWhole(n *yaml.Node, depth int, left *int) any {
-	v := p.yamlGeneric(n, depth, left)
-	if *left < 0 {
-		return nil
-	}
-	return v
-}
-
-func (p *pruner) yamlGeneric(n *yaml.Node, depth int, left *int) any {
-	if *left--; n == nil || *left < 0 || p.spent || !p.worked(len(n.Value)) {
-		return nil
-	}
-	if depth > maxTreeDepth {
-		*left = -1
-		return nil
-	}
-	switch n.Kind {
-	case yaml.MappingNode:
-		if !p.charge(costWholeNode) {
-			return nil
-		}
-		out := map[string]any{}
-		for i := 0; i+1 < len(n.Content) && *left >= 0; i += 2 {
-			key := n.Content[i]
-			if key.Kind != yaml.ScalarNode {
-				continue
-			}
-			if !p.charge(costMember + int64(len(key.Value))) {
-				return nil
-			}
-			out[key.Value] = p.yamlGeneric(n.Content[i+1], depth+1, left)
-		}
-		return out
-	case yaml.SequenceNode:
-		if !p.charge(costWholeNode) {
-			return nil
-		}
-		out := []any{}
-		for i := 0; i < len(n.Content) && *left >= 0; i++ {
-			out = append(out, p.yamlGeneric(n.Content[i], depth+1, left))
-		}
-		return out
-	case yaml.ScalarNode:
-		v := yamlScalar(n)
-		cost := int64(costWholeNode)
-		if str, ok := v.(string); ok {
-			cost += int64(len(str))
-		}
-		if !p.charge(cost) {
-			return nil
-		}
-		return v
-	default:
-		return nil
-	}
-}
-
-// yamlScalar resolves a scalar the way YAML types it and maps the result to
-// JSON's Go types: every number a float64. Values JSON cannot express
-// (infinities, binary scalars) become nil, i.e. absent.
-func yamlScalar(n *yaml.Node) any {
-	// The parser has typed every scalar already, and nearly all of them are
-	// strings: those need no decoder, which costs more than the parse did.
-	if n.Tag == "!!str" {
-		return n.Value
-	}
-	var v any
-	if err := n.Decode(&v); err != nil {
-		return nil
-	}
-	switch t := v.(type) {
-	case string, bool:
-		return t
-	case int:
-		return float64(t)
-	case int64:
-		return float64(t)
-	case uint64:
-		return float64(t)
-	case float64:
-		if math.IsNaN(t) || math.IsInf(t, 0) {
-			return nil
-		}
-		return t
-	case time.Time:
-		// A plain scalar that reads as a date is kept as it was written.
-		// Reformatting it would make one string of several spellings, and
-		// where the scalar is an _id, one document of several.
-		return n.Value
-	default:
-		return nil
-	}
 }

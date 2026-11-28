@@ -1,9 +1,13 @@
 // Package fvtt reads Foundry VTT exports — single documents, Adventure
-// documents, unpacked compendium trees (the JSON or YAML files `fvtt package
-// unpack` writes, wherever they lie) and whole world folders — into one
+// documents, unpacked compendium trees (the JSON files `fvtt package unpack`
+// writes, wherever they lie) and whole world folders — into one
 // version-neutral model. A world's own compendium databases under packs/ are
 // not read. It knows Foundry's formats (v9 to v14) and nothing about
 // Glyphoxa.
+//
+// YAML is not read: a file named *.yml or *.yaml, which only `fvtt package
+// unpack --yaml` writes, is passed over unopened and counted in
+// [World.YAMLFiles].
 package fvtt
 
 import (
@@ -34,7 +38,7 @@ var (
 // Limits on one upload. They are sized together so that reading any upload,
 // however hostile, holds a bounded amount of memory: see the unexported
 // limits in read.go for the caps that have no constant here (the size of the
-// decoded model, a world database, a YAML document, the archive's directory)
+// decoded model, a world database, the archive's directory)
 // and for how they add up.
 const (
 	// MaxExpandedBytes caps the bytes [Read] inflates out of archives and
@@ -51,12 +55,7 @@ const (
 	MaxArchiveEntries = 20_000
 	// MaxDocumentBytes caps one JSON document: a file, a line of a NeDB
 	// collection or a value of a LevelDB one. A larger document is skipped
-	// (and counted in [World.IgnoredFiles] when it was a file). A YAML
-	// document is capped far lower, at 256 KiB, because parsing YAML costs
-	// many times its size in memory; and one with a directive (%TAG, %YAML)
-	// or an alias in it, or in another encoding than UTF-8, is skipped the
-	// same way: Foundry's tools write none of that, and its cost has no
-	// bound in the size of the text.
+	// (and counted in [World.IgnoredFiles] when it was a file).
 	MaxDocumentBytes int64 = 16 << 20
 	// MaxAssetBytes caps one asset returned by [World.Asset].
 	MaxAssetBytes int64 = 32 << 20
@@ -134,12 +133,23 @@ type World struct {
 
 	// IgnoredFiles counts what looked like a document and was not read as
 	// one: an uploaded or archived file with a document extension (.json,
-	// .yml, .yaml, .db), or any upload whose content opens like JSON, that is
-	// unparseable, over its size limit or not a Foundry document this package
-	// reads; and a world database directory that did not open. Package
-	// manifests (world.json, module.json, system.json, package.json) are
-	// never counted.
+	// .db), or any upload whose content opens like JSON, that is unparseable,
+	// over its size limit or not a Foundry document this package reads; a
+	// world database directory that did not open; and every YAML file (see
+	// YAMLFiles). Package manifests (world.json, module.json, system.json,
+	// package.json) are never counted.
 	IgnoredFiles int
+	// YAMLFiles counts the files named *.yml or *.yaml, in any case, among
+	// the uploads and inside their archives (macOS's bookkeeping files and
+	// the files of a world database directory aside). YAML is not read:
+	// such a file is never opened, whatever it holds, and is an ignored
+	// file, so each one is counted in IgnoredFiles too. The count is there
+	// so that a caller can say why: the Foundry CLI writes YAML only when
+	// asked to (`fvtt package unpack --yaml`), and the same compendium
+	// unpacked without the flag is JSON, which is read. An upload of nothing
+	// but YAML fails with [ErrNoDocuments] and has no World to carry the
+	// count.
+	YAMLFiles int
 
 	assets assetIndex
 }
@@ -322,13 +332,15 @@ type Note struct {
 	Y float64
 }
 
-// Read parses an upload. Each file is, by content, one of: a JSON or YAML
-// Foundry document (JournalEntry, Actor, Scene, Folder or Adventure — an
-// Adventure contributes its embedded documents), or a JSON array of them; a
-// NeDB collection file (journal.db, actors.db, scenes.db, folders.db); or a
-// zip holding any mix of such documents, a world folder (world.json with
+// Read parses an upload. Each file is, by content, one of: a JSON Foundry
+// document (JournalEntry, Actor, Scene, Folder or Adventure — an Adventure
+// contributes its embedded documents), or a JSON array of them; a NeDB
+// collection file (journal.db, actors.db, scenes.db, folders.db); or a zip
+// holding any mix of such documents, a world folder (world.json with
 // data/<collection> LevelDB directories, or data/<collection>.db NeDB files)
-// and the asset files the documents refer to.
+// and the asset files the documents refer to. A file named *.yml or *.yaml
+// is none of these whatever it holds: YAML is not read (see
+// [World.YAMLFiles]).
 //
 // The error is [ErrNoDocuments] or [ErrTooLarge]; anything else that is wrong
 // with a file makes that file ignored, not the upload fail.

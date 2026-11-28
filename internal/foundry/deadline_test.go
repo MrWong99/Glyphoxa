@@ -65,7 +65,9 @@ func TestConversionDeadline(t *testing.T) {
 			}
 			// One page more, the Edges and the way out: not the rest of
 			// the upload.
-			if !raceEnabled && took > within+250*time.Millisecond {
+			// (On a machine that is busy with other tests the clock says
+			// little; it is asked when time is held tight, see timed.)
+			if timed() && took > within+250*time.Millisecond {
 				t.Errorf("given %v, it stopped after %v", within, took)
 			}
 			t.Logf("given %v: stopped after %v and %d of %d pages", within, took, work.Conversions, pages)

@@ -8,9 +8,6 @@ import (
 	"io"
 	"math"
 	"strings"
-	"unicode/utf8"
-
-	"gopkg.in/yaml.v3"
 )
 
 // kind is the document type the reader sorts a decoded object into.
@@ -109,9 +106,9 @@ func trimJSON(data []byte) []byte {
 func (r *reader) decodeJSON(data []byte, s *shape) (any, bool, error) {
 	data = trimJSON(data)
 	valid := json.Valid(data)
-	// Validating and decoding are each a pass over the text, the two longest
-	// stretches of a Read that nothing can interrupt; the context is
-	// consulted between them and after.
+	// Validating is one pass over the text that nothing can interrupt, the
+	// longest such stretch of a Read; the context is consulted after it, and
+	// then by the decoder as it steps over what the shape does not keep.
 	if err := r.step(len(data)); err != nil {
 		return nil, false, err
 	}
@@ -119,6 +116,10 @@ func (r *reader) decodeJSON(data []byte, s *shape) (any, bool, error) {
 		return nil, false, nil
 	}
 	v := r.prune.json(data, s, 0)
+	// The context comes first: a decode it cut short may look like anything.
+	if r.prune.stopped {
+		return nil, false, r.halt
+	}
 	if r.prune.spent {
 		return nil, false, ErrTooLarge
 	}
@@ -126,151 +127,6 @@ func (r *reader) decodeJSON(data []byte, s *shape) (any, bool, error) {
 		return nil, false, err
 	}
 	return v, true, nil
-}
-
-// decodeYAML decodes the parts of the first YAML document in data that shape
-// s keeps. ok is false for a text that is too large to parse safely, that
-// uses what Foundry's tools never write (see yamlRefused and yamlPlain) or
-// that does not parse; the only errors are the fatal ones, ErrTooLarge among
-// them once the Read has parsed all the YAML it may. budget is what it still
-// may: r.yamlLeft, or r.sniffLeft for a file that does not claim to be YAML.
-//
-// The budget is charged before the parse and whatever comes of it, which is
-// what makes the cost of an upload's YAML a matter of arithmetic: no more
-// than the two budgets' bytes ever reach yaml.v3.
-func (r *reader) decodeYAML(data []byte, s *shape, budget *int64) (any, bool, error) {
-	data = bytes.TrimPrefix(data, utf8BOM)
-	if int64(len(data)) > r.lim.yaml || yamlNodeEstimate(data) > r.lim.yamlNodes || yamlRefused(data) {
-		return nil, false, nil
-	}
-	n := int64(len(data))
-	if n > *budget {
-		*budget = 0
-		return nil, false, ErrTooLarge
-	}
-	*budget -= n
-	v, ok := r.pruneYAML(data, s)
-	// A parse leaves up to a hundred times the text behind: the collector
-	// is asked after every one, however small. The context comes first: a
-	// decode it cut short may look like anything.
-	if err := r.poll(); err != nil {
-		return nil, false, err
-	}
-	if r.prune.spent {
-		return nil, false, ErrTooLarge
-	}
-	return v, ok, nil
-}
-
-// yamlRefused reports a YAML text that is not handed to yaml.v3 at all,
-// because it uses a part of the language whose cost the size of the text
-// does not bound and that no Foundry tool writes:
-//
-//   - A directive. yaml.v3 copies the prefix a %TAG directive declares onto
-//     every node tagged with its handle, so a prefix of a hundred kilobytes
-//     and fifty thousand tags make gigabytes out of one document, and it
-//     compares every directive with all the ones before it. The scanner
-//     reads a directive wherever a "%" stands in the first column between
-//     two tokens, so any line that opens with one is refused: in the first
-//     document or a later one, and inside a scalar as well, where it would
-//     have been text. A line is whatever yaml.v3 ends one with (LF, CR, NEL,
-//     LS, PS); byte order marks at its start are passed over, because the
-//     scanner drops one there.
-//   - Anything but UTF-8. yaml.v3 also reads UTF-16, told by its byte order
-//     mark, and in that the test above would see nothing.
-//
-// Foundry's CLI writes a document as one mapping whose multi-line strings
-// are block scalars indented under their key: no line of it opens with "%".
-func yamlRefused(data []byte) bool {
-	if !utf8.Valid(data) {
-		return true
-	}
-	start := true // at the start of a line, byte order marks aside
-	for i := 0; i < len(data); i++ {
-		switch c := data[i]; {
-		case c == '\n' || c == '\r':
-			start = true
-		case c == '%' && start:
-			return true
-		case c == 0xC2 && i+1 < len(data) && data[i+1] == 0x85: // NEL
-			start, i = true, i+1
-		case c == 0xE2 && i+2 < len(data) && data[i+1] == 0x80 && (data[i+2] == 0xA8 || data[i+2] == 0xA9): // LS, PS
-			start, i = true, i+2
-		case start && bytes.HasPrefix(data[i:], utf8BOM):
-			i += len(utf8BOM) - 1
-		default:
-			start = false
-		}
-	}
-	return false
-}
-
-// yamlInput hands a YAML text to yaml.v3 piece by piece, so that a parse is
-// work the Read counts and its context can end: the parser fails with the
-// error Read returns.
-type yamlInput struct {
-	r    *reader
-	data []byte
-}
-
-func (in *yamlInput) Read(p []byte) (int, error) {
-	if len(in.data) == 0 {
-		return 0, io.EOF
-	}
-	n := copy(p, in.data)
-	in.data = in.data[n:]
-	if err := in.r.step(n); err != nil {
-		return 0, err
-	}
-	return n, nil
-}
-
-func (r *reader) pruneYAML(data []byte, s *shape) (v any, ok bool) {
-	// yaml.v3 turns its own parse failures into errors, but a decoder bug on
-	// hostile input must not take the process down with it.
-	defer func() {
-		if recover() != nil {
-			v, ok = nil, false
-		}
-	}()
-	// Only the first document of a stream is parsed, and into a Node:
-	// decoding into Go values would resolve merges and tags yaml.v3's way.
-	var doc yaml.Node
-	switch err := yaml.NewDecoder(&yamlInput{r: r, data: data}).Decode(&doc); {
-	case errors.Is(err, io.EOF):
-		return nil, true // an empty stream
-	case err != nil:
-		return nil, false
-	}
-	if !r.yamlPlain(&doc) {
-		return nil, false
-	}
-	return r.prune.yaml(&doc, s, 0), true
-}
-
-// yamlPlain reports a parsed document without a single alias in it. One
-// with an alias is ignored as a whole, like one that does not parse.
-//
-// An alias makes a tree into a graph: the walk over it visits a value once
-// for every path that leads there, and a few hundred bytes of aliases to
-// aliases make that billions of visits, whatever each one is charged. The
-// Foundry CLI dumps data it parsed from JSON, which shares nothing, so it
-// writes neither anchors nor aliases; and a merge key ("<<") is only ever of
-// use with one, so merges are not resolved either: "<<" is a key like any
-// other. Without aliases the document is a tree of at most as many nodes as
-// yamlNodeEstimate counted, and every walk over it is linear.
-func (r *reader) yamlPlain(doc *yaml.Node) bool {
-	// Not recursive: a document may nest ten thousand deep.
-	stack := []*yaml.Node{doc}
-	for len(stack) > 0 {
-		n := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if n.Kind == yaml.AliasNode || n.Alias != nil || r.step(0) != nil {
-			return false
-		}
-		stack = append(stack, n.Content...)
-	}
-	return true
 }
 
 func getObj(m map[string]any, key string) map[string]any {
@@ -538,8 +394,11 @@ func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error
 		}
 		// The head of every line is decoded and dropped at once; only a new
 		// _id stays, and is charged.
-		head := pruner{left: math.MaxInt64}
+		head := pruner{left: math.MaxInt64, work: r.prune.work}
 		m, _ := head.json(line, nedbHeadShape, 0).(map[string]any)
+		if head.stopped {
+			return r.halt
+		}
 		id := getStr(m, "_id")
 		if id == "" || hasKey(m, "$$indexCreated") || hasKey(m, "$$indexRemoved") {
 			return nil
@@ -575,6 +434,9 @@ func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error
 			return nil
 		}
 		v := r.prune.json(trimJSON(line), documentShape, 0)
+		if r.prune.stopped {
+			return r.halt
+		}
 		if r.prune.spent {
 			return ErrTooLarge
 		}
