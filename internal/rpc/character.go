@@ -52,7 +52,7 @@ type characterStore interface {
 	UpdateOwnCharacter(ctx context.Context, u storage.OwnCharacterUpdate) (storage.Character, error)
 	SetOwnStandInConsent(ctx context.Context, campaignID uuid.UUID, discordUserID string, consent bool) (storage.Character, error)
 	SetCharacterStandIn(ctx context.Context, u storage.CharacterStandInUpdate) (storage.Character, error)
-	SetCharacterProfile(ctx context.Context, campaignID, characterID uuid.UUID, profile string) (storage.Character, error)
+	SetCharacterProfile(ctx context.Context, campaignID, characterID uuid.UUID, profile, callerDiscordUserID string) (storage.Character, error)
 	SetCharacterNode(ctx context.Context, campaignID, characterID uuid.UUID, nodeID uuid.NullUUID) (storage.Character, error)
 	// CharacterProfileBody reads the linked entry's body and nothing else of
 	// it, whatever the entry's visibility.
@@ -256,6 +256,8 @@ func toProtoCharacter(ctx context.Context, c storage.Character) *managementv1.Ch
 		StandinConsentBy: c.StandInConsentBy,
 		StandinVoice:     unmarshalVoice(c.StandInVoice),
 		PlayerHasAccount: c.PlayerHasAccount,
+		PlayerIsGuest:    c.PlayerIsGuest,
+		EntryReadable:    c.EntryReadable,
 		StandinAllowed:   c.StandInAllowed(),
 		IsOwn:            isOwnCharacter(ctx, c),
 	}

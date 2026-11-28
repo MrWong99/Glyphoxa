@@ -87,6 +87,37 @@ type SessionTranscript = Transcript & {
   retrySnapshot: () => void;
 };
 
+// The highest SSE id of a "standin" frame this tab has acted on, per session.
+// A fresh EventSource sends no Last-Event-ID, so the relay replays its whole
+// ring: a replayed line or mute lands on the same state again, but a replayed
+// stand-down would raise its toast again — minutes later, about a Stand-in
+// that may be live once more. A frame at or below the cursor is such a replay
+// and is skipped whole; the live set comes from GetSession either way. Kept in
+// sessionStorage so a reload keeps it, with the map covering a browser that
+// refuses storage.
+const standInSeq = new Map<string, number>();
+const standInSeqKey = (sessionId: string) => `gx-standin-seq:${sessionId}`;
+
+function standInCursor(sessionId: string): number {
+  const held = standInSeq.get(sessionId);
+  if (held !== undefined) return held;
+  try {
+    const stored = Number(sessionStorage.getItem(standInSeqKey(sessionId)));
+    return Number.isFinite(stored) ? stored : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function advanceStandInCursor(sessionId: string, seq: number) {
+  standInSeq.set(sessionId, seq);
+  try {
+    sessionStorage.setItem(standInSeqKey(sessionId), String(seq));
+  } catch {
+    // Storage is unavailable: the map still covers this page's life.
+  }
+}
+
 // Patch is one stream frame's edit to the cached Transcript.
 type Patch = (prev: Transcript | undefined) => Transcript;
 
@@ -249,6 +280,16 @@ export function useSessionEvents(
         // shared getSession cache, like a mute. One that left for a reason the
         // GM did not cause is said aloud — the player spoke, or the consent,
         // the binding or the Character itself is gone.
+        //
+        // A frame the relay replays on a fresh open is not news (see
+        // standInCursor). Should the relay ever restart mid-session and count
+        // from 1 again, a live frame is skipped here too — then the session
+        // poll moves the row and the Voice panel says the stand-in stepped back.
+        const seq = Number((e as MessageEvent).lastEventId);
+        if (Number.isFinite(seq) && seq > 0) {
+          if (seq <= standInCursor(sessionId)) return;
+          advanceStandInCursor(sessionId, seq);
+        }
         const s = JSON.parse((e as MessageEvent).data) as {
           character_id: string;
           name: string;

@@ -144,10 +144,20 @@ function CharacterForm({
   const [name, setName] = useState(character.name);
   const [aliases, setAliases] = useState<string[]>(character.aliases);
   const [aliasDraft, setAliasDraft] = useState("");
+  // The alias field owns its typed text; remounting it is how a save empties it.
+  const [aliasFieldEpoch, setAliasFieldEpoch] = useState(0);
   const [profile, setProfile] = useState(character.profile);
 
   const save = useMutation(CampaignService.method.updateMyCharacter, {
-    onSuccess: (res) => onSaved(res.character),
+    onSuccess: (res) => {
+      onSaved(res.character);
+      // What was saved is not what was typed: the name went out trimmed and an
+      // alias still in the box went out as an alias. Take both as stored, or
+      // the form reads "unsaved" for ever after a save that worked.
+      if (res.character) setName(res.character.name);
+      setAliasDraft("");
+      setAliasFieldEpoch((n) => n + 1);
+    },
   });
 
   // Dirtiness is derived against the live Character: a save's answer replaces
@@ -193,6 +203,7 @@ function CharacterForm({
         onChange={(e) => setName(e.target.value)}
       />
       <ChipInput
+        key={aliasFieldEpoch}
         label={t("components.aliasesLabel")}
         hint={t("character.aliasesHint")}
         values={aliases}
@@ -289,7 +300,22 @@ function ConsentCard({
           aria-describedby={explainId}
           onCheckedChange={(consent) => setConsent.mutate({ consent })}
         />
-        {byGm && <p className="gx-field__hint">{t("character.consentByGm")}</p>}
+        {byGm && (
+          // The switch reads "off", so it cannot SEND an off — and the GM's
+          // yes is still stored. This is the player's way to say no outright,
+          // which also withdraws a stand-in that is live right now.
+          <div className="gx-my-character__decline">
+            <p className="gx-field__hint">{t("character.consentByGm")}</p>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={setConsent.isPending}
+              onClick={() => setConsent.mutate({ consent: false })}
+            >
+              {t("character.consentDecline")}
+            </Button>
+          </div>
+        )}
         {given && !character.standinVoiceSet && (
           <p className="gx-field__hint">{t("character.consentNoVoice")}</p>
         )}

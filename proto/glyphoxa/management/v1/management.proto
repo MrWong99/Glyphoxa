@@ -3575,6 +3575,15 @@ message Character {
   // GM's own Character, for which the GM may give consent and write the Profile
   // even though the player (themselves) has an account.
   bool is_own = 12;
+  // player_is_guest is true when the player's account has been added to THIS
+  // Campaign under Sharing. Only then does the player have a "My character"
+  // page on which to give consent or write the Profile — so for
+  // player_has_account && !player_is_guest the GM must share the Campaign first.
+  bool player_is_guest = 13;
+  // entry_readable is true when the Character has a linked wiki entry a
+  // Stand-in may read (linked and not GM-only) — the rule an activation
+  // applies; false is what the standin_no_entry refusal means.
+  bool entry_readable = 14;
 }
 
 // ListCharactersRequest is the (empty) request; the campaign is resolved

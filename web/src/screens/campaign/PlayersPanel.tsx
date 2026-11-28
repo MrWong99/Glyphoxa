@@ -21,6 +21,7 @@ import type { PlayerBindFields } from "@/components/PlayerBindForm";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
+import { invalidateKnowledgeReads } from "./knowledgeCache";
 import { PlayerStandIn, StandInChip } from "./PlayerStandIn";
 
 import "./players.css";
@@ -80,8 +81,16 @@ export function PlayersPanel() {
   const [confirmDelete, setConfirmDelete] = useState<Character | null>(null);
   const editing = characters.find((c) => c.id === editingId) ?? null;
 
-  const invalidateCharacters = () =>
-    invalidateMethodQueries(queryClient, CampaignService.method.listCharacters);
+  // A Character and its wiki entry are written together (ADR-0066): creating a
+  // Character creates the entry, renaming renames it, deleting deletes or
+  // unlinks it. So every one of these also drops the reads of the Knowledge
+  // Graph — otherwise the Stand-in fieldset looks a new Character's entry up in
+  // a list from before it existed and reports that the profile "couldn't be
+  // loaded", and the wiki keeps the old name or a deleted entry.
+  const invalidateCharacters = () => {
+    invalidateKnowledgeReads(queryClient);
+    return invalidateMethodQueries(queryClient, CampaignService.method.listCharacters);
+  };
 
   const createCharacter = useMutation(CampaignService.method.createCharacter, {
     onSuccess: (res) => {

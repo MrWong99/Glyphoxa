@@ -147,7 +147,7 @@ func TestBundleV4Fake_ExportCarriesLinkVoiceJournal(t *testing.T) {
 	}
 	got := sessions[0].Journal[0]
 	want := bundle.JournalEntry{
-		DiscordUserID: kiraSnowflake, WasAt: "the harbour vault", Wanted: "the tide charts",
+		CharacterDiscordUserID: kiraSnowflake, DiscordUserID: kiraSnowflake, WasAt: "the harbour vault", Wanted: "the tide charts",
 		LastDid: "picked the lock", CreatedAt: journalAt,
 	}
 	if got != want {

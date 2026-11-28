@@ -58,6 +58,7 @@ type standInFake struct {
 	idsErr      error
 	deletes     []uuid.UUID
 	cleared     []uuid.UUID
+	idsReads    int // SessionStandInIDs calls, failed ones included
 }
 
 func newStandInFake(log *callLog) *standInFake {
@@ -138,6 +139,7 @@ func (f *standInFake) ClearSessionStandIns(_ context.Context, sessionID uuid.UUI
 func (f *standInFake) SessionStandInIDs(context.Context, uuid.UUID) ([]uuid.UUID, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.idsReads++
 	if f.idsErr != nil {
 		return nil, f.idsErr
 	}
@@ -152,6 +154,12 @@ func (f *standInFake) with(fn func(*standInFake)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fn(f)
+}
+
+func (f *standInFake) reads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.idsReads
 }
 
 func (f *standInFake) hasRow(id uuid.UUID) bool {
@@ -182,9 +190,18 @@ type fakeNotifier struct {
 	tenant  uuid.UUID
 	channel string
 	texts   []string
+	// gate, when set, runs before a notice is recorded, outside the fake's lock:
+	// a test parks one post there to hold its Stand-in op inside the Discord call.
+	gate func(text string)
 }
 
 func (n *fakeNotifier) NotifyChannel(_ context.Context, tenantID uuid.UUID, channelID, text string) error {
+	n.mu.Lock()
+	gate := n.gate
+	n.mu.Unlock()
+	if gate != nil {
+		gate(text)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.err != nil {
@@ -248,6 +265,12 @@ type standInHarness struct {
 // the Manager is built (drop a seam, add one).
 func newStandInHarness(t *testing.T, tweak func(*session.Deps)) *standInHarness {
 	t.Helper()
+	return newStandInHarnessRunning(t, reRunnableRunner, tweak)
+}
+
+// newStandInHarnessRunning is [newStandInHarness] over a chosen loop runner.
+func newStandInHarnessRunning(t *testing.T, run session.LoopRunner, tweak func(*session.Deps)) *standInHarness {
+	t.Helper()
 	log := &callLog{}
 	h := &standInHarness{
 		t:     t,
@@ -262,7 +285,7 @@ func newStandInHarness(t *testing.T, tweak func(*session.Deps)) *standInHarness 
 	if tweak != nil {
 		tweak(&deps)
 	}
-	h.mgr = session.NewManager(h.store, reRunnableRunner,
+	h.mgr = session.NewManager(h.store, run,
 		wirenpc.Config{Token: "test-token", Bus: h.bus}, nil, slog.New(slog.DiscardHandler), true, deps)
 	h.mgr.SetStandInReconcileIntervalForTest(5 * time.Millisecond)
 	h.tenant, h.campaign = uuid.New(), uuid.New()
@@ -634,8 +657,7 @@ func TestSetStandIn_DeactivateSurvivesAFailedDelete(t *testing.T) {
 func TestStandIn_StepsBackWhenThePlayerSpeaks(t *testing.T) {
 	h := newStandInHarness(t, nil)
 	kira := h.character("Kira", nil)
-	// Finn is bound to no Discord user: the unattributed lane is not "his player".
-	finn := h.character("Finn", func(c *storage.Character) { c.DiscordUserID = "" })
+	finn := h.character("Finn", nil)
 	activated := time.Now()
 	h.mustActivate(kira)
 	h.mustActivate(finn)
@@ -646,15 +668,25 @@ func TestStandIn_StepsBackWhenThePlayerSpeaks(t *testing.T) {
 		}
 	}
 
+	// The decision is made on the publisher's goroutine, so it is read directly:
+	// nothing here waits on a clock for something NOT to happen.
 	now := time.Now()
-	final(voiceevent.STTFinal{At: now, SpeechEndAt: now, SpeakerID: "player-Bart", Text: "Kira, are you there?"})
-	final(voiceevent.STTFinal{At: now, SpeechEndAt: activated.Add(-time.Second), SpeakerID: "player-Kira", Text: "be right back"})
-	final(voiceevent.STTFinal{At: activated.Add(-time.Second), SpeakerID: "player-Kira", Text: "really, right back"})
-	final(voiceevent.STTFinal{At: now, SpeechEndAt: now, SpeakerID: "player-Kira", Text: "… —"})
-	final(voiceevent.STTFinal{At: now, SpeechEndAt: now, Text: "an unattributed lane"})
-	time.Sleep(50 * time.Millisecond)
-	if got := h.activeIDs(); len(got) != 2 {
-		t.Fatalf("active after finals that must not count = %v, want both still live", got)
+	for name, e := range map[string]voiceevent.STTFinal{
+		"another player":          {At: now, SpeechEndAt: now, SpeakerID: "player-Bart", Text: "Kira, are you there?"},
+		"speech from before":      {At: now, SpeechEndAt: activated.Add(-time.Second), SpeakerID: "player-Kira", Text: "be right back"},
+		"a final from before":     {At: activated.Add(-time.Second), SpeakerID: "player-Kira", Text: "really, right back"},
+		"a wordless final":        {At: now, SpeechEndAt: now, SpeakerID: "player-Kira", Text: "… —"},
+		"the unattributed lane":   {At: now, SpeechEndAt: now, Text: "an unattributed lane"},
+		"nobody's player at all":  {At: now, SpeechEndAt: now, SpeakerID: "player-Nobody", Text: "Finn?"},
+		"empty text from a known": {At: now, SpeechEndAt: now, SpeakerID: "player-Finn", Text: ""},
+	} {
+		if got := h.mgr.StandInsHeardForTest(h.tenant, e); len(got) != 0 {
+			t.Errorf("%s would step back %v, want nobody", name, got)
+		}
+		final(e)
+	}
+	if got := h.mgr.StandInsHeardForTest(h.tenant, voiceevent.STTFinal{At: now, SpeechEndAt: now, SpeakerID: "player-Kira", Text: "I'm back"}); !slices.Equal(got, []string{kira.ID.String()}) {
+		t.Fatalf("Kira's player speaking would step back %v, want Kira", got)
 	}
 
 	now = time.Now()
@@ -685,7 +717,9 @@ func TestStandIn_ReconcilesToTheStore(t *testing.T) {
 		f.idsErr = errors.New("pg down")
 		delete(f.rows, kira.ID)
 	})
-	time.Sleep(50 * time.Millisecond)
+	// Three failed reads later the watch has demonstrably looked and left it alone.
+	failedFrom := h.si.reads()
+	waitFor(t, 2*time.Second, func() bool { return h.si.reads() >= failedFrom+3 })
 	if got := h.activeIDs(); len(got) != 1 {
 		t.Fatalf("active during a failing reconcile read = %v, want Kira still live", got)
 	}
@@ -873,6 +907,10 @@ func TestSetStandIn_SessionEndingUnderTheActivationLeavesNoRow(t *testing.T) {
 	}
 	if got := h.si.deleteCount(kira.ID); got != 1 {
 		t.Fatalf("row deletes = %d, want 1", got)
+	}
+	// The notice was already in the channel: it is taken back (ADR-0066).
+	if got, want := h.notes.posted(), []string{standin.NoticeOn("Kira"), standin.NoticeRetract("Kira")}; !slices.Equal(got, want) {
+		t.Fatalf("notices = %q, want %q", got, want)
 	}
 	if got := h.seen(); len(got) != 0 {
 		t.Fatalf("events = %+v, want none", got)

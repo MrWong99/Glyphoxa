@@ -180,11 +180,24 @@ func collectCharacterJournal(rows pgx.Rows) ([]CharacterJournalEntry, error) {
 	return out, nil
 }
 
+// A delete BLANKS the entry instead of removing its row. The row is the marker
+// that the (Character, Voice Session) pair was processed
+// ([Store.CharacterJournalExists]); with it gone, a retrying journal job would
+// write the entry again, bill for it again and could file more proposals. An
+// all-empty row is absent from every list a person reads
+// ([CharacterJournalEntry.Empty]), so to them a blanked entry is a deleted one —
+// including to a second delete, which is ErrNotFound.
+const (
+	journalBlank    = `was_at = '', wanted = '', last_did = ''`
+	journalNotBlank = `(was_at <> '' OR wanted <> '' OR last_did <> '')`
+)
+
 // DeleteCharacterJournalEntry is the GM's delete of one Journal Entry, scoped to
 // the Campaign. ErrNotFound when the entry is not in it.
 func (s *Store) DeleteCharacterJournalEntry(ctx context.Context, campaignID, id uuid.UUID) error {
 	tag, err := s.db.Exec(ctx,
-		`DELETE FROM character_journal WHERE id = $1 AND campaign_id = $2`, id, campaignID)
+		`UPDATE character_journal SET `+journalBlank+`
+		  WHERE id = $1 AND campaign_id = $2 AND `+journalNotBlank, id, campaignID)
 	if err != nil {
 		return fmt.Errorf("storage: delete journal entry %s: %w", id, err)
 	}
@@ -201,8 +214,9 @@ func (s *Store) DeleteCharacterJournalEntry(ctx context.Context, campaignID, id 
 // ErrNotFound, indistinguishable from a missing id.
 func (s *Store) DeleteOwnJournalEntry(ctx context.Context, campaignID uuid.UUID, discordUserID string, id uuid.UUID) error {
 	tag, err := s.db.Exec(ctx,
-		`DELETE FROM character_journal
+		`UPDATE character_journal SET `+journalBlank+`
 		  WHERE id = $3 AND campaign_id = $1 AND discord_user_id = $2
+		    AND `+journalNotBlank+`
 		    AND character_id = (SELECT c.id FROM character c
 		                         WHERE c.campaign_id = $1 AND c.discord_user_id = $2)`,
 		campaignID, discordUserID, id)

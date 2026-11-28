@@ -40,23 +40,34 @@ import { agentIndex, speakerVar } from "./speakers";
 // Under the NPC rows sits "Stand-ins" (ADR-0066): one row per Character of the
 // campaign, with a switch that lets an AI voice speak for a player who is
 // away. The switch works only while a session is live and only for a Character
-// that is ready (consent that counts, a stand-in voice, a wiki entry) — the
-// server holds those rails; a row that is not ready says which one is missing
+// that is ready (consent that counts, a stand-in voice, a wiki entry the
+// stand-in can read — linked and not GM-only) — the server holds those rails; a row that is not ready says which one is missing
 // and opens Players, where it is fixed. Switching ON asks first and quotes the
 // notice the whole channel will read; switching off never asks.
 
 // standInNotice is the public notice an activation posts in the voice
-// channel's chat, as internal/standin NoticeOn writes it. It is quoted, not
-// translated: the table reads it in English whatever language the GM's UI is in.
-function standInNotice(name: string): string {
-  return `${name} is voiced by an AI stand-in for this session — ${name}'s player is away and has allowed it. Say ${name}'s name to talk to them. Stand-in lines are marked in the transcript.`;
+// channel's chat, as internal/standin NoticeOnFor writes it — which says WHO
+// allowed it: the player, or the GM on behalf of a player without an account.
+// It is quoted, not translated: the table reads it in English whatever language
+// the GM's UI is in.
+function standInNotice(name: string, consentByGm: boolean): string {
+  const who = consentByGm ? "the GM has allowed it on their behalf" : "has allowed it";
+  return `${name} is voiced by an AI stand-in for this session — ${name}'s player is away and ${who}. Say ${name}'s name to talk to them. Stand-in lines are marked in the transcript.`;
 }
 
-/** The first thing a Character still needs before it can have a Stand-in, or null when ready. */
+/**
+ * The first thing a Character still needs before it can have a Stand-in, or
+ * null when ready. The server counts a linked entry only if a stand-in may
+ * read it (entry_readable — linked AND NOT gm_private), so a hidden one is not
+ * "ready" here either. A Character bound to no Discord user (only an import
+ * can make one) has nobody who could have consented.
+ */
 function standInBlocker(c: Character, t: TFunc): string | null {
+  if (c.discordUserId === "") return t("session.standinUnbound");
   if (!c.standinAllowed) return t("session.standinNoConsent");
   if (c.standinVoice === "") return t("session.standinNoVoice");
   if (c.nodeId === "") return t("session.standinNoEntry");
+  if (!c.entryReadable) return t("session.standinEntryPrivate");
   return null;
 }
 
@@ -423,7 +434,7 @@ export function VoicePanel({
         description={
           <>
             {t("session.standinConfirmDesc")}
-            <span className="gx-standin-notice">{standInNotice(confirming?.name ?? "")}</span>
+            <span className="gx-standin-notice">{standInNotice(confirming?.name ?? "", confirming?.standinConsentBy === "gm")}</span>
           </>
         }
         confirmLabel={t("session.standinConfirm")}

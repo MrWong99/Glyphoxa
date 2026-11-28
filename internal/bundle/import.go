@@ -388,6 +388,15 @@ func importInTx(
 // entry (ADR-0066). It returns the imported Characters keyed by Discord User —
 // the remap [importHistory] attaches Journal Entries through.
 //
+// It is TWO passes, and the order is the point: first every Character that
+// NAMES its entry, then the ones that name none. The create rule the second
+// kind runs adopts an empty same-named 'character' entry — and before the
+// first pass every bundle Node is still unlinked, so in bundle order (the
+// source's: by name, then by a random id) a refless Character would adopt the
+// very entry a later same-named Character names, and that one's link would
+// then be refused. Linking the named entries first leaves the create rule
+// looking at the state the source was in.
+//
 // It runs after the Nodes exist. A Character that NAMES an entry (v4) gets
 // exactly that Node: an unknown ref, or one storage refuses to link, is
 // ErrInvalidBundle. It must not fall through to the create rule — that would
@@ -412,51 +421,80 @@ func importCharacters(
 		bundled[id] = true
 	}
 	characterIDs := make(map[string]uuid.UUID, len(b.Campaign.Characters))
-	for i := range b.Campaign.Characters {
-		c := &b.Campaign.Characters[i]
-		nc := storage.NewCharacter{
-			CampaignID:    campaignID,
-			Name:          c.Name,
-			Aliases:       c.Aliases,
-			DiscordUserID: c.DiscordUserID,
-		}
-		if c.NodeID != "" {
-			nodeID, ok := nodeIDs[c.NodeID]
-			if !ok {
-				return nil, fmt.Errorf("%w: character %q references unknown entry %q", ErrInvalidBundle, c.Name, c.NodeID)
+	for _, named := range []bool{true, false} {
+		for i := range b.Campaign.Characters {
+			c := &b.Campaign.Characters[i]
+			if (c.NodeID != "") != named {
+				continue
 			}
-			nc.NodeID = uuid.NullUUID{UUID: nodeID, Valid: true}
-		}
-		if len(c.StandInVoice) > 0 {
-			if _, err := storage.VoiceFromJSON(c.StandInVoice); err != nil {
-				return nil, fmt.Errorf("%w: character %q stand-in voice: %w", ErrInvalidBundle, c.Name, err)
-			}
-			nc.StandInVoice = upgradeLegacyVoiceModel(c.StandInVoice)
-		}
-		id, err := tx.CreateCharacter(ctx, nc)
-		if errors.Is(err, storage.ErrCharacterNodeUnlinkable) {
-			return nil, fmt.Errorf("%w: character %q: entry %q is not a character entry or already belongs to another character",
-				ErrInvalidBundle, c.Name, c.NodeID)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("bundle: import: create character %q: %w", c.Name, err)
-		}
-		res.Characters++
-		characterIDs[c.DiscordUserID] = id
-		if c.StandInConsent {
-			res.StandInConsentsReset++
-		}
-		if c.NodeID == "" {
-			created, err := tx.GetCharacter(ctx, campaignID, id)
+			id, err := importCharacter(ctx, tx, campaignID, c, nodeIDs, bundled, res)
 			if err != nil {
-				return nil, fmt.Errorf("bundle: import: read character %q: %w", c.Name, err)
+				return nil, err
 			}
-			if created.NodeID.Valid && !bundled[created.NodeID.UUID] {
-				res.CharacterNodes++
-			}
+			characterIDs[c.DiscordUserID] = id
 		}
 	}
 	return characterIDs, nil
+}
+
+// importCharacter creates one Character of the bundle and counts it. bundled is
+// the set of Node ids the bundle itself carried.
+func importCharacter(
+	ctx context.Context,
+	tx ImportStore,
+	campaignID uuid.UUID,
+	c *Character,
+	nodeIDs map[string]uuid.UUID,
+	bundled map[uuid.UUID]bool,
+	res *ImportResult,
+) (uuid.UUID, error) {
+	// A Character is bound to a Discord User by definition; every editor path
+	// requires one. A bundle that names none would make a Character nobody can
+	// consent for and no speaker guard can recognise (ADR-0066).
+	if strings.TrimSpace(c.DiscordUserID) == "" {
+		return uuid.Nil, fmt.Errorf("%w: character %q has no discord_user_id", ErrInvalidBundle, c.Name)
+	}
+	nc := storage.NewCharacter{
+		CampaignID:    campaignID,
+		Name:          c.Name,
+		Aliases:       c.Aliases,
+		DiscordUserID: c.DiscordUserID,
+	}
+	if c.NodeID != "" {
+		nodeID, ok := nodeIDs[c.NodeID]
+		if !ok {
+			return uuid.Nil, fmt.Errorf("%w: character %q references unknown entry %q", ErrInvalidBundle, c.Name, c.NodeID)
+		}
+		nc.NodeID = uuid.NullUUID{UUID: nodeID, Valid: true}
+	}
+	if len(c.StandInVoice) > 0 {
+		if _, err := storage.VoiceFromJSON(c.StandInVoice); err != nil {
+			return uuid.Nil, fmt.Errorf("%w: character %q stand-in voice: %w", ErrInvalidBundle, c.Name, err)
+		}
+		nc.StandInVoice = upgradeLegacyVoiceModel(c.StandInVoice)
+	}
+	id, err := tx.CreateCharacter(ctx, nc)
+	if errors.Is(err, storage.ErrCharacterNodeUnlinkable) {
+		return uuid.Nil, fmt.Errorf("%w: character %q: entry %q is not a character entry or already belongs to another character",
+			ErrInvalidBundle, c.Name, c.NodeID)
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("bundle: import: create character %q: %w", c.Name, err)
+	}
+	res.Characters++
+	if c.StandInConsent {
+		res.StandInConsentsReset++
+	}
+	if c.NodeID == "" {
+		created, err := tx.GetCharacter(ctx, campaignID, id)
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("bundle: import: read character %q: %w", c.Name, err)
+		}
+		if created.NodeID.Valid && !bundled[created.NodeID.UUID] {
+			res.CharacterNodes++
+		}
+	}
+	return id, nil
 }
 
 // importMaps recreates the campaign's Maps and their Pins, remapping every
@@ -830,7 +868,16 @@ func importHistory(
 
 		for j := range s.Journal {
 			e := &s.Journal[j]
-			characterID, ok := characterIDs[e.DiscordUserID]
+			// The entry goes to the Character it NAMES; the speaker snapshot
+			// (DiscordUserID) travels verbatim beside it, so a rebound Character
+			// keeps its earlier entries without showing them to its new player.
+			// Only an entry that names no Character follows the speaker. One
+			// whose Character the bundle does not carry belongs to nobody here.
+			key := e.CharacterDiscordUserID
+			if key == "" {
+				key = e.DiscordUserID
+			}
+			characterID, ok := characterIDs[key]
 			if !ok {
 				res.DroppedJournalEntries++
 				continue

@@ -350,6 +350,15 @@ type Config struct {
 	// replaces — never joins — Facts in a Stand-in's prompt. nil leaves a Stand-in
 	// with its persona alone.
 	StandInFacts agent.FactsRecaller
+	// OnRosterLoaded, when non-nil, is called once per session — before the first
+	// connect cycle — with every routing name (name and aliases) of the Agents
+	// this session's Matcher holds. The roster is a session-start snapshot: an
+	// Agent renamed or created mid-session reaches the Matcher only on the next
+	// session, so the database stops being the truth about the live names the
+	// moment the loop starts. The session Manager keeps the list for the Stand-in
+	// name rail (ADR-0066), which must refuse a name the LIVE Matcher already
+	// routes elsewhere.
+	OnRosterLoaded func(routingNames []string)
 
 	// SpeakerName resolves a route's SpeakerID (ADR-0050) to the human speaker's
 	// display name for the agent-facing transcript: every NPC's Agent loop

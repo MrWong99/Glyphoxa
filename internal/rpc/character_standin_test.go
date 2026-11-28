@@ -92,8 +92,8 @@ func TestSetCharacterStandIn_ConsentMatrix(t *testing.T) {
 			t.Fatalf("SetCharacterStandIn: %v", err)
 		}
 		u := w.store.standInUpdates[0]
-		if u.CampaignID != w.campaign.ID || u.Consent == nil || !*u.Consent || u.ConsentBy != storage.StandInConsentByGM || u.Voice != nil {
-			t.Errorf("stored update = %+v, want consent on by gm, voice untouched", u)
+		if u.CampaignID != w.campaign.ID || u.Consent == nil || !*u.Consent || u.CallerDiscordUserID != gmSnowflake || u.Voice != nil {
+			t.Errorf("stored update = %+v, want consent on as the calling GM, voice untouched", u)
 		}
 		c := resp.Msg.GetCharacter()
 		if !c.GetStandinConsent() || c.GetStandinConsentBy() != "gm" || !c.GetStandinAllowed() || c.GetPlayerHasAccount() {
@@ -110,10 +110,10 @@ func TestSetCharacterStandIn_ConsentMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SetCharacterStandIn: %v", err)
 		}
-		if u := w.store.standInUpdates[0]; u.ConsentBy != storage.StandInConsentByPlayer {
-			t.Errorf("consent by = %q, want player", u.ConsentBy)
+		if u := w.store.standInUpdates[0]; u.CallerDiscordUserID != gmSnowflake {
+			t.Errorf("caller handed to storage = %q, want the GM's own snowflake %q", u.CallerDiscordUserID, gmSnowflake)
 		}
-		if c := resp.Msg.GetCharacter(); !c.GetIsOwn() || !c.GetStandinAllowed() {
+		if c := resp.Msg.GetCharacter(); !c.GetIsOwn() || !c.GetStandinAllowed() || c.GetStandinConsentBy() != "player" {
 			t.Errorf("response = %+v, want is_own and allowed", c)
 		}
 	})
@@ -296,6 +296,7 @@ func TestSetCharacterNode(t *testing.T) {
 		reason string
 	}{
 		{storage.ErrCharacterNodeUnlinkable, connect.CodeFailedPrecondition, "character_node_unlinkable"},
+		{storage.ErrCharacterNodePrivateText, connect.CodeFailedPrecondition, "character_node_private_text"},
 		{storage.ErrCharacterEntryNameTaken, connect.CodeFailedPrecondition, "character_entry_name_taken"},
 		{storage.ErrNotFound, connect.CodeNotFound, ""},
 	} {

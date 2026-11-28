@@ -8,6 +8,7 @@ import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import { useI18n, type Lang } from "@/i18n";
 import { Button } from "@/components/ui/Button";
 import { stripMarkdown } from "@/components/ui/Markdown";
+import { tagLabel } from "@/screens/session/speakers";
 
 // Where an entry was mentioned in play (#545, ADR-0008 amendment).
 //
@@ -104,6 +105,11 @@ export function NodeAppearances({
             // quote row can't render it, so flatten (also for the aria label —
             // a screen reader should not hear "star star").
             const text = stripMarkdown(a.text);
+            // A Stand-in's `who` is the Character's bare name — the same name,
+            // in the same colour, as the player's own lines. Stand-in speech is
+            // always marked (ADR-0066), so it gets the transcript's pill here
+            // too, and the same word in what a screen reader hears.
+            const standIn = a.kind === "standin" ? tagLabel("Stand-in", a.kind, t) : "";
             return (
               <li key={`${a.voiceSessionId}:${a.lineId}`}>
                 <button
@@ -111,13 +117,18 @@ export function NodeAppearances({
                   className="gx-kg-appearances__row"
                   onClick={() => onOpenLine?.(a.voiceSessionId, a.lineId)}
                   aria-label={t("knowledge.mentionAria", {
-                    who: a.who,
+                    who: standIn ? `${a.who} (${standIn})` : a.who,
                     when: at ? fmtWhen(at, lang) : t("knowledge.unknownTime"),
                     text,
                   })}
                 >
                   <span className="gx-kg-appearances__who" data-kind={a.kind}>
                     {a.who}
+                    {standIn && (
+                      <span className="gx-kg-appearances__tag" data-kind="standin">
+                        {standIn}
+                      </span>
+                    )}
                   </span>
                   <span className="gx-kg-appearances__text">{text}</span>
                   {at && <span className="gx-kg-appearances__when">{fmtWhen(at, lang)}</span>}

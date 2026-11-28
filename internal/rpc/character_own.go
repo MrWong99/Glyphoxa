@@ -37,6 +37,7 @@ const (
 	reasonStandInConsentPlayerOwned   = "standin_consent_player_owned"
 	reasonCharacterProfilePlayerOwned = "character_profile_player_owned"
 	reasonCharacterNodeUnlinkable     = "character_node_unlinkable"
+	reasonCharacterNodePrivateText    = "character_node_private_text"
 	reasonCharacterEntryNameTaken     = "character_entry_name_taken"
 )
 

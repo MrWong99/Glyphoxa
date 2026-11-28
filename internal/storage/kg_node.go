@@ -277,6 +277,8 @@ func (s *Store) MapSeedContext(ctx context.Context, campaignID, nodeID uuid.UUID
 	if err != nil {
 		return KGNode{}, nil, fmt.Errorf("storage: map seed context %s: %w", nodeID, err)
 	}
+	// An anchor that is a Character's entry seeds no Player Profile (ADR-0066).
+	node.blankPlayerProfile()
 
 	// What resides IN this place — the inbound direction. A map depicts what is
 	// inside its bounds, not what the place itself belongs to.
@@ -445,8 +447,11 @@ func (s *Store) AgentNodeFacts(ctx context.Context, agentID uuid.UUID) ([]KGNode
 
 // blankPlayerProfile drops the body of a Node linked to a Player Character: that
 // body is the Player Profile (ADR-0066), which is not canon and reaches no prompt
-// but the Stand-in's own. The prompt-facing reads call it on every row they
-// return; the Node's name and public Aspects stay.
+// but the Stand-in's own. Every prompt-facing read calls it on every row it
+// returns — the public search, the Agent neighbourhood, and the portrait and map
+// seeds; the Node's name and public Aspects stay. (Blanking the payload is half
+// of it: migration 00065 also keeps a linked body out of fts_public, so the
+// Profile cannot drive a public search HIT either.)
 func (n *KGNode) blankPlayerProfile() {
 	if n.CharacterID.Valid {
 		n.Body = ""

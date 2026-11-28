@@ -4,8 +4,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
 // TickForTest runs one claim-loop tick synchronously (reap → claim-and-start
@@ -85,4 +88,30 @@ func (m *Manager) AnyLive() bool {
 // milliseconds. Test-only; called before any session starts.
 func (m *Manager) SetStandInReconcileIntervalForTest(d time.Duration) {
 	m.standInReconcileEvery = d
+}
+
+// StandInsHeardForTest reports which of tenantID's active Stand-ins the final e
+// would step back (ADR-0066) — the decision [Manager.standInHeard] makes on the
+// publisher's goroutine, without acting on it. Test-only.
+func (m *Manager) StandInsHeardForTest(tenantID uuid.UUID, e voiceevent.STTFinal) []string {
+	m.mu.Lock()
+	as := m.active[tenantID]
+	m.mu.Unlock()
+	if as == nil {
+		return nil
+	}
+	ids, _ := m.standInsHeard(as, e)
+	return ids
+}
+
+// LiveRosterNamesForTest returns the routing names tenantID's voice loop
+// reported for its session-start roster. Test-only.
+func (m *Manager) LiveRosterNamesForTest(tenantID uuid.UUID) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	as := m.active[tenantID]
+	if as == nil {
+		return nil
+	}
+	return append([]string(nil), as.rosterNames...)
 }

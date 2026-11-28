@@ -57,7 +57,13 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   that name → it is adopted; anything else → the Character stays unlinked and
   the GM links the existing entry (or creates one after renaming) in the
   Players panel. Linking an entry that already has text is an explicit GM act
-  with a confirmation, because of the next point.
+  with a confirmation, because of the next point. A **GM-only entry that
+  already has text cannot be linked** (`character_node_private_text`): that
+  text was written to be kept from the table, and the link would make it the
+  player's own page. The GM makes the entry public, or moves the text into a
+  private Aspect, first. A GM-only entry with no text, and a public one with
+  text, stay linkable. An entry an Agent speaks as is an `npc` Node and never
+  a candidate.
 - **The body of a linked entry IS the Player Profile, and only the player
   path writes it.** The wiki's whole-Node save leaves the body of a linked
   entry untouched, in storage, whoever calls it: a GM saving Aspects from a
@@ -86,10 +92,26 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   its name and public Aspects only — the body is blanked at the storage seam
   for every consumer except the Stand-in's own read. Other Agents therefore
   never take a player's free text as world fact, and ADR-0052's "nothing canon
-  without GM approval" holds.
+  without GM approval" holds. Three things follow from "at the storage seam":
+  - **It does not drive a search hit either.** The public search vector
+    (`kg_node.fts_public`) leaves the body of a linked entry out, so neither
+    an Agent's `kg_query`, the spatial Tools, nor the guest wiki search match
+    on words that appear only in a Profile. Name and public Aspects still
+    match. The GM's own search (`fts`) still finds the Profile. The vector is
+    a generated column, so it follows link and unlink with no trigger.
+  - **It does not seed an image.** The portrait and map generation seeds blank
+    it too: a Player Character's portrait is seeded from the entry's name and
+    public Aspects, and from what the GM types.
+  - **Where it IS shown to a model, it is labelled.** The planning chat is the
+    GM's own surface and reads the body, under the line "Player's own
+    description of their character (not established fact)". The Stand-in gets
+    it as quoted data (see "How a Stand-in behaves").
 - **The GM may write a Profile only on someone's behalf**: for a player with
   no account on the deployment, or for their own Character. The GM may always
-  clear one.
+  clear one. Who "the player" is, is judged in storage under the Character's
+  row lock, in the same transaction as the write — a rebind that lands between
+  a handler's read and its write cannot turn the GM's text into the new
+  player's Profile.
 
 ### Stand-in Consent belongs to the person
 
@@ -101,7 +123,19 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   who has no `users` row on this deployment. The moment that person gets an
   account — by signing in, or by being added as a guest — GM-given consent
   stops counting and they decide for themselves. The GM may always turn
-  consent off.
+  consent off. Like the Profile rule, this is judged in storage under the
+  Character's row lock: the stored provenance is `player` only when the caller
+  IS the Discord User the row is bound to at that instant, and a refused
+  consent rolls the whole save back, voice included.
+- **"Has an account" is not "can decide".** A player decides under *My
+  character*, which exists only for a Campaign Guest of that Campaign; binding
+  a Character shares nothing. For a player with an account who is not a guest
+  the GM can neither proxy nor point at a page that exists, so the Character
+  read carries `player_is_guest` and the Players panel says to add them under
+  Sharing. The rule itself is unchanged.
+- **A player can decline a GM-given consent outright.** Once they have an
+  account, *My character* shows the GM's yes as "off" with a Decline action
+  that clears it — and withdraws a Stand-in that is live.
 - **Consent is reset when the person changes.** Rebinding a Character to
   another Discord User clears it; removing a Campaign Guest clears it for
   their Character; a Campaign Bundle never carries it (the importer forces it
@@ -114,6 +148,16 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   drops any whose row is gone, cutting a reply in progress. Activation takes
   the row lock that withdrawal conflicts with, so the two cannot interleave
   into a live Stand-in without consent.
+- **A lapse is a withdrawal too.** GM-given consent that stops counting
+  because the player got an account touches no Stand-in row. So the same
+  reconcile pass re-reads the consent rule for every Stand-in it holds (one
+  Character read per live Stand-in per tick), withdraws the lapsed ones and
+  deletes their rows; a repeated activation of a lapsed Stand-in withdraws it
+  on the spot. Until the worker has done so, the read model's
+  "active Stand-ins" list already leaves it out.
+- **A Character bound to no Discord User cannot be stood in for.** Nobody can
+  have consented, and the own-player guard hangs on that id. The editor paths
+  always required a binding; a Campaign Bundle that names none is refused.
 
 ### Activation, per session, with a public notice
 
@@ -126,12 +170,25 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   no voice is set, the Character has no readable wiki entry (none, or a
   GM-private one), or its name cannot safely be an address: a name that is a
   common word or equals an Agent's name or alias is refused, and aliases with
-  the same problem are dropped for the session.
+  the same problem are dropped for the session. "An Agent's name" is the
+  union of the Agent rows (what `/say` and `/direct` resolve through) and the
+  names the live session's roster was started with (what Address Detection
+  routes on): an NPC renamed mid-session keeps its old name in the running
+  session, so renaming the NPC only clears a collision from the next session.
+  The Character read carries `entry_readable`, so both panels show a GM-only
+  entry as a blocker before the GM tries.
 - **The Bot posts a notice in the session channel before the Stand-in goes
   live.** "**Kira** is voiced by an AI stand-in for this session…" is posted
   synchronously; if it cannot be posted the activation fails. A Stand-in is
-  never live without the table having been told. Stepping back posts a
+  never live without the table having been told. The notice says whose
+  consent it is: "…'s player is away and has allowed it", or, for GM-given
+  consent, "…and the GM has allowed it on their behalf". Stepping back posts a
   second, best-effort notice.
+- **Stepping back never waits.** A deactivation runs in two halves: the set
+  write and the event — which drop the roster entry and cut the floor — happen
+  at once, under their own lock; the row delete and the notice follow under
+  the per-session lock that serializes Stand-in operations. A player's first
+  word is not queued behind another Stand-in's Discord round trip.
 - **`voice_session_standin` is the read model**, because the split web tier
   holds no live state: the web switch, `/say` and `/direct` autocompletion on
   another pod, and the reload truth all read it. The in-memory set stays what
@@ -151,9 +208,22 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   switch, and it cuts speech in progress the way a mute does.
 - **A fixed built-in prompt**, not a Persona: brief, cautious, speaks only
   from what it is shown, never takes a decision the player could not take
-  back, never rolls, defers to the GM. The Profile, the GM's public Aspects
+  back, never rolls, defers to the GM. The Profile, the entry's public Aspects
   and the three latest Journal Entries arrive as facts in the volatile tail
   (ADR-0059). ADR-0008's "the Persona is never copied from a Node" stands.
+- **Everything a person wrote enters that prompt as data.** The Profile and
+  the Aspects are rendered with every line prefixed `> ` (line separators of
+  every kind folded first), under a fixed frame saying the text describes and
+  does not instruct; Aspect keys and values and Journal fields are each folded
+  to one line, and all of it is length-capped. No line a person wrote can open
+  a prompt section. The Aspects are headed "Notes on
+  the character's wiki entry" — not "by the GM", because a guest with
+  `wiki.edit` can write them.
+- **The GM reaches a Stand-in through `/direct`, not through a name.** A
+  speaker's label in the conversation is whatever a player or a guild nickname
+  made it, so the prompt gives the GM's authority to the one authenticated
+  channel — the "Private direction from your GM" section — and to no speaker.
+  A correction the GM merely speaks is heard like anyone's.
 - **Memory is the exchanges the real player took part in** — a new
   speaker-filtered Transcript Chunk search. Campaign-wide (World) memory is
   suppressed. A chunk is three to six utterances from mixed speakers, so this
@@ -181,15 +251,32 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   is a mandatory Agent reference) and marked with the Character they came
   from. Approval lands a public Aspect; nothing enters the wiki unapproved.
   They are never echoed back to the Butler as its own pending proposals.
+  A rebind detaches the Character's still-pending journal proposals from it
+  (they stay in the GM's queue, unmarked), and the job echoes a pending
+  proposal back to the model only when it was filed with a Journal Entry of
+  the Character's current player — so one player's unreviewed facts never
+  enter the next player's journal prompt.
 - **The job reads only what a prompt may read.** The model sees the
   Character's public Aspects, the pending suggestions about it, and a
   transcript excerpt in which the player's own lines are marked as the only
   evidence. GM-private Aspects are compared in code for de-duplication and
   never shown to the model — its output is shown to the player.
 - **It is off-session spend on the Usage Ledger** (ADR-0054): one metered call
-  per Character through `billing.OffSession`, counted against the allowance
-  and the hard cap, no plan gating. An exhausted allowance or a missing key
-  entitlement ends the job quietly; that session gets no journal.
+  per Character through `billing.OffSession`, counted against the monthly
+  allowance, no plan gating. An exhausted allowance or a missing key
+  entitlement ends the job quietly; that session gets no journal. The
+  per-session spend cap does **not** apply — it belongs to the live session's
+  meter — so a session that ended on its hard cap is still journalled.
+- **One Character's failure is its own.** A failed call is logged and the job
+  goes on to the next Character; the failures are returned together so the
+  runner retries only what is missing. A provider *refusal* is not retried:
+  the session is marked processed for that Character with an empty entry. The
+  transcript excerpt and the "already known" echo are both size-capped, and
+  each call has its own deadline.
+- **Deleting an entry keeps its marker.** The (Character, Voice Session) row
+  is what tells a retrying job the pair is done. A delete — the player's or
+  the GM's — blanks the entry's text instead of removing the row; an all-empty
+  row is shown to nobody.
 - **The session-start disclosure says so.** The transcription notice gains one
   sentence about automatic per-character session notes. A player may delete
   their own entries; the GM may delete any.
@@ -199,6 +286,14 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
 Format v4, additive (ADR-0053): a Character carries its entry reference and
 stand-in voice; Journal Entries travel with the history. Consent is exported
 as informational only and never applied on import.
+
+A Journal Entry names two people: `character_discord_user_id`, the bundle key
+of the Character it belongs to, and `discord_user_id`, the speaker snapshot.
+They differ after a rebind, and the import keeps both, so an old entry stays
+with its Character and stays hidden from the new player. A bundle without the
+first field falls back to the snapshot. Characters that name their entry are
+imported before those that do not, so a same-named twin never adopts the entry
+another Character references.
 
 ## Considered and rejected
 
@@ -215,6 +310,11 @@ as informational only and never applied on import.
   bundle, wiki rendering); per-Aspect authorship would have touched every
   Aspect read and the whole-Node save. Making the linked body player-only at
   the storage seam gives the same ownership boundary in one statement.
+- **Deleting entries on the migration's Down** — Down cannot tell an entry Up
+  minted from one it adopted, so it deletes none; the links go with the
+  column. Likewise an auto-created entry is deleted with its Character only
+  while it is *pristine*: no text, no Aspects, public, untagged, on no board
+  and never named in a session.
 - **Always creating a fresh entry, never adopting** — duplicates a name and
   blocks by-name proposal approval. **Always adopting** — would silently turn
   a GM's prose into text the player may overwrite.
@@ -249,8 +349,35 @@ as informational only and never applied on import.
 
 ## Known limits
 
-- If the notice posts and the activation then fails, the channel carries a
-  notice for a Stand-in that is not live; a retraction is posted best-effort.
+- **The GM is trusted with the binding.** Rebinding a Character to a Discord
+  User with no account makes the GM's proxy consent valid again and keeps the
+  Profile, so a GM can route around a player's refusal. Consent is a rail
+  against accidents and for honest tables, not against the Campaign's owner.
+- **Relinking leaves the Profile behind.** When the GM moves a Character's
+  link to another entry, the previous entry keeps its body as ordinary wiki
+  text (unless it was pristine and is deleted). Only the API offers a relink
+  of an already-linked Character.
+- **An own-character rename tells the player a name is taken.** The refusal
+  distinguishes a free name from one held by an Agent, another Character or a
+  wiki entry — including a GM-only entry. The save is rate-limited; refused
+  attempts are not counted.
+- **`player_has_account` is deployment-wide.** A GM learns whether any Discord
+  id they bind has an account on the deployment. The consent rule needs
+  exactly that fact, and its refusals would reveal it anyway.
+- **Spoken GM corrections carry no special weight for a Stand-in**, and a
+  player-chosen name such as "Game Master" still appears as a speaker label
+  to every Agent. A marker on GM lines that a display name cannot forge is
+  not built.
+- **The GM's own Character can be given a Stand-in**, which steps back at the
+  GM's first word like any other.
+- **A persistent provider fault is paid per attempt** for the Character it
+  hits (a refusal is not).
+- **A browser tab opened mid-session shows no toast for what happened before
+  it opened**; the Stand-in rows are right. A reconnecting tab gets what it
+  missed.
+- If the notice posts and the activation then fails — or the session ends
+  under it — the channel carries a notice for a Stand-in that is not live; a
+  retraction is posted best-effort.
   A spurious notice was judged better than a missing one.
 - A withdrawal reaches a live Stand-in within one reconcile interval (five
   seconds), not instantly.
@@ -289,7 +416,8 @@ legal basis and retention for it are recorded with that policy text.
 - **ADR-0052** — a Stand-in proposes nothing; journal proposals are filed
   under the Butler and marked with their Character.
 - **ADR-0053** — bundle format v4.
-- **ADR-0054** — the journal call is off-session metered spend.
+- **ADR-0054** — the journal call is off-session metered spend, gated by the
+  allowance only.
 - **ADR-0057** — control kind `standin`; `voice_session_standin` as the read
   model the web tier needs.
 - **ADR-0059** — the Stand-in's prompt keeps the stable-prefix / volatile-tail

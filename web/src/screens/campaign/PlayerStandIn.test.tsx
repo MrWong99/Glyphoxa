@@ -1,11 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 
 import {
   CampaignService,
   CharacterSchema,
+  CreateCharacterResponseSchema,
   ListCharactersResponseSchema,
   ListDiscordVoiceMembersResponseSchema,
   ListNodesResponseSchema,
@@ -37,6 +38,10 @@ type Opts = {
   character?: MessageInitShape<typeof CharacterSchema>;
   /** SetCharacterNode is refused with this. */
   refuseNode?: ConnectError;
+  /** ListNodes fails. */
+  failNodes?: boolean;
+  /** ListNodes never answers. */
+  hangNodes?: boolean;
 };
 
 function mockTransport(opts: Opts = {}) {
@@ -47,6 +52,8 @@ function mockTransport(opts: Opts = {}) {
     nodeId: "n-kira",
     ...opts.character,
   });
+  // The server's rule (linked AND NOT gm_private), unless a test says otherwise.
+  if (opts.character?.entryReadable === undefined) kira.entryReadable = kira.nodeId !== "";
   const characters = [kira];
   const nodes = [
     create(NodeSchema, {
@@ -62,7 +69,18 @@ function mockTransport(opts: Opts = {}) {
     // …and what they may not: another Character's entry, and a non-character one.
     create(NodeSchema, { id: "n-bram", nodeType: NodeType.CHARACTER, name: "Bram", characterId: "ch-9" }),
     create(NodeSchema, { id: "n-inn", nodeType: NodeType.LOCATION, name: "Kira's Inn" }),
+    // An NPC's voiced entry: a `character` entry no Character holds, but an Agent's.
+    create(NodeSchema, { id: "n-marta", nodeType: NodeType.CHARACTER, name: "Old Marta", agentId: "a-1" }),
+    // A GM-only entry that already has text: linking it would hand that text to the player.
+    create(NodeSchema, {
+      id: "n-heir",
+      nodeType: NodeType.CHARACTER,
+      name: "The Lost Heir",
+      body: "Do not tell the player.",
+      gmPrivate: true,
+    }),
   ];
+  let nodeReads = 0;
   const standInCalls: StandInCall[] = [];
   const profileCalls: { id: string; profile: string }[] = [];
   const nodeCalls: { id: string; nodeId: string }[] = [];
@@ -71,7 +89,26 @@ function mockTransport(opts: Opts = {}) {
     service(CampaignService, {
       listCharacters: () => create(ListCharactersResponseSchema, { characters }),
       listDiscordVoiceMembers: () => create(ListDiscordVoiceMembersResponseSchema, { members: [] }),
-      listNodes: () => create(ListNodesResponseSchema, { nodes }),
+      listNodes: async () => {
+        nodeReads++;
+        if (opts.hangNodes) await new Promise(() => {});
+        if (opts.failNodes) throw new ConnectError("db is down", Code.Unavailable);
+        return create(ListNodesResponseSchema, { nodes });
+      },
+      // CreateCharacter settles the Character's wiki entry in the same call.
+      createCharacter: (req) => {
+        const character = create(CharacterSchema, {
+          id: "ch-2",
+          name: req.name,
+          discordUserId: req.discordUserId,
+          nodeId: "n-created",
+        });
+        characters.push(character);
+        nodes.push(
+          create(NodeSchema, { id: "n-created", nodeType: NodeType.CHARACTER, name: req.name, characterId: "ch-2" }),
+        );
+        return create(CreateCharacterResponseSchema, { character });
+      },
       setCharacterStandIn: (req) => {
         standInCalls.push({ id: req.id, voice: req.voice, consent: req.consent });
         if (req.voice !== undefined) kira.standinVoice = req.voice;
@@ -104,18 +141,21 @@ function mockTransport(opts: Opts = {}) {
         }),
     });
   });
-  return { transport, kira, standInCalls, profileCalls, nodeCalls };
+  return { transport, kira, standInCalls, profileCalls, nodeCalls, nodeReads: () => nodeReads };
 }
 
 async function openKira(opts: Opts = {}) {
   const ctx = mockTransport(opts);
   const openNode = vi.fn();
+  const openView = vi.fn();
   const queryClient = makeQueryClient();
-  queryClient.setDefaultOptions({ queries: { retry: false } });
+  // Keep the app's staleTime: a fresh cache that is NOT re-read on mount is
+  // exactly what the invalidation tests below are about.
+  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
   render(
     <Providers transport={ctx.transport} queryClient={queryClient}>
       <CampaignScreenProvider
-        value={{ campaign: undefined, roster: [], openNode, openAgent: () => {}, openView: () => {} }}
+        value={{ campaign: undefined, roster: [], openNode, openAgent: () => {}, openView }}
       >
         <PlayersPanel />
       </CampaignScreenProvider>
@@ -123,7 +163,17 @@ async function openKira(opts: Opts = {}) {
   );
   fireEvent.click(await screen.findByText("Kira"));
   const fieldset = await screen.findByRole("group", { name: "Stand-in" });
-  return { ...ctx, openNode, fieldset };
+  // What a window-focus refetch does once the list has gone stale.
+  const refetchCharacters = () => act(() => queryClient.invalidateQueries());
+  return { ...ctx, openNode, openView, fieldset, refetchCharacters };
+}
+
+async function pickVoice(name: RegExp) {
+  fireEvent.click(screen.getByRole("button", { name: "Browse voices" }));
+  const picker = await screen.findByRole("dialog", { name: "Choose a voice" });
+  fireEvent.click(await within(picker).findByRole("button", { name }));
+  fireEvent.click(within(picker).getByRole("button", { name: "Use this voice" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 }
 
 const consent = () => screen.getByRole("switch", { name: "The player agrees to a stand-in" });
@@ -143,6 +193,15 @@ describe("Players: stand-in readiness", () => {
     expect(fieldset).toHaveTextContent("Stand-in: no consent");
     expect(fieldset).toHaveTextContent("Stand-in: no voice");
     expect(fieldset).toHaveTextContent("Stand-in: no wiki entry");
+  });
+
+  it("is not ready while the linked entry is GM-only: a stand-in cannot read it", async () => {
+    const { fieldset } = await openKira({
+      character: { standinConsent: true, standinAllowed: true, standinVoice: "rachel", entryReadable: false },
+    });
+    expect(row()).toHaveTextContent("Stand-in: wiki entry is GM-only");
+    expect(row()).not.toHaveTextContent("Stand-in ready");
+    expect(within(fieldset).getByText(/make it visible to players/)).toBeInTheDocument();
   });
 
   it("reads ready once consent counts, a voice is picked and an entry is linked", async () => {
@@ -202,6 +261,93 @@ describe("Players: stand-in consent", () => {
     expect(fieldset).toHaveTextContent("Stand-in: no consent");
   });
 
+  // The editor stays open while the GM asks the player in Discord; the list is
+  // re-read on window focus. The switch must follow the player's answer, and a
+  // Save for something else must not send a consent the GM never chose.
+  it("follows the player's own consent given while the editor is open, and a voice save leaves it alone", async () => {
+    const { kira, standInCalls, fieldset, refetchCharacters } = await openKira({
+      character: { playerHasAccount: true },
+    });
+    expect(consent()).not.toBeChecked();
+
+    // The player switches consent on under My character.
+    kira.standinConsent = true;
+    kira.standinConsentBy = "player";
+    kira.standinAllowed = true;
+    await refetchCharacters();
+    await within(fieldset).findByText("Given by the player.");
+
+    expect(consent()).toBeChecked();
+    // Nothing was edited here: no Save on offer.
+    expect(saveStandIn()).toBeDisabled();
+
+    await pickVoice(/^Marcus\b/);
+    fireEvent.click(saveStandIn());
+    await waitFor(() => expect(standInCalls).toHaveLength(1));
+    expect(standInCalls[0]).toEqual({ id: "ch-1", voice: "marcus", consent: undefined });
+  });
+
+  it("follows the player's withdrawal while the editor is open, and a voice save does not give it back", async () => {
+    const { kira, standInCalls, fieldset, refetchCharacters } = await openKira({
+      character: { playerHasAccount: true, standinConsent: true, standinConsentBy: "player", standinAllowed: true },
+    });
+    expect(consent()).toBeChecked();
+
+    kira.standinConsent = false;
+    kira.standinConsentBy = "";
+    kira.standinAllowed = false;
+    await refetchCharacters();
+    await waitFor(() => expect(fieldset).not.toHaveTextContent("Given by the player."));
+
+    expect(consent()).not.toBeChecked();
+    expect(saveStandIn()).toBeDisabled();
+
+    await pickVoice(/^Marcus\b/);
+    fireEvent.click(saveStandIn());
+    await waitFor(() => expect(standInCalls).toHaveLength(1));
+    expect(standInCalls[0]).toEqual({ id: "ch-1", voice: "marcus", consent: undefined });
+  });
+
+  it("drops the GM's unsaved flip when the player decides in the meantime", async () => {
+    // The GM gave consent for a player without an account, then flips it off
+    // without saving; meanwhile it is withdrawn elsewhere.
+    const { kira, standInCalls, fieldset, refetchCharacters } = await openKira({
+      character: { standinConsent: true, standinConsentBy: "gm", standinAllowed: true },
+    });
+    fireEvent.click(consent());
+    expect(consent()).not.toBeChecked();
+    expect(saveStandIn()).toBeEnabled();
+
+    kira.standinConsent = false;
+    kira.standinConsentBy = "";
+    kira.standinAllowed = false;
+    await refetchCharacters();
+    await waitFor(() => expect(fieldset).toHaveTextContent("Stand-in: no consent"));
+    // The stored value is what the GM wanted: nothing left to save.
+    expect(saveStandIn()).toBeDisabled();
+    expect(standInCalls).toEqual([]);
+  });
+
+  it("points at Sharing for a player who has an account: My character only exists for a guest", async () => {
+    const { fieldset, openView } = await openKira({ character: { playerHasAccount: true } });
+    expect(fieldset).toHaveTextContent(
+      "They only see My character once this campaign is shared with them — if they can't find it, add them under Sharing.",
+    );
+    fireEvent.click(within(fieldset).getByRole("button", { name: "Open Sharing" }));
+    expect(openView).toHaveBeenCalledWith("sharing");
+  });
+
+  it("does not send the GM to Sharing for a player the campaign is already shared with", async () => {
+    const { fieldset } = await openKira({ character: { playerHasAccount: true, playerIsGuest: true } });
+    expect(within(fieldset).getByText("This player decides this under My character.")).toBeInTheDocument();
+    expect(within(fieldset).queryByRole("button", { name: "Open Sharing" })).toBeNull();
+  });
+
+  it("does not send the GM to Sharing for a player without an account, or for their own Character", async () => {
+    const { fieldset } = await openKira();
+    expect(within(fieldset).queryByRole("button", { name: "Open Sharing" })).toBeNull();
+  });
+
   it("a switch flipped and flipped back is not a change", async () => {
     await openKira();
     fireEvent.click(consent());
@@ -217,11 +363,7 @@ describe("Players: stand-in voice", () => {
       character: { playerHasAccount: true, standinConsent: true, standinConsentBy: "player", standinAllowed: true },
     });
     expect(saveStandIn()).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Browse voices" }));
-    const picker = await screen.findByRole("dialog", { name: "Choose a voice" });
-    fireEvent.click(await within(picker).findByRole("button", { name: /^Marcus\b/ }));
-    fireEvent.click(within(picker).getByRole("button", { name: "Use this voice" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await pickVoice(/^Marcus\b/);
 
     fireEvent.click(saveStandIn());
     await waitFor(() => expect(standInCalls).toHaveLength(1));
@@ -250,6 +392,8 @@ describe("Players: the character's wiki entry", () => {
     ]);
     expect(within(picker).queryByRole("button", { name: /Bram/ })).toBeNull();
     expect(within(picker).queryByRole("button", { name: /Inn/ })).toBeNull();
+    // An NPC's voiced entry is not a Player Character's entry.
+    expect(within(picker).queryByRole("button", { name: /Marta/ })).toBeNull();
 
     fireEvent.click(within(picker).getByRole("button", { name: /^kira\b/ }));
     const confirm = await screen.findByRole("alertdialog");
@@ -260,6 +404,62 @@ describe("Players: the character's wiki entry", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Link entry" }));
     await waitFor(() => expect(nodeCalls).toEqual([{ id: "ch-1", nodeId: "n-kira-old" }]));
     expect(await screen.findByRole("button", { name: "Open wiki entry" })).toBeInTheDocument();
+  });
+
+  it("does not offer a GM-only entry that already has text: it would become the player's page", async () => {
+    await openKira({ character: { nodeId: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Link existing entry…" }));
+    const picker = await screen.findByRole("dialog", { name: "Link a wiki entry to Kira" });
+    expect(await within(picker).findByRole("button", { name: "The Lost Heir" })).toBeDisabled();
+    expect(within(picker).getByText(/GM-only with text — can't be linked/)).toBeInTheDocument();
+    expect(within(picker).getByRole("button", { name: "Zed" })).toBeEnabled();
+  });
+
+  it("says why the server refused to link a GM-only entry with text", async () => {
+    await openKira({
+      character: { nodeId: "" },
+      refuseNode: new ConnectError("refused", Code.FailedPrecondition, {
+        "Glyphoxa-Error-Reason": "character_node_private_text",
+      }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create entry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This entry is GM-only and already has text, which would become the player's profile.",
+    );
+  });
+
+  it("does not claim there is nothing to link while the entries are still loading", async () => {
+    await openKira({ character: { nodeId: "" }, hangNodes: true });
+    fireEvent.click(screen.getByRole("button", { name: "Link existing entry…" }));
+    const picker = await screen.findByRole("dialog", { name: "Link a wiki entry to Kira" });
+    expect(picker).not.toHaveTextContent("There is no unlinked character entry.");
+    expect(within(picker).getByRole("status")).toBeInTheDocument();
+  });
+
+  it("says the entries could not be loaded, with a retry, rather than that there are none", async () => {
+    const { nodeReads } = await openKira({ character: { nodeId: "" }, failNodes: true });
+    fireEvent.click(screen.getByRole("button", { name: "Link existing entry…" }));
+    const picker = await screen.findByRole("dialog", { name: "Link a wiki entry to Kira" });
+    const retry = await within(picker).findByRole("button", { name: "Try again" });
+    expect(picker).not.toHaveTextContent("There is no unlinked character entry.");
+    const before = nodeReads();
+    fireEvent.click(retry);
+    await waitFor(() => expect(nodeReads()).toBeGreaterThan(before));
+  });
+
+  it("shows a new Character's profile at once: creating it also created its wiki entry", async () => {
+    await openKira();
+    // The entry list is cached and fresh — exactly when a re-read is skipped.
+    expect(await screen.findByRole("textbox", { name: "Player profile" })).toHaveValue("Speaks softly.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add player" }));
+    fireEvent.change(screen.getByLabelText("Character name"), { target: { value: "Bram" } });
+    fireEvent.change(screen.getByLabelText("Discord user ID"), { target: { value: "222222222222222222" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create player" }));
+
+    await screen.findByRole("group", { name: "Stand-in" });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Player profile" })).toHaveValue(""));
+    expect(screen.queryByText(/The profile couldn't be loaded/)).toBeNull();
   });
 
   it("creates an entry by sending no node id", async () => {

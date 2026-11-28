@@ -14,6 +14,8 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire/codec"
@@ -283,27 +285,13 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// TextSink is set on butler-role specs only inside rosterDepsForLive.
 	textPoster := newVoiceChannelPoster(client, channel)
 
-	conv, roster, cleanup, err := buildConversation(cycleConversationDeps(bus, log, cfg, teeSynth, pump, textPoster))
+	// The Conversation comes with its roster already following the session's
+	// mutes and Stand-ins ([buildCycle]); release undoes all of it at cycle end.
+	conv, _, release, err := buildCycle(bus, log, cfg, teeSynth, pump, textPoster)
 	if err != nil {
-		return fmt.Errorf("wirenpc: build pipeline: %w", err)
+		return err
 	}
-	// cleanup closes the per-cycle VAD session (not the shared Silero engine — see
-	// buildConversation). Without it each reconnect cycle (issue #44) would leak a
-	// Silero session that nothing ever closed.
-	defer cleanup()
-
-	// Mute control (#211): subscribe roster.SetMuted to MuteChanged so a GM mute
-	// (web panel or /glyphoxa mute) de-routes the NPC live, and seed the current
-	// mute state so a mid-session Discord RECONNECT re-applies the mutes onto the
-	// freshly-rebuilt roster. nil Mutes = feature off, so both are inert (voice
-	// standalone / bench unchanged).
-	defer wireMutes(bus, roster, cfg.Mutes)()
-
-	// Stand-ins (ADR-0066): the roster above was built from the Agents alone.
-	// Put the session's active Stand-ins back — this is what carries them across
-	// a mid-session reconnect — and follow every later change. The notice in the
-	// channel is not posted again. nil StandIns = feature off.
-	defer wireStandIns(bus, roster, cfg.StandIns, cfg.CampaignID)()
+	defer release()
 
 	// Rollover-tape consent (#306, ADR-0051): reseed the tape from the durable
 	// consent rows at cycle start and reconcile on every (campaign-filtered)
@@ -355,6 +343,43 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	pipeOpts = append(pipeOpts, activityInboundOptions(cfg.Activity)...)
 	pipe := wire.NewPipeline(conv, cdc, log, cfg.Guild, cfg.Metrics, pipeOpts...)
 	return resolveStallCause(cycleCtx, pipe.Run(cycleCtx, sess))
+}
+
+// buildCycle builds one live cycle's Conversation TOGETHER WITH the wiring that
+// keeps its freshly built roster equal to the session's state. buildConversation
+// assembles the roster from the Agents alone, with nobody muted and no Stand-in
+// in it; a cycle that served on that roster as-is would be wrong in ways nothing
+// else shows — a Stand-in announced in the channel, recorded in the read model,
+// shown as live in the web app, and never answering. So the two are one step,
+// and the connect cycle has no other way to obtain a Conversation.
+//
+// release unsubscribes the wiring and then closes the per-cycle VAD session
+// (not the shared Silero engine — see buildConversation; without it each
+// reconnect cycle, issue #44, would leak a Silero session nothing ever closed).
+func buildCycle(bus *voiceevent.Bus, log *slog.Logger, cfg Config, synth tts.Synthesizer, pump playbackPump, textPoster func(ctx context.Context, text string) error) (conv *orchestrator.Conversation, roster *Roster, release func(), err error) {
+	conv, roster, cleanup, err := buildConversation(cycleConversationDeps(bus, log, cfg, synth, pump, textPoster))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("wirenpc: build pipeline: %w", err)
+	}
+
+	// Mute control (#211): subscribe roster.SetMuted to MuteChanged so a GM mute
+	// (web panel or /glyphoxa mute) de-routes the NPC live, and seed the current
+	// mute state so a mid-session Discord RECONNECT re-applies the mutes onto the
+	// freshly-rebuilt roster. nil Mutes = feature off, so both are inert (voice
+	// standalone / bench unchanged).
+	unwireMutes := wireMutes(bus, roster, cfg.Mutes)
+
+	// Stand-ins (ADR-0066): put the session's active Stand-ins back — this is
+	// what carries them across a mid-session reconnect — and follow every later
+	// change. The notice in the channel is not posted again. nil StandIns =
+	// feature off.
+	unwireStandIns := wireStandIns(bus, roster, cfg.StandIns, cfg.CampaignID)
+
+	return conv, roster, func() {
+		unwireStandIns()
+		unwireMutes()
+		cleanup()
+	}, nil
 }
 
 // resolveStallCause surfaces a watchdog verdict as errMediaStall so

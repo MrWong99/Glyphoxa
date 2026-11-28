@@ -49,6 +49,16 @@ var (
 	// ErrCharacterNodeUnlinkable: the Node is not a 'character' entry of this
 	// Campaign, or already belongs to another Character.
 	ErrCharacterNodeUnlinkable = errors.New("storage: node cannot be linked to this character")
+	// ErrCharacterNodePrivateText: the Node is a GM-private entry that already
+	// carries text. Linking it would make that text the Player Profile and hand
+	// it to the player while the entry itself stays hidden from them.
+	ErrCharacterNodePrivateText = errors.New("storage: a private entry with text cannot be linked to a character")
+	// ErrStandInConsentPlayerOwned: Stand-in Consent was switched ON by someone
+	// other than the player, for a player who has an account.
+	ErrStandInConsentPlayerOwned = errors.New("storage: stand-in consent is the player's own to give")
+	// ErrCharacterProfilePlayerOwned: a Player Profile was written by someone
+	// other than the player, for a player who has an account.
+	ErrCharacterProfilePlayerOwned = errors.New("storage: the player profile is the player's own to write")
 	// ErrCharacterEntryNameTaken: no entry can be created for the Character
 	// because another one already carries its name.
 	ErrCharacterEntryNameTaken = errors.New("storage: another wiki entry already has this character's name")
@@ -83,6 +93,15 @@ type Character struct {
 	// PlayerHasAccount reports whether a users row exists for DiscordUserID —
 	// which includes a guest added by id who has never signed in.
 	PlayerHasAccount bool
+	// PlayerIsGuest reports whether that account has been added to THIS Campaign
+	// under Sharing (a campaign_guest row) — the precondition for the player to
+	// have a "My character" page at all. It does not say the guest can act right
+	// now (an archived Campaign, a host without standing): it answers the GM's
+	// question "have I shared this campaign with them".
+	PlayerIsGuest bool
+	// EntryReadable reports whether the Character has a linked entry a Stand-in
+	// may read: linked and not GM-only — the rule the activation applies.
+	EntryReadable bool
 }
 
 // StandInAllowed is THE consent rule (ADR-0066): on, and either the player's own
@@ -129,7 +148,10 @@ const characterSelect = `
 	       c.created_at, c.updated_at,
 	       c.standin_consent, c.standin_consent_by, c.standin_consent_at, c.standin_voice,
 	       (SELECT n.id FROM kg_node n WHERE n.character_id = c.id),
-	       EXISTS (SELECT 1 FROM users u WHERE u.discord_user_id = c.discord_user_id)
+	       EXISTS (SELECT 1 FROM users u WHERE u.discord_user_id = c.discord_user_id),
+	       EXISTS (SELECT 1 FROM campaign_guest cg JOIN users u ON u.id = cg.user_id
+	                WHERE cg.campaign_id = c.campaign_id AND u.discord_user_id = c.discord_user_id),
+	       EXISTS (SELECT 1 FROM kg_node n WHERE n.character_id = c.id AND NOT n.gm_private)
 	  FROM character c`
 
 func scanCharacter(row pgx.Row) (Character, error) {
@@ -138,7 +160,7 @@ func scanCharacter(row pgx.Row) (Character, error) {
 		&c.ID, &c.CampaignID, &c.Name, &c.Aliases, &c.DiscordUserID, &c.LinkedUserID,
 		&c.CreatedAt, &c.UpdatedAt,
 		&c.StandInConsent, &c.StandInConsentBy, &c.StandInConsentAt, &c.StandInVoice,
-		&c.NodeID, &c.PlayerHasAccount,
+		&c.NodeID, &c.PlayerHasAccount, &c.PlayerIsGuest, &c.EntryReadable,
 	)
 	return c, err
 }
@@ -300,18 +322,22 @@ func (s *Store) EnsureCharacterNode(ctx context.Context, campaignID, characterID
 	return out, nil
 }
 
-// deletePristineNode deletes a Node only if nobody has built on it: no body, no
-// portrait, no Aspects, no Edges, no Pins. It is the ONE definition of
-// "pristine" in Go (migration 00065's Down restates it in SQL): an entry that was
-// auto-created for a Character and never touched may go with the link, anything
-// else is the GM's and stays.
+// deletePristineNode deletes a Node only if nobody has built on it: public, no
+// body, no portrait, no Aspects, no Edges, no Pins, no tags, on no board, and
+// never named in a session. It is the ONE definition of "pristine": an entry
+// that was auto-created for a Character and never touched may go with the link,
+// anything else is the GM's and stays — every one of those rows would otherwise
+// cascade away with the Node.
 func deletePristineNode(ctx context.Context, tx *Store, nodeID uuid.UUID) (deleted bool, err error) {
 	tag, err := tx.db.Exec(ctx,
 		`DELETE FROM kg_node n
-		  WHERE n.id = $1 AND n.body = '' AND n.portrait_blob_key = ''
+		  WHERE n.id = $1 AND n.body = '' AND n.portrait_blob_key = '' AND NOT n.gm_private
 		    AND NOT EXISTS (SELECT 1 FROM kg_node_aspect a WHERE a.node_id = n.id)
 		    AND NOT EXISTS (SELECT 1 FROM kg_edge e WHERE e.from_node_id = n.id OR e.to_node_id = n.id)
-		    AND NOT EXISTS (SELECT 1 FROM map_pin p WHERE p.node_id = n.id)`, nodeID)
+		    AND NOT EXISTS (SELECT 1 FROM map_pin p WHERE p.node_id = n.id)
+		    AND NOT EXISTS (SELECT 1 FROM kg_node_tag t WHERE t.node_id = n.id)
+		    AND NOT EXISTS (SELECT 1 FROM kg_board_node b WHERE b.node_id = n.id)
+		    AND NOT EXISTS (SELECT 1 FROM node_appearance ap WHERE ap.node_id = n.id)`, nodeID)
 	if err != nil {
 		return false, fmt.Errorf("storage: delete pristine node %s: %w", nodeID, err)
 	}
@@ -343,8 +369,9 @@ func (tx *Store) lockCharacter(ctx context.Context, campaignID, id uuid.UUID) er
 //
 // A valid nodeID means "link this entry": the target must be an unlinked
 // 'character' Node of the Campaign (ErrCharacterNodeUnlinkable otherwise,
-// ErrNotFound when it does not exist here). The previous entry is unlinked, and
-// deleted when it is still pristine.
+// ErrNotFound when it does not exist here), and not a GM-private entry that
+// already has text (ErrCharacterNodePrivateText). The previous entry is
+// unlinked, and deleted when it is still pristine.
 func (s *Store) SetCharacterNode(ctx context.Context, campaignID, characterID uuid.UUID, nodeID uuid.NullUUID) (Character, error) {
 	var out Character
 	err := s.InTx(ctx, func(tx *Store) error {
@@ -378,10 +405,11 @@ func (tx *Store) relinkCharacterNode(ctx context.Context, campaignID, characterI
 	var (
 		isCharacter bool
 		linkedTo    uuid.NullUUID
+		privateText bool
 	)
 	err := tx.db.QueryRow(ctx,
-		`SELECT node_type = 'character', character_id FROM kg_node
-		  WHERE id = $1 AND campaign_id = $2 FOR UPDATE`, target, campaignID).Scan(&isCharacter, &linkedTo)
+		`SELECT node_type = 'character', character_id, gm_private AND body <> '' FROM kg_node
+		  WHERE id = $1 AND campaign_id = $2 FOR UPDATE`, target, campaignID).Scan(&isCharacter, &linkedTo, &privateText)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -391,8 +419,18 @@ func (tx *Store) relinkCharacterNode(ctx context.Context, campaignID, characterI
 	if linkedTo.Valid && linkedTo.UUID == characterID {
 		return nil // already this Character's entry
 	}
+	// An entry an Agent speaks as never gets here: agent_id is only allowed on
+	// an 'npc' Node (kg_node_agent_npc_only), which is not a 'character' entry.
 	if !isCharacter || linkedTo.Valid {
 		return ErrCharacterNodeUnlinkable
+	}
+	// The body of a linked entry is served to the player as their Profile
+	// ([Store.CharacterProfileBody]) whatever gm_private says. Text on a public
+	// entry is the GM's to hand over (the link dialog says so); text on a private
+	// one was written to be kept from the table, so the link is refused instead of
+	// quietly turning a secret into the player's own page.
+	if privateText {
+		return ErrCharacterNodePrivateText
 	}
 
 	// Unlink first: kg_node.character_id is UNIQUE, so the target cannot take the
@@ -500,6 +538,15 @@ func (s *Store) UpdateCharacter(ctx context.Context, u CharacterUpdate) (Charact
 		if rebound {
 			if err := tx.withdrawStandIn(ctx, u.ID); err != nil {
 				return err
+			}
+			// What the journal job proposed from the PREVIOUS player's speech and
+			// the GM has not reviewed yet stays in the GM's queue, but no longer as
+			// "this Character's journal": the next player's journal prompt echoes
+			// its own Character's pending proposals, and these are not theirs.
+			if _, err := tx.db.Exec(ctx,
+				`UPDATE knowledge_proposal SET journal_character_id = NULL
+				  WHERE journal_character_id = $1 AND status = 'pending'`, u.ID); err != nil {
+				return fmt.Errorf("storage: update character %s: detach journal proposals: %w", u.ID, err)
 			}
 		}
 		if err := tx.RenameCharacterNode(ctx, u.CampaignID, u.ID, oldName, u.Name); err != nil {
@@ -752,30 +799,73 @@ type CharacterStandInUpdate struct {
 	Voice *json.RawMessage
 	// Consent is the new consent value; nil leaves it.
 	Consent *bool
-	// ConsentBy is who is deciding when Consent is set: [StandInConsentByGM], or
-	// [StandInConsentByPlayer] when the GM is editing the Character they play
-	// themselves. WHETHER the caller may give consent is the handler's rule.
-	ConsentBy string
+	// CallerDiscordUserID is the Discord account of the GM making the save ("" when
+	// unknown). It is the ONLY input to the consent rule the caller supplies: who
+	// the Character is bound to and whether that player has an account are read
+	// under the row lock, never taken from a snapshot the caller judged earlier.
+	CallerDiscordUserID string
+}
+
+// proxyWriter decides, for a GM write of something that is the player's own
+// (Stand-in Consent, the Player Profile), in whose name it is made. boundTo and
+// hasAccount must have been read under the Character's row lock. A GM writing
+// for the Character they play themselves is the player; otherwise the GM may
+// act only for a player with no account (allowed=false when there is one).
+func proxyWriter(callerDiscordUserID, boundTo string, hasAccount bool) (by string, allowed bool) {
+	switch {
+	case callerDiscordUserID != "" && callerDiscordUserID == boundTo:
+		return StandInConsentByPlayer, true
+	case !hasAccount:
+		return StandInConsentByGM, true
+	default:
+		return StandInConsentByGM, false
+	}
+}
+
+// lockCharacterBinding takes the Character's row lock like [Store.lockCharacter]
+// and returns what the proxy rule is judged on: who the Character is bound to
+// and whether that player has an account.
+func (tx *Store) lockCharacterBinding(ctx context.Context, campaignID, id uuid.UUID) (boundTo string, hasAccount bool, err error) {
+	err = tx.db.QueryRow(ctx,
+		`SELECT c.discord_user_id,
+		        EXISTS (SELECT 1 FROM users u WHERE u.discord_user_id = c.discord_user_id)
+		   FROM character c
+		  WHERE c.id = $1 AND c.campaign_id = $2 FOR UPDATE OF c`, id, campaignID).Scan(&boundTo, &hasAccount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, ErrNotFound
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("storage: lock character %s: %w", id, err)
+	}
+	return boundTo, hasAccount, nil
 }
 
 // SetCharacterStandIn applies the GM's stand-in save and returns the Character;
 // ErrNotFound when it is not in the Campaign. A Consent equal to the stored
 // value leaves its provenance (by, at) untouched. Consent set to false also
 // withdraws the Stand-in from every live session.
+//
+// THE consent-giving rule lives here, under the Character's row lock, so it is
+// judged on the binding the write lands on — a rebind that commits between a
+// caller's read and this write cannot inherit a decision made about the previous
+// player. Consent ON is recorded as the player's when the Character is bound to
+// u.CallerDiscordUserID, as the GM's when its player has no account, and is
+// otherwise refused with ErrStandInConsentPlayerOwned (nothing is written, the
+// voice included). Consent OFF is always allowed.
 func (s *Store) SetCharacterStandIn(ctx context.Context, u CharacterStandInUpdate) (Character, error) {
-	if u.Consent != nil && u.ConsentBy != StandInConsentByGM && u.ConsentBy != StandInConsentByPlayer {
-		return Character{}, fmt.Errorf("storage: set character stand-in: consent by %q is not a known source", u.ConsentBy)
-	}
 	var out Character
 	err := s.InTx(ctx, func(tx *Store) error {
-		var was bool
-		err := tx.db.QueryRow(ctx,
-			`SELECT standin_consent FROM character
-			  WHERE id = $1 AND campaign_id = $2 FOR UPDATE`, u.ID, u.CampaignID).Scan(&was)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
+		boundTo, hasAccount, err := tx.lockCharacterBinding(ctx, u.CampaignID, u.ID)
 		if err != nil {
+			return err
+		}
+		by, allowed := proxyWriter(u.CallerDiscordUserID, boundTo, hasAccount)
+		if u.Consent != nil && *u.Consent && !allowed {
+			return ErrStandInConsentPlayerOwned
+		}
+		var was bool
+		if err := tx.db.QueryRow(ctx,
+			`SELECT standin_consent FROM character WHERE id = $1`, u.ID).Scan(&was); err != nil {
 			return fmt.Errorf("storage: set character stand-in %s: load: %w", u.ID, err)
 		}
 		if u.Voice != nil {
@@ -790,7 +880,7 @@ func (s *Store) SetCharacterStandIn(ctx context.Context, u CharacterStandInUpdat
 		}
 		if u.Consent != nil {
 			if *u.Consent != was {
-				if err := tx.stampStandInConsent(ctx, u.ID, *u.Consent, u.ConsentBy); err != nil {
+				if err := tx.stampStandInConsent(ctx, u.ID, *u.Consent, by); err != nil {
 					return err
 				}
 			}
@@ -809,20 +899,29 @@ func (s *Store) SetCharacterStandIn(ctx context.Context, u CharacterStandInUpdat
 	return out, nil
 }
 
-// SetCharacterProfile is the GM's proxy write of a Player Profile (for a player
-// with no account, or the GM's own Character — the handler's rule). ErrNotFound
-// when the Character is not in the Campaign; ErrCharacterNoEntry for a
-// non-empty Profile when no entry can be linked.
-func (s *Store) SetCharacterProfile(ctx context.Context, campaignID, characterID uuid.UUID, profile string) (Character, error) {
+// SetCharacterProfile is the GM's proxy write of a Player Profile.
+// callerDiscordUserID is the Discord account of the GM making the save ("" when
+// unknown). ErrNotFound when the Character is not in the Campaign;
+// ErrCharacterNoEntry for a non-empty Profile when no entry can be linked.
+//
+// A non-empty Profile may be written only for a player with no account or for
+// the Character the caller plays themselves — ErrCharacterProfilePlayerOwned
+// otherwise. Like the consent rule ([Store.SetCharacterStandIn]) it is judged
+// under the row lock, on the binding the write lands on. Clearing is always
+// allowed.
+func (s *Store) SetCharacterProfile(ctx context.Context, campaignID, characterID uuid.UUID, profile, callerDiscordUserID string) (Character, error) {
 	var out Character
 	err := s.InTx(ctx, func(tx *Store) error {
-		if err := tx.lockCharacter(ctx, campaignID, characterID); err != nil {
+		boundTo, hasAccount, err := tx.lockCharacterBinding(ctx, campaignID, characterID)
+		if err != nil {
 			return err
+		}
+		if _, allowed := proxyWriter(callerDiscordUserID, boundTo, hasAccount); profile != "" && !allowed {
+			return ErrCharacterProfilePlayerOwned
 		}
 		if err := tx.writeCharacterProfile(ctx, campaignID, characterID, profile); err != nil {
 			return err
 		}
-		var err error
 		out, err = tx.GetCharacter(ctx, campaignID, characterID)
 		return err
 	})
@@ -834,9 +933,12 @@ func (s *Store) SetCharacterProfile(ctx context.Context, campaignID, characterID
 
 // CharacterProfileBody returns the Player Profile — the linked entry's body and
 // NOTHING else of it — and whether the Character has an entry at all. It
-// deliberately ignores gm_private: the body of a linked entry is the player's
-// own text by the [Store.UpdateNode] rail, so handing it back to them is safe
-// even when the GM made the entry private. (The Stand-in's prompt read,
+// deliberately ignores gm_private, so the GM making the entry private does not
+// take the player's own page away from them. That is safe because of what a
+// linked body can be: text the player (or their proxy) wrote — [Store.UpdateNode]
+// lets nobody else write it — or text that stood on a PUBLIC entry when the GM
+// linked it. A private entry with text cannot be linked by the GM's relink
+// (ErrCharacterNodePrivateText). (The Stand-in's prompt read,
 // [PromptKGView.CharacterNode], does honour gm_private.)
 func (s *Store) CharacterProfileBody(ctx context.Context, campaignID, characterID uuid.UUID) (body string, linked bool, err error) {
 	err = s.db.QueryRow(ctx,

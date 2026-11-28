@@ -419,13 +419,14 @@ the **Character's id**, with the voice-plane role `standin`, the Character's
 
 | Concern | Where | Rule |
 |---|---|---|
-| Activation rails | `session.Manager.SetStandIn` | valid Stand-in Consent, a voice, a readable Character Node, a usable name (`standin.MatchNames`); each refusal is a typed sentinel with a fail code |
-| Public notice | `standin.NoticeOn`, posted through the Tenant's Discord client | synchronous, **before** the Stand-in goes live; a failed post fails the activation (`standin_notice_failed`) |
+| Activation rails | `session.Manager.SetStandIn` | valid Stand-in Consent, a Character bound to a Discord User, a voice, a readable Character Node, a usable name (`standin.MatchNames`, checked against the Agent rows AND the names the live roster was started with, reported once through `wirenpc.Config.OnRosterLoaded`); each refusal is a typed sentinel with a fail code |
+| Public notice | `standin.NoticeOnFor`, posted through the Tenant's Discord client | synchronous, **before** the Stand-in goes live; a failed post fails the activation (`standin_notice_failed`). It says whose consent it is (the player's, or the GM's on their behalf) |
 | Addressing | `address.Agent.ExcludeSpeakerID` | never addressed by its own player; fails closed on an unattributed final (§2.2) |
 | Player returns | `STTFinal` subscription in the Manager | the player's first attributed utterance deactivates it |
-| Withdrawal | `voice_session_standin` + a 5 s reconcile | the row is deleted in the transaction that withdraws consent; the worker drops any Stand-in whose row is gone |
+| Withdrawal | `voice_session_standin` + a 5 s reconcile | the row is deleted in the transaction that withdraws consent; the worker drops any Stand-in whose row is gone — and any whose consent no longer holds (a GM-given consent lapses when the player gets an account), re-reading the rule per live Stand-in each tick |
+| Deactivation | `Manager.dropStandIn`, then the slow half | set write + `StandInChanged` at once under `standInPubMu` (roster drop, floor cut); row delete and notice afterwards under `standInMu`, so stepping back never waits on another Stand-in op's I/O |
 | Cut | `orchestrator.StandInCut` | deactivation yields the floor if the Stand-in holds it, ending the turn like a mute (`TurnEndMute`) |
-| Prompt | `standin.Persona` + `standin.NewFacts` | fixed built-in prompt in the stable prefix; Player Profile, public Aspects and the three latest Journal Entries in the volatile tail (ADR-0059) |
+| Prompt | `standin.Persona` + `standin.NewFacts` | fixed built-in prompt in the stable prefix; Player Profile, public Aspects and the three latest Journal Entries in the volatile tail (ADR-0059), rendered as quoted, length-capped data. GM authority comes only from the `/direct` section, never from a speaker label |
 | Memory | `recall.ForSpeaker` → `Store.SearchChunksBySpeaker` | only Transcript Chunks the player spoke in; chunks carrying the stand-in mark are excluded; no World memory. With no embeddings provider it has none |
 | Tools | — | none: Tool Grants key on `agents.id`, so the grant set is empty by construction |
 | Transcript | Line Kind `standin`; chunk text `Name (stand-in): …` | always marked, in both grains (§6.2) |

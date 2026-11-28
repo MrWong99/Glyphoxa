@@ -25,7 +25,11 @@ import (
 //
 // One ownership rule runs through consent and Profile: what belongs to a player
 // with an account is that player's to give. The GM decides only for a player
-// with no account, or for the Character the GM plays themselves.
+// with no account, or for the Character the GM plays themselves. The rule is
+// STORAGE's, judged under the Character's row lock on the binding the write
+// lands on; the handlers pass who is calling and translate the refusal. A
+// handler-side check on a Character read beforehand would be judging a
+// snapshot a concurrent rebind can make stale.
 
 // journalReviewLimit caps the GM's journal read for one Character.
 const journalReviewLimit = 50
@@ -68,7 +72,9 @@ func errCharacterNotFound() *connect.Error {
 }
 
 // isOwnCharacter reports whether c is bound to the calling user's own Discord
-// account — the GM playing a Character at their own table.
+// account — the GM playing a Character at their own table. It labels a
+// Character for display (is_own); it decides nothing — storage re-derives it
+// under the row lock for every write that depends on it.
 func isOwnCharacter(ctx context.Context, c storage.Character) bool {
 	snowflake := callerSnowflake(ctx)
 	return snowflake != "" && c.DiscordUserID == snowflake
@@ -78,7 +84,8 @@ func isOwnCharacter(ctx context.Context, c storage.Character) bool {
 // Character; a field the request leaves out is left as it is. The voice is the
 // GM's to pick. Consent ON is allowed only for a player with no account
 // (recorded as the GM's) or for the GM's own Character (recorded as the
-// player's); otherwise CodeFailedPrecondition. Consent OFF is always allowed.
+// player's); otherwise CodeFailedPrecondition and nothing is saved. Consent OFF
+// is always allowed. Storage applies that rule ([storage.Store.SetCharacterStandIn]).
 func (s *characterRoster) SetCharacterStandIn(
 	ctx context.Context,
 	req *connect.Request[managementv1.SetCharacterStandInRequest],
@@ -89,7 +96,7 @@ func (s *characterRoster) SetCharacterStandIn(
 		return nil, err
 	}
 
-	u := storage.CharacterStandInUpdate{CampaignID: campaign.ID, ID: existing.ID}
+	u := storage.CharacterStandInUpdate{CampaignID: campaign.ID, ID: existing.ID, CallerDiscordUserID: callerSnowflake(ctx)}
 	if m.Voice != nil {
 		voice := json.RawMessage(applyVoiceSelection(existing.StandInVoice, strings.TrimSpace(m.GetVoice()), campaign.Language))
 		u.Voice = &voice
@@ -97,22 +104,17 @@ func (s *characterRoster) SetCharacterStandIn(
 	if m.Consent != nil {
 		consent := m.GetConsent()
 		u.Consent = &consent
-		switch {
-		case isOwnCharacter(ctx, existing):
-			u.ConsentBy = storage.StandInConsentByPlayer
-		case !consent || !existing.PlayerHasAccount:
-			u.ConsentBy = storage.StandInConsentByGM
-		default:
-			return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInConsentPlayerOwned,
-				"this player has an account — only they can allow a stand-in for their character")
-		}
 	}
 
 	updated, err := s.store.SetCharacterStandIn(ctx, u)
-	if errors.Is(err, storage.ErrNotFound) {
+	switch {
+	case err == nil:
+	case errors.Is(err, storage.ErrNotFound):
 		return nil, errCharacterNotFound()
-	}
-	if err != nil {
+	case errors.Is(err, storage.ErrStandInConsentPlayerOwned):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInConsentPlayerOwned,
+			"this player has an account — only they can allow a stand-in for their character")
+	default:
 		return nil, internalErr(s.active.logger(), "SetCharacterStandIn: store update failed", err, "character_id", existing.ID)
 	}
 	return connect.NewResponse(&managementv1.SetCharacterStandInResponse{Character: toProtoCharacter(ctx, updated)}), nil
@@ -137,16 +139,15 @@ func (s *characterRoster) SetCharacterProfile(
 	if err != nil {
 		return nil, err
 	}
-	if profile != "" && existing.PlayerHasAccount && !isOwnCharacter(ctx, existing) {
-		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCharacterProfilePlayerOwned,
-			"this player has an account — the profile is theirs to write")
-	}
 
-	updated, err := s.store.SetCharacterProfile(ctx, campaign.ID, existing.ID, profile)
+	updated, err := s.store.SetCharacterProfile(ctx, campaign.ID, existing.ID, profile, callerSnowflake(ctx))
 	switch {
 	case err == nil:
 	case errors.Is(err, storage.ErrNotFound):
 		return nil, errCharacterNotFound()
+	case errors.Is(err, storage.ErrCharacterProfilePlayerOwned):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCharacterProfilePlayerOwned,
+			"this player has an account — the profile is theirs to write")
 	case errors.Is(err, storage.ErrCharacterNoEntry):
 		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCharacterNoEntry,
 			"this character has no wiki entry yet — link one before writing a profile")
@@ -158,8 +159,10 @@ func (s *characterRoster) SetCharacterProfile(
 
 // SetCharacterNode links a Character to a wiki entry: an empty node_id creates
 // (or adopts) the entry of the Character's name, an id links exactly that
-// entry. An entry that cannot be linked, or a name another entry already holds,
-// is CodeFailedPrecondition; a missing Character or entry is CodeNotFound.
+// entry. An entry that cannot be linked — it is not an unused character entry,
+// or it is a private entry that already has text — or a name another entry
+// already holds, is CodeFailedPrecondition; a missing Character or entry is
+// CodeNotFound.
 func (s *characterRoster) SetCharacterNode(
 	ctx context.Context,
 	req *connect.Request[managementv1.SetCharacterNodeRequest],
@@ -193,6 +196,9 @@ func (s *characterRoster) SetCharacterNode(
 	case errors.Is(err, storage.ErrCharacterNodeUnlinkable):
 		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCharacterNodeUnlinkable,
 			"that entry cannot be linked — it must be a character entry that no other character uses")
+	case errors.Is(err, storage.ErrCharacterNodePrivateText):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCharacterNodePrivateText,
+			"that entry is private and already has text, which would become the player's profile — make it public, or move the text into a private aspect first")
 	case errors.Is(err, storage.ErrCharacterEntryNameTaken):
 		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCharacterEntryNameTaken,
 			"another wiki entry already has this character's name — link that entry or rename one of them")

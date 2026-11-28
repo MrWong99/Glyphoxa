@@ -109,14 +109,21 @@ func (s *Store) SessionStandInIDs(ctx context.Context, sessionID uuid.UUID) ([]u
 
 // ActiveStandInCharacters returns the Characters with a live Stand-in in the
 // Campaign's RUNNING Voice Session, in display order. A row left behind by a
-// session that has since ended does not count.
+// session that has since ended does not count, and neither does one whose
+// consent no longer holds ([Character.StandInAllowed], restated in SQL): a
+// GM-given consent lapses the moment the player gets an account, and the
+// hosting worker needs up to one reconcile interval to withdraw the Stand-in
+// and remove its row. Until then no reader offers it as a target.
 func (s *Store) ActiveStandInCharacters(ctx context.Context, campaignID uuid.UUID) ([]Character, error) {
 	rows, err := s.db.Query(ctx,
 		characterSelect+`
 		  JOIN voice_session_standin si ON si.character_id = c.id
 		  JOIN voice_sessions vs ON vs.id = si.voice_session_id
 		 WHERE vs.campaign_id = $1 AND vs.status = $2
-		 ORDER BY lower(c.name), c.id`, campaignID, VoiceSessionRunning)
+		   AND c.standin_consent
+		   AND (c.standin_consent_by = $3
+		        OR NOT EXISTS (SELECT 1 FROM users u WHERE u.discord_user_id = c.discord_user_id))
+		 ORDER BY lower(c.name), c.id`, campaignID, VoiceSessionRunning, StandInConsentByPlayer)
 	if err != nil {
 		return nil, fmt.Errorf("storage: active stand-ins of campaign %s: %w", campaignID, err)
 	}

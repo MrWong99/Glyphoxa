@@ -471,13 +471,15 @@ suspend any of them.
 also carries what lets an AI voice cover for a player who misses a session — a
 **Stand-in**. Three things have to be in place, and the row's chip names the
 one that is missing (*Stand-in ready* / *no consent* / *no voice* / *no wiki
-entry*):
+entry* / *wiki entry is GM-only*):
 
 - **A wiki entry.** Creating a Character creates a `Character` entry of the same
   name in the wiki, or adopts an empty one that already has that name. If an
   entry of that name exists *with text*, nothing is linked: choose **Link
   existing entry…** (you confirm that its text becomes the player's profile) or
-  rename and **Create entry**. The entry is yours like any other — Aspects,
+  rename and **Create entry**. A GM-only entry that already has text cannot be
+  linked — make it visible to players, or move the text into a GM-only Aspect,
+  first. The entry is yours like any other — Aspects,
   relations, tags, portrait, visibility — **except its body**, which is the
   **Player Profile**. A GM-private entry cannot be read by a Stand-in and blocks
   it.
@@ -488,7 +490,8 @@ entry*):
 
   | The player… | Profile is written by | Consent is given by |
   |---|---|---|
-  | is a **Campaign Guest** (§4c), or has signed in at all | the player, under **My character** | the player, under **My character** |
+  | is a **Campaign Guest** of this campaign (§4c) | the player, under **My character** | the player, under **My character** |
+  | has an account but is **not** a guest of this campaign | the player — once you add them under **Sharing** | the player — once you add them under **Sharing** |
   | has no account on this instance | you, on their behalf | you, after asking them |
   | is you (your own Character) | you | you |
 
@@ -497,6 +500,11 @@ entry*):
   you add them as a guest by Discord ID, before they ever sign in — and the row
   then says *Needs the player's own confirmation*. Rebinding the Character to
   another Discord User, or removing the guest, resets consent.
+
+  *My character* exists only for someone the campaign is shared with. A player
+  who merely has an account (their own table, or a guest elsewhere) has no such
+  page here, and you cannot answer for them: the Players panel then shows
+  **Open Sharing**. Add them there — no Guest Rights are needed.
 
 **What the player sees.** A Campaign Guest whose Discord account is bound to a
 Character gets a **My character** page, whatever Guest Rights you ticked (even
@@ -639,6 +647,10 @@ Bot posts a notice in the voice channel's chat:
 > and has allowed it. Say Kira's name to talk to them. Stand-in lines are marked
 > in the transcript.
 
+When it was you who gave consent for a player without an account, the notice
+says so instead: "…Kira's player is away and the GM has allowed it on their
+behalf."
+
 If that notice cannot be posted (the Bot may not write there), the Stand-in stays
 off. A Stand-in is never live without the table having been told.
 
@@ -661,8 +673,15 @@ How it behaves:
 
 A refused activation says what is missing: no consent, no voice, no readable
 wiki entry, or a name that cannot be used as a call — an everyday word ("Wolf")
-or one that equals an NPC's name or alias; rename one of the two. If the player
-withdraws consent mid-session, the Stand-in stops within about five seconds.
+or one that equals an NPC's name or alias. Rename the Character: renaming the
+NPC only takes effect from the next session, because the running session keeps
+the names it started with. If the player withdraws consent mid-session, the
+Stand-in stops within about five seconds — and so does one you allowed on a
+player's behalf, when that player gets an account.
+
+To steer a Stand-in, use `/direct`. It takes your authority from that private
+note only, never from who is speaking: a correction you say out loud is heard
+like any other player's line.
 
 ---
 

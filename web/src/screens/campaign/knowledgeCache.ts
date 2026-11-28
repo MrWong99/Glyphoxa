@@ -33,7 +33,8 @@ export function writeNodeToList(queryClient: QueryClient, node: Node): void {
 
 // One invalidation for every read of the Knowledge Graph (#534).
 //
-// The same nodes and edges are now served by EIGHT queries — the list, the wiki
+// The same nodes and edges are now served by EIGHT queries (plus the Characters
+// that point at them, see below) — the list, the wiki
 // search, a node's relations, and the whole-graph payload the Graph view renders —
 // and they are mutated from three different surfaces: the Knowledge panel, the
 // relations editor inside it, and the proposal review queue. Each surface used to
@@ -66,6 +67,10 @@ export function invalidateKnowledgeReads(queryClient: QueryClient): void {
     // must not leave the lens and the readiness marks describing the old world.
     CampaignService.method.getAgentFactPreview,
     CampaignService.method.getRosterReadiness,
+    // A Character points at its wiki entry (ADR-0066), and deleting that entry
+    // unlinks it server-side. Left out, the Players view kept the dead node id:
+    // the row read "Stand-in ready" for a Character that no longer had an entry.
+    CampaignService.method.listCharacters,
   );
 }
 

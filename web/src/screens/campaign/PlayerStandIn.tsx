@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Dialog } from "@/components/ui/Dialog";
+import { ErrorState } from "@/components/ui/ErrorState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Switch } from "@/components/ui/Switch";
 import { Textarea } from "@/components/ui/Textarea";
@@ -35,17 +36,27 @@ import { VoiceField } from "./VoiceField";
 //
 // The server enforces every one of these (rails live in the handlers); this
 // keeps the GM from being offered what would be refused. One Save sends ONLY
-// what was changed: `voice` when another voice was picked, `consent` when the
-// switch ends up somewhere other than where it was. An untouched switch never
-// writes consent — a voice change must not turn a player's own consent into
-// the GM's.
+// what the GM changed: `voice` when another voice was picked, `consent` when
+// the GM flipped the switch and it ends up somewhere other than where it was.
+// An untouched switch never writes consent — a voice change must not turn a
+// player's own consent into the GM's, nor take back what the player just gave.
+//
+// That is why neither field keeps a COPY of the stored value. The Character is
+// re-read while the editor is open (on window focus, after every save), and
+// the player can give or withdraw consent in that time; a copy seeded at mount
+// would then differ from the stored value without the GM having touched it,
+// and Save would write the stale copy over the player's answer. So the
+// fieldset holds only the GM's own unsaved choice (a "draft"), shows the
+// stored value when there is none, and throws a draft away the moment the
+// stored value moves under it.
 
-type Blocker = "noConsent" | "noVoice" | "noEntry";
+type Blocker = "noConsent" | "noVoice" | "noEntry" | "entryPrivate";
 
 const BLOCKER_LABEL: Record<Blocker, MessageKey> = {
   noConsent: "players.standinNoConsent",
   noVoice: "players.standinNoVoice",
   noEntry: "players.standinNoEntry",
+  entryPrivate: "players.standinEntryPrivate",
 };
 
 /** What still stops a Stand-in for this Character, in the order to sort it out. */
@@ -53,7 +64,10 @@ function standInBlockers(c: Character): Blocker[] {
   const out: Blocker[] = [];
   if (!c.standinAllowed) out.push("noConsent");
   if (c.standinVoice === "") out.push("noVoice");
+  // A linked entry the GM keeps to themselves is one a Stand-in cannot read:
+  // the server refuses the activation (entry_readable is its rule).
   if (c.nodeId === "") out.push("noEntry");
+  else if (!c.entryReadable) out.push("entryPrivate");
   return out;
 }
 
@@ -83,6 +97,8 @@ function refusal(err: unknown, t: TFunc): string {
       return t("players.standinErrEntryNameTaken");
     case "character_node_unlinkable":
       return t("players.standinErrUnlinkable");
+    case "character_node_private_text":
+      return t("players.standinErrPrivateText");
     default:
       return t("common.couldntSave", { message: errorMessage(err) });
   }
@@ -98,24 +114,41 @@ export function PlayerStandIn({
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { campaign } = useCampaignScreen();
+  const { campaign, openView } = useCampaignScreen();
   const consentHintId = useId();
   // Soft: a deployment without a TTS key has no catalog, and the field still
   // shows the voice that is stored.
   const voicesQuery = useQuery(VoiceService.method.listVoices, {});
 
-  const [voice, setVoice] = useState(character.standinVoice);
-  const [consent, setConsent] = useState(character.standinConsent);
+  // null = the GM has not touched it; the stored value shows.
+  const [voiceDraft, setVoiceDraft] = useState<string | null>(null);
+  const [consentDraft, setConsentDraft] = useState<boolean | null>(null);
   const [profileDirty, setProfileDirty] = useState(false);
+
+  // The stored value moved (the player decided, a save landed, another tab
+  // changed it): what is stored now wins over a draft made against the old one.
+  const [seenVoice, setSeenVoice] = useState(character.standinVoice);
+  if (seenVoice !== character.standinVoice) {
+    setSeenVoice(character.standinVoice);
+    setVoiceDraft(null);
+  }
+  const [seenConsent, setSeenConsent] = useState(character.standinConsent);
+  if (seenConsent !== character.standinConsent) {
+    setSeenConsent(character.standinConsent);
+    setConsentDraft(null);
+  }
+  const voice = voiceDraft ?? character.standinVoice;
+  const consent = consentDraft ?? character.standinConsent;
 
   const save = useMutation(CampaignService.method.setCharacterStandIn, {
     onSuccess: () => void invalidateMethodQueries(queryClient, CampaignService.method.listCharacters),
   });
 
-  // Measured against the live Character, so the list re-read after a save makes
-  // the fieldset clean again — and a switch flipped and flipped back is no edit.
-  const voiceChanged = voice !== character.standinVoice;
-  const consentChanged = consent !== character.standinConsent;
+  // Only a draft can be a change — and one flipped back to the stored value is
+  // no edit. The list re-read after a save moves the stored value, which drops
+  // the draft and makes the fieldset clean again.
+  const voiceChanged = voiceDraft !== null && voiceDraft !== character.standinVoice;
+  const consentChanged = consentDraft !== null && consentDraft !== character.standinConsent;
   const dirty = voiceChanged || consentChanged;
   useEffect(() => {
     onDirtyChange?.(dirty || profileDirty);
@@ -130,8 +163,8 @@ export function PlayerStandIn({
     if (!dirty || save.isPending) return;
     save.mutate({
       id: character.id,
-      ...(voiceChanged ? { voice } : {}),
-      ...(consentChanged ? { consent } : {}),
+      ...(voiceChanged ? { voice: voiceDraft } : {}),
+      ...(consentChanged ? { consent: consentDraft } : {}),
     });
   };
 
@@ -139,6 +172,12 @@ export function PlayerStandIn({
   // Withdrawing is always the GM's to do; giving is theirs only for a player
   // with no account, or for the Character they play themselves (isOwn).
   const consentLocked = character.playerHasAccount && !character.isOwn && !character.standinConsent;
+  // The player decides — under My character, which exists only for someone the
+  // campaign is shared with. Having an account is not that (they may have
+  // signed up for a table of their own), and binding a Character shares
+  // nothing. So for an account holder who is NOT a guest of this campaign, say
+  // where the GM sorts it out.
+  const needsSharing = character.playerHasAccount && !character.isOwn && !character.playerIsGuest;
 
   return (
     <fieldset className="gx-standin">
@@ -163,7 +202,7 @@ export function PlayerStandIn({
         label={t("players.standinVoiceLabel")}
         voicesQuery={voicesQuery}
         value={voice}
-        onChange={setVoice}
+        onChange={setVoiceDraft}
         campaignLanguage={campaign?.language}
       />
 
@@ -173,7 +212,7 @@ export function PlayerStandIn({
           checked={consent}
           disabled={consentLocked}
           aria-describedby={consentHintId}
-          onCheckedChange={setConsent}
+          onCheckedChange={setConsentDraft}
         />
         <span className="gx-field__hint" id={consentHintId}>
           {character.isOwn
@@ -182,6 +221,19 @@ export function PlayerStandIn({
               ? t("players.standinConsentPlayerDecides")
               : t("players.standinConsentProxy")}
         </span>
+        {character.nodeId !== "" && !character.entryReadable && (
+          <span className="gx-standin__warning" role="status">
+            {t("players.standinEntryPrivateHint")}
+          </span>
+        )}
+        {needsSharing && (
+          <span className="gx-standin__sharing">
+            <span className="gx-field__hint">{t("players.standinConsentNeedsSharing")}</span>
+            <Button variant="ghost" size="sm" onClick={() => openView("sharing")}>
+              {t("players.standinOpenSharing")}
+            </Button>
+          </span>
+        )}
         {character.standinConsent && character.standinConsentBy === "player" && (
           <span className="gx-field__hint">{t("players.standinConsentByPlayer")}</span>
         )}
@@ -235,12 +287,14 @@ function StandInEntry({
       ),
   });
 
-  // What may be linked: a `character` entry no Character holds yet. The one
+  // What may be linked: a `character` entry no Character holds yet — and no
+  // Agent either: an NPC's voiced entry is the NPC's, and linking it would turn
+  // the GM's own text into a Player Profile only the player may change. The one
   // that already carries this Character's name is almost always the one meant.
   const candidates = useMemo(() => {
     const same = (n: Node) => n.name.trim().toLowerCase() === character.name.trim().toLowerCase();
     return (nodesQuery.data?.nodes ?? [])
-      .filter((n) => n.nodeType === NodeType.CHARACTER && n.characterId === "")
+      .filter((n) => n.nodeType === NodeType.CHARACTER && n.characterId === "" && n.agentId === "")
       .sort((a, b) => Number(same(b)) - Number(same(a)) || a.name.localeCompare(b.name));
   }, [nodesQuery.data, character.name]);
 
@@ -256,7 +310,10 @@ function StandInEntry({
             body={node.body}
             onDirtyChange={onProfileDirtyChange}
           />
-        ) : nodesQuery.isPending ? (
+        ) : // Still reading — the first read, or the re-read a just-created or
+        // just-linked entry arrives with. "Couldn't be loaded" is only true of
+        // a read that has settled without it.
+        nodesQuery.isFetching ? (
           <Skeleton lines={2} />
         ) : (
           <span className="gx-field__hint">{t("players.standinProfileUnavailable")}</span>
@@ -313,25 +370,45 @@ function StandInEntry({
         title={t("players.standinLinkTitle", { name: character.name })}
         description={t("players.standinLinkDesc")}
       >
-        {candidates.length === 0 ? (
+        {/* "Nothing to link" is only true of a list that was read. */}
+        {!nodesQuery.data ? (
+          nodesQuery.isPending ? (
+            <Skeleton lines={3} />
+          ) : (
+            <ErrorState
+              size="inline"
+              message={errorMessage(nodesQuery.error)}
+              onRetry={() => void nodesQuery.refetch()}
+              retrying={nodesQuery.isFetching}
+            />
+          )
+        ) : candidates.length === 0 ? (
           <p className="gx-field__hint">{t("players.standinLinkNone")}</p>
         ) : (
           <ul className="gx-standin__candidates">
-            {candidates.map((n) => (
-              <li key={n.id}>
-                <button
-                  type="button"
-                  className="gx-standin__candidate"
-                  onClick={() => {
-                    // One dialog at a time: the question replaces the list.
-                    setPicking(false);
-                    setConfirmLink(n);
-                  }}
-                >
-                  {n.name}
-                </button>
-              </li>
-            ))}
+            {candidates.map((n) => {
+              // A GM-only entry that already has text cannot be linked: the
+              // text would become the player's own page. The server refuses it
+              // (character_node_private_text); do not lead the GM into that.
+              const secret = n.gmPrivate && n.body !== "";
+              return (
+                <li key={n.id}>
+                  <button
+                    type="button"
+                    className="gx-standin__candidate"
+                    disabled={secret}
+                    onClick={() => {
+                      // One dialog at a time: the question replaces the list.
+                      setPicking(false);
+                      setConfirmLink(n);
+                    }}
+                  >
+                    {n.name}
+                  </button>
+                  {secret && <span className="gx-field__hint">{t("players.standinLinkPrivateText")}</span>}
+                </li>
+              );
+            })}
           </ul>
         )}
       </Dialog>

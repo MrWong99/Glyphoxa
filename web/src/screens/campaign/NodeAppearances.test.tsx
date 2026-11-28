@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
 import { createRouterTransport } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
@@ -54,6 +54,22 @@ describe("NodeAppearances", () => {
     // Session AND line: an appearance that only named the session would make the
     // GM scroll a transcript to find the thing they searched for.
     expect(onOpenLine).toHaveBeenCalledWith("s1", "u:7");
+  });
+
+  it("marks a Stand-in's line, so an AI's words never read as the player's own (ADR-0066)", async () => {
+    renderAppearances([
+      MENTION,
+      { ...MENTION, lineId: "a:8", who: "Kira", kind: "standin", text: "I'll take the amulet to Blackwater" },
+    ]);
+    const row = await screen.findByRole("button", { name: /I'll take the amulet/ });
+    // Seen: the pill beside the Character's bare name.
+    expect(within(row).getByText("Stand-in")).toBeInTheDocument();
+    // Heard: the same word in the row's name.
+    expect(row).toHaveAccessibleName(/^Kira \(Stand-in\) at /);
+    // The player's own line carries no pill.
+    const own = screen.getByRole("button", { name: /we should ask Bart/ });
+    expect(within(own).queryByText("Stand-in")).toBeNull();
+    expect(own).toHaveAccessibleName(/^Ilva at /);
   });
 
   it("says so plainly when an entry has not come up yet", async () => {

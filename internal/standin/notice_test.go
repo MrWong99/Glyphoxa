@@ -32,6 +32,7 @@ func TestNoticesEscapeTheName(t *testing.T) {
 	const escaped = `\[x\]\(http://evil.test\)`
 	notices := map[string]string{
 		"on":        standin.NoticeOn(name),
+		"on by gm":  standin.NoticeOnFor(name, true),
 		"off gm":    standin.NoticeOff(name, voiceevent.StandInReasonGM),
 		"off spoke": standin.NoticeOff(name, voiceevent.StandInReasonPlayerSpoke),
 		"off gone":  standin.NoticeOff(name, voiceevent.StandInReasonWithdrawn),
@@ -50,6 +51,9 @@ func TestNoticesEscapeTheName(t *testing.T) {
 func TestNoticeTexts(t *testing.T) {
 	cases := []struct{ got, want string }{
 		{standin.NoticeOn("Kira"), "**Kira** is voiced by an AI stand-in for this session — Kira's player is away and has allowed it. Say Kira's name to talk to them. Stand-in lines are marked in the transcript."},
+		{standin.NoticeOnFor("Kira", false), standin.NoticeOn("Kira")},
+		// Consent the GM gave for a player without an account is not the player's act.
+		{standin.NoticeOnFor("Kira", true), "**Kira** is voiced by an AI stand-in for this session — Kira's player is away and the GM has allowed it on their behalf. Say Kira's name to talk to them. Stand-in lines are marked in the transcript."},
 		{standin.NoticeOff("Kira", voiceevent.StandInReasonGM), "Kira's stand-in has stepped back."},
 		{standin.NoticeOff("Kira", voiceevent.StandInReasonPlayerSpoke), "Kira's player is here — the stand-in has stepped back."},
 		{standin.NoticeOff("Kira", voiceevent.StandInReasonWithdrawn), "Kira's stand-in has been switched off."},

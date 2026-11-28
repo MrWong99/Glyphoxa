@@ -545,9 +545,8 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 		})
 		go recaller.Warm(ctx)
 		context.AfterFunc(ctx, recaller.Close)
-		deps.Memory = recaller
-		// A Stand-in recalls only what its own player said (ADR-0066).
-		deps.StandInMemory = recaller.ForSpeaker
+		// The Agents' recall and the Stand-ins' (ADR-0066), from the one recaller.
+		withMemoryRecall(&deps, recaller)
 	}
 
 	runner := func(rctx context.Context, c wirenpc.Config) error {
@@ -1270,9 +1269,8 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		})
 		go recaller.Warm(ctx)
 		context.AfterFunc(ctx, recaller.Close)
-		deps.Memory = recaller
-		// A Stand-in recalls only what its own player said (ADR-0066).
-		deps.StandInMemory = recaller.ForSpeaker
+		// The Agents' recall and the Stand-ins' (ADR-0066), from the one recaller.
+		withMemoryRecall(&deps, recaller)
 	}
 
 	mgr := vd.newManager(store, runner, cfg, cipher, log, withVoice, deps)
@@ -1488,8 +1486,8 @@ func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentContr
 		presence.MuteAllCommand(mgr, store, intentControl),
 		// An active Stand-in (ADR-0066) is a /say and /direct target; see
 		// allModeCommands.
-		presence.SayCommand(mgr, presence.WithStandIns(store, store), intentControl),
-		presence.DirectCommand(mgr, presence.WithStandIns(store, store), intentControl),
+		presence.SayCommand(mgr, puppetTargets(store), intentControl),
+		presence.DirectCommand(mgr, puppetTargets(store), intentControl),
 		presence.WhereCommand(mgr, store),
 		presence.StandInCommand(mgr, store, intentControl),
 	}
@@ -1524,12 +1522,12 @@ func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *re
 		// An active Stand-in (ADR-0066) is a /say and /direct target for as long as it
 		// is live, so those two listers also read the session's Stand-ins. Mute stays
 		// on the plain roster: a Stand-in is switched off, not muted.
-		presence.SayCommand(mgr, presence.WithStandIns(store, store), nil),
+		presence.SayCommand(mgr, puppetTargets(store), nil),
 		// /direct as:<agent> [note] [turns] (ADR-0059): the Regie track. The Manager
 		// is the DirectControl AND the directive recaller the Repliers pull from
 		// (NewManager wired cfg.Directives = mgr), so the note reaches exactly one
 		// Agent's Hot Context tail — steering, not the /say puppet takeover.
-		presence.DirectCommand(mgr, presence.WithStandIns(store, store), nil),
+		presence.DirectCommand(mgr, puppetTargets(store), nil),
 		// /where map:<map> [at:<pin>] (#540, ADR-0060): the Party Marker's Discord
 		// half. The web Maps tab sets the same state by dragging, but a GM mid-scene
 		// is in Discord, not in a browser tab. GM-only and ephemeral — where the party

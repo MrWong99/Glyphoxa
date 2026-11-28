@@ -27,6 +27,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/jobs"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
+	"github.com/MrWong99/Glyphoxa/internal/llmcall"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/internal/transcript"
@@ -75,6 +76,10 @@ type Store interface {
 	// the Character's linked Node with its PUBLIC Aspects, ok=false when there is
 	// none or the GM made it private.
 	CharacterNode(ctx context.Context, campaignID, characterID uuid.UUID) (storage.KGNode, bool, error)
+	// ListCharacterJournal with a non-empty discordUserID returns only the
+	// entries written from THAT player's speech — what "this player's own" means
+	// for a Character that may have been rebound.
+	ListCharacterJournal(ctx context.Context, campaignID, characterID uuid.UUID, discordUserID string, limit int) ([]storage.CharacterJournalEntry, error)
 }
 
 // FromStorage adapts the real store: every read is the Store's own, except
@@ -108,6 +113,14 @@ const (
 	// no more.
 	maxPendingPerCharacter = 5
 	maxEchoedPending       = 10
+	// echoCap bounds the "Already known" list in bytes, and echoLineRunes each
+	// item: a Node may hold 50 Aspects of 2000 runes, four times the excerpt.
+	// The duplicate check does not read the echo, so nothing is lost to it.
+	echoCap       = 6000
+	echoLineRunes = 300
+	// ownEntryWindow is how many of the current player's latest Journal Entries
+	// a pending proposal is matched against before it is echoed.
+	ownEntryWindow = 50
 
 	feature = "journal"
 	ownMark = ">> "
@@ -175,6 +188,12 @@ func Handler(store Store, llm TextCaller, log *slog.Logger) jobs.HandlerFunc {
 
 		run := &run{store: store, llm: llm, campaign: campaign, sessionID: sess.ID, lines: lines}
 		written := 0
+		// One Character's failure must not cost the others their entry: the
+		// Characters come in a fixed order, so returning at the first error would
+		// starve everyone after a Character that fails every time. Each is tried;
+		// the failures are returned together so the runner retries them (the
+		// recorded Characters are skipped then).
+		var failed []error
 		for _, c := range characters {
 			done, err := run.character(ctx, c)
 			if errors.Is(err, billing.ErrAllowanceExhausted) || errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement) {
@@ -185,7 +204,15 @@ func Handler(store Store, llm TextCaller, log *slog.Logger) jobs.HandlerFunc {
 				return nil
 			}
 			if err != nil {
-				return fmt.Errorf("journal: character %s: %w", c.ID, err)
+				failed = append(failed, fmt.Errorf("journal: character %s: %w", c.ID, err))
+				if ctx.Err() != nil {
+					// The job itself is over (lease lost, shutdown): every further
+					// Character would fail the same way.
+					break
+				}
+				log.Warn("journal: character failed, continuing with the others",
+					"voice_session_id", sess.ID, "campaign_id", campaign.ID, "character_id", c.ID, "err", err)
+				continue
 			}
 			if done {
 				written++
@@ -195,7 +222,7 @@ func Handler(store Store, llm TextCaller, log *slog.Logger) jobs.HandlerFunc {
 			log.Info("journal: session journalled",
 				"voice_session_id", sess.ID, "campaign_id", campaign.ID, "entries", written)
 		}
-		return nil
+		return errors.Join(failed...)
 	}
 }
 
@@ -247,15 +274,21 @@ func (r *run) character(ctx context.Context, c storage.Character) (done bool, er
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, perCharacterTimeout)
-	reply, err := r.llm.CallText(callCtx, r.campaign, feature, r.system(), userPrompt(c, known.echo, r.excerpt(own)), maxTokens)
+	text, err := r.llm.CallText(callCtx, r.campaign, feature, r.system(), userPrompt(c, known.echo, r.excerpt(own)), maxTokens)
 	cancel()
-	if err != nil {
+	var out reply
+	switch {
+	case llmcall.IsRefusal(err):
+		// The model declined this excerpt. Asking again gets the same answer and
+		// is billed again, so the session is marked processed with an empty
+		// entry (no proposals) instead of failing the job into its retries.
+	case err != nil:
 		return false, err
+	default:
+		// From here on the call is paid for: whatever came back — even nothing
+		// usable — is recorded, so a retry does not ask again.
+		out = parseReply(text)
 	}
-
-	// From here on the call is paid for: whatever came back — even nothing
-	// usable — is recorded, so a retry does not ask again.
-	out := parseReply(reply)
 	inserted, err := r.store.RecordCharacterJournal(ctx, storage.NewCharacterJournal{
 		CampaignID:     r.campaign.ID,
 		CharacterID:    c.ID,
@@ -386,11 +419,13 @@ type knownFacts struct {
 
 // known gathers a Character's established and pending facts.
 //
-// Two rails live here. Only PUBLIC Aspects and the Character's own pending
+// Two rails live here. Only PUBLIC Aspects and the CURRENT PLAYER's own pending
 // journal proposals are echoed: the model's output is shown to the player, so
 // a gm_private Aspect or another author's unreviewed proposal must not enter
-// the prompt. The duplicate check is wider — every Aspect, private included,
-// and every pending proposal for the Node — but it happens in Go only.
+// the prompt. A journal proposal is tagged with its Character only, and a
+// Character can be rebound, so "own" is decided by [run.filedForPlayer]. The
+// duplicate check is wider — every Aspect, private included, and every pending
+// proposal for the Node — but it happens in Go only.
 func (r *run) known(ctx context.Context, c storage.Character) (knownFacts, error) {
 	k := knownFacts{taken: map[string]bool{}}
 	node, ok, err := r.store.CharacterNode(ctx, r.campaign.ID, c.ID)
@@ -418,6 +453,8 @@ func (r *run) known(ctx context.Context, c storage.Character) (knownFacts, error
 	}
 	nodeID, nodeName := node.ID.String(), textnorm.Normalize(node.Name)
 	ownPending, echoed := 0, 0
+	var ownFiledAt []time.Time
+	ownLoaded := false
 	for _, p := range pending {
 		mine := p.JournalCharacterID.Valid && p.JournalCharacterID.UUID == c.ID
 		if mine {
@@ -432,11 +469,21 @@ func (r *run) known(ctx context.Context, c storage.Character) (knownFacts, error
 		}
 		salient := tool.ProposalSalient(w)
 		k.take(salient)
-		if mine && salient != "" && echoed < maxEchoedPending {
+		if !mine || salient == "" || echoed == maxEchoedPending {
+			continue
+		}
+		if !ownLoaded {
+			if ownFiledAt, err = r.ownFiledAt(ctx, c); err != nil {
+				return k, err
+			}
+			ownLoaded = true
+		}
+		if filedForPlayer(p, ownFiledAt) {
 			k.echo = append(k.echo, salient)
 			echoed++
 		}
 	}
+	k.echo = boundEcho(k.echo)
 	if ownPending >= maxPendingPerCharacter {
 		return k, nil
 	}
@@ -448,6 +495,63 @@ func (r *run) known(ctx context.Context, c storage.Character) (knownFacts, error
 	k.butler = butler
 	k.canFile = butler != uuid.Nil
 	return k, nil
+}
+
+// ownFiledAt returns when the current player's latest Journal Entries for the
+// Character were recorded.
+func (r *run) ownFiledAt(ctx context.Context, c storage.Character) ([]time.Time, error) {
+	if c.DiscordUserID == "" {
+		// An empty snowflake asks the store for EVERY player's entries.
+		return nil, nil
+	}
+	entries, err := r.store.ListCharacterJournal(ctx, r.campaign.ID, c.ID, c.DiscordUserID, ownEntryWindow)
+	if err != nil {
+		return nil, err
+	}
+	var at []time.Time
+	for _, e := range entries {
+		if e.DiscordUserID == c.DiscordUserID {
+			at = append(at, e.CreatedAt)
+		}
+	}
+	return at, nil
+}
+
+// filedForPlayer reports whether a pending journal proposal was filed together
+// with one of the current player's Journal Entries. The store writes an entry
+// and its proposals in ONE transaction (RecordCharacterJournal), so they carry
+// the same created_at; an entry snapshots whose speech it came from, a proposal
+// does not. A proposal that matches no such entry — a previous player's, after
+// a rebind — is not echoed. It fails closed: an unmatched proposal only loses
+// its hint to the model, the duplicate check still holds it.
+func filedForPlayer(p storage.KnowledgeProposal, ownFiledAt []time.Time) bool {
+	if p.CreatedAt.IsZero() {
+		return false
+	}
+	for _, at := range ownFiledAt {
+		if at.Equal(p.CreatedAt) {
+			return true
+		}
+	}
+	return false
+}
+
+// boundEcho clips every "Already known" item to one line of echoLineRunes and
+// keeps items, in order, while they fit in echoCap bytes.
+func boundEcho(echo []string) []string {
+	out, size := echo[:0:0], 0
+	for _, e := range echo {
+		e = clip(e, echoLineRunes)
+		if e == "" {
+			continue
+		}
+		if size+len(e) > echoCap {
+			break
+		}
+		size += len(e)
+		out = append(out, e)
+	}
+	return out
 }
 
 // targets reports whether a pending proposal is about the Node: by anchor id,

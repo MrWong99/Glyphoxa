@@ -204,16 +204,26 @@ type Session struct {
 }
 
 // JournalEntry is one Character's Journal Entry for the session it is nested
-// under (ADR-0066). It names no Character ref: DiscordUserID is the player
-// whose speech it was written from, and the importer attaches it to the
-// Character that player plays — which is also what keeps a rebound Character's
-// earlier entries from being handed to its new player.
+// under (ADR-0066). It carries TWO Discord Users, because the stored row does:
+//
+//   - CharacterDiscordUserID names the Character the entry belongs to, by the
+//     bundle's Character key — the Discord User who plays that Character at
+//     export time ([Character.DiscordUserID]).
+//   - DiscordUserID is the speaker snapshot: the player whose speech the entry
+//     was written from. It travels verbatim, and it is what keeps a rebound
+//     Character's earlier entries from being shown to its new player.
+//
+// They differ exactly when the Character was rebound after the entry was
+// written. Attaching by the speaker alone would then hand the entry to
+// whatever Character that player plays NOW. An entry without
+// CharacterDiscordUserID (a hand-written bundle) falls back to the speaker.
 type JournalEntry struct {
-	DiscordUserID string    `json:"discord_user_id"`
-	WasAt         string    `json:"was_at,omitempty"`
-	Wanted        string    `json:"wanted,omitempty"`
-	LastDid       string    `json:"last_did,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	CharacterDiscordUserID string    `json:"character_discord_user_id,omitempty"`
+	DiscordUserID          string    `json:"discord_user_id"`
+	WasAt                  string    `json:"was_at,omitempty"`
+	Wanted                 string    `json:"wanted,omitempty"`
+	LastDid                string    `json:"last_did,omitempty"`
+	CreatedAt              time.Time `json:"created_at"`
 }
 
 // Appearance is one recorded mention, referencing a Node ref key and a Line's

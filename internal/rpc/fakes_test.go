@@ -513,20 +513,42 @@ func (f *fakeCharacterStore) SetCharacterStandIn(_ context.Context, u storage.Ch
 	if c == nil {
 		return storage.Character{}, storage.ErrNotFound
 	}
+	by, allowed := fakeProxyWriter(u.CallerDiscordUserID, *c)
+	if u.Consent != nil && *u.Consent && !allowed {
+		return storage.Character{}, storage.ErrStandInConsentPlayerOwned
+	}
 	f.standInUpdates = append(f.standInUpdates, u)
 	if u.Voice != nil {
 		c.StandInVoice = *u.Voice
 	}
 	if u.Consent != nil {
-		c.StandInConsent, c.StandInConsentBy = *u.Consent, u.ConsentBy
+		c.StandInConsent, c.StandInConsentBy = *u.Consent, by
 	}
 	return *c, nil
 }
 
-func (f *fakeCharacterStore) SetCharacterProfile(_ context.Context, campaignID, characterID uuid.UUID, profile string) (storage.Character, error) {
+// fakeProxyWriter is storage's proxy rule (storage.proxyWriter), which the real
+// store judges under the Character's row lock: the caller's own Character is
+// the player's to decide, otherwise the GM acts only for a player with no
+// account.
+func fakeProxyWriter(caller string, c storage.Character) (by string, allowed bool) {
+	switch {
+	case caller != "" && caller == c.DiscordUserID:
+		return storage.StandInConsentByPlayer, true
+	case !c.PlayerHasAccount:
+		return storage.StandInConsentByGM, true
+	default:
+		return storage.StandInConsentByGM, false
+	}
+}
+
+func (f *fakeCharacterStore) SetCharacterProfile(_ context.Context, campaignID, characterID uuid.UUID, profile, caller string) (storage.Character, error) {
 	c := f.find(campaignID, characterID)
 	if c == nil {
 		return storage.Character{}, storage.ErrNotFound
+	}
+	if _, allowed := fakeProxyWriter(caller, *c); profile != "" && !allowed {
+		return storage.Character{}, storage.ErrCharacterProfilePlayerOwned
 	}
 	if !c.NodeID.Valid && profile != "" {
 		return storage.Character{}, storage.ErrCharacterNoEntry

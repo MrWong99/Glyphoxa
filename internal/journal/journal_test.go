@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -16,9 +17,11 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
+	"github.com/MrWong99/Glyphoxa/internal/llmcall"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 )
 
 // fakeStore is an in-memory journal.Store. RecordCharacterJournal keeps the real
@@ -38,6 +41,19 @@ type fakeStore struct {
 
 	entries   map[uuid.UUID]storage.NewCharacterJournal
 	proposals map[uuid.UUID][]storage.JournalProposal
+	// earlier is the Journal Entries of EARLIER sessions, as ListCharacterJournal
+	// returns them.
+	earlier []storage.CharacterJournalEntry
+}
+
+func (f *fakeStore) ListCharacterJournal(_ context.Context, _, characterID uuid.UUID, discordUserID string, limit int) ([]storage.CharacterJournalEntry, error) {
+	var out []storage.CharacterJournalEntry
+	for _, e := range f.earlier {
+		if e.CharacterID == characterID && (discordUserID == "" || e.DiscordUserID == discordUserID) && len(out) < limit {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeStore) GetVoiceSession(context.Context, uuid.UUID) (storage.VoiceSession, error) {
@@ -94,7 +110,9 @@ func (f *fakeStore) CharacterNode(_ context.Context, _, characterID uuid.UUID) (
 // fakeLLM records every call and answers from a per-call script.
 type fakeLLM struct {
 	calls []llmCall
-	reply func(n int, user string) (string, error)
+	// deadlines is each call's time left on its ctx (0 when it had no deadline).
+	deadlines []time.Duration
+	reply     func(n int, user string) (string, error)
 }
 
 type llmCall struct {
@@ -102,8 +120,13 @@ type llmCall struct {
 	maxTokens             int
 }
 
-func (f *fakeLLM) CallText(_ context.Context, _ storage.Campaign, feature, system, user string, maxTokens int) (string, error) {
+func (f *fakeLLM) CallText(ctx context.Context, _ storage.Campaign, feature, system, user string, maxTokens int) (string, error) {
 	f.calls = append(f.calls, llmCall{feature, system, user, maxTokens})
+	var left time.Duration
+	if d, ok := ctx.Deadline(); ok {
+		left = time.Until(d)
+	}
+	f.deadlines = append(f.deadlines, left)
 	return f.reply(len(f.calls), user)
 }
 
@@ -421,6 +444,36 @@ func TestHandler_ProviderErrorRetriesWithoutPayingAgain(t *testing.T) {
 	}
 }
 
+// A refusal is the model's answer, not a fault: a retry gets the same one and is
+// billed again. The session is marked processed with an empty entry instead.
+func TestHandler_RefusalIsRecordedOnceAndNeverAskedAgain(t *testing.T) {
+	f := newFixture("")
+	refusal := fmt.Errorf("assist: llm stream error: %w",
+		&llmcall.StreamError{Msg: "anthropic: refused", Class: llm.ErrClassRefusal})
+	f.llm.reply = func(int, string) (string, error) { return "", refusal }
+
+	if err := f.run(t); err != nil {
+		t.Fatalf("a refusal returned %v, want nil: the runner must not retry it", err)
+	}
+	if len(f.store.entries) != 1 {
+		t.Fatalf("entries after a refusal = %+v, want one empty marker", f.store.entries)
+	}
+	for id, e := range f.store.entries {
+		if e.WasAt != "" || e.Wanted != "" || e.LastDid != "" {
+			t.Errorf("marker entry = %+v, want it empty", e)
+		}
+		if len(f.store.proposals[id]) != 0 {
+			t.Errorf("a refusal filed %d proposals, want none", len(f.store.proposals[id]))
+		}
+	}
+	if err := f.run(t); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if len(f.llm.calls) != 1 {
+		t.Errorf("model called %d times across two runs, want 1", len(f.llm.calls))
+	}
+}
+
 func TestHandler_UnknownSessionAndBadPayloadAreDropped(t *testing.T) {
 	f := newFixture(goodReply)
 	f.store.sessionErr = storage.ErrNotFound
@@ -545,10 +598,16 @@ func TestHandler_SecondSessionDoesNotRefileStillPendingProposals(t *testing.T) {
 	if len(first) != 2 {
 		t.Fatalf("first session filed %d proposals, want 2", len(first))
 	}
+	// The store files an entry and its proposals in one transaction: they share
+	// a created_at.
+	filedAt := time.Date(2026, 11, 21, 23, 0, 0, 0, time.UTC)
+	f.store.earlier = []storage.CharacterJournalEntry{{
+		ID: uuid.New(), CharacterID: f.kira.ID, DiscordUserID: kiraUser, WasAt: "On the boat", CreatedAt: filedAt,
+	}}
 	for _, p := range first {
 		f.store.pending = append(f.store.pending, storage.KnowledgeProposal{
 			ID: uuid.New(), AuthoringAgentID: p.AuthoringAgentID, ProposedWrite: p.ProposedWrite, Status: "pending",
-			JournalCharacterID: uuid.NullUUID{UUID: f.kira.ID, Valid: true},
+			JournalCharacterID: uuid.NullUUID{UUID: f.kira.ID, Valid: true}, CreatedAt: filedAt,
 		})
 	}
 
@@ -567,5 +626,222 @@ func TestHandler_SecondSessionDoesNotRefileStillPendingProposals(t *testing.T) {
 	// The Character's own waiting proposals are named to the model as known.
 	if !strings.Contains(f.llm.calls[1].user, "Fears deep water") {
 		t.Errorf("second prompt does not list the pending journal fact:\n%s", f.llm.calls[1].user)
+	}
+}
+
+func pendingFact(nodeID, characterID uuid.UUID, value string, at time.Time) storage.KnowledgeProposal {
+	payload, _ := json.Marshal(tool.ProposedWrite{
+		V: kgvocab.ProposalWriteVersion, Kind: kgvocab.KindFact, NodeID: nodeID.String(), Subject: "Kira",
+		AspectKey: "note", Fact: value,
+	})
+	return storage.KnowledgeProposal{
+		ID: uuid.New(), ProposedWrite: payload, Status: "pending", CreatedAt: at,
+		JournalCharacterID: uuid.NullUUID{UUID: characterID, Valid: true},
+	}
+}
+
+// One Character that fails every time must not cost the others their entry:
+// the job tries each, and still fails so the runner retries the one that did.
+func TestHandler_OneFailingCharacterDoesNotStarveTheOthers(t *testing.T) {
+	f := newFixture("")
+	// Characters arrive in name order, so the failing one is always first.
+	aria := storage.Character{ID: uuid.New(), CampaignID: f.store.campaign.ID, Name: "Aria", DiscordUserID: broUser}
+	f.store.characters = []storage.Character{aria, f.kira}
+	f.store.lines = append(f.store.lines,
+		line("Aria", "player", broUser, "one"), line("Aria", "player", broUser, "two"), line("Aria", "player", broUser, "three"))
+	refused := errors.New("assist: llm stream error: refused")
+	f.llm.reply = func(_ int, user string) (string, error) {
+		if strings.HasPrefix(user, "Character: Aria") {
+			return "", refused
+		}
+		return goodReply, nil
+	}
+
+	err := f.run(t)
+	if !errors.Is(err, refused) {
+		t.Fatalf("run returned %v, want the failing Character's error so the runner retries", err)
+	}
+	if !strings.Contains(err.Error(), aria.ID.String()) {
+		t.Errorf("error %q does not name the failing Character", err)
+	}
+	if _, ok := f.store.entries[f.kira.ID]; !ok {
+		t.Fatal("Kira got no Journal Entry because Aria's call failed first")
+	}
+	if _, ok := f.store.entries[aria.ID]; ok {
+		t.Error("the failing Character has an entry")
+	}
+
+	// The retry asks again for the failed Character only.
+	if err := f.run(t); !errors.Is(err, refused) {
+		t.Fatalf("retry returned %v, want the persistent error", err)
+	}
+	if len(f.llm.calls) != 3 {
+		t.Errorf("model called %d times over two runs, want 3 (Aria twice, Kira once)", len(f.llm.calls))
+	}
+}
+
+// A job whose ctx is gone (lease lost, shutdown) stops instead of failing every
+// remaining Character in turn.
+func TestHandler_StopsWhenTheJobContextIsDone(t *testing.T) {
+	f := newFixture("")
+	aria := storage.Character{ID: uuid.New(), CampaignID: f.store.campaign.ID, Name: "Aria", DiscordUserID: broUser}
+	f.store.characters = []storage.Character{aria, f.kira}
+	f.store.lines = append(f.store.lines,
+		line("Aria", "player", broUser, "one"), line("Aria", "player", broUser, "two"), line("Aria", "player", broUser, "three"))
+	ctx, cancel := context.WithCancel(context.Background())
+	f.llm.reply = func(int, string) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	payload, _ := journal.Marshal(f.session)
+	h := journal.Handler(f.store, f.llm, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := h(ctx, payload); !errors.Is(err, context.Canceled) {
+		t.Fatalf("handler returned %v, want context.Canceled", err)
+	}
+	if len(f.llm.calls) != 1 {
+		t.Errorf("model called %d times after the job ctx ended, want 1", len(f.llm.calls))
+	}
+}
+
+// Journal material follows the person (ADR-0066). A pending journal proposal is
+// tagged with the Character only, so after a rebind the previous player's
+// unreviewed facts would be named to the model as "Already known" — and the
+// model's output is shown to the NEW player. Only proposals filed together with
+// an entry of the current player are echoed; the Go-side duplicate check still
+// sees them all.
+func TestHandler_PreviousPlayersPendingProposalsAreNotEchoedAfterARebind(t *testing.T) {
+	f := newFixture(`{"where":"","wanted":"","last_did":"","facts":[{"key":"fear","value":"Fears deep water"},{"key":"x","value":"Likes boats"}]}`)
+	nodeID := f.linkNode()
+	oldAt := time.Date(2026, 11, 14, 23, 0, 0, 0, time.UTC)
+	mineAt := time.Date(2026, 11, 21, 23, 0, 0, 0, time.UTC)
+	f.store.earlier = []storage.CharacterJournalEntry{
+		// The previous player's entry and the current player's, newest first.
+		{ID: uuid.New(), CharacterID: f.kira.ID, DiscordUserID: kiraUser, WasAt: "the inn", CreatedAt: mineAt},
+		{ID: uuid.New(), CharacterID: f.kira.ID, DiscordUserID: "9999", WasAt: "the docks", CreatedAt: oldAt},
+	}
+	f.store.pending = []storage.KnowledgeProposal{
+		pendingFact(nodeID, f.kira.ID, "Fears deep water", oldAt),
+		pendingFact(nodeID, f.kira.ID, "Owes the harbourmaster a favour", oldAt),
+		pendingFact(nodeID, f.kira.ID, "Keeps a tame crow", mineAt),
+	}
+	if err := f.run(t); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	user := f.llm.calls[0].user
+	for _, leaked := range []string{"Fears deep water", "Owes the harbourmaster a favour"} {
+		if strings.Contains(user, leaked) {
+			t.Errorf("the previous player's unreviewed fact %q is in the new player's prompt:\n%s", leaked, user)
+		}
+	}
+	if !strings.Contains(user, "- Keeps a tame crow\n") {
+		t.Errorf("the current player's own pending fact is not echoed:\n%s", user)
+	}
+	// Still a duplicate in Go: the fact the old proposal already holds is not re-filed.
+	got := filedFacts(t, f.store.proposals[f.kira.ID])
+	if len(got) != 1 || got[0].Fact != "Likes boats" {
+		t.Errorf("filed %+v, want only the fact not already pending", got)
+	}
+}
+
+// The transcript excerpt is the only bound on what one call sends, so a long
+// session keeps its END (where the Character ended up) and whole lines.
+func TestHandler_LongSessionExcerptIsCappedFromTheStart(t *testing.T) {
+	f := newFixture(goodReply)
+	f.store.lines = nil
+	const n = 600
+	for i := range n {
+		// Multi-byte text: a cut inside a rune or a line would show.
+		f.store.lines = append(f.store.lines, line("Kira", "player", kiraUser, fmt.Sprintf("Zeile %04d %s", i, strings.Repeat("ä", 40))))
+	}
+	if err := f.run(t); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	_, excerpt, ok := strings.Cut(f.llm.calls[0].user, "\nTranscript:\n")
+	if !ok {
+		t.Fatal("prompt has no transcript section")
+	}
+	if len(excerpt) > journal.ExcerptCap {
+		t.Errorf("excerpt is %d bytes, cap %d", len(excerpt), journal.ExcerptCap)
+	}
+	if len(excerpt) < journal.ExcerptCap/2 {
+		t.Errorf("excerpt is only %d bytes: the cap threw away more than it had to", len(excerpt))
+	}
+	if !utf8.ValidString(excerpt) {
+		t.Error("excerpt was cut inside a rune")
+	}
+	if !strings.Contains(excerpt, fmt.Sprintf("Zeile %04d", n-1)) {
+		t.Error("excerpt lost the LAST line of the session")
+	}
+	if strings.Contains(excerpt, "Zeile 0000") {
+		t.Error("excerpt kept the FIRST line of the session")
+	}
+	for i, l := range strings.Split(strings.TrimSuffix(excerpt, "\n"), "\n") {
+		if !strings.HasPrefix(l, ">> Kira: Zeile ") || !strings.HasSuffix(l, strings.Repeat("ä", 40)) {
+			t.Fatalf("excerpt line %d is not a whole line: %q", i, l)
+		}
+	}
+}
+
+// Only the talk around an own Line goes into the excerpt: two Lines on each
+// side, with a gap mark where Lines were left out.
+func TestHandler_ExcerptKeepsTwoLinesOfContextAndMarksGaps(t *testing.T) {
+	f := newFixture(goodReply)
+	f.store.lines = nil
+	own := map[int]bool{0: true, 1: true, 2: true, 20: true}
+	for i := range 30 {
+		if own[i] {
+			f.store.lines = append(f.store.lines, line("Kira", "player", kiraUser, fmt.Sprintf("own-%02d", i)))
+			continue
+		}
+		f.store.lines = append(f.store.lines, line("Bro", "player", broUser, fmt.Sprintf("other-%02d", i)))
+	}
+	if err := f.run(t); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	_, excerpt, _ := strings.Cut(f.llm.calls[0].user, "\nTranscript:\n")
+	want := ">> Kira: own-00\n>> Kira: own-01\n>> Kira: own-02\nBro: other-03\nBro: other-04\n" +
+		"[...]\n" +
+		"Bro: other-18\nBro: other-19\n>> Kira: own-20\nBro: other-21\nBro: other-22\n"
+	if excerpt != want {
+		t.Errorf("excerpt:\n%s\nwant:\n%s", excerpt, want)
+	}
+}
+
+// Each model call runs under its own deadline, so one hung call cannot hold the
+// job's lease for the rest of the session's Characters.
+func TestHandler_EachCallHasItsOwnDeadline(t *testing.T) {
+	f := newFixture(goodReply)
+	if err := f.run(t); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if len(f.llm.deadlines) != 1 {
+		t.Fatalf("calls = %d, want 1", len(f.llm.deadlines))
+	}
+	if journal.PerCharacterTimeout > 2*time.Minute {
+		t.Errorf("per-call timeout is %v: a hung call would hold the job lease that long per Character", journal.PerCharacterTimeout)
+	}
+	if left := f.llm.deadlines[0]; left <= 0 || left > journal.PerCharacterTimeout {
+		t.Errorf("call ctx has %v left, want a deadline within %v", left, journal.PerCharacterTimeout)
+	}
+}
+
+// "Already known" is bounded like the excerpt is: a Character entry with many
+// long public Aspects cannot multiply the size of every journal call.
+func TestHandler_AlreadyKnownEchoIsBounded(t *testing.T) {
+	f := newFixture(goodReply)
+	var aspects []storage.KGNodeAspect
+	for i := range 50 {
+		aspects = append(aspects, storage.KGNodeAspect{Key: fmt.Sprintf("k%02d", i), Value: strings.Repeat("x", 2000)})
+	}
+	f.linkNode(aspects...)
+	if err := f.run(t); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	known, _, _ := strings.Cut(f.llm.calls[0].user, "\nTranscript:\n")
+	if len(known) > journal.EchoCap+200 {
+		t.Errorf("\"Already known\" section is %d bytes, cap %d", len(known), journal.EchoCap)
+	}
+	if !strings.Contains(known, "- k00: xxx") {
+		t.Errorf("the first Aspect is missing from the echo:\n%.200s", known)
 	}
 }

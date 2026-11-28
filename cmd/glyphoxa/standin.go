@@ -14,6 +14,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/presence"
+	"github.com/MrWong99/Glyphoxa/internal/recall"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -68,11 +69,34 @@ func (n standInNotifier) NotifyChannel(ctx context.Context, tenantID uuid.UUID, 
 	if err != nil {
 		return fmt.Errorf("stand-in notice: discord client: %w", err)
 	}
-	msg := discord.MessageCreate{Content: text, AllowedMentions: wirenpc.NoMentions()}
-	if _, err := client.Rest.CreateMessage(channel, msg, rest.WithCtx(ctx)); err != nil {
+	if _, err := client.Rest.CreateMessage(channel, standInNoticeMessage(text), rest.WithCtx(ctx)); err != nil {
 		return fmt.Errorf("stand-in notice: post: %w", err)
 	}
 	return nil
+}
+
+// standInNoticeMessage is the channel message of a Stand-in notice. The text
+// carries a Character name a player typed, so it must ping nobody: a Character
+// called "@everyone" is a name, not a mention.
+func standInNoticeMessage(text string) discord.MessageCreate {
+	return discord.MessageCreate{Content: text, AllowedMentions: wirenpc.NoMentions()}
+}
+
+// withMemoryRecall wires one recaller onto both memory seams of the Manager's
+// deps: the Agents' campaign-wide recall, and the Stand-ins' — which recall only
+// exchanges their own player took part in (ADR-0066). Both boot paths call it,
+// so neither can wire the Agents' memory and leave a Stand-in with none.
+func withMemoryRecall(deps *session.Deps, recaller *recall.Recaller) {
+	deps.Memory = recaller
+	deps.StandInMemory = recaller.ForSpeaker
+}
+
+// puppetTargets is the roster /say and /direct pick their target from: the
+// Campaign's Agents plus its ACTIVE Stand-ins (ADR-0066), which are a target of
+// both for as long as they are live. Never hand it to the mute commands — a
+// Stand-in is switched off, not muted.
+func puppetTargets(store *storage.Store) presence.AgentLister {
+	return presence.WithStandIns(store, store)
 }
 
 // journalScheduler adapts the durable job enqueuer to the Manager's end-of-

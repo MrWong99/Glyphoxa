@@ -42,19 +42,44 @@ ALTER TABLE kg_node
     ADD CONSTRAINT kg_node_character_fk FOREIGN KEY (character_id, campaign_id)
         REFERENCES character (id, campaign_id) ON DELETE SET NULL (character_id);
 
+-- The public search vector must not carry a Player Profile. fts_public (00042)
+-- is what every public search MATCHES on — the Butler's and the NPCs' kg_query
+-- and the guests' wiki search. Blanking the body of a returned row is not
+-- enough: a query on words that occur only in a Profile would still return the
+-- Character's entry, and the hit itself says "this is the one afraid of water"
+-- (the leak-through-the-hit 00042 closed for private Aspects). So the body of a
+-- LINKED Node is left out of the vector; its name and public Aspects stay. fts,
+-- the GM's vector, is unchanged — the GM's wiki search finds a Profile.
+--
+-- A generated column's expression cannot be altered in place, so the column and
+-- its index are rebuilt. character_id is a column of the same row, and a stored
+-- generated column is recomputed on every UPDATE of its row — linking and
+-- unlinking (the FK's SET NULL included) move the body in and out of the vector
+-- with no trigger.
+DROP INDEX IF EXISTS kg_node_fts_public_idx;
+ALTER TABLE kg_node DROP COLUMN fts_public;
+ALTER TABLE kg_node ADD COLUMN fts_public tsvector GENERATED ALWAYS AS (
+    setweight(to_tsvector('simple', name), 'A') ||
+    setweight(to_tsvector('simple', CASE WHEN character_id IS NULL THEN body ELSE '' END), 'B') ||
+    setweight(to_tsvector('simple', aspect_text_public), 'B')) STORED;
+CREATE INDEX kg_node_fts_public_idx ON kg_node USING gin (fts_public);
+
 -- Backfill step 1 — ADOPT: the Character's name is held by exactly ONE Node in
--- the Campaign, that Node is an unlinked, EMPTY 'character' entry, and no other
--- Character shares the name.
+-- the Campaign, and that Node is an unlinked, EMPTY 'character' entry. When
+-- several Characters share the name, the earliest-created one gets it and the
+-- others stay unlinked — the same pick step 2 makes, so the outcome does not
+-- depend on whether the empty entry already existed.
 UPDATE kg_node n
-   SET character_id = c.id
-  FROM character c
- WHERE n.campaign_id = c.campaign_id
+   SET character_id = pick.id
+  FROM (SELECT DISTINCT ON (c.campaign_id, lower(btrim(c.name)))
+               c.id, c.campaign_id, lower(btrim(c.name)) AS name
+          FROM character c
+         ORDER BY c.campaign_id, lower(btrim(c.name)), c.created_at, c.id) pick
+ WHERE n.campaign_id = pick.campaign_id
    AND n.node_type = 'character' AND n.character_id IS NULL AND n.body = ''
-   AND lower(btrim(n.name)) = lower(btrim(c.name))
+   AND lower(btrim(n.name)) = pick.name
    AND (SELECT count(*) FROM kg_node m
-         WHERE m.campaign_id = c.campaign_id AND lower(btrim(m.name)) = lower(btrim(c.name))) = 1
-   AND (SELECT count(*) FROM character c2
-         WHERE c2.campaign_id = c.campaign_id AND lower(btrim(c2.name)) = lower(btrim(c.name))) = 1;
+         WHERE m.campaign_id = pick.campaign_id AND lower(btrim(m.name)) = pick.name) = 1;
 
 -- Backfill step 2 — CREATE: no Node of that name exists at all. DISTINCT ON keeps
 -- two same-named Characters from minting two same-named Nodes; the later one
@@ -119,17 +144,26 @@ CREATE TABLE voice_session_standin (
 DROP TABLE IF EXISTS voice_session_standin;
 ALTER TABLE knowledge_proposal DROP COLUMN IF EXISTS journal_character_id;
 DROP TABLE IF EXISTS character_journal;
--- Remove linked Nodes that are still pristine, so Down+Up does not stack duplicates.
-DELETE FROM kg_node n
- WHERE n.character_id IS NOT NULL AND n.body = '' AND n.portrait_blob_key = ''
-   AND NOT EXISTS (SELECT 1 FROM kg_node_aspect a WHERE a.node_id = n.id)
-   AND NOT EXISTS (SELECT 1 FROM kg_edge e WHERE e.from_node_id = n.id OR e.to_node_id = n.id)
-   AND NOT EXISTS (SELECT 1 FROM map_pin p WHERE p.node_id = n.id);
+-- No Node is deleted. Down cannot tell an entry the backfill MINTED from one
+-- that existed before and was only adopted (or was linked by the GM later), and
+-- deleting on a guess would take a GM's entry with its tags and board slots.
+-- The links are simply dropped with the column. A later Up does not stack
+-- duplicates either way: an entry left behind empty is adopted again by step 1.
+--
+-- fts_public goes back to its 00042 definition; it must be dropped before
+-- character_id, which its expression reads.
+DROP INDEX IF EXISTS kg_node_fts_public_idx;
+ALTER TABLE kg_node DROP COLUMN IF EXISTS fts_public;
 ALTER TABLE kg_node
     DROP CONSTRAINT IF EXISTS kg_node_character_fk,
     DROP CONSTRAINT IF EXISTS kg_node_character_pc_only,
     DROP CONSTRAINT IF EXISTS kg_node_character_unique,
     DROP COLUMN IF EXISTS character_id;
+ALTER TABLE kg_node ADD COLUMN fts_public tsvector GENERATED ALWAYS AS (
+    setweight(to_tsvector('simple', name), 'A') ||
+    setweight(to_tsvector('simple', body), 'B') ||
+    setweight(to_tsvector('simple', aspect_text_public), 'B')) STORED;
+CREATE INDEX kg_node_fts_public_idx ON kg_node USING gin (fts_public);
 ALTER TABLE character
     DROP CONSTRAINT IF EXISTS character_id_campaign_unique,
     DROP CONSTRAINT IF EXISTS character_standin_consent_by_check,

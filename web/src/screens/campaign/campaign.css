@@ -1742,8 +1742,27 @@
   color: var(--text-default);
 }
 
-/* A Stand-in speaks for a Player Character, so it wears the player's colour. */
+/* A Stand-in speaks for a Player Character, so it wears the player's colour —
+   which is exactly why the name alone must not be all there is: the pill below
+   is what tells an AI's line from the player's own. */
 .gx-kg-appearances__who[data-kind="standin"] {
+  color: var(--rune);
+}
+
+/* The transcript's "Stand-in" pill, beside the name. PARITY: session.css
+   .gx-line__tag[data-kind="standin"] — dashed, because an AI speaking in a
+   player's place must never read as the player. */
+.gx-kg-appearances__tag {
+  margin-left: var(--spacing-xs);
+  padding: 1px 6px;
+  border: 1px dashed var(--rune);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-base);
+  font-size: var(--body-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
   color: var(--rune);
 }
 
@@ -1893,6 +1912,17 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
+}
+
+.gx-my-character__decline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-xs);
+}
+
+.gx-my-character__decline > p {
+  margin: 0;
 }
 
 .gx-my-character__explain {

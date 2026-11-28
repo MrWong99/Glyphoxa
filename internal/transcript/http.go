@@ -122,10 +122,19 @@ func (r *Relay) ServeEvents(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	s, replay := r.attach(id, lastEventID(req))
+	last := lastEventID(req)
+	s, replay := r.attach(id, last)
 	defer r.detach(s)
 
 	for _, f := range replay {
+		// A "standin" frame is an announcement the client toasts ("Kira's player
+		// is here"). On a reconnect it is replayed, because the client missed it;
+		// on a FRESH attach it is history — the current set comes from
+		// GetSession.standin_character_ids — and replaying it would toast things
+		// that happened before the page was opened.
+		if last == 0 && f.Event == "standin" {
+			continue
+		}
 		if err := fw.write(f); err != nil {
 			return
 		}

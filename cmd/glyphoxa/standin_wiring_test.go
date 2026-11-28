@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"reflect"
 	"testing"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/presence"
+	"github.com/MrWong99/Glyphoxa/internal/recall"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
@@ -147,5 +149,49 @@ func TestVoiceDepsNewManager_BindsTheStandInCampaignLookup(t *testing.T) {
 	}
 	if _, ok := vd.standInCampaigns.campaignOf(uuid.New()); ok {
 		t.Error("a Character with no live Stand-in resolved a Campaign")
+	}
+}
+
+// TestStandInNoticeMessage_PingsNobody pins the mentions rail of every Stand-in
+// notice: the text carries a Character name a player chose, so a Character
+// called "@everyone" must stay a name.
+func TestStandInNoticeMessage_PingsNobody(t *testing.T) {
+	msg := standInNoticeMessage("**@everyone** is voiced by an AI stand-in")
+	if msg.Content != "**@everyone** is voiced by an AI stand-in" {
+		t.Errorf("content = %q, want the notice text unchanged", msg.Content)
+	}
+	if msg.AllowedMentions == nil {
+		t.Fatal("AllowedMentions is nil: Discord then parses every mention in the text")
+	}
+	if !reflect.DeepEqual(msg.AllowedMentions, wirenpc.NoMentions()) {
+		t.Errorf("AllowedMentions = %+v, want none allowed", msg.AllowedMentions)
+	}
+	if am := msg.AllowedMentions; len(am.Parse) != 0 || len(am.Users) != 0 || len(am.Roles) != 0 || am.RepliedUser {
+		t.Errorf("AllowedMentions = %+v allows a mention", am)
+	}
+}
+
+// TestWithMemoryRecall_WiresTheStandInsMemoryToo pins the seam both boot paths
+// share: the recaller that gives the Agents their memory also gives each
+// Stand-in its own player's. Without the second half a Stand-in in a deployment
+// with recall on answers knowing nothing its player ever said, silently.
+func TestWithMemoryRecall_WiresTheStandInsMemoryToo(t *testing.T) {
+	recaller := recall.New(nil, storage.New(nil), session.NewRegistry(), voiceevent.NewBus(),
+		observe.NewPrometheusRecorder(), slog.New(slog.DiscardHandler), recall.Config{})
+	t.Cleanup(recaller.Close)
+
+	var deps session.Deps
+	withMemoryRecall(&deps, recaller)
+	if deps.Memory == nil {
+		t.Error("Memory is nil; the Agents recall nothing")
+	}
+	if deps.StandInMemory == nil {
+		t.Fatal("StandInMemory is nil; a Stand-in recalls nothing its player said")
+	}
+	if deps.StandInMemory("900000000000000001") == nil {
+		t.Error("StandInMemory returned no recaller for a bound player")
+	}
+	if deps.StandInMemory("") != nil {
+		t.Error("StandInMemory returned a recaller for a Character bound to nobody")
 	}
 }

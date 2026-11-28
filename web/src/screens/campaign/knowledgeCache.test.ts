@@ -113,6 +113,13 @@ describe("invalidateKnowledgeReads", () => {
       cardinality: "finite",
       input: {},
     }),
+    // A Character carries its wiki entry's id (ADR-0066): deleting that entry
+    // unlinks it server-side, and the Players view must not keep reading "ready".
+    listCharacters: createConnectQueryKey({
+      schema: CampaignService.method.listCharacters,
+      cardinality: "finite",
+      input: {},
+    }),
   };
 
   it("marks every Knowledge Graph read stale", () => {

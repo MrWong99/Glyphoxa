@@ -231,7 +231,8 @@ var standInRefusals = []struct {
 	{session.ErrStandInNoConsent, "hasn't allowed"},
 	{session.ErrStandInVoiceless, "no stand-in voice"},
 	{session.ErrStandInNoEntry, "wiki entry"},
-	{session.ErrStandInNameCollision, "name"},
+	// The Character, not the NPC: the live session keeps its NPCs' start names.
+	{session.ErrStandInNameCollision, "Rename the character"},
 	{session.ErrStandInNoticeFailed, "notice"},
 }
 
@@ -452,4 +453,23 @@ func choiceNames(choices []discord.AutocompleteChoice) []string {
 		out = append(out, s.Name+"="+s.Value)
 	}
 	return out
+}
+
+// TestStandInRefusalReply_NameCollisionDoesNotSendTheGMToTheNPC: renaming the
+// colliding NPC changes the database but not the running session's roster, so a
+// reply that offers it walks the GM into a Stand-in that is announced and never
+// answers. The remedy that works now is renaming the Character.
+func TestStandInRefusalReply_NameCollisionDoesNotSendTheGMToTheNPC(t *testing.T) {
+	reply, ok := standInRefusalReply(session.ErrStandInNameCollision)
+	if !ok {
+		t.Fatal("no reply for a name collision")
+	}
+	if strings.Contains(reply, "Rename one of them") {
+		t.Errorf("reply still offers renaming either side: %q", reply)
+	}
+	for _, want := range []string{"Rename the character", "next session"} {
+		if !strings.Contains(reply, want) {
+			t.Errorf("reply %q does not say %q", reply, want)
+		}
+	}
 }

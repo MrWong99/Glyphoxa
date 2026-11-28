@@ -11,12 +11,22 @@ import (
 // Character's name, which a player may have written and which therefore passes
 // through [EscapeMarkdown]. Callers post them with mentions disabled.
 
-// NoticeOn announces an activated Stand-in. It is the disclosure that an AI is
-// about to speak for an absent player, and it is posted BEFORE the Stand-in can.
-func NoticeOn(name string) string {
+// NoticeOn announces an activated Stand-in whose player consented themselves.
+// It is [NoticeOnFor] with consentByGM false.
+func NoticeOn(name string) string { return NoticeOnFor(name, false) }
+
+// NoticeOnFor announces an activated Stand-in. It is the disclosure that an AI
+// is about to speak for an absent player, and it is posted BEFORE the Stand-in
+// can. consentByGM says the consent on record was given by the GM for a player
+// without an account (storage.StandInConsentByGM): the notice then does not claim
+// an act the player never performed.
+func NoticeOnFor(name string, consentByGM bool) string {
 	n := EscapeMarkdown(name)
-	return "**" + n + "** is voiced by an AI stand-in for this session — " + n +
-		"'s player is away and has allowed it. Say " + n +
+	allowed := "'s player is away and has allowed it. Say "
+	if consentByGM {
+		allowed = "'s player is away and the GM has allowed it on their behalf. Say "
+	}
+	return "**" + n + "** is voiced by an AI stand-in for this session — " + n + allowed + n +
 		"'s name to talk to them. Stand-in lines are marked in the transcript."
 }
 

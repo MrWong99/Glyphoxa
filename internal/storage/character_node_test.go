@@ -321,7 +321,7 @@ func TestSetCharacterNode(t *testing.T) {
 	}
 
 	// Give the linked entry content, then move the link again: it is kept, unlinked.
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "Quiet, watchful."); err != nil {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "Quiet, watchful.", ""); err != nil {
 		t.Fatalf("SetCharacterProfile: %v", err)
 	}
 	second := mkNode(t, w.st, w.campaign, storage.KGNodeCharacter, "Aravel the Second")
@@ -622,7 +622,7 @@ func TestStandInConsentWrites(t *testing.T) {
 	// Consent only, same value: the provenance stays the player's, the voice stays.
 	yes := true
 	got, err = w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
-		CampaignID: w.campaign, ID: c.ID, Consent: &yes, ConsentBy: storage.StandInConsentByGM,
+		CampaignID: w.campaign, ID: c.ID, Consent: &yes,
 	})
 	if err != nil {
 		t.Fatalf("SetCharacterStandIn (consent, unchanged): %v", err)
@@ -640,7 +640,7 @@ func TestStandInConsentWrites(t *testing.T) {
 	}
 	no := false
 	if got, err = w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
-		CampaignID: w.campaign, ID: c.ID, Consent: &no, ConsentBy: storage.StandInConsentByGM,
+		CampaignID: w.campaign, ID: c.ID, Consent: &no,
 	}); err != nil || got.StandInConsent {
 		t.Fatalf("SetCharacterStandIn (off) = (%v, %v)", got.StandInConsent, err)
 	}
@@ -649,7 +649,7 @@ func TestStandInConsentWrites(t *testing.T) {
 	}
 	// GM turns it on (by=gm), then the player says yes themselves: by=player.
 	if got, err = w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
-		CampaignID: w.campaign, ID: c.ID, Consent: &yes, ConsentBy: storage.StandInConsentByGM,
+		CampaignID: w.campaign, ID: c.ID, Consent: &yes,
 	}); err != nil || got.StandInConsentBy != storage.StandInConsentByGM {
 		t.Fatalf("SetCharacterStandIn (on, gm) = (%q, %v)", got.StandInConsentBy, err)
 	}
@@ -672,7 +672,7 @@ func TestStandInConsentWrites(t *testing.T) {
 		t.Errorf("no bound Character: err = %v, want ErrNotFound", err)
 	}
 	if _, err := w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
-		CampaignID: w.otherCampaign(t), ID: c.ID, Consent: &yes, ConsentBy: storage.StandInConsentByGM,
+		CampaignID: w.otherCampaign(t), ID: c.ID, Consent: &yes,
 	}); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("a Character of another Campaign: err = %v, want ErrNotFound", err)
 	}
@@ -687,7 +687,7 @@ func TestStandInAllowed(t *testing.T) {
 	gmYes := func(c storage.Character) storage.Character {
 		t.Helper()
 		got, err := w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
-			CampaignID: w.campaign, ID: c.ID, Consent: &yes, ConsentBy: storage.StandInConsentByGM,
+			CampaignID: w.campaign, ID: c.ID, Consent: &yes,
 		})
 		if err != nil {
 			t.Fatalf("SetCharacterStandIn: %v", err)
@@ -695,10 +695,17 @@ func TestStandInAllowed(t *testing.T) {
 		return got
 	}
 
+	// The GM cannot say yes for a player WITH an account at all.
 	withAccount := w.pc(t, "Aravel", "111111111111111111")
 	w.account(t, withAccount.DiscordUserID)
-	if got := gmYes(withAccount); !got.PlayerHasAccount || got.StandInAllowed() {
-		t.Errorf("by=gm for a player WITH an account: hasAccount=%v allowed=%v, want (true, false)", got.PlayerHasAccount, got.StandInAllowed())
+	if _, err := w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
+		CampaignID: w.campaign, ID: withAccount.ID, Consent: &yes,
+	}); !errors.Is(err, storage.ErrStandInConsentPlayerOwned) {
+		t.Errorf("GM's yes for a player WITH an account: err = %v, want ErrStandInConsentPlayerOwned", err)
+	}
+	if got := w.get(t, withAccount.ID); !got.PlayerHasAccount || got.StandInConsent || got.StandInAllowed() {
+		t.Errorf("after the refusal: hasAccount=%v consent=%v allowed=%v, want (true, false, false)",
+			got.PlayerHasAccount, got.StandInConsent, got.StandInAllowed())
 	}
 	if got, err := w.st.SetOwnStandInConsent(ctx, w.campaign, withAccount.DiscordUserID, true); err != nil || !got.StandInAllowed() {
 		t.Errorf("by=player: allowed=%v err=%v, want allowed", got.StandInAllowed(), err)
@@ -859,7 +866,7 @@ func TestDeleteCharacter_ErasesWhatThePlayerWrote(t *testing.T) {
 
 	// An entry the GM also built on: kept, unlinked, Profile gone.
 	b := w.pc(t, "Borin", "222222222222222222")
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, b.ID, "Gruff. Hates boats."); err != nil {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, b.ID, "Gruff. Hates boats.", ""); err != nil {
 		t.Fatalf("SetCharacterProfile: %v", err)
 	}
 	if err := w.st.ReplaceNodeAspects(ctx, w.campaign, b.NodeID.UUID, storage.KGNodeAspectWrite{
@@ -891,7 +898,7 @@ func TestUpdateNode_NeverWritesALinkedBody(t *testing.T) {
 	w := newPCWorld(t)
 	ctx := context.Background()
 	c := w.pc(t, "Aravel", "111111111111111111")
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "The player's own words."); err != nil {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "The player's own words.", ""); err != nil {
 		t.Fatalf("SetCharacterProfile: %v", err)
 	}
 	linked := c.NodeID.UUID
@@ -975,7 +982,7 @@ func TestCharacterProfile_GMProxyAndOwnRead(t *testing.T) {
 	w := newPCWorld(t)
 	ctx := context.Background()
 	c := w.pc(t, "Aravel", "111111111111111111")
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "Quiet."); err != nil {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "Quiet.", ""); err != nil {
 		t.Fatalf("SetCharacterProfile: %v", err)
 	}
 	if _, err := w.pool.Exec(ctx, `UPDATE kg_node SET gm_private = true WHERE id = $1`, c.NodeID.UUID); err != nil {
@@ -991,16 +998,16 @@ func TestCharacterProfile_GMProxyAndOwnRead(t *testing.T) {
 		t.Fatalf("CreateNode: %v", err)
 	}
 	unlinked := w.pc(t, "Cirra", "333333333333333333")
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, unlinked.ID, "Sharp."); !errors.Is(err, storage.ErrCharacterNoEntry) {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, unlinked.ID, "Sharp.", ""); !errors.Is(err, storage.ErrCharacterNoEntry) {
 		t.Errorf("a Profile without an entry: err = %v, want ErrCharacterNoEntry", err)
 	}
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, unlinked.ID, ""); err != nil {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, unlinked.ID, "", ""); err != nil {
 		t.Errorf("clearing the Profile of an unlinked Character: err = %v, want a no-op", err)
 	}
 	if body, linked, err := w.st.CharacterProfileBody(ctx, w.campaign, unlinked.ID); err != nil || linked || body != "" {
 		t.Errorf("CharacterProfileBody (unlinked) = (%q, %v, %v), want (\"\", false, nil)", body, linked, err)
 	}
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, uuid.New(), "x"); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, uuid.New(), "x", ""); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("a missing Character: err = %v, want ErrNotFound", err)
 	}
 }

@@ -15,7 +15,9 @@ import (
 // existing Character gets a wiki entry by the adopt / create / leave-unlinked
 // rule, and never a blind duplicate of an entry that already carries the name.
 // Applies the schema up to just before 00065, seeds rows, then applies 00065
-// (the 00058 pattern). A Down followed by a second Up must not stack Nodes.
+// (the 00058 pattern). A Down deletes NO Node — it cannot tell an entry the
+// backfill minted from one the GM already had — and a second Up must not stack
+// Nodes on top of what the first left behind.
 func TestMigration00065_BackfillsCharacterNodes(t *testing.T) {
 	dsn := startPostgres(t)
 	db := openSQL(t, dsn)
@@ -70,6 +72,20 @@ func TestMigration00065_BackfillsCharacterNodes(t *testing.T) {
 	cirraNode := node("character", "Cirra", "The GM's own notes on Cirra.")
 	twinOne := char("Dain", "100000000000000004")
 	twinTwo := char("Dain", "100000000000000005")
+	// (e) two same-named Characters AND a pre-existing empty entry of that name:
+	// the earlier-created Character adopts it, as it would have got a minted one.
+	eldOne := char("Eld", "100000000000000006")
+	eldTwo := char("Eld", "100000000000000007")
+	if _, err := pool.Exec(ctx, `UPDATE character SET created_at = created_at + interval '1 minute' WHERE id = $1`, eldTwo); err != nil {
+		t.Fatalf("order the Eld twins: %v", err)
+	}
+	eldNode := node("character", "Eld", "")
+	// The GM has organised the entry Borin will adopt. A rollback must not cost
+	// them that.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO kg_node_tag (node_id, campaign_id, tag) VALUES ($1, $2, 'party')`, borinNode, campaignID); err != nil {
+		t.Fatalf("tag Borin's entry: %v", err)
+	}
 
 	up := func() {
 		t.Helper()
@@ -134,21 +150,60 @@ func TestMigration00065_BackfillsCharacterNodes(t *testing.T) {
 		if n := namedNodes("Dain"); n != 1 {
 			t.Errorf("%s: (d) %d Nodes named Dain, want exactly 1", pass, n)
 		}
-		// (b) exactly one Node of the name, linked to Borin.
-		if !linkedNode(adopted).Valid {
-			t.Errorf("%s: (b) Borin has no linked Node", pass)
+		// (b) the pre-existing empty entry ITSELF is Borin's — adopted, never
+		// replaced by a fresh one — and still carries the GM's tag.
+		if got := linkedNode(adopted); !got.Valid || got.UUID != borinNode {
+			t.Errorf("%s: (b) Borin linked to %+v, want the pre-existing empty entry %v", pass, got, borinNode)
+		}
+		var tags int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM kg_node_tag WHERE node_id = $1`, borinNode).Scan(&tags); err != nil || tags != 1 {
+			t.Errorf("%s: (b) Borin's entry has %d tags (err %v), want the GM's one", pass, tags, err)
+		}
+		// (e) the earlier twin holds the pre-existing entry, the later is unlinked.
+		if got := linkedNode(eldOne); !got.Valid || got.UUID != eldNode {
+			t.Errorf("%s: (e) the earlier Eld linked to %+v, want the pre-existing entry %v", pass, got, eldNode)
+		}
+		if got := linkedNode(eldTwo); got.Valid {
+			t.Errorf("%s: (e) the later Eld was linked to %v, want unlinked", pass, got.UUID)
 		}
 		if n := namedNodes("Borin"); n != 1 {
 			t.Errorf("%s: (b) %d Nodes named Borin, want exactly 1", pass, n)
 		}
 	}
 
-	up()
-	// (b) on the FIRST pass the pre-existing empty entry itself is adopted.
-	if got := linkedNode(adopted); !got.Valid || got.UUID != borinNode {
-		t.Errorf("(b) Borin linked to %+v, want the pre-existing empty entry %v (adopted, not duplicated)", got, borinNode)
+	// publicMatch reports whether the PUBLIC search vector of a Node matches a
+	// word of its body.
+	publicMatch := func(nodeID uuid.UUID, word string) bool {
+		t.Helper()
+		var ok bool
+		if err := pool.QueryRow(ctx,
+			`SELECT fts_public @@ to_tsquery('simple', $2) FROM kg_node WHERE id = $1`, nodeID, word).Scan(&ok); err != nil {
+			t.Fatalf("read fts_public of %s: %v", nodeID, err)
+		}
+		return ok
 	}
+
+	up()
 	assertBackfilled("first up")
+	firstTwin := linkedNode(twinOne).Valid
+
+	// The public search vector carries an ordinary entry's body, and never a
+	// linked entry's — that body is a Player Profile.
+	if !publicMatch(cirraNode, "notes") {
+		t.Error("fts_public lost an UNLINKED entry's body")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE kg_node SET body = 'Afraid of deep water.' WHERE id = $1`, borinNode); err != nil {
+		t.Fatalf("write a Profile: %v", err)
+	}
+	if publicMatch(borinNode, "afraid") {
+		t.Error("fts_public matches on a LINKED entry's body (the Player Profile)")
+	}
+	if !publicMatch(borinNode, "borin") {
+		t.Error("fts_public lost a linked entry's name")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE kg_node SET body = '' WHERE id = $1`, borinNode); err != nil {
+		t.Fatalf("clear the Profile: %v", err)
+	}
 
 	var total int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM kg_node WHERE campaign_id = $1`, campaignID).Scan(&total); err != nil {
@@ -158,8 +213,22 @@ func TestMigration00065_BackfillsCharacterNodes(t *testing.T) {
 	if _, err := provider.DownTo(ctx, 64); err != nil {
 		t.Fatalf("migrate down to 00064: %v", err)
 	}
+	// Down deleted nothing, and fts_public is the pre-00065 vector again.
+	var afterDown int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM kg_node WHERE campaign_id = $1`, campaignID).Scan(&afterDown); err != nil {
+		t.Fatalf("count nodes: %v", err)
+	}
+	if afterDown != total {
+		t.Errorf("Down left %d Nodes, want all %d: it cannot know which ones the backfill minted", afterDown, total)
+	}
+	if !publicMatch(cirraNode, "notes") {
+		t.Error("after Down, fts_public does not match an entry's body")
+	}
 	up()
 	assertBackfilled("up after down")
+	if got := linkedNode(twinOne).Valid; got != firstTwin {
+		t.Errorf("(d) Down then Up moved the Dain link between the twins (first linked: %v → %v)", firstTwin, got)
+	}
 	var again int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM kg_node WHERE campaign_id = $1`, campaignID).Scan(&again); err != nil {
 		t.Fatalf("count nodes: %v", err)

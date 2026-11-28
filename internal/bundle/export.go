@@ -136,7 +136,11 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 		return nil, fmt.Errorf("bundle: export: list characters: %w", err)
 	}
 	bChars := make([]Character, 0, len(chars))
+	// characterKeys is the bundle's key for each Character — its current Discord
+	// User — which is how a Journal Entry names the Character it belongs to.
+	characterKeys := make(map[uuid.UUID]string, len(chars))
 	for _, c := range chars {
+		characterKeys[c.ID] = c.DiscordUserID
 		voice, err := exportVoice(c.StandInVoice)
 		if err != nil {
 			return nil, fmt.Errorf("bundle: export: character %s stand-in voice: %w", c.ID, err)
@@ -174,7 +178,7 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 
 	var history *History
 	if opts.IncludeHistory {
-		history, err = exportHistory(ctx, st, campaignID)
+		history, err = exportHistory(ctx, st, campaignID, characterKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -244,7 +248,7 @@ func exportVoice(raw []byte) ([]byte, error) {
 // (ListTranscriptChunks is called with includeVectors=false, ADR-0053 §3) — the
 // destination re-embeds. ListVoiceSessions has no all-rows overload, so the cap
 // is math.MaxInt32: a backup pulls every session, and no campaign approaches it.
-func exportHistory(ctx context.Context, st ExportStore, campaignID uuid.UUID) (*History, error) {
+func exportHistory(ctx context.Context, st ExportStore, campaignID uuid.UUID, characterKeys map[uuid.UUID]string) (*History, error) {
 	sessions, err := st.ListVoiceSessions(ctx, campaignID, math.MaxInt32)
 	if err != nil {
 		return nil, fmt.Errorf("bundle: export: list voice sessions: %w", err)
@@ -279,7 +283,9 @@ func exportHistory(ctx context.Context, st ExportStore, campaignID uuid.UUID) (*
 	// Journal Entries, all-empty rows INCLUDED: an empty row is the marker that
 	// the journal job already processed that session for that Character, and a
 	// restore that lost it would pay for the session a second time. An entry
-	// names its player, not its Character — see [JournalEntry].
+	// names its Character AND the player it was written from — see
+	// [JournalEntry]. Every row's Character is in characterKeys: the row cannot
+	// outlive its Character (ON DELETE CASCADE).
 	journal, err := st.ListCampaignJournal(ctx, campaignID)
 	if err != nil {
 		return nil, fmt.Errorf("bundle: export: list journal: %w", err)
@@ -287,11 +293,12 @@ func exportHistory(ctx context.Context, st ExportStore, campaignID uuid.UUID) (*
 	journalBySession := make(map[uuid.UUID][]JournalEntry, len(sessions))
 	for _, j := range journal {
 		journalBySession[j.VoiceSessionID] = append(journalBySession[j.VoiceSessionID], JournalEntry{
-			DiscordUserID: j.DiscordUserID,
-			WasAt:         j.WasAt,
-			Wanted:        j.Wanted,
-			LastDid:       j.LastDid,
-			CreatedAt:     j.CreatedAt,
+			CharacterDiscordUserID: characterKeys[j.CharacterID],
+			DiscordUserID:          j.DiscordUserID,
+			WasAt:                  j.WasAt,
+			Wanted:                 j.Wanted,
+			LastDid:                j.LastDid,
+			CreatedAt:              j.CreatedAt,
 		})
 	}
 

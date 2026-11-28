@@ -29,7 +29,7 @@ func TestPromptKG_PlayerProfileReachesOnlyTheStandIn(t *testing.T) {
 	view := w.st.PromptKG()
 
 	c := w.pc(t, "Aravel", "111111111111111111")
-	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "Secretly afraid of deep water."); err != nil {
+	if _, err := w.st.SetCharacterProfile(ctx, w.campaign, c.ID, "Secretly afraid of deep water.", ""); err != nil {
 		t.Fatalf("SetCharacterProfile: %v", err)
 	}
 	if err := w.st.ReplaceNodeAspects(ctx, w.campaign, c.NodeID.UUID, storage.KGNodeAspectWrite{
@@ -358,14 +358,14 @@ func TestSessionStandInReadModel(t *testing.T) {
 	if ok, err := w.st.ActivateSessionStandIn(ctx, w.campaign, session, off.ID); err != nil || ok {
 		t.Errorf("activate without consent = (%v, %v), want (false, nil)", ok, err)
 	}
-	// by=gm for a player with an account.
+	// by=gm, given while the player had no account — who has one by now.
 	proxied := w.pc(t, "Borin", "222222222222222222")
-	w.account(t, proxied.DiscordUserID)
 	if _, err := w.st.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
-		CampaignID: w.campaign, ID: proxied.ID, Consent: &yes, ConsentBy: storage.StandInConsentByGM,
+		CampaignID: w.campaign, ID: proxied.ID, Consent: &yes,
 	}); err != nil {
 		t.Fatalf("SetCharacterStandIn: %v", err)
 	}
+	w.account(t, proxied.DiscordUserID)
 	if ok, err := w.st.ActivateSessionStandIn(ctx, w.campaign, session, proxied.ID); err != nil || ok {
 		t.Errorf("activate on the GM's yes for a player with an account = (%v, %v), want (false, nil)", ok, err)
 	}

@@ -251,3 +251,11 @@
   background: var(--surface-inset);
   border-color: var(--border-strong);
 }
+
+/* The pointer to Sharing under the consent switch: a sentence and its jump. */
+.gx-players-panel .gx-standin__sharing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}

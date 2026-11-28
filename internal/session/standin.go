@@ -39,7 +39,9 @@ import (
 var (
 	// ErrCharacterNotInCampaign: the id names no Character of the session's Campaign.
 	ErrCharacterNotInCampaign = errors.New("session: character is not in this campaign")
-	// ErrStandInNoConsent: Stand-in Consent does not hold ([storage.Character.StandInAllowed]).
+	// ErrStandInNoConsent: Stand-in Consent does not hold
+	// ([storage.Character.StandInAllowed]), or the Character is bound to no
+	// Discord user, so there is nobody who could have given it.
 	ErrStandInNoConsent = errors.New("session: the player has not allowed a stand-in")
 	// ErrStandInVoiceless: the GM has set no Stand-in voice on the Character.
 	ErrStandInVoiceless = errors.New("session: the stand-in has no voice")
@@ -47,7 +49,8 @@ var (
 	// is unlinked, or the entry is GM-private. One sentinel for both.
 	ErrStandInNoEntry = errors.New("session: the character has no readable wiki entry")
 	// ErrStandInNameCollision: the Character's name is an everyday word or already
-	// the name or alias of an Agent or of another active Stand-in.
+	// the name or alias of an Agent — in the database or in the live session's
+	// roster, which keeps its session-start names — or of another active Stand-in.
 	ErrStandInNameCollision = errors.New("session: the character's name cannot be used as an address")
 	// ErrStandInNoticeFailed: the channel notice could not be posted, so the
 	// Stand-in was not started. Also what a process with no notifier or no
@@ -101,9 +104,13 @@ const (
 // and only then is the row written — where the store has the last word on
 // consent. A second activation of a live Stand-in changes and announces nothing.
 //
-// Switching off always succeeds for a parsable id: the set, the event and the
-// notice come first, and the row delete is retried by the reconcile watch if it
-// fails.
+// A Character bound to no Discord user is refused as ErrStandInNoConsent: nobody
+// can have consented, and the speaker guard that keeps a Stand-in from answering
+// its own player and unattributed speech hangs on that id.
+//
+// Switching off always succeeds for a parsable id: the set and the event come
+// first — at once, whatever other Stand-in op is in flight — then the row delete
+// (retried by the reconcile watch if it fails) and the notice.
 func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active bool) ([]string, error) {
 	if err := l.revalidate(nil); err != nil {
 		return nil, err
@@ -122,8 +129,9 @@ func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active
 	}
 
 	as := l.as
-	// Held to the end, so two Stand-in ops of this session never interleave. Mute
-	// ops are not blocked: they serialize on pubMu.
+	// Held to the end, so the checks, the notice and the writes of two Stand-in
+	// ops of this session never interleave. A deactivation's roster drop does NOT
+	// wait for it ([Manager.dropStandIn]); mute ops serialize on pubMu.
 	as.standInMu.Lock()
 	defer as.standInMu.Unlock()
 
@@ -144,6 +152,7 @@ func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active
 		held   bool
 		ids    []string
 		others []wirenpc.StandIn
+		live   []string
 	)
 	if err := l.revalidate(func() {
 		_, held = as.standIns[characterID]
@@ -151,14 +160,22 @@ func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active
 		for _, s := range as.standIns {
 			others = append(others, s)
 		}
+		live = as.rosterNames
 	}); err != nil {
 		return nil, err
 	}
+	consented := c.StandInAllowed() && c.DiscordUserID != ""
 	if held {
-		return ids, nil
+		if consented {
+			return ids, nil
+		}
+		// Consent lapsed under a live Stand-in (the player got an account since a
+		// GM-given consent). "Already on" must not vouch for it: withdraw it now
+		// instead of leaving it to the next reconcile tick.
+		l.m.withdrawStandInLocked(as, []uuid.UUID{id}, true)
+		return nil, ErrStandInNoConsent
 	}
-
-	if !c.StandInAllowed() {
+	if !consented {
 		return nil, ErrStandInNoConsent
 	}
 	voice, err := storage.VoiceFromJSON(c.StandInVoice)
@@ -183,7 +200,12 @@ func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active
 	if err != nil {
 		return nil, fmt.Errorf("session: load campaign for stand-in: %w", err)
 	}
-	var taken []string
+	// Taken names are a UNION. The Agent rows are what /say and /direct resolve a
+	// target through; the live roster names are what Address Detection routes on —
+	// a session-start snapshot the rows drift away from on any mid-session rename.
+	// A Stand-in whose name the live Matcher already routes to an NPC would be
+	// announced and never answer, so both must be clear.
+	taken := append([]string(nil), live...)
 	for _, a := range agents {
 		taken = append(taken, a.Name)
 		taken = append(taken, a.Aliases...)
@@ -208,7 +230,10 @@ func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active
 		return nil, ErrStandInNoticeFailed
 	}
 	noticeCtx, cancelNotice := context.WithTimeout(ctx, noticeTimeout)
-	err = l.m.standInNotice.NotifyChannel(noticeCtx, as.tenantID, as.channelID, standin.NoticeOn(c.Name))
+	// The notice names whose consent this is: it must not claim the player allowed
+	// it when the GM did so for a player without an account.
+	notice := standin.NoticeOnFor(c.Name, c.StandInConsentBy == storage.StandInConsentByGM)
+	err = l.m.standInNotice.NotifyChannel(noticeCtx, as.tenantID, as.channelID, notice)
 	cancelNotice()
 	if err != nil {
 		l.m.log.Warn("post stand-in notice", "err", err, "voice_session", as.sessionID, "character", id)
@@ -231,7 +256,11 @@ func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active
 		return nil, ErrStandInNoConsent
 	}
 
-	if err := l.revalidate(func() {
+	// The set write and its event are one step under standInPubMu, so this
+	// activation's event can never be delivered after the event of a deactivation
+	// that dropped the Stand-in again.
+	as.standInPubMu.Lock()
+	err = l.revalidate(func() {
 		as.standIns[characterID] = wirenpc.StandIn{
 			CharacterID:   characterID,
 			Name:          c.Name,
@@ -241,16 +270,22 @@ func (l *LiveSession) SetStandIn(ctx context.Context, characterID string, active
 			ActivatedAt:   time.Now(),
 		}
 		ids = standInIDsLocked(as.standIns)
-	}); err != nil {
-		// The session ended under the activation; its row must not outlive it.
+	})
+	if err == nil {
+		// AFTER the set write: the roster re-reads the view on the event and
+		// ignores the payload.
+		as.bus.Publish(voiceevent.StandInChanged{
+			At: time.Now(), CharacterID: characterID, Name: c.Name, Active: true, Reason: voiceevent.StandInReasonGM,
+		})
+	}
+	as.standInPubMu.Unlock()
+	if err != nil {
+		// The session ended under the activation; its row must not outlive it, and
+		// the notice that is already in the channel is taken back.
 		l.m.deleteStandInRow(as, id)
+		l.m.standInNotify(as, standin.NoticeRetract(c.Name))
 		return nil, err
 	}
-	// AFTER the set write: the roster re-reads the view on the event and ignores
-	// the payload.
-	as.bus.Publish(voiceevent.StandInChanged{
-		At: time.Now(), CharacterID: characterID, Name: c.Name, Active: true, Reason: voiceevent.StandInReasonGM,
-	})
 	return ids, nil
 }
 
@@ -310,45 +345,97 @@ func (m *Manager) StandInCampaign(characterID uuid.UUID) (uuid.UUID, bool) {
 var _ wirenpc.StandInView = (*Manager)(nil)
 
 // deactivateStandIn is the one way a Stand-in steps back, whoever asks: the GM,
-// the player speaking, or the reconcile watch finding its row gone.
+// the player speaking, or the reconcile watch.
+//
+// It runs in two halves. The FAST half ([Manager.dropStandIn]) takes the
+// Stand-in out of the set and publishes the event — the only trigger of the
+// roster drop and the floor cut — without waiting for as.standInMu, so it never
+// queues behind the database or Discord round trips of another Stand-in op. The
+// SLOW half then takes its turn under as.standInMu for the row delete and the
+// notice.
+//
+// still, when non-nil, is asked under Manager.mu whether the Stand-in found is
+// the one the caller meant — a deactivation decided earlier must not take down
+// a Stand-in that was switched back on since.
 func (m *Manager) deactivateStandIn(as *activeSession, id uuid.UUID, reason string, still func(wirenpc.StandIn) bool) {
+	s, dropped := m.dropStandIn(as, id, reason, still)
+
 	as.standInMu.Lock()
 	defer as.standInMu.Unlock()
-	m.deactivateStandInLocked(as, id, reason, still)
-}
-
-// deactivateStandInLocked does the work of [Manager.deactivateStandIn]; the
-// caller holds as.standInMu. still, when non-nil, is asked under Manager.mu
-// whether the Stand-in found is the one the caller meant — a deactivation
-// decided earlier must not take down a Stand-in that was switched back on since.
-//
-// The set and the event go first: the roster drop and the floor cut never wait
-// on the database or on Discord.
-func (m *Manager) deactivateStandInLocked(as *activeSession, id uuid.UUID, reason string, still func(wirenpc.StandIn) bool) {
-	key := id.String()
+	if !dropped {
+		// Nothing to drop a moment ago — but this op may have been queued behind
+		// the activation of this very Character, which has finished by now.
+		s, dropped = m.dropStandIn(as, id, reason, still)
+	}
 	m.mu.Lock()
-	s, existed := as.standIns[key]
-	if existed && still != nil && !still(s) {
-		m.mu.Unlock()
+	_, live := as.standIns[id.String()]
+	m.mu.Unlock()
+	if live {
+		// The Stand-in is on: still() spared it, or it was switched back on while
+		// this op waited its turn. Its row and its "on" notice are that
+		// activation's; deleting the row here would have the reconcile watch
+		// report a withdrawal that never happened.
 		return
 	}
-	delete(as.standIns, key)
-	// A sticky /direct note must not outlive the Stand-in it was whispered to.
-	delete(as.directives, key)
-	m.mu.Unlock()
-
-	if existed {
-		as.bus.Publish(voiceevent.StandInChanged{
-			At: time.Now(), CharacterID: key, Name: s.Name, Active: false, Reason: reason,
-		})
-	}
-	// ALWAYS re-issue the delete, held or not: it heals a row an earlier failed
-	// delete left behind. A withdrawal is the one case where the row is known gone.
-	if reason != voiceevent.StandInReasonWithdrawn {
-		m.deleteStandInRow(as, id)
-	}
-	if existed {
+	// ALWAYS re-issue the delete, dropped or not: it heals a row an earlier failed
+	// delete left behind.
+	m.deleteStandInRow(as, id)
+	if dropped {
 		m.standInNotify(as, standin.NoticeOff(s.Name, reason))
+	}
+}
+
+// dropStandIn is the fast half of a deactivation: the set, the directive and the
+// event, and nothing that waits on I/O. It takes standInPubMu, never standInMu.
+// dropped is false when no Stand-in with that id is active, or still refused it.
+//
+// The set write and the publish are one step under standInPubMu, so the events
+// of two overlapping ops reach the bus in the order of their set writes.
+func (m *Manager) dropStandIn(as *activeSession, id uuid.UUID, reason string, still func(wirenpc.StandIn) bool) (s wirenpc.StandIn, dropped bool) {
+	key := id.String()
+	as.standInPubMu.Lock()
+	defer as.standInPubMu.Unlock()
+
+	m.mu.Lock()
+	s, dropped = as.standIns[key]
+	if dropped && still != nil && !still(s) {
+		dropped = false
+	}
+	if dropped {
+		delete(as.standIns, key)
+		// A sticky /direct note must not outlive the Stand-in it was whispered to.
+		// Only under a Stand-in that existed: the directive set is shared with the
+		// Character NPCs, and a switch-off accepts any parsable id.
+		delete(as.directives, key)
+	}
+	m.mu.Unlock()
+	if !dropped {
+		return wirenpc.StandIn{}, false
+	}
+	as.bus.Publish(voiceevent.StandInChanged{
+		At: time.Now(), CharacterID: key, Name: s.Name, Active: false, Reason: reason,
+	})
+	return s, true
+}
+
+// withdrawStandInLocked steps back Stand-ins the store no longer backs — the row
+// is gone, or consent no longer holds. The caller holds as.standInMu. Every drop
+// and event goes first; only then the notices and, with deleteRows (the consent
+// lapsed but the row is still there), the row deletes.
+func (m *Manager) withdrawStandInLocked(as *activeSession, ids []uuid.UUID, deleteRows bool) {
+	dropped := make([]wirenpc.StandIn, 0, len(ids))
+	for _, id := range ids {
+		if s, ok := m.dropStandIn(as, id, voiceevent.StandInReasonWithdrawn, nil); ok {
+			dropped = append(dropped, s)
+		}
+	}
+	if deleteRows {
+		for _, id := range ids {
+			m.deleteStandInRow(as, id)
+		}
+	}
+	for _, s := range dropped {
+		m.standInNotify(as, standin.NoticeOff(s.Name, voiceevent.StandInReasonWithdrawn))
 	}
 }
 
@@ -408,30 +495,9 @@ func (m *Manager) startStandInWatch(ctx context.Context, as *activeSession) (sto
 
 // standInHeard steps a Stand-in back when the player it stands in for speaks:
 // they are here after all. It runs on the STT publisher's goroutine, so it only
-// reads the set and hands the work off.
-//
-// Two finals do not count. One whose speech ended before the Stand-in was
-// switched on is a late transcript of the player saying goodbye. One with no
-// word in it is noise the recogniser turned into punctuation.
+// reads the set ([Manager.standInsHeard]) and hands the work off.
 func (m *Manager) standInHeard(as *activeSession, e voiceevent.STTFinal) {
-	if e.SpeakerID == "" || !hasWord(e.Text) {
-		return
-	}
-	spokeAt := e.SpeechEndAt
-	if spokeAt.IsZero() {
-		spokeAt = e.At
-	}
-	heard := func(s wirenpc.StandIn) bool {
-		return s.DiscordUserID == e.SpeakerID && spokeAt.After(s.ActivatedAt)
-	}
-	var ids []string
-	m.mu.Lock()
-	for id, s := range as.standIns {
-		if heard(s) {
-			ids = append(ids, id)
-		}
-	}
-	m.mu.Unlock()
+	ids, heard := m.standInsHeard(as, e)
 	for _, id := range ids {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
@@ -439,6 +505,35 @@ func (m *Manager) standInHeard(as *activeSession, e voiceevent.STTFinal) {
 		}
 		go m.deactivateStandIn(as, parsed, voiceevent.StandInReasonPlayerSpoke, heard)
 	}
+}
+
+// standInsHeard decides which active Stand-ins the final e steps back, and
+// returns the predicate that decided it — the deactivation re-asks it, so a
+// Stand-in switched back on in the meantime is left alone.
+//
+// Two finals do not count. One whose speech ended before the Stand-in was
+// switched on is a late transcript of the player saying goodbye. One with no
+// word in it is noise the recogniser turned into punctuation.
+func (m *Manager) standInsHeard(as *activeSession, e voiceevent.STTFinal) (ids []string, heard func(wirenpc.StandIn) bool) {
+	if e.SpeakerID == "" || !hasWord(e.Text) {
+		return nil, nil
+	}
+	spokeAt := e.SpeechEndAt
+	if spokeAt.IsZero() {
+		spokeAt = e.At
+	}
+	heard = func(s wirenpc.StandIn) bool {
+		return s.DiscordUserID == e.SpeakerID && spokeAt.After(s.ActivatedAt)
+	}
+	m.mu.Lock()
+	for id, s := range as.standIns {
+		if heard(s) {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	sort.Strings(ids)
+	return ids, heard
 }
 
 // hasWord reports whether text carries at least one letter or digit.
@@ -451,10 +546,14 @@ func hasWord(text string) bool {
 	return false
 }
 
-// reconcileStandIns brings the session's set in line with its rows. A Stand-in
-// whose row is gone was withdrawn and steps back; a row no Stand-in holds is the
-// leftover of a failed delete and is removed. A failed read changes nothing —
-// the Stand-in stays live until the next tick that can read.
+// reconcileStandIns brings the session's set in line with the store. A Stand-in
+// whose row is gone was withdrawn and steps back. So does one whose consent no
+// longer holds although its row is still there: GM-given consent stops counting
+// the moment the player gets an account (ADR-0066), and nothing on that path
+// touches the Stand-in rows — so the consent rule is re-read here, for the
+// Stand-ins that are live. A row no Stand-in holds is the leftover of a failed
+// delete and is removed. A failed read changes nothing — the Stand-in stays live
+// until the next tick that can read.
 //
 // It reads only while the session holds a Stand-in or owes a delete, so a
 // session that never used the feature costs no query.
@@ -466,6 +565,9 @@ func (m *Manager) reconcileStandIns(ctx context.Context, as *activeSession) {
 		return
 	}
 
+	// Held across the reads: an activation writes its row before its set entry,
+	// so a pass that interleaved with one would take that row for a leftover. No
+	// deactivation's roster drop waits on this lock.
 	as.standInMu.Lock()
 	defer as.standInMu.Unlock()
 
@@ -491,19 +593,53 @@ func (m *Manager) reconcileStandIns(ctx context.Context, as *activeSession) {
 	}
 	m.mu.Unlock()
 
+	var gone, backed []uuid.UUID
 	for id := range held {
-		if _, ok := inStore[id]; ok {
-			continue
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			continue // unreachable: only parsed ids enter the set
 		}
-		if parsed, err := uuid.Parse(id); err == nil {
-			m.deactivateStandInLocked(as, parsed, voiceevent.StandInReasonWithdrawn, nil)
+		if _, ok := inStore[id]; ok {
+			backed = append(backed, parsed)
+		} else {
+			gone = append(gone, parsed)
 		}
 	}
+	// The row is known gone: nothing to delete.
+	m.withdrawStandInLocked(as, gone, false)
+
+	var lapsed []uuid.UUID
+	for _, id := range backed {
+		if m.standInConsentLapsed(ctx, as, id) {
+			lapsed = append(lapsed, id)
+		}
+	}
+	m.withdrawStandInLocked(as, lapsed, true)
+
 	for _, id := range rows {
 		if _, ok := held[id.String()]; !ok {
 			m.deleteStandInRow(as, id)
 		}
 	}
+}
+
+// standInConsentLapsed reports whether the consent behind a live Stand-in is
+// known to be gone: the Character no longer exists, or
+// [storage.Character.StandInAllowed] is false. A failed read is not a lapse.
+func (m *Manager) standInConsentLapsed(ctx context.Context, as *activeSession, id uuid.UUID) bool {
+	readCtx, cancel := context.WithTimeout(ctx, standInWriteTimeout)
+	defer cancel()
+	c, err := m.standIns.GetCharacter(readCtx, as.campaignID, id)
+	if errors.Is(err, storage.ErrNotFound) {
+		return true
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			m.log.Warn("reconcile stand-ins: read character", "err", err, "voice_session", as.sessionID, "character", id)
+		}
+		return false
+	}
+	return !c.StandInAllowed()
 }
 
 // standInIDsLocked returns the active Stand-in Character ids as a sorted slice.

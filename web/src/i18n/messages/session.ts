@@ -256,6 +256,8 @@ export const en = {
   "session.standinNoConsent": "No consent",
   "session.standinNoVoice": "No voice",
   "session.standinNoEntry": "No wiki entry",
+  "session.standinEntryPrivate": "Wiki entry is GM-only",
+  "session.standinUnbound": "Not bound to a player",
   "session.standinFix": "{reason} — set up in Players",
   "session.standinConfirmTitle": "Let an AI stand-in speak for {name}?",
   "session.standinConfirmDesc": "Everyone in the voice channel's chat will see this notice:",
@@ -266,9 +268,10 @@ export const en = {
   "session.standinErrNoConsent":
     "{name}'s player has not allowed a stand-in. They decide that under “My character”.",
   "session.standinErrVoiceless": "{name} has no stand-in voice. Pick one in Players.",
-  "session.standinErrNoEntry": "{name} has no wiki entry. Link or create one in Players.",
+  "session.standinErrNoEntry":
+    "{name} has no wiki entry a stand-in can read. Link or create one in Players, and make sure it isn't GM-only.",
   "session.standinErrNameCollision":
-    "“{name}” can't be used to call a stand-in: it is an everyday word or an NPC's name. Rename the character or the NPC.",
+    "“{name}” can't be used to call a stand-in: it is an everyday word or an NPC's name. Rename the character — renaming the NPC only takes effect from the next session.",
   "session.standinErrNoticeFailed":
     "The notice could not be posted in the voice channel's chat, so the stand-in stays off. Check that the bot may write there, then try again.",
   "session.standinErrUnconfirmed": "The stand-in change was not confirmed. Try again.",
@@ -597,6 +600,8 @@ export const de: Record<keyof typeof en, string> = {
   "session.standinNoConsent": "Keine Einwilligung",
   "session.standinNoVoice": "Keine Stimme",
   "session.standinNoEntry": "Kein Wiki-Eintrag",
+  "session.standinEntryPrivate": "Wiki-Eintrag ist nur für GM",
+  "session.standinUnbound": "Keiner Person zugeordnet",
   "session.standinFix": "{reason} — unter Spieler einrichten",
   "session.standinConfirmTitle": "Eine KI-Vertretung für {name} sprechen lassen?",
   "session.standinConfirmDesc": "Alle im Chat des Sprachkanals sehen diesen Hinweis:",
@@ -608,9 +613,9 @@ export const de: Record<keyof typeof en, string> = {
     "Der Spieler von {name} hat keine Vertretung erlaubt. Das entscheidet er unter „Mein Charakter“.",
   "session.standinErrVoiceless": "{name} hat keine Vertretungsstimme. Wähle eine unter Spieler.",
   "session.standinErrNoEntry":
-    "{name} hat keinen Wiki-Eintrag. Verknüpfe oder erstelle einen unter Spieler.",
+    "{name} hat keinen Wiki-Eintrag, den eine Vertretung lesen kann. Verknüpfe oder erstelle einen unter Spieler und stelle sicher, dass er nicht nur für GM ist.",
   "session.standinErrNameCollision":
-    "Mit „{name}“ lässt sich keine Vertretung ansprechen: Es ist ein Alltagswort oder der Name eines NPCs. Benenne den Charakter oder den NPC um.",
+    "Mit „{name}“ lässt sich keine Vertretung ansprechen: Es ist ein Alltagswort oder der Name eines NPCs. Benenne den Charakter um – den NPC umzubenennen wirkt erst ab der nächsten Sitzung.",
   "session.standinErrNoticeFailed":
     "Der Hinweis konnte nicht im Chat des Sprachkanals gepostet werden, deshalb bleibt die Vertretung aus. Prüfe, ob der Bot dort schreiben darf, und versuche es erneut.",
   "session.standinErrUnconfirmed": "Die Änderung der Vertretung wurde nicht bestätigt. Versuche es erneut.",

@@ -67,13 +67,13 @@ func TestPGRoundTrip_V4StandInSurvivesRealConstraints(t *testing.T) {
 	if !frodo.NodeID.Valid {
 		t.Fatal("seed: Frodo has no Character Node")
 	}
-	if _, err := src.SetCharacterProfile(ctx, srcCID, frodo.ID, "Carries more than he says."); err != nil {
+	if _, err := src.SetCharacterProfile(ctx, srcCID, frodo.ID, "Carries more than he says.", ""); err != nil {
 		t.Fatalf("SetCharacterProfile: %v", err)
 	}
 	voice := json.RawMessage(seamVoiceJSON(t, "elevenlabs", "frodo-voice"))
 	on := true
 	if _, err := src.SetCharacterStandIn(ctx, storage.CharacterStandInUpdate{
-		CampaignID: srcCID, ID: frodo.ID, Voice: &voice, Consent: &on, ConsentBy: storage.StandInConsentByGM,
+		CampaignID: srcCID, ID: frodo.ID, Voice: &voice, Consent: &on,
 	}); err != nil {
 		t.Fatalf("SetCharacterStandIn: %v", err)
 	}
@@ -281,5 +281,153 @@ func TestPGImport_UnlinkableNodeRefRollsBack(t *testing.T) {
 		if _, err := st.FindCampaignByName(ctx, tid, name); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("%s: the failed import left a campaign behind: %v", name, err)
 		}
+	}
+}
+
+// TestPGRoundTrip_V4TwinsShareOneEmptyEntry: two Characters of one name, the
+// first linked to the (still empty) entry and the second unlinked — the state
+// storage's own create rule produces. The export must import again WHATEVER
+// order the two Characters are listed in (the source lists by name, then by a
+// random id): the entry stays with the Character that names it. This is the
+// real create rule and the real UNIQUE link, which a fake only imitates.
+func TestPGRoundTrip_V4TwinsShareOneEmptyEntry(t *testing.T) {
+	ctx := context.Background()
+	src, srcCID, _ := seededCampaign(t)
+	const first, second = "700000000000000001", "700000000000000002"
+	for _, snowflake := range []string{first, second} {
+		if _, err := src.CreateCharacter(ctx, storage.NewCharacter{CampaignID: srcCID, Name: "Twin", DiscordUserID: snowflake}); err != nil {
+			t.Fatalf("CreateCharacter: %v", err)
+		}
+	}
+	b, err := bundle.Export(ctx, bundle.PGStore{Store: src}, srcCID, bundle.ExportOptions{})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	var twins []int
+	for i, c := range b.Campaign.Characters {
+		if c.Name == "Twin" {
+			twins = append(twins, i)
+		}
+	}
+	if len(twins) != 2 {
+		t.Fatalf("exported %d Twins, want 2", len(twins))
+	}
+	refs := 0
+	for _, i := range twins {
+		if b.Campaign.Characters[i].NodeID != "" {
+			refs++
+		}
+	}
+	if refs != 1 {
+		t.Fatalf("seed: %d of the twins name an entry, want exactly 1 (one linked, one unlinked)", refs)
+	}
+
+	for _, order := range []string{"as exported", "swapped"} {
+		t.Run(order, func(t *testing.T) {
+			if order == "swapped" {
+				cs := b.Campaign.Characters
+				cs[twins[0]], cs[twins[1]] = cs[twins[1]], cs[twins[0]]
+			}
+			dst, tid := freshTenant(t)
+			res, err := bundle.Import(ctx, bundle.PGStore{Store: dst}, tid, b)
+			if err != nil {
+				t.Fatalf("Import of the campaign's own export: %v", err)
+			}
+			entries := pgNodesNamed(t, dst, res.CampaignID, "Twin")
+			if len(entries) != 1 {
+				t.Fatalf("entries named Twin = %d, want exactly 1", len(entries))
+			}
+			chars, err := dst.ListCharacters(ctx, res.CampaignID)
+			if err != nil {
+				t.Fatalf("ListCharacters: %v", err)
+			}
+			for _, c := range chars {
+				if c.Name != "Twin" {
+					continue
+				}
+				// The source's linked twin is the first-created one.
+				if want := c.DiscordUserID == first; c.NodeID.Valid != want {
+					t.Errorf("Twin of %s linked = %v, want %v (as in the source)", c.DiscordUserID, c.NodeID.Valid, want)
+				}
+			}
+		})
+	}
+}
+
+// TestPGRoundTrip_V4JournalStaysWithItsCharacterAfterRebind: Frodo's Journal
+// Entry was written while P1 played him. The GM then hands Frodo to P2 and
+// gives P1 a new Character, Merry. In the source the entry is Frodo's, hidden
+// from P2 by its speaker snapshot, and Merry has none. The round trip must
+// keep exactly that — not hand Frodo's "where you left off" to Merry.
+func TestPGRoundTrip_V4JournalStaysWithItsCharacterAfterRebind(t *testing.T) {
+	ctx := context.Background()
+	src, srcCID, _ := seededCampaign(t)
+	frodo := pgCharacterNamed(t, src, srcCID, "Frodo")
+	p1 := frodo.DiscordUserID
+	const p2 = "700000000000000009"
+
+	started := time.Date(2026, 11, 20, 19, 0, 0, 0, time.UTC)
+	ended := started.Add(3 * time.Hour)
+	sid, err := src.ImportVoiceSession(ctx, storage.VoiceSession{
+		CampaignID: srcCID, StartedAt: started, EndedAt: &ended, Status: storage.VoiceSessionEnded,
+	})
+	if err != nil {
+		t.Fatalf("ImportVoiceSession: %v", err)
+	}
+	if inserted, err := src.RecordCharacterJournal(ctx, storage.NewCharacterJournal{
+		CampaignID: srcCID, CharacterID: frodo.ID, VoiceSessionID: sid, DiscordUserID: p1,
+		WasAt: "Weathertop", CreatedAt: ended.Add(5 * time.Minute),
+	}, nil); err != nil || !inserted {
+		t.Fatalf("RecordCharacterJournal: inserted=%v err=%v", inserted, err)
+	}
+	if _, err := src.UpdateCharacter(ctx, storage.CharacterUpdate{
+		ID: frodo.ID, CampaignID: srcCID, Name: frodo.Name, Aliases: frodo.Aliases, DiscordUserID: p2,
+	}); err != nil {
+		t.Fatalf("UpdateCharacter (rebind): %v", err)
+	}
+	if _, err := src.CreateCharacter(ctx, storage.NewCharacter{CampaignID: srcCID, Name: "Merry", DiscordUserID: p1}); err != nil {
+		t.Fatalf("CreateCharacter(Merry): %v", err)
+	}
+
+	b, err := bundle.Export(ctx, bundle.PGStore{Store: src}, srcCID, bundle.ExportOptions{IncludeHistory: true})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	dst, tid := freshTenant(t)
+	res, err := bundle.Import(ctx, bundle.PGStore{Store: dst}, tid, b)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if res.JournalEntries != 1 || res.DroppedJournalEntries != 0 {
+		t.Errorf("journal counts = %d imported / %d dropped, want 1/0", res.JournalEntries, res.DroppedJournalEntries)
+	}
+	journal := func(st *storage.Store, campaignID uuid.UUID, name, speaker string) []storage.CharacterJournalEntry {
+		t.Helper()
+		c := pgCharacterNamed(t, st, campaignID, name)
+		entries, err := st.ListCharacterJournal(ctx, campaignID, c.ID, speaker, 10)
+		if err != nil {
+			t.Fatalf("ListCharacterJournal(%s): %v", name, err)
+		}
+		return entries
+	}
+	// Per Character, the destination reads exactly as the source does: the GM's
+	// all-snapshots read (""), and each current player's own read.
+	for _, q := range []struct{ name, speaker string }{
+		{"Frodo", ""}, {"Frodo", p2}, {"Merry", ""}, {"Merry", p1},
+	} {
+		want, got := journal(src, srcCID, q.name, q.speaker), journal(dst, res.CampaignID, q.name, q.speaker)
+		if len(got) != len(want) {
+			t.Errorf("%s's journal as %q: %d entries in the destination, %d in the source", q.name, q.speaker, len(got), len(want))
+			continue
+		}
+		for i := range want {
+			if got[i].WasAt != want[i].WasAt || got[i].DiscordUserID != want[i].DiscordUserID {
+				t.Errorf("%s's journal as %q [%d] = (%q by %s), want (%q by %s)", q.name, q.speaker, i,
+					got[i].WasAt, got[i].DiscordUserID, want[i].WasAt, want[i].DiscordUserID)
+			}
+		}
+	}
+	if got := journal(dst, res.CampaignID, "Frodo", ""); len(got) != 1 || got[0].DiscordUserID != p1 {
+		t.Errorf("Frodo's journal in the destination = %+v, want the one entry with P1's snapshot", got)
 	}
 }

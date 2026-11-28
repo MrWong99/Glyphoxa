@@ -182,7 +182,9 @@ func standInRefusalReply(err error) (reply string, ok bool) {
 	case errors.Is(err, session.ErrStandInNoEntry):
 		return "That character has no wiki entry a stand-in can read. Link or create one in Players in the web app, and make sure it isn't GM-private.", true
 	case errors.Is(err, session.ErrStandInNameCollision):
-		return "That character's name can't be used to call a stand-in: it is an everyday word, or an NPC or another stand-in already answers to it. Rename one of them, then try again.", true
+		// Renaming the NPC is NOT the remedy to offer: the running session keeps the
+		// names its NPCs started with, so that only helps from the next session on.
+		return "That character's name can't be used to call a stand-in: it is an everyday word, or an NPC or another stand-in already answers to it. Rename the character under Players in the web app, then try again. Renaming the NPC instead only takes effect in the next session.", true
 	case errors.Is(err, session.ErrStandInNoticeFailed):
 		return "The notice couldn't be posted in the voice channel's chat, so the stand-in stays off. Check that the bot may write there, then try again.", true
 	}

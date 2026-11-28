@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -280,6 +281,12 @@ type activeSession struct {
 	// watch keeps reading until the row is gone even with no Stand-in left.
 	// Guarded by Manager.mu.
 	standInStale bool
+	// rosterNames are the routing names (names and aliases) of the Agents the
+	// voice loop's Matcher holds, as the loop reported them when it loaded its
+	// roster ([wirenpc.Config.OnRosterLoaded]). nil until then. The roster is a
+	// session-start snapshot, so these — not the Agent rows — are what a Stand-in's
+	// name must not collide with on the voice plane. Guarded by Manager.mu.
+	rosterNames []string
 	// stopStandInWatch ends the session's Stand-in watch (the STTFinal
 	// subscription and the reconcile ticker). Set in Start before the loop
 	// launches; runLoop calls it once the loop returns.
@@ -319,12 +326,21 @@ type activeSession struct {
 	// drops Manager.mu, publishes while still holding pubMu, then drops pubMu.
 	pubMu sync.Mutex
 
-	// standInMu serializes the Stand-in ops of THIS session — an activation holds
-	// it from its checks through the notice to the event, a deactivation and a
-	// reconcile pass likewise — so the set, the rows and the events never
-	// interleave. Independent of pubMu (a notice post must not hold up a mute) and
-	// ordered BEFORE Manager.mu, which is only ever taken briefly inside it.
+	// standInMu serializes the SLOW work of THIS session's Stand-in ops — an
+	// activation holds it from its checks through the notice to the event, a
+	// reconcile pass across its reads, a deactivation across its row delete and
+	// notice — so rows and notices never interleave. It is held across database
+	// and Discord round trips, which is why a deactivation's roster drop does not
+	// wait for it: that part runs under standInPubMu alone. Independent of pubMu
+	// (a notice post must not hold up a mute). Ordered BEFORE standInPubMu and
+	// Manager.mu.
 	standInMu sync.Mutex
+	// standInPubMu makes one Stand-in set write and its StandInChanged publish a
+	// single step (the pubMu pattern, #211), so two overlapping ops can never
+	// publish their events in the reverse order of their set writes. Held only
+	// across the in-process publish, never across I/O. Ordered AFTER standInMu
+	// and BEFORE Manager.mu.
+	standInPubMu sync.Mutex
 }
 
 // spendHardReason is the end_reason a hard-cap-ended session records: an 'ended'
@@ -980,6 +996,13 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	// store withdrawing a row. Subscribed HERE, before the loop launches, so no
 	// transcript of the session can precede the watch; runLoop stops it.
 	as.stopStandInWatch = m.startStandInWatch(runCtx, as)
+	// Learn the names the loop's Matcher holds (ADR-0066 name rail): the loop
+	// loads its roster after this returns and reports it once.
+	cfg.OnRosterLoaded = func(names []string) {
+		m.mu.Lock()
+		as.rosterNames = slices.Clone(names)
+		m.mu.Unlock()
+	}
 	go m.runLoop(runCtx, as, cfg)
 	m.mu.Unlock()
 	return vs, nil

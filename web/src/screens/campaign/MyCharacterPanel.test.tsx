@@ -183,6 +183,28 @@ describe("MyCharacterPanel save", () => {
     await waitFor(() => expect(hasUnsavedEdits()).toBe(false));
   });
 
+  it("is clean after saving an alias that was typed but not entered", async () => {
+    const { saves } = renderPanel();
+    await screen.findByLabelText("Character name");
+    fireEvent.change(screen.getByLabelText("Aliases"), { target: { value: "Kiri" } });
+    expect(hasUnsavedEdits()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saves).toEqual([{ name: "Kira", aliases: ["the Bold", "Kiri"], profile: "Speaks softly." }]));
+    await waitFor(() => expect(hasUnsavedEdits()).toBe(false));
+    // The alias is a chip now, not also text still sitting in the box.
+    expect(screen.getByLabelText("Aliases")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("is clean after saving a name with stray spaces: the form takes the stored name", async () => {
+    const { saves } = renderPanel();
+    fireEvent.change(await screen.findByLabelText("Character name"), { target: { value: "Kira Vance " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    await waitFor(() => expect(hasUnsavedEdits()).toBe(false));
+    expect(screen.getByLabelText("Character name")).toHaveValue("Kira Vance");
+  });
+
   it("will not send a profile over the limit", async () => {
     const { saves } = renderPanel();
     await screen.findByLabelText("Character name");
@@ -265,6 +287,24 @@ describe("MyCharacterPanel stand-in consent", () => {
     fireEvent.click(consentSwitch());
     await waitFor(() => expect(consents).toEqual([true]));
     await waitFor(() => expect(consentSwitch()).toBeChecked());
+  });
+});
+
+describe("MyCharacterPanel: declining consent the GM gave", () => {
+  it("lets the player say no outright, which the off-reading switch cannot send", async () => {
+    const { consents } = renderPanel({ character: { standinConsent: true, standinConsentBy: "gm" } });
+    await screen.findByLabelText("Character name");
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(consents).toEqual([false]));
+    // The GM's yes is gone: nothing left to decline.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Decline" })).toBeNull());
+    expect(screen.queryByText(/Your GM switched this on for you/)).toBeNull();
+  });
+
+  it("offers no decline for consent that is the player's own, or off", async () => {
+    renderPanel({ character: { standinConsent: true, standinConsentBy: "player" } });
+    await screen.findByLabelText("Character name");
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
   });
 });
 

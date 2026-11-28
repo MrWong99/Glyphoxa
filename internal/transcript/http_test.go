@@ -330,3 +330,67 @@ func TestSnapshotIdle(t *testing.T) {
 		t.Fatalf("idle snapshot = %+v", v)
 	}
 }
+
+// TestSSE_FreshAttachSkipsStandInHistory (ADR-0066): a "standin" frame is an
+// announcement the client toasts. A fresh attach — no Last-Event-ID — gets the
+// buffered transcript but not old stand-in announcements (the current set is
+// GetSession's), while a reconnect still gets the ones it missed.
+func TestSSE_FreshAttachSkipsStandInHistory(t *testing.T) {
+	bus := voiceevent.NewBus()
+	fs := &fakeSessions{id: uuid.New(), active: true}
+	relay := transcript.NewRelay(fwd(t, bus, fs), fs, nil, nil)
+	srv := httptest.NewServer(mux(relay))
+	defer srv.Close()
+	id := fs.id.String()
+
+	bus.Publish(voiceevent.STTFinal{At: time.Now(), Text: "first", TurnID: "t1"})
+	bus.Publish(voiceevent.StandInChanged{At: time.Now(), CharacterID: "c1", Name: "Kira", Active: true, Reason: voiceevent.StandInReasonGM})
+	bus.Publish(voiceevent.StandInChanged{At: time.Now(), CharacterID: "c1", Name: "Kira", Active: false, Reason: voiceevent.StandInReasonPlayerSpoke})
+	bus.Publish(voiceevent.STTFinal{At: time.Now(), Text: "second", TurnID: "t2"})
+	frames := relay.Frames(id, 0)
+
+	next := func(ch <-chan sseFrame) sseFrame {
+		t.Helper()
+		select {
+		case f, ok := <-ch:
+			if !ok {
+				t.Fatal("stream ended")
+			}
+			return f
+		case <-time.After(2 * time.Second):
+			t.Fatal("no frame within 2s")
+		}
+		return sseFrame{}
+	}
+
+	// Fresh attach: both lines, no stand-in history; a LIVE stand-in frame arrives.
+	ch, stop := connect(t, srv.URL, id, 0)
+	var events []string
+	for range len(frames) - 2 {
+		events = append(events, next(ch).event)
+	}
+	bus.Publish(voiceevent.StandInChanged{At: time.Now(), CharacterID: "c1", Name: "Kira", Active: true, Reason: voiceevent.StandInReasonGM})
+	live := next(ch)
+	stop()
+	for _, e := range events {
+		if e == "standin" {
+			t.Errorf("a fresh attach replayed a stand-in announcement: %v", events)
+		}
+	}
+	if live.event != "standin" {
+		t.Errorf("the first frame after the replay = %q, want the live stand-in frame", live.event)
+	}
+
+	// Reconnect from the first frame: the missed announcements are replayed.
+	ch2, stop2 := connect(t, srv.URL, id, frames[0].Seq)
+	defer stop2()
+	seen := 0
+	for range len(frames) {
+		if next(ch2).event == "standin" {
+			seen++
+		}
+	}
+	if seen != 3 {
+		t.Errorf("a reconnect replayed %d stand-in frames, want all 3 it missed", seen)
+	}
+}
