@@ -54,10 +54,12 @@ func TestDroppedSecretStart(t *testing.T) {
 		t.Errorf("start tag missing from the tree: Markdown %q, Secrets %q", r.Markdown, r.Secrets)
 	}
 	// A section inside <select> is an element to this parser, as it is to a
-	// browser with customizable <select>; its text is dropped with the
-	// select's, and what follows the select is outside it for both.
+	// browser with customizable <select>, and none to a parser before that.
+	// Behind a select the two are not known to stand in the same place, so a
+	// secret that starts there is secret to the end of the text; see
+	// TestSelectNearSecret.
 	r = FromHTML(`<p>pub</p><select><section class="secret">GM<input>after`, Options{})
-	if r.Markdown != "pub\n\nafter" || len(r.Secrets) != 0 {
+	if r.Markdown != "pub" || len(r.Secrets) != 1 || r.Secrets[0] != "GMafter" {
 		t.Errorf("section in a select: Markdown %q, Secrets %q", r.Markdown, r.Secrets)
 	}
 }

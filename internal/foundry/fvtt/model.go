@@ -6,7 +6,10 @@
 // Glyphoxa.
 package fvtt
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // Ownership levels (CONST.DOCUMENT_OWNERSHIP_LEVELS).
 const (
@@ -322,6 +325,18 @@ type Note struct {
 //
 // The error is [ErrNoDocuments] or [ErrTooLarge]; anything else that is wrong
 // with a file makes that file ignored, not the upload fail.
+//
+// Read cannot be stopped; [ReadContext] can.
 func Read(files []File) (*World, error) {
-	return readWith(files, defaultLimits())
+	return ReadContext(context.Background(), files)
+}
+
+// ReadContext is [Read] under a context. It consults ctx between the files
+// of the upload, the entries of an archive and the documents, lines and keys
+// of a database, and inside every step that can take long, so that it
+// returns within some tens of milliseconds of ctx ending. Its error then
+// wraps ctx.Err(): errors.Is finds [context.DeadlineExceeded] or
+// [context.Canceled] in it. A Read that ended that way has no World.
+func ReadContext(ctx context.Context, files []File) (*World, error) {
+	return readWithContext(ctx, files, defaultLimits())
 }

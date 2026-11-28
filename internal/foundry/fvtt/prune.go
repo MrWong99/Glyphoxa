@@ -488,15 +488,25 @@ func (p *pruner) jsonWhole(d []byte) any {
 // makes a mapping, a key and a value). Prose is full of commas and colons
 // too, so this overestimates text; the cap it is held against allows for
 // that.
+//
+// A comment makes no node, but yaml.v3 pays for one like for five (some 900
+// bytes, against 170 for a node), so each "#" counts as six nodes: every
+// comment starts with one. That overestimates too — a colour or a character
+// reference in a text is no comment — and by little, because the YAML
+// Foundry's tools write has no comments at all. The estimate is not what
+// keeps a parse affordable, the cap on a document's size is; it only keeps
+// the cheap majority of documents from being held to the worst one's price.
 func yamlNodeEstimate(data []byte) int {
 	n := 0
 	for _, c := range data {
 		switch c {
 		case ':', '-', '?', ',', '[', '{', '*':
-			n++
+			n += 3
+		case '#':
+			n += 6
 		}
 	}
-	return 2 + 3*n
+	return 2 + n
 }
 
 // yamlAliasHops bounds a chain of aliases to aliases.

@@ -72,9 +72,10 @@ type Result struct {
 	// to the cut, and a secret block open at the cut is secret to its end.
 	Truncated bool
 	// Work is how much the conversion did, in units that cost about the same
-	// each (a few nanoseconds; between two and sixteen where it was
-	// measured): WorkBase for the conversion itself, one for every byte of
-	// source read, WorkPerTag for every tag and every enricher in it and
+	// each (a few nanoseconds; at most seventeen where it was measured, see
+	// TestTimePerWorkUnit): WorkBase for the conversion itself, one for every byte of
+	// source read, WorkPerTag for every tag and every enricher in it,
+	// WorkPerAttr for every attribute of a tag, and
 	// more for a tag inside many open elements, one for every byte of output
 	// made, and one for every character a pass over a finished line looked
 	// at. It depends on the source and the options
@@ -95,6 +96,10 @@ const (
 	// tag costs a parser about as much as thirty characters of text, and so
 	// does reading an enricher.
 	WorkPerTag = 32
+	// WorkPerAttr is what an attribute of a tag adds beyond its bytes: the
+	// tokenizer and the parser make two strings and a record of each, which
+	// costs them as much as a dozen characters of text and more.
+	WorkPerAttr = 16
 	// MaxWorkPerByte bounds Result.Work: no text makes a conversion do more
 	// work than this for each byte of its source and each byte it writes
 	// (links are what makes a text write more than it holds: a name or an
@@ -143,54 +148,96 @@ func FromHTML(src string, opts Options) Result {
 	}
 	c.work += WorkPerTag * strings.Count(src, "<")
 	var markdown string
-	if sv := surveyHTML(src); sv.deep {
+	sv := surveyHTML(src)
+	c.work += WorkPerAttr * sv.attrs
+	if sv.deep {
 		markdown = c.fromTokens(src, false)
 	} else {
 		c.work += workPerLevel * sv.walk
-		markdown = c.treeHTML(src, sv.secrets, 0)
+		markdown = c.surveyed(src, sv)
 	}
 	return c.result(markdown)
 }
 
-// treeHTML converts src through the parser. secrets are the offsets of the
-// start tags of unrevealed secret blocks as the tokenizer alone reads them
-// (see surveyHTML). The parser has to have made an element of every one of
-// them: where it dropped one, another parser may not have, and nothing says
-// where that one would end the block. So the text from the first such tag on
-// is secret as a whole, and only what stands before it is converted as a
-// tree.
+// surveyed converts src through the parser as far as the survey lets the
+// tree be trusted, and reads the rest as secret.
+func (c *conv) surveyed(src string, sv survey) string {
+	end := len(src)
+	if sv.hasCut {
+		end = sv.cut
+	}
+	markdown, done := c.tree(src[:end], sv.secrets, sv.selects, sv.hasCut, 0)
+	if done < len(src) {
+		c.fromTokens(src[done:], true)
+	}
+	return markdown
+}
+
+// treeHTML converts src through the parser, with the start tags of secrets
+// at the offsets given checked as in tree, and what the tree is not trusted
+// with read as secret.
 func (c *conv) treeHTML(src string, secrets []int, attempt int) string {
-	parsed, mark := src, ""
-	if len(secrets) > 0 {
-		mark = markName()
-		parsed = markSecrets(src, secrets, mark)
+	markdown, done := c.tree(src, secrets, nil, false, attempt)
+	if done < len(src) {
+		c.fromTokens(src[done:], true)
+	}
+	return markdown
+}
+
+// tree converts src through the parser and returns the Markdown of as much
+// of it as the tree can be trusted with, and how much that is. secrets and
+// selects are the offsets of the start tags of unrevealed secret blocks and
+// of <select> elements as the tokenizer alone reads them (see surveyHTML),
+// and beyond says that src is the front of a longer text with a secret in
+// what follows. The parser has to have made an element of every secret's
+// start tag: where it dropped one, another parser may not have, and nothing
+// says where that one would end the block. And a select must not stand where
+// a secret may be open. So from the first tag that fails this (see inspect)
+// the text is secret as a whole, which is the caller's to read, and only
+// what stands before it is converted as a tree.
+func (c *conv) tree(src string, secrets, selects []int, beyond bool, attempt int) (string, int) {
+	marks := mergeMarks(secrets, selects)
+	parsed, name := src, ""
+	if len(marks) > 0 {
+		name = markName()
+		parsed = markTags(src, marks, name)
 	}
 	// The body context makes the parser accept a fragment and a whole document
 	// alike. It refuses input nested deeper than 512 open elements; such input
 	// still yields its text through the tokenizer.
 	nodes, err := html.ParseFragment(strings.NewReader(parsed), &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body})
 	if err != nil {
-		return c.fromTokens(src, false)
+		return c.fromTokens(src, false), len(src)
 	}
-	if k := firstUnmarked(nodes, mark, len(secrets)); k >= 0 {
+	if cut := c.inspect(nodes, name, marks, beyond); cut >= 0 {
 		if attempt >= 2 {
 			// Cutting the text changes nothing about the tags before the
 			// cut, so this is not expected to happen; if it does, the
-			// first secret's start is the one cut that needs no tree.
-			k = 0
+			// first secret's start is the one cut that leaves no secret
+			// to check.
+			if cut = 0; len(secrets) > 0 {
+				cut = secrets[0]
+			}
 		}
-		cut := secrets[k]
+		if cut == 0 {
+			return "", 0
+		}
 		c.work += cut
-		markdown := c.treeHTML(src[:cut], secrets[:k], attempt+1)
-		c.fromTokens(src[cut:], true)
-		return markdown
+		before := func(offs []int) []int {
+			n := 0
+			for n < len(offs) && offs[n] < cut {
+				n++
+			}
+			return offs[:n]
+		}
+		return c.tree(src[:cut], before(secrets), before(selects), true, attempt+1)
 	}
 	f := &flow{}
 	for _, n := range nodes {
 		c.blockNode(n, f, 0, 0)
 	}
 	c.flush(f)
-	return finish(joinBlocks(f.out))
+	return finish(joinBlocks(f.out)), len(src)
 }
 
 // tagLimit returns the index of the tag after the first limit ones in src, or

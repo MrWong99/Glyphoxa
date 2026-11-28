@@ -136,14 +136,16 @@ func tableOf(data []byte, dataType byte, indexValue []byte, mutateIndex func([]b
 	return append(out, footer...)
 }
 
+func noSpend(int) error { return nil }
+
 func TestTableCheck(t *testing.T) {
 	t.Parallel()
 	const maxBlock = 1 << 16
 	data := blockOf([2]string{"key\x01\x00\x00\x00\x00\x00\x00\x00", "value"})
-	if err := checkTable(tableOf(data, blockRaw, nil, nil), maxBlock); err != nil {
+	if err := checkTable(tableOf(data, blockRaw, nil, nil), maxBlock, noSpend); err != nil {
 		t.Fatalf("valid table refused: %v", err)
 	}
-	if err := checkTable(tableOf(snappy.Encode(nil, data), blockSnappy, nil, nil), maxBlock); err != nil {
+	if err := checkTable(tableOf(snappy.Encode(nil, data), blockSnappy, nil, nil), maxBlock, noSpend); err != nil {
 		t.Fatalf("valid snappy table refused: %v", err)
 	}
 
@@ -174,7 +176,7 @@ func TestTableCheck(t *testing.T) {
 		"empty":                   nil,
 	}
 	for name, table := range bad {
-		if err := checkTable(table, maxBlock); !errors.Is(err, errLevelDB) {
+		if err := checkTable(table, maxBlock, noSpend); !errors.Is(err, errLevelDB) {
 			t.Errorf("%s: err = %v, want a refusal", name, err)
 		}
 	}
@@ -199,15 +201,15 @@ func TestCheckLevelDBTiesTableSizeToManifest(t *testing.T) {
 			{Type: storage.TypeTable, Num: 999}: []byte("an unreferenced table is never opened, so never checked"),
 		}}
 	}
-	if err := checkLevelDB(stor(len(table)), 1<<16); err != nil {
+	if err := checkLevelDB(stor(len(table)), 1<<16, nil); err != nil {
 		t.Errorf("matching size refused: %v", err)
 	}
 	// goleveldb looks for the footer at the manifest's size; a size that is
 	// not the file's would aim it at bytes this check never looked at.
-	if err := checkLevelDB(stor(len(table)-10), 1<<16); !errors.Is(err, errLevelDB) {
+	if err := checkLevelDB(stor(len(table)-10), 1<<16, nil); !errors.Is(err, errLevelDB) {
 		t.Errorf("size mismatch: err = %v, want a refusal", err)
 	}
-	if err := checkLevelDB(&memStorage{files: map[storage.FileDesc][]byte{}}, 1<<16); !errors.Is(err, errLevelDB) {
+	if err := checkLevelDB(&memStorage{files: map[storage.FileDesc][]byte{}}, 1<<16, nil); !errors.Is(err, errLevelDB) {
 		t.Errorf("no manifest: err = %v, want a refusal", err)
 	}
 }
@@ -270,5 +272,60 @@ func TestHostileLevelDBDirectories(t *testing.T) {
 		if !errors.Is(err, ErrNoDocuments) {
 			t.Errorf("%s: err = %v, want ErrNoDocuments", name, err)
 		}
+	}
+}
+
+// TestWalkBlockRestarts pins what walkBlock makes of a restart array: every
+// point on an entry (or on the end of the entries), in ascending order. It
+// checks that without remembering the entries, so the order is part of it.
+func TestWalkBlockRestarts(t *testing.T) {
+	// Not parallel: it counts what the process allocates.
+	// Two entries of five bytes: no shared key bytes, a key and a value of
+	// one byte each.
+	entries := []byte{0, 1, 1, 'a', 'x', 0, 1, 1, 'b', 'y'}
+	block := func(restarts ...uint32) []byte {
+		b := bytes.Clone(entries)
+		for _, r := range restarts {
+			b = binary.LittleEndian.AppendUint32(b, r)
+		}
+		return binary.LittleEndian.AppendUint32(b, uint32(len(restarts)))
+	}
+	for name, c := range map[string]struct {
+		restarts []uint32
+		ok       bool
+	}{
+		"none":                    {nil, true},
+		"every entry":             {[]uint32{0, 5}, true},
+		"the second only":         {[]uint32{5}, true},
+		"repeated":                {[]uint32{0, 0, 5, 5}, true},
+		"the end of the entries":  {[]uint32{0, 10}, true},
+		"out of order":            {[]uint32{5, 0}, false},
+		"inside the first entry":  {[]uint32{0, 3}, false},
+		"inside the second entry": {[]uint32{0, 5, 7}, false},
+		"past the end":            {[]uint32{0, 11}, false},
+		"inside, then the end":    {[]uint32{2, 10}, false},
+	} {
+		visited := 0
+		err := walkBlock(block(c.restarts...), func([]byte) error { visited++; return nil })
+		if c.ok && (err != nil || visited != 2) {
+			t.Errorf("%s: err = %v after %d entries, want both visited", name, err, visited)
+		}
+		if !c.ok && !errors.Is(err, errLevelDB) {
+			t.Errorf("%s: err = %v, want a refusal", name, err)
+		}
+	}
+	// An index of a million entries is walked without a set of them.
+	var big []byte
+	for range 1 << 20 {
+		big = append(big, 0, 1, 1, 'a', 'x')
+	}
+	big = binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(big, 0), 1)
+	got := allocated(func() {
+		if err := walkBlock(big, func([]byte) error { return nil }); err != nil {
+			t.Errorf("large block: %v", err)
+		}
+	})
+	if got > 1<<20 {
+		t.Errorf("walking a block of a million entries allocated %d bytes", got)
 	}
 }

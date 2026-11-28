@@ -42,7 +42,13 @@ const (
 )
 
 // checkLevelDB validates the live manifest and every table it references.
-func checkLevelDB(stor *memStorage, maxBlock int) error {
+// spend, when not nil, is told the size of every block the check decodes
+// and of every entry it visits (as zero); an error from it ends the check
+// and is returned as it is.
+func checkLevelDB(stor *memStorage, maxBlock int, spend func(n int) error) error {
+	if spend == nil {
+		spend = func(int) error { return nil }
+	}
 	manifest, ok := stor.files[stor.manifest]
 	if !ok {
 		return errLevelDB
@@ -64,7 +70,7 @@ func checkLevelDB(stor *memStorage, maxBlock int) error {
 		if size != int64(len(data)) {
 			return errLevelDB
 		}
-		if err := checkTable(data, maxBlock); err != nil {
+		if err := checkTable(data, maxBlock, spend); err != nil {
 			return err
 		}
 	}
@@ -191,7 +197,7 @@ func decodeHandle(data []byte) (blockHandle, int) {
 
 // checkTable validates a table file: the footer, the metaindex and index
 // blocks, and the handle of every data block the index points at.
-func checkTable(table []byte, maxBlock int) error {
+func checkTable(table []byte, maxBlock int, spend func(n int) error) error {
 	if len(table) < tableFooterLen {
 		return errLevelDB
 	}
@@ -207,11 +213,17 @@ func checkTable(table []byte, maxBlock int) error {
 	if m == 0 {
 		return errLevelDB
 	}
-	if _, err := loadBlock(table, meta, maxBlock); err != nil {
+	block, err := loadBlock(table, meta, maxBlock)
+	if err != nil {
 		return err
 	}
-	block, err := loadBlock(table, index, maxBlock)
-	if err != nil {
+	if err := spend(len(block)); err != nil {
+		return err
+	}
+	if block, err = loadBlock(table, index, maxBlock); err != nil {
+		return err
+	}
+	if err := spend(len(block)); err != nil {
 		return err
 	}
 	return walkBlock(block, func(value []byte) error {
@@ -219,8 +231,10 @@ func checkTable(table []byte, maxBlock int) error {
 		if n == 0 {
 			return errLevelDB
 		}
-		_, err := checkHandle(table, handle, maxBlock)
-		return err
+		if _, err := checkHandle(table, handle, maxBlock); err != nil {
+			return err
+		}
+		return spend(0)
 	})
 }
 
@@ -264,6 +278,11 @@ func loadBlock(table []byte, h blockHandle, maxBlock int) ([]byte, error) {
 // restart point lands on an entry: goleveldb seeks through the restart array,
 // and a restart aimed into the middle of an entry would make it read values
 // this walk never saw.
+//
+// The restart points must also come in ascending order, as every writer
+// leaves them. That lets them be checked against the entries in step, with
+// nothing held: an index block can have millions of entries, and a set of
+// their offsets was five times the block.
 func walkBlock(block []byte, visit func(value []byte) error) error {
 	if len(block) < 4 {
 		return errLevelDB
@@ -273,10 +292,19 @@ func walkBlock(block []byte, visit func(value []byte) error) error {
 	if end < 0 {
 		return errLevelDB
 	}
-	starts := map[uint32]struct{}{}
+	restart := func(i int64) int64 { return int64(binary.LittleEndian.Uint32(block[end+4*i:])) }
+	next := int64(0) // the first restart point not yet met
 	c := cursor{data: block[:end]}
 	for !c.done() {
-		starts[uint32(end)-uint32(len(c.data))] = struct{}{}
+		start := end - int64(len(c.data))
+		for next < restarts && restart(next) == start {
+			next++
+		}
+		if next < restarts && restart(next) < start {
+			// Behind this entry and not at the start of an earlier one: out
+			// of order, or inside the entry before.
+			return errLevelDB
+		}
 		c.uvarint() // shared key bytes
 		unshared, valueLen := c.uvarint(), c.uvarint()
 		if c.failed || unshared > uint64(len(c.data)) {
@@ -294,9 +322,10 @@ func walkBlock(block []byte, visit func(value []byte) error) error {
 	if c.failed {
 		return errLevelDB
 	}
-	for i := range restarts {
-		at := binary.LittleEndian.Uint32(block[end+4*i:])
-		if _, ok := starts[at]; !ok && int64(at) != end {
+	// What is left may only point at the end of the entries, where an empty
+	// block's one restart point lies.
+	for ; next < restarts; next++ {
+		if restart(next) != end {
 			return errLevelDB
 		}
 	}

@@ -2,9 +2,7 @@ package foundry
 
 import (
 	"html"
-	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
@@ -331,18 +329,19 @@ func (c *converter) journalPrivate(j *fvtt.Journal) bool {
 // and the default level decides, as for every other actor. A user's level
 // counts for nothing else: a GM's own entry cannot be told from a player's.
 //
-// An export that carries no ownership at all says nothing about who holds the
-// sheet. A player character is public then, as it always was; any other actor
-// is private.
+// An export that carries no ownership at all (Foundry's own "Export Data"
+// strips it) says nothing about who holds the sheet, so nobody is known to:
+// the actor is GM-private, a player character like any other, and like a
+// journal in that state. It was public once, "as it always was", and that
+// made the villain on a character sheet public whenever actors arrived as
+// single exports. The GM is told how many documents came in that way (the
+// notice "foundry_ownership_missing") and can import them open instead.
 func (c *converter) actorPrivate(a *fvtt.Actor, typ string) bool {
 	if !c.private(a.Ownership, fvtt.OwnershipLimited) {
 		return false
 	}
-	if typ != kgvocab.NodeTypeCharacter {
+	if typ != kgvocab.NodeTypeCharacter || !a.Ownership.Known {
 		return true
-	}
-	if !a.Ownership.Known {
-		return false
 	}
 	holders := 0
 	for _, level := range a.Ownership.Users {
@@ -358,64 +357,38 @@ func (c *converter) scenePrivate(s *fvtt.Scene) bool {
 }
 
 // pageHidden reports a page players may not read inside a journal they may:
-// it is kept from the body exactly like a secret block. (So is a Markdown
-// page whose two readings disagree, in either visibility mode; see agrees.)
+// it is kept from the body exactly like a secret block.
 func (c *converter) pageHidden(p *fvtt.Page, journalPrivate bool) bool {
 	return !c.open && !journalPrivate && p.Ownership.Known &&
 		p.Ownership.Default != fvtt.OwnershipInherit && p.Ownership.Default < fvtt.OwnershipObserver
 }
 
-// agrees reports whether the Markdown reading of a page (md, as converted for
-// the survey) shows players nothing that the reading of its HTML keeps from
-// them.
+// pageSource picks the text of a page that is converted.
 //
-// A Markdown page stores its Markdown and, beside it, HTML. What players saw
-// in Foundry is the HTML its Markdown converter made of the page — and if the
-// stored HTML is that, as it is believed to be, then where a secret block
-// ends is decided there, by a converter this package does not run: a table
-// row, an autolink or a link definition can move a tag in ways only that
-// converter knows. That the stored HTML is the rendering could not be checked
-// against Foundry's sources, so the Markdown stays the source of the text;
-// but the HTML is read too, and the page counts as public only if the two
-// readings do not disagree about it:
+// A Markdown page stores its Markdown and, beside it, the HTML Foundry's
+// Markdown converter made of it, and that HTML is what Foundry shows: what
+// players saw of the page, and where each of its secret blocks ends, is
+// decided there, by a converter this package does not run. So a page that
+// carries HTML is converted from the HTML alone, whatever its format: that
+// reading is exact (it is the one checked against a browser's parser), and a
+// page whose two texts say different things comes in as players saw it.
 //
-//   - neither finds a secret block and both were read whole: nothing is
-//     hidden either way;
-//   - otherwise every word the Markdown reading shows must be shown by the
-//     HTML reading at least as often. A secret the Markdown reading lets out
-//     is words the HTML reading does not show, or shows less often.
-//
-// Words and not text, because the two readings write the same sentence
-// differently (a list's numbers, a link's form). A page whose HTML is stale or
-// something else entirely fails the comparison as soon as either reading
-// holds a secret, and is the GM's as a whole: it cannot be told what of it
-// players saw.
-func (c *converter) agrees(md text, pageHTML string) bool {
-	// With every name shown, as the survey's reading of the Markdown has it.
-	// What this reading had to cut is not text the entry lost.
-	cut := c.sourceCut
-	h := c.run(richKey{src: pageHTML}, c.nameOf)
-	c.sourceCut = cut
-	if c.stopped() {
-		return false
+// Reading the Markdown and holding it against the HTML was tried and is gone:
+// to tell that the Markdown reading shows nothing the HTML hides, the two had
+// to be compared as words, and a secret made of words that are public
+// elsewhere on the page ("The killer is the baron." beside "The baron hired a
+// killer") passed. Only a Markdown page without any HTML is read as Markdown,
+// by this package's own rules for where a secret block ends.
+func pageSource(p *fvtt.Page) (key richKey, ok bool) {
+	switch {
+	case strings.TrimSpace(p.HTML) != "":
+		return richKey{src: p.HTML}, true
+	case strings.TrimSpace(p.Markdown) != "":
+		return richKey{src: p.Markdown, markdown: true}, true
+	default:
+		return richKey{}, false
 	}
-	if len(md.secrets) == 0 && len(h.secrets) == 0 && !md.cut && !h.cut {
-		return true
-	}
-	shown := map[string]int{}
-	for word := range strings.FieldsFuncSeq(h.markdown, notWord) {
-		shown[word]++
-	}
-	for word := range strings.FieldsFuncSeq(md.markdown, notWord) {
-		if shown[word] == 0 {
-			return false
-		}
-		shown[word]--
-	}
-	return true
 }
-
-func notWord(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
 
 // mediaPage reports a page type that never carries text of its own.
 func mediaPage(pageType string) bool {
@@ -499,8 +472,8 @@ func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalTe
 			break
 		}
 		p := &j.Pages[k]
-		hasMarkdown := strings.TrimSpace(p.Markdown) != ""
-		if mediaPage(p.Type) || (!hasMarkdown && strings.TrimSpace(p.HTML) == "") {
+		key, hasText := pageSource(p)
+		if mediaPage(p.Type) || !hasText {
 			// An empty text page is nothing the GM would miss; a picture,
 			// a PDF or a system page with no text is.
 			if mediaPage(p.Type) || !strings.EqualFold(p.Type, "text") {
@@ -508,24 +481,12 @@ func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalTe
 			}
 			continue
 		}
-		hidden := c.pageHidden(p, d.private) || c.demoted[p]
+		hidden := c.pageHidden(p, d.private)
 		gmOnly := d.private || hidden
 		if final && gmOnly {
 			continue
 		}
-		key := richKey{src: p.HTML}
-		if hasMarkdown {
-			key = richKey{src: p.Markdown, markdown: true}
-		}
 		t := c.run(key, c.resolver(d, gmOnly, final))
-		if hasMarkdown && !gmOnly && !final && strings.TrimSpace(p.HTML) != "" && !c.agrees(t, p.HTML) {
-			// The page is the GM's from here on, like one players may not
-			// read: in the survey, in the second conversion of the body and
-			// for a Note that links it.
-			c.demoted[p] = true
-			c.hiddenPages[pageRef{j.ID, p.ID}] = true
-			hidden = true
-		}
 		switch {
 		case final:
 		case d.private:
@@ -616,6 +577,9 @@ func (c *converter) convertJournals() {
 		}
 
 		folder := c.folder(j.Folder)
+		if c.stopped() {
+			return // the folders were the last of the work budget
+		}
 		typ := folder.typ
 		if typ == kgvocab.NodeTypeNote && c.anchors[j.ID] {
 			typ = kgvocab.NodeTypeLocation
@@ -634,11 +598,12 @@ func (c *converter) convertJournals() {
 				Body:      body,
 				GMPrivate: d.private,
 				Aspects:   d.notes,
-				Tags:      slices.Clone(folder.tags),
+				Tags:      folder.tagList(),
 			},
 			links: d.links,
 		}
 		c.add(n)
+		c.unowned(j.Ownership)
 		c.journalRef[j.ID] = n.node.ID
 		if name := foldName(j.Name); name != "" {
 			if _, taken := c.journalByName[name]; !taken {
@@ -686,6 +651,10 @@ func (c *converter) convertActors() {
 		if cleanLine(name, maxNameRunes) == "" {
 			name = a.TokenName
 		}
+		folder := c.folder(a.Folder)
+		if c.stopped() {
+			return
+		}
 		n := &doc{
 			node: bundle.Node{
 				ID:        c.ref("a:", a.ID),
@@ -694,11 +663,12 @@ func (c *converter) convertActors() {
 				Body:      body,
 				GMPrivate: d.private,
 				Aspects:   d.notes,
-				Tags:      slices.Clone(c.folder(a.Folder).tags),
+				Tags:      folder.tagList(),
 			},
 			links: d.links,
 		}
 		c.add(n)
+		c.unowned(a.Ownership)
 		c.actorRef[a.ID] = n.node.ID
 		if folded := foldName(a.Name); folded != "" {
 			if _, taken := c.actorByName[folded]; !taken {

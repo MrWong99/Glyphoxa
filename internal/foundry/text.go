@@ -1,6 +1,7 @@
 package foundry
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -196,27 +197,6 @@ func gmNotes(texts []string, slots int) ([]bundle.Aspect, bool) {
 	return aspects, cut
 }
 
-// tagsOf turns folder names (outermost first) into an entry's tags: one line
-// each, cut to the tag length, blanks dropped, duplicates folded without
-// regard to case, and no more than an entry may carry.
-func tagsOf(names []string) []string {
-	var tags []string
-	seen := map[string]struct{}{}
-	for _, name := range names {
-		tag := cleanLine(name, maxTagRunes)
-		key := strings.ToLower(tag)
-		if _, dup := seen[key]; tag == "" || dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		tags = append(tags, tag)
-		if len(tags) == maxTagsPerNode {
-			break
-		}
-	}
-	return tags
-}
-
 // typeKeywords maps a folder-name word to the entry type it suggests, in
 // English and German. Order matters only within one folder name that carries
 // words of several types: the earlier type wins.
@@ -245,24 +225,20 @@ var typeKeywords = []struct {
 	}},
 }
 
-// typeOfFolders infers an entry type from a folder chain, nearest folder
-// first, by whole-word match on each folder's name. No match is a note.
-func typeOfFolders(names []string) string {
-	for _, name := range names {
-		words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		})
-		for _, kw := range typeKeywords {
-			for _, word := range words {
-				for _, want := range kw.words {
-					if word == want {
-						return kw.typ
-					}
-				}
+// typeOfName infers an entry type from one folder's name, by whole-word
+// match; ok is false when no word of it suggests one.
+func typeOfName(name string) (typ string, ok bool) {
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, kw := range typeKeywords {
+		for _, word := range words {
+			if slices.Contains(kw.words, word) {
+				return kw.typ, true
 			}
 		}
 	}
-	return kgvocab.NodeTypeNote
+	return "", false
 }
 
 // skippedActorTypes are actor types that are not a person or creature: a

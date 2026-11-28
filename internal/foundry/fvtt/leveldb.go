@@ -124,14 +124,14 @@ func parseLevelName(base string) (storage.FileDesc, bool) {
 
 // readLevelDB reads one world database out of the archive. read is false
 // when the directory does not open as a LevelDB database, in which case
-// nothing of it was added; the only error is ErrTooLarge.
+// nothing of it was added; the only errors are the fatal ones.
 //
 // goleveldb needs random access to the files, so a directory is held in
 // memory whole, and read-only recovery replays its write-ahead logs into a
 // second copy. Both are therefore capped per directory, far below the
-// expansion budget, and a directory over either cap fails the Read rather
-// than being skipped: a world silently missing its journal is worse than a
-// clear refusal.
+// expansion budget, and so are its manifests; a directory over any of the
+// caps fails the Read rather than being skipped: a world silently missing
+// its journal is worse than a clear refusal.
 func (r *reader) readLevelDB(coll levelCollection, entries []archiveEntry) (bool, error) {
 	type dbFile struct {
 		fd      storage.FileDesc
@@ -139,8 +139,8 @@ func (r *reader) readLevelDB(coll levelCollection, entries []archiveEntry) (bool
 		file    archiveEntry
 	}
 	var (
-		files       []dbFile
-		total, logs uint64
+		files                  []dbFile
+		total, logs, manifests uint64
 	)
 	for _, e := range entries {
 		base := e.base()
@@ -152,11 +152,15 @@ func (r *reader) readLevelDB(coll levelCollection, entries []archiveEntry) (bool
 		// Saturating: a declared size near 2^64 must not wrap the sum.
 		size := min(e.file.UncompressedSize64, math.MaxInt64)
 		total = min(total+size, math.MaxInt64)
-		if ok && fd.Type == storage.TypeJournal {
+		switch {
+		case !ok:
+		case fd.Type == storage.TypeJournal:
 			logs = min(logs+size, math.MaxInt64)
+		case fd.Type == storage.TypeManifest:
+			manifests = min(manifests+size, math.MaxInt64)
 		}
 	}
-	if total > uint64(r.lim.database) || logs > uint64(r.lim.databaseLog) {
+	if total > uint64(r.lim.database) || logs > uint64(r.lim.databaseLog) || manifests > uint64(r.lim.manifest) {
 		return false, ErrTooLarge
 	}
 	stor := &memStorage{files: map[storage.FileDesc][]byte{}}
@@ -181,7 +185,7 @@ func (r *reader) readLevelDB(coll levelCollection, entries []archiveEntry) (bool
 		}
 	}
 	err := r.scanLevelDB(stor, coll, int(logs))
-	if errors.Is(err, ErrTooLarge) {
+	if r.fatal(err) {
 		return false, err
 	}
 	return err == nil, nil
@@ -205,7 +209,18 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes in
 			err = fmt.Errorf("fvtt: leveldb: %v", p)
 		}
 	}()
-	if err := checkLevelDB(stor, int(r.lim.document)+levelBlockSlack); err != nil {
+	// What the check decodes to look at is charged like anything else
+	// inflated, and each piece of it is a step.
+	spend := func(n int) error {
+		if !r.take(int64(n)) {
+			return ErrTooLarge
+		}
+		return r.step(n)
+	}
+	if err := checkLevelDB(stor, int(r.lim.document)+levelBlockSlack, spend); err != nil {
+		return err
+	}
+	if err := r.poll(); err != nil {
 		return err
 	}
 	db, err := leveldb.Open(stor, &opt.Options{
@@ -215,9 +230,15 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes in
 		// The replayed log lands in a buffer of this capacity. Sized to the
 		// log, it is allocated once; left at the default it would grow by
 		// doubling and briefly hold the log three times over.
-		WriteBuffer:        max(logBytes, 4<<10),
-		BlockCacheCapacity: 1 << 20,
-		DisableBufferPool:  true,
+		WriteBuffer: max(logBytes, 4<<10),
+		// No block cache. The database is read front to back by a few
+		// iterators, each of which holds the block it stands on, so a cache
+		// saves nothing; and it is sized by the bytes of its blocks, not by
+		// their bookkeeping, so a table of tiny blocks filled it with fifty
+		// thousand of them, sixty megabytes that then took Close a third of
+		// a second to give back.
+		BlockCacher:       opt.NoCacher,
+		DisableBufferPool: true,
 	})
 	if err != nil {
 		return fmt.Errorf("fvtt: leveldb: %w", err)
@@ -231,10 +252,16 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes in
 		stor.files = nil
 	}()
 
+	// Opening replayed the logs; the probe reads every block.
+	stop := r.poll()
 	probe := db.NewIterator(nil, nil)
-	for probe.Next() {
+	for stop == nil && probe.Next() {
+		stop = r.step(len(probe.Key()) + len(probe.Value()))
 	}
 	probe.Release()
+	if stop != nil {
+		return stop
+	}
 	if err := probe.Error(); err != nil {
 		return fmt.Errorf("fvtt: leveldb: %w", err)
 	}
@@ -335,6 +362,10 @@ type childCursor struct {
 func (r *reader) children(c *childCursor, id string, s *shape) (map[string]map[string]any, error) {
 	want := []byte(c.prefix + id + ".")
 	for c.valid && bytes.Compare(c.it.Key(), want) < 0 {
+		// Skipped, but read: the iterator has decompressed its block.
+		if err := r.step(len(c.it.Value())); err != nil {
+			return nil, err
+		}
 		c.valid = c.it.Next()
 	}
 	var out map[string]map[string]any
@@ -358,10 +389,13 @@ func (r *reader) children(c *childCursor, id string, s *shape) (map[string]map[s
 // against the expansion budget as they are read: a table block is
 // snappy-compressed, so the bytes of the files alone do not bound them. A
 // value that is too large or not a JSON object is skipped (nil, nil); the
-// only error is ErrTooLarge.
+// only errors are the fatal ones.
 func (r *reader) levelValue(value []byte, s *shape) (map[string]any, error) {
 	if !r.take(int64(len(value))) {
 		return nil, ErrTooLarge
+	}
+	if err := r.step(len(value)); err != nil {
+		return nil, err
 	}
 	if int64(len(value)) > r.lim.document {
 		return nil, nil

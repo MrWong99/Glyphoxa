@@ -101,32 +101,60 @@ func trimJSON(data []byte) []byte {
 }
 
 // decodeJSON decodes the parts of a JSON text that shape s keeps. ok is false
-// for text that is not valid JSON; the only error is ErrTooLarge, once the
-// Read has decoded more than its budget. encoding/json caps nesting itself,
-// so a deeply nested hostile document is invalid, not a stack overflow.
+// for text that is not valid JSON; the only errors are the fatal ones:
+// ErrTooLarge, once the Read has decoded more than its budget, and the
+// context's. encoding/json caps nesting itself, so a deeply nested hostile
+// document is invalid, not a stack overflow.
 func (r *reader) decodeJSON(data []byte, s *shape) (any, bool, error) {
 	data = trimJSON(data)
-	if !json.Valid(data) {
+	valid := json.Valid(data)
+	// Validating and decoding are each a pass over the text, the two longest
+	// stretches of a Read that nothing can interrupt; the context is
+	// consulted between them and after.
+	if err := r.step(len(data)); err != nil {
+		return nil, false, err
+	}
+	if !valid {
 		return nil, false, nil
 	}
 	v := r.prune.json(data, s, 0)
 	if r.prune.spent {
 		return nil, false, ErrTooLarge
 	}
+	if err := r.step(len(data)); err != nil {
+		return nil, false, err
+	}
 	return v, true, nil
 }
 
 // decodeYAML decodes the parts of the first YAML document in data that shape
 // s keeps. ok is false for a text that is too large to parse safely or does
-// not parse; the only error is ErrTooLarge.
-func (r *reader) decodeYAML(data []byte, s *shape) (any, bool, error) {
+// not parse; the only errors are the fatal ones, ErrTooLarge among them once
+// the Read has parsed all the YAML it may. budget is what it still may:
+// r.yamlLeft, or r.sniffLeft for a file that does not claim to be YAML.
+//
+// The budget is charged before the parse and whatever comes of it, which is
+// what makes the cost of an upload's YAML a matter of arithmetic: no more
+// than the two budgets' bytes ever reach yaml.v3.
+func (r *reader) decodeYAML(data []byte, s *shape, budget *int64) (any, bool, error) {
 	data = bytes.TrimPrefix(data, utf8BOM)
 	if int64(len(data)) > r.lim.yaml || yamlNodeEstimate(data) > r.lim.yamlNodes {
 		return nil, false, nil
 	}
+	n := int64(len(data))
+	if n > *budget {
+		*budget = 0
+		return nil, false, ErrTooLarge
+	}
+	*budget -= n
 	v, ok := r.pruneYAML(data, s)
 	if r.prune.spent {
 		return nil, false, ErrTooLarge
+	}
+	// A parse leaves up to a hundred times the text behind: the collector
+	// is asked after every one, however small.
+	if err := r.poll(); err != nil {
+		return nil, false, err
 	}
 	return v, ok, nil
 }
@@ -358,7 +386,7 @@ func (l *lineReader) next() (line []byte, long bool, err error) {
 
 // nedbLines runs visit over every line of a NeDB file that fits the document
 // limit, numbered from zero. ok is false for a stream that cannot be read to
-// its end; the only error is ErrTooLarge.
+// its end; the only errors are the fatal ones.
 func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte) error) (bool, error) {
 	src, done, err := open()
 	if err != nil {
@@ -371,10 +399,13 @@ func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte) error
 		switch {
 		case errors.Is(err, io.EOF):
 			return true, nil
-		case errors.Is(err, ErrTooLarge):
+		case r.fatal(err):
 			return false, err
 		case err != nil:
 			return false, nil
+		}
+		if err := r.step(len(line)); err != nil {
+			return false, err
 		}
 		if long || len(line) == 0 {
 			continue

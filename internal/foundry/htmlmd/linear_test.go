@@ -152,7 +152,14 @@ func TestTimePerByte(t *testing.T) {
 			if ns > limit {
 				t.Errorf("%s %s: %.0f ns/byte, limit %.0f", path, name, ns, limit)
 			}
-			unit := ns * float64(len(src)) / float64(convert(path, src).Work)
+			work := float64(convert(path, src).Work)
+			if ns*float64(len(src))/work > limit/40 {
+				// The same for the time of a unit of work: it is one
+				// measurement of a text that may be far below the limit
+				// per byte.
+				ns = min(ns, timePerByte(path, src, 3))
+			}
+			unit := ns * float64(len(src)) / work
 			if table {
 				t.Logf("%-8s %-60s %7.1f ns/byte %6.2f ns/unit", path, name, ns, unit)
 			}

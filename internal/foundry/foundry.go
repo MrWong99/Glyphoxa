@@ -86,17 +86,26 @@ const (
 	// was, a 148 KB upload of marker characters was let through and took two
 	// minutes.
 	//
+	// Folders are charged in the same units (see folderWork).
+	//
 	// A unit took between 0.2 and 10.5 ns where the converter measured it
-	// (tags with attributes and tags deep inside other elements are the
-	// dearest; prose is 5.5) and at most 16 where the HTML converter did, so
-	// this many are five and a half seconds at the dearest measured and
-	// under nine at that bound: with the time the reader takes, the ten
-	// seconds one import may hold the slot. The slowest upload found that
-	// stays inside the budget took three and a half (the attacks in the
-	// tests). Prose is three units to the byte, so the most text the reader
-	// hands on (24 MiB), all of it converted twice, is 150 million: no world
-	// a person wrote comes near the budget. What does is markup or marker
-	// characters by the megabyte, twice over.
+	// (tags deep inside other elements are the dearest; prose is 5.5). The
+	// HTML converter measures its own dearest at 14.5 to 16.7 and tests that
+	// none costs more than 24 ([htmlmd.WorkBase] and its neighbours say what
+	// is counted; an attribute counts for sixteen since it was found to cost
+	// thirty uncounted). So this many are five and a half seconds at the
+	// dearest the converter measured, nine at the HTML converter's dearest,
+	// and thirteen at the bound it tests — which no upload reaches, because
+	// the dearest units are text that is few units to the byte, and the
+	// reader hands on 24 MiB of text at most. What fills the budget is dense
+	// markup at ten units to the byte and more, at under eleven ns each. The
+	// slowest upload found that stays inside the budget took three and a
+	// half seconds, and the reader's own slowest as long again (the attacks
+	// in the tests): together inside the ten seconds one import may hold the
+	// slot. Prose is three units to the byte, so the most text the reader
+	// hands on, all of it converted twice, is 150 million: no world a person
+	// wrote comes near the budget. What does is markup or marker characters
+	// by the megabyte, twice over.
 	maxWork = 512 << 20
 
 	defaultCampaignName = "Foundry import"
@@ -106,6 +115,10 @@ const (
 	codeBadOption      = "foundry_bad_option"
 	codeTooManyEntries = "foundry_too_many_entries"
 	codeTooMuchText    = "foundry_too_much_text"
+	// codeOwnershipMissing is the notice that counts the documents which
+	// came in GM-private only because their export said nothing about who
+	// may see them; see unowned.
+	codeOwnershipMissing = "foundry_ownership_missing"
 )
 
 // Convert maps a read Foundry world onto a Campaign Bundle.
@@ -182,7 +195,12 @@ func defaultLimits() limits {
 //
 // Everything stops at the first budget that runs out (fail), and the
 // conversion is refused; and everything stops when ctx is done, which every
-// loop over the upload's documents, pages and entries asks (stopped).
+// loop over the upload's documents, pages and entries asks (stopped). A step
+// that stopped early leaves its work half done, so what it built must never
+// be handed on: stopped remembers that it said yes, and the one place that
+// decides between a bundle and an error (below, after the last step that
+// asks) asks it too. Nothing after that place looks at the context, so a
+// conversion ends in an error and no bundle, or in the whole bundle.
 //
 // stats reports how much work it did, for the tests that bound it.
 func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string, lim limits) (*bundle.Bundle, []bundle.Notice, stats, error) {
@@ -199,14 +217,19 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 	c.convertJournals()
 	c.convertActors()
 	maps := c.emitMaps(scenes)
+	// The Edges are made here and not where the bundle is put together: their
+	// loop asks the context like every other, and has to be over before the
+	// question below is settled. (It once ran after it, and a deadline that
+	// fell inside it gave a bundle without its Edges and no error.)
+	edges := c.edges()
 	c.stats.collections = c.pace.forced
 	c.stats.work = c.work
 	// Checked once, here: every loop above stops early once the request is
 	// gone or a budget ran out, and what they built by then is thrown away.
-	if ctx.Err() != nil {
-		return nil, nil, c.stats, stopError(ctx)
-	}
-	if c.err != nil {
+	if c.stopped() {
+		if c.halt != nil {
+			return nil, nil, c.stats, c.halt
+		}
 		return nil, nil, c.stats, c.err
 	}
 
@@ -240,7 +263,7 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 			System:   cleanLine(w.System, maxNameRunes),
 			Language: campaignLanguage,
 			Nodes:    nodes,
-			Edges:    c.edges(),
+			Edges:    edges,
 			Maps:     maps,
 		},
 	}
@@ -332,23 +355,24 @@ var errTooSlow = errors.New("foundry: the conversion took too long")
 // stopError is the error of a conversion whose context is done: the refusal
 // the GM is shown when the conversion ran out of its own time, and the
 // context's error for a request that ended any other way.
-func stopError(ctx context.Context) error {
+func stopError(ctx context.Context, err error) error {
 	if errors.Is(context.Cause(ctx), errTooSlow) {
 		return &bundle.UploadError{
 			Code:    codeTooSlow,
 			Message: "converting the export took too long and was stopped — export fewer folders at a time",
 		}
 	}
-	return fmt.Errorf("foundry: %w", ctx.Err())
+	return fmt.Errorf("foundry: %w", err)
 }
 
 // ConvertUpload is the [bundle.Converter] for a Foundry upload: it reads the
-// uploaded files with [fvtt.Read] and runs [Convert]. The "visibility" option
-// selects the [Visibility]. A request that goes away stops the conversion at
-// the next document, so an abandoned upload does not hold the import slot;
-// and no upload holds it for longer than a minute, whatever it contains: one
-// that is not converted by then is refused with the code "foundry_too_slow",
-// a [*bundle.UploadError] like the other refusals.
+// uploaded files with [fvtt.ReadContext] and runs [Convert]. The "visibility"
+// option selects the [Visibility]. A request that goes away stops the reading
+// or the conversion within some tens of milliseconds, so an abandoned upload
+// does not hold the import slot; and no upload holds it for longer than a
+// minute, reading and converting together, whatever it contains: one that is
+// not converted by then is refused with the code "foundry_too_slow", a
+// [*bundle.UploadError] like the other refusals.
 func ConvertUpload(ctx context.Context, uploads []bundle.Upload, options map[string]string) (*bundle.Bundle, []bundle.Notice, error) {
 	b, notices, _, err := convertUpload(ctx, uploads, options, convertTimeout)
 	return b, notices, err
@@ -366,8 +390,8 @@ func convertUpload(ctx context.Context, uploads []bundle.Upload, options map[str
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, timeout, errTooSlow)
 	defer cancel()
-	if ctx.Err() != nil {
-		return nil, nil, stats{}, stopError(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, stats{}, stopError(ctx, err)
 	}
 	files := make([]fvtt.File, len(uploads))
 	for i, u := range uploads {
@@ -376,8 +400,16 @@ func convertUpload(ctx context.Context, uploads []bundle.Upload, options map[str
 	if len(uploads) > 0 {
 		opts.FallbackName = fileStem(uploads[0].Filename)
 	}
-	w, err := fvtt.Read(files)
-	switch {
+	// The reader works under the same context as the conversion: the clock
+	// started above covers both, and a request that goes away stops either.
+	w, err := fvtt.ReadContext(ctx, files)
+	switch stop := ctx.Err(); {
+	case stop != nil:
+		// Whatever the reader returned: it was stopped (its error wraps the
+		// context's then), or the time ran out as it finished, and a request
+		// that went away meanwhile should not go on to convert, and then
+		// import, for nobody.
+		return nil, nil, stats{}, stopError(ctx, stop)
 	case errors.Is(err, fvtt.ErrNoDocuments):
 		return nil, nil, stats{}, &bundle.UploadError{
 			Code:    codeEmpty,
@@ -387,14 +419,6 @@ func convertUpload(ctx context.Context, uploads []bundle.Upload, options map[str
 		return nil, nil, stats{}, fmt.Errorf("foundry: read upload: %w: %w", bundle.ErrTooLarge, err)
 	case err != nil:
 		return nil, nil, stats{}, fmt.Errorf("foundry: read upload: %w", err)
-	}
-	// The reader takes no context: it is bounded by its own budgets (five
-	// seconds for the worst upload measured), and this is the first moment
-	// the clock and the request are looked at again. A request that went
-	// away meanwhile should not go on to convert (and then import) for
-	// nobody.
-	if ctx.Err() != nil {
-		return nil, nil, stats{}, stopError(ctx)
 	}
 	return convert(ctx, w, opts.Visibility == VisibilityOpen, opts.FallbackName, defaultLimits())
 }
@@ -452,22 +476,20 @@ type converter struct {
 	journals map[string]*draft
 	actors   map[string]*draft
 	// hiddenPages are the pages players may not read inside a journal they
-	// may (see pageHidden and demoted), whether or not they carry text. A Note that links
+	// may (see pageHidden), whether or not they carry text. A Note that links
 	// one is as hidden as the page: its label and its position are the GM's.
 	hiddenPages map[pageRef]bool
-	// demoted are the Markdown pages whose text is the GM's because it could
-	// not be told what of it players saw; see agrees. Each is in hiddenPages
-	// as well.
-	demoted map[*fvtt.Page]bool
-	// folders remembers what each folder id comes to, so a folder chain is
-	// walked once however many documents sit in it.
-	folders map[string]folderInfo
+	// folders remembers what each folder id comes to; see folder.
+	folders map[string]*folderInfo
 	// work is what converting text has cost so far and drafted the text the
 	// drafts hold, against lim.work and lim.textBytes.
 	work    int64
 	drafted int64
-	// err is the refusal that stopped the conversion; see fail.
-	err error
+	// err is the refusal that stopped the conversion; see fail. halt is the
+	// error of the context that did, kept from the moment stopped first saw
+	// it: a step that was told to stop has stopped, whatever the context
+	// says when it is asked again.
+	err, halt error
 	// needed are the journals a kept Map pins or is anchored to: they import
 	// even without text. anchors are the ones a kept Map names as its own.
 	needed, anchors map[string]bool
@@ -571,9 +593,8 @@ func newConverter(w *fvtt.World, open bool) *converter {
 		shown:         map[string]bool{},
 		journals:      map[string]*draft{},
 		actors:        map[string]*draft{},
-		folders:       map[string]folderInfo{},
+		folders:       map[string]*folderInfo{},
 		hiddenPages:   map[pageRef]bool{},
-		demoted:       map[*fvtt.Page]bool{},
 		needed:        map[string]bool{},
 		anchors:       map[string]bool{},
 		images:        map[string]*imageResult{},
@@ -601,7 +622,16 @@ func newConverter(w *fvtt.World, open bool) *converter {
 // stopped reports that the request went away or the conversion was refused;
 // every loop over the upload's documents asks, so neither holds the import
 // slot any longer than it takes to notice.
-func (c *converter) stopped() bool { return c.err != nil || c.ctx.Err() != nil }
+func (c *converter) stopped() bool {
+	if c.err != nil || c.halt != nil {
+		return true
+	}
+	if err := c.ctx.Err(); err != nil {
+		c.halt = stopError(c.ctx, err)
+		return true
+	}
+	return false
+}
 
 // fail refuses the conversion; the first refusal is the one reported.
 func (c *converter) fail(err error) {
@@ -704,56 +734,6 @@ func (c *converter) private(o fvtt.Ownership, atLeast int) bool {
 	return !o.Known || o.Default < atLeast
 }
 
-// maxFolderDepth bounds a folder chain. Foundry nests three or four deep; the
-// bound (and the seen set) is for parents that point at each other.
-const maxFolderDepth = 32
-
-// folderInfo is what a folder comes to for the documents in it.
-type folderInfo struct {
-	// tags are the folder chain as tags, outermost first; typ is the entry
-	// type the chain's names suggest.
-	tags []string
-	typ  string
-}
-
-// folder works out a folder's tags and type, once per folder: a compendium's
-// worth of documents sits in a handful of folders, and walking a deep chain of
-// long names for each of them is the larger part of a refused upload's cost.
-func (c *converter) folder(id string) folderInfo {
-	if f, ok := c.folders[id]; ok {
-		return f
-	}
-	chain := c.folderChain(id)
-	f := folderInfo{tags: c.folderTags(chain), typ: typeOfFolders(chain)}
-	c.folders[id] = f
-	return f
-}
-
-// folderChain returns the names of a document's folders, nearest first.
-func (c *converter) folderChain(id string) []string {
-	var names []string
-	seen := map[string]struct{}{}
-	for id != "" && len(names) < maxFolderDepth {
-		f, ok := c.w.Folders[id]
-		if _, loop := seen[id]; !ok || loop {
-			break
-		}
-		seen[id] = struct{}{}
-		names = append(names, f.Name)
-		id = f.Parent
-	}
-	return names
-}
-
-// folderTags is the folder chain as tags, outermost first.
-func (c *converter) folderTags(chain []string) []string {
-	outer := make([]string, len(chain))
-	for i, name := range chain {
-		outer[len(chain)-1-i] = name
-	}
-	return tagsOf(outer)
-}
-
 // foldName is the key a legacy by-name link is matched on.
 func foldName(name string) string {
 	return strings.ToLower(cleanLine(name, maxNameRunes))
@@ -770,6 +750,20 @@ type counts struct {
 	pinsDropped, pinsApproximate int
 	textTruncated, moduleContent int
 	filesIgnored, linksDropped   int
+	ownershipMissing             int
+}
+
+// unowned counts a document that was imported, or a scene that became a Map,
+// GM-private for the one reason that its export carries no ownership. A
+// document exported on its own (Foundry's "Export Data") has none, so a GM
+// who uploads a handful of those gets every one of them GM-private; the count
+// lets the dialog say why, and that importing "open" brings them in as known.
+// With the open option nothing is private for that reason, and nothing is
+// counted.
+func (c *converter) unowned(o fvtt.Ownership) {
+	if !c.open && !o.Known {
+		c.n.ownershipMissing++
+	}
 }
 
 // notices lists the non-zero counts in a fixed order.
@@ -789,6 +783,7 @@ func (n *counts) notices() []bundle.Notice {
 		{Code: "foundry_module_content", Count: n.moduleContent},
 		{Code: "foundry_files_ignored", Count: n.filesIgnored},
 		{Code: "foundry_links_dropped", Count: n.linksDropped},
+		{Code: codeOwnershipMissing, Count: n.ownershipMissing},
 	}
 	var out []bundle.Notice
 	for _, notice := range all {

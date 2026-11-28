@@ -1,6 +1,7 @@
 package htmlmd
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"hash/maphash"
@@ -21,12 +22,25 @@ import (
 // not parsed into a tree at all; it is read off the tokenizer (fromTokens),
 // which costs the same for every tag.
 //
-// Where its secret blocks start. The parser drops or moves start tags it has
-// no place for (anything inside <select>, for one), and another parser may
-// keep them: a browser with customizable <select> does. So every start tag of
-// an unrevealed secret the tokenizer reads is marked, and when the tree does
-// not hold a marked one, the text from that tag on is secret to its end; see
-// treeHTML.
+// Where its secret blocks start. A parser drops or moves start tags it has no
+// place for, and another parser may keep them. So every start tag of an
+// unrevealed secret the tokenizer reads is marked, and when the tree does not
+// hold a marked one, the text from that tag on is secret to its end; see
+// tree.
+//
+// Where its <select> elements start. There are two ways to read what is
+// inside one. Parsers before the customizable select of 2025 (parse5, and
+// every browser until then) drop all elements in it but <option> and
+// <optgroup>, read a <script> in it as raw text, and take an <input> for its
+// end. The parser used here keeps the elements, so an <svg> in a select is
+// foreign content to it, with other rules for all that follows. After a
+// select the two may stand in different places, and no reading of the one
+// tells where the other ends a secret. So a secret and a select are only ever
+// read together where both parsers are known to agree, which is in front of
+// the first select: a secret closed there is closed for both. Everything
+// else is secret from the tag on that makes it uncertain — a select that
+// starts inside a secret, any select after the first once there is a secret,
+// and any secret that starts behind a select; see survey.cut and inspect.
 
 // maxOpen is how deep a source may nest and still be parsed into a tree. Text
 // a person wrote in an editor nests a dozen deep at the most (a list in a list
@@ -43,11 +57,19 @@ type survey struct {
 	// deep: more than maxOpen elements are open at some point.
 	deep bool
 	// secrets are the offsets of the start tags of unrevealed secret
-	// sections, in order.
-	secrets []int
+	// sections, in order, and selects those of <select> start tags; both end
+	// at cut.
+	secrets, selects []int
+	// cut, where hasCut, is the offset of the first start tag from which the
+	// text is secret whatever the tree says: a secret's behind a select, or
+	// a select's behind a secret and an earlier select.
+	cut    int
+	hasCut bool
 	// walk is the number of elements open at each tag, summed over the tags:
 	// what the parser's passes over its stack come to.
 	walk int
+	// attrs is the number of attributes of its tags.
+	attrs int
 }
 
 // nameSeed makes the stand-ins of tag names without an atom differ from run
@@ -72,28 +94,11 @@ func (id tagID) atom() atom.Atom {
 	return atom.Atom(id)
 }
 
-// needsSurvey reports whether src could nest deeper than maxOpen or hold a
-// section tag: only then the pass can find anything.
-func needsSurvey(src string) bool {
-	if strings.Count(src, "<") > maxOpen {
-		return true
-	}
-	for i := 0; ; i++ {
-		j := strings.IndexByte(src[i:], '<')
-		if j < 0 {
-			return false
-		}
-		i += j
-		if len(src)-i > 7 && strings.EqualFold(src[i+1:i+8], "section") {
-			return true
-		}
-	}
-}
-
-// surveyHTML reads src with the tokenizer alone.
+// surveyHTML reads src with the tokenizer alone. A text without a tag has
+// nothing to find.
 func surveyHTML(src string) survey {
 	var sv survey
-	if !needsSurvey(src) {
+	if !strings.Contains(src, "<") {
 		return sv
 	}
 	z := html.NewTokenizer(strings.NewReader(src))
@@ -109,17 +114,31 @@ func surveyHTML(src string) survey {
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, hasAttr := z.TagName()
 			id := idOf(name)
+			secret := false
+			if hasAttr {
+				sv.attrs += countAttrs(z.Raw())
+			}
 			if id.atom() == atom.Section && hasAttr {
 				// The first class attribute is the one a parser keeps.
 				for more := true; more; {
 					var key, val []byte
 					if key, val, more = z.TagAttr(); string(key) == "class" {
-						if secretClass("section", string(val)) {
-							sv.secrets = append(sv.secrets, at)
-						}
+						secret = secretClass("section", string(val))
 						break
 					}
 				}
+			}
+			switch {
+			case sv.hasCut:
+			case secret && len(sv.selects) > 0:
+				sv.cut, sv.hasCut = at, true
+			case secret:
+				sv.secrets = append(sv.secrets, at)
+			case id.atom() != atom.Select:
+			case len(sv.selects) > 0 && len(sv.secrets) > 0:
+				sv.cut, sv.hasCut = at, true
+			default:
+				sv.selects = append(sv.selects, at)
 			}
 			if !sv.deep {
 				sv.walk += len(open.stack)
@@ -127,11 +146,64 @@ func surveyHTML(src string) survey {
 				sv.deep = len(open.stack) > maxOpen
 			}
 		case html.EndTagToken:
+			name, hasAttr := z.TagName()
+			if hasAttr {
+				sv.attrs += countAttrs(z.Raw())
+			}
 			if !sv.deep {
 				sv.walk += len(open.stack)
-				name, _ := z.TagName()
 				open.end(idOf(name))
 			}
+		}
+	}
+}
+
+// countAttrs returns the number of attributes written in a tag, as the
+// tokenizer splits them: names apart at white space and slashes, a value up
+// to its closing quote or, unquoted, to white space. Every one costs the
+// tokenizer its reading, the same one written twice too. The tag's name is
+// found in raw itself: as the tokenizer returns it, it may be longer than it
+// is written (a NUL in it becomes three bytes).
+func countAttrs(raw []byte) int {
+	space := func(b byte) bool { return b == ' ' || b == '\n' || b == '\t' || b == '\f' || b == '\r' }
+	i := 0
+	for i < len(raw) && !space(raw[i]) && (raw[i] != '/' || i == 1) && raw[i] != '>' {
+		i++
+	}
+	rest := raw[i:]
+	n, i := 0, 0
+	for {
+		for i < len(rest) && (space(rest[i]) || rest[i] == '/') {
+			i++
+		}
+		if i >= len(rest) || rest[i] == '>' {
+			return n
+		}
+		n++
+		// The name; a `=` at its start is part of it.
+		for i++; i < len(rest) && !space(rest[i]) && rest[i] != '/' && rest[i] != '=' && rest[i] != '>'; i++ {
+		}
+		for i < len(rest) && space(rest[i]) {
+			i++
+		}
+		if i >= len(rest) || rest[i] != '=' {
+			continue
+		}
+		for i++; i < len(rest) && space(rest[i]); i++ {
+		}
+		if i >= len(rest) {
+			return n
+		}
+		if q := rest[i]; q == '"' || q == '\'' {
+			j := bytes.IndexByte(rest[i+1:], q)
+			if j < 0 {
+				return n
+			}
+			i += j + 2
+			continue
+		}
+		for i < len(rest) && !space(rest[i]) && rest[i] != '>' {
+			i++
 		}
 	}
 }
@@ -286,14 +358,41 @@ func (s *openSim) end(id tagID) {
 	}
 }
 
-// markSecrets returns src with an attribute named name in each of the start
-// tags at offs, first in the tag, its value the tag's number.
-func markSecrets(src string, offs []int, name string) string {
+// mark is a start tag the tokenizer read that the tree is checked for: that
+// of an unrevealed secret, or of a <select>.
+type mark struct {
+	off int
+	sel bool
+}
+
+// mergeMarks returns the two kinds of marks as one list in the order of the
+// text.
+func mergeMarks(secrets, selects []int) []mark {
+	if len(secrets)+len(selects) == 0 {
+		return nil
+	}
+	marks := make([]mark, 0, len(secrets)+len(selects))
+	for len(secrets) > 0 || len(selects) > 0 {
+		if len(selects) == 0 || (len(secrets) > 0 && secrets[0] < selects[0]) {
+			marks, secrets = append(marks, mark{off: secrets[0]}), secrets[1:]
+		} else {
+			marks, selects = append(marks, mark{off: selects[0], sel: true}), selects[1:]
+		}
+	}
+	return marks
+}
+
+// markTags returns src with an attribute named name in each of the start
+// tags of marks, first in the tag, its value the tag's number.
+func markTags(src string, marks []mark, name string) string {
 	var b strings.Builder
-	b.Grow(len(src) + len(offs)*(len(name)+16))
+	b.Grow(len(src) + len(marks)*(len(name)+16))
 	last := 0
-	for k, off := range offs {
-		at := off + len("<section")
+	for k, m := range marks {
+		at := m.off + len("<section")
+		if m.sel {
+			at = m.off + len("<select")
+		}
 		b.WriteString(src[last:at])
 		b.WriteByte(' ')
 		b.WriteString(name)
@@ -314,17 +413,46 @@ func markName() string {
 	return "data-htmlmd-" + hex.EncodeToString(buf[:])
 }
 
-// firstUnmarked returns the number of the first of count marked start tags
-// that the tree under nodes does not hold as an element, or -1 when it holds
-// them all.
-func firstUnmarked(nodes []*html.Node, name string, count int) int {
-	found := make([]bool, count)
+// inspect checks the tree under nodes against the marked start tags of the
+// text it was parsed from, and returns the offset from which that text is
+// secret as a whole, or -1 when the tree can be trusted with all of it.
+// beyond says that the text goes on behind what was parsed, with a secret in
+// it.
+//
+// The text is cut at the first marked tag that is
+//   - a secret's start the tree holds no element of;
+//   - a select's start behind a secret's that the tree holds no element of,
+//     or holds inside an unrevealed secret: the secret is open where the two
+//     kinds of parser part ways.
+//
+// And none of it can be trusted, which is a cut at its start, when the tree
+// holds a select the tokenizer did not read as a tag, or a secret it did not
+// read next to any select: such a tag has no place in the text to cut at.
+// (A parser reads the raw text of the tokenizer as markup inside foreign
+// content, <svg><title> for one.)
+func (c *conv) inspect(nodes []*html.Node, name string, marks []mark, beyond bool) int {
+	var found []*html.Node
+	if len(marks) > 0 {
+		found = make([]*html.Node, len(marks))
+	}
+	anySecret, anySelect, straySecret, straySelect := beyond, false, false, false
 	for _, root := range nodes {
 		n := root
 		for {
-			if n.Type == html.ElementNode && len(n.Attr) > 0 && n.Attr[0].Key == name {
-				if k, err := strconv.Atoi(n.Attr[0].Val); err == nil && k >= 0 && k < count {
-					found[k] = true
+			if n.Type == html.ElementNode {
+				marked := false
+				if name != "" && len(n.Attr) > 0 && n.Attr[0].Key == name {
+					if k, err := strconv.Atoi(n.Attr[0].Val); err == nil && k >= 0 && k < len(marks) {
+						found[k], marked = n, true
+					}
+				}
+				switch {
+				case n.Data == "select":
+					anySelect = true
+					straySelect = straySelect || !marked
+				case secretClass(n.Data, attr(n, "class")):
+					anySecret = true
+					straySecret = straySecret || !marked
 				}
 			}
 			if n.FirstChild != nil {
@@ -340,9 +468,35 @@ func firstUnmarked(nodes []*html.Node, name string, count int) int {
 			n = n.NextSibling
 		}
 	}
-	for k, ok := range found {
-		if !ok {
-			return k
+	secrets := 0
+	for _, m := range marks {
+		if m.sel {
+			anySelect = true
+		} else {
+			anySecret = true
+		}
+	}
+	if anySecret && (straySelect || (straySecret && anySelect)) {
+		return 0
+	}
+	for k, m := range marks {
+		switch {
+		case !m.sel:
+			if found[k] == nil {
+				return m.off
+			}
+			secrets++
+		case secrets == 0:
+			// No secret starts in front of it: whatever the parser made
+			// of this select, nothing is open that it could keep open.
+		case found[k] == nil:
+			return m.off
+		default:
+			for p := found[k].Parent; p != nil; p = p.Parent {
+				if p.Type == html.ElementNode && secretClass(p.Data, attr(p, "class")) {
+					return m.off
+				}
+			}
 		}
 	}
 	return -1

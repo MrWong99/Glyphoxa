@@ -624,8 +624,8 @@ func TestMarkdownPageSecrets(t *testing.T) {
 		"<section class=\"secret revealed\">\nEveryone suspects him.\n</section>\n"
 	for _, vis := range []foundry.Visibility{foundry.VisibilityFoundry, foundry.VisibilityOpen} {
 		j := fvtt.Journal{ID: "j", Name: "Butler", Ownership: observer, Pages: []fvtt.Page{
-			// Foundry keeps the rendered HTML beside the Markdown; the
-			// Markdown is the source, and here the two agree.
+			// Foundry keeps the rendered HTML beside the Markdown, and that
+			// is what the page is read from.
 			{ID: "p", Name: "Butler", Type: "text", Markdown: md, HTML: "<h1>The butler</h1><p>Serves <strong>tea</strong>.</p>" +
 				`<section class="secret"><p>The butler did it. @UUID[Actor.bob]{Bob} knows.</p></section>` +
 				`<section class="secret revealed"><p>Everyone suspects him.</p></section>`},
@@ -648,30 +648,49 @@ func TestMarkdownPageSecrets(t *testing.T) {
 	}
 }
 
-// TestMarkdownPageAgainstItsHTML: a Markdown page that also carries HTML is
-// read both ways, and where the Markdown reading shows players something the
-// HTML reading does not, the whole page is the GM's. What players saw in
-// Foundry was the HTML that Foundry's Markdown converter made; this package
-// does not run that converter, and reads a secret block's end out of the
-// Markdown by rules of its own.
-func TestMarkdownPageAgainstItsHTML(t *testing.T) {
+// TestMarkdownPageWithStoredHTML: a Markdown page that also carries HTML is
+// read from the HTML alone. That HTML is what Foundry showed: what players
+// saw of the page, and where its secret blocks end, was decided by Foundry's
+// Markdown converter, which this package does not run.
+//
+// The Markdown was the source once, and was held against the HTML as a bag of
+// words to catch a secret it let out; the first three cases are secrets made
+// of words that are public elsewhere on the page, which passed.
+func TestMarkdownPageWithStoredHTML(t *testing.T) {
 	t.Parallel()
-	secretHTML := `<p>Intro.</p><section class="secret"><p>GM</p><table><tr><td>a</td><td>ZZ vault 4711</td></tr></table></section><p>Outro.</p>`
 	for name, tc := range map[string]struct {
 		markdown, html string
-		public         bool
+		// body is text of the page the body must show, secret text it must
+		// not and the GM notes must.
+		body, secret string
 	}{
-		// The Markdown reading takes "ZZ vault 4711" for public.
-		"the Markdown shows what the HTML hides": {"Intro.\n\nZZ vault 4711\n\nOutro.", secretHTML, false},
-		// Only words the HTML shows too, but one of them more often.
-		"a secret of public words": {"Intro. Outro. Intro.", `<p>Intro. Outro.</p><section class="secret">Intro.</section>`, false},
-		// Stale or foreign HTML beside a Markdown secret: it cannot be told.
-		"a secret and unrelated HTML": {"Intro.\n\n<section class=\"secret\">GM</section>", "<p>Something else.</p>", false},
-		"the readings agree":          {"Intro.\n\n<section class=\"secret\">\nGM\n\nZZ vault 4711\n</section>\n\nOutro.", secretHTML, true},
-		// The Markdown holds more back than the HTML: that is no leak.
-		"the Markdown is the stricter": {"Intro.\n\n<section class=\"secret\">Outro.</section>", "<p>Intro.</p><p>Outro.</p>", true},
-		"no secret either way":         {"Intro *here*.", "<p>stale</p>", true},
-		"no HTML":                      {"Intro.\n\n<section class=\"secret\">GM</section>", "  ", true},
+		"a secret of words that are public elsewhere": {
+			"Intro. The killer is the baron.",
+			`<p>Intro.</p><section class="secret"><p>The killer is the baron.</p></section><p>The baron hired a killer; this is the end.</p>`,
+			"The baron hired a killer", "The killer is the baron.",
+		},
+		"a name that is public in a roster": {
+			"Roster: Ann, Bob, Cid.\n\nTraitor: Bob",
+			`<p>Roster: Ann, Bob, Cid. Bob is late. Traitor: unknown.</p><section class="secret"><p>Traitor: Bob</p></section>`,
+			"Roster: Ann, Bob, Cid.", "Traitor: Bob",
+		},
+		"a number split by punctuation": {
+			"Rooms 47 and 11.\n\nVault code 47.11",
+			`<p>Rooms 47 and 11. Vault code unknown; 11 or 47 guards.</p><section class="secret"><p>Vault code 47.11</p></section>`,
+			"Rooms 47 and 11.", "Vault code 47.11",
+		},
+		"a secret only a table row ends": {
+			"Intro.\n\nZZ vault 4711\n\nOutro.",
+			`<p>Intro.</p><section class="secret"><p>GM</p><table><tr><td>a</td><td>ZZ vault 4711</td></tr></table></section><p>Outro.</p>`,
+			"Outro.", "ZZ vault 4711",
+		},
+		"more often in the Markdown": {"Intro. Outro. Intro.", `<p>Intro. Outro.</p><section class="secret">Intro. GM</section>`, "Intro. Outro.", "Intro. GM"},
+		// Stale or foreign HTML: it is what players were shown.
+		"a Markdown secret and unrelated HTML": {"Intro.\n\n<section class=\"secret\">GM</section>", "<p>Something else.</p>", "Something else.", ""},
+		"the Markdown is the stricter":         {"Intro.\n\n<section class=\"secret\">Outro.</section>", "<p>Intro.</p><p>Outro.</p>", "Outro.", ""},
+		"no secret either way":                 {"Intro *here*.", "<p>shown</p>", "shown", ""},
+		// Without HTML the Markdown is all there is.
+		"no HTML": {"Intro.\n\n<section class=\"secret\">GM here</section>", "  ", "Intro.", "GM here"},
 	} {
 		for _, vis := range []foundry.Visibility{foundry.VisibilityFoundry, foundry.VisibilityOpen} {
 			j := fvtt.Journal{ID: "j", Name: "J", Ownership: observer, Pages: []fvtt.Page{
@@ -680,16 +699,17 @@ func TestMarkdownPageAgainstItsHTML(t *testing.T) {
 			}}
 			s := sceneOf("s", fvtt.Note{ID: "n", EntryID: "j", PageID: "p", Text: "The vault", X: 2000, Y: 2000},
 				fvtt.Note{ID: "m", EntryID: "j", PageID: "q", Text: "Elsewhere", X: 2100, Y: 2100})
-			b, notices := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}, Scenes: []fvtt.Scene{s}}, foundry.Options{Visibility: vis})
+			b, notices, work, err := foundry.ConvertBudgeted(&fvtt.World{Journals: []fvtt.Journal{j}, Scenes: []fvtt.Scene{s}},
+				foundry.Options{Visibility: vis}, foundry.MaxTextBytes, foundry.MaxWork)
+			if err != nil {
+				t.Fatalf("%s (%s): %v", name, vis, err)
+			}
 			n := findNode(t, b, "j:j")
 			if n.GMPrivate || !strings.Contains(n.Body, "Second page.") {
 				t.Fatalf("%s (%s): private = %v, body = %q", name, vis, n.GMPrivate, n.Body)
 			}
-			if got := strings.Contains(n.Body, "Intro"); got != tc.public {
-				t.Errorf("%s (%s): the page is in the body: %v, want %v (%q)", name, vis, got, tc.public, n.Body)
-			}
-			if strings.Contains(n.Body, "ZZ") || strings.Contains(n.Body, "GM") {
-				t.Errorf("%s (%s): secret in the body: %q", name, vis, n.Body)
+			if !strings.Contains(n.Body, tc.body) {
+				t.Errorf("%s (%s): the body lacks %q: %q", name, vis, tc.body, n.Body)
 			}
 			var notes []string
 			for _, a := range n.Aspects {
@@ -698,14 +718,28 @@ func TestMarkdownPageAgainstItsHTML(t *testing.T) {
 				}
 				notes = append(notes, a.Value)
 			}
-			if !tc.public && !strings.Contains(strings.Join(notes, "\n"), "Intro") {
-				t.Errorf("%s (%s): the page is in neither the body nor the GM notes: %q", name, vis, notes)
-			}
-			// A Note that links the page is as hidden as the page.
-			for _, pin := range findMap(t, b, "s:s").Pins {
-				if want := pin.LabelOverride == "The vault" && !tc.public; pin.GMPrivate != want {
-					t.Errorf("%s (%s): pin %q: gm_private = %v, want %v", name, vis, pin.LabelOverride, pin.GMPrivate, want)
+			if tc.secret != "" {
+				if strings.Contains(n.Body, tc.secret) {
+					t.Errorf("%s (%s): secret in the body: %q", name, vis, n.Body)
 				}
+				if !strings.Contains(strings.Join(notes, "\n"), tc.secret) {
+					t.Errorf("%s (%s): the secret is not in the GM notes: %q", name, vis, notes)
+				}
+			} else if len(notes) != 0 {
+				t.Errorf("%s (%s): GM notes %q", name, vis, notes)
+			}
+			if strings.Contains(n.Body, "ZZ") || strings.Contains(n.Body, "GM") {
+				t.Errorf("%s (%s): secret in the body: %q", name, vis, n.Body)
+			}
+			// The page is players' to read, and so is a Note that links it.
+			for _, pin := range findMap(t, b, "s:s").Pins {
+				if pin.GMPrivate {
+					t.Errorf("%s (%s): pin %q is gm_private", name, vis, pin.LabelOverride)
+				}
+			}
+			// One reading of each page, not two.
+			if work.Conversions != 2 {
+				t.Errorf("%s (%s): %d conversions for two pages", name, vis, work.Conversions)
 			}
 			checkBundle(t, b, notices)
 		}

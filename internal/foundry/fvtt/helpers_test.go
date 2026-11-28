@@ -121,8 +121,8 @@ func readDoc(t testing.TB, name string, doc any) *World {
 func smallLimits() limits {
 	return limits{
 		expanded: 64 << 10, entries: 50, directory: 16 << 10,
-		document: 16 << 10, yaml: 8 << 10, yamlNodes: 3000,
-		database: 256 << 10, databaseLog: 128 << 10,
+		document: 16 << 10, yaml: 8 << 10, yamlNodes: 3000, yamlTotal: 32 << 10, yamlSniffed: 16 << 10,
+		database: 256 << 10, databaseLog: 128 << 10, manifest: 64 << 10,
 		decoded: 256 << 10, subtree: 200,
 		asset: 8 << 10, assetWork: 64 << 10,
 	}

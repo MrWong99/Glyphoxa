@@ -247,7 +247,7 @@ func (s *assetStore) read(e *assetEntry) ([]byte, bool) {
 	s.inflations++
 	// Dropped before the next one is allocated, so two never coexist here.
 	s.last, s.lastData = nil, nil
-	data, _, ok := inflateExact(e.file)
+	data, _, ok, _ := inflateExact(e.file, nil)
 	if !ok {
 		e.bad = true
 		return nil, false
@@ -256,26 +256,41 @@ func (s *assetStore) read(e *assetEntry) ([]byte, bool) {
 	return data, true
 }
 
+// inflateChunk is how much of an entry is inflated between two calls of
+// inflateExact's step: a few milliseconds of work.
+const inflateChunk = 256 << 10
+
 // inflateExact reads a zip entry into a buffer of exactly its declared size
 // and reports whether the stream held exactly that and passed its checksum.
 // n is the number of bytes that came out of the decompressor either way.
-func inflateExact(f *zip.File) (data []byte, n int64, ok bool) {
-	rc, err := f.Open()
-	if err != nil {
-		return nil, 0, false
+// step, when not nil, is told of every piece inflated and ends the read by
+// returning an error, which is the only error there is.
+func inflateExact(f *zip.File, step func(n int) error) (data []byte, n int64, ok bool, err error) {
+	rc, openErr := f.Open()
+	if openErr != nil {
+		return nil, 0, false, nil
 	}
 	defer rc.Close()
 	data = make([]byte, f.UncompressedSize64)
-	got, err := io.ReadFull(rc, data)
-	if err != nil {
-		return nil, int64(got), false
+	got := 0
+	for got < len(data) {
+		m, readErr := io.ReadFull(rc, data[got:min(got+inflateChunk, len(data))])
+		got += m
+		if readErr != nil {
+			return nil, int64(got), false, nil
+		}
+		if step != nil {
+			if err := step(m); err != nil {
+				return nil, int64(got), false, err
+			}
+		}
 	}
 	// One more read reaches the end of the stream, where archive/zip checks
 	// the size and the checksum.
 	var one [1]byte
-	extra, err := io.ReadFull(rc, one[:])
-	if !errors.Is(err, io.EOF) {
-		return nil, int64(got + extra), false
+	extra, readErr := io.ReadFull(rc, one[:])
+	if !errors.Is(readErr, io.EOF) {
+		return nil, int64(got + extra), false, nil
 	}
-	return data, int64(got), true
+	return data, int64(got), true, nil
 }

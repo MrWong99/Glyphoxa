@@ -3,7 +3,9 @@ package foundry_test
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -51,6 +53,9 @@ type attack struct {
 	// size only.
 	refused     string
 	fullRefused bool
+	// tooLarge: it is refused as too large by the reader, at either size: an
+	// error that is bundle.ErrTooLarge and has no code.
+	tooLarge bool
 	// dropsLinks: at the real size it makes more Edges than an import takes.
 	dropsLinks bool
 	// quickMiB and quickTime bound the scaled-down run: what the request may
@@ -602,6 +607,187 @@ var attacks = []attack{
 
 	// One-line fields of megabytes: what the bundle holds on to.
 	{name: "long-fields", build: longFields, quickMiB: 24, quickTime: time.Second},
+
+	// YAML that is dear to parse (the third review): comments, mostly. The
+	// first is the review's own upload, whose documents the reader no longer
+	// parses; the others are its shapes at the sizes the reader still does,
+	// as many as it takes.
+	{name: "yaml/comments-2MiB", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit, size: 2<<20 - 200, docs: 120}, padded, nil)},
+	{name: "yaml/comments", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit}, padded, nil), quickMiB: 40, quickTime: 2 * time.Second},
+	{name: "yaml/comment-keys", build: yamlDocs(yamlShape{unit: "#\n? "}, padded, nil)},
+	{name: "yaml/flow", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, padded, nil), quickMiB: 40, quickTime: 2 * time.Second},
+	{name: "yaml/keys", build: yamlDocs(yamlShape{unit: "a:\n"}, padded, nil)},
+	{name: "yaml/tags", build: yamlDocs(yamlShape{pre: "zz:\n", unit: " !!str a: !!str b    \n"}, 0, nil)},
+	{name: "yaml/anchors", build: yamlDocs(yamlShape{pre: "zz:\n", unit: " &aaaaaa a: &bbbbb b\n"}, 0, nil)},
+	{name: "yaml/over-total", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit, size: 250 << 10, docs: 120}, padded, nil), tooLarge: true, quickMiB: 16, quickTime: time.Second},
+	{name: "yaml/flow-then-too-large", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, tooMuchJSON), tooLarge: true},
+
+	// Folders, each journal in one of its own under a chain they share, and
+	// the slowest of everything in one upload: the reader's slowest YAML,
+	// then its slowest database, then the converter's dearest markup.
+	{name: "folders/leaves", build: yamlDocs(yamlShape{}, 0, leafJournals("<p>x</p>", false)), quickMiB: 16, quickTime: time.Second},
+	{name: "combined3/yaml-folders-soup", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit}, 0, leafJournals(strings.Repeat("<i>*</i>", 3000/8), true))},
+	{name: "combined3/flow-deep-rules", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, deepRulesSoup(false)), quickMiB: 48, quickTime: 4 * time.Second},
+	{name: "combined3/flow-nedb-deep-rules", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, deepRulesSoup(true))},
+}
+
+// commentUnit is the YAML the parser was found dearest at by the byte: 437
+// MiB allocated for 2 MiB of it.
+const commentUnit = " #\n a: #\n  b #\n #\n\n\n\n\n"
+
+// yamlShape is YAML documents of one unit repeated between a prefix and a
+// suffix: docs of them of size bytes each, or, when size is zero, each as
+// large as the reader still parses and as many as it takes of them in one
+// upload.
+type yamlShape struct {
+	pre, unit, post string
+	size            int
+	docs            int
+}
+
+// yamlTotal is what the reader takes of YAML in one upload.
+const yamlTotal = 4 << 20
+
+func (y yamlShape) doc(size int) []byte {
+	const head = "name: x\npages: []\n"
+	return []byte(head + y.pre + strings.Repeat(y.unit, max(size-len(head)-len(y.pre)-len(y.post), 0)/len(y.unit)) + y.post)
+}
+
+// largest is the largest document of the shape that the reader parses: it
+// caps a document by its size and by an estimate of what parsing it costs,
+// and the attack is the document just inside both.
+func (y yamlShape) largest(t testing.TB) []byte {
+	t.Helper()
+	parsed := func(size int) bool {
+		w, err := fvtt.Read([]fvtt.File{{Name: "j.yml", Data: y.doc(size)}})
+		return err == nil && len(w.Journals) == 1
+	}
+	lo, hi := 0, 512<<10 // parsed at lo, not at hi
+	if !parsed(1 << 10) {
+		t.Fatalf("the reader does not take a kilobyte of %q", y.unit)
+	}
+	for lo = 1 << 10; hi-lo > 512; {
+		if mid := (lo + hi) / 2; parsed(mid) {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return y.doc(lo)
+}
+
+// yamlDocs is an upload of one small journal, the YAML documents of a shape
+// (none for the zero shape), whatever more adds and noise up to padTo bytes.
+func yamlDocs(y yamlShape, padTo int, more func(t testing.TB, z *zipBuilder, full bool)) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		z := newZip(t)
+		z.add("d/first.json", marshal(t, journal("first00000000000", "First", fvtt.OwnershipObserver, page("p", "P", "<p>x</p>"))), zip.Deflate)
+		if y.unit != "" {
+			doc, docs := y.doc(y.size), y.docs
+			if y.size == 0 {
+				doc = y.largest(t)
+				docs = yamlTotal / len(doc)
+			}
+			if !full && y.size == 0 {
+				docs = max(docs/8, 1)
+			}
+			for i := range docs {
+				z.add(fmt.Sprintf("y/y%03d.yml", i), doc, zip.Deflate)
+			}
+		}
+		if more != nil {
+			more(t, z, full)
+		}
+		if full {
+			z.pad(padTo)
+		}
+		return z.bytes()
+	}
+}
+
+// tooMuchJSON is journals of more text than the reader hands on: what makes
+// it refuse the upload, after everything before them was read.
+func tooMuchJSON(t testing.TB, z *zipBuilder, _ bool) {
+	for i := range 3 {
+		z.add(fmt.Sprintf("z/j%d.json", i), marshal(t, journal(fmt.Sprintf("z%015d", i), "Z", fvtt.OwnershipObserver,
+			page("p", "P", "<p>"+strings.Repeat("x", 15<<20)+"</p>"))), zip.Deflate)
+	}
+}
+
+// leafJournals is 1990 journals that each sit in a folder of their own, under
+// a chain of thirty-one folders they share, every name a kilobyte: what a
+// folder came to was remembered for the folder a document sits in, so the
+// shared ones were read again for every journal, a second and a half that
+// was charged to nothing. markdown makes the pages Markdown ones and starts
+// each journal with a link whose name the body may not show.
+func leafJournals(body string, markdown bool) func(t testing.TB, z *zipBuilder, full bool) {
+	return func(t testing.TB, z *zipBuilder, full bool) {
+		journals := 1990
+		if !full {
+			journals /= 8
+		}
+		name := strings.Repeat("n", 1000)
+		var docs []obj
+		parent := ""
+		for i := range 31 {
+			id := fmt.Sprintf("f%015d", i)
+			docs = append(docs, folder(id, fmt.Sprintf("%02d", i)+name, parent))
+			parent = id
+		}
+		if markdown {
+			docs = append(docs, journal(hiddenJournal, "Hidden", fvtt.OwnershipNone, page("p", "P", "<p>x</p>")))
+		}
+		for i := range journals {
+			leaf := fmt.Sprintf("l%015d", i)
+			docs = append(docs, folder(leaf, fmt.Sprintf("%d ", i)+name, parent))
+			pg := page("p", "P", body)
+			if markdown {
+				pg["text"] = obj{"content": "", "markdown": "@UUID[JournalEntry." + hiddenJournal + "] " + body, "format": 2}
+			}
+			j := journal(fmt.Sprintf("j%015d", i), "J", fvtt.OwnershipObserver, pg)
+			j["folder"] = leaf
+			docs = append(docs, j)
+		}
+		// Several documents to a file: the reader takes a file of them.
+		for i := 0; i < len(docs); i += 100 {
+			z.add(fmt.Sprintf("d/%05d.json", i), marshal(t, docs[i:min(i+100, len(docs))]), zip.Deflate)
+		}
+	}
+}
+
+// deepRulesSoup is the dearest markup the work budget lets through (see
+// soup/deep-rules), for an upload that is slow to read as well. nedb adds a
+// database of 100 MiB that names one id over and over: the reader's slowest
+// read. More of any of the three and the reader refuses the upload within a
+// quarter of a second: its budget for what it decodes is one, for YAML,
+// pages and database lines together.
+func deepRulesSoup(nedb bool) func(t testing.TB, z *zipBuilder, full bool) {
+	return func(t testing.TB, z *zipBuilder, full bool) {
+		pages := 800
+		if !full {
+			pages = 40
+			if raceEnabled {
+				pages = 8
+			}
+		}
+		for j := range 10 {
+			z.add(fmt.Sprintf("d/j%05d.json", j), marshal(t, journal(fmt.Sprintf("j%015d", j), "J", fvtt.OwnershipObserver,
+				soupPages(pages, "P", deepRules, false)...)), zip.Deflate)
+		}
+		if !nedb {
+			return
+		}
+		size := 100 << 20
+		if !full {
+			size = 4 << 20
+		}
+		var db bytes.Buffer
+		db.WriteString(`{"_id":"keep000000000001","name":"K","content":"<p>x</p>"}` + "\n")
+		for db.Len() < size {
+			db.WriteString(`{"_id":"a"}` + "\n")
+		}
+		z.add("w/data/journal.db", db.Bytes(), zip.Deflate)
+	}
 }
 
 // measurement is one attack's cost.
@@ -669,7 +855,10 @@ func (m measurement) log(t *testing.T, name string) {
 	t.Helper()
 	outcome := fmt.Sprintf("%d entries, %d edges, %d maps, %.1f MiB of text", m.nodes, m.edges, m.maps, mib(m.text))
 	if m.err != nil {
-		outcome = "refused: " + uploadCode(m.err)
+		outcome = "refused: " + cmp.Or(uploadCode(m.err), m.err.Error())
+		if len(outcome) > 60 {
+			outcome = outcome[:60]
+		}
 	}
 	t.Logf("%-30s upload %6.3f MiB  heap +%6.1f MiB  kept %6.1f MiB  wall %v  cpu %v  work %.1f M in %d texts  %s",
 		name, mib(int64(m.upload)), mib(m.attrib), mib(m.retained),
@@ -687,6 +876,11 @@ func (m measurement) check(t *testing.T, a attack, full bool) {
 		want = ""
 	}
 	switch {
+	case a.tooLarge:
+		if !errors.Is(m.err, bundle.ErrTooLarge) {
+			t.Fatalf("err = %v, want bundle.ErrTooLarge", m.err)
+		}
+		return
 	case want == "" && m.err != nil:
 		t.Fatalf("refused: %v", m.err)
 	case uploadCode(m.err) != want:

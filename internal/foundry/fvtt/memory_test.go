@@ -347,6 +347,59 @@ func TestHeapLevelDBLog(t *testing.T) {
 	checkPeak(t, "7 MiB log", peak, 24)
 }
 
+// TestHeapLevelDBManifest: goleveldb turns every record of a manifest into
+// bookkeeping of fifteen times its size, tables that do not exist included.
+// A manifest of 25 MiB, which deflates to under two, cost 370 MiB. Manifests
+// have a cap of their own, far above any real one.
+func TestHeapLevelDBManifest(t *testing.T) {
+	lim := defaultLimits()
+	ikey := "k\x01\x00\x00\x00\x00\x00\x00\x00"
+	// A manifest of about size bytes that adds table after table.
+	manifest := func(size int) []byte {
+		rec := append(uv(tagComparer), lenBytes(comparer)...)
+		for i := 0; len(rec) < size-64; i++ {
+			rec = append(rec, uv(tagAddedTable, 0, uint64(i+10), 1)...)
+			rec = append(rec, lenBytes(ikey)...)
+			rec = append(rec, lenBytes(ikey)...)
+		}
+		return manifestOf(t, rec)
+	}
+	upload := func(size int) []File {
+		return []File{{Name: "w.zip", Data: zipOf(t,
+			entry{"w/data/journal/CURRENT", []byte("MANIFEST-000001\n")},
+			entry{"w/data/journal/MANIFEST-000001", manifest(size)},
+			entry{"j.json", mustJSON(t, journalWithID("j", "J"))})}}
+	}
+
+	over := upload(int(lim.manifest) + 64<<10)
+	r := newReader(lim)
+	var err error
+	peak := peakHeap(t, func() { err = r.readAll(over) })
+	if !errors.Is(err, ErrTooLarge) {
+		t.Errorf("manifest over the cap: err = %v, want ErrTooLarge", err)
+	}
+	if r.inflated != 0 {
+		t.Errorf("manifest over the cap: inflated %d bytes before refusing", r.inflated)
+	}
+	checkPeak(t, "manifest over the cap", peak, 2)
+
+	under := upload(int(lim.manifest) - 64<<10)
+	var w *World
+	peak = peakHeap(t, func() { w, err = Read(under) })
+	if err != nil || len(w.Journals) != 1 || w.IgnoredFiles != 1 {
+		t.Fatalf("manifest under the cap: err = %v, want the journal read and the database ignored", err)
+	}
+	checkPeak(t, "manifest at the cap", peak, 32)
+
+	// The old directory cap as the only one: what this used to cost.
+	if fullScale() {
+		lim.manifest = lim.database
+		big := upload(25 * mib)
+		peak = peakHeap(t, func() { _, err = readWith(big, lim) })
+		t.Logf("a 25 MiB manifest without the cap: err = %v, heap rose by %.1f MiB", err, float64(peak)/mib)
+	}
+}
+
 // TestLevelDBDirectoryCaps pins both per-directory caps, on declared sizes,
 // before anything is inflated.
 func TestLevelDBDirectoryCaps(t *testing.T) {

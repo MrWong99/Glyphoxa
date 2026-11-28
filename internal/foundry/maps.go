@@ -186,6 +186,7 @@ func (c *converter) emitMaps(scenes []*sceneMap) []bundle.Map {
 			ImageBase64:  sm.image,
 			Pins:         c.pins(sm),
 		}
+		c.unowned(s.Ownership)
 		c.n.pinsDropped += sm.dropped
 		if len(m.Pins) > 0 && (s.Transformed || (s.GridType >= 2 && s.GridType <= 5)) {
 			// Hex grids pad the canvas by their own rule and a transformed

@@ -742,6 +742,9 @@ func (c *conv) fromMarkdown(src string) string {
 		tok := z.Token()
 		name := tok.Data
 		start := tt != html.EndTagToken
+		if len(tok.Attr) > 0 {
+			c.work += WorkPerAttr * countAttrs(raw)
+		}
 		secretStart := start && markdownSecretStart(name, tok.Attr, raw)
 		// A start tag written inside this one: in an attribute value, which a
 		// link in front of it may have ended early.

@@ -41,7 +41,7 @@ const streamChunk = 32 << 10
 
 // inflate reads one zip entry whole. ok is false when the entry is larger
 // than maxBytes or does not inflate to exactly its declared size; the error is
-// ErrTooLarge once the expansion budget is spent.
+// ErrTooLarge once the expansion budget is spent, or the context's.
 //
 // The declared size is charged before a byte is inflated and is all that is
 // allocated, so a bomb is refused without being read. It cannot understate
@@ -55,8 +55,11 @@ func (r *reader) inflate(f *zip.File, maxBytes int64) ([]byte, bool, error) {
 	if !r.take(size) {
 		return nil, false, ErrTooLarge
 	}
-	data, n, ok := inflateExact(f)
+	data, n, ok, err := inflateExact(f, r.step)
 	r.inflated += n
+	if err != nil {
+		return nil, false, err
+	}
 	return data, ok, nil
 }
 
@@ -72,6 +75,24 @@ func (c *chargedReader) Read(p []byte) (int, error) {
 	c.r.inflated += int64(n)
 	if !c.r.take(int64(n)) {
 		return 0, ErrTooLarge
+	}
+	if stop := c.r.step(n); stop != nil {
+		return 0, stop
+	}
+	return n, err
+}
+
+// steppedReader is a chargedReader for bytes that were charged already: it
+// only lets the reader's context end the stream.
+type steppedReader struct {
+	src io.Reader
+	r   *reader
+}
+
+func (s *steppedReader) Read(p []byte) (int, error) {
+	n, err := s.src.Read(p)
+	if stop := s.r.step(n); stop != nil {
+		return 0, stop
 	}
 	return n, err
 }
@@ -194,6 +215,22 @@ func (r *reader) readZip(data []byte) error {
 			loose = append(loose, e)
 		}
 	}
+	// More YAML than the Read may still parse is refused here, on the sizes
+	// the archive declares and before a byte of it is inflated: an upload
+	// that will be refused should not first cost what it is refused for. A
+	// file over the cap on one document is not parsed and does not count.
+	var yamlBytes uint64
+	for _, e := range loose {
+		if size := e.file.UncompressedSize64; isYAMLName(e.lower) && size <= uint64(r.lim.yaml) {
+			yamlBytes += size
+		}
+	}
+	if yamlBytes > uint64(r.yamlLeft) {
+		return ErrTooLarge
+	}
+	if err := r.poll(); err != nil {
+		return err
+	}
 
 	for _, e := range loose {
 		if e.base() != "world.json" || underPacks(e.lower) {
@@ -236,6 +273,11 @@ func (r *reader) readZip(data []byte) error {
 		} else {
 			r.world.IgnoredFiles++
 		}
+		// The directory's files went with the database: up to lim.database
+		// of garbage at once.
+		if err := r.poll(); err != nil {
+			return err
+		}
 	}
 
 	for _, e := range loose {
@@ -271,6 +313,9 @@ func (r *reader) readZip(data []byte) error {
 		default:
 			r.assets.addFile(e.lower, e.file)
 		}
+		if err := r.step(0); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -293,7 +338,7 @@ func (r *reader) readArchivedDocument(e archiveEntry, ext string) error {
 		if ext == ".json" {
 			v, ok, err = r.decodeJSON(raw, rootShape)
 		} else {
-			v, ok, err = r.decodeYAML(raw, rootShape)
+			v, ok, err = r.decodeYAML(raw, rootShape, &r.yamlLeft)
 		}
 		if err != nil {
 			return err

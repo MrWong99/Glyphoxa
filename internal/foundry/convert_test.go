@@ -358,7 +358,10 @@ func TestJournalPages(t *testing.T) {
 		Pages: []fvtt.Page{
 			{ID: "1", Name: "First * page", Type: "text", HTML: "<p>one</p>"},
 			{ID: "2", Name: "Handout", Type: "pdf", Src: "x.pdf"},
-			{ID: "3", Name: "Second", Type: "text", HTML: "<p>ignored</p>", Markdown: "two with @UUID[JournalEntry.other]{a link}"},
+			// A Markdown page is read from its Markdown only when it carries
+			// no HTML; see TestMarkdownPageWithStoredHTML.
+			{ID: "3", Name: "Second", Type: "text", HTML: " \n", Markdown: "two with @UUID[JournalEntry.other]{a link}"},
+			{ID: "9", Name: "Third", Type: "text", HTML: "<p>shown</p>", Markdown: "not shown"},
 			{ID: "4", Name: "Blank", Type: "text", HTML: "  "},
 			{ID: "5", Name: "Spell", Type: "spell"},
 			{ID: "6", Name: "Class", Type: "class", HTML: "<p>three</p>"},
@@ -368,7 +371,7 @@ func TestJournalPages(t *testing.T) {
 	}
 	b, notices := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}}, foundry.Options{})
 	n := findNode(t, b, "j:j")
-	want := "## First ∗ page\n\none\n\n## Second\n\ntwo with a link\n\n## Class\n\nthree"
+	want := "## First ∗ page\n\none\n\n## Second\n\ntwo with a link\n\n## Third\n\nshown\n\n## Class\n\nthree"
 	if n.Body != want && n.Body != strings.Replace(want, "∗", "*", 1) {
 		t.Errorf("body = %q\n  want %q", n.Body, want)
 	}
@@ -519,10 +522,14 @@ func TestActorVisibility(t *testing.T) {
 		// A second user who may only see the token does not count.
 		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 1, "bob": 0}}, false, true},
 		{"PC", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3}}, false, true},
-		// An export without ownership (a v11 right-click export strips it)
-		// says nothing about who holds the sheet: a player character stays
-		// public then, as before.
-		{"character", fvtt.Ownership{}, false, false},
+		// An export without ownership (Foundry's "Export Data" strips it)
+		// says nothing about who holds the sheet: a player character is
+		// the GM's then, like every other document in that state. It was
+		// public once, and with it the villain on a character sheet.
+		{"character", fvtt.Ownership{}, false, true},
+		{"PC", fvtt.Ownership{}, false, true},
+		{"character", fvtt.Ownership{Users: map[string]int{"gm": 3, "ann": 3}}, false, true},
+		{"character", fvtt.Ownership{}, true, false},
 		// Open mode imports every entry as known.
 		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3}}, true, false},
 	} {
