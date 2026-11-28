@@ -26,6 +26,7 @@ type PoolControl interface {
 	SetAllMute(ctx context.Context, tenantID uuid.UUID, muted bool) ([]string, error)
 	SayAs(ctx context.Context, tenantID uuid.UUID, agentID, text string) error
 	DirectAs(ctx context.Context, tenantID uuid.UUID, agentID, text string, turns int) error
+	SetStandIn(ctx context.Context, tenantID uuid.UUID, characterID string, active bool) ([]string, error)
 }
 
 // compile-time proof the claim-plane control satisfies the seam.
@@ -50,10 +51,14 @@ func poolActive(ctx context.Context, pool PoolControl, tenantID uuid.UUID) (stor
 // the confirming text ONLY on the worker's confirmed terminal row (the relay
 // polled it 'done' — ADR-0012: never claim what was not confirmed). An
 // unconfirmed relay (ErrControlPending) posts the honest not-confirmed wording;
-// a session that ended mid-relay posts the plain guard; anything else is logged
-// with its real cause and answered as a failure — never a silent no-op, and never
-// a raw Go error in the GM's chat.
+// a session that ended mid-relay posts the plain guard; a refused Stand-in
+// (the worker's fail code, re-mapped to its sentinel) names its remedy; anything
+// else is logged with its real cause and answered as a failure — never a silent
+// no-op, and never a raw Go error in the GM's chat.
 func replyControlOutcome(ic *Interaction, err error, success string) error {
+	if reply, ok := standInRefusalReply(err); ok {
+		return ic.ReplyEphemeral(reply)
+	}
 	switch {
 	case err == nil:
 		return ic.ReplyEphemeral(success)

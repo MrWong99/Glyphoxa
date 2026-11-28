@@ -47,6 +47,45 @@ type fakeSessionManager struct {
 	// forwards the auth-ctx tenant (a wrong/Nil tenant then misses). uuid.Nil = match
 	// any (back-compat for the tenant-agnostic tests that inject a random tenant).
 	tenantID uuid.UUID
+
+	// The Stand-in control (ADR-0066): standInErr is the injected refusal,
+	// standIns the active set SetStandIn maintains, standInCalls what reached it.
+	standInErr   error
+	standIns     map[string]struct{}
+	standInCalls []standInCall
+}
+
+// standInCall is one recorded SetStandIn invocation.
+type standInCall struct {
+	tenantID    uuid.UUID
+	characterID string
+	active      bool
+}
+
+func (f *fakeSessionManager) SetStandIn(_ context.Context, tenantID uuid.UUID, characterID string, active bool) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.standInCalls = append(f.standInCalls, standInCall{tenantID, characterID, active})
+	if f.standInErr != nil {
+		return nil, f.standInErr
+	}
+	if !f.active || !f.matchesTenant(tenantID) {
+		return nil, session.ErrNoActiveSession
+	}
+	if f.standIns == nil {
+		f.standIns = map[string]struct{}{}
+	}
+	if active {
+		f.standIns[characterID] = struct{}{}
+	} else {
+		delete(f.standIns, characterID)
+	}
+	ids := make([]string, 0, len(f.standIns))
+	for id := range f.standIns {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids, nil
 }
 
 // matchesTenant reports whether the fake's session answers for tenantID (#488 item
@@ -226,6 +265,15 @@ type fakeSessionStore struct {
 	// (#473) — the StartSession coherence test asserts the campaign is resolved under
 	// the SAME tenant the session is started with.
 	resolveTenant uuid.UUID
+
+	// standInIDs is the live session's Stand-in read model (ADR-0066), keyed by
+	// Voice Session id; standInIDsErr forces the read to fail.
+	standInIDs    map[uuid.UUID][]uuid.UUID
+	standInIDsErr error
+}
+
+func (f *fakeSessionStore) SessionStandInIDs(_ context.Context, sessionID uuid.UUID) ([]uuid.UUID, error) {
+	return f.standInIDs[sessionID], f.standInIDsErr
 }
 
 func (f *fakeSessionStore) GetActiveCampaignForUserInTenant(_ context.Context, tenantID uuid.UUID, _ string) (storage.Campaign, error) {

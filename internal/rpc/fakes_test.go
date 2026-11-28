@@ -420,10 +420,181 @@ type fakeCharacterStore struct {
 
 	charUpdateCampaign uuid.UUID
 	charDeleteCampaign uuid.UUID
+
+	// The ADR-0066 surface. profiles is the linked entry's body per Character (a
+	// Character is linked when its NodeID is valid); journal is every stored
+	// Journal Entry. The recorded calls let a test assert what reached storage
+	// and under which key; the *Err hooks force each refusal.
+	profiles       map[uuid.UUID]string
+	journal        []storage.CharacterJournalEntry
+	ownUpdates     []storage.OwnCharacterUpdate
+	ownUpdateErr   error
+	ownConsents    []bool
+	standInUpdates []storage.CharacterStandInUpdate
+	profileSets    int
+	nodeLinks      []uuid.NullUUID
+	setNodeErr     error
+	journalLimit   int
+	journalSpeaker string
 }
 
 func newFakeCharacterStore() *fakeCharacterStore {
-	return &fakeCharacterStore{fakeActive: newFakeActive()}
+	return &fakeCharacterStore{fakeActive: newFakeActive(), profiles: map[uuid.UUID]string{}}
+}
+
+// find returns the Character with id in the Campaign (a zero CampaignID on the
+// fixture matches any Campaign).
+func (f *fakeCharacterStore) find(campaignID, id uuid.UUID) *storage.Character {
+	for i := range f.characters {
+		c := &f.characters[i]
+		if c.ID == id && (c.CampaignID == uuid.Nil || c.CampaignID == campaignID) {
+			return c
+		}
+	}
+	return nil
+}
+
+// findByUser returns the Character a Discord User plays in the Campaign.
+func (f *fakeCharacterStore) findByUser(campaignID uuid.UUID, discordUserID string) *storage.Character {
+	for i := range f.characters {
+		c := &f.characters[i]
+		if c.DiscordUserID == discordUserID && c.CampaignID == campaignID {
+			return c
+		}
+	}
+	return nil
+}
+
+func (f *fakeCharacterStore) GetCharacter(_ context.Context, campaignID, id uuid.UUID) (storage.Character, error) {
+	if c := f.find(campaignID, id); c != nil {
+		return *c, nil
+	}
+	return storage.Character{}, storage.ErrNotFound
+}
+
+func (f *fakeCharacterStore) GetCharacterByDiscordUser(_ context.Context, campaignID uuid.UUID, discordUserID string) (storage.Character, error) {
+	if c := f.findByUser(campaignID, discordUserID); c != nil {
+		return *c, nil
+	}
+	return storage.Character{}, storage.ErrNotFound
+}
+
+func (f *fakeCharacterStore) UpdateOwnCharacter(_ context.Context, u storage.OwnCharacterUpdate) (storage.Character, error) {
+	if f.ownUpdateErr != nil {
+		return storage.Character{}, f.ownUpdateErr
+	}
+	f.ownUpdates = append(f.ownUpdates, u)
+	c := f.findByUser(u.CampaignID, u.DiscordUserID)
+	if c == nil {
+		return storage.Character{}, storage.ErrNotFound
+	}
+	if !c.NodeID.Valid && u.Profile != "" {
+		return storage.Character{}, storage.ErrCharacterNoEntry
+	}
+	c.Name, c.Aliases = u.Name, u.Aliases
+	if c.NodeID.Valid {
+		f.profiles[c.ID] = u.Profile
+	}
+	return *c, nil
+}
+
+func (f *fakeCharacterStore) SetOwnStandInConsent(_ context.Context, campaignID uuid.UUID, discordUserID string, consent bool) (storage.Character, error) {
+	c := f.findByUser(campaignID, discordUserID)
+	if c == nil {
+		return storage.Character{}, storage.ErrNotFound
+	}
+	f.ownConsents = append(f.ownConsents, consent)
+	c.StandInConsent, c.StandInConsentBy = consent, storage.StandInConsentByPlayer
+	return *c, nil
+}
+
+func (f *fakeCharacterStore) SetCharacterStandIn(_ context.Context, u storage.CharacterStandInUpdate) (storage.Character, error) {
+	c := f.find(u.CampaignID, u.ID)
+	if c == nil {
+		return storage.Character{}, storage.ErrNotFound
+	}
+	f.standInUpdates = append(f.standInUpdates, u)
+	if u.Voice != nil {
+		c.StandInVoice = *u.Voice
+	}
+	if u.Consent != nil {
+		c.StandInConsent, c.StandInConsentBy = *u.Consent, u.ConsentBy
+	}
+	return *c, nil
+}
+
+func (f *fakeCharacterStore) SetCharacterProfile(_ context.Context, campaignID, characterID uuid.UUID, profile string) (storage.Character, error) {
+	c := f.find(campaignID, characterID)
+	if c == nil {
+		return storage.Character{}, storage.ErrNotFound
+	}
+	if !c.NodeID.Valid && profile != "" {
+		return storage.Character{}, storage.ErrCharacterNoEntry
+	}
+	f.profileSets++
+	f.profiles[c.ID] = profile
+	return *c, nil
+}
+
+func (f *fakeCharacterStore) SetCharacterNode(_ context.Context, campaignID, characterID uuid.UUID, nodeID uuid.NullUUID) (storage.Character, error) {
+	if f.setNodeErr != nil {
+		return storage.Character{}, f.setNodeErr
+	}
+	c := f.find(campaignID, characterID)
+	if c == nil {
+		return storage.Character{}, storage.ErrNotFound
+	}
+	f.nodeLinks = append(f.nodeLinks, nodeID)
+	if !nodeID.Valid {
+		nodeID = uuid.NullUUID{UUID: uuid.New(), Valid: true}
+	}
+	c.NodeID = nodeID
+	return *c, nil
+}
+
+func (f *fakeCharacterStore) CharacterProfileBody(_ context.Context, campaignID, characterID uuid.UUID) (string, bool, error) {
+	c := f.find(campaignID, characterID)
+	if c == nil || !c.NodeID.Valid {
+		return "", false, nil
+	}
+	return f.profiles[c.ID], true, nil
+}
+
+func (f *fakeCharacterStore) ListCharacterJournal(_ context.Context, campaignID, characterID uuid.UUID, discordUserID string, limit int) ([]storage.CharacterJournalEntry, error) {
+	f.journalLimit, f.journalSpeaker = limit, discordUserID
+	var out []storage.CharacterJournalEntry
+	for _, e := range f.journal {
+		if e.CampaignID == campaignID && e.CharacterID == characterID && (discordUserID == "" || e.DiscordUserID == discordUserID) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeCharacterStore) deleteJournal(keep func(storage.CharacterJournalEntry) bool) error {
+	for i, e := range f.journal {
+		if !keep(e) {
+			f.journal = append(f.journal[:i], f.journal[i+1:]...)
+			return nil
+		}
+	}
+	return storage.ErrNotFound
+}
+
+func (f *fakeCharacterStore) DeleteCharacterJournalEntry(_ context.Context, campaignID, id uuid.UUID) error {
+	return f.deleteJournal(func(e storage.CharacterJournalEntry) bool {
+		return e.ID != id || e.CampaignID != campaignID
+	})
+}
+
+func (f *fakeCharacterStore) DeleteOwnJournalEntry(_ context.Context, campaignID uuid.UUID, discordUserID string, id uuid.UUID) error {
+	c := f.findByUser(campaignID, discordUserID)
+	if c == nil {
+		return storage.ErrNotFound
+	}
+	return f.deleteJournal(func(e storage.CharacterJournalEntry) bool {
+		return e.ID != id || e.CampaignID != campaignID || e.DiscordUserID != discordUserID || e.CharacterID != c.ID
+	})
 }
 
 func (f *fakeCharacterStore) ListCharacters(_ context.Context, campaignID uuid.UUID) ([]storage.Character, error) {
@@ -443,6 +614,9 @@ func (f *fakeCharacterStore) CreateCharacter(_ context.Context, c storage.NewCha
 		Name:          c.Name,
 		Aliases:       c.Aliases,
 		DiscordUserID: c.DiscordUserID,
+		// The real store creates or adopts the Character's entry in the same
+		// transaction (ADR-0066).
+		NodeID: uuid.NullUUID{UUID: uuid.New(), Valid: true},
 	})
 	return id, nil
 }
@@ -513,6 +687,21 @@ type fakeKGNodeStore struct {
 	aspectWrites      []replaceAspectsCall
 	aspectsCampaign   uuid.UUID
 	nodeAspectSaveErr error
+
+	// nodeUpdates records every KGNodeUpdate that reached storage and
+	// nodeDeletes every deleted id, so a test can assert the linked-entry rails
+	// (ADR-0066) the handler asks for.
+	nodeUpdates []storage.KGNodeUpdate
+	nodeDeletes []uuid.UUID
+}
+
+func (f *fakeKGNodeStore) NodeCharacterID(_ context.Context, _, nodeID uuid.UUID) (uuid.NullUUID, error) {
+	for _, n := range f.nodes {
+		if n.ID == nodeID {
+			return n.CharacterID, nil
+		}
+	}
+	return uuid.NullUUID{}, storage.ErrNotFound
 }
 
 // replaceAspectsCall is one recorded ReplaceNodeAspects invocation.
@@ -629,6 +818,7 @@ func (f *fakeKGNodeStore) ListNodes(_ context.Context, campaignID uuid.UUID) ([]
 
 func (f *fakeKGNodeStore) UpdateNode(_ context.Context, u storage.KGNodeUpdate) (storage.KGNode, error) {
 	f.updateNodeCampaign = u.CampaignID
+	f.nodeUpdates = append(f.nodeUpdates, u)
 	if f.nodeUpdateErr != nil {
 		return storage.KGNode{}, f.nodeUpdateErr
 	}
@@ -651,6 +841,7 @@ func (f *fakeKGNodeStore) DeleteNode(_ context.Context, campaignID, id uuid.UUID
 	for i := range f.nodes {
 		if f.nodes[i].ID == id {
 			key := f.nodes[i].PortraitBlobKey
+			f.nodeDeletes = append(f.nodeDeletes, id)
 			f.nodes = append(f.nodes[:i], f.nodes[i+1:]...)
 			return key, nil
 		}

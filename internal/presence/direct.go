@@ -43,6 +43,9 @@ const directMaxTurns = 25
 // voiced Character NPCs exactly like /say; the Address-Only Butler is excluded
 // (the GM's own assistant needs no secret stage notes).
 //
+// An active Stand-in (ADR-0066) can be directed too when agents is wrapped with
+// WithStandIns.
+//
 // There is deliberately NO Defer on the local path (mirrors /say): one roster
 // read plus an in-memory state write, always answered ephemerally — the
 // directive must never surface in channel chat. The cross-pod branch DOES

@@ -431,6 +431,14 @@ func (ic *Interaction) Int(name string) (int64, bool) {
 	return int64(v), ok
 }
 
+// Bool reads a boolean option by name; ok is false when it was not supplied.
+func (ic *Interaction) Bool(name string) (bool, bool) {
+	if ic.opts == nil {
+		return false, false
+	}
+	return ic.opts.OptBool(name)
+}
+
 // Reply answers the interaction with a public in-channel message (a Followup
 // once the interaction has been Deferred).
 func (ic *Interaction) Reply(content string) error { return ic.reply(content, false) }
@@ -563,6 +571,7 @@ func (ac *Autocomplete) GuildID() string { return ac.guildID }
 type optionSource interface {
 	OptString(name string) (string, bool)
 	OptInt(name string) (int, bool)
+	OptBool(name string) (bool, bool)
 }
 
 // responder is the injectable interaction-response sink: production wraps the

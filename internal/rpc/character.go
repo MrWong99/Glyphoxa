@@ -43,6 +43,23 @@ type characterStore interface {
 	CreateCharacter(ctx context.Context, c storage.NewCharacter) (uuid.UUID, error)
 	UpdateCharacter(ctx context.Context, c storage.CharacterUpdate) (storage.Character, error)
 	DeleteCharacter(ctx context.Context, campaignID, id uuid.UUID) error
+
+	// The Player Profile / Stand-in / Session Journal surface (ADR-0066).
+	// GetCharacterByDiscordUser is the ONLY way the own-character handlers find
+	// a Character: by the caller's own snowflake, never by an id from the wire.
+	GetCharacter(ctx context.Context, campaignID, id uuid.UUID) (storage.Character, error)
+	GetCharacterByDiscordUser(ctx context.Context, campaignID uuid.UUID, discordUserID string) (storage.Character, error)
+	UpdateOwnCharacter(ctx context.Context, u storage.OwnCharacterUpdate) (storage.Character, error)
+	SetOwnStandInConsent(ctx context.Context, campaignID uuid.UUID, discordUserID string, consent bool) (storage.Character, error)
+	SetCharacterStandIn(ctx context.Context, u storage.CharacterStandInUpdate) (storage.Character, error)
+	SetCharacterProfile(ctx context.Context, campaignID, characterID uuid.UUID, profile string) (storage.Character, error)
+	SetCharacterNode(ctx context.Context, campaignID, characterID uuid.UUID, nodeID uuid.NullUUID) (storage.Character, error)
+	// CharacterProfileBody reads the linked entry's body and nothing else of
+	// it, whatever the entry's visibility.
+	CharacterProfileBody(ctx context.Context, campaignID, characterID uuid.UUID) (body string, linked bool, err error)
+	ListCharacterJournal(ctx context.Context, campaignID, characterID uuid.UUID, discordUserID string, limit int) ([]storage.CharacterJournalEntry, error)
+	DeleteCharacterJournalEntry(ctx context.Context, campaignID, id uuid.UUID) error
+	DeleteOwnJournalEntry(ctx context.Context, campaignID uuid.UUID, discordUserID string, id uuid.UUID) error
 }
 
 // SpeakerInvalidator drops a campaign's cached speaker→name resolutions. The live
@@ -76,7 +93,7 @@ func (s *characterRoster) ListCharacters(
 		return nil, internalErr(s.active.logger(), "ListCharacters: store list failed", err, "campaign_id", c.ID)
 	}
 
-	out := mapSlice(chars, toProtoCharacter)
+	out := mapSlice(chars, func(c storage.Character) *managementv1.Character { return toProtoCharacter(ctx, c) })
 	return connect.NewResponse(&managementv1.ListCharactersResponse{Characters: out}), nil
 }
 
@@ -100,11 +117,10 @@ func (s *characterRoster) CreateCharacter(
 		return nil, err
 	}
 
-	aliases := m.GetAliases()
 	id, err := s.store.CreateCharacter(ctx, storage.NewCharacter{
 		CampaignID:    c.ID,
 		Name:          name,
-		Aliases:       aliases,
+		Aliases:       m.GetAliases(),
 		DiscordUserID: discordUserID,
 	})
 	if err != nil {
@@ -116,14 +132,14 @@ func (s *characterRoster) CreateCharacter(
 	// A new speaker→Character mapping: drop the campaign's cached resolutions so the
 	// live relay attributes this Discord User's next line to the new Character (#281).
 	s.invalidateSpeakers(c.ID)
-	return connect.NewResponse(&managementv1.CreateCharacterResponse{
-		Character: &managementv1.Character{
-			Id:            id.String(),
-			Name:          name,
-			Aliases:       aliases,
-			DiscordUserId: discordUserID,
-		},
-	}), nil
+	// Read the row back rather than echoing the input: storage linked (or
+	// adopted) the Character's wiki entry in the same transaction, and the
+	// Players panel shows that link at once (ADR-0066).
+	created, err := s.store.GetCharacter(ctx, c.ID, id)
+	if err != nil {
+		return nil, internalErr(s.active.logger(), "CreateCharacter: read back failed", err, "character_id", id)
+	}
+	return connect.NewResponse(&managementv1.CreateCharacterResponse{Character: toProtoCharacter(ctx, created)}), nil
 }
 
 // UpdateCharacter saves a Character's editor fields and returns the updated
@@ -174,7 +190,7 @@ func (s *characterRoster) UpdateCharacter(
 	// A rebind or rename changes how this Discord User resolves: drop the campaign's
 	// cached resolutions so the next projected line reflects it (#281).
 	s.invalidateSpeakers(updated.CampaignID)
-	return connect.NewResponse(&managementv1.UpdateCharacterResponse{Character: toProtoCharacter(updated)}), nil
+	return connect.NewResponse(&managementv1.UpdateCharacterResponse{Character: toProtoCharacter(ctx, updated)}), nil
 }
 
 // DeleteCharacter removes a Player Character by id. An unparsable id is
@@ -226,16 +242,28 @@ func validateCharacterFields(trimmedName, discordUserID string) (string, error) 
 
 // toProtoCharacter maps a storage.Character onto its wire representation. The
 // nullable linked_user_id becomes "" when dormant (unset until Discord OAuth,
-// ADR-0003).
-func toProtoCharacter(c storage.Character) *managementv1.Character {
+// ADR-0003), and node_id is "" while no wiki entry is linked. standin_allowed
+// is the ONE consent rule (storage.Character.StandInAllowed), computed here so
+// the web never re-derives it; is_own marks the Character bound to the calling
+// user's own Discord account, for which the GM decides as its player (ADR-0066).
+func toProtoCharacter(ctx context.Context, c storage.Character) *managementv1.Character {
 	pc := &managementv1.Character{
-		Id:            c.ID.String(),
-		Name:          c.Name,
-		Aliases:       c.Aliases,
-		DiscordUserId: c.DiscordUserID,
+		Id:               c.ID.String(),
+		Name:             c.Name,
+		Aliases:          c.Aliases,
+		DiscordUserId:    c.DiscordUserID,
+		StandinConsent:   c.StandInConsent,
+		StandinConsentBy: c.StandInConsentBy,
+		StandinVoice:     unmarshalVoice(c.StandInVoice),
+		PlayerHasAccount: c.PlayerHasAccount,
+		StandinAllowed:   c.StandInAllowed(),
+		IsOwn:            isOwnCharacter(ctx, c),
 	}
 	if c.LinkedUserID != nil {
 		pc.LinkedUserId = *c.LinkedUserID
+	}
+	if c.NodeID.Valid {
+		pc.NodeId = c.NodeID.UUID.String()
 	}
 	return pc
 }

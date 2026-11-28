@@ -48,6 +48,15 @@ const (
 	reasonStartCancelled        = "start_cancelled"
 	reasonNoActiveSession       = "no_active_session"
 	reasonStopPending           = "stop_pending"
+
+	// The SetStandIn refusals (session.go, ADR-0066): each names the one thing
+	// the GM has to fix before a Stand-in can start. The web matches on them
+	// (web/src/screens/session): do not reword.
+	reasonStandInNoConsent     = "standin_no_consent"
+	reasonStandInVoiceless     = "standin_voiceless"
+	reasonStandInNoEntry       = "standin_no_entry"
+	reasonStandInNameCollision = "standin_name_collision"
+	reasonStandInNoticeFailed  = "standin_notice_failed"
 )
 
 // reasonErr builds a refusal that carries reason in [errorReasonHeader] next
