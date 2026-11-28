@@ -115,6 +115,11 @@ export const en = {
   "components.typeToConfirm": "Type “{text}” to confirm",
 
   "components.logOutFailed": "Couldn't log out: {message}",
+  // ── Import: stand-in notes (ADR-0066) ─────────────────────────────────────
+  "components.importConsentsResetOne": "1 player's stand-in consent was not imported. Consent is never copied: the player gives it again.",
+  "components.importConsentsResetMany": "{n} players' stand-in consent was not imported. Consent is never copied: each player gives it again.",
+  "components.importJournalDroppedOne": "1 session journal entry belonged to no imported character and was left out.",
+  "components.importJournalDroppedMany": "{n} session journal entries belonged to no imported character and were left out.",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -238,4 +243,9 @@ export const de: Record<keyof typeof en, string> = {
   "components.typeToConfirm": "Gib „{text}“ ein, um zu bestätigen",
 
   "components.logOutFailed": "Abmelden fehlgeschlagen: {message}",
+  // ── Import: stand-in notes (ADR-0066) ─────────────────────────────────────
+  "components.importConsentsResetOne": "Die Vertretungs-Einwilligung von 1 Person wurde nicht importiert. Einwilligungen werden nie kopiert: Die Person erteilt sie neu.",
+  "components.importConsentsResetMany": "Die Vertretungs-Einwilligungen von {n} Personen wurden nicht importiert. Einwilligungen werden nie kopiert: Jede Person erteilt sie neu.",
+  "components.importJournalDroppedOne": "1 Eintrag im Sitzungsjournal gehörte zu keinem importierten Charakter und wurde ausgelassen.",
+  "components.importJournalDroppedMany": "{n} Einträge im Sitzungsjournal gehörten zu keinem importierten Charakter und wurden ausgelassen.",
 };

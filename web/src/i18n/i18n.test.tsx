@@ -63,6 +63,24 @@ describe("i18n", () => {
     for (const value of Object.values(de)) expect(value).not.toBe("");
   });
 
+  // ADR-0066 added four areas of strings at once (My character, the Players
+  // stand-in fieldset, the journal, the import notes): pin that each exists in
+  // both languages and that a translation fills the same {placeholders} — a
+  // German sentence that drops {name} renders without it, silently.
+  it("the stand-in strings exist in both languages with the same placeholders", async () => {
+    const { de } = await import("./de");
+    const german = de as Record<string, string>;
+    const keys = Object.keys(en).filter((k) =>
+      /^(character\.|journal\.|players\.standin|knowledge\.(player|journal)|components\.import(Consents|Journal))/.test(k),
+    );
+    expect(keys.length).toBeGreaterThan(60);
+    const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    for (const key of keys) {
+      expect(german[key], key).toBeTruthy();
+      expect(placeholders(german[key]), key).toEqual(placeholders(en[key as keyof typeof en]));
+    }
+  });
+
   it("loadCatalog is idempotent and resolves for the bundled language", async () => {
     await expect(loadCatalog("en")).resolves.toBeUndefined();
     await expect(Promise.all([loadCatalog("de"), loadCatalog("de")])).resolves.toBeDefined();

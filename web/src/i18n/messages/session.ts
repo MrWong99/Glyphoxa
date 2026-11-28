@@ -166,6 +166,7 @@ export const en = {
   "session.speakerUnknown": "Player / GM",
   "session.tagNpc": "NPC",
   "session.tagButler": "Butler",
+  "session.tagStandIn": "Stand-in",
   "session.typingListening": "Listening to the table…",
   "session.typingSpeaking": "{name} is speaking…",
 
@@ -244,6 +245,34 @@ export const en = {
   "session.retry": "Try again",
   "session.mutedHint":
     "Muted NPCs stay in the scene but won't speak aloud. Unmute any voice mid-session.",
+
+  // --- Voice panel: Stand-ins (ADR-0066) -------------------------------------
+  "session.standins": "Stand-ins",
+  "session.standinsHint":
+    "An AI voice speaks for the character of a player who is away. It steps back as soon as that player speaks.",
+  "session.standinSwitch": "Stand-in for {name}",
+  "session.standinStateOn": "Stand-in on",
+  "session.standinStateReady": "Ready",
+  "session.standinNoConsent": "No consent",
+  "session.standinNoVoice": "No voice",
+  "session.standinNoEntry": "No wiki entry",
+  "session.standinFix": "{reason} — set up in Players",
+  "session.standinConfirmTitle": "Let an AI stand-in speak for {name}?",
+  "session.standinConfirmDesc": "Everyone in the voice channel's chat will see this notice:",
+  "session.standinConfirm": "Switch on",
+  "session.standinSteppedBack": "{name}'s stand-in stepped back",
+  "session.standinPlayerSpoke": "{name}'s player is here — the stand-in stepped back",
+  "session.standinWithdrawn": "{name}'s stand-in was switched off",
+  "session.standinErrNoConsent":
+    "{name}'s player has not allowed a stand-in. They decide that under “My character”.",
+  "session.standinErrVoiceless": "{name} has no stand-in voice. Pick one in Players.",
+  "session.standinErrNoEntry": "{name} has no wiki entry. Link or create one in Players.",
+  "session.standinErrNameCollision":
+    "“{name}” can't be used to call a stand-in: it is an everyday word or an NPC's name. Rename the character or the NPC.",
+  "session.standinErrNoticeFailed":
+    "The notice could not be posted in the voice channel's chat, so the stand-in stays off. Check that the bot may write there, then try again.",
+  "session.standinErrUnconfirmed": "The stand-in change was not confirmed. Try again.",
+  "session.couldntSetStandIn": "Couldn't switch the stand-in: {message}",
 
   // --- Highlights strip ------------------------------------------------------
   "session.couldntLoadHighlights": "Couldn't load the highlights: {message}",
@@ -484,6 +513,7 @@ export const de: Record<keyof typeof en, string> = {
   "session.speakerUnknown": "Spieler / GM",
   "session.tagNpc": "NPC",
   "session.tagButler": "Butler",
+  "session.tagStandIn": "Vertretung",
   "session.typingListening": "Hört der Runde zu…",
   "session.typingSpeaking": "{name} spricht…",
 
@@ -557,6 +587,34 @@ export const de: Record<keyof typeof en, string> = {
   "session.retry": "Erneut versuchen",
   "session.mutedHint":
     "Stummgeschaltete NPCs bleiben in der Szene, sprechen aber nicht laut. Du kannst jede Stimme mitten in der Session wieder laut stellen.",
+
+  "session.standins": "Vertretungen",
+  "session.standinsHint":
+    "Eine KI-Stimme spricht für den Charakter eines Spielers, der fehlt. Sie tritt zurück, sobald dieser Spieler spricht.",
+  "session.standinSwitch": "Vertretung für {name}",
+  "session.standinStateOn": "Vertretung aktiv",
+  "session.standinStateReady": "Bereit",
+  "session.standinNoConsent": "Keine Einwilligung",
+  "session.standinNoVoice": "Keine Stimme",
+  "session.standinNoEntry": "Kein Wiki-Eintrag",
+  "session.standinFix": "{reason} — unter Spieler einrichten",
+  "session.standinConfirmTitle": "Eine KI-Vertretung für {name} sprechen lassen?",
+  "session.standinConfirmDesc": "Alle im Chat des Sprachkanals sehen diesen Hinweis:",
+  "session.standinConfirm": "Einschalten",
+  "session.standinSteppedBack": "Die Vertretung von {name} ist zurückgetreten",
+  "session.standinPlayerSpoke": "Der Spieler von {name} ist da — die Vertretung ist zurückgetreten",
+  "session.standinWithdrawn": "Die Vertretung von {name} wurde abgeschaltet",
+  "session.standinErrNoConsent":
+    "Der Spieler von {name} hat keine Vertretung erlaubt. Das entscheidet er unter „Mein Charakter“.",
+  "session.standinErrVoiceless": "{name} hat keine Vertretungsstimme. Wähle eine unter Spieler.",
+  "session.standinErrNoEntry":
+    "{name} hat keinen Wiki-Eintrag. Verknüpfe oder erstelle einen unter Spieler.",
+  "session.standinErrNameCollision":
+    "Mit „{name}“ lässt sich keine Vertretung ansprechen: Es ist ein Alltagswort oder der Name eines NPCs. Benenne den Charakter oder den NPC um.",
+  "session.standinErrNoticeFailed":
+    "Der Hinweis konnte nicht im Chat des Sprachkanals gepostet werden, deshalb bleibt die Vertretung aus. Prüfe, ob der Bot dort schreiben darf, und versuche es erneut.",
+  "session.standinErrUnconfirmed": "Die Änderung der Vertretung wurde nicht bestätigt. Versuche es erneut.",
+  "session.couldntSetStandIn": "Die Vertretung konnte nicht umgeschaltet werden: {message}",
 
   "session.couldntLoadHighlights": "Highlights konnten nicht geladen werden: {message}",
   "session.couldntRefreshHighlights":

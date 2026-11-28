@@ -13,7 +13,8 @@ import (
 // Agent is one routing candidate the [Matcher] scores: the Tenant's Butler or
 // a Campaign's Character NPC (CONTEXT.md "Agent"), enriched with the matching
 // and scoring metadata the dumb matcher's bare [voiceevent.AddressTarget]
-// lacks.
+// lacks. A Stand-in (ADR-0066) rides the same type with
+// [voiceevent.AgentRoleStandIn]; it is a routing candidate, not an Agent.
 type Agent struct {
 	// Target is the routing decision published when this Agent is addressed.
 	Target voiceevent.AddressTarget
@@ -32,6 +33,12 @@ type Agent struct {
 	// so continuation and single-NPC fallback can never route to it. The Butler
 	// is conventionally AddressOnly; Character NPCs are not.
 	AddressOnly bool
+	// ExcludeSpeakerID, when set, names the one speaker who can never address
+	// this candidate: the player a Stand-in speaks for (ADR-0066). A final from
+	// that SpeakerID — or an unattributed one, which might be theirs (fail
+	// closed) — drops the candidate before scoring, the MaxTargets cap and
+	// lastAddressed, exactly like a GM-gated Butler. Empty for every Agent.
+	ExcludeSpeakerID string
 
 	index int // position in the matcher's agents slice; set at construction
 }
@@ -247,7 +254,7 @@ func NewMatcher(cfg Config, agents ...Agent) *Matcher {
 			panic("address.NewMatcher: agent Target.AgentID must not be empty")
 		}
 		if !validAgentRole(agents[i].Target.AgentRole) {
-			panic(`address.NewMatcher: agent Target.AgentRole must be "butler" or "character", got ` +
+			panic(`address.NewMatcher: agent Target.AgentRole must be "butler", "character" or "standin", got ` +
 				strconv.Quote(agents[i].Target.AgentRole))
 		}
 		agents[i].index = i
@@ -270,12 +277,19 @@ func NewMatcher(cfg Config, agents ...Agent) *Matcher {
 	return m
 }
 
-// validAgentRole reports whether role is one of the two valid Agent Role values
-// (CONTEXT.md "Agent Role"). Both matcher constructors reject anything else so a
-// mistyped or empty role dies at wiring time rather than silently disarming the
-// Butler GM-address gate (#280), which keys off [voiceevent.AgentRoleButler].
+// validAgentRole reports whether role is a role the roster may carry: one of the
+// two Agent Role values (CONTEXT.md "Agent Role") or the Stand-in role
+// (ADR-0066 — not an Agent Role, but routed like a Character NPC). Both matcher
+// constructors reject anything else so a mistyped or empty role dies at wiring
+// time rather than silently disarming the Butler GM-address gate (#280), which
+// keys off [voiceevent.AgentRoleButler].
 func validAgentRole(role string) bool {
-	return role == voiceevent.AgentRoleButler || role == voiceevent.AgentRoleCharacter
+	switch role {
+	case voiceevent.AgentRoleButler, voiceevent.AgentRoleCharacter, voiceevent.AgentRoleStandIn:
+		return true
+	default:
+		return false
+	}
 }
 
 // buildIndex rebuilds the fuzzy name index from the current m.agents. Callers
@@ -368,7 +382,7 @@ func (m *Matcher) Add(agents ...Agent) {
 			panic("address.Matcher.Add: agent Target.AgentID must not be empty")
 		}
 		if !validAgentRole(a.Target.AgentRole) {
-			panic(`address.Matcher.Add: agent Target.AgentRole must be "butler" or "character", got ` +
+			panic(`address.Matcher.Add: agent Target.AgentRole must be "butler", "character" or "standin", got ` +
 				strconv.Quote(a.Target.AgentRole))
 		}
 		if _, dup := seen[a.Target.AgentID]; dup {
@@ -471,6 +485,8 @@ func (m *Matcher) reindexLocked() {
 // no Butler GM-gate: the Butler is addressable by any speaker on this path (the
 // gate rides the SpeakerID-aware [Matcher.TargetMatchFrom] instead), and the
 // utterance is unattributed, so continuation is not speaker-scoped on this path.
+// For the same reason it never routes to a candidate with an
+// [Agent.ExcludeSpeakerID] (a Stand-in): an unattributed utterance fails closed.
 func (m *Matcher) TargetMatch(text string) []voiceevent.AddressRouted {
 	return m.match("", text, false)
 }
@@ -496,6 +512,8 @@ func (m *Matcher) TargetMatchFrom(speakerID, text string) []voiceevent.AddressRo
 // drops every Butler-role candidate before scoring (the #256 pre-cap Butler
 // GM-gate), so an excluded Butler never scores, never consumes a MaxTargets
 // slot, and is never recorded as lastAddressed.
+// A candidate whose [Agent.ExcludeSpeakerID] is speakerID — or any such candidate
+// when speakerID is empty — is dropped the same way.
 func (m *Matcher) match(speakerID, text string, excludeButler bool) []voiceevent.AddressRouted {
 	now := m.clock()
 	// Offset-preserving tokenization on the utterance path: the token TEXT is
@@ -605,6 +623,15 @@ func (m *Matcher) match(speakerID, text string, excludeButler bool) []voiceevent
 			if nameScores[a.index] >= nameThreshold {
 				butlerDenied = true // named, but the gate said no: worth a log line
 			}
+			continue
+		}
+		// Own-player exclusion (ADR-0066): a Stand-in is never addressed by the
+		// player it speaks for. An unattributed final might be theirs, so it fails
+		// CLOSED (the Butler gate's precedent) — which also keeps the plain
+		// [Matcher.TargetMatch] path from ever routing to a Stand-in. Dropped at the
+		// same point as the gated Butler, so it takes no MaxTargets slot from a
+		// co-named Agent and is never recorded as last-addressed.
+		if a.ExcludeSpeakerID != "" && (speakerID == "" || speakerID == a.ExcludeSpeakerID) {
 			continue
 		}
 		// AddressOnly agents are reachable only by an explicit name match; no

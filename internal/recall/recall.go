@@ -44,10 +44,12 @@ import (
 )
 
 // Retriever is the ANN retrieval surface the recaller needs (#119, ADR-0011):
-// NPC-knowledge (participated-agent filter) and world-context (campaign only).
+// NPC-knowledge (participated-agent filter), world-context (campaign only) and
+// the Stand-in's player-scoped memory (speaker filter, ADR-0066).
 // *storage.Store satisfies it.
 type Retriever interface {
 	SearchChunksByAgent(ctx context.Context, campaignID, agentID uuid.UUID, query []float32, k int) ([]storage.ChunkMatch, error)
+	SearchChunksBySpeaker(ctx context.Context, campaignID uuid.UUID, discordUserID string, query []float32, k int) ([]storage.ChunkMatch, error)
 	SearchChunksByCampaign(ctx context.Context, campaignID uuid.UUID, query []float32, k int) ([]storage.ChunkMatch, error)
 }
 
@@ -309,58 +311,28 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 		return r.degrade(ctx, time.Since(start), err)
 	}
 
-	norm := normalize(utterance)
-	// A speculation hit requires the SAME campaign the partial prefetched for
-	// (#487): a cross-session partial that happened to normalize identically must
-	// not serve another session's prefetched world chunks.
-	cached, hit := r.cacheLookup(norm, campaignID)
-	// joined marks a result that came from the final's own embed: it reuses the
-	// vector like a hit, but the turn waited for it, so it is COUNTED as a miss —
-	// "hit" stays the measure of speculation over partials (zero added latency).
-	joined := false
-	if !hit {
-		// The final's own speculation started when the final was published and is
-		// usually still embedding: join it instead of embedding the same text again
-		// behind it (one local model serves both calls in turn).
-		if fl := r.flightFor(norm, campaignID); fl != nil {
-			select {
-			case <-fl.done:
-				cached, hit = fl.result, fl.result.valid
-				joined = hit
-			case <-ctx.Done():
-				return r.degrade(ctx, time.Since(start), fmt.Errorf("embed utterance: %w", ctx.Err()))
-			}
-		}
+	q, err := r.queryVector(ctx, campaignID, utterance)
+	if err != nil {
+		return r.degrade(ctx, time.Since(start), err)
 	}
 
-	var vec []float32
 	var world []storage.ChunkMatch
 	switch {
-	case hit && cached.worldOK:
+	case q.hit && q.cached.worldOK:
 		// Full speculation hit: reuse the vector AND the prefetched world chunks.
-		vec = cached.vec
-		world = cached.world
-	case hit:
+		world = q.cached.world
+	case q.hit:
 		// The vector was cached but its world prefetch had failed (worldOK false):
 		// reuse the vector (skip the embed) and fetch world inline within the budget,
 		// so a hit never silently returns empty world.
-		vec = cached.vec
-		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, vec, r.k)
+		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, q.vec, r.k)
 		if err != nil {
 			return r.degrade(ctx, time.Since(start), fmt.Errorf("search world chunks (hit, prefetch had failed): %w", err))
 		}
 		world = w
 	default:
-		// Miss: embed the utterance and run BOTH modes inline under the budget.
-		vecs, err := r.embedder.Embed(ctx, []string{utterance})
-		if err != nil {
-			return r.degrade(ctx, time.Since(start), fmt.Errorf("embed utterance: %w", err))
-		}
-		if len(vecs) != 1 {
-			return r.degrade(ctx, time.Since(start), fmt.Errorf("embed returned %d vectors, want 1", len(vecs)))
-		}
-		vec = vecs[0]
-		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, vec, r.k)
+		// Miss: the utterance was embedded inline; run BOTH modes under the budget.
+		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, q.vec, r.k)
 		if err != nil {
 			return r.degrade(ctx, time.Since(start), fmt.Errorf("search world chunks: %w", err))
 		}
@@ -369,7 +341,7 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 
 	// NPC-knowledge is always run at Recall time: the target agent is unknown
 	// during speech, so a hit still owes this one indexed, sub-ms query.
-	personal, err := r.retriever.SearchChunksByAgent(ctx, campaignID, aid, vec, r.k)
+	personal, err := r.retriever.SearchChunksByAgent(ctx, campaignID, aid, q.vec, r.k)
 	if err != nil {
 		return r.degrade(ctx, time.Since(start), fmt.Errorf("search agent chunks: %w", err))
 	}
@@ -379,15 +351,123 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 	// as possibly-not-witnessed (ADR-0011). Personal wins.
 	world = excludeByID(world, chunkIDSet(personal))
 
-	if hit && !joined {
-		r.metrics.MemoryRecall(observe.RecallHit, time.Since(start))
-	} else {
-		r.metrics.MemoryRecall(observe.RecallMiss, time.Since(start))
-	}
+	r.metrics.MemoryRecall(q.outcome(), time.Since(start))
 	return agent.Memory{
 		Personal: chunkContents(personal),
 		World:    chunkContents(world),
 	}
+}
+
+// queryVec is the query vector of one turn and where it came from.
+type queryVec struct {
+	vec []float32
+	// hit: vec was reused from a speculation (over partials, or the final's own
+	// embed) rather than embedded by this call. cached is then that speculation,
+	// including its prefetched world chunks.
+	hit    bool
+	cached specCache
+	// joined marks a result that came from the final's own embed: it reuses the
+	// vector like a hit, but the turn waited for it, so it is COUNTED as a miss —
+	// "hit" stays the measure of speculation over partials (zero added latency).
+	joined bool
+}
+
+// outcome is the counted outcome of a recall served from q.
+func (q queryVec) outcome() observe.RecallOutcome {
+	if q.hit && !q.joined {
+		return observe.RecallHit
+	}
+	return observe.RecallMiss
+}
+
+// queryVector resolves the utterance's query vector for a turn in campaignID,
+// cheapest source first: a speculation hit, the final's own embed in flight, or
+// an inline embed. ctx carries the recall budget; an error is the cause to
+// degrade with. Shared by [Recaller.Recall] and the Stand-in's
+// [Recaller.ForSpeaker] recall, so both pay for at most one embed.
+func (r *Recaller) queryVector(ctx context.Context, campaignID uuid.UUID, utterance string) (queryVec, error) {
+	norm := normalize(utterance)
+	// A speculation hit requires the SAME campaign the partial prefetched for
+	// (#487): a cross-session partial that happened to normalize identically must
+	// not serve another session's prefetched world chunks.
+	if cached, ok := r.cacheLookup(norm, campaignID); ok {
+		return queryVec{vec: cached.vec, hit: true, cached: cached}, nil
+	}
+	// The final's own speculation started when the final was published and is
+	// usually still embedding: join it instead of embedding the same text again
+	// behind it (one local model serves both calls in turn).
+	if fl := r.flightFor(norm, campaignID); fl != nil {
+		select {
+		case <-fl.done:
+			if fl.result.valid {
+				return queryVec{vec: fl.result.vec, hit: true, cached: fl.result, joined: true}, nil
+			}
+		case <-ctx.Done():
+			return queryVec{}, fmt.Errorf("embed utterance: %w", ctx.Err())
+		}
+	}
+	// Miss: embed the utterance inline under the budget.
+	vecs, err := r.embedder.Embed(ctx, []string{utterance})
+	if err != nil {
+		return queryVec{}, fmt.Errorf("embed utterance: %w", err)
+	}
+	if len(vecs) != 1 {
+		return queryVec{}, fmt.Errorf("embed returned %d vectors, want 1", len(vecs))
+	}
+	return queryVec{vec: vecs[0]}, nil
+}
+
+// ForSpeaker returns the Stand-in's memory (ADR-0066): a recaller that serves
+// ONLY the Transcript Chunks the player discordUserID spoke in, as Personal.
+// World context and NPC knowledge are suppressed — a Stand-in may draw on what
+// its player was part of and nothing else — so it never searches the Campaign
+// and never hands out a speculation's prefetched world chunks. It shares this
+// Recaller's speculation, budget and metrics. An empty discordUserID (a
+// Character with no bound player) yields nil: no memory slot at all.
+func (r *Recaller) ForSpeaker(discordUserID string) agent.MemoryRecaller {
+	if discordUserID == "" {
+		return nil
+	}
+	return speakerRecaller{r: r, discordUserID: discordUserID}
+}
+
+// speakerRecaller is the [agent.MemoryRecaller] behind [Recaller.ForSpeaker].
+type speakerRecaller struct {
+	r             *Recaller
+	discordUserID string
+}
+
+// Recall implements [agent.MemoryRecaller] under the same contract as
+// [Recaller.Recall]: bounded by the budget, never an error, zero Memory on
+// degradation. The agentID is the Character's and is not consulted — the scope
+// is the player, fixed at construction.
+func (s speakerRecaller) Recall(ctx context.Context, _, utterance string) agent.Memory {
+	r := s.r
+	start := time.Now()
+
+	id, ok := session.FromContext(ctx)
+	if !ok {
+		r.metrics.MemoryRecall(observe.RecallSkip, time.Since(start))
+		return agent.Memory{}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.budget)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return r.degrade(ctx, time.Since(start), err)
+	}
+
+	q, err := r.queryVector(ctx, id.CampaignID, utterance)
+	if err != nil {
+		return r.degrade(ctx, time.Since(start), err)
+	}
+	personal, err := r.retriever.SearchChunksBySpeaker(ctx, id.CampaignID, s.discordUserID, q.vec, r.k)
+	if err != nil {
+		return r.degrade(ctx, time.Since(start), fmt.Errorf("search speaker chunks: %w", err))
+	}
+
+	r.metrics.MemoryRecall(q.outcome(), time.Since(start))
+	return agent.Memory{Personal: chunkContents(personal)}
 }
 
 // degrade yields a zero Memory. A cancelled ctx is a barge (ADR-0042): silent,

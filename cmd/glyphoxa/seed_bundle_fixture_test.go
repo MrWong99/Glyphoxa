@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
@@ -117,5 +118,45 @@ func TestDemoBundleFixtureValid(t *testing.T) {
 
 	if len(b.Campaign.Characters) < 1 {
 		t.Errorf("player character count = %d, want at least 1", len(b.Campaign.Characters))
+	}
+
+	// Characters (ADR-0066, bundle v4), resolved the way the importer will. A
+	// Character that names its wiki entry must name an unclaimed 'character'
+	// Node, and a stand-in voice must parse — either failure is ErrInvalidBundle
+	// at seed time. One that names none gets an entry by the create rule, which
+	// leaves it UNLINKED when a Node of its name already carries text or is of
+	// another type: the demo would then seed a player with no profile page.
+	claimed := make(map[string]string, len(b.Campaign.Characters))
+	for i := range b.Campaign.Characters {
+		c := &b.Campaign.Characters[i]
+		if _, err := storage.VoiceFromJSON(c.StandInVoice); err != nil {
+			t.Errorf("character %q stand-in voice does not parse through VoiceFromJSON: %v", c.Name, err)
+		}
+		if c.StandInConsent {
+			t.Errorf("character %q carries standin_consent; the importer never applies it, so the fixture must not suggest it", c.Name)
+		}
+		if c.NodeID != "" {
+			switch {
+			case !nodeRefs[c.NodeID]:
+				t.Errorf("character %q references unknown entry %q", c.Name, c.NodeID)
+			case nodeType[c.NodeID] != storage.KGNodeCharacter:
+				t.Errorf("character %q references entry %q of type %q, want %q",
+					c.Name, c.NodeID, nodeType[c.NodeID], storage.KGNodeCharacter)
+			case claimed[c.NodeID] != "":
+				t.Errorf("characters %q and %q both reference entry %q", claimed[c.NodeID], c.Name, c.NodeID)
+			}
+			claimed[c.NodeID] = c.Name
+			continue
+		}
+		for j := range b.Campaign.Nodes {
+			n := &b.Campaign.Nodes[j]
+			if !strings.EqualFold(strings.TrimSpace(n.Name), strings.TrimSpace(c.Name)) {
+				continue
+			}
+			if storage.KGNodeType(n.Type) != storage.KGNodeCharacter || n.Body != "" {
+				t.Errorf("character %q names no entry and node %q already carries its name (type %q, body %d bytes): the import would leave it unlinked",
+					c.Name, n.ID, n.Type, len(n.Body))
+			}
+		}
 	}
 }

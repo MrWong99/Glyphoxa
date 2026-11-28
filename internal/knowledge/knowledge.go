@@ -341,7 +341,13 @@ func (a *Adapter) ExistingKnowledge(ctx context.Context, agentID string, w tool.
 			// publicOnly=true is mandatory here — a matched established fact is quoted
 			// back to the model in the Tool result, so a private Aspect matched here would
 			// leak a GM secret through the dedup echo.
-			known.Established = append(n.AspectValues(true), bodyLines(n.Body)...)
+			known.Established = n.AspectValues(true)
+			// A Character Node's body is the Player Profile (ADR-0066): written by
+			// the player, not canon, and never to be quoted to a model through this
+			// echo. Only its Aspects are established facts.
+			if !n.CharacterID.Valid {
+				known.Established = append(known.Established, bodyLines(n.Body)...)
+			}
 		}
 	}
 
@@ -367,7 +373,10 @@ func (a *Adapter) ExistingKnowledge(ctx context.Context, agentID string, w tool.
 				// Only the caller's own rows are echoed back into its prompt: a
 				// pending proposal another Agent filed (the Butler from the GM-only
 				// planning chat, ADR-0062) is a secret until the GM approves it.
-				if p.AuthoringAgentID.String() == agentID {
+				// A Session Journal proposal (ADR-0066) names the Butler as its
+				// author only because the column needs one; the Butler never said
+				// it, so it is not echoed to the Butler either.
+				if p.AuthoringAgentID.String() == agentID && !p.JournalCharacterID.Valid {
 					known.OwnPending = append(known.OwnPending, s)
 				}
 			}

@@ -1,10 +1,11 @@
 import { useId } from "react";
 import type { Ref } from "react";
 import { useQuery } from "@connectrpc/connect-query";
-import { ArrowLeft, ArrowRight, EyeOff, Link as LinkIcon, Pencil, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, EyeOff, Link as LinkIcon, Pencil, UserRound, X } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { Edge, Node } from "@gen/glyphoxa/management/v1/management_pb";
+import { useCan } from "@/app/capabilities";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 import { Badge } from "@/components/ui/Badge";
@@ -15,6 +16,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { Markdown } from "@/components/ui/Markdown";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useCampaignScreen } from "./campaignContext";
+import { CharacterJournal } from "./CharacterJournal";
 import { relativeTime, updatedAt } from "./entryFormat";
 import { NodeAppearances } from "./NodeAppearances";
 import { portraitURL } from "./NodePortrait";
@@ -31,6 +33,10 @@ import { DISPOSITION_LABEL, alphaBg, edgeLabel, metaOf } from "./knowledgeVocab"
 //
 // It is read-only on purpose. Nothing here can be changed by accident while
 // the GM is mid-scene with one hand on the dice.
+//
+// A Player Character's entry (node.characterId, ADR-0066) reads differently in
+// two ways: its text is the Player Profile — the player's words, labelled as
+// such — and the GM finds that Character's Session Journal under it.
 
 export function EntryView({
   node,
@@ -56,8 +62,11 @@ export function EntryView({
 }) {
   const { t, lang } = useI18n();
   const { roster, openAgent } = useCampaignScreen();
+  const { manage } = useCan();
   const meta = metaOf(node.nodeType);
   const titleId = useId();
+  const profileId = useId();
+  const playerCharacter = node.characterId !== "";
   const factsId = useId();
   const tagsId = useId();
 
@@ -96,6 +105,11 @@ export function EntryView({
               {node.gmPrivate && (
                 <Badge variant="neutral" size="sm">
                   <EyeOff size={11} aria-hidden /> {t("knowledge.gmOnlyBadge")}
+                </Badge>
+              )}
+              {playerCharacter && (
+                <Badge variant="neutral" size="sm">
+                  <UserRound size={11} aria-hidden /> {t("knowledge.playerCharacterBadge")}
                 </Badge>
               )}
               {node.agentId !== "" &&
@@ -167,9 +181,24 @@ export function EntryView({
           </section>
         )}
 
-        {hasProse && <Markdown text={node.body} className="gx-wiki-view__prose" />}
+        {playerCharacter ? (
+          // The text is the player's, not the GM's: say whose words these are,
+          // and say so too when there are none yet.
+          <section className="gx-wiki-section" aria-labelledby={profileId}>
+            <h3 className="gx-wiki-section__title" id={profileId}>
+              {t("knowledge.playerProfileLabel")}
+            </h3>
+            {hasProse ? (
+              <Markdown text={node.body} className="gx-wiki-view__prose" />
+            ) : (
+              <p className="gx-wiki-section__empty">{t("knowledge.playerProfileEmpty")}</p>
+            )}
+          </section>
+        ) : (
+          hasProse && <Markdown text={node.body} className="gx-wiki-view__prose" />
+        )}
 
-        {!hasProse && node.aspects.length === 0 && (
+        {!playerCharacter && !hasProse && node.aspects.length === 0 && (
           <EmptyState
             size="inline"
             title={t("knowledge.entryBlankTitle")}
@@ -202,6 +231,9 @@ export function EntryView({
         <EntryConnections node={node} onOpenNode={onOpenNode} />
 
         <NodeAppearances nodeID={node.id} onOpenLine={onOpenLine} as="section" />
+
+        {/* The journal is the GM's to read (a gmOnly call): a guest is not shown it. */}
+        {playerCharacter && manage && <CharacterJournal characterId={node.characterId} />}
 
         {changed && (
           <p className="gx-wiki-view__stamp">

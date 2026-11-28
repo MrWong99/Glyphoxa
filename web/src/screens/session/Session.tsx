@@ -753,6 +753,7 @@ export function Session() {
         <VoicePanel
           active={active}
           mutedIds={data?.mutedAgentIds ?? []}
+          standinIds={data?.standinCharacterIds ?? []}
           speakingName={speakingAgentName(transcript.typing, renderedLive)}
         />
 

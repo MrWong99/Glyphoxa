@@ -686,6 +686,8 @@ describe("Campaigns: the Active Campaign stays put", () => {
       lines: 0,
       chunks: 0,
       droppedParticipantRefs: 0,
+      standInConsentsReset: 0,
+      droppedJournalEntries: 0,
     };
   };
 
@@ -769,6 +771,8 @@ describe("Campaigns: Duplicate", () => {
     lines: 0,
     chunks: 0,
     droppedParticipantRefs: 0,
+    standInConsentsReset: 0,
+    droppedJournalEntries: 0,
   });
 
   // The importer mints a new campaign under the bundle's name; model that on

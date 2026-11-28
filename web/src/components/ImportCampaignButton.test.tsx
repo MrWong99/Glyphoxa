@@ -43,6 +43,8 @@ const summaryFixture: ImportSummary = {
   lines: 0,
   chunks: 0,
   droppedParticipantRefs: 0,
+  standInConsentsReset: 0,
+  droppedJournalEntries: 0,
 };
 
 // A stateful backend: SetActiveCampaign records the switch; ListCampaigns +
@@ -155,6 +157,43 @@ describe("ImportCampaignButton", () => {
         expect.stringMatching(/2 participant references could not be mapped and were dropped/i),
       ),
     );
+  });
+
+  // ADR-0066: Stand-in Consent is never carried by a bundle, and a journal
+  // entry whose player is not in the bundle is left out. Both are said, not
+  // done silently.
+  it("says how many stand-in consents were reset and journal entries left out", async () => {
+    mockImport.mockResolvedValue({
+      ...summaryFixture,
+      standInConsentsReset: 2,
+      droppedJournalEntries: 1,
+    } as typeof summaryFixture);
+    renderButton();
+
+    pickFile();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Import$/ }));
+
+    const success = await screen.findByRole("alertdialog");
+    const consents = within(success).getByText(/2 players' stand-in consent was not imported/);
+    expect(consents.closest(".gx-import-campaign__warning")).not.toBeNull();
+    expect(within(success).getByText(/1 session journal entry belonged to no imported character/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mockToast.warning).toHaveBeenCalledWith(expect.stringMatching(/2 players' stand-in consent/)),
+    );
+    expect(mockToast.warning).toHaveBeenCalledWith(expect.stringMatching(/1 session journal entry/));
+  });
+
+  it("says nothing about stand-ins when the bundle had none to reset or drop", async () => {
+    mockImport.mockResolvedValue({ ...summaryFixture });
+    renderButton();
+
+    pickFile();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Import$/ }));
+
+    const success = await screen.findByRole("alertdialog");
+    expect(within(success).queryByText(/stand-in consent/)).toBeNull();
+    expect(within(success).queryByText(/session journal/)).toBeNull();
+    expect(mockToast.warning).not.toHaveBeenCalled();
   });
 
   it("phrases the dropped-refs note in the singular for exactly one", async () => {

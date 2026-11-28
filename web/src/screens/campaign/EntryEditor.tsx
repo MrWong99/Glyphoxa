@@ -41,6 +41,12 @@ import { TYPE_META, TYPE_ORDER, alphaBg, metaOf } from "./knowledgeVocab";
 // editor reseeds from it in place (see the effect below) rather than
 // remounting, so a Ctrl+S in the middle of a sentence keeps the caret where it
 // was and anything typed while the save was in flight is not thrown away.
+//
+// On a Player Character's entry (node.characterId, ADR-0066) the Content box
+// is replaced by the text itself, read-only: it is the Player Profile, and the
+// server never takes it from this save. A guest who may edit the wiki cannot
+// rename, hide or delete such an entry either — the server refuses all three —
+// so those controls are not offered to them.
 
 export type EditorFields = {
   nodeType: NodeType;
@@ -108,6 +114,9 @@ export function EntryEditor({
   // portrait (generate, upload, clear) stays the GM's on top of that.
   const { manage } = useCan();
   const isEdit = node != null;
+  const playerCharacter = (node?.characterId ?? "") !== "";
+  // The entry is the GM's to rename, hide or delete; a guest edits its facts.
+  const guestOnPlayerEntry = playerCharacter && !manage;
   const [nodeType, setNodeType] = useState<NodeType>(node?.nodeType ?? createType);
   const [name, setName] = useState(node?.name ?? "");
   const [body, setBody] = useState(node?.body ?? "");
@@ -226,7 +235,7 @@ export function EntryEditor({
           <Button variant="ghost" size="sm" onClick={onCancel}>
             {isEdit && !isDirty ? t("knowledge.doneEditing") : t("common.cancel")}
           </Button>
-          {isEdit && onDelete && (
+          {isEdit && onDelete && !guestOnPlayerEntry && (
             <IconButton tone="danger" size="sm" label={t("knowledge.deleteEntry")} onClick={onDelete}>
               <Trash2 size={15} />
             </IconButton>
@@ -274,6 +283,8 @@ export function EntryEditor({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={t("knowledge.namePlaceholder")}
+            disabled={guestOnPlayerEntry}
+            hint={guestOnPlayerEntry ? t("knowledge.playerEntryGuestHint") : undefined}
             // The editor starts at the name: the GM chose "New entry" or "Edit"
             // to type. It also keeps focus off <body> when Edit swaps the page
             // (and its focused button) for this editor.
@@ -282,45 +293,64 @@ export function EntryEditor({
 
           <EntryFacts rows={aspects} onChange={setAspects} busy={pending} nodeType={nodeType} />
 
-          <div className="gx-wiki-content">
-            <div className="gx-wiki-content__bar">
-              <SegmentedControl
-                size="sm"
-                label={t("knowledge.contentModeAria")}
-                value={contentMode}
-                onChange={setContentMode}
-                options={[
-                  { value: "write", label: t("knowledge.contentWrite") },
-                  { value: "preview", label: t("knowledge.contentPreview") },
-                ]}
-              />
-            </div>
-            {contentMode === "write" ? (
-              <Textarea
-                label={t("knowledge.contentLabel")}
-                hint={t("knowledge.contentHint")}
-                autoGrow
-                rows={5}
-                maxRows={24}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-              />
-            ) : (
-              <div className="gx-field">
-                <span className="gx-field__label">{t("knowledge.contentLabel")}</span>
-                <div className="gx-wiki-content__preview" data-testid="content-preview">
-                  {body.trim() === "" ? (
-                    <p className="gx-field__hint">{t("knowledge.contentPreviewEmpty")}</p>
-                  ) : (
-                    <Markdown text={body} />
-                  )}
-                </div>
+          {playerCharacter ? (
+            <div className="gx-field">
+              <span className="gx-field__label">{t("knowledge.playerProfileLabel")}</span>
+              <div className="gx-wiki-content__preview">
+                {body.trim() === "" ? (
+                  <p className="gx-field__hint">{t("knowledge.playerProfileEmpty")}</p>
+                ) : (
+                  <Markdown text={body} />
+                )}
               </div>
-            )}
-          </div>
+              <span className="gx-field__hint">{t("knowledge.playerProfileEditorHint")}</span>
+            </div>
+          ) : (
+            <div className="gx-wiki-content">
+              <div className="gx-wiki-content__bar">
+                <SegmentedControl
+                  size="sm"
+                  label={t("knowledge.contentModeAria")}
+                  value={contentMode}
+                  onChange={setContentMode}
+                  options={[
+                    { value: "write", label: t("knowledge.contentWrite") },
+                    { value: "preview", label: t("knowledge.contentPreview") },
+                  ]}
+                />
+              </div>
+              {contentMode === "write" ? (
+                <Textarea
+                  label={t("knowledge.contentLabel")}
+                  hint={t("knowledge.contentHint")}
+                  autoGrow
+                  rows={5}
+                  maxRows={24}
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                />
+              ) : (
+                <div className="gx-field">
+                  <span className="gx-field__label">{t("knowledge.contentLabel")}</span>
+                  <div className="gx-wiki-content__preview" data-testid="content-preview">
+                    {body.trim() === "" ? (
+                      <p className="gx-field__hint">{t("knowledge.contentPreviewEmpty")}</p>
+                    ) : (
+                      <Markdown text={body} />
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="gx-wiki-switch">
-            <Switch label={t("knowledge.gmOnlySwitch")} checked={gmPrivate} onCheckedChange={setGmPrivate} />
+            <Switch
+              label={t("knowledge.gmOnlySwitch")}
+              checked={gmPrivate}
+              onCheckedChange={setGmPrivate}
+              disabled={guestOnPlayerEntry}
+            />
             <span className="gx-field__hint">{t("knowledge.gmOnlyHint")}</span>
           </div>
         </section>

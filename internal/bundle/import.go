@@ -51,6 +51,16 @@ type ImportResult struct {
 	Chunks                 int
 	Appearances            int
 	DroppedParticipantRefs int
+	// The v4 additions (ADR-0066). CharacterNodes counts the wiki entries the
+	// import CREATED for Characters that named none — kept out of Nodes so Nodes
+	// still equals the bundle's own node count. StandInConsentsReset counts the
+	// Characters whose bundled Stand-in Consent was on and was NOT applied.
+	// DroppedJournalEntries counts Journal Entries that found no imported
+	// Character to belong to (or a second one for the same Character and session).
+	CharacterNodes        int
+	StandInConsentsReset  int
+	JournalEntries        int
+	DroppedJournalEntries int
 }
 
 // Import ingests a [Bundle] into a fresh Campaign under tenantID, in ONE
@@ -79,6 +89,18 @@ type ImportResult struct {
 // Butler's address_only stays pinned true by the storage layer (ADR-0024).
 //
 // History (Voice Sessions + Transcript Lines/Chunks) is imported in the SAME
+// Characters (ADR-0066) are created AFTER the Nodes, because a v4 Character
+// names its wiki entry by Node ref: that entry is linked, and a ref that is
+// unknown or cannot be linked (not a 'character' entry, or already another
+// Character's) is ErrInvalidBundle — never a fall-through to a fresh entry. A
+// Character naming no entry (every pre-v4 bundle) gets one by the create rule:
+// a fresh entry when its name is free, the one empty same-named 'character'
+// entry adopted, otherwise left unlinked for the GM. Stand-in Consent is NEVER
+// applied — every Character lands with consent off and the bundled "on"s are
+// counted in StandInConsentsReset. A Journal Entry is attached to the imported
+// Character played by its discord_user_id; one with no such Character is
+// dropped and counted.
+//
 // transaction (#292): each Voice Session's status is coerced terminal, its Lines
 // keep their line_id/seq replay keys verbatim (ADR-0040), and its Chunks land
 // with embedding NULL so the destination's embedworker regenerates them
@@ -207,7 +229,8 @@ func (e *dbRefusedError) Unwrap() []error { return []error{ErrInvalidBundle, e.e
 
 // importInTx runs the whole ingest against the tx-bound seam (see [Import]). It is
 // split out so the transaction body reads top-to-bottom: campaign → Butler merge
-// → character Agents → Nodes → node↔Agent links → Edges → Characters. Every step
+// → character Agents → Nodes → node↔Agent links → Edges → Characters → Maps →
+// Boards → planning threads → history. Every step
 // records or consumes the ref→id remaps in res.AgentIDs and a local node map.
 func importInTx(
 	ctx context.Context,
@@ -337,17 +360,9 @@ func importInTx(
 		res.Edges++
 	}
 
-	for i := range b.Campaign.Characters {
-		c := &b.Campaign.Characters[i]
-		if _, err := tx.CreateCharacter(ctx, storage.NewCharacter{
-			CampaignID:    campaignID,
-			Name:          c.Name,
-			Aliases:       c.Aliases,
-			DiscordUserID: c.DiscordUserID,
-		}); err != nil {
-			return fmt.Errorf("bundle: import: create character %q: %w", c.Name, err)
-		}
-		res.Characters++
+	characterIDs, err := importCharacters(ctx, tx, campaignID, b, nodeIDs, res)
+	if err != nil {
+		return err
 	}
 
 	if err := importMaps(ctx, tx, campaignID, tenantID, b, nodeIDs, imgs, written, res); err != nil {
@@ -362,11 +377,86 @@ func importInTx(
 		return err
 	}
 
-	if err := importHistory(ctx, tx, campaignID, b, nodeIDs, res); err != nil {
+	if err := importHistory(ctx, tx, campaignID, b, nodeIDs, characterIDs, res); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// importCharacters creates the Player Characters and settles each one's wiki
+// entry (ADR-0066). It returns the imported Characters keyed by Discord User —
+// the remap [importHistory] attaches Journal Entries through.
+//
+// It runs after the Nodes exist. A Character that NAMES an entry (v4) gets
+// exactly that Node: an unknown ref, or one storage refuses to link, is
+// ErrInvalidBundle. It must not fall through to the create rule — that would
+// mint an empty second entry beside the one holding the Player Profile, and
+// two entries of one name block every later by-name proposal about it
+// (ADR-0052). A Character that names none is settled by storage's create rule;
+// an entry that rule CREATED is counted in CharacterNodes, an adopted one is
+// already in Nodes.
+//
+// Consent is forced off by construction: CreateCharacter has no way to write
+// it. A bundled "on" is only counted.
+func importCharacters(
+	ctx context.Context,
+	tx ImportStore,
+	campaignID uuid.UUID,
+	b *Bundle,
+	nodeIDs map[string]uuid.UUID,
+	res *ImportResult,
+) (map[string]uuid.UUID, error) {
+	bundled := make(map[uuid.UUID]bool, len(nodeIDs))
+	for _, id := range nodeIDs {
+		bundled[id] = true
+	}
+	characterIDs := make(map[string]uuid.UUID, len(b.Campaign.Characters))
+	for i := range b.Campaign.Characters {
+		c := &b.Campaign.Characters[i]
+		nc := storage.NewCharacter{
+			CampaignID:    campaignID,
+			Name:          c.Name,
+			Aliases:       c.Aliases,
+			DiscordUserID: c.DiscordUserID,
+		}
+		if c.NodeID != "" {
+			nodeID, ok := nodeIDs[c.NodeID]
+			if !ok {
+				return nil, fmt.Errorf("%w: character %q references unknown entry %q", ErrInvalidBundle, c.Name, c.NodeID)
+			}
+			nc.NodeID = uuid.NullUUID{UUID: nodeID, Valid: true}
+		}
+		if len(c.StandInVoice) > 0 {
+			if _, err := storage.VoiceFromJSON(c.StandInVoice); err != nil {
+				return nil, fmt.Errorf("%w: character %q stand-in voice: %w", ErrInvalidBundle, c.Name, err)
+			}
+			nc.StandInVoice = upgradeLegacyVoiceModel(c.StandInVoice)
+		}
+		id, err := tx.CreateCharacter(ctx, nc)
+		if errors.Is(err, storage.ErrCharacterNodeUnlinkable) {
+			return nil, fmt.Errorf("%w: character %q: entry %q is not a character entry or already belongs to another character",
+				ErrInvalidBundle, c.Name, c.NodeID)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("bundle: import: create character %q: %w", c.Name, err)
+		}
+		res.Characters++
+		characterIDs[c.DiscordUserID] = id
+		if c.StandInConsent {
+			res.StandInConsentsReset++
+		}
+		if c.NodeID == "" {
+			created, err := tx.GetCharacter(ctx, campaignID, id)
+			if err != nil {
+				return nil, fmt.Errorf("bundle: import: read character %q: %w", c.Name, err)
+			}
+			if created.NodeID.Valid && !bundled[created.NodeID.UUID] {
+				res.CharacterNodes++
+			}
+		}
+	}
+	return characterIDs, nil
 }
 
 // importMaps recreates the campaign's Maps and their Pins, remapping every
@@ -600,7 +690,21 @@ func importPlanningThreads(ctx context.Context, tx ImportStore, campaignID uuid.
 // DROPPED and counted in DroppedParticipantRefs (not fatal — a foreign agent
 // simply carries no local knowledge), while speaker snowflakes travel verbatim
 // (ADR-0053 §6). A nil History section is a no-op: counts stay zero (part-1 parity).
-func importHistory(ctx context.Context, tx ImportStore, campaignID uuid.UUID, b *Bundle, nodeIDs map[string]uuid.UUID, res *ImportResult) error {
+//
+// A session's Journal Entries (ADR-0066) are attached through characterIDs, the
+// imported Characters by Discord User. An entry whose player has no Character
+// in the bundle is DROPPED and counted in DroppedJournalEntries, like an
+// unmappable participant: the Character it was written about was rebound or
+// deleted in the source, and there is nobody here it could belong to.
+func importHistory(
+	ctx context.Context,
+	tx ImportStore,
+	campaignID uuid.UUID,
+	b *Bundle,
+	nodeIDs map[string]uuid.UUID,
+	characterIDs map[string]uuid.UUID,
+	res *ImportResult,
+) error {
 	if b.Campaign.History == nil {
 		return nil
 	}
@@ -722,6 +826,38 @@ func importHistory(ctx context.Context, tx ImportStore, campaignID uuid.UUID, b 
 				return fmt.Errorf("bundle: import: session %q chunk: %w", s.ID, err)
 			}
 			res.Chunks++
+		}
+
+		for j := range s.Journal {
+			e := &s.Journal[j]
+			characterID, ok := characterIDs[e.DiscordUserID]
+			if !ok {
+				res.DroppedJournalEntries++
+				continue
+			}
+			// No proposals: a pending Knowledge Proposal is not part of a bundle,
+			// so there is nothing to file with the entry. created_at travels
+			// verbatim — a zero one (a hand-written bundle) becomes now().
+			inserted, err := tx.RecordCharacterJournal(ctx, storage.NewCharacterJournal{
+				CampaignID:     campaignID,
+				CharacterID:    characterID,
+				VoiceSessionID: sessionID,
+				DiscordUserID:  e.DiscordUserID,
+				WasAt:          e.WasAt,
+				Wanted:         e.Wanted,
+				LastDid:        e.LastDid,
+				CreatedAt:      e.CreatedAt,
+			}, nil)
+			if err != nil {
+				return fmt.Errorf("bundle: import: session %q journal entry for %q: %w", s.ID, e.DiscordUserID, err)
+			}
+			if !inserted {
+				// A (Character, session) pair holds one entry; a second in the same
+				// bundle is only possible by hand-editing. First wins.
+				res.DroppedJournalEntries++
+				continue
+			}
+			res.JournalEntries++
 		}
 	}
 	return nil

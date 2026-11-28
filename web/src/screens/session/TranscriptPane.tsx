@@ -14,7 +14,8 @@ import {
   type TypingState,
 } from "./useSessionEvents";
 
-// lineText renders one transcript line's text: Agent lines (npc/butler) are
+// lineText renders one transcript line's text: Agent lines (npc/butler, and a
+// Stand-in's, ADR-0066) are
 // model output and get INLINE markdown — a leaked **emphasis** formats instead
 // of showing raw asterisks, while block structure (headings, lists) stays
 // literal because a spoken line is one sentence-grain row, not a document.
@@ -27,7 +28,7 @@ import {
 // ElevenLabs v3): those render as a subdued stage direction, separated from the
 // spoken words by a space, instead of raw bracket text glued to the sentence.
 export function lineText(kind: LineKind | string, text: string): ReactNode {
-  if (kind !== "npc" && kind !== "butler") return text;
+  if (kind !== "npc" && kind !== "butler" && kind !== "standin") return text;
   const segs = splitAudioTags(text);
   if (segs.length === 1 && segs[0].kind === "text") return <InlineMarkdown text={text} />;
   return segs.map((seg, i) => (

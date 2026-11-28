@@ -196,3 +196,58 @@ func TestExistingKnowledge_EchoesOnlyCallerPending(t *testing.T) {
 		t.Errorf("own pending = %q, want only the caller's row", known.OwnPending)
 	}
 }
+
+// A Session Journal proposal (ADR-0066) is filed with the Butler as its
+// authoring Agent, but the Butler never said it: it came from a player's own
+// speech and is shown to the GM only. It still suppresses a duplicate, but it
+// must never be echoed into the Butler's prompt as one of its own.
+func TestExistingKnowledge_JournalProposalNeverInOwnPending(t *testing.T) {
+	cid := uuid.New()
+	butler := uuid.New()
+	nodeID := uuid.New()
+	w := tool.ProposedWrite{V: kgvocab.ProposalWriteVersion, Kind: "fact", NodeID: nodeID.String(), Subject: "Kira", Fact: "fears deep water"}
+	own := pendingRow(cid, tool.ProposedWrite{V: kgvocab.ProposalWriteVersion, Kind: "fact", NodeID: nodeID.String(), Subject: "Kira", Fact: "carries a silver flute"})
+	own.AuthoringAgentID = butler
+	journal := pendingRow(cid, w)
+	journal.AuthoringAgentID = butler
+	journal.JournalCharacterID = uuid.NullUUID{UUID: uuid.New(), Valid: true}
+	store := &fakeStore{
+		allNodes: []storage.KGNode{{ID: nodeID, Name: "Kira"}},
+		pending:  []storage.KnowledgeProposal{own, journal},
+	}
+
+	known, err := knowledge.New(store, store).ExistingKnowledge(liveCtx(cid), butler.String(), w)
+	if err != nil {
+		t.Fatalf("ExistingKnowledge: %v", err)
+	}
+	if len(known.Pending) != 2 {
+		t.Errorf("pending = %q, want both rows (a journal proposal still suppresses a duplicate)", known.Pending)
+	}
+	if len(known.OwnPending) != 1 || known.OwnPending[0] != "carries a silver flute" {
+		t.Errorf("own pending = %q, want only the Butler's own proposal", known.OwnPending)
+	}
+}
+
+// A Character Node's body is the Player Profile (ADR-0066): player-written, not
+// canon. It must not be offered as an established fact, because a match there is
+// quoted back to the model. The Node's public Aspects still are established.
+func TestExistingKnowledge_LinkedNodeBodyNotEstablished(t *testing.T) {
+	cid := uuid.New()
+	nodeID := uuid.New()
+	store := &fakeStore{
+		allNodes: []storage.KGNode{{
+			ID: nodeID, Name: "Kira", Body: "Kira secretly hates the party",
+			CharacterID: uuid.NullUUID{UUID: uuid.New(), Valid: true},
+			Aspects:     []storage.KGNodeAspect{{Key: "Role", Value: "ship's navigator"}},
+		}},
+	}
+
+	w := tool.ProposedWrite{V: kgvocab.ProposalWriteVersion, Kind: "fact", NodeID: nodeID.String(), Subject: "Kira", Fact: "anything"}
+	known, err := knowledge.New(store, store).ExistingKnowledge(liveCtx(cid), uuid.New().String(), w)
+	if err != nil {
+		t.Fatalf("ExistingKnowledge: %v", err)
+	}
+	if len(known.Established) != 1 || known.Established[0] != "ship's navigator" {
+		t.Errorf("established = %q, want only the public Aspect (never the Profile body)", known.Established)
+	}
+}

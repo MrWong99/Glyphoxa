@@ -4,6 +4,7 @@ import { GuestRight as R } from "@gen/glyphoxa/management/v1/management_pb";
 import { GM_CAPABILITIES, capabilitiesFor } from "./capabilities";
 import {
   CAMPAIGN_DESTINATIONS,
+  MY_CHARACTER_DESTINATION,
   SCREEN_DESTINATIONS,
   campaignDestinationsFor,
   campaignLede,
@@ -17,19 +18,25 @@ import { OWN_WORKSPACE_SLUG, guestWorkspaceSlug, slugGuestCampaign, workspaceSlu
 // route guard and the not-found page all read these two filters, so pinning
 // them per Guest Right pins every one of those surfaces at once.
 
-const viewer = (...rights: R[]) => ({ guest: { rights } });
+const viewer = (...rights: R[]) => ({ guest: { rights, hasCharacter: false } });
+// The same guest once the GM has bound a Character to their Discord account.
+const player = (...rights: R[]) => ({ guest: { rights, hasCharacter: true } });
 const views = (...rights: R[]) => campaignDestinationsFor(viewer(...rights)).map((d) => d.view);
 const screens = (...rights: R[]) => screenDestinationsFor(viewer(...rights)).map((d) => d.screen);
 
 describe("capabilities", () => {
   it("lets the GM do everything — and anyone outside the AuthGate is treated as the GM", () => {
     expect(capabilitiesFor(undefined)).toBe(GM_CAPABILITIES);
-    expect(Object.entries(GM_CAPABILITIES).filter(([k]) => k !== "guest").every(([, v]) => v)).toBe(true);
+    // …except be a guest, or need "My character": the GM edits their own
+    // Character in Players (ADR-0066).
+    const notTheGms = new Set(["guest", "myCharacter"]);
+    expect(Object.entries(GM_CAPABILITIES).filter(([k]) => !notTheGms.has(k)).every(([, v]) => v)).toBe(true);
     expect(GM_CAPABILITIES.guest).toBe(false);
+    expect(GM_CAPABILITIES.myCharacter).toBe(false);
   });
 
   it("gives a guest exactly their rights, and never what no right covers", () => {
-    expect(capabilitiesFor({ rights: [R.WIKI_READ, R.MAPS_READ, R.MAPS_EDIT] })).toEqual({
+    expect(capabilitiesFor({ rights: [R.WIKI_READ, R.MAPS_READ, R.MAPS_EDIT], hasCharacter: false })).toEqual({
       guest: true,
       manage: false,
       wikiRead: true,
@@ -40,10 +47,12 @@ describe("capabilities", () => {
       transcriptsRead: false,
       highlightsRead: false,
       planningUse: false,
+      myCharacter: false,
     });
     // Even a guest with every right is not the GM.
     const everything = capabilitiesFor({
       rights: Object.values(R).filter((v): v is R => typeof v === "number"),
+      hasCharacter: false,
     });
     expect(everything.manage).toBe(false);
     expect(everything.guest).toBe(true);
@@ -84,7 +93,7 @@ describe("a guest's destinations, right by right", () => {
   // guest one (they signed in through a campaign link) must still reach it.
   it("keeps Admin for a Platform Admin who is acting as a guest — and only Admin", () => {
     const all = Object.values(R).filter((v): v is R => typeof v === "number");
-    const admin = (...rights: R[]) => ({ isPlatformAdmin: true, guest: { rights } });
+    const admin = (...rights: R[]) => ({ isPlatformAdmin: true, guest: { rights, hasCharacter: false } });
     expect(screenDestinationsFor(admin(...all)).map((d) => d.screen)).toEqual(["session", "admin"]);
     expect(screenDestinationsFor(admin()).map((d) => d.screen)).toEqual(["admin"]);
     expect(screenDestination("admin", admin())?.label).toBe("shell.navAdmin");
@@ -124,6 +133,55 @@ describe("a guest's destinations, right by right", () => {
     expect(landingFor(viewer(R.MAPS_READ))).toEqual({ screen: "campaign", view: "maps" });
     expect(landingFor(viewer(R.HIGHLIGHTS_READ))).toEqual({ screen: "session" });
     expect(landingFor(undefined)).toEqual({ screen: "campaign", view: "overview" });
+  });
+});
+
+// ADR-0066: a guest the GM has bound a Character to is offered "My character".
+// It follows from the binding, not from a Guest Right, and it is offered LAST.
+describe("a guest's own Character", () => {
+  const all = Object.values(R).filter((v): v is R => typeof v === "number");
+
+  it("is offered only to a guest who has one — whatever rights they hold", () => {
+    expect(capabilitiesFor({ rights: [], hasCharacter: true }).myCharacter).toBe(true);
+    expect(capabilitiesFor({ rights: all, hasCharacter: false }).myCharacter).toBe(false);
+    expect(campaignDestinationsFor(player()).map((d) => d.view)).toEqual(["character"]);
+    expect(views(...all)).not.toContain("character");
+    // It opens nothing else: no screen, no other view.
+    expect(screenDestinationsFor(player()).map((d) => d.screen)).toEqual([]);
+  });
+
+  it("comes last, after everything that is shared", () => {
+    expect(campaignDestinationsFor(player(...all)).map((d) => d.view)).toEqual([
+      "knowledge",
+      "maps",
+      "planning",
+      "character",
+    ]);
+    expect(campaignDestinationsFor(player(R.WIKI_READ)).at(-1)).toBe(MY_CHARACTER_DESTINATION);
+  });
+
+  it("is where a guest with nothing else lands, and never displaces a shared view", () => {
+    expect(landingFor(player())).toEqual({ screen: "campaign", view: "character" });
+    expect(landingFor(player(R.WIKI_READ))).toEqual({ screen: "campaign", view: "knowledge" });
+    expect(landingFor(player(R.MAPS_READ))).toEqual({ screen: "campaign", view: "maps" });
+  });
+
+  it("leaves every landing that existed before it where it was", () => {
+    expect(landingFor(viewer(R.MAPS_READ, R.WIKI_READ))).toEqual({ screen: "campaign", view: "knowledge" });
+    // A guest shared only the highlights still lands on the past sessions.
+    expect(landingFor(viewer(R.HIGHLIGHTS_READ))).toEqual({ screen: "session" });
+    // Nothing shared and no Character: still "nothing is shared with you yet".
+    expect(landingFor(viewer())).toBeNull();
+    expect(landingFor(undefined)).toEqual({ screen: "campaign", view: "overview" });
+  });
+
+  it("is not one of the GM's destinations: their list is the same array as ever", () => {
+    expect(CAMPAIGN_DESTINATIONS.map((d) => d.view)).not.toContain("character");
+    expect(campaignDestinationsFor(undefined)).toBe(CAMPAIGN_DESTINATIONS);
+    expect(campaignDestinationsFor({ isPlatformAdmin: true })).toBe(CAMPAIGN_DESTINATIONS);
+    // It reads the same to whoever opens it, and has a name of its own.
+    expect(campaignLede("character", true)).toBe("character.lede");
+    expect(campaignLede("character", false)).toBe("character.lede");
   });
 });
 

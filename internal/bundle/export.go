@@ -32,7 +32,7 @@ type ExportOptions struct {
 // through the [ExportStore] seam — GetCampaign, ListAgents, per-agent
 // ListToolGrants, ListNodes, ListEdges, ListCharacters, and (only when
 // opts.IncludeHistory) ListVoiceSessions + ListTranscriptLines +
-// ListTranscriptChunks. It NEVER touches provider_config, deployment_config,
+// ListTranscriptChunks + ListCampaignJournal. It NEVER touches provider_config, deployment_config,
 // users, or auth sessions: the secrets-exclusion property (ADR-0053 §2) holds by
 // construction because the bundle types carry no field for a secret and the
 // seam carries no method that reads a table storing one.
@@ -137,11 +137,26 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 	}
 	bChars := make([]Character, 0, len(chars))
 	for _, c := range chars {
-		bChars = append(bChars, Character{
+		voice, err := exportVoice(c.StandInVoice)
+		if err != nil {
+			return nil, fmt.Errorf("bundle: export: character %s stand-in voice: %w", c.ID, err)
+		}
+		bc := Character{
 			Name:          c.Name,
 			Aliases:       c.Aliases,
 			DiscordUserID: c.DiscordUserID,
-		})
+			StandInVoice:  voice,
+			// Informational only (ADR-0066): the importer never applies it. The
+			// provenance columns (by, at) are not read at all.
+			StandInConsent: c.StandInConsent,
+		}
+		// The Character's wiki entry travels as a ref to a Node this same bundle
+		// carries (ListNodes is campaign-wide), so the import re-links the entry
+		// holding the Player Profile instead of minting an empty one beside it.
+		if c.NodeID.Valid {
+			bc.NodeID = c.NodeID.UUID.String()
+		}
+		bChars = append(bChars, bc)
 	}
 
 	bMaps, err := exportMaps(ctx, st, campaignID, opts.IncludeImages)
@@ -223,8 +238,9 @@ func exportVoice(raw []byte) ([]byte, error) {
 }
 
 // exportHistory reads the flag-gated transcript payload (ADR-0053 §1): every
-// Voice Session of the Campaign with its Transcript Lines (seq order) and its
-// Transcript Chunks grouped by Voice Session. Embeddings are never read
+// Voice Session of the Campaign with its Transcript Lines (seq order), its
+// Transcript Chunks and its Journal Entries (ADR-0066) grouped by Voice
+// Session. Embeddings are never read
 // (ListTranscriptChunks is called with includeVectors=false, ADR-0053 §3) — the
 // destination re-embeds. ListVoiceSessions has no all-rows overload, so the cap
 // is math.MaxInt32: a backup pulls every session, and no campaign approaches it.
@@ -257,6 +273,25 @@ func exportHistory(ctx context.Context, st ExportStore, campaignID uuid.UUID) (*
 			SpeakerDiscordUserIDs: c.SpeakerDiscordUserIDs,
 			ParticipatedAgentIDs:  participated,
 			StartedAt:             c.StartedAt,
+		})
+	}
+
+	// Journal Entries, all-empty rows INCLUDED: an empty row is the marker that
+	// the journal job already processed that session for that Character, and a
+	// restore that lost it would pay for the session a second time. An entry
+	// names its player, not its Character — see [JournalEntry].
+	journal, err := st.ListCampaignJournal(ctx, campaignID)
+	if err != nil {
+		return nil, fmt.Errorf("bundle: export: list journal: %w", err)
+	}
+	journalBySession := make(map[uuid.UUID][]JournalEntry, len(sessions))
+	for _, j := range journal {
+		journalBySession[j.VoiceSessionID] = append(journalBySession[j.VoiceSessionID], JournalEntry{
+			DiscordUserID: j.DiscordUserID,
+			WasAt:         j.WasAt,
+			Wanted:        j.Wanted,
+			LastDid:       j.LastDid,
+			CreatedAt:     j.CreatedAt,
 		})
 	}
 
@@ -301,6 +336,7 @@ func exportHistory(ctx context.Context, st ExportStore, campaignID uuid.UUID) (*
 			// Appearances ride the history flag: they are a record of what was SAID,
 			// not part of the campaign's setup (#545, #547).
 			Appearances: bAppearances,
+			Journal:     journalBySession[s.ID],
 		})
 	}
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -62,6 +63,8 @@ type fakeStore struct {
 	// The Butler planning chat #592 added.
 	threads      []storage.PlanningThread
 	planningMsgs map[uuid.UUID][]storage.PlanningMessage
+	// The Session Journal ADR-0066 added.
+	journal []storage.CharacterJournalEntry
 	// deletedImages records the rollback path's cleanup so a test can prove a
 	// failed import does not strand bytes.
 	deletedImages []string
@@ -708,6 +711,14 @@ func (f *fakeStore) ListEdges(_ context.Context, campaignID uuid.UUID) ([]storag
 // CreateCharacter refuses a second Character for the same (campaign,
 // discord_user_id) like the character_campaign_discord_user_idx UNIQUE index
 // (one Character per Discord User per Campaign) → storage.ErrConflict.
+//
+// It settles the Character's wiki entry the way the real store does in the
+// same transaction (ADR-0066). With NodeID set, exactly that Node is linked —
+// it must be an unlinked 'character' entry of the Campaign, else
+// storage.ErrCharacterNodeUnlinkable and no Character. Without one, the adopt /
+// create / leave-unlinked rule of EnsureCharacterNode applies: no entry of the
+// name → a fresh empty one; exactly one unlinked, empty 'character' entry of
+// the name → adopted; anything else → the Character stays unlinked.
 func (f *fakeStore) CreateCharacter(_ context.Context, c storage.NewCharacter) (uuid.UUID, error) {
 	for _, existing := range f.characters {
 		if existing.CampaignID == c.CampaignID && existing.DiscordUserID == c.DiscordUserID {
@@ -715,22 +726,143 @@ func (f *fakeStore) CreateCharacter(_ context.Context, c storage.NewCharacter) (
 		}
 	}
 	id := uuid.New()
+	link := uuid.NullUUID{UUID: id, Valid: true}
+	if c.NodeID.Valid {
+		linked := false
+		for i := range f.nodes {
+			n := &f.nodes[i]
+			if n.ID == c.NodeID.UUID && n.CampaignID == c.CampaignID &&
+				n.Type == storage.KGNodeCharacter && !n.CharacterID.Valid {
+				n.CharacterID = link
+				linked = true
+			}
+		}
+		if !linked {
+			return uuid.Nil, storage.ErrCharacterNodeUnlinkable
+		}
+	} else {
+		var sameNamed []int
+		for i := range f.nodes {
+			if f.nodes[i].CampaignID == c.CampaignID && sameName(f.nodes[i].Name, c.Name) {
+				sameNamed = append(sameNamed, i)
+			}
+		}
+		switch {
+		case len(sameNamed) == 0:
+			f.nodes = append(f.nodes, storage.KGNode{
+				ID: uuid.New(), CampaignID: c.CampaignID, Type: storage.KGNodeCharacter,
+				Name: c.Name, CharacterID: link,
+			})
+		case len(sameNamed) == 1:
+			n := &f.nodes[sameNamed[0]]
+			if n.Type == storage.KGNodeCharacter && !n.CharacterID.Valid && n.Body == "" {
+				n.CharacterID = link
+			}
+		}
+	}
 	f.characters = append(f.characters, storage.Character{
 		ID: id, CampaignID: c.CampaignID, Name: c.Name,
 		Aliases: defaultAliases(c.Aliases), DiscordUserID: c.DiscordUserID,
+		StandInVoice: defaultVoice(c.StandInVoice),
 	})
 	return id, nil
+}
+
+// sameName is the entry-name comparison EnsureCharacterNode runs in SQL:
+// lower(btrim(a)) = lower(btrim(b)).
+func sameName(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// withNode fills the projection's node_id subselect: the Node linked to c.
+func (f *fakeStore) withNode(c storage.Character) storage.Character {
+	c.NodeID = uuid.NullUUID{}
+	for _, n := range f.nodes {
+		if n.CharacterID.Valid && n.CharacterID.UUID == c.ID {
+			c.NodeID = uuid.NullUUID{UUID: n.ID, Valid: true}
+		}
+	}
+	return c
+}
+
+func (f *fakeStore) GetCharacter(_ context.Context, campaignID, id uuid.UUID) (storage.Character, error) {
+	for _, c := range f.characters {
+		if c.ID == id && c.CampaignID == campaignID {
+			return f.withNode(c), nil
+		}
+	}
+	return storage.Character{}, storage.ErrNotFound
 }
 
 func (f *fakeStore) ListCharacters(_ context.Context, campaignID uuid.UUID) ([]storage.Character, error) {
 	var out []storage.Character
 	for _, c := range f.characters {
 		if c.CampaignID == campaignID {
-			out = append(out, c)
+			out = append(out, f.withNode(c))
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out, nil
+}
+
+// RecordCharacterJournal emulates the real writer's two guards: the composite
+// foreign keys (a Character or a Voice Session outside the Campaign is
+// refused) and the UNIQUE (character_id, voice_session_id) — a second entry
+// for the pair writes nothing and reports inserted=false. A zero CreatedAt
+// becomes now(), a set one is stored verbatim. The importer never files
+// proposals, so the fake holds none.
+func (f *fakeStore) RecordCharacterJournal(_ context.Context, n storage.NewCharacterJournal, _ []storage.JournalProposal) (bool, error) {
+	inCampaign := false
+	for _, c := range f.characters {
+		if c.ID == n.CharacterID && c.CampaignID == n.CampaignID {
+			inCampaign = true
+		}
+	}
+	var started time.Time
+	sessionOK := false
+	for _, s := range f.sessions {
+		if s.ID == n.VoiceSessionID && s.CampaignID == n.CampaignID {
+			sessionOK, started = true, s.StartedAt
+		}
+	}
+	if !inCampaign || !sessionOK {
+		return false, fmt.Errorf("fake: character_journal foreign key violation")
+	}
+	for _, e := range f.journal {
+		if e.CharacterID == n.CharacterID && e.VoiceSessionID == n.VoiceSessionID {
+			return false, nil
+		}
+	}
+	created := n.CreatedAt
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
+	f.journal = append(f.journal, storage.CharacterJournalEntry{
+		ID: uuid.New(), CampaignID: n.CampaignID, CharacterID: n.CharacterID,
+		VoiceSessionID: n.VoiceSessionID, DiscordUserID: n.DiscordUserID,
+		SessionStartedAt: started,
+		WasAt:            n.WasAt, Wanted: n.Wanted, LastDid: n.LastDid, CreatedAt: created,
+	})
+	return true, nil
+}
+
+// ListCampaignJournal returns every entry of the Campaign, all-empty rows
+// included, in the real read's (session started_at, created_at) order;
+// insertion order stands in for the id tie-break.
+func (f *fakeStore) ListCampaignJournal(_ context.Context, campaignID uuid.UUID) ([]storage.CharacterJournalEntry, error) {
+	var out []storage.CharacterJournalEntry
+	for _, e := range f.journal {
+		if e.CampaignID == campaignID {
+			out = append(out, e)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].SessionStartedAt.Equal(out[j].SessionStartedAt) {
+			return out[i].SessionStartedAt.Before(out[j].SessionStartedAt)
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out, nil
 }

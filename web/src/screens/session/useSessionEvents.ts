@@ -1,6 +1,9 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { toast } from "sonner";
+
+import { useI18n } from "@/i18n";
 import { useMuteCache } from "./muteCache";
 
 // useSessionEvents is the SSE transcript client (#73, ADR-0014 Hop-B). When a
@@ -9,7 +12,9 @@ import { useMuteCache } from "./muteCache";
 // entry from an EventSource (ADR-0018: no parallel React state tree). The
 // EventSource closes on unmount / when the session ends.
 
-export type LineKind = "gm" | "player" | "npc" | "butler";
+// "standin" is a line an AI Stand-in spoke for an absent player's Character
+// (ADR-0066): `who` is the Character's bare name, the kind and pill mark it.
+export type LineKind = "gm" | "player" | "npc" | "butler" | "standin";
 
 // TranscriptLine mirrors the relay's Line JSON. id is stable so a turn's
 // coalescing NPC reply upserts in place; ts is RFC3339.
@@ -102,7 +107,12 @@ export function useSessionEvents(
   // The SSE "mute" frame patches the SHARED getSession cache (not the transcript
   // cache), so the Voice panel reflects a mute from EITHER surface without a
   // reload (#211, AC5). patchOne is referentially stable, so it is a safe effect dep.
-  const { patchOne, patchSpendCap } = useMuteCache();
+  const { patchOne, patchSpendCap, patchStandIn } = useMuteCache();
+  // The standin frame raises a toast; a ref keeps the stream from being torn
+  // down and reopened when the display language changes.
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   // Sessions whose live stream this hook has already opened at least once — the
   // reopen-after-browse resync (#270) keys off it. A ref so it survives re-renders
   // and effect re-runs without itself triggering one.
@@ -234,6 +244,22 @@ export function useSessionEvents(
         const m = JSON.parse((e as MessageEvent).data) as { agent_id: string; muted: boolean };
         patchOne(m.agent_id, m.muted);
       });
+      source.addEventListener("standin", (e) => {
+        // A Stand-in went live or stepped back (ADR-0066): flip it on the
+        // shared getSession cache, like a mute. One that left for a reason the
+        // GM did not cause is said aloud — the player spoke, or the consent,
+        // the binding or the Character itself is gone.
+        const s = JSON.parse((e as MessageEvent).data) as {
+          character_id: string;
+          name: string;
+          active: boolean;
+          reason?: string;
+        };
+        patchStandIn(s.character_id, s.active);
+        if (s.active) return;
+        if (s.reason === "player_spoke") toast(tRef.current("session.standinPlayerSpoke", { name: s.name }));
+        else if (s.reason === "withdrawn") toast(tRef.current("session.standinWithdrawn", { name: s.name }));
+      });
       source.addEventListener("spendcap", (e) => {
         // The session's estimated spend crossed a cap (#130): flip the spend-cap
         // state on the shared getSession cache so the Session screen shows the
@@ -260,7 +286,7 @@ export function useSessionEvents(
       clearTimeout(retryTimer);
       es?.close();
     };
-  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap]);
+  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap, patchStandIn]);
 
   // snapshotFailed only counts for a session that exists — a null id is the
   // never-run state, not a failure — and only when the snapshot NEVER landed (no

@@ -463,15 +463,17 @@ func (s *StageSubscriber) Sweep() int {
 	return reaped
 }
 
-// normalizeRole maps the wire AgentRole string ("butler"/"character") to the
-// bounded [AgentRole] label; an unknown value collapses to the empty role rather
-// than leaking an unbounded value into a series.
+// normalizeRole maps the wire AgentRole string ("butler"/"character"/"standin")
+// to the bounded [AgentRole] label; an unknown value collapses to the empty role
+// rather than leaking an unbounded value into a series.
 func normalizeRole(s string) AgentRole {
 	switch AgentRole(s) {
 	case RoleButler:
 		return RoleButler
 	case RoleCharacter:
 		return RoleCharacter
+	case RoleStandIn:
+		return RoleStandIn
 	default:
 		return ""
 	}

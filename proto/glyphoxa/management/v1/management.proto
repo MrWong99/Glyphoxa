@@ -3571,6 +3571,10 @@ message Character {
   // standin_allowed is the consent rule evaluated server-side: consent is on,
   // and it is the player's own or the GM's for a player with no account.
   bool standin_allowed = 11;
+  // is_own is true when discord_user_id is the caller's own snowflake — the
+  // GM's own Character, for which the GM may give consent and write the Profile
+  // even though the player (themselves) has an account.
+  bool is_own = 12;
 }
 
 // ListCharactersRequest is the (empty) request; the campaign is resolved

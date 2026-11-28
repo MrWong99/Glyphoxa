@@ -6,7 +6,7 @@ import { useCurrentUser } from "./currentUser";
 // What the signed-in principal may do in the Workspace this session acts as
 // (ADR-0065) — the ONE place the web decides whether to offer a control.
 //
-// A Tenant's own operator (the GM) may do everything: GM_CAPABILITIES, which is
+// A Tenant's own operator (the GM) may do everything a GM does: GM_CAPABILITIES, which is
 // also the answer outside the AuthGate (a screen under test), so nothing that
 // existed before Campaign Guests behaves differently. A Campaign Guest may do
 // exactly what their Guest Rights say, and nothing that no right covers:
@@ -21,6 +21,11 @@ import { useCurrentUser } from "./currentUser";
 //                   transcript lines an entry appears in
 //   highlightsRead  see promoted Session Highlights
 //   planningUse     use the Butler planning chat, in threads of their own
+//   myCharacter     edit the Character they play in this Campaign — its Player
+//                   Profile, their Stand-in Consent, their Session Journal
+//                   (ADR-0066). Not a Guest Right: it follows from the GM
+//                   having bound a Character to their Discord account. False
+//                   for the GM, who edits their own Character in Players.
 //   manage          everything no Guest Right covers — the GM's alone: cast,
 //                   players, suggestions, sharing, campaign settings, Setup,
 //                   session controls, AI generation (entries, portraits, map
@@ -43,6 +48,7 @@ export type Capabilities = {
   transcriptsRead: boolean;
   highlightsRead: boolean;
   planningUse: boolean;
+  myCharacter: boolean;
 };
 
 export const GM_CAPABILITIES: Capabilities = {
@@ -56,10 +62,13 @@ export const GM_CAPABILITIES: Capabilities = {
   transcriptsRead: true,
   highlightsRead: true,
   planningUse: true,
+  myCharacter: false,
 };
 
 /** The capabilities of a Workspace: everything for the own one, the rights for a guest one. */
-export function capabilitiesFor(guest: Pick<GuestWorkspace, "rights"> | undefined): Capabilities {
+export function capabilitiesFor(
+  guest: Pick<GuestWorkspace, "rights" | "hasCharacter"> | undefined,
+): Capabilities {
   if (!guest) return GM_CAPABILITIES;
   // The server sends the normalized set, so an implied right is already in it.
   const has = (right: GuestRight) => guest.rights.includes(right);
@@ -74,6 +83,7 @@ export function capabilitiesFor(guest: Pick<GuestWorkspace, "rights"> | undefine
     transcriptsRead: has(GuestRight.TRANSCRIPTS_READ),
     highlightsRead: has(GuestRight.HIGHLIGHTS_READ),
     planningUse: has(GuestRight.PLANNING_USE),
+    myCharacter: guest.hasCharacter,
   };
 }
 

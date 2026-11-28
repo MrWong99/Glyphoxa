@@ -81,6 +81,7 @@ func TestKindFor(t *testing.T) {
 		"player":    KindPlayer,
 		"butler":    KindButler,
 		"character": KindNPC,
+		"standin":   KindStandIn,
 		"":          KindNPC, // any other Agent role
 	}
 	for role, want := range cases {
@@ -833,5 +834,79 @@ func TestView_ZeroLinesMarshalsEmptyArray(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `"lines":[]`) {
 		t.Errorf("zero-line live View marshals %s, want \"lines\":[]", b)
+	}
+}
+
+// TestProjection_StandInKind pins the Stand-in line (ADR-0066): a turn routed to
+// a Stand-in projects a line under the bare Character name with its own Kind and
+// pill — the marking lives there, never in the name — and drives the typing
+// indicator like any other speaking voice.
+func TestProjection_StandInKind(t *testing.T) {
+	bus, r, _, id := liveRelay(t)
+	bus.Publish(voiceevent.AddressRouted{
+		At: at(1), TurnID: "t1",
+		Target: voiceevent.AddressTarget{AgentID: uuid.New().String(), AgentRole: voiceevent.AgentRoleStandIn, Name: "Kira"},
+	})
+	bus.Publish(voiceevent.TTSInvoked{At: at(2), Sentence: "I check the door.", TurnID: "t1"})
+
+	v := r.View(id)
+	if len(v.Lines) != 1 {
+		t.Fatalf("got %d lines, want 1", len(v.Lines))
+	}
+	if l := v.Lines[0]; l.Kind != KindStandIn || l.Tag != "Stand-in" || l.Who != "Kira" {
+		t.Errorf("stand-in line = %+v, want kind standin / tag Stand-in / who Kira", l)
+	}
+	want := Typing{Active: true, Label: "Kira is speaking…", State: TypingSpeaking, Who: "Kira"}
+	if v.Typing != want {
+		t.Errorf("typing = %+v, want %+v", v.Typing, want)
+	}
+}
+
+// TestProjection_StandInFrame pins the stand-in relay (ADR-0066): a
+// StandInChanged — stamped by Forward like every session event — projects a
+// "standin" frame carrying character_id, name, active and reason, rides the
+// ring for a Last-Event-ID reconnect, and changes no transcript line (the
+// reload truth is GetSession.standin_character_ids).
+func TestProjection_StandInFrame(t *testing.T) {
+	bus, r, _, id := liveRelay(t)
+
+	bus.Publish(voiceevent.StandInChanged{
+		At: at(1), CharacterID: "char-1", Name: "Kira", Active: true, Reason: voiceevent.StandInReasonGM,
+	})
+	bus.Publish(voiceevent.StandInChanged{
+		At: at(2), CharacterID: "char-1", Name: "Kira", Active: false, Reason: voiceevent.StandInReasonPlayerSpoke,
+	})
+
+	type payload struct {
+		CharacterID string `json:"character_id"`
+		Name        string `json:"name"`
+		Active      bool   `json:"active"`
+		Reason      string `json:"reason"`
+	}
+	var got []payload
+	for _, f := range r.Frames(id, 0) {
+		if f.Event != "standin" {
+			continue
+		}
+		var p payload
+		if err := json.Unmarshal(f.Data, &p); err != nil {
+			t.Fatalf("standin frame payload: %v", err)
+		}
+		got = append(got, p)
+	}
+	want := []payload{
+		{CharacterID: "char-1", Name: "Kira", Active: true, Reason: "gm"},
+		{CharacterID: "char-1", Name: "Kira", Active: false, Reason: "player_spoke"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("standin frames = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("standin frame %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if v := r.View(id); len(v.Lines) != 0 {
+		t.Fatalf("standin frame added %d transcript lines, want 0", len(v.Lines))
 	}
 }

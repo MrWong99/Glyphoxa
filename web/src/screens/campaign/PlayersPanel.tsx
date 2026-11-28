@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -21,6 +21,7 @@ import type { PlayerBindFields } from "@/components/PlayerBindForm";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
+import { PlayerStandIn, StandInChip } from "./PlayerStandIn";
 
 import "./players.css";
 
@@ -40,6 +41,11 @@ import "./players.css";
 // when a GM prepares — every row was a number with a "1" in a circle. (Naming a
 // member who is NOT in voice needs a server-side lookup that is not on the wire
 // yet.)
+//
+// Under the bind form sits the Character's Stand-in fieldset (ADR-0066,
+// ./PlayerStandIn.tsx): voice, consent, profile and wiki entry. It saves on its
+// own, apart from the bind form, and each row carries a chip saying whether a
+// Stand-in could be switched on for that Character.
 
 /** The end of a Discord user id: enough to tell two players apart, short enough to read. */
 function maskedID(id: string): string {
@@ -104,6 +110,23 @@ export function PlayersPanel() {
   // Unsaved typing in the bind form is guarded (W10): every move below remounts
   // the form and would silently drop it.
   const edits = useDirtyGuard();
+  // Two editors share the one guard: the bind form and the Stand-in fieldset.
+  const { markDirty } = edits;
+  const dirtyParts = useRef({ bind: false, standIn: false });
+  const markBindDirty = useCallback(
+    (dirty: boolean) => {
+      dirtyParts.current.bind = dirty;
+      markDirty(dirty || dirtyParts.current.standIn);
+    },
+    [markDirty],
+  );
+  const markStandInDirty = useCallback(
+    (dirty: boolean) => {
+      dirtyParts.current.standIn = dirty;
+      markDirty(dirty || dirtyParts.current.bind);
+    },
+    [markDirty],
+  );
   // The create/update mutations are shared by every Character, so their settled
   // status must not outlive the form it belongs to: without the resets,
   // selecting Kira after a failed save on Bram showed Bram's error (or his
@@ -209,11 +232,11 @@ export function PlayersPanel() {
         onSubmit={submitCreate}
         onCancel={() => {
           // Cancel IS the explicit discard — no second question.
-          edits.markDirty(false);
+          markBindDirty(false);
           createCharacter.reset();
           setCreating(null);
         }}
-        onDirtyChange={edits.markDirty}
+        onDirtyChange={markBindDirty}
       />
     </Card>
   );
@@ -278,6 +301,7 @@ export function PlayersPanel() {
                       </span>
                     </span>
                   </button>
+                  <StandInChip character={c} />
                   {/* Outside the row's button: a badge that explains itself has
                       to be reachable on its own, and a focusable thing inside a
                       button is not. A button of its own (the tooltip's
@@ -337,13 +361,14 @@ export function PlayersPanel() {
               }
               onSubmit={submitEdit}
               onDelete={() => setConfirmDelete(editing)}
-              onDirtyChange={edits.markDirty}
+              onDirtyChange={markBindDirty}
             />
             {updateCharacter.isSuccess && !updateCharacter.isPending && (
               <span className="gx-editor__status" aria-live="polite">
                 {t("campaign.savedStatus")}
               </span>
             )}
+            <PlayerStandIn key={`standin:${editing.id}`} character={editing} onDirtyChange={markStandInDirty} />
           </Card>
         ) : (
           <Card className="gx-players__prompt">
