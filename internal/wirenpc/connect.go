@@ -299,6 +299,12 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// standalone / bench unchanged).
 	defer wireMutes(bus, roster, cfg.Mutes)()
 
+	// Stand-ins (ADR-0066): the roster above was built from the Agents alone.
+	// Put the session's active Stand-ins back — this is what carries them across
+	// a mid-session reconnect — and follow every later change. The notice in the
+	// channel is not posted again. nil StandIns = feature off.
+	defer wireStandIns(bus, roster, cfg.StandIns, cfg.CampaignID)()
+
 	// Rollover-tape consent (#306, ADR-0051): reseed the tape from the durable
 	// consent rows at cycle start and reconcile on every (campaign-filtered)
 	// TapeConsentChanged. A nil Tape (campaign not armed) makes it inert. The
