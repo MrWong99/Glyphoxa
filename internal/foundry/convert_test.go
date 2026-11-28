@@ -832,7 +832,9 @@ func TestPinTargets(t *testing.T) {
 	want := []bundle.Pin{
 		{NodeID: "j:inn", X: 0.25, Y: 1200.0 / 3000},
 		{NodeID: "p:s:n3", X: 0.25, Y: 1200.0 / 3000},
-		{NodeID: "p:s:n6", X: 0.25, Y: 1200.0 / 3000},
+		// Its journal is not in the export, and may be one players could not
+		// see: the label is the GM's.
+		{NodeID: "p:s:n6", X: 0.25, Y: 1200.0 / 3000, GMPrivate: true},
 		// The journal carries no ownership: its entry is private, and the Pin.
 		{NodeID: "j:bare", X: 0.25, Y: 1200.0 / 3000, LabelOverride: "Storeroom", GMPrivate: true},
 		{NodeID: "p:s:n9", X: 0.25, Y: 1200.0 / 3000},
@@ -842,6 +844,9 @@ func TestPinTargets(t *testing.T) {
 	}
 	if n := findNode(t, b, "p:s:n3"); n.Name != "Old Well" || n.Type != "location" || n.GMPrivate {
 		t.Errorf("well = %+v", n)
+	}
+	if n := findNode(t, b, "p:s:n6"); n.Name != "Ruin" || n.Type != "location" || !n.GMPrivate {
+		t.Errorf("ruin = %+v", n)
 	}
 	if n := findNode(t, b, "p:s:n9"); n.Name != strings.Repeat("L", 200) {
 		t.Errorf("long label name has %d runes", utf8.RuneCountInString(n.Name))

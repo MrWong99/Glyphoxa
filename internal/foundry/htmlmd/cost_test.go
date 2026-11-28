@@ -119,6 +119,15 @@ func measure(fn func()) (elapsed time.Duration, total, peak uint64) {
 	return elapsed, m.TotalAlloc - before.TotalAlloc, peak
 }
 
+// costLimit and costLimitRace are what TestConversionCost gives one text of
+// costSize by default and under the race detector. Under thirty-two busy
+// loops on as many cores the slowest text took COSTLOADED, and COSTRACELOADED under the
+// race detector as well.
+const (
+	costLimit     = 8 * time.Second
+	costLimitRace = 2 * time.Minute
+)
+
 // costSize is the source size the cost tests run at: what the importer hands
 // to one conversion at most.
 const costSize = 512 << 10
@@ -148,20 +157,22 @@ func convert(path, src string) Result {
 
 // TestConversionCost holds one conversion of any text to a budget: at most
 // 64 MiB allocated and 24 MiB reachable at a time for half a megabyte of
-// source, an output within its limit, and a second for the time (the units run
-// at 20 MB/s and more on a developer machine; the bound is there to catch a
-// quadratic pass, which takes minutes, on a loaded CI runner). The units of
-// the reported defects always run; HTMLMD_FULL_SCALE runs all of costUnits,
-// and HTMLMD_COST_TABLE prints every measurement.
+// source, an output within its limit, and a bound on the time that is there
+// to catch a quadratic pass, which takes minutes: COSTLIMIT (the
+// units run at 13 MB/s and more on a developer machine, forty milliseconds a
+// text). The units of the reported defects always run; HTMLMD_FULL_SCALE runs
+// all of costUnits and holds each text to one second, and HTMLMD_COST_TABLE
+// prints every measurement.
 //
 // Under the race detector, where this code is some twenty times slower and
 // has nothing concurrent to detect, only a handful of the worst texts run, so
-// that the budget is still checked where CI runs its tests.
+// that the budget is still checked where CI runs its tests; the bound on the
+// time is RACELIMIT there.
 //
 // The test is not parallel: it measures the process heap.
 func TestConversionCost(t *testing.T) {
 	units := costUnits
-	if os.Getenv("HTMLMD_FULL_SCALE") == "" {
+	if !fullScale() {
 		units = units[:reportedUnits]
 	}
 	type text struct{ name, src string }
@@ -172,9 +183,12 @@ func TestConversionCost(t *testing.T) {
 	for name, src := range costTexts() {
 		texts = append(texts, text{name, src})
 	}
-	limit := time.Second
+	limit := costLimit
+	if tightTiming() {
+		limit = time.Second
+	}
 	if raceDetector {
-		limit = 20 * time.Second
+		limit = costLimitRace
 		texts = texts[:0]
 		for _, unit := range []string{"a<br>", "~~a~~ ", "@Actor[x] ", "[[]]", "<b>"} {
 			texts = append(texts, text{strconv.Quote(unit), fill(unit, costSize)})
@@ -236,8 +250,8 @@ func TestConversionCost(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d texts of %d bytes: slowest %q %v (%.1f MB/s); most allocated %q %.1f MiB; highest peak %q %.1f MiB", len(texts), costSize,
-		slowest.name, slowest.elapsed, costSize/1e6/slowest.elapsed.Seconds(), most.name, float64(most.total)/mib, highest.name, float64(highest.peak)/mib)
+	t.Logf("%d texts of %d bytes: slowest %q %v, limit %v (%.1f MB/s); most allocated %q %.1f MiB; highest peak %q %.1f MiB", len(texts), costSize,
+		slowest.name, slowest.elapsed, limit, costSize/1e6/slowest.elapsed.Seconds(), most.name, float64(most.total)/mib, highest.name, float64(highest.peak)/mib)
 }
 
 // proportional reports whether converting a text of unit repeated to twice a
@@ -255,16 +269,15 @@ func proportional(path, unit string, size int) (small, large time.Duration, ok b
 // faster. A pass that is quadratic in something the text controls shows as a
 // factor of four here, and takes minutes at the size an upload can reach: the
 // inline-roll scan that looked for the end of the line from every `[[`, the
-// Markdown path's buffer that was copied at every block boundary.
+// Markdown path's buffer that was copied at every block boundary. A ratio of
+// two times has no margin a loaded machine keeps, so this runs under
+// HTMLMD_FULL_SCALE alone; TestCostProportional holds the same for the
+// counted work and the allocations at any load.
 func TestTimeProportional(t *testing.T) {
-	if raceDetector {
-		t.Skip("timings under the race detector say nothing about the code")
+	if !tightTiming() {
+		t.Skip("a ratio of timings; set HTMLMD_FULL_SCALE on an idle machine")
 	}
-	units := costUnits
-	if os.Getenv("HTMLMD_FULL_SCALE") == "" {
-		units = units[:reportedUnits]
-	}
-	for _, unit := range units {
+	for _, unit := range costUnits {
 		for _, path := range []string{"html", "markdown"} {
 			small, large, ok := proportional(path, unit, 128<<10)
 			if !ok {
@@ -277,18 +290,32 @@ func TestTimeProportional(t *testing.T) {
 	}
 }
 
-// FuzzConversionTime looks for a unit of text that makes a conversion slow or
-// its time grow faster than the text: the properties TestConversionCost and
-// TestTimeProportional hold for the units someone thought of.
+// FuzzConversionTime looks for a unit of text that makes a conversion cost
+// more than its text accounts for: the properties TestCostProportional holds
+// without a clock for the units someone thought of, and, under
+// HTMLMD_FULL_SCALE, the ones TestConversionCost and TestTimeProportional
+// hold with one. Fuzz with the switch set on a machine that does nothing
+// else, or the timings find the machine.
 func FuzzConversionTime(f *testing.F) {
 	for _, unit := range costUnits[:reportedUnits] {
 		f.Add(unit)
 	}
 	f.Fuzz(func(t *testing.T, unit string) {
-		if unit == "" || len(unit) > 256 || raceDetector {
+		if unit == "" || len(unit) > 256 {
 			return
 		}
+		sizes := []int{1 << 10, 4 << 10, 16 << 10, 64 << 10}
+		if raceDetector {
+			sizes = sizes[:2]
+		}
 		for _, path := range []string{"html", "markdown"} {
+			problems, _, _, _ := proportionalCost(path, unit, sizes)
+			for _, p := range problems {
+				t.Error(p)
+			}
+			if !tightTiming() {
+				continue
+			}
 			small, large, ok := proportional(path, unit, 64<<10)
 			if !ok {
 				t.Errorf("%s %q: %v for 64 KiB, %v for 128 KiB", path, unit, small, large)

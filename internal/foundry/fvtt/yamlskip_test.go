@@ -81,9 +81,9 @@ func TestYAMLFilesAreCounted(t *testing.T) {
 			entry{"w/packs/lore/_source/three.yml", []byte(yamlJournal)},
 			entry{"w/packs/lore/_source/four.Yaml", []byte(yamlJournal)},
 			entry{"w/table.json", mustJSON(t, obj{"results": []any{}})},
-			// Not files of the export: macOS's bookkeeping, and whatever lies
-			// in a database directory.
+			// Not a file of the export: macOS's bookkeeping.
 			entry{"__MACOSX/w/._three.yml", []byte("\x00\x05\x16\x07")},
+			// Counted wherever it lies, in a database directory too.
 			entry{"w/data/journal/CURRENT", []byte("MANIFEST-000001\n")},
 			entry{"w/data/journal/stray.yml", []byte(yamlJournal)},
 			// A directory is no file, whatever it is called.
@@ -98,12 +98,12 @@ func TestYAMLFilesAreCounted(t *testing.T) {
 	if len(w.Journals) != 1 {
 		t.Errorf("%d journals, want the one JSON journal", len(w.Journals))
 	}
-	if w.YAMLFiles != 6 {
-		t.Errorf("YAMLFiles = %d, want 6 (one, TWO, three, four, five, six)", w.YAMLFiles)
+	if w.YAMLFiles != 7 {
+		t.Errorf("YAMLFiles = %d, want 7 (one, TWO, three, four, stray, five, six)", w.YAMLFiles)
 	}
-	// The six, broken.json, table.json and the database that did not open.
-	if w.IgnoredFiles != 9 {
-		t.Errorf("IgnoredFiles = %d, want 9: every YAML file is an ignored file too", w.IgnoredFiles)
+	// The seven, broken.json, table.json and the database that did not open.
+	if w.IgnoredFiles != 10 {
+		t.Errorf("IgnoredFiles = %d, want 10: every YAML file is an ignored file too", w.IgnoredFiles)
 	}
 	// An upload without YAML has none.
 	if w := readDoc(t, "j.json", journalWithID("j", "J")); w.YAMLFiles != 0 || w.IgnoredFiles != 0 {

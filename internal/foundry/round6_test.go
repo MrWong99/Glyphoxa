@@ -131,18 +131,20 @@ func TestOnlyYAMLRefused(t *testing.T) {
 	}
 }
 
-// TestNoteToUnreadJournalIsPrivate: a Note that names a journal the world
+// TestNoteToMissingJournalIsPrivate: a Note that names a journal the world
 // does not hold. Foundry shows it to everybody when the journal was deleted
 // and to whoever may see the journal when there is one — and there may be
-// one, in a file of the upload that was not read. So while any file went
-// unread, and Foundry's visibility is kept, such a Note's label is the GM's:
-// its Pin and the Location made for it. With every file read it is what it
-// always was, and so is every other Note.
-func TestNoteToUnreadJournalIsPrivate(t *testing.T) {
+// one, where the import did not look or could not read. So while Foundry's
+// visibility is kept such a Note's label is the GM's, its Pin and the
+// Location made for it, whatever the reader counted as left out: the count
+// was the condition once, and a line over the size cap, a damaged zip beside
+// the world and a backup under another name are in no count. Imported open
+// it is what it always was, and so is every other Note in either mode.
+func TestNoteToMissingJournalIsPrivate(t *testing.T) {
 	t.Parallel()
-	world := func(ignored, yaml int) *fvtt.World {
+	world := func(ignored, yaml, dropped int) *fvtt.World {
 		return &fvtt.World{
-			IgnoredFiles: ignored, YAMLFiles: yaml,
+			IgnoredFiles: ignored, YAMLFiles: yaml, DroppedDocuments: dropped,
 			Journals: []fvtt.Journal{textJournal("jknown", "Known", "<p>x</p>")},
 			Scenes: []fvtt.Scene{sceneOf("s1",
 				fvtt.Note{ID: "n1", EntryID: "jgone", Text: "The vault", X: 2000, Y: 2000},
@@ -152,19 +154,21 @@ func TestNoteToUnreadJournalIsPrivate(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		ignored, yaml int
-		vis           foundry.Visibility
-		private       bool
+		ignored, yaml, dropped int
+		vis                    foundry.Visibility
+		private                bool
 	}{
-		"every file read":           {0, 0, foundry.VisibilityFoundry, false},
-		"a file ignored":            {1, 0, foundry.VisibilityFoundry, true},
-		"a YAML file skipped":       {1, 1, foundry.VisibilityFoundry, true},
-		"YAML counted on its own":   {0, 2, foundry.VisibilityFoundry, true},
-		"open, every file read":     {0, 0, foundry.VisibilityOpen, false},
-		"open, a file ignored":      {1, 0, foundry.VisibilityOpen, false},
-		"open, a YAML file skipped": {3, 3, foundry.VisibilityOpen, false},
+		"every file read":           {0, 0, 0, foundry.VisibilityFoundry, true},
+		"a file ignored":            {1, 0, 0, foundry.VisibilityFoundry, true},
+		"a YAML file skipped":       {1, 1, 0, foundry.VisibilityFoundry, true},
+		"YAML counted on its own":   {0, 2, 0, foundry.VisibilityFoundry, true},
+		"a document dropped":        {1, 0, 1, foundry.VisibilityFoundry, true},
+		"open, every file read":     {0, 0, 0, foundry.VisibilityOpen, false},
+		"open, a file ignored":      {1, 0, 0, foundry.VisibilityOpen, false},
+		"open, a YAML file skipped": {3, 3, 0, foundry.VisibilityOpen, false},
+		"open, a document dropped":  {2, 0, 2, foundry.VisibilityOpen, false},
 	} {
-		b, notices := mustConvert(t, world(tc.ignored, tc.yaml), foundry.Options{Visibility: tc.vis})
+		b, notices := mustConvert(t, world(tc.ignored, tc.yaml, tc.dropped), foundry.Options{Visibility: tc.vis})
 		m := findMap(t, b, "s:s1")
 		if m.GMPrivate || len(m.Pins) != 3 || noticeCount(notices, "foundry_pins_dropped") != 1 {
 			t.Fatalf("%s: map private = %v with %d pins (notices %+v)", name, m.GMPrivate, len(m.Pins), notices)
@@ -206,7 +210,9 @@ func TestNoteToJournalInYAML(t *testing.T) {
 		"the journal in YAML":           {files("vault.yml", []byte(yamlJournal)), "foundry", "p:ssssssssssssssss:n1", true},
 		"the journal in a file ignored": {files("vault.json", []byte(`{"_key": "!journal!yyyyyyyyyyyyyyyy", oops`)), "foundry", "p:ssssssssssssssss:n1", true},
 		"the journal read":              {files("vault.json", asJSON), "foundry", "j:yyyyyyyyyyyyyyyy", true},
-		"no journal and no file unread": {files("other.png", []byte("\x89PNG\r\n\x1a\n")), "foundry", "p:ssssssssssssssss:n1", false},
+		// Nothing was left unread, as far as anybody can tell: private all the
+		// same. The journal may be in a folder that was not uploaded.
+		"no journal and no file unread": {files("other.png", []byte("\x89PNG\r\n\x1a\n")), "foundry", "p:ssssssssssssssss:n1", true},
 		"the journal in YAML, open":     {files("vault.yml", []byte(yamlJournal)), "open", "p:ssssssssssssssss:n1", false},
 		"no journal and no file, open":  {files("other.png", []byte("\x89PNG\r\n\x1a\n")), "open", "p:ssssssssssssssss:n1", false},
 	} {

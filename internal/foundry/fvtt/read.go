@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"io"
 	"math"
 	"path"
@@ -25,7 +24,8 @@ import (
 //   - one inflated document (document, 16 MiB), or one database directory
 //     (database, 32 MiB) with its log replayed into a second copy
 //     (databaseLog, 8 MiB), its tables' index blocks and one table block the
-//     size of a document;
+//     size of a document (the check that walks the tables before they are
+//     opened decodes one such block at a time too, and is done by then);
 //   - everything decoded so far (decoded, 24 MiB by the decoder's estimate);
 //   - the archive index (some 400 bytes per entry plus twice directory,
 //     about 12 MiB at the caps).
@@ -99,6 +99,7 @@ type reader struct {
 	world  *World
 	assets *assetStore
 	prune  pruner
+	valid  validator
 
 	// ctx ends the Read early; halt is the error it ended with, once it
 	// has. unpolled counts the work done since the context and the pacer
@@ -173,6 +174,37 @@ func (r *reader) take(n int64) bool {
 	}
 	r.left -= n
 	return true
+}
+
+// itemFloor is the least an item of a database counts for against the
+// expansion budget: a line of a NeDB file; a record of a LevelDB manifest; a
+// record (a batch) of a LevelDB log and each entry in it; a data block of a
+// LevelDB table and each entry in it, and each entry of its metaindex. An
+// item costs the reader some hundreds
+// of nanoseconds whatever its size (a line is found, trimmed and looked at
+// twice; an entry is replayed or iterated by goleveldb, then visited here),
+// so charged by its bytes alone an item of one byte was work for nothing:
+// 127 MiB of two-byte lines, which compress to 130 KiB, took half a minute.
+// With the floor an upload buys at most MaxExpandedBytes/itemFloor items,
+// two million, and the dearest of them measured 0.6 µs.
+//
+// It is a floor, not a fee: an item of this size or more is charged its
+// bytes as before. The lines and values of a real world are a few hundred
+// bytes and up (the shortest line of the 55 in a real v10 world is 260
+// bytes), so a real world is charged what it was.
+const itemFloor = 128
+
+// floor charges an item whose size bytes are charged elsewhere for what it
+// lacks to itemFloor, and reports whether the budget covered it.
+func (r *reader) floor(size int) bool {
+	return size >= itemFloor || r.take(int64(itemFloor-size))
+}
+
+// drop counts a document that was inside a database the reader could read
+// and was not read itself.
+func (r *reader) drop() {
+	r.world.DroppedDocuments++
+	r.world.IgnoredFiles++
 }
 
 func readWith(files []File, lim limits) (*World, error) {
@@ -330,7 +362,12 @@ func (r *reader) readLoose(f File) error {
 		r.skipYAML()
 		return nil
 	}
-	docLike := ext == ".json" || ext == ".db"
+	// What is no document is an asset, unless its name says that it held
+	// documents this cannot get at. A file of a world database arrives
+	// without the directory that says which collection it is and which files
+	// belong together, and an archive that is not a zip cannot be opened:
+	// neither is read, and neither is something a document could show.
+	docLike := ext == ".json" || ext == ".db" || isLevelFile(base) || isArchiveName(base)
 	if int64(len(f.Data)) > r.lim.document {
 		if docLike || looksJSON(f.Data) {
 			r.world.IgnoredFiles++
@@ -379,7 +416,7 @@ func (r *reader) readManifest(data []byte, depth int) {
 	// under a throwaway budget of its own.
 	p := pruner{left: 1 << 20}
 	data = trimJSON(data)
-	if !json.Valid(data) {
+	if !r.valid.valid(data, nil) {
 		return
 	}
 	m, ok := p.json(data, manifestShape, 0).(map[string]any)

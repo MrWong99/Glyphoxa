@@ -247,6 +247,7 @@ describe("FoundryImportDialog", () => {
     "foundry_links_dropped",
     "foundry_ownership_missing",
     "foundry_yaml_skipped",
+    "foundry_documents_dropped",
   ];
 
   it("has a sentence for every notice code the server can send", async () => {
@@ -306,6 +307,30 @@ describe("FoundryImportDialog", () => {
     const [yaml] = within(notices).getAllByRole("listitem").map((item) => item.textContent);
     expect(yaml).toMatch(/^YAML files are not read: 1,234\. Unpack the compendium again without the --yaml option/);
     expect(yaml).toMatch(/JSON is the Foundry CLI's default/);
+    expect(yaml).toMatch(/came from that copy alone, so check how it is shared\.$/);
+  });
+
+  // A file or a document that was left out can hold another copy of an entry
+  // that was imported, shared less widely than the copy that was read.
+  it("says what was left out, and to check the sharing of entries that are stored twice", async () => {
+    mockImport.mockResolvedValue({
+      ...summaryFixture,
+      notices: [
+        { code: "foundry_files_ignored", count: 3 },
+        { code: "foundry_documents_dropped", count: 524288 },
+      ],
+    });
+    renderDialog();
+    pick(zip());
+    fireEvent.click(importButton());
+
+    const result = await screen.findByRole("dialog", { name: "Imported “Stormwreck Isle”" });
+    const notices = within(result).getByRole("list", { name: "Worth knowing" });
+    const [files, documents] = within(notices).getAllByRole("listitem").map((item) => item.textContent);
+    expect(files).toMatch(/^Files that were not recognised and were ignored: 3\. .*copy that could be read, so check how it is shared\.$/);
+    expect(documents).toMatch(
+      /^Documents in a database that were damaged or too large and were left out: 524,288\. .*copy that could be read, so check how it is shared\.$/,
+    );
   });
 
   it("sends the visibility the GM chose", async () => {

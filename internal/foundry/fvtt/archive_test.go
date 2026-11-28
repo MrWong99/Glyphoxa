@@ -215,8 +215,9 @@ func TestWorldZipNeDB(t *testing.T) {
 	if w.Folders["f1"].Parent != "f0" {
 		t.Errorf("folder = %+v", w.Folders["f1"])
 	}
-	if w.Title != "Old World" || w.System != "wfrp4e" || w.IgnoredFiles != 0 {
-		t.Errorf("title %q system %q ignored %d", w.Title, w.System, w.IgnoredFiles)
+	// The torn line is not the file's last, so it is a document left out.
+	if w.Title != "Old World" || w.System != "wfrp4e" || w.IgnoredFiles != 1 || w.DroppedDocuments != 1 {
+		t.Errorf("title %q system %q ignored %d dropped %d", w.Title, w.System, w.IgnoredFiles, w.DroppedDocuments)
 	}
 }
 
@@ -271,14 +272,15 @@ func TestZipLooseDocumentsAndIgnoredCount(t *testing.T) {
 	if len(w.Actors) != 1 || w.Actors[0].ID != "plainA0000000001" {
 		t.Errorf("actors = %+v, want the JSON export and not the YAML one", w.Actors)
 	}
-	if w.IgnoredFiles != 4 || w.YAMLFiles != 1 {
-		t.Errorf("ignored = %d, YAML = %d, want 4 (table.json, broken.json, lang/en.json, actor.yaml) and 1 (macOS's ._actor.yaml is junk)", w.IgnoredFiles, w.YAMLFiles)
+	if w.IgnoredFiles != 5 || w.YAMLFiles != 1 || w.DroppedDocuments != 0 {
+		t.Errorf("ignored = %d, YAML = %d, dropped = %d, want 5 (table.json, broken.json, lang/en.json, actor.yaml, inner.zip), 1 (macOS's ._actor.yaml is junk) and 0",
+			w.IgnoredFiles, w.YAMLFiles, w.DroppedDocuments)
 	}
 	if _, ok := w.Asset("export/actor.yaml"); ok {
 		t.Errorf("a YAML file is not an asset")
 	}
-	if _, ok := w.Asset("export/inner.zip"); !ok {
-		t.Errorf("a nested zip is an ordinary asset")
+	if _, ok := w.Asset("export/inner.zip"); ok {
+		t.Errorf("a nested zip is an archive that was not opened, not an asset")
 	}
 }
 

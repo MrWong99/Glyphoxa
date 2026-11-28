@@ -44,7 +44,7 @@ var shapes = []struct {
 // some twenty times slower, a handful of soup units runs at the small sizes:
 // the sizes where a capped quadratic pass shows.
 func perByteTexts(fn func(name, unit, src string)) {
-	full := os.Getenv("HTMLMD_FULL_SCALE") != ""
+	full := fullScale()
 	units := append(append([]string{}, soupUnits...), costUnits...)
 	for u, unit := range units {
 		soup := u < len(soupUnits)
@@ -106,24 +106,18 @@ func TestWorkPerByte(t *testing.T) {
 }
 
 // nsPerByte is the bound TestTimePerByte holds every text to. The slowest
-// measured on a developer machine is under a hundred; the bound leaves room
-// for a loaded CI runner and still catches a pass that is quadratic up to a
-// cap, which cost three thousand. The race detector slows this code some
-// twenty times.
-func nsPerByte() float64 {
-	if raceDetector {
-		return 12000
-	}
-	return 600
-}
+// measured on a developer machine is under three hundred for a text of half a
+// kilobyte and under a hundred for a large one; a pass that is quadratic up
+// to a cap cost three thousand. The tight bound runs under
+// HTMLMD_FULL_SCALE; by default it is looseMargin times that, which a capped
+// quadratic pass stays under: TestCostProportional is what catches that one
+// at any load.
+func nsPerByte() float64 { return timeBound(600) }
 
 // timePerByte converts src often enough to measure and returns the
 // nanoseconds per source byte of the quickest of rounds.
 func timePerByte(path, src string, rounds int) float64 {
 	reps := max(1, (32<<10)/len(src))
-	if raceDetector {
-		reps = max(1, reps/8)
-	}
 	d := quickest(rounds, func() {
 		for range reps {
 			convert(path, src)
@@ -137,6 +131,9 @@ func timePerByte(path, src string, rounds int) float64 {
 // one process-wide slot, so a fixed allowance of work per text is a way to
 // hold that slot for minutes with an upload of a hundred kilobytes.
 func TestTimePerByte(t *testing.T) {
+	if raceDetector {
+		t.Skip("timings under the race detector say nothing about the code")
+	}
 	limit := nsPerByte()
 	table := os.Getenv("HTMLMD_COST_TABLE") != ""
 	worst, worstName := 0.0, ""
@@ -174,8 +171,8 @@ func TestTimePerByte(t *testing.T) {
 			}
 		}
 	})
-	t.Logf("slowest: %.0f ns/byte (%s)", worst, worstName)
-	t.Logf("a unit of work took from %.2f ns (%s) to %.2f ns (%s)", low, lowName, high, highName)
+	t.Logf("slowest: %.0f ns/byte, limit %.0f (%s)", worst, limit, worstName)
+	t.Logf("a unit of work took from %.2f ns (%s) to %.2f ns (%s), limit %.0f", low, lowName, high, highName, limit/20)
 	// The work figure is there to budget time with, so it has to follow it:
 	// a text that takes long for little counted work is work not counted.
 	if maxUnit := limit / 20; high > maxUnit {
@@ -185,15 +182,15 @@ func TestTimePerByte(t *testing.T) {
 
 // TestSoupDoubles: twice the marker soup takes about twice the time, from a
 // few hundred bytes up. The earlier restore pass was quadratic up to an
-// allowance: a factor of four per doubling below two kilobytes.
+// allowance: a factor of four per doubling below two kilobytes. A ratio of
+// two times has no margin a loaded machine keeps, so this runs under
+// HTMLMD_FULL_SCALE alone; TestCostProportional holds the same for the
+// counted work at any load.
 func TestSoupDoubles(t *testing.T) {
-	if raceDetector {
-		t.Skip("timings under the race detector say nothing about the code")
+	if !tightTiming() {
+		t.Skip("a ratio of timings; set HTMLMD_FULL_SCALE on an idle machine")
 	}
-	units, sizes := soupUnits[:12], []int{256, 2 << 10, 16 << 10}
-	if os.Getenv("HTMLMD_FULL_SCALE") != "" {
-		units, sizes = soupUnits, []int{256, 1 << 10, 4 << 10, 64 << 10}
-	}
+	units, sizes := soupUnits, []int{256, 1 << 10, 4 << 10, 64 << 10}
 	for _, unit := range units {
 		for _, path := range []string{"html", "markdown"} {
 			for _, size := range sizes {

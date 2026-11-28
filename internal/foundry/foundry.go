@@ -102,9 +102,10 @@ const (
 	// reader hands on 24 MiB of text at most. What fills the budget is dense
 	// markup at ten units to the byte and more, at under eleven ns each. The
 	// slowest upload found that stays inside the budget took three and a
-	// half seconds, and the reader's own slowest as long again (the attacks
-	// in the tests): together inside the ten seconds one import may hold the
-	// slot. Prose is three units to the byte, so the most text the reader
+	// half seconds, and the reader's own slowest under one more (the attacks
+	// in the tests): together well inside the ten seconds one import is
+	// meant to hold the slot at most, and the twenty after which it is
+	// stopped whatever it is doing (convertTimeout). Prose is three units to the byte, so the most text the reader
 	// hands on, all of it converted twice, is 150 million: no world a person
 	// wrote comes near the budget. What does is markup or marker characters
 	// by the megabyte, twice over.
@@ -127,6 +128,13 @@ const (
 	// imported without them.
 	codeOnlyYAML    = "foundry_only_yaml"
 	codeYAMLSkipped = "foundry_yaml_skipped"
+	// codeDocumentsDropped is the notice that counts the documents inside a
+	// database that was read which could not be read themselves
+	// ([fvtt.World.DroppedDocuments]): a line or a value that is damaged or
+	// over the size one document may have. They are not files, and their
+	// number is the upload's to choose, so they have a count of their own
+	// beside the files that were ignored.
+	codeDocumentsDropped = "foundry_documents_dropped"
 )
 
 // Convert maps a read Foundry world onto a Campaign Bundle.
@@ -275,10 +283,12 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 			Maps:     maps,
 		},
 	}
-	// The reader counts a YAML file among the ignored ones as well; here it
-	// is told apart, because the GM can do something about it.
+	// The reader counts a YAML file and a dropped document among the ignored
+	// files as well; here each is told apart: the GM can do something about
+	// a YAML file, and a dropped document is no file.
 	c.n.yamlSkipped = w.YAMLFiles
-	c.n.filesIgnored = max(w.IgnoredFiles-w.YAMLFiles, 0)
+	c.n.documentsDropped = w.DroppedDocuments
+	c.n.filesIgnored = max(w.IgnoredFiles-w.YAMLFiles-w.DroppedDocuments, 0)
 	return b, c.n.notices(), c.stats, nil
 }
 
@@ -348,14 +358,32 @@ func emptyError() *bundle.UploadError {
 }
 
 // convertTimeout is how long one upload may take from the moment it is handed
-// over, reading and converting together. The budgets above bound the work by
-// what is known to cost; this bounds it by the clock, for whatever is not
-// known yet: the request holds the process-wide import slot, and must give it
-// back whatever the upload turns out to be. The slowest upload the budgets
-// let through takes under ten seconds on one core (the attacks in the tests
-// measure it); a minute leaves room for a machine several times slower and
-// busy with other things.
-const convertTimeout = time.Minute
+// over, reading and converting together: the call is back no later than half
+// a second after it, whatever the upload holds.
+//
+// It is the bound on what an upload costs in CPU. The budgets above, and the
+// reader's, charge the work that is known to cost, and six reviews in a row
+// each found a path they did not charge (the last: database lines that are no
+// documents, thirty-three seconds of them in an upload of 130 KB). So the
+// contract does not rest on the budgets being complete: a path nobody has
+// charged yet is cut off here. That holds as long as nothing runs for long
+// without asking the context, which is what the reader's and the converter's
+// loops are held to (every loop over the upload's documents, pages, lines and
+// entries asks; the longest stretches that do not are one asset inflated and
+// one text converted, tens of milliseconds each) and what
+// TestDeadlineBackstop measures: over every attack in the tests at its real
+// size, each given less and less time down to a millisecond, the latest
+// return of some 640 that were stopped was 31 ms after its time.
+//
+// What a conversion takes, on one core of the machine the tests were written
+// on: the one real world at hand, 76 MiB zipped, 35 ms; the slowest upload
+// the budgets let through, four seconds (the dearest markup the work budget
+// takes beside the slowest database the reader does). Twenty seconds leaves
+// that upload room on a machine five times slower or as busy, and is still
+// short enough for a request to wait out: the conversion holds the
+// process-wide import slot, and a GM whose import was stopped is told so
+// (codeTooSlow) while they still remember what they uploaded.
+const convertTimeout = 20 * time.Second
 
 const codeTooSlow = "foundry_too_slow"
 
@@ -380,14 +408,18 @@ func stopError(ctx context.Context, err error) error {
 // uploaded files with [fvtt.ReadContext] and runs [Convert]. The "visibility"
 // option selects the [Visibility]. A request that goes away stops the reading
 // or the conversion within some tens of milliseconds, so an abandoned upload
-// does not hold the import slot; and no upload holds it for longer than a
-// minute, reading and converting together, whatever it contains: one that is
-// not converted by then is refused with the code "foundry_too_slow", a
-// [*bundle.UploadError] like the other refusals.
+// does not hold the import slot; and no upload holds it for longer than
+// twenty seconds (convertTimeout), reading and converting together, whatever
+// it contains: one that is not converted by then is refused with the code
+// "foundry_too_slow", a [*bundle.UploadError] like the other refusals, and
+// the call is back within half a second of that.
 //
 // YAML is not read. Files named *.yml or *.yaml are passed over unopened and
 // counted in the notice "foundry_yaml_skipped"; an upload in which nothing
 // else was found to import is refused with the code "foundry_only_yaml".
+// Documents of a database that could not be read are counted in the notice
+// "foundry_documents_dropped", other files left out in
+// "foundry_files_ignored".
 func ConvertUpload(ctx context.Context, uploads []bundle.Upload, options map[string]string) (*bundle.Bundle, []bundle.Notice, error) {
 	b, notices, _, err := convertUpload(ctx, uploads, options, convertTimeout)
 	return b, notices, err
@@ -593,11 +625,6 @@ type converter struct {
 	// journals and actors are the drafts the survey made, by Foundry id.
 	journals map[string]*draft
 	actors   map[string]*draft
-	// unread: with Foundry's visibility kept, the upload held files that were
-	// not read (ignored ones, YAML). A document that is missing from the world
-	// may then be one that sat in such a file, with an ownership nobody saw;
-	// see place.
-	unread bool
 	// hiddenPages are the pages players may not read inside a journal they
 	// may (see pageHidden), whether or not they carry text. A Note that links
 	// one is as hidden as the page: its label and its position are the GM's.
@@ -709,7 +736,6 @@ func newConverter(w *fvtt.World, open bool) *converter {
 	c := &converter{
 		w:             w,
 		open:          open,
-		unread:        !open && (w.IgnoredFiles > 0 || w.YAMLFiles > 0),
 		refs:          map[string]struct{}{},
 		byRef:         map[string]*doc{},
 		journalRef:    map[string]string{},
@@ -880,6 +906,7 @@ type counts struct {
 	filesIgnored, linksDropped   int
 	ownershipMissing             int
 	yamlSkipped                  int
+	documentsDropped             int
 }
 
 // unowned counts a document that was imported, or a scene that became a Map,
@@ -914,6 +941,7 @@ func (n *counts) notices() []bundle.Notice {
 		{Code: "foundry_links_dropped", Count: n.linksDropped},
 		{Code: codeOwnershipMissing, Count: n.ownershipMissing},
 		{Code: codeYAMLSkipped, Count: n.yamlSkipped},
+		{Code: codeDocumentsDropped, Count: n.documentsDropped},
 	}
 	var out []bundle.Notice
 	for _, notice := range all {

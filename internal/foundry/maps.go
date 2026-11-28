@@ -30,8 +30,8 @@ type placement struct {
 	x, y   float64
 	// private: the Note is the GM's alone although its entry is not: it
 	// links a hidden page (see hiddenPages), or a journal that is not in the
-	// world while files of the upload went unread (see place). (A Note whose
-	// entry is private is the GM's too; see pins.)
+	// world, with Foundry's visibility kept (see place). (A Note whose entry
+	// is private is the GM's too; see pins.)
 	private bool
 }
 
@@ -263,11 +263,18 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 			// A Note that names a journal the world does not hold. Foundry
 			// shows such a Note to everybody when the journal was deleted,
 			// and to whoever may see the journal when it exists; and it may
-			// exist, in a file of the upload that was not read (a YAML file,
-			// one that did not parse, a database that did not open). The
-			// converter cannot tell the two apart, so while any file went
-			// unread the label is the GM's: the Pin and its Location both.
-			p.private = n.EntryID != "" && c.unread
+			// exist, where the import did not look or could not read: a YAML
+			// file, a database line over the size cap, a backup under
+			// another name, a folder that was not uploaded. The converter
+			// cannot tell the two apart, and the reader's count of what it
+			// left out does not either: it was the condition here once, and
+			// a review found a dozen ways past it. So with Foundry's
+			// visibility kept the label is always the GM's, the Pin and its
+			// Location both. What that costs: a Note to a journal that was
+			// truly deleted, which every player saw in Foundry, comes in
+			// GM-only, and the GM shares it by hand. Importing "open" keeps
+			// it public, like everything else.
+			p.private = n.EntryID != "" && !c.open
 		} else {
 			dropped++ // points at nothing that was imported and says nothing
 			continue

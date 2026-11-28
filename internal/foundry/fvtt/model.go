@@ -45,8 +45,11 @@ const (
 	// parses out of documents and databases, added up over the whole upload.
 	// A zip is read lazily and entry by entry, so this bounds the work done,
 	// not what is held at once. A NeDB collection file inside a zip is
-	// streamed twice and counts twice. Assets are not counted here:
-	// [World.Asset] has an allowance of its own.
+	// streamed twice and counts twice. Every item of a database counts for
+	// at least 128 bytes: a line of a NeDB file, each time it is streamed,
+	// and a record, a block or an entry of a LevelDB manifest, log or
+	// table. Assets are not
+	// counted here: [World.Asset] has an allowance of its own.
 	MaxExpandedBytes int64 = 256 << 20
 	// MaxArchiveEntries caps the files of one upload: the entries of all its
 	// zips together plus its loose files. It is counted before an archive is
@@ -55,7 +58,7 @@ const (
 	MaxArchiveEntries = 20_000
 	// MaxDocumentBytes caps one JSON document: a file, a line of a NeDB
 	// collection or a value of a LevelDB one. A larger document is skipped
-	// (and counted in [World.IgnoredFiles] when it was a file).
+	// and counted in [World.IgnoredFiles].
 	MaxDocumentBytes int64 = 16 << 20
 	// MaxAssetBytes caps one asset returned by [World.Asset].
 	MaxAssetBytes int64 = 32 << 20
@@ -131,17 +134,72 @@ type World struct {
 	// Folders is keyed by folder id.
 	Folders map[string]Folder
 
-	// IgnoredFiles counts what looked like a document and was not read as
-	// one: an uploaded or archived file with a document extension (.json,
-	// .db), or any upload whose content opens like JSON, that is unparseable,
-	// over its size limit or not a Foundry document this package reads; a
-	// world database directory that did not open; and every YAML file (see
-	// YAMLFiles). Package manifests (world.json, module.json, system.json,
-	// package.json) are never counted.
+	// IgnoredFiles counts what the upload held, or may have held, that is
+	// not in the World: when it is zero, every document Foundry would have
+	// loaded from these files was read, as far as the reader can tell (see
+	// below for what it cannot). It adds up:
+	//
+	//   - an uploaded or archived file with a document extension (.json,
+	//     .db), or any upload whose content opens like JSON, that is
+	//     unparseable, over its size limit or not a Foundry document this
+	//     package reads;
+	//   - a world database directory that did not open, and a NeDB
+	//     collection file without one readable document;
+	//   - an upload that opens like a zip and cannot be read as one;
+	//   - an archive that is not opened: any upload or archive entry named
+	//     like one (.zip, .7z, .rar, .tar, .gz, .tgz, .bz2, .xz, .zst) that
+	//     was not itself read as a zip, and an entry stored uncompressed
+	//     whose bytes open like a zip;
+	//   - a file of a LevelDB database (CURRENT, MANIFEST-n, n.ldb, n.sst,
+	//     n.log) that lies in no database directory: uploaded by itself, at
+	//     the root of an archive, or in a directory without CURRENT;
+	//   - an archive entry with the name of an earlier one, when it is a
+	//     document file or a database file (the first entry is the one
+	//     read);
+	//   - every YAML file (see YAMLFiles);
+	//   - every dropped document (see DroppedDocuments).
+	//
+	// A page or note a LevelDB document lists that is not stored is not
+	// counted: Foundry has nothing to show for it either.
+	//
+	// So the unit is "things left out", mostly files; subtract YAMLFiles and
+	// DroppedDocuments for the files alone. Package manifests (world.json,
+	// module.json, system.json, package.json) are never counted.
+	//
+	// Not counted, because the reader passes them over by design or cannot
+	// tell them from files that are no documents: the databases of
+	// collections this package does not read (items, tables, macros...);
+	// everything under packs/ but loose JSON; a NeDB file left behind next
+	// to the LevelDB directory that replaced it; a file whose name is not
+	// one Foundry gives a collection (journal-old.db, journal.bak/, x.jsonc,
+	// x.json.bak); the unfinished last line of a NeDB file, which Foundry
+	// drops too; text and other files, which are assets.
 	IgnoredFiles int
+	// DroppedDocuments counts the documents inside a database that was read
+	// which were not read themselves. Each is counted in IgnoredFiles too.
+	// They are:
+	//
+	//   - a line of a NeDB file that is longer than [MaxDocumentBytes], that
+	//     is not a JSON object (except the last line of the file: an
+	//     interrupted write leaves that, and Foundry drops it as well), or
+	//     whose _id cannot be handed on exactly (see the rules on ids
+	//     above);
+	//   - a value under a primary key of a LevelDB collection ("!journal!",
+	//     "!actors!", "!scenes!", "!folders!") that is not a JSON object;
+	//   - an embedded document (a page, a note, a level) stored under an
+	//     existing LevelDB document whose value is not a JSON object;
+	//   - a LevelDB journal or scene whose id holds a byte up to '.' (never
+	//     in an id Foundry makes): its embedded documents cannot be told
+	//     from another document's with certainty, so it is read and counted
+	//     as possibly incomplete.
+	//
+	// The count is a number of occurrences, not of distinct documents, and
+	// an upload can make it as large as it likes.
+	DroppedDocuments int
 	// YAMLFiles counts the files named *.yml or *.yaml, in any case, among
-	// the uploads and inside their archives (macOS's bookkeeping files and
-	// the files of a world database directory aside). YAML is not read:
+	// the uploads and inside their archives, wherever they lie (macOS's
+	// bookkeeping files aside, and the entries of an archive that could not
+	// be opened). YAML is not read:
 	// such a file is never opened, whatever it holds, and is an ignored
 	// file, so each one is counted in IgnoredFiles too. The count is there
 	// so that a caller can say why: the Foundry CLI writes YAML only when

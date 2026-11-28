@@ -161,6 +161,23 @@ func ownership(m map[string]any) Ownership {
 	return own
 }
 
+// pageOwnership reads a page's ownership. A page differs from the other
+// documents in what unknown means: a page without ownership inherits its
+// journal's, so under a journal the players may read, "unknown" is public.
+// That is right for a page with no ownership at all and for one whose
+// ownership is null, which is how Foundry spells "nothing of its own". It is
+// wrong for an ownership that is there and is no object (a string, a number,
+// a boolean, an array): Foundry makes an empty map of that, which gives no
+// player a level, and so the page is read as one that names nobody.
+func pageOwnership(m map[string]any) Ownership {
+	if v, present := m["ownership"]; present && v != nil {
+		if _, object := v.(map[string]any); !object {
+			return Ownership{Known: true, Default: OwnershipNone}
+		}
+	}
+	return ownership(m)
+}
+
 // ownershipLevel is the level v spells, or OwnershipNone when it spells
 // none.
 func ownershipLevel(v any) int {
@@ -213,7 +230,7 @@ func (r *reader) addJournal(m map[string]any, file string) {
 			// too: were this the hidden one, dropping it unseen would
 			// publish the page and every pin on it.
 			own := &j.Pages[kept].Ownership
-			*own = tightestPageOwnership(*own, parent, ownership(pm), parent)
+			*own = tightestPageOwnership(*own, parent, pageOwnership(pm), parent)
 			continue
 		}
 		if listed {
@@ -263,7 +280,7 @@ func (r *reader) mergeJournal(at int, own Ownership, pages []any) {
 		}
 		if k, ok := index[id]; ok {
 			kept := &j.Pages[k].Ownership
-			*kept = tightestPageOwnership(*kept, keptParent, ownership(pm), copyParent)
+			*kept = tightestPageOwnership(*kept, keptParent, pageOwnership(pm), copyParent)
 		}
 	}
 	// Last, so that the pages above were measured against the ownership each
@@ -351,7 +368,7 @@ func page(m map[string]any, id string) Page {
 		ShowTitle: true,
 		Src:       getStr(m, "src"),
 		Caption:   getStr(getObj(m, "image"), "caption"),
-		Ownership: ownership(m),
+		Ownership: pageOwnership(m),
 	}
 	p.Sort, _ = getNum(m, "sort")
 	if show, ok := getObj(m, "title")["show"].(bool); ok {

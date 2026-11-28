@@ -111,7 +111,7 @@ func TestConversionDeadline(t *testing.T) {
 	})
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()
-		if foundry.ConvertTimeout != time.Minute {
+		if foundry.ConvertTimeout != 20*time.Second {
 			t.Errorf("a conversion is given %v", foundry.ConvertTimeout)
 		}
 	})

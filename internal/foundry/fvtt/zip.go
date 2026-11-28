@@ -160,6 +160,9 @@ func (r *reader) readZip(data []byte) error {
 	// way.
 	zr, _ := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if zr == nil {
+		// It opens like a zip and is none that can be read: whatever it
+		// holds is left out.
+		r.world.IgnoredFiles++
 		return nil
 	}
 	var entries []archiveEntry
@@ -177,12 +180,21 @@ func (r *reader) readZip(data []byte) error {
 		// differ only in case one asset is kept. A document file is not an
 		// asset: an export carries its id in its name, where case tells two
 		// documents apart, so those are deduplicated by their exact path.
-		key := lower
+		key, document := lower, false
 		switch path.Ext(lower) {
 		case ".json", ".yml", ".yaml", ".db":
-			key = p
+			key, document = p, true
 		}
 		if _, dup := names[key]; dup {
+			// The first entry of a name is the one read. A tool that unpacks
+			// the archive keeps the last, so for a document or a database
+			// file the copy passed over may be the one the GM sees.
+			switch {
+			case isYAMLName(lower):
+				r.skipYAML()
+			case document, isLevelFile(path.Base(lower)):
+				r.world.IgnoredFiles++
+			}
 			continue
 		}
 		names[key] = struct{}{}
@@ -207,12 +219,18 @@ func (r *reader) readZip(data []byte) error {
 	inDatabase := databaseMatcher(databases)
 	var loose []archiveEntry
 	for _, e := range entries {
-		if _, ok := databases[e.dir()]; ok {
+		_, ok := databases[e.dir()]
+		switch {
+		case ok:
 			databases[e.dir()] = append(databases[e.dir()], e)
+		case !inDatabase(e.lower):
+			loose = append(loose, e)
 			continue
 		}
-		if !inDatabase(e.lower) {
-			loose = append(loose, e)
+		// A YAML name is counted wherever it lies, in a database directory
+		// too, so that the count is the same whatever else the upload holds.
+		if isYAMLName(e.lower) {
+			r.skipYAML()
 		}
 	}
 	if err := r.poll(); err != nil {
@@ -273,6 +291,15 @@ func (r *reader) readZip(data []byte) error {
 		case isYAMLName(e.lower):
 			// Not read, and so not inflated either: see isYAMLName.
 			r.skipYAML()
+		case isLevelFile(e.base()):
+			// A file of a LevelDB database outside any database directory:
+			// the archive was made inside the database's folder (CURRENT at
+			// its root names no collection), or CURRENT is missing. It is
+			// not read, and it is no asset.
+			r.world.IgnoredFiles++
+		case isArchiveName(e.base()) || storedZip(data, e.file):
+			// An archive inside the archive is not opened.
+			r.world.IgnoredFiles++
 		case ext == ".db":
 			// A NeDB file under packs/ is a compendium: module content the GM
 			// did not put on the table, like the LevelDB packs skipped above.
@@ -307,6 +334,35 @@ func (r *reader) readZip(data []byte) error {
 		}
 	}
 	return nil
+}
+
+// isLevelFile reports a name LevelDB gives the files of a database that hold
+// its data: CURRENT, a manifest, a table or a log. base is in lower case.
+func isLevelFile(base string) bool {
+	_, ok := parseLevelName(base)
+	return ok || base == "current"
+}
+
+// archiveExts are the extensions of the archives a world is passed around
+// in. Only a zip is read, and only as an upload of its own.
+var archiveExts = map[string]bool{
+	".zip": true, ".7z": true, ".rar": true, ".tar": true, ".gz": true, ".tgz": true, ".bz2": true, ".xz": true, ".zst": true,
+}
+
+// isArchiveName reports a file that says by its name that it is an archive.
+// base is in lower case.
+func isArchiveName(base string) bool {
+	return archiveExts[path.Ext(base)]
+}
+
+// storedZip reports an entry stored uncompressed whose bytes open like a
+// zip, whatever its name. A compressed entry is not inflated to find out.
+func storedZip(data []byte, f *zip.File) bool {
+	if f.Method != zip.Store || f.UncompressedSize64 < 4 {
+		return false
+	}
+	at, err := f.DataOffset()
+	return err == nil && at >= 0 && at < int64(len(data)) && isZip(data[at:])
 }
 
 // maxManifestBytes caps a world.json, which is a page of metadata.

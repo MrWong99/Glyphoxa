@@ -217,7 +217,15 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes in
 		}
 		return r.step(n)
 	}
-	if err := checkLevelDB(stor, int(r.lim.document)+levelBlockSlack, spend); err != nil {
+	// Every block and every entry the database holds is an item: charged up
+	// to itemFloor here, before goleveldb has replayed or iterated one.
+	item := func(size int) error {
+		if !r.floor(size) {
+			return ErrTooLarge
+		}
+		return r.step(size)
+	}
+	if err := checkLevelDB(stor, int(r.lim.document)+levelBlockSlack, spend, item); err != nil {
 		return err
 	}
 	if err := r.poll(); err != nil {
@@ -286,11 +294,19 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes in
 			return err
 		}
 		if doc == nil {
+			// A document of the world, under its key, that is not read.
+			r.drop()
 			continue
 		}
 		id := strings.TrimPrefix(string(it.Key()), coll.primary)
 		if getStr(doc, "_id") == "" {
 			doc["_id"] = id
+		}
+		if len(fields) > 0 && !sortsWithEmbedded(id) {
+			// Its embedded documents may have been passed already, or be
+			// taken for another parent's (see children): the document is
+			// read, but not for certain whole.
+			r.drop()
 		}
 		for i, field := range fields {
 			elem := documentShape.fields[field].elem
@@ -352,13 +368,30 @@ type childCursor struct {
 	valid  bool
 }
 
+// sortsWithEmbedded reports a parent id whose embedded keys ("<id>.<child>")
+// sort among other parents' the way the id sorts among the parents. A byte
+// up to '.' breaks that: next to a parent "a", the keys of "a-b" come before
+// "a." and are passed before "a-b" is asked for, and those of "a.b" read as
+// children of "a". Foundry's ids are sixteen letters and digits.
+func sortsWithEmbedded(id string) bool {
+	for i := 0; i < len(id); i++ {
+		if id[i] <= '.' {
+			return false
+		}
+	}
+	return true
+}
+
 // children returns the embedded documents stored under parent id, by their
 // own id, and leaves the cursor behind them. Parents must be asked for in key
 // order: what the cursor has passed is gone, which is how the embedded
-// documents of a deleted parent are skipped without being decoded. Foundry's
-// ids are sixteen letters and digits, for which the order of the parents is
-// the order of their embedded keys; ids of other shapes may sort differently
-// and lose their embedded documents.
+// documents of a deleted parent are skipped without being decoded. That
+// needs the order of the parents to be the order of their embedded keys,
+// which holds for the ids sortsWithEmbedded accepts; a parent with another
+// id may lose its embedded documents, and is counted as dropped for it.
+//
+// An embedded document of this parent that is not a JSON object is counted
+// as dropped.
 func (r *reader) children(c *childCursor, id string, s *shape) (map[string]map[string]any, error) {
 	want := []byte(c.prefix + id + ".")
 	for c.valid && bytes.Compare(c.it.Key(), want) < 0 {
@@ -374,7 +407,9 @@ func (r *reader) children(c *childCursor, id string, s *shape) (map[string]map[s
 		if err != nil {
 			return nil, err
 		}
-		if child != nil {
+		if child == nil {
+			r.drop()
+		} else {
 			if out == nil {
 				out = map[string]map[string]any{}
 			}
@@ -398,6 +433,11 @@ func (r *reader) levelValue(value []byte, s *shape) (map[string]any, error) {
 		return nil, err
 	}
 	if int64(len(value)) > r.lim.document {
+		return nil, nil
+	}
+	// The first byte settles most of what is not a document before any of
+	// it is parsed.
+	if value = trimJSON(value); len(value) == 0 || value[0] != '{' {
 		return nil, nil
 	}
 	v, _, err := r.decodeJSON(value, s)

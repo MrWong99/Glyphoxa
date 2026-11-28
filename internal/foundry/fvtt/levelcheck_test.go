@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -56,8 +57,8 @@ func TestManifestCheck(t *testing.T) {
 		return append(rec, lenBytes(ikey)...)
 	}
 	good := [][]byte{header, addTable(0, 5, 1234), append(uv(tagCompactPointer, 1), lenBytes(ikey)...), uv(tagDeletedTable, 0, 4)}
-	tables, err := manifestTables(manifestOf(t, good...))
-	if err != nil || len(tables) != 1 || tables[5] != 1234 {
+	tables, err := manifestTables(manifestOf(t, good...), noSpend)
+	if err != nil || len(tables) != 1 || tables[5].size != 1234 || tables[5].levels != 1 {
 		t.Fatalf("good manifest: tables = %v, err = %v", tables, err)
 	}
 
@@ -75,7 +76,7 @@ func TestManifestCheck(t *testing.T) {
 		"unknown tag":         uv(8, 1),
 	}
 	for name, rec := range bad {
-		if _, err := manifestTables(manifestOf(t, header, rec)); !errors.Is(err, errLevelDB) {
+		if _, err := manifestTables(manifestOf(t, header, rec), noSpend); !errors.Is(err, errLevelDB) {
 			t.Errorf("%s: err = %v, want a refusal", name, err)
 		}
 	}
@@ -83,11 +84,11 @@ func TestManifestCheck(t *testing.T) {
 		"not a journal":   []byte(strings.Repeat("garbage ", 20)),
 		"torn last chunk": manifestOf(t, good...)[:20],
 	} {
-		if _, err := manifestTables(raw); !errors.Is(err, errLevelDB) {
+		if _, err := manifestTables(raw, noSpend); !errors.Is(err, errLevelDB) {
 			t.Errorf("%s: err = %v, want a refusal", name, err)
 		}
 	}
-	if tables, err := manifestTables(nil); err != nil || len(tables) != 0 {
+	if tables, err := manifestTables(nil, noSpend); err != nil || len(tables) != 0 {
 		t.Errorf("empty manifest: %v %v", tables, err)
 	}
 }
@@ -138,14 +139,19 @@ func tableOf(data []byte, dataType byte, indexValue []byte, mutateIndex func([]b
 
 func noSpend(int) error { return nil }
 
+// checkTable checks one table with nothing charged.
+func checkTable(table []byte, maxBlock int) error {
+	return (&levelCheck{maxBlock: maxBlock, spend: noSpend, item: noSpend}).table(table)
+}
+
 func TestTableCheck(t *testing.T) {
 	t.Parallel()
 	const maxBlock = 1 << 16
 	data := blockOf([2]string{"key\x01\x00\x00\x00\x00\x00\x00\x00", "value"})
-	if err := checkTable(tableOf(data, blockRaw, nil, nil), maxBlock, noSpend); err != nil {
+	if err := checkTable(tableOf(data, blockRaw, nil, nil), maxBlock); err != nil {
 		t.Fatalf("valid table refused: %v", err)
 	}
-	if err := checkTable(tableOf(snappy.Encode(nil, data), blockSnappy, nil, nil), maxBlock, noSpend); err != nil {
+	if err := checkTable(tableOf(snappy.Encode(nil, data), blockSnappy, nil, nil), maxBlock); err != nil {
 		t.Fatalf("valid snappy table refused: %v", err)
 	}
 
@@ -176,7 +182,7 @@ func TestTableCheck(t *testing.T) {
 		"empty":                   nil,
 	}
 	for name, table := range bad {
-		if err := checkTable(table, maxBlock, noSpend); !errors.Is(err, errLevelDB) {
+		if err := checkTable(table, maxBlock); !errors.Is(err, errLevelDB) {
 			t.Errorf("%s: err = %v, want a refusal", name, err)
 		}
 	}
@@ -201,15 +207,15 @@ func TestCheckLevelDBTiesTableSizeToManifest(t *testing.T) {
 			{Type: storage.TypeTable, Num: 999}: []byte("an unreferenced table is never opened, so never checked"),
 		}}
 	}
-	if err := checkLevelDB(stor(len(table)), 1<<16, nil); err != nil {
+	if err := checkLevelDB(stor(len(table)), 1<<16, nil, nil); err != nil {
 		t.Errorf("matching size refused: %v", err)
 	}
 	// goleveldb looks for the footer at the manifest's size; a size that is
 	// not the file's would aim it at bytes this check never looked at.
-	if err := checkLevelDB(stor(len(table)-10), 1<<16, nil); !errors.Is(err, errLevelDB) {
+	if err := checkLevelDB(stor(len(table)-10), 1<<16, nil, nil); !errors.Is(err, errLevelDB) {
 		t.Errorf("size mismatch: err = %v, want a refusal", err)
 	}
-	if err := checkLevelDB(&memStorage{files: map[storage.FileDesc][]byte{}}, 1<<16, nil); !errors.Is(err, errLevelDB) {
+	if err := checkLevelDB(&memStorage{files: map[storage.FileDesc][]byte{}}, 1<<16, nil, nil); !errors.Is(err, errLevelDB) {
 		t.Errorf("no manifest: err = %v, want a refusal", err)
 	}
 }
@@ -306,7 +312,7 @@ func TestWalkBlockRestarts(t *testing.T) {
 		"inside, then the end":    {[]uint32{2, 10}, false},
 	} {
 		visited := 0
-		err := walkBlock(block(c.restarts...), func([]byte) error { visited++; return nil })
+		err := walkBlock(block(c.restarts...), func(int, []byte) error { visited++; return nil })
 		if c.ok && (err != nil || visited != 2) {
 			t.Errorf("%s: err = %v after %d entries, want both visited", name, err, visited)
 		}
@@ -321,11 +327,155 @@ func TestWalkBlockRestarts(t *testing.T) {
 	}
 	big = binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(big, 0), 1)
 	got := allocated(func() {
-		if err := walkBlock(big, func([]byte) error { return nil }); err != nil {
+		if err := walkBlock(big, func(int, []byte) error { return nil }); err != nil {
 			t.Errorf("large block: %v", err)
 		}
 	})
 	if got > 1<<20 {
 		t.Errorf("walking a block of a million entries allocated %d bytes", got)
+	}
+}
+
+// TestTableDataBlocksFollowOneAnother: an index may not point at the same
+// bytes twice. To goleveldb every handle is a block to read and decode, so
+// an index of a million handles to one block was a million blocks for the
+// price of one.
+func TestTableDataBlocksFollowOneAnother(t *testing.T) {
+	t.Parallel()
+	const maxBlock = 1 << 16
+	ikey := func(k string) string { return k + "\x01\x00\x00\x00\x00\x00\x00\x00" }
+	data := blockOf([2]string{ikey("a"), "value"})
+	whole := string(uv(0, uint64(len(data))))
+	index := func(handles ...string) func([]byte) []byte {
+		return func([]byte) []byte {
+			var entries [][2]string
+			for i, h := range handles {
+				entries = append(entries, [2]string{ikey(string(rune('a' + i))), h})
+			}
+			return blockOf(entries...)
+		}
+	}
+	if err := checkTable(tableOf(data, blockRaw, nil, index(whole)), maxBlock); err != nil {
+		t.Fatalf("one handle to the block refused: %v", err)
+	}
+	for name, table := range map[string][]byte{
+		"the same block twice":   tableOf(data, blockRaw, nil, index(whole, whole)),
+		"a block inside another": tableOf(data, blockRaw, nil, index(whole, string(uv(1, uint64(len(data)-1))))),
+		"a block before another": tableOf(append(append([]byte{}, data...), data...), blockRaw, nil, index(string(uv(uint64(len(data)), uint64(len(data)))), whole)),
+	} {
+		if err := checkTable(table, maxBlock); !errors.Is(err, errLevelDB) {
+			t.Errorf("%s: err = %v, want a refusal", name, err)
+		}
+	}
+}
+
+// TestCheckVisitsEveryItem: the check reports every block and every entry
+// goleveldb will touch, in tables and in logs, with its size, and a table
+// once for each level it is listed in.
+func TestCheckVisitsEveryItem(t *testing.T) {
+	t.Parallel()
+	ikey := func(k string) string { return k + "\x01\x00\x00\x00\x00\x00\x00\x00" }
+	data := blockOf([2]string{ikey("a"), "value"}, [2]string{ikey("b"), ""}, [2]string{ikey("c"), "a longer value"})
+	for name, typ := range map[string]byte{"raw": blockRaw, "snappy": blockSnappy} {
+		stored := data
+		if typ == blockSnappy {
+			stored = snappy.Encode(nil, data)
+		}
+		table := tableOf(stored, typ, nil, nil)
+		var items []int
+		c := &levelCheck{maxBlock: 1 << 16, spend: noSpend, item: func(size int) error { items = append(items, size); return nil }}
+		if err := c.table(table); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		// The block by its stored bytes and trailer, then its entries by
+		// key and value.
+		if want := []int{len(stored) + blockTrailerLen, 9 + 5, 9, 9 + 14}; !reflect.DeepEqual(items, want) {
+			t.Errorf("%s table: items = %v, want %v", name, items, want)
+		}
+	}
+
+	table := tableOf(data, blockRaw, nil, nil)
+	added := func(level uint64) []byte {
+		rec := uv(tagAddedTable, level, 5, uint64(len(table)))
+		rec = append(rec, lenBytes(ikey("a"))...)
+		return append(rec, lenBytes(ikey("c"))...)
+	}
+	batch := func(entries ...[]byte) []byte {
+		rec := make([]byte, batchHeaderLen)
+		for _, e := range entries {
+			rec = append(rec, e...)
+		}
+		return rec
+	}
+	put := func(k, v string) []byte { return append(append([]byte{batchPut}, lenBytes(k)...), lenBytes(v)...) }
+	del := func(k string) []byte { return append([]byte{0}, lenBytes(k)...) }
+	fd := storage.FileDesc{Type: storage.TypeManifest, Num: 1}
+	count := func(levels []uint64, logs ...[]byte) (items int) {
+		t.Helper()
+		records := [][]byte{append(uv(tagComparer), lenBytes(comparer)...)}
+		for _, level := range levels {
+			records = append(records, added(level))
+		}
+		stor := &memStorage{manifest: fd, files: map[storage.FileDesc][]byte{
+			fd:                                manifestOf(t, records...),
+			{Type: storage.TypeTable, Num: 5}: table,
+		}}
+		for i, log := range logs {
+			stor.files[storage.FileDesc{Type: storage.TypeJournal, Num: int64(10 + i)}] = log
+		}
+		if err := checkLevelDB(stor, 1<<16, nil, func(int) error { items++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	// The manifest's two records, the table's block and its three entries.
+	if items := count([]uint64{0}); items != 2+1+3 {
+		t.Errorf("one level: %d items, want 6", items)
+	}
+	// Listed again in the level it is in already adds a record, no more.
+	if items := count([]uint64{0, 0}); items != 3+1+3 {
+		t.Errorf("one level, twice: %d items, want 7", items)
+	}
+	if items := count([]uint64{0, 3, 7}); items != 4+3*(1+3) {
+		t.Errorf("three levels: %d items, want 16", items)
+	}
+	// Two logs of two batches each. The last batch is cut off inside its
+	// second entry: goleveldb takes the first before it gives up.
+	torn := batch(put("k4", "v"), put("k5", "value"))
+	logs := [][]byte{
+		manifestOf(t, batch(put("k1", "value"), del("k1"), put("", "")), batch()),
+		manifestOf(t, batch(put("k3", "0123456789")), torn[:len(torn)-3], []byte("short")),
+	}
+	if items := count([]uint64{0}, logs...); items != 6+5+5 {
+		t.Errorf("with the logs: %d items, want 6 and five entries in five records", items)
+	}
+	// Each entry by its key and value, then its batch by the header and
+	// what was read of the entries.
+	for i, want := range [][]int{{7, 2, 0, batchHeaderLen + 9, batchHeaderLen}, {12, batchHeaderLen + 12, 3, batchHeaderLen + 3, 5}} {
+		var sizes []int
+		c := &levelCheck{item: func(size int) error { sizes = append(sizes, size); return nil }}
+		if err := c.log(logs[i]); err != nil || !reflect.DeepEqual(sizes, want) {
+			t.Errorf("log %d: items = %v, err = %v, want %v", i, sizes, err, want)
+		}
+	}
+}
+
+// TestManifestTableSizes: one table number has one size. goleveldb reads a
+// table by the size of the record that lists it, and the check compares one
+// size with the file.
+func TestManifestTableSizes(t *testing.T) {
+	t.Parallel()
+	ikey := "k\x01\x00\x00\x00\x00\x00\x00\x00"
+	addTable := func(level, num, size uint64) []byte {
+		rec := uv(tagAddedTable, level, num, size)
+		rec = append(rec, lenBytes(ikey)...)
+		return append(rec, lenBytes(ikey)...)
+	}
+	tables, err := manifestTables(manifestOf(t, addTable(0, 5, 100), addTable(1, 5, 100), addTable(1, 5, 100), addTable(2, 6, 7)), noSpend)
+	if err != nil || len(tables) != 2 || tables[5].levels != 2 || tables[6].levels != 1 {
+		t.Errorf("tables = %+v, err = %v, want table 5 in two levels and table 6 in one", tables, err)
+	}
+	if _, err := manifestTables(manifestOf(t, addTable(0, 5, 100), addTable(1, 5, 101)), noSpend); !errors.Is(err, errLevelDB) {
+		t.Errorf("one table with two sizes: err = %v, want a refusal", err)
 	}
 }

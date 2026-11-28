@@ -18,9 +18,10 @@ import (
 
 // slowToRead is an upload that takes long to read and no time to convert: a
 // one-page journal beside a journal database of size bytes that names one id
-// over and over, the slowest thing there is for the reader to read. (It was
-// YAML once, of the kind the parser was slowest at; the reader passes YAML
-// over unopened now.)
+// over and over, in lines as short as the reader charges for what they are
+// (see sameIDLine). (It was YAML once, of the kind the parser was slowest
+// at, which the reader passes over unopened now; and then lines of twelve
+// bytes, of which it now takes a million and refuses the rest.)
 func slowToRead(t testing.TB, size int) []bundle.Upload {
 	t.Helper()
 	z := newZip(t)
@@ -41,7 +42,7 @@ func slowToRead(t testing.TB, size int) []bundle.Upload {
 //
 // Not parallel: the CPU time is the whole process's.
 func TestReadingDeadline(t *testing.T) {
-	uploads := slowToRead(t, 32<<20)
+	uploads := slowToRead(t, 120<<20)
 	start, cpu := time.Now(), cpuTime()
 	b, _, _, err := foundry.ConvertUploadWithin(context.Background(), uploads, nil, 0)
 	whole, wholeCPU := time.Since(start), cpuTime()-cpu
@@ -51,7 +52,9 @@ func TestReadingDeadline(t *testing.T) {
 	t.Logf("unhurried, the upload takes %v (%v of CPU)", whole, wholeCPU)
 	const given = 20 * time.Millisecond
 	if whole < 5*given {
-		t.Fatalf("the upload reads in %v; it is not slow enough to tell a stopped read from a finished one", whole)
+		// Measured at 390 ms. A machine four times as fast has nothing to
+		// tell a stopped read from a finished one by; it is no failure.
+		t.Skipf("the upload reads in %v; it is not slow enough to tell a stopped read from a finished one", whole)
 	}
 	// stopped runs the conversion again, up to five times on a busy machine,
 	// and holds the best of them to the bounds.

@@ -3,7 +3,6 @@ package fvtt
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -105,12 +104,11 @@ func trimJSON(data []byte) []byte {
 // document is invalid, not a stack overflow.
 func (r *reader) decodeJSON(data []byte, s *shape) (any, bool, error) {
 	data = trimJSON(data)
-	valid := json.Valid(data)
-	// Validating is one pass over the text that nothing can interrupt, the
-	// longest such stretch of a Read; the context is consulted after it, and
-	// then by the decoder as it steps over what the shape does not keep.
-	if err := r.step(len(data)); err != nil {
-		return nil, false, err
+	// Validating reports its work as it goes, like the decoder after it, so
+	// the context can end either; a no it cut short means nothing.
+	valid := r.valid.valid(data, r.prune.work)
+	if r.halt != nil {
+		return nil, false, r.halt
 	}
 	if !valid {
 		return nil, false, nil
@@ -337,10 +335,13 @@ func (l *lineReader) next() (line []byte, long bool, err error) {
 	}
 }
 
-// nedbLines runs visit over every line of a NeDB file that fits the document
-// limit, numbered from zero. ok is false for a stream that cannot be read to
-// its end; the only errors are the fatal ones.
-func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte) error) (bool, error) {
+// nedbLines runs visit over every line of a NeDB file that is not blank,
+// numbered from zero; long marks a line over the document limit, which comes
+// without its bytes. ok is false for a stream that cannot be read to its
+// end; the only errors are the fatal ones.
+//
+// Every line, blank ones too, counts for at least itemFloor bytes.
+func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte, long bool) error) (bool, error) {
 	src, done, err := open()
 	if err != nil {
 		return false, nil
@@ -357,13 +358,16 @@ func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte) error
 		case err != nil:
 			return false, nil
 		}
+		if !r.floor(len(line) + 1) {
+			return false, ErrTooLarge
+		}
 		if err := r.step(len(line)); err != nil {
 			return false, err
 		}
-		if long || len(line) == 0 {
+		if !long && len(line) == 0 {
 			continue
 		}
-		if err := visit(n, line); err != nil {
+		if err := visit(n, line, long); err != nil {
 			return false, err
 		}
 	}
@@ -387,9 +391,32 @@ func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error
 	// last maps an _id to the line that decides it, -1 once deleted.
 	last := map[string]int{}
 	blank = true
-	ok, err := r.nedbLines(open, func(n int, line []byte) error {
+	// unread is set by a line that is not a JSON object, until the next line
+	// shows that it was not the file's last.
+	unread := false
+	ok, err := r.nedbLines(open, func(n int, line []byte, long bool) error {
 		blank = false
-		if line = trimJSON(line); !json.Valid(line) || line[0] != '{' {
+		if unread {
+			r.drop()
+			unread = false
+		}
+		if long {
+			// Foundry reads a line of any length; this is a document of the
+			// world that the import leaves out.
+			r.drop()
+			return nil
+		}
+		if line = trimJSON(line); len(line) == 0 {
+			return nil
+		}
+		if line[0] != '{' || !r.valid.valid(line, r.prune.work) {
+			if r.halt != nil {
+				return r.halt
+			}
+			// A write the server did not finish leaves the last line cut
+			// short, and Foundry drops that line as this does; anywhere else
+			// in the file it is a document that cannot be read.
+			unread = true
 			return nil
 		}
 		// The head of every line is decoded and dropped at once; only a new
@@ -408,6 +435,7 @@ func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error
 			// cannot be matched with the lines that update or delete it: two
 			// such ids look alike here. Reading the line anyway could bring
 			// back a document the world deleted, so it is not read.
+			r.drop()
 			return nil
 		}
 		if _, known := last[id]; !known && !r.prune.charge(costMember+int64(len(id))) {
@@ -429,8 +457,8 @@ func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error
 		}
 	}
 	last = nil
-	_, err = r.nedbLines(open, func(n int, line []byte) error {
-		if _, wins := winners[n]; !wins {
+	_, err = r.nedbLines(open, func(n int, line []byte, long bool) error {
+		if _, wins := winners[n]; !wins || long {
 			return nil
 		}
 		v := r.prune.json(trimJSON(line), documentShape, 0)

@@ -100,8 +100,10 @@ func TestNeDBStreaming(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("journals = %v, want %v", got, want)
 		}
-		if w.IgnoredFiles != 0 {
-			t.Errorf("ignored = %d", w.IgnoredFiles)
+		// "not json at all", the array, the line over the cap and the cut
+		// line in the middle; not the cut line at the end.
+		if w.IgnoredFiles != 4 || w.DroppedDocuments != 4 {
+			t.Errorf("ignored = %d, dropped = %d, want 4 and 4", w.IgnoredFiles, w.DroppedDocuments)
 		}
 	}
 	t.Run("loose", func(t *testing.T) {

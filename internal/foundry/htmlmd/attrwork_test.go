@@ -86,30 +86,28 @@ func TestCountAttrs(t *testing.T) {
 
 // nsPerUnit is the bound on what one unit of Result.Work takes: sixteen
 // nanoseconds is the most measured on a developer machine once attributes
-// are counted, and the bound leaves room for a loaded CI runner. Before, a
-// text of attributes took thirty.
-func nsPerUnit() float64 {
-	if raceDetector {
-		return 24 * 20
-	}
-	return 24
-}
+// are counted, and the tight bound, which runs under HTMLMD_FULL_SCALE, is
+// half as much again. Before, a text of attributes took thirty. By default
+// the bound is looseMargin times that: see scale_test.go.
+func nsPerUnit() float64 { return timeBound(24) }
 
 // TestTimePerWorkUnit: a unit of Result.Work takes no more than nsPerUnit in
-// any text, so a budget of work is a budget of time. The attribute units
-// always run; HTMLMD_FULL_SCALE runs every unit of the third recheck in three
-// places at five sizes, in both formats, and HTMLMD_COST_TABLE prints every
-// measurement.
+// any text, so a budget of work is a budget of time. This is the calibration
+// of Result.Work against the clock: HTMLMD_FULL_SCALE runs every unit of the
+// third recheck in three places at five sizes, in both formats, against the
+// tight bound, and HTMLMD_COST_TABLE prints every measurement. By default the
+// attribute units run against the loose bound, which only a text that takes
+// fifty times its counted work fails.
 func TestTimePerWorkUnit(t *testing.T) {
+	if raceDetector {
+		t.Skip("timings under the race detector say nothing about the code")
+	}
 	limit := nsPerUnit()
 	table := os.Getenv("HTMLMD_COST_TABLE") != ""
 	units, sizes, heads := attrUnits, []int{4 << 10, 64 << 10}, []string{""}
-	switch {
-	case fullScale():
+	if fullScale() {
 		units = append(append(append([]string{}, attrUnits...), recheckUnits...), rawTextUnits...)
 		sizes, heads = []int{256, 1 << 10, 4 << 10, 32 << 10, 512 << 10}, []string{"", "<p>x ", `<section class="secret">`}
-	case raceDetector:
-		units, sizes = attrUnits[:2], sizes[:1]
 	}
 	// Names as the recheck resolved links to: long, and made of markers.
 	names := []string{"*_~`[]", strings.Repeat("\U00020000", 200)}
@@ -162,8 +160,6 @@ func TestTimePerWorkUnit(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("a unit of work took at most %.1f ns (%s)", worst, worstName)
+	t.Logf("a unit of work took at most %.1f ns, limit %.0f (%s)", worst, limit, worstName)
 	t.Logf("slowest: %.0f ns/byte (%s)", worstByte, worstByteName)
 }
-
-func fullScale() bool { return os.Getenv("HTMLMD_FULL_SCALE") != "" }

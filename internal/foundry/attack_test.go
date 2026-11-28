@@ -88,6 +88,19 @@ type attack struct {
 	// yaml is how many YAML files it holds, at either size. The reader
 	// passes them over unopened, and the import says how many in a notice.
 	yaml int
+	// ignored is how many files the import reports as ignored, at the real
+	// size and, when quickIgnored is not zero, that many scaled down: a
+	// database without one readable document, for the attacks whose database
+	// is nothing but junk, or files that are no documents.
+	ignored, quickIgnored int
+	// dropped is how many documents the reader counts as dropped from its
+	// databases, at the real size and, when quickDropped is not zero, that
+	// many scaled down: the import says so in a notice of its own.
+	dropped, quickDropped int
+	// fullTime, when set, is what it may take at the real size: far less
+	// than the contract, for the uploads whose items the reader charges a
+	// floor for and that were dozens of seconds before it did.
+	fullTime time.Duration
 	// skipped: beside one small journal it is nothing but YAML (and padding),
 	// so at the real size it has to stay far inside the contract; see
 	// skippedMiB and skippedTime.
@@ -701,6 +714,172 @@ var attacks = []attack{
 	// is left of it is the database and the markup.
 	{name: "combined5/flow-run-nedb-deep-rules", build: upload(yamlFiles(yamlTotal/flowRunBytes, flowRunOpen), sameIDDatabase(86<<20), deepRulesSoup(false)), loose: looseFiles("note%03d.txt", 104, flowRunOpen), yaml: yamlTotal / flowRunBytes, quickMiB: 48, quickTime: 4 * time.Second},
 	{name: "combined5/flow-run-nedb-deep-rules-loose-yaml", build: upload(yamlFiles(yamlTotal/flowRunBytes, flowRunOpen), sameIDDatabase(86<<20), deepRulesSoup(false)), loose: looseFiles("note%03d.yml", 104, flowRunOpen), yaml: yamlTotal/flowRunBytes + 104},
+
+	// Junk: items of a database that are no documents, by the ten million.
+	// The reader charged an item the one or two bytes it is long and spent
+	// half a microsecond on it (a JSON error built and thrown away, for
+	// every line and every value): 127 MiB of two-byte lines, 130 KB zipped,
+	// held the import slot for thirty-three seconds and was imported; the
+	// worst mix for forty-two. Every item of a database counts for at least
+	// 128 bytes of the reader's budget now and costs it no allocation, so an
+	// upload buys a million lines or two million values, and the sixth
+	// review's ten uploads are refused as too large before a tenth of a
+	// second is over. They are the first ten here, in its order (1a to 1g,
+	// 2a to 2c); scaled down they are just past what the budget buys.
+	{name: "junk/nedb-127", build: upload(junkDatabase("w/data/journal.db", junkLine, 127<<20, 3<<20)), tooLarge: true, fullTime: junkTime, quickMiB: 16, quickTime: time.Second},
+	{name: "junk/nedb-loose-62-zipped-92", build: upload(junkDatabase("w/data/actors.db", junkLine, 92<<20, 2<<20)), loose: junkLoose("journal.db", junkLine, 62<<20, 1<<20), tooLarge: true, fullTime: junkTime, quickMiB: 16, quickTime: time.Second},
+	{name: "junk/nedb-loose-62-zipped-68-deep-rules", build: upload(deepRulesSoup(false), junkDatabase("w/data/actors.db", junkLine, 68<<20, 2<<20)), loose: junkLoose("journal.db", junkLine, 62<<20, 1<<20), tooLarge: true, fullTime: junkTime},
+	{name: "junk/nedb-100-deep-rules", build: upload(deepRulesSoup(false), junkDatabase("w/data/journal.db", junkLine, 100<<20, 3<<20)), tooLarge: true, fullTime: junkTime},
+	{name: "junk/nedb-loose-62-zipped-99-no-document", build: bare(junkDatabase("w/data/actors.db", junkLine, 99<<20, 2<<20)), loose: junkLoose("journal.db", junkLine, 62<<20, 1<<20), tooLarge: true, fullTime: junkTime},
+	{name: "junk/nedb-129", build: upload(junkDatabase("w/data/journal.db", junkLine, 129<<20, 3<<20)), tooLarge: true, fullTime: junkTime},
+	{name: "junk/nedb-127-braces", build: upload(junkDatabase("w/data/journal.db", "{\n", 127<<20, 3<<20)), tooLarge: true, fullTime: junkTime, quickMiB: 16, quickTime: time.Second},
+	{name: "junk/level-10-folders", build: upload(junkLevelDBs(10, 3_000_000, "x")), tooLarge: true, fullTime: junkTime, quickMiB: 32, quickTime: time.Second},
+	{name: "junk/level-12-folders", build: upload(junkLevelDBs(12, 3_000_000, "x")), tooLarge: true, fullTime: junkTime},
+	{name: "junk/level-10-folders-braces", build: upload(junkLevelDBs(10, 3_000_000, "{")), tooLarge: true, fullTime: junkTime, quickMiB: 32, quickTime: time.Second},
+	// As much junk as the budget buys: imported, without it, in well under a
+	// second, and every item of it counted for the GM. (All but the last line
+	// of a database of nothing else: Foundry drops an unfinished last line
+	// too. The file itself is one that was ignored.) The lines are the same
+	// at either size, two megabytes of them.
+	{name: "junk/nedb-budget", build: upload(junkDatabase("w/data/journal.db", junkLine, 2_000_000, 2_000_000)), ignored: 1, dropped: 999_999, fullTime: junkTime, quickMiB: 16, quickTime: time.Second},
+	{name: "junk/nedb-budget-braces", build: upload(junkDatabase("w/data/journal.db", "{\n", 2_000_000, 2_000_000)), ignored: 1, dropped: 999_999, fullTime: junkTime, quickMiB: 16, quickTime: time.Second},
+	{name: "junk/level-budget", build: upload(junkLevelDBs(1, 1_900_000, "x")), dropped: 1_900_000, quickDropped: 190_000, fullTime: junkTime, quickMiB: 32, quickTime: time.Second},
+	{name: "junk/level-budget-10-folders", build: upload(junkLevelDBs(10, 190_000, "x")), dropped: 1_900_000, quickDropped: 190_000, fullTime: junkTime},
+
+	// The reader's longest stretch without a look at the clock, for the
+	// deadline (TestDeadlineBackstop): its cost is charged, and small.
+	{name: "json/deep-arrays", build: upload(deepArrays), ignored: 15, quickIgnored: 2, quickMiB: 16, quickTime: time.Second},
+}
+
+// deepArrays adds fifteen files, each as large as one document may be, of
+// arrays nested 9990 deep inside a member the reader has no use for: the
+// stretch of the reader that went longest without asking the context, 171 ms
+// when the sixth review measured it. Two files of a megabyte scaled down.
+func deepArrays(_ testing.TB, z *zipBuilder, full bool) {
+	files, size := 15, int(fvtt.MaxDocumentBytes)-64
+	if !full {
+		files, size = 2, 1<<20
+	}
+	unit := strings.Repeat("[", 9990) + strings.Repeat("]", 9990)
+	doc := []byte(`{"name":"x","walls":[` + strings.Repeat(unit+",", size/len(unit)-2) + `1]}`)
+	for i := range files {
+		z.add(fmt.Sprintf("d/x%03d.json", i), doc, zip.Deflate)
+	}
+}
+
+// junkLine is a line of a NeDB file that is not JSON, the shortest there is.
+const junkLine = "\xff\n"
+
+// junkTime is what an upload of junk may take at the real size, refused or
+// imported: the slowest measured a third of a second (two million values of
+// a LevelDB that the budget just buys).
+const junkTime = 2 * time.Second
+
+// junkDatabase adds a NeDB file of size bytes of one line over and over;
+// quick bytes of it scaled down.
+func junkDatabase(name, line string, size, quick int) part {
+	return func(_ testing.TB, z *zipBuilder, full bool) {
+		if !full {
+			size = quick
+		}
+		z.add(name, bytes.Repeat([]byte(line), size/len(line)), zip.Deflate)
+	}
+}
+
+// junkLoose is such a file uploaded by itself.
+func junkLoose(name, line string, size, quick int) func(testing.TB, bool) []bundle.Upload {
+	return func(_ testing.TB, full bool) []bundle.Upload {
+		if !full {
+			size = quick
+		}
+		return []bundle.Upload{{Filename: name, Data: bytes.Repeat([]byte(line), size/len(line))}}
+	}
+}
+
+// junkLevelDBs adds dbs world folders that each hold the same journal
+// LevelDB, compacted: keys documents (a tenth scaled down) whose value is
+// value and no JSON object.
+func junkLevelDBs(dbs, keys int, value string) part {
+	return func(t testing.TB, z *zipBuilder, full bool) {
+		keys := keys
+		if !full {
+			keys /= 10
+		}
+		dir := t.TempDir()
+		db, err := leveldb.OpenFile(dir, &opt.Options{WriteBuffer: 64 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := new(leveldb.Batch)
+		write := func() {
+			if err := db.Write(batch, nil); err != nil {
+				t.Fatal(err)
+			}
+			batch.Reset()
+		}
+		for i := range keys {
+			batch.Put(fmt.Appendf(nil, "!journal!%x", i), []byte(value))
+			if batch.Len() >= 50_000 {
+				write()
+			}
+		}
+		write()
+		if err := db.CompactRange(util.Range{}); err != nil {
+			t.Fatal(err)
+		}
+		// goleveldb deletes the tables a compaction replaced a moment after
+		// it returns. Now and then they were still there when the
+		// directory was read, and the upload twice the size: wait for them
+		// to go, so that the fixture is the same every time.
+		for tries := 0; ; tries++ {
+			var stats leveldb.DBStats
+			if err := db.Stats(&stats); err != nil {
+				t.Fatal(err)
+			}
+			live := 0
+			for _, n := range stats.LevelTablesCounts {
+				live += n
+			}
+			tables, err := filepath.Glob(filepath.Join(dir, "*.ldb"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tables) == live {
+				break
+			}
+			if tries == 30_000 {
+				t.Fatalf("%d tables on disk for the %d the database holds", len(tables), live)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for d := range dbs {
+				z.add(fmt.Sprintf("w%03d/data/journal/%s", d, e.Name()), data, zip.Deflate)
+			}
+		}
+	}
+}
+
+// bare is a zip of the parts and nothing else: no journal beside them.
+func bare(parts ...part) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		z := newZip(t)
+		for _, add := range parts {
+			add(t, z, full)
+		}
+		return z.bytes()
+	}
 }
 
 // part adds something to an upload's zip; full says at the real size.
@@ -847,19 +1026,32 @@ func directivesDoc() []byte {
 }
 
 // sameIDDatabase adds a journal database of size bytes that names one id over
-// and over: the reader's slowest read.
+// and over, in lines as short as the reader charges for what they are (see
+// sameIDLine): the slowest read of a database of lines that are documents.
 func sameIDDatabase(size int) part {
 	return func(_ testing.TB, z *zipBuilder, full bool) {
 		if !full {
 			size = 4 << 20
 		}
-		var db bytes.Buffer
-		db.WriteString(`{"_id":"keep000000000001","name":"K","content":"<p>x</p>"}` + "\n")
-		for db.Len() < size {
-			db.WriteString(`{"_id":"a"}` + "\n")
-		}
-		z.add("w/data/journal.db", db.Bytes(), zip.Deflate)
+		z.add("w/data/journal.db", sameIDLines(size), zip.Deflate)
 	}
+}
+
+// sameIDLine is one line of such a database, 128 bytes with its line break:
+// what the reader counts every item of a database for at least (its item
+// floor). The lines were twelve bytes once, 86 MiB of them seven million, and
+// four seconds to read; of lines that short the reader now takes a million
+// and refuses the rest (the junk attacks).
+var sameIDLine = `{"_id":"a","pad":"` + strings.Repeat("x", 128-len(`{"_id":"a","pad":""}`)-1) + `"}` + "\n"
+
+func sameIDLines(size int) []byte {
+	var db bytes.Buffer
+	db.Grow(size + 256)
+	db.WriteString(`{"_id":"keep000000000001","name":"K","content":"<p>x</p>"}` + "\n")
+	for db.Len() < size {
+		db.WriteString(sameIDLine)
+	}
+	return db.Bytes()
 }
 
 // markdownJournals adds journals of one Markdown page each, half a megabyte
@@ -1011,12 +1203,7 @@ func deepRulesSoup(nedb bool) part {
 		if !full {
 			size = 4 << 20
 		}
-		var db bytes.Buffer
-		db.WriteString(`{"_id":"keep000000000001","name":"K","content":"<p>x</p>"}` + "\n")
-		for db.Len() < size {
-			db.WriteString(`{"_id":"a"}` + "\n")
-		}
-		z.add("w/data/journal.db", db.Bytes(), zip.Deflate)
+		z.add("w/data/journal.db", sameIDLines(size), zip.Deflate)
 	}
 }
 
@@ -1128,10 +1315,21 @@ func (m measurement) check(t *testing.T, a attack, full bool) {
 		if skipped := noticeCount(m.notices, "foundry_yaml_skipped"); skipped != a.yaml {
 			t.Errorf("%d YAML files reported skipped, want %d", skipped, a.yaml)
 		}
-		// A YAML file is no file that was "not recognised": it has a notice
-		// of its own, and no attack holds a file of the other kind.
-		if ignored := noticeCount(m.notices, "foundry_files_ignored"); ignored != 0 {
-			t.Errorf("%d files reported ignored", ignored)
+		// A YAML file is no file that was "not recognised", and neither is
+		// a document dropped from a database: each has a notice of its own.
+		wantIgnored := a.ignored
+		if !full && a.quickIgnored != 0 {
+			wantIgnored = a.quickIgnored
+		}
+		if ignored := noticeCount(m.notices, "foundry_files_ignored"); ignored != wantIgnored {
+			t.Errorf("%d files reported ignored, want %d", ignored, wantIgnored)
+		}
+		wantDropped := a.dropped
+		if !full && a.quickDropped != 0 {
+			wantDropped = a.quickDropped
+		}
+		if dropped := noticeCount(m.notices, "foundry_documents_dropped"); dropped != wantDropped {
+			t.Errorf("%d documents reported dropped, want %d", dropped, wantDropped)
 		}
 		if a.skipped && (m.nodes != 1 || m.maps != 0) {
 			t.Errorf("%d entries and %d maps of an upload that is one journal beside its YAML", m.nodes, m.maps)
@@ -1210,6 +1408,9 @@ func TestAttacks(t *testing.T) {
 			// the same shape and runs there.
 			continue
 		}
+		if raceEnabled && slowUnderRace(a) {
+			continue
+		}
 		t.Run(a.name, func(t *testing.T) {
 			m := runAttack(t, a, a.build(t, false), looseOf(t, a, false)...)
 			m.log(t, a.name)
@@ -1224,6 +1425,14 @@ func TestAttacks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// slowUnderRace reports the attacks that are left out under the race
+// detector for the time their fixture takes there: three million keys
+// written to a LevelDB and read back are ten seconds, and junk/level-budget
+// is the same code with a tenth of the keys.
+func slowUnderRace(a attack) bool {
+	return strings.HasPrefix(a.name, "junk/level-10-folders")
 }
 
 // TestAttacksFullScale runs the attacks at the real sizes against the
@@ -1243,6 +1452,9 @@ func TestAttacksFullScale(t *testing.T) {
 			}
 			if spent := max(m.cpu, m.wall); !raceEnabled && spent > timeContract {
 				t.Errorf("took %v (%v of CPU), over %v", m.wall, m.cpu, timeContract)
+			}
+			if spent := max(m.cpu, m.wall); a.fullTime > 0 && !raceEnabled && spent > a.fullTime {
+				t.Errorf("took %v (%v of CPU), over %v: the reader charges its items a floor", m.wall, m.cpu, a.fullTime)
 			}
 			if !a.skipped {
 				return

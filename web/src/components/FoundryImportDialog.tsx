@@ -76,6 +76,7 @@ const NOTICE_COPY: Record<string, MessageKey> = {
   foundry_links_dropped: "components.foundryNoticeLinksDropped",
   foundry_ownership_missing: "components.foundryNoticeOwnershipMissing",
   foundry_yaml_skipped: "components.foundryNoticeYamlSkipped",
+  foundry_documents_dropped: "components.foundryNoticeDocumentsDropped",
 };
 
 // formatSize says a byte count the way a file manager does: whole kilobytes

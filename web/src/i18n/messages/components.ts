@@ -167,7 +167,12 @@ export const en = {
   "components.foundryNoticeTextTruncated": "Texts that were too long and were shortened: {count}",
   "components.foundryNoticeModuleContent":
     "Entries that come from a compendium or module: {count}. Make sure you have the right to use them.",
-  "components.foundryNoticeFilesIgnored": "Files that were not recognised and were ignored: {count}",
+  // The second sentence, here and in the two notices below: an entry can be
+  // stored twice in an upload (a NeDB database keeps older versions, a zip a
+  // backup). The import follows the copy it could read, which may be shared
+  // more widely than the one it could not.
+  "components.foundryNoticeFilesIgnored":
+    "Files that were not recognised and were ignored: {count}. An entry that is also in one of these files was imported from the copy that could be read, so check how it is shared.",
   // The limits are the converter's (1000 link targets per entry, 20,000
   // connections per import).
   "components.foundryNoticeLinksDropped":
@@ -175,11 +180,15 @@ export const en = {
   // Names the visibility choice by its label (foundryVisibilityOpen).
   "components.foundryNoticeOwnershipMissing":
     "Documents with no sharing information (Foundry's single-document exports leave it out) that therefore came in GM-only: {count}. Choose “Let NPCs know everything” to import them as public.",
-  // See foundryErrorOnlyYaml. What such a file held is not known, so a map
-  // note that points at a journal entry missing from the import stays GM-only
-  // (internal/foundry, place).
+  // See foundryErrorOnlyYaml. (A map note that points at a journal entry
+  // missing from the import is GM-only whether or not a file was skipped:
+  // internal/foundry, place.)
   "components.foundryNoticeYamlSkipped":
-    "YAML files are not read: {count}. Unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and import those files.",
+    "YAML files are not read: {count}. Unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and import those files. An entry that is also in a file that was read came from that copy alone, so check how it is shared.",
+  // Lines of a NeDB file or values of a LevelDB that are no JSON object or
+  // are over the size one document may have (fvtt.World.DroppedDocuments).
+  "components.foundryNoticeDocumentsDropped":
+    "Documents in a database that were damaged or too large and were left out: {count}. An entry that is also stored elsewhere in the upload was imported from the copy that could be read, so check how it is shared.",
 
   // — PlayerBindForm (Character bind, #279) —
   "components.characterNameLabel": "Character name",
@@ -381,13 +390,15 @@ export const de: Record<keyof typeof en, string> = {
   "components.foundryNoticeModuleContent":
     "Einträge, die aus einem Kompendium oder Modul stammen: {count}. Stell sicher, dass du sie verwenden darfst.",
   "components.foundryNoticeFilesIgnored":
-    "Dateien, die nicht erkannt und deshalb übergangen wurden: {count}",
+    "Dateien, die nicht erkannt und deshalb übergangen wurden: {count}. Ein Eintrag, der auch in einer dieser Dateien steht, wurde aus der lesbaren Kopie importiert. Prüfe deshalb, wie er freigegeben ist.",
   "components.foundryNoticeLinksDropped":
     "Verknüpfungen zwischen Einträgen, die ausgelassen wurden, weil der Import mehr enthielt, als er behält (1.000 Ziele pro Eintrag, 20.000 Verbindungen pro Import): {count}. Der Text der Einträge ist davon nicht betroffen.",
   "components.foundryNoticeOwnershipMissing":
     "Dokumente ohne Freigabe-Informationen (Einzelexporte aus Foundry lassen sie weg), die deshalb nur für GM importiert wurden: {count}. Wähle „NPCs alles wissen lassen“, um sie als öffentlich zu importieren.",
   "components.foundryNoticeYamlSkipped":
-    "YAML-Dateien werden nicht gelesen: {count}. Entpacke das Kompendium noch einmal ohne die Option --yaml (JSON ist der Standard der Foundry-CLI) und importiere diese Dateien.",
+    "YAML-Dateien werden nicht gelesen: {count}. Entpacke das Kompendium noch einmal ohne die Option --yaml (JSON ist der Standard der Foundry-CLI) und importiere diese Dateien. Ein Eintrag, der auch in einer gelesenen Datei steht, stammt allein aus dieser Kopie. Prüfe deshalb, wie er freigegeben ist.",
+  "components.foundryNoticeDocumentsDropped":
+    "Dokumente in einer Datenbank, die beschädigt oder zu groß waren und ausgelassen wurden: {count}. Ein Eintrag, der an anderer Stelle im Upload noch einmal gespeichert ist, wurde aus der lesbaren Kopie importiert. Prüfe deshalb, wie er freigegeben ist.",
 
   // — PlayerBindForm —
   "components.characterNameLabel": "Charaktername",

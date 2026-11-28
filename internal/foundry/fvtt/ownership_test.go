@@ -1027,7 +1027,7 @@ func TestOwnershipThatIsNotAnObject(t *testing.T) {
 			)...)}},
 		}
 	}
-	check := func(what string, files []File, want Ownership) {
+	check := func(what string, files []File, want, wantPage Ownership) {
 		t.Helper()
 		w, err := Read(files)
 		if err != nil {
@@ -1039,12 +1039,14 @@ func TestOwnershipThatIsNotAnObject(t *testing.T) {
 			return
 		}
 		for doc, got := range map[string]Ownership{
-			"journal": w.Journals[0].Ownership, "page": w.Journals[0].Pages[0].Ownership,
-			"actor": w.Actors[0].Ownership, "scene": w.Scenes[0].Ownership,
+			"journal": w.Journals[0].Ownership, "actor": w.Actors[0].Ownership, "scene": w.Scenes[0].Ownership,
 		} {
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: %s ownership = %+v, want %+v", what, doc, got, want)
 			}
+		}
+		if got := w.Journals[0].Pages[0].Ownership; !reflect.DeepEqual(got, wantPage) {
+			t.Errorf("%s: page ownership = %+v, want %+v", what, got, wantPage)
 		}
 	}
 	for name, value := range map[string]any{
@@ -1057,8 +1059,26 @@ func TestOwnershipThatIsNotAnObject(t *testing.T) {
 			return doc
 		}) {
 			// Unknown, which every consumer reads as private; never what
-			// "permission" says.
-			check("ownership "+name+" beside a public permission, "+source, files, Ownership{})
+			// "permission" says. For a page unknown would mean "as the
+			// journal", which may be public: there, only null (and no
+			// ownership at all) inherits, and anything else that is not an
+			// object names nobody.
+			wantPage := Ownership{Known: true, Default: OwnershipNone}
+			if value == nil {
+				wantPage = Ownership{}
+			}
+			check("ownership "+name+" beside a public permission, "+source, files, Ownership{}, wantPage)
+		}
+		// The same without "permission" beside it.
+		for source, files := range sources(func(doc obj) obj {
+			doc["ownership"] = value
+			return doc
+		}) {
+			wantPage := Ownership{Known: true, Default: OwnershipNone}
+			if value == nil {
+				wantPage = Ownership{}
+			}
+			check("ownership "+name+", "+source, files, Ownership{}, wantPage)
 		}
 	}
 	// An empty ownership is one that names nobody: read, and private.
@@ -1066,20 +1086,21 @@ func TestOwnershipThatIsNotAnObject(t *testing.T) {
 		doc["ownership"], doc["permission"] = obj{}, public
 		return doc
 	}) {
-		check("empty ownership beside a public permission, "+source, files, Ownership{Known: true})
+		check("empty ownership beside a public permission, "+source, files, Ownership{Known: true}, Ownership{Known: true})
 	}
 	// "permission" is still what a world from before v10 is read by.
 	for source, files := range sources(func(doc obj) obj {
 		doc["permission"] = public
 		return doc
 	}) {
-		check("permission alone, "+source, files, Ownership{Known: true, Default: OwnershipObserver, Users: map[string]int{"holder": OwnershipOwner}})
+		read := Ownership{Known: true, Default: OwnershipObserver, Users: map[string]int{"holder": OwnershipOwner}}
+		check("permission alone, "+source, files, read, read)
 	}
 	// And "ownership" wins over it where both can be read.
 	for source, files := range sources(func(doc obj) obj {
 		doc["ownership"], doc["permission"] = obj{"default": OwnershipNone}, public
 		return doc
 	}) {
-		check("ownership beside permission, "+source, files, Ownership{Known: true})
+		check("ownership beside permission, "+source, files, Ownership{Known: true}, Ownership{Known: true})
 	}
 }
