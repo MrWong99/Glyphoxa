@@ -48,6 +48,8 @@ type attack struct {
 	// it is uploaded under, "world.zip" unless said.
 	build func(t testing.TB, full bool) []byte
 	file  string
+	// loose are files uploaded beside it, each on its own.
+	loose func(t testing.TB, full bool) []bundle.Upload
 	// refused is the code of the refusal an attack ends in, at either size
 	// ("" for one that converts) — or, when fullRefused is set, at the real
 	// size only.
@@ -58,6 +60,13 @@ type attack struct {
 	tooLarge bool
 	// dropsLinks: at the real size it makes more Edges than an import takes.
 	dropsLinks bool
+	// ignored is how many files of it the reader is to leave unread, at
+	// either size: the import says so in a notice.
+	ignored int
+	// prompt: given 20 ms it is over within promptly, converted or refused as
+	// too slow. For the uploads that once kept the reader busy in one step
+	// that looked at no clock.
+	prompt bool
 	// quickMiB and quickTime bound the scaled-down run: what the request may
 	// add to the heap, upload included, and how long it may take. They sit
 	// at about twice what the run measures, far below what the defect cost.
@@ -348,10 +357,13 @@ func soupPages(n int, name, body string, withheld bool) []obj {
 	return pages
 }
 
-// yamlSoup is the same pages as YAML: one page written once and listed two
-// thousand times by alias, twelve kilobytes of upload.
+// yamlSoup is the same pages as YAML journals, each as long as the reader
+// takes one YAML document. It was one journal of twelve kilobytes once, a page
+// written once and listed two thousand times by alias; the reader takes no
+// YAML with an alias in it any more (see yaml4), so the pages are written
+// out: eighteen hundred of them are what it takes of YAML in one upload.
 func yamlSoup(unit string, pages, size int) func(testing.TB, bool) []byte {
-	return func(_ testing.TB, full bool) []byte {
+	return func(t testing.TB, full bool) []byte {
 		n := pages
 		if !full {
 			n = pages / 20
@@ -359,11 +371,15 @@ func yamlSoup(unit string, pages, size int) func(testing.TB, bool) []byte {
 				n = pages / 100
 			}
 		}
-		var sb strings.Builder
-		fmt.Fprintf(&sb, "_id: y000000000000000\nname: J\nownership: {default: 2}\nx: &p {name: P, type: text, text: {format: 1, content: %q}}\npages:\n",
-			strings.Repeat(unit, size/len(unit)))
-		sb.WriteString(strings.Repeat("- *p\n", n))
-		return []byte(sb.String())
+		pg := fmt.Sprintf("- {name: P, type: text, text: {format: 1, content: %q}}\n", strings.Repeat(unit, size/len(unit)))
+		each := (yamlDocBytes - 100) / len(pg) // pages to a document
+		z := newZip(t)
+		for j := 0; n > 0; j++ {
+			k := min(n, each)
+			n -= k
+			z.add(fmt.Sprintf("y/j%03d.yml", j), fmt.Appendf(nil, "_id: y%015d\nname: J\nownership: {default: 2}\npages:\n%s", j, strings.Repeat(pg, k)), zip.Deflate)
+		}
+		return z.bytes()
 	}
 }
 
@@ -583,7 +599,7 @@ var attacks = []attack{
 	// the byte, as deep as the HTML converter still builds a tree for.
 	{name: "soup/deep-rules", build: soup(deepRules, 10, 800, len(deepRules), false), quickMiB: 24, quickTime: 2 * time.Second},
 	{name: "soup/deep-paragraphs", build: soup(deepParagraphs, 10, 800, len(deepParagraphs), false)},
-	{name: "soup/yaml-alias", build: yamlSoup("~~a~~", 2000, 2048), file: "j0.yml", quickMiB: 16, quickTime: 250 * time.Millisecond},
+	{name: "soup/yaml", build: yamlSoup("~~a~~", 1800, 2048), quickMiB: 16, quickTime: 250 * time.Millisecond},
 	{name: "soup/adventure", build: adventureSoup("~~a~~", 2000, 2048), quickMiB: 16, quickTime: 250 * time.Millisecond},
 	{name: "soup/headings", build: headingSoup("~~a~~", 24_000, 200), quickMiB: 16, quickTime: time.Second},
 
@@ -629,6 +645,173 @@ var attacks = []attack{
 	{name: "combined3/yaml-folders-soup", build: yamlDocs(yamlShape{pre: "zz:\n", unit: commentUnit}, 0, leafJournals(strings.Repeat("<i>*</i>", 3000/8), true))},
 	{name: "combined3/flow-deep-rules", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, deepRulesSoup(false)), quickMiB: 48, quickTime: 4 * time.Second},
 	{name: "combined3/flow-nedb-deep-rules", build: yamlDocs(yamlShape{pre: "zz: {", unit: "-,", post: "}"}, 0, deepRulesSoup(true))},
+
+	// YAML the reader no longer parses at all (the fourth review): a tag
+	// directive, or an alias. Each of these is a few hundred bytes zipped,
+	// the same at either size, and is over in milliseconds now.
+	{name: "yaml4/tag-prefix-1", build: yamlFiles(1, tagPrefixDoc), ignored: 1, prompt: true, quickMiB: 8, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/tag-prefix-16", build: yamlFiles(16, tagPrefixDoc), ignored: 16, prompt: true, quickMiB: 16, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/alias-keys-185", build: yamlFiles(1, aliasKeysDoc(38_000, 185, 185)), ignored: 1, prompt: true, quickMiB: 32, quickTime: 500 * time.Millisecond},
+	{name: "yaml4/alias-keys-400", build: yamlFiles(1, aliasKeysDoc(38_000, 400, 400)), ignored: 1, prompt: true, quickMiB: 32, quickTime: 500 * time.Millisecond},
+	{name: "yaml4/alias-scalar-1", build: yamlFiles(1, aliasScalarDoc(200_000, 10_000, 1)), ignored: 1, prompt: true, quickMiB: 16, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/alias-scalar-70", build: yamlFiles(1, aliasScalarDoc(200_000, 10_000, 70)), ignored: 1, prompt: true, quickMiB: 16, quickTime: 250 * time.Millisecond},
+	{name: "yaml4/directives", build: yamlFiles(16, directivesDoc), loose: looseNotes(4, directivesDoc), ignored: 16, prompt: true, quickMiB: 24, quickTime: 250 * time.Millisecond},
+
+	// Tag directives by the thousand, which the parser checked each against
+	// all before it, together with the reader's slowest database and the
+	// converter's dearest text: what came nearest the ten seconds once the
+	// two above were out of the way.
+	{name: "combined4/directives-nedb-markdown", build: yamlFiles(16, directivesDoc, sameIDDatabase(86<<20), markdownJournals(40)), loose: looseNotes(4, directivesDoc), ignored: 16, quickMiB: 48, quickTime: 4 * time.Second},
+	{name: "combined4/directives-nedb-markdown-pictures", build: yamlFiles(16, directivesDoc, sameIDDatabase(86<<20), markdownJournals(40), picturesAndPadding(8, padded-(4*yamlDocBytes))), loose: looseNotes(4, directivesDoc), ignored: 16},
+	{name: "combined4/directives-nedb-soup", build: yamlFiles(16, directivesDoc, sameIDDatabase(115<<20), markerSoup(2, 4000)), loose: looseNotes(4, directivesDoc), refused: overWork, fullRefused: true, ignored: 16},
+}
+
+// yamlFiles is an upload of one small journal, docs YAML files that are all
+// doc, and whatever more adds.
+func yamlFiles(docs int, doc func() []byte, more ...func(t testing.TB, z *zipBuilder, full bool)) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		z := newZip(t)
+		z.add("d/base.json", marshal(t, journal("bbbbbbbbbbbbbbbb", "Base", fvtt.OwnershipObserver, page("p", "P", "<p>x</p>"))), zip.Deflate)
+		data := doc()
+		for i := range docs {
+			z.add(fmt.Sprintf("y/y%04d.yml", i), data, zip.Deflate)
+		}
+		for _, add := range more {
+			add(t, z, full)
+		}
+		return z.bytes()
+	}
+}
+
+// looseNotes is n loose text files that are all doc: the reader looks into
+// those for a document too, a megabyte of them.
+func looseNotes(n int, doc func() []byte) func(testing.TB, bool) []bundle.Upload {
+	return func(testing.TB, bool) []bundle.Upload {
+		out := make([]bundle.Upload, n)
+		for i := range out {
+			out[i] = bundle.Upload{Filename: fmt.Sprintf("note%d.txt", i), Data: doc()}
+		}
+		return out
+	}
+}
+
+// tagPrefixDoc is a YAML document as long as the reader takes one, with a tag
+// directive whose prefix is half of it and a list of items that each carry
+// the tag: the parser wrote the prefix out for every item, 131 000 bytes
+// 18 700 times. One such document of 722 bytes zipped cost 3 GiB of heap, and
+// the import took it.
+func tagPrefixDoc() []byte {
+	head := "%TAG !a! !" + strings.Repeat("x", 131_000) + "\n---\nname: x\npages: []\nzz:\n"
+	const item = "- !a!b\n"
+	return []byte(head + strings.Repeat(item, (yamlDocBytes-len(head))/len(item)))
+}
+
+// aliasKeysDoc is a mapping of keys unknown keys that is, by alias, three
+// fields of a page, the page pages times a journal's, and the journal one of
+// an Adventure's journals times: the reader walked all the keys on every
+// visit and charged the walk to nothing. 185 by 185 held the import slot for
+// half a minute and was imported; 400 by 400 as long, and was refused.
+func aliasKeysDoc(keys, pages, journals int) func() []byte {
+	return func() []byte {
+		return []byte("name: x\nzz: &b\n" + strings.Repeat(" a:\n", keys) +
+			"yy: &g {text: *b, image: *b, title: *b}\npp: &p\n" + strings.Repeat("- *g\n", pages) +
+			"jj: &j {name: j, pages: *p}\njournal:\n" + strings.Repeat("- *j\n", journals) +
+			"actors: []\nscenes: []\n")
+	}
+}
+
+// aliasScalarDoc is one number of digits digits that is, by alias, every one
+// of a journal's pages pages, in journals journals: the reader parsed the
+// number again for every listing, eighteen seconds a journal, in one step
+// that looked at no clock. Seventy journals held the import slot for
+// twenty-one minutes of the one it is given.
+func aliasScalarDoc(digits, pages, journals int) func() []byte {
+	return func() []byte {
+		return []byte("name: x\nzz: &s 0." + strings.Repeat("0", digits) + "1\npp: &p\n" + strings.Repeat("- *s\n", pages) +
+			"jj: &j {name: j, pages: *p}\njournal:\n" + strings.Repeat("- *j\n", journals) +
+			"actors: []\nscenes: []\n")
+	}
+}
+
+// directivesDoc is a YAML document as long as the reader takes one, of
+// nothing but tag directives: the parser held each against all before it,
+// 210 ms a document.
+func directivesDoc() []byte {
+	var sb strings.Builder
+	for i := 0; sb.Len() < yamlDocBytes-60; i++ {
+		fmt.Fprintf(&sb, "%%TAG !%x! !b\n", i)
+	}
+	sb.WriteString("---\nname: x\npages: []\nzz:\n- !0!b\n")
+	return []byte(sb.String())
+}
+
+// sameIDDatabase adds a journal database of size bytes that names one id over
+// and over: the reader's slowest read.
+func sameIDDatabase(size int) func(t testing.TB, z *zipBuilder, full bool) {
+	return func(_ testing.TB, z *zipBuilder, full bool) {
+		if !full {
+			size = 4 << 20
+		}
+		var db bytes.Buffer
+		db.WriteString(`{"_id":"keep000000000001","name":"K","content":"<p>x</p>"}` + "\n")
+		for db.Len() < size {
+			db.WriteString(`{"_id":"a"}` + "\n")
+		}
+		z.add("w/data/journal.db", db.Bytes(), zip.Deflate)
+	}
+}
+
+// markdownJournals adds journals of one Markdown page each, half a megabyte
+// of emphasis markers inside tags, behind a link whose name the body may not
+// show: every page is converted twice.
+func markdownJournals(journals int) func(t testing.TB, z *zipBuilder, full bool) {
+	return func(t testing.TB, z *zipBuilder, full bool) {
+		n := journals
+		if !full {
+			n = journals / 10
+		}
+		z.add("d/hidden.json", marshal(t, journal(hiddenJournal, "Hidden", fvtt.OwnershipNone, page("p", "P", "<p>x</p>"))), zip.Deflate)
+		body := strings.Repeat("<i>*</i>", (512<<10)/8)
+		for j := range n {
+			pg := page("p", "P", "")
+			pg["text"] = obj{"content": "", "markdown": fmt.Sprintf("%d @UUID[JournalEntry.%s] ", j, hiddenJournal) + body, "format": 2}
+			z.add(fmt.Sprintf("d/j%05d.json", j), marshal(t, journal(fmt.Sprintf("j%015d", j), "J", fvtt.OwnershipObserver, pg)), zip.Deflate)
+		}
+	}
+}
+
+// markerSoup adds journals of pages pages each of two kilobytes of marker
+// characters, behind such a link (see soup).
+func markerSoup(journals, pages int) func(t testing.TB, z *zipBuilder, full bool) {
+	return func(t testing.TB, z *zipBuilder, full bool) {
+		n := pages
+		if !full {
+			n = pages / 20
+			if raceEnabled {
+				n = pages / 100
+			}
+		}
+		z.add("d/hidden.json", marshal(t, journal(hiddenJournal, "Hidden", fvtt.OwnershipNone, page("p", "P", "<p>x</p>"))), zip.Deflate)
+		body := strings.Repeat("~~a~~ *b* _c_ `d` [e] ", 2048/22)
+		for j := range journals {
+			z.add(fmt.Sprintf("d/j%05d.json", j), marshal(t, journal(fmt.Sprintf("j%015d", j), "J", fvtt.OwnershipObserver,
+				soupPages(n, "P", body, true)...)), zip.Deflate)
+		}
+	}
+}
+
+// picturesAndPadding adds scenes pictures of the largest size (see pictures)
+// and, at the real size, noise up to padTo bytes.
+func picturesAndPadding(scenes, padTo int) func(t testing.TB, z *zipBuilder, full bool) {
+	return func(t testing.TB, z *zipBuilder, full bool) {
+		if !full {
+			scenes = 2
+		}
+		pictures(z, t, scenes)
+		if full {
+			z.pad(padTo)
+		}
+	}
 }
 
 // commentUnit is the YAML the parser was found dearest at by the byte: 437
@@ -645,8 +828,12 @@ type yamlShape struct {
 	docs            int
 }
 
-// yamlTotal is what the reader takes of YAML in one upload.
-const yamlTotal = 4 << 20
+// yamlTotal is what the reader takes of YAML in one upload, yamlDocBytes of
+// one YAML document.
+const (
+	yamlTotal    = 4 << 20
+	yamlDocBytes = 256 << 10
+)
 
 func (y yamlShape) doc(size int) []byte {
 	const head = "name: x\npages: []\n"
@@ -804,6 +991,7 @@ type measurement struct {
 	err      error
 	notices  []bundle.Notice
 	work     foundry.Work
+	uploads  []bundle.Upload
 }
 
 // heapInuse is the heap in use after collecting twice: what a sync.Pool held
@@ -818,19 +1006,23 @@ func heapInuse() int64 {
 
 // runAttack converts one upload and measures it. Not for parallel tests: the
 // heap is the whole process's.
-func runAttack(t *testing.T, a attack, data []byte) measurement {
+func runAttack(t *testing.T, a attack, data []byte, loose ...bundle.Upload) measurement {
 	t.Helper()
-	if int64(len(data)) > foundry.MaxUploadBytes {
-		t.Fatalf("the fixture is %d bytes, over the upload cap", len(data))
+	size := len(data)
+	for _, u := range loose {
+		size += len(u.Data)
+	}
+	if int64(size) > foundry.MaxUploadBytes {
+		t.Fatalf("the fixture is %d bytes, over the upload cap", size)
 	}
 	// A copy of its own size: the builder's buffer has room to spare.
 	file := a.file
 	if file == "" {
 		file = "world.zip"
 	}
-	uploads := []bundle.Upload{{Filename: file, Data: bytes.Clone(data)}}
+	uploads := append([]bundle.Upload{{Filename: file, Data: bytes.Clone(data)}}, loose...)
 	data = nil //nolint:ineffassign,wastedassign // lets go of the builder's buffer before the heap is read
-	m := measurement{upload: len(uploads[0].Data)}
+	m := measurement{upload: size, uploads: uploads}
 	base := heapInuse()
 	var b *bundle.Bundle
 	start, cpu := time.Now(), cpuTime()
@@ -889,12 +1081,62 @@ func (m measurement) check(t *testing.T, a attack, full bool) {
 	if dropped := noticeCount(m.notices, "foundry_links_dropped"); (dropped > 0) != (a.dropsLinks && full) {
 		t.Errorf("%d links reported dropped", dropped)
 	}
+	if ignored := noticeCount(m.notices, "foundry_files_ignored"); m.err == nil && a.ignored != 0 && ignored != a.ignored {
+		t.Errorf("%d files reported ignored, want %d", ignored, a.ignored)
+	}
 	if m.edges > foundry.MaxEdges {
 		t.Errorf("%d edges, over the %d an import makes", m.edges, foundry.MaxEdges)
 	}
 	if m.text > foundry.MaxTextBytes {
 		t.Errorf("the bundle carries %.1f MiB of text, over the %d MiB an import takes", mib(m.text), foundry.MaxTextBytes>>20)
 	}
+}
+
+// promptly is how long after its time is up a conversion may still be at it:
+// the bound TestReadingDeadline holds the reader to.
+func promptly() time.Duration {
+	if raceEnabled {
+		return 2 * time.Second
+	}
+	return 150 * time.Millisecond
+}
+
+// checkPrompt converts the attack's upload again with 20 ms to do it in.
+// Whatever comes of it — the bundle, the refusal it ends in anyway, or the
+// refusal as too slow — comes within promptly of those 20 ms.
+func (m measurement) checkPrompt(t *testing.T, a attack) {
+	t.Helper()
+	if !a.prompt {
+		return
+	}
+	const given = 20 * time.Millisecond
+	best := time.Hour
+	for range 5 { // a busy machine: the best of a few
+		start := time.Now()
+		b, _, _, err := foundry.ConvertUploadWithin(context.Background(), m.uploads, nil, given)
+		took := time.Since(start)
+		switch code := uploadCode(err); {
+		case err == nil && b != nil, code == "foundry_too_slow" && b == nil:
+		case m.err != nil && b == nil && code == uploadCode(m.err) && errors.Is(err, bundle.ErrTooLarge) == errors.Is(m.err, bundle.ErrTooLarge):
+		default:
+			t.Fatalf("given %v: err = %v (bundle %v); unhurried it was %v", given, err, b != nil, m.err)
+		}
+		if best = min(best, took); best <= given+promptly() {
+			break
+		}
+	}
+	t.Logf("%-30s given %v, it was over after %v", a.name, given, best.Round(time.Millisecond))
+	if best > given+promptly() {
+		t.Errorf("given %v, it went on for %v, over %v more", given, best, promptly())
+	}
+}
+
+// looseOf is the attack's loose files.
+func looseOf(t *testing.T, a attack, full bool) []bundle.Upload {
+	if a.loose == nil {
+		return nil
+	}
+	return a.loose(t, full)
 }
 
 // TestAttacks runs the attacks scaled down. Not parallel: they measure the
@@ -914,9 +1156,10 @@ func TestAttacks(t *testing.T) {
 			continue
 		}
 		t.Run(a.name, func(t *testing.T) {
-			m := runAttack(t, a, a.build(t, false))
+			m := runAttack(t, a, a.build(t, false), looseOf(t, a, false)...)
 			m.log(t, a.name)
 			m.check(t, a, false)
+			m.checkPrompt(t, a)
 			if m.attrib > int64(a.quickMiB)<<20 {
 				t.Errorf("the request added %.1f MiB to the heap, over %d MiB", mib(m.attrib), a.quickMiB)
 			}
@@ -936,9 +1179,10 @@ func TestAttacksFullScale(t *testing.T) {
 	}
 	for _, a := range attacks {
 		t.Run(a.name, func(t *testing.T) {
-			m := runAttack(t, a, a.build(t, true))
+			m := runAttack(t, a, a.build(t, true), looseOf(t, a, true)...)
 			m.log(t, a.name)
 			m.check(t, a, true)
+			m.checkPrompt(t, a)
 			if m.attrib > memoryContract {
 				t.Errorf("the request added %.1f MiB to the heap, over the %d MiB contract", mib(m.attrib), memoryContract>>20)
 			}

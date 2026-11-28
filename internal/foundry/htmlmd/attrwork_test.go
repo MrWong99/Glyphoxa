@@ -106,7 +106,7 @@ func TestTimePerWorkUnit(t *testing.T) {
 	units, sizes, heads := attrUnits, []int{4 << 10, 64 << 10}, []string{""}
 	switch {
 	case fullScale():
-		units = append(append([]string{}, attrUnits...), recheckUnits...)
+		units = append(append(append([]string{}, attrUnits...), recheckUnits...), rawTextUnits...)
 		sizes, heads = []int{256, 1 << 10, 4 << 10, 32 << 10, 512 << 10}, []string{"", "<p>x ", `<section class="secret">`}
 	case raceDetector:
 		units, sizes = attrUnits[:2], sizes[:1]

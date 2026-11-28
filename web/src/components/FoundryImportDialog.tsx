@@ -68,6 +68,8 @@ const NOTICE_COPY: Record<string, MessageKey> = {
   foundry_text_truncated: "components.foundryNoticeTextTruncated",
   foundry_module_content: "components.foundryNoticeModuleContent",
   foundry_files_ignored: "components.foundryNoticeFilesIgnored",
+  foundry_links_dropped: "components.foundryNoticeLinksDropped",
+  foundry_ownership_missing: "components.foundryNoticeOwnershipMissing",
 };
 
 // formatSize says a byte count the way a file manager does: whole kilobytes

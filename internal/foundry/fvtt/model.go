@@ -52,8 +52,11 @@ const (
 	// MaxDocumentBytes caps one JSON document: a file, a line of a NeDB
 	// collection or a value of a LevelDB one. A larger document is skipped
 	// (and counted in [World.IgnoredFiles] when it was a file). A YAML
-	// document is capped far lower, at 2 MiB, because parsing YAML costs many
-	// times its size in memory.
+	// document is capped far lower, at 256 KiB, because parsing YAML costs
+	// many times its size in memory; and one with a directive (%TAG, %YAML)
+	// or an alias in it, or in another encoding than UTF-8, is skipped the
+	// same way: Foundry's tools write none of that, and its cost has no
+	// bound in the size of the text.
 	MaxDocumentBytes int64 = 16 << 20
 	// MaxAssetBytes caps one asset returned by [World.Asset].
 	MaxAssetBytes int64 = 32 << 20
@@ -176,6 +179,10 @@ type Ownership struct {
 	// Default is the level every user has unless listed in Users.
 	Default int
 	// Users maps a Foundry user id to its level.
+	//
+	// Every level here and in Default is one of the five constants above. A
+	// level the export did not spell as one of them (1.5, 99, "owner") is
+	// OwnershipNone: what cannot be read is never read as more.
 	Users map[string]int
 }
 

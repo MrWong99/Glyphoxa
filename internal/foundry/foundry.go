@@ -479,6 +479,9 @@ type converter struct {
 	// may (see pageHidden), whether or not they carry text. A Note that links
 	// one is as hidden as the page: its label and its position are the GM's.
 	hiddenPages map[pageRef]bool
+	// unrendered are the Markdown pages whose HTML held no text and that were
+	// read from their Markdown instead; see pageText.
+	unrendered map[*fvtt.Page]bool
 	// folders remembers what each folder id comes to; see folder.
 	folders map[string]*folderInfo
 	// work is what converting text has cost so far and drafted the text the
@@ -595,6 +598,7 @@ func newConverter(w *fvtt.World, open bool) *converter {
 		actors:        map[string]*draft{},
 		folders:       map[string]*folderInfo{},
 		hiddenPages:   map[pageRef]bool{},
+		unrendered:    map[*fvtt.Page]bool{},
 		needed:        map[string]bool{},
 		anchors:       map[string]bool{},
 		images:        map[string]*imageResult{},

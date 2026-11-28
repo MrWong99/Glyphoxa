@@ -248,32 +248,30 @@ func TestYAMLLimits(t *testing.T) {
 	if _, err := read("name: Y\npages: [" + strings.Repeat("{},", 900) + "]\n"); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("kept-member YAML filler: err = %v, want ErrTooLarge", err)
 	}
-	// An alias bomb where the model reads: every value an alias expands to
-	// is charged, so it ends in ErrTooLarge instead of in a tree.
+	// Aliases are never followed: a document with one is ignored, wherever
+	// the alias stands (TestYAMLAliasesAreRefused has the rest).
 	lim.decoded = 256 << 10
 	bomb := "o: &o {" + strings.Repeat("u: 1, ", 20) + "v: 1}\n" +
 		"p: &p {ownership: *o}\n" +
 		"d: &d {name: x, pages: [" + strings.Repeat("*p, ", 20) + "*p]}\n" +
 		"actors: []\nscenes: []\njournal: [" + strings.Repeat("*d, ", 200) + "*d]\n"
-	if _, err := read(bomb); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("alias bomb in kept members: err = %v, want ErrTooLarge", err)
+	if _, err := read(bomb); !errors.Is(err, ErrNoDocuments) {
+		t.Errorf("alias bomb in kept members: err = %v, want the file ignored", err)
 	}
-	// The same fan-out where the model does not read is never expanded.
 	nested := "a: &a [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}]\n"
 	prev := "a"
 	for _, n := range []string{"b", "c", "d", "e", "f", "g"} {
 		nested += n + ": &" + n + " [" + strings.Repeat("*"+prev+", ", 9) + "*" + prev + "]\n"
 		prev = n
 	}
-	if w, err := read("name: Y\n" + nested + "pages: []\nsystem: {junk: *" + prev + "}\n"); err != nil || len(w.Journals) != 1 {
-		t.Errorf("alias bomb in a skipped member: err = %v, want it never expanded", err)
+	if _, err := read("name: Y\n" + nested + "pages: []\nsystem: {junk: *" + prev + "}\n"); !errors.Is(err, ErrNoDocuments) {
+		t.Errorf("alias bomb in a skipped member: err = %v, want the file ignored", err)
 	}
-	// In an actor's system data it is expanded only as far as one subtree
-	// may grow, then dropped.
-	actor := "name: A\ntype: npc\nprototypeToken: {name: A}\n" + nested + "system: {details: *" + prev + ", bio: kept}\n"
-	w, err = read(actor)
+	// A subtree of system data that is too large is dropped by itself.
+	big := "[" + strings.Repeat("{}, ", 300) + "{}]"
+	w, err = read("name: A\ntype: npc\nprototypeToken: {name: A}\nsystem: {details: " + big + ", bio: kept}\n")
 	if err != nil || len(w.Actors) != 1 || w.Actors[0].System["details"] != nil || w.Actors[0].System["bio"] != "kept" {
-		t.Errorf("alias bomb in system data: err = %v, world = %+v", err, w)
+		t.Errorf("oversized system data: err = %v, world = %+v", err, w)
 	}
 }
 

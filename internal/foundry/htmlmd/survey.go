@@ -41,6 +41,18 @@ import (
 // else is secret from the tag on that makes it uncertain — a select that
 // starts inside a secret, any select after the first once there is a secret,
 // and any secret that starts behind a select; see survey.cut and inspect.
+//
+// What the tokenizer hides behind a select. It reads the content of some
+// elements as text (<style>, <title>, <xmp>, <plaintext> and the like), and
+// the older parsers ignore the start tag of all but two of them inside a
+// select: to them that content is markup, a secret's start tag in it is a
+// real one, and a </select> in it ends the select. No tag in such content is
+// seen by this pass. So once a select has started, an element whose content
+// the tokenizer read as text although it holds something another reading
+// would take for a tag is where the text is cut; and so is one whose content
+// spells the start of a select itself, which a parser reads as a tag where
+// the element is foreign content (<svg><title>). Which elements those are is
+// not listed here: it is read off the tokenizer, see hidesMarkup.
 
 // maxOpen is how deep a source may nest and still be parsed into a tree. Text
 // a person wrote in an editor nests a dozen deep at the most (a list in a list
@@ -61,8 +73,10 @@ type survey struct {
 	// at cut.
 	secrets, selects []int
 	// cut, where hasCut, is the offset of the first start tag from which the
-	// text is secret whatever the tree says: a secret's behind a select, or
-	// a select's behind a secret and an earlier select.
+	// text is secret whatever the tree says: a secret's behind a select, a
+	// select's behind a secret and an earlier select, or that of an element
+	// behind a select whose content the tokenizer read as text and another
+	// parser reads as markup.
 	cut    int
 	hasCut bool
 	// walk is the number of elements open at each tag, summed over the tags:
@@ -104,14 +118,41 @@ func surveyHTML(src string) survey {
 	z := html.NewTokenizer(strings.NewReader(src))
 	var open openSim
 	pos := 0
+	// lastStart is the offset of the start tag the token before was, or -1.
+	lastStart := -1
 	for {
 		tt := z.Next()
 		at := pos
 		pos += len(z.Raw())
+		opener := lastStart
+		lastStart = -1
 		switch tt {
 		case html.ErrorToken:
 			return sv
+		case html.TextToken:
+			if sv.hasCut {
+				continue
+			}
+			if raw := z.Raw(); hidesMarkup(raw) && (len(sv.selects) > 0 || indexFold(raw, "<select") >= 0) {
+				// The text of an element stands right behind its start
+				// tag, and it is the element that another parser may not
+				// have at all.
+				if opener < 0 {
+					opener = at
+				}
+				sv.cut, sv.hasCut = opener, true
+				// A source that ends in `</` has that as text behind
+				// whatever tag stands before it, a marked one too; the
+				// marks end at the cut.
+				if n := len(sv.selects); n > 0 && sv.selects[n-1] >= opener {
+					sv.selects = sv.selects[:n-1]
+				}
+				if n := len(sv.secrets); n > 0 && sv.secrets[n-1] >= opener {
+					sv.secrets = sv.secrets[:n-1]
+				}
+			}
 		case html.StartTagToken, html.SelfClosingTagToken:
+			lastStart = at
 			name, hasAttr := z.TagName()
 			id := idOf(name)
 			secret := false
@@ -155,6 +196,28 @@ func surveyHTML(src string) survey {
 				open.end(idOf(name))
 			}
 		}
+	}
+}
+
+// hidesMarkup reports whether a text token, as written, holds what the
+// tokenizer reads as the start of a tag, an end tag, a comment or a
+// declaration when it reads markup: a `<` in front of a letter, `/`, `!` or
+// `?`. Reading markup it ends the text there, so a text token that holds one
+// is the content of an element it does not read as markup — raw text,
+// escapable raw text, script data or plain text, whichever elements those
+// are to it — and another parser, to which that element is none (it ignores
+// its start tag inside a <select>), finds tags in it. Only the last text of
+// a source can hold one otherwise, a `</` the text ends with.
+func hidesMarkup(raw []byte) bool {
+	for {
+		i := bytes.IndexByte(raw, '<')
+		if i < 0 || i+1 >= len(raw) {
+			return false
+		}
+		if c := raw[i+1]; c == '/' || c == '!' || c == '?' || isLetter(c) {
+			return true
+		}
+		raw = raw[i+1:]
 	}
 }
 

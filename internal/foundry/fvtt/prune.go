@@ -192,6 +192,24 @@ type pruner struct {
 	// spent is set once a charge did not fit; the decode in progress is then
 	// worthless and its caller reports ErrTooLarge.
 	spent bool
+	// work, when set, is told of the bytes of work a YAML walk has done and
+	// answers whether to go on. stopped is set once it said no; the decode
+	// in progress is then worthless too.
+	work    func(n int) bool
+	stopped bool
+}
+
+// worked reports n bytes of work on a YAML tree and whether the walk may go
+// on.
+func (p *pruner) worked(n int) bool {
+	if p.stopped {
+		return false
+	}
+	if p.work != nil && !p.work(n) {
+		p.stopped = true
+		return false
+	}
+	return true
 }
 
 func (p *pruner) charge(n int64) bool {
@@ -509,26 +527,15 @@ func yamlNodeEstimate(data []byte) int {
 	return 2 + n
 }
 
-// yamlAliasHops bounds a chain of aliases to aliases.
-const yamlAliasHops = 8
-
-func resolveAlias(n *yaml.Node) *yaml.Node {
-	for hops := 0; n != nil && n.Kind == yaml.AliasNode; hops++ {
-		if hops >= yamlAliasHops {
-			return nil
-		}
-		n = n.Alias
-	}
-	return n
-}
-
 // yaml decodes a parsed YAML node under shape s into the Go types
 // encoding/json would have produced, so the rest of the package (and
-// Actor.System's consumers) see one set of types whatever the source. An
-// alias is followed like the value it names; every value decoded is charged,
-// which is what stops an alias bomb.
+// Actor.System's consumers) see one set of types whatever the source.
+//
+// The tree it is given has no alias in it (see yamlPlain), so every node is
+// met at most once and the walk is linear in the text. An alias node, should
+// one get here all the same, decodes to nothing: it is never followed.
 func (p *pruner) yaml(n *yaml.Node, s *shape, depth int) any {
-	if n = resolveAlias(n); n == nil || p.spent {
+	if n == nil || p.spent || !p.worked(len(n.Value)) {
 		return nil
 	}
 	switch n.Kind {
@@ -563,6 +570,9 @@ func (p *pruner) yaml(n *yaml.Node, s *shape, depth int) any {
 					return nil
 				}
 				out = append(out, p.yaml(e, s.elem, depth+1))
+				if p.stopped {
+					return nil
+				}
 			}
 			return out
 		case s.whole:
@@ -600,8 +610,12 @@ func (p *pruner) yamlObject(n *yaml.Node, s *shape, depth int) any {
 	}
 	out := map[string]any{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		key := resolveAlias(n.Content[i])
-		if key == nil || key.Kind != yaml.ScalarNode {
+		key := n.Content[i]
+		// Every member is looked at, kept or not, and that is work too.
+		if !p.worked(len(key.Value)) {
+			return nil
+		}
+		if key.Kind != yaml.ScalarNode {
 			continue
 		}
 		m, known := s.fields[key.Value]
@@ -617,7 +631,7 @@ func (p *pruner) yamlObject(n *yaml.Node, s *shape, depth int) any {
 			}
 			out[key.Value] = p.yaml(n.Content[i+1], s.each, depth+1)
 		}
-		if p.spent {
+		if p.spent || p.stopped {
 			return nil
 		}
 	}
@@ -636,8 +650,7 @@ func (p *pruner) yamlWhole(n *yaml.Node, depth int, left *int) any {
 }
 
 func (p *pruner) yamlGeneric(n *yaml.Node, depth int, left *int) any {
-	n = resolveAlias(n)
-	if *left--; n == nil || *left < 0 || p.spent {
+	if *left--; n == nil || *left < 0 || p.spent || !p.worked(len(n.Value)) {
 		return nil
 	}
 	if depth > maxTreeDepth {
@@ -651,8 +664,8 @@ func (p *pruner) yamlGeneric(n *yaml.Node, depth int, left *int) any {
 		}
 		out := map[string]any{}
 		for i := 0; i+1 < len(n.Content) && *left >= 0; i += 2 {
-			key := resolveAlias(n.Content[i])
-			if key == nil || key.Kind != yaml.ScalarNode {
+			key := n.Content[i]
+			if key.Kind != yaml.ScalarNode {
 				continue
 			}
 			if !p.charge(costMember + int64(len(key.Value))) {
@@ -689,6 +702,11 @@ func (p *pruner) yamlGeneric(n *yaml.Node, depth int, left *int) any {
 // JSON's Go types: every number a float64. Values JSON cannot express
 // (infinities, binary scalars) become nil, i.e. absent.
 func yamlScalar(n *yaml.Node) any {
+	// The parser has typed every scalar already, and nearly all of them are
+	// strings: those need no decoder, which costs more than the parse did.
+	if n.Tag == "!!str" {
+		return n.Value
+	}
 	var v any
 	if err := n.Decode(&v); err != nil {
 		return nil

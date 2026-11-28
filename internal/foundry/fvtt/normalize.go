@@ -2,6 +2,7 @@ package fvtt
 
 import (
 	"cmp"
+	"math"
 	"path"
 	"slices"
 	"strconv"
@@ -123,7 +124,11 @@ func (r *reader) identify(m map[string]any, k kind, file string, next int) (id s
 }
 
 // ownership reads a document's ownership map ("permission" before v10).
-// Levels outside Foundry's range are clamped rather than trusted.
+//
+// A level is one of Foundry's five whole numbers. Anything else in its place
+// — a fraction, a number outside the range, a string — cannot be read, and
+// what cannot be read is never read up: that holder has OwnershipNone. (1.5
+// used to round to OBSERVER, which made a page public; 99 used to be OWNER.)
 func ownership(m map[string]any) Ownership {
 	o := getObj(m, "ownership")
 	if o == nil {
@@ -133,12 +138,8 @@ func ownership(m map[string]any) Ownership {
 		return Ownership{}
 	}
 	own := Ownership{Known: true}
-	for user := range o {
-		level, ok := getInt(o, user)
-		if !ok {
-			continue
-		}
-		level = min(max(level, OwnershipInherit), OwnershipOwner)
+	for user, v := range o {
+		level := ownershipLevel(v)
 		if user == "default" {
 			own.Default = level
 			continue
@@ -149,6 +150,17 @@ func ownership(m map[string]any) Ownership {
 		own.Users[user] = level
 	}
 	return own
+}
+
+// ownershipLevel is the level v spells, or OwnershipNone when it spells
+// none.
+func ownershipLevel(v any) int {
+	f, ok := v.(float64)
+	// The comparisons are false for a NaN, and an infinity is out of range.
+	if !ok || !(f >= OwnershipInherit && f <= OwnershipOwner) || f != math.Trunc(f) {
+		return OwnershipNone
+	}
+	return int(f)
 }
 
 // compendiumSource reports the compendium a document was imported from, the

@@ -193,13 +193,13 @@ name: J
 _key: '!journal!jjjjjjjjjjjjjjjj'
 pages:
   - {_id: a, name: A first, sort: 20}
-  - &b {_id: b, name: B, sort: 10}
+  - {_id: b, name: B, sort: 10}
   - {_id: a, name: A second, sort: 5}
   - {name: anonymous one, sort: 30}
   - {name: anonymous two, sort: 40}
   - {_id: page-4, name: named like a stand-in, sort: 50}
-  - *b
-  - *b
+  - {_id: b, name: B, sort: 10}
+  - {_id: b, name: B, sort: 10}
 `)}, {Name: "s.yml", Data: []byte(`
 _id: ssssssssssssssss
 name: S

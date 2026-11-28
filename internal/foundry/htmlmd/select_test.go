@@ -81,15 +81,26 @@ func TestSelectAwayFromSecret(t *testing.T) {
 		secrets  int
 	}{
 		`<p>a</p><select><option>x</option></select><p>b</p>`:                                                         {"a\n\nb", 0},
-		`<p>a</p><select><svg><script></select><p>b</p><section>c</section><select><option>x</select><p>d</p>`:        {"a\n\nb\n\nc\n\nd", 0},
+		`<p>a</p><select><svg><p>x</p></select><p>b</p><section>c</section><select><option>x</select><p>d</p>`:        {"a\n\nb\n\nc\n\nd", 0},
 		`<section class="secret">GM</section><p>mid</p><select><option>x</option></select><p>after</p>`:               {"mid\n\nafter", 1},
 		`<section class="secret">one</section><section class="secret">two</section><p>mid</p><select></select>after`:  {"mid\n\nafter", 2},
-		`<section class="secret revealed">shown</section><select><svg><script></select><p>after</p>`:                  {"shown\n\nafter", 0},
+		`<section class="secret revealed">shown</section><select><svg><template></select><p>after</p>`:                {"shown\n\nafter", 0},
 		`<section class="secret">GM<table><tr><td>x</td></tr></table></section><p>mid</p><select><p>in</select>after`: {"mid\n\nafter", 1},
 	} {
 		r := FromHTML(in, Options{})
 		if r.Markdown != want.markdown || len(r.Secrets) != want.secrets {
 			t.Errorf("FromHTML(%q): Markdown %q, Secrets %q; want %q and %d secrets", in, r.Markdown, r.Secrets, want.markdown, want.secrets)
+		}
+	}
+	// A <script> behind a select with a tag in it is where the text is cut
+	// (see TestRawTextBehindSelect): the older parser reads all of this as
+	// the script's text, so no reader of either kind is shown more than "a".
+	for _, in := range []string{
+		`<p>a</p><select><svg><script></select><p>b</p><section>c</section>`,
+		`<section class="secret revealed">a</section><select><svg><script></select><p>after</p>`,
+	} {
+		if r := FromHTML(in, Options{}); r.Markdown != "a" || len(r.Secrets) != 0 {
+			t.Errorf("FromHTML(%q): Markdown %q, Secrets %q; want \"a\" and no secrets", in, r.Markdown, r.Secrets)
 		}
 	}
 	// Behind a select, a secret is secret to the end of the text: the older

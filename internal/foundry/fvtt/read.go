@@ -65,6 +65,11 @@ type limits struct {
 	// take under two seconds. Only `fvtt package unpack --yaml` writes YAML,
 	// one document of kilobytes to a file.
 	//
+	// "Whatever the text is made of" holds for what is parsed, and two parts
+	// of the language are not, because they break it: a %TAG directive makes
+	// yaml.v3 allocate without bound, and aliases make a walk over the
+	// parsed tree one. See yamlRefused and yamlPlain.
+	//
 	// yamlSniffed is the same cap for the loose files that only might be
 	// YAML: text under some other name. They have a budget of their own, a
 	// small one, so that a GM's notes beside an export cannot use up what
@@ -175,7 +180,7 @@ type reader struct {
 }
 
 func newReader(lim limits) *reader {
-	return &reader{
+	r := &reader{
 		lim:           lim,
 		world:         &World{Folders: map[string]Folder{}},
 		assets:        newAssetStore(lim.asset, lim.assetWork),
@@ -189,6 +194,8 @@ func newReader(lim limits) *reader {
 		manifestDepth: -1,
 		systemVotes:   map[string]int{},
 	}
+	r.prune.work = func(n int) bool { return r.step(n) == nil }
+	return r
 }
 
 // take charges n bytes against the expansion budget and reports whether it

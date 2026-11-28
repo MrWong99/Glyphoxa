@@ -164,6 +164,13 @@ export const en = {
   "components.foundryNoticeModuleContent":
     "Entries that come from a compendium or module: {count}. Make sure you have the right to use them.",
   "components.foundryNoticeFilesIgnored": "Files that were not recognised and were ignored: {count}",
+  // The limits are the converter's (1000 link targets per entry, 20,000
+  // connections per import).
+  "components.foundryNoticeLinksDropped":
+    "Links between entries left out because the import had more than it keeps (1,000 targets per entry, 20,000 connections per import): {count}. The text of the entries is unaffected.",
+  // Names the visibility choice by its label (foundryVisibilityOpen).
+  "components.foundryNoticeOwnershipMissing":
+    "Documents with no sharing information (Foundry's single-document exports leave it out) that therefore came in GM-only: {count}. Choose “Let NPCs know everything” to import them as public.",
 
   // — PlayerBindForm (Character bind, #279) —
   "components.characterNameLabel": "Character name",
@@ -364,6 +371,10 @@ export const de: Record<keyof typeof en, string> = {
     "Einträge, die aus einem Kompendium oder Modul stammen: {count}. Stell sicher, dass du sie verwenden darfst.",
   "components.foundryNoticeFilesIgnored":
     "Dateien, die nicht erkannt und deshalb übergangen wurden: {count}",
+  "components.foundryNoticeLinksDropped":
+    "Verknüpfungen zwischen Einträgen, die ausgelassen wurden, weil der Import mehr enthielt, als er behält (1.000 Ziele pro Eintrag, 20.000 Verbindungen pro Import): {count}. Der Text der Einträge ist davon nicht betroffen.",
+  "components.foundryNoticeOwnershipMissing":
+    "Dokumente ohne Freigabe-Informationen (Einzelexporte aus Foundry lassen sie weg), die deshalb nur für GM importiert wurden: {count}. Wähle „NPCs alles wissen lassen“, um sie als öffentlich zu importieren.",
 
   // — PlayerBindForm —
   "components.characterNameLabel": "Charaktername",

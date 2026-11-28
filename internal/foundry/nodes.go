@@ -3,6 +3,7 @@ package foundry
 import (
 	"html"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
@@ -24,6 +25,33 @@ type text struct {
 }
 
 func (t text) empty() bool { return t.markdown == "" && len(t.secrets) == 0 }
+
+// blank reports a text that came to nothing anybody could read: no visible
+// character for players or for the GM, no link, and nothing cut off that
+// might have been either.
+func (t text) blank() bool {
+	if t.cut || len(t.links) > 0 || !invisible(t.markdown) {
+		return false
+	}
+	for _, s := range t.secrets {
+		if !invisible(s) {
+			return false
+		}
+	}
+	return true
+}
+
+// invisible reports a string with nothing in it that shows: whitespace (the
+// no-break space too), control characters and format characters — the
+// zero-width space, the byte order mark, the soft hyphen.
+func invisible(s string) bool {
+	for _, r := range s {
+		if !unicode.IsSpace(r) && !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
 
 // whole is the text with nothing held back: what a GM-only field contributes
 // to the GM notes.
@@ -378,7 +406,8 @@ func (c *converter) pageHidden(p *fvtt.Page, journalPrivate bool) bool {
 // to be compared as words, and a secret made of words that are public
 // elsewhere on the page ("The killer is the baron." beside "The baron hired a
 // killer") passed. Only a Markdown page without any HTML is read as Markdown,
-// by this package's own rules for where a secret block ends.
+// by this package's own rules for where a secret block ends — or one whose
+// HTML holds no text at all, which pageText finds out.
 func pageSource(p *fvtt.Page) (key richKey, ok bool) {
 	switch {
 	case strings.TrimSpace(p.HTML) != "":
@@ -388,6 +417,104 @@ func pageSource(p *fvtt.Page) (key richKey, ok bool) {
 	default:
 		return richKey{}, false
 	}
+}
+
+// pageText converts a page's text: the source pageSource picked, or the
+// Markdown after all when the page's HTML turns out to hold no text.
+//
+// HTML that is not blank can still show nothing: a no-break space, an empty
+// paragraph, a comment, a zero-width space. Read from that alone, the page's
+// Markdown was dropped whole and without a word, the GM's notes with it. Such
+// a page is read from its Markdown instead, at the cost of the one conversion
+// that found the HTML empty.
+//
+// Secrecy outranks that. The Markdown is read only when the HTML has no text
+// in it at all, hidden or shown, and two tests have to agree that it has
+// none. The converter's reading must be blank: nothing visible in the body or
+// in a secret, no link, nothing cut. That alone would not do, because the
+// converter drops text it has no place for — what a script, a template or a
+// select holds, an input's value — and a secret block of nothing else comes
+// out as empty as no block. So the source itself must be bare as well (see
+// bareMarkup), which is the stricter test of the two: nothing it passes has
+// been seen to convert to text. HTML that fails either is what Foundry
+// showed, as before, and its Markdown stays unread.
+//
+// Which pages were read from their Markdown is remembered: a body that is
+// converted a second time (see draft) goes straight to it.
+func (c *converter) pageText(p *fvtt.Page, key richKey, resolve func(htmlmd.Link) string) text {
+	markdown := richKey{src: p.Markdown, markdown: true}
+	switch {
+	case key.markdown || strings.TrimSpace(p.Markdown) == "" || !bareMarkup(p.HTML):
+		return c.run(key, resolve)
+	case c.unrendered[p]:
+		return c.run(markdown, resolve)
+	}
+	if t := c.run(key, resolve); !t.blank() {
+		return t
+	}
+	c.unrendered[p] = true
+	return c.run(markdown, resolve)
+}
+
+// bareTags are the elements bareMarkup lets pass: the ones an editor leaves
+// behind around nothing. None of them changes how what follows is read.
+var bareTags = map[string]bool{
+	"p": true, "br": true, "div": true, "span": true,
+	"h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true,
+	"b": true, "i": true, "u": true, "s": true, "em": true, "strong": true,
+	"ul": true, "ol": true, "li": true, "blockquote": true, "section": true, "article": true,
+}
+
+// bareMarkup reports HTML that cannot hold text, by a reading far cruder and
+// far stricter than a parser's: everything in it is a comment, one of the
+// bareTags without a single attribute, or characters that do not show. It is
+// no judge of what HTML means, only of whether there is anything in it that
+// could mean something, and where it is unsure it says no.
+//
+// It takes `<` to the first `>` for a tag. A parser never ends a tag or a
+// comment before that, and a parser begins one wherever this does (a letter,
+// a slash or `!--` follows, and no element that would change that is let
+// through), so whatever a parser — any parser — reads as text lies in what
+// this reads as text, and there is nothing visible there. No attribute is let
+// through because an attribute can hold text (a title, a value). A source
+// longer than one conversion reads is not looked at: its reading is cut, and
+// a cut reading is not blank.
+func bareMarkup(src string) bool {
+	if len(src) > maxSourceBytes {
+		return false
+	}
+	for src != "" {
+		i := strings.IndexByte(src, '<')
+		if i < 0 {
+			i = len(src)
+		}
+		if chars := src[:i]; !invisible(chars) && (strings.IndexByte(chars, '&') < 0 || !invisible(html.UnescapeString(chars))) {
+			return false
+		}
+		if i == len(src) {
+			return true
+		}
+		end := strings.IndexByte(src[i:], '>')
+		if end < 0 || !bareTag(src[i+1:i+end]) {
+			return false
+		}
+		src = src[i+end+1:]
+	}
+	return true
+}
+
+// bareTag reports whether tag, the inside of `<…>`, is a comment or the start
+// or end tag of one of the bareTags with no attribute.
+func bareTag(tag string) bool {
+	if strings.HasPrefix(tag, "!--") {
+		// A comment, cut short at its first `>` wherever it really ends:
+		// the rest of it is then held to the rules for text and tags.
+		return true
+	}
+	name := strings.TrimPrefix(tag, "/")
+	name = strings.TrimSuffix(strings.TrimRight(name, " \t\n\f\r"), "/")
+	name = strings.TrimRight(name, " \t\n\f\r")
+	return len(name) <= len("blockquote") && bareTags[strings.ToLower(name)]
 }
 
 // mediaPage reports a page type that never carries text of its own.
@@ -486,7 +613,7 @@ func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalTe
 		if final && gmOnly {
 			continue
 		}
-		t := c.run(key, c.resolver(d, gmOnly, final))
+		t := c.pageText(p, key, c.resolver(d, gmOnly, final))
 		switch {
 		case final:
 		case d.private:

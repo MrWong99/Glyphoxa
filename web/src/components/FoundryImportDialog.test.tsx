@@ -13,7 +13,7 @@ import {
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
-import { de } from "@/i18n/messages/components";
+import { de, en } from "@/i18n/messages/components";
 import { FoundryImportDialog } from "./FoundryImportDialog";
 
 // Only the upload is mocked: BundleRequestError and the 503/413 classification
@@ -225,6 +225,74 @@ describe("FoundryImportDialog", () => {
     expect(calls.setActiveCampaign ?? 0).toBe(0);
   });
 
+  // Every notice code the converter can attach (counts.notices in
+  // internal/foundry/foundry.go). A code the server sends and the dialog has no
+  // sentence for is dropped without a trace, so a new one has to be added here
+  // and to NOTICE_COPY together.
+  const SERVER_NOTICE_CODES = [
+    "foundry_pages_skipped",
+    "foundry_journals_empty",
+    "foundry_actors_skipped",
+    "foundry_actors_no_bio",
+    "foundry_scenes_skipped",
+    "foundry_images_missing",
+    "foundry_images_unsupported",
+    "foundry_images_over_budget",
+    "foundry_pins_dropped",
+    "foundry_pins_approximate",
+    "foundry_text_truncated",
+    "foundry_module_content",
+    "foundry_files_ignored",
+    "foundry_links_dropped",
+    "foundry_ownership_missing",
+  ];
+
+  it("has a sentence for every notice code the server can send", async () => {
+    // A distinct count per code (2001, 2002, …) so each sentence can be told apart.
+    mockImport.mockResolvedValue({
+      ...summaryFixture,
+      notices: SERVER_NOTICE_CODES.map((code, i) => ({ code, count: 2001 + i })),
+    });
+    renderDialog();
+    pick(zip());
+    fireEvent.click(importButton());
+
+    const result = await screen.findByRole("dialog", { name: "Imported “Stormwreck Isle”" });
+    const notices = within(result).getByRole("list", { name: "Worth knowing" });
+    const sentences = within(notices).getAllByRole("listitem").map((item) => item.textContent ?? "");
+    const missing = SERVER_NOTICE_CODES.filter(
+      (_, i) => !sentences.some((text) => text.includes((2001 + i).toLocaleString("en"))),
+    );
+    expect(missing).toEqual([]);
+    expect(sentences).toHaveLength(SERVER_NOTICE_CODES.length);
+    for (const text of sentences) {
+      expect(text).not.toMatch(/foundry_/);
+      expect(text).not.toMatch(/\{\w+\}/);
+    }
+  });
+
+  it("says why documents without ownership came in GM-only, and which choice changes that", async () => {
+    mockImport.mockResolvedValue({
+      ...summaryFixture,
+      notices: [
+        { code: "foundry_ownership_missing", count: 12 },
+        { code: "foundry_links_dropped", count: 3456 },
+      ],
+    });
+    renderDialog();
+    pick(zip());
+    fireEvent.click(importButton());
+
+    const result = await screen.findByRole("dialog", { name: "Imported “Stormwreck Isle”" });
+    const notices = within(result).getByRole("list", { name: "Worth knowing" });
+    const [ownership, links] = within(notices).getAllByRole("listitem").map((item) => item.textContent);
+    expect(ownership).toMatch(/no sharing information.*GM-only: 12\./);
+    // Names the choice by the label it has in this dialog.
+    expect(ownership).toContain(`“${en["components.foundryVisibilityOpen"]}”`);
+    expect(links).toMatch(/Links between entries.*1,000.*20,000.*: 3,456\./);
+    expect(links).toMatch(/text of the entries is unaffected/);
+  });
+
   it("sends the visibility the GM chose", async () => {
     mockImport.mockResolvedValue(summaryFixture);
     const { dialog } = renderDialog();
@@ -418,6 +486,21 @@ describe("FoundryImportDialog", () => {
       expect(de["components.foundryTooLarge"]).not.toMatch(/entpackt mehr/);
       expect(de["components.foundryNoticeImagesOverBudget"]).not.toMatch(/trug/);
       expect(de["components.foundryErrorBadOption"]).not.toMatch(/nicht verstanden/);
+    });
+
+    it("explains the ownership and link notices in the dialog's own terms", () => {
+      const ownership = de["components.foundryNoticeOwnershipMissing"];
+      expect(ownership).toMatch(/nur für GM/);
+      expect(ownership).toContain(`„${de["components.foundryVisibilityOpen"]}“`);
+      expect(ownership).toContain("{count}");
+      const links = de["components.foundryNoticeLinksDropped"];
+      expect(links).toMatch(/1\.000/);
+      expect(links).toMatch(/20\.000/);
+      expect(links).toContain("{count}");
+    });
+
+    it("never calls the GM „SL“: the German UI says GM", () => {
+      for (const [key, text] of foundry) expect(text, key).not.toMatch(/\bSL\b|Spielleit/);
     });
 
     it("names no size the server does not enforce", () => {

@@ -111,7 +111,7 @@ func TestJournalV9(t *testing.T) {
 		"flags":      obj{"core": obj{"sourceId": "Compendium.world.pack.abc"}},
 	})
 	j := w.Journals[0]
-	if !j.Ownership.Known || j.Ownership.Default != OwnershipObserver || !reflect.DeepEqual(j.Ownership.Users, map[string]int{"userA": 3}) {
+	if !j.Ownership.Known || j.Ownership.Default != OwnershipObserver || !reflect.DeepEqual(j.Ownership.Users, map[string]int{"userA": 3, "bogus": OwnershipNone}) {
 		t.Errorf("ownership = %+v", j.Ownership)
 	}
 	if j.CompendiumSource != "Compendium.world.pack.abc" {
@@ -513,7 +513,7 @@ func TestLenientTypes(t *testing.T) {
 	if len(j.Pages) != 2 {
 		t.Fatalf("pages = %+v", j.Pages)
 	}
-	if p := j.Pages[0]; p.Type != "text" || !p.ShowTitle || p.HTML != "" || !reflect.DeepEqual(p.Ownership, Ownership{Known: true, Users: map[string]int{"u": 2, "v": 3}}) {
+	if p := j.Pages[0]; p.Type != "text" || !p.ShowTitle || p.HTML != "" || !reflect.DeepEqual(p.Ownership, Ownership{Known: true, Users: map[string]int{"u": 0, "v": 0}}) {
 		t.Errorf("page 0 = %+v", p)
 	}
 	if p := j.Pages[1]; p.Markdown != "" || p.HTML != "" {
