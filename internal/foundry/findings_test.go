@@ -1,0 +1,785 @@
+package foundry_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/MrWong99/Glyphoxa/internal/bundle"
+	"github.com/MrWong99/Glyphoxa/internal/foundry"
+	"github.com/MrWong99/Glyphoxa/internal/foundry/fvtt"
+)
+
+var (
+	observer = fvtt.Ownership{Known: true, Default: fvtt.OwnershipObserver}
+	limited  = fvtt.Ownership{Known: true, Default: fvtt.OwnershipLimited}
+	nobody   = fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone}
+)
+
+// bigPNG is a PNG header followed by zeros: large once inflated, tiny zipped.
+func bigPNG(size int) []byte {
+	return append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, size-8)...)
+}
+
+func imageCount(b *bundle.Bundle) int {
+	n := 0
+	for _, m := range b.Campaign.Maps {
+		if m.ImageBase64 != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// TestSharedImageIsInflatedOnce: hundreds of scenes that show the same file
+// cost one lookup, not one each. Before, every scene inflated the file to see
+// whether it was a picture and every kept one inflated it again, so a 33 KB
+// upload held the import slot for seconds per hundred scenes.
+//
+// Not parallel: it reads the process's allocation counter.
+func TestSharedImageIsInflatedOnce(t *testing.T) {
+	const size, scenes = 4 << 20, 300
+	docs := make([]obj, 0, scenes)
+	for i := range scenes {
+		docs = append(docs, scene(fmt.Sprintf("s%03d", i), fmt.Sprintf("Scene %03d", i), "maps/a.png", fvtt.OwnershipObserver))
+	}
+	w := readWorld(t, append(docFiles(t, docs...), file{"maps/a.png", bigPNG(size)})...)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	b, notices, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, foundry.MaxNodes, foundry.MaxMaps, foundry.MaxImageBytes)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.ImageLookups != 1 {
+		t.Errorf("asked the upload %d times for one file", work.ImageLookups)
+	}
+	// One inflation and one encoding are some 10 MiB; one inflation per scene
+	// would be 1.2 GiB.
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 128 {
+		t.Errorf("allocated %d MiB for %d scenes sharing a %d MiB image", got, scenes, size>>20)
+	}
+	if len(b.Campaign.Maps) != foundry.MaxMaps {
+		t.Fatalf("%d maps, want %d", len(b.Campaign.Maps), foundry.MaxMaps)
+	}
+	// Each Map that shows the image is charged for it: 32 MiB holds eight.
+	const fit = 8
+	if got := imageCount(b); got != fit {
+		t.Errorf("%d maps carry the image, want %d", got, fit)
+	}
+	if got := noticeCount(notices, "foundry_images_over_budget"); got != foundry.MaxMaps-fit {
+		t.Errorf("over budget = %d, want %d", got, foundry.MaxMaps-fit)
+	}
+	if got := noticeCount(notices, "foundry_scenes_skipped"); got != scenes-foundry.MaxMaps {
+		t.Errorf("scenes skipped = %d, want %d", got, scenes-foundry.MaxMaps)
+	}
+}
+
+// TestSharedImageThroughConvert is the same world through the public entry
+// point, bounded by allocation alone.
+//
+// Not parallel: it reads the process's allocation counter.
+func TestSharedImageThroughConvert(t *testing.T) {
+	const size, scenes = 4 << 20, 300
+	docs := make([]obj, 0, scenes)
+	for i := range scenes {
+		docs = append(docs, scene(fmt.Sprintf("s%03d", i), "S", "maps/a.png", fvtt.OwnershipObserver))
+	}
+	w := readWorld(t, append(docFiles(t, docs...), file{"maps/a.png", bigPNG(size)})...)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	b, _, err := foundry.Convert(w, foundry.Options{})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 128 {
+		t.Errorf("allocated %d MiB for %d scenes sharing a %d MiB image", got, scenes, size>>20)
+	}
+	if len(b.Campaign.Maps) != foundry.MaxMaps {
+		t.Errorf("%d maps", len(b.Campaign.Maps))
+	}
+}
+
+// TestMapCapComesBeforeImages: once the Maps are all taken, no further scene
+// has its picture looked at.
+func TestMapCapComesBeforeImages(t *testing.T) {
+	t.Parallel()
+	docs := []obj{
+		scene("p1", "Pinned 1", "maps/p1.png", fvtt.OwnershipObserver, note("n", "", "Here", 2000, 2000)),
+		scene("p2", "Pinned 2", "", fvtt.OwnershipObserver, note("n", "", "Here", 2000, 2000)),
+	}
+	files := []file{{"maps/p1.png", pngBytes}}
+	for i := range 50 {
+		src := fmt.Sprintf("maps/plain%02d.png", i)
+		// In front of the pinned scenes in the world's order: the rank
+		// decides, not the position.
+		docs = append([]obj{scene(fmt.Sprintf("a%02d", i), "Plain", src, fvtt.OwnershipObserver)}, docs...)
+		files = append(files, file{src, pngBytes})
+	}
+	w := readWorld(t, append(docFiles(t, docs...), files...)...)
+
+	b, notices, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 2, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBundle(t, b, notices)
+	if work.ImageLookups != 1 {
+		t.Errorf("%d lookups; want 1, the one kept scene that names a picture", work.ImageLookups)
+	}
+	if len(b.Campaign.Maps) != 2 || noticeCount(notices, "foundry_scenes_skipped") != 50 {
+		t.Errorf("%d maps, %d scenes skipped; want 2 and 50", len(b.Campaign.Maps), noticeCount(notices, "foundry_scenes_skipped"))
+	}
+
+	// With room left, scenes without Pins are looked at until it is filled.
+	b, _, work, err = foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 5, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.ImageLookups != 4 || len(b.Campaign.Maps) != 5 {
+		t.Errorf("%d lookups, %d maps; want 4 and 5", work.ImageLookups, len(b.Campaign.Maps))
+	}
+}
+
+// TestImageLookupsAreCapped: scenes that each name a different missing file
+// cannot make the converter ask without end.
+func TestImageLookupsAreCapped(t *testing.T) {
+	t.Parallel()
+	w := &fvtt.World{Journals: []fvtt.Journal{textJournal("j", "J", "<p>x</p>")}}
+	for i := range foundry.MaxImageLookups + 500 {
+		s := sceneOf(fmt.Sprintf("s%05d", i))
+		s.Levels = []fvtt.Level{{Src: fmt.Sprintf("maps/%d.png", i)}}
+		w.Scenes = append(w.Scenes, s)
+	}
+	b, notices, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 200, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.ImageLookups != foundry.MaxImageLookups {
+		t.Errorf("%d lookups, want the cap of %d", work.ImageLookups, foundry.MaxImageLookups)
+	}
+	if len(b.Campaign.Maps) != 0 || noticeCount(notices, "foundry_scenes_skipped") != len(w.Scenes) {
+		t.Errorf("%d maps, %d skipped", len(b.Campaign.Maps), noticeCount(notices, "foundry_scenes_skipped"))
+	}
+}
+
+// TestSameImageTwice: two Maps showing one file both get it, from one lookup,
+// and each is charged to the budget.
+func TestSameImageTwice(t *testing.T) {
+	t.Parallel()
+	img := bigPNG(100)
+	w := readWorld(t, append(docFiles(t,
+		scene("a", "A", "maps/a.png", fvtt.OwnershipObserver),
+		scene("b", "B", "maps/a.png", fvtt.OwnershipObserver),
+		scene("c", "C", "maps/a.png", fvtt.OwnershipObserver),
+	), file{"maps/a.png", img})...)
+	b, notices, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 200, 250)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBundle(t, b, notices)
+	if work.ImageLookups != 1 {
+		t.Errorf("%d lookups", work.ImageLookups)
+	}
+	if findMap(t, b, "s:a").ImageBase64 == "" || findMap(t, b, "s:b").ImageBase64 == "" || findMap(t, b, "s:c").ImageBase64 != "" {
+		t.Errorf("want the image on a and b, and c over budget")
+	}
+	if noticeCount(notices, "foundry_images_over_budget") != 1 {
+		t.Errorf("notices = %+v", notices)
+	}
+}
+
+func TestConvertStopsWhenTheRequestIsGone(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, work, err := foundry.ConvertCounting(ctx, richWorld(t), foundry.Options{}, 2000, 200, 1<<20)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if work.ImageLookups != 0 || work.Conversions != 0 {
+		t.Errorf("did %+v after the request was gone", work)
+	}
+}
+
+// TestTextsAreConvertedOnce: finding out which documents have text does not
+// double the work. Only a text with an unlabelled link to a document of the
+// world is converted a second time, once the names are decided.
+func TestTextsAreConvertedOnce(t *testing.T) {
+	t.Parallel()
+	w := &fvtt.World{}
+	for i := range 20 {
+		w.Journals = append(w.Journals, textJournal(fmt.Sprintf("j%02d", i), fmt.Sprintf("J%02d", i),
+			`<p>Text `+fmt.Sprint(i)+` with @UUID[JournalEntry.j00]{a label} and @UUID[JournalEntry.nowhere].</p>`))
+	}
+	_, _, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 200, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.Conversions != 20 {
+		t.Errorf("%d conversions for 20 texts", work.Conversions)
+	}
+	w.Journals[3].Pages[0].HTML = `<p>See @UUID[JournalEntry.j00].</p><section class="secret">And @UUID[JournalEntry.j01].</section>`
+	b, _, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 200, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.Conversions != 21 {
+		t.Errorf("%d conversions, want 21: one text names another document", work.Conversions)
+	}
+	if n := findNode(t, b, "j:j03"); n.Body != "See J00." {
+		t.Errorf("body = %q", n.Body)
+	}
+}
+
+// edgeSet lists the edges as "from>to".
+func edgeSet(b *bundle.Bundle) []string {
+	var out []string
+	for _, e := range b.Campaign.Edges {
+		out = append(out, e.From+">"+e.To)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// TestSecretLinksMakeNoPublicEdges: an Edge has no privacy of its own, so a
+// link that only GM-only text holds must not connect an entry players can
+// see. The GM's own (private) entries keep every connection.
+func TestSecretLinksMakeNoPublicEdges(t *testing.T) {
+	t.Parallel()
+	const hand, cult, ally = "hhhhhhhhhhhhhhhh", "cccccccccccccccc", "aaaaaaaaaaaaaaaa"
+	to := func(id string) string { return `@UUID[JournalEntry.` + id + `]{them}` }
+	secret := func(inner string) string { return `<section class="secret"><p>` + inner + `</p></section>` }
+	targets := []fvtt.Journal{
+		textJournal(hand, "Black Hand", "<p>Thieves.</p>"),
+		textJournal(cult, "Cult", "<p>Cultists.</p>"),
+		textJournal(ally, "Ally", "<p>Friends.</p>"),
+	}
+	journalWith := func(own fvtt.Ownership, pages ...fvtt.Page) fvtt.Journal {
+		return fvtt.Journal{ID: "mayor", Name: "Mayor", Ownership: own, Pages: pages}
+	}
+	hiddenPage := fvtt.Page{ID: "p2", Name: "GM", Type: "text", Ownership: nobody, HTML: "<p>Pays " + to(cult) + ".</p>"}
+	limitedPage := hiddenPage
+	limitedPage.Ownership = limited
+	publicPage := fvtt.Page{ID: "p1", Name: "Public", Type: "text", HTML: "<p>Kind man, friend of " + to(ally) + ".</p>" + secret("Secretly leads "+to(hand))}
+	mdPage := fvtt.Page{ID: "p1", Name: "Public", Type: "text", Markdown: "Kind man, friend of " + to(ally) + ".\n\n" + secret("Secretly leads "+to(hand))}
+	actorWith := func(own fvtt.Ownership, details map[string]any) fvtt.Actor {
+		return fvtt.Actor{ID: "mayor", Name: "Mayor", Type: "npc", Ownership: own, System: map[string]any{"details": details}}
+	}
+	dnd := map[string]any{"biography": map[string]any{
+		"public": "<p>Kind man, friend of " + to(ally) + ".</p>" + secret("Leads "+to(hand)),
+		"value":  "<p>Pays " + to(cult) + ".</p>",
+	}}
+	pf2e := map[string]any{
+		"publicNotes":  "<p>Kind man, friend of " + to(ally) + ".</p>",
+		"privateNotes": "<p>Pays " + to(cult) + " and leads " + to(hand) + ".</p>",
+	}
+	all := []string{"j:" + ally + ">%s", "j:" + cult + ">%s", "j:" + hand + ">%s"}
+	onlyAlly := all[:1]
+
+	for name, tc := range map[string]struct {
+		journal *fvtt.Journal
+		actor   *fvtt.Actor
+		open    bool
+		want    []string
+		// gm is text that must be in the GM notes and nowhere players read.
+		gm []string
+	}{
+		"secret block":              {journal: new(journalWith(observer, publicPage)), want: onlyAlly, gm: []string{"Secretly leads"}},
+		"secret block, open mode":   {journal: new(journalWith(observer, publicPage)), open: true, want: onlyAlly, gm: []string{"Secretly leads"}},
+		"secret in a markdown page": {journal: new(journalWith(observer, mdPage)), want: onlyAlly, gm: []string{"Secretly leads"}},
+		"hidden page":               {journal: new(journalWith(observer, publicPage, hiddenPage)), want: onlyAlly, gm: []string{"Secretly leads", "Pays"}},
+		"limited page":              {journal: new(journalWith(observer, publicPage, limitedPage)), want: onlyAlly, gm: []string{"Secretly leads", "Pays"}},
+		// In open mode a hidden page is public text like any other.
+		"hidden page, open mode": {journal: new(journalWith(observer, publicPage, hiddenPage)), open: true, want: all[:2], gm: []string{"Secretly leads"}},
+		"private journal":        {journal: new(journalWith(nobody, publicPage, hiddenPage)), want: all},
+		"dnd5e biography":        {actor: new(actorWith(limited, dnd)), want: onlyAlly, gm: []string{"Leads", "Pays"}},
+		"dnd5e, open mode":       {actor: new(actorWith(limited, dnd)), open: true, want: onlyAlly, gm: []string{"Leads", "Pays"}},
+		"pf2e private notes":     {actor: new(actorWith(limited, pf2e)), want: onlyAlly, gm: []string{"Pays"}},
+		"private actor":          {actor: new(actorWith(nobody, pf2e)), want: all},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := &fvtt.World{Journals: slices.Clone(targets)}
+			ref := "j:mayor"
+			if tc.journal != nil {
+				w.Journals = append(w.Journals, *tc.journal)
+			} else {
+				w.Actors, ref = []fvtt.Actor{*tc.actor}, "a:mayor"
+			}
+			opts := foundry.Options{}
+			if tc.open {
+				opts.Visibility = foundry.VisibilityOpen
+			}
+			b, _ := mustConvert(t, w, opts)
+			var want []string
+			for _, f := range tc.want {
+				want = append(want, fmt.Sprintf(f, ref))
+			}
+			if got := edgeSet(b); !slices.Equal(got, want) {
+				t.Errorf("edges = %v\n   want %v", got, want)
+			}
+			n := findNode(t, b, ref)
+			var notes strings.Builder
+			for _, a := range n.Aspects {
+				if !a.GMPrivate {
+					t.Errorf("public aspect %+v", a)
+				}
+				notes.WriteString(a.Value + "\n")
+			}
+			for _, frag := range tc.gm {
+				if strings.Contains(n.Body, frag) || !strings.Contains(notes.String(), frag) {
+					t.Errorf("%q must be in the GM notes only; body %q, notes %q", frag, n.Body, notes.String())
+				}
+			}
+		})
+	}
+
+	// A link that is in the public text as well counts, wherever the secret
+	// copy of it stands.
+	for _, html := range []string{
+		secret("Leads "+to(hand)) + "<p>Fears " + to(hand) + ".</p>",
+		"<p>Fears " + to(hand) + ".</p>" + secret("Leads "+to(hand)),
+	} {
+		w := &fvtt.World{Journals: append(slices.Clone(targets), textJournal("mayor", "Mayor", html))}
+		b, _ := mustConvert(t, w, foundry.Options{})
+		if got := edgeSet(b); !slices.Equal(got, []string{"j:" + hand + ">j:mayor"}) {
+			t.Errorf("%s: edges = %v", html, got)
+		}
+	}
+}
+
+// TestUnlabelledLinkNames: an unlabelled link shows its target's name in text
+// players read only when the target is an imported entry they may see.
+func TestUnlabelledLinkNames(t *testing.T) {
+	t.Parallel()
+	link := func(kind, id string) string { return "@UUID[" + kind + "." + id + "]" }
+	body := "<p>" + strings.Join([]string{
+		"pub:" + link("JournalEntry", "pub"),
+		"vault:" + link("JournalEntry", "vault"),
+		"blank:" + link("JournalEntry", "blank"),
+		"pinned:" + link("JournalEntry", "pinned"),
+		"friend:" + link("Actor", "friend"),
+		"spy:" + link("Actor", "spy"),
+		"hero:" + link("Actor", "hero"),
+		"statblock:" + link("Actor", "statblock"),
+		"cart:" + link("Actor", "cart"),
+		"square:" + link("Scene", "square"),
+		"ambush:" + link("Scene", "ambush"),
+		"nomap:" + link("Scene", "nomap"),
+		"labelled:" + "@UUID[JournalEntry.vault]{the old vault}",
+		"legacy:" + "@JournalEntry[Vault of Azar]",
+		"gone:" + link("JournalEntry", "gone"),
+	}, " ") + "</p>"
+	secret := `<section class="secret"><p>` + "vault:" + link("JournalEntry", "vault") + " ambush:" + link("Scene", "ambush") + `</p></section>`
+	bio := func(html string) map[string]any { return map[string]any{"bio": html} }
+	at := fvtt.Note{ID: "n", Text: "Spot", X: 2000, Y: 2000}
+
+	world := func() *fvtt.World {
+		vault := textJournal("vault", "Vault of Azar", "<p>Gold.</p>")
+		vault.Ownership = nobody
+		ambush := sceneOf("ambush", at)
+		ambush.Name, ambush.Ownership = "Ambush: bandits betray party", nobody
+		square := sceneOf("square", at, fvtt.Note{ID: "n2", EntryID: "pinned", X: 2500, Y: 2000})
+		square.Name = "Market Square"
+		nomap := sceneOf("nomap") // no pin, no picture: not a Map
+		nomap.Name = "Unused Scene"
+		return &fvtt.World{
+			Journals: []fvtt.Journal{
+				textJournal("pub", "Public Notice", "<p>Hear ye.</p>"),
+				vault,
+				{ID: "blank", Name: "Blank Page", Ownership: observer},
+				{ID: "pinned", Name: "Pinned Place", Ownership: observer},
+			},
+			Actors: []fvtt.Actor{
+				{ID: "friend", Name: "Friendly Smith", Type: "npc", Ownership: limited, System: bio("<p>Smith.</p>")},
+				{ID: "spy", Name: "Zhentarim Spy", Type: "npc", Ownership: nobody, System: bio("<p>Spy.</p>")},
+				{ID: "hero", Name: "Akra", Type: "character", Ownership: nobody, System: bio("<p>Cleric.</p>")},
+				{ID: "statblock", Name: "Gray Ooze", Type: "npc", Ownership: limited},
+				{ID: "cart", Name: "Supply Cart", Type: "vehicle", Ownership: observer, System: bio("<p>Wheels.</p>")},
+			},
+			Scenes: []fvtt.Scene{square, ambush, nomap},
+		}
+	}
+	shown := map[string]string{
+		"pub": "Public Notice", "pinned": "Pinned Place", "friend": "Friendly Smith", "hero": "Akra", "square": "Market Square",
+	}
+	withheld := map[string]string{
+		"vault": "Vault of Azar", "blank": "Blank Page", "spy": "Zhentarim Spy", "statblock": "Gray Ooze",
+		"cart": "Supply Cart", "ambush": "Ambush: bandits betray party", "nomap": "Unused Scene",
+	}
+	checkPublic := func(t *testing.T, where, got string) {
+		t.Helper()
+		for key, name := range shown {
+			if !strings.Contains(got, key+":"+name) {
+				t.Errorf("%s: %q lacks %s:%s", where, got, key, name)
+			}
+		}
+		for key, name := range withheld {
+			if !strings.Contains(got, key+":(link)") {
+				t.Errorf("%s: %q does not fall back for %s (%s)", where, got, key, name)
+			}
+		}
+		// What the GM typed stays: a label, a name written out, a dead link.
+		for _, frag := range []string{"labelled:the old vault", "legacy:Vault of Azar", "gone:(link)"} {
+			if !strings.Contains(got, frag) {
+				t.Errorf("%s: %q lacks %q", where, got, frag)
+			}
+		}
+	}
+
+	t.Run("public journal", func(t *testing.T) {
+		t.Parallel()
+		w := world()
+		w.Journals = append(w.Journals, textJournal("town", "Town", body+secret))
+		b, _ := mustConvert(t, w, foundry.Options{})
+		n := findNode(t, b, "j:town")
+		checkPublic(t, "body", n.Body)
+		// The secret block is the GM's: it reads as the GM wrote it.
+		notes, ok := aspect(n, "GM notes")
+		if !ok || notes.Value != "vault:Vault of Azar ambush:Ambush: bandits betray party" {
+			t.Errorf("GM notes = %+v", notes)
+		}
+	})
+	t.Run("public actor", func(t *testing.T) {
+		t.Parallel()
+		w := world()
+		w.Actors = append(w.Actors, fvtt.Actor{ID: "town", Name: "Town Crier", Type: "npc", Ownership: limited, System: map[string]any{
+			"details": map[string]any{"publicNotes": body, "privateNotes": "<p>spy:" + link("Actor", "spy") + "</p>"},
+		}})
+		b, _ := mustConvert(t, w, foundry.Options{})
+		n := findNode(t, b, "a:town")
+		checkPublic(t, "body", n.Body)
+		if notes, _ := aspect(n, "GM notes"); notes.Value != "spy:Zhentarim Spy" {
+			t.Errorf("GM notes = %+v", notes)
+		}
+	})
+	t.Run("private journal", func(t *testing.T) {
+		t.Parallel()
+		w := world()
+		j := textJournal("town", "Town", body)
+		j.Ownership = nobody
+		w.Journals = append(w.Journals, j)
+		b, _ := mustConvert(t, w, foundry.Options{})
+		got := findNode(t, b, "j:town").Body
+		for key, name := range withheld {
+			if !strings.Contains(got, key+":"+name) {
+				t.Errorf("a GM-private body %q lacks %s:%s", got, key, name)
+			}
+		}
+	})
+	t.Run("hidden page", func(t *testing.T) {
+		t.Parallel()
+		w := world()
+		j := textJournal("town", "Town", "<p>Welcome.</p>")
+		j.Pages = append(j.Pages, fvtt.Page{ID: "gm", Name: "GM", Type: "text", Ownership: nobody, HTML: "<p>vault:" + link("JournalEntry", "vault") + "</p>"})
+		w.Journals = append(w.Journals, j)
+		b, _ := mustConvert(t, w, foundry.Options{})
+		n := findNode(t, b, "j:town")
+		if notes, _ := aspect(n, "GM notes"); !strings.Contains(notes.Value, "vault:Vault of Azar") || strings.Contains(n.Body, "Azar") {
+			t.Errorf("body %q, GM notes %+v", n.Body, notes)
+		}
+	})
+	t.Run("open mode", func(t *testing.T) {
+		t.Parallel()
+		w := world()
+		w.Journals = append(w.Journals, textJournal("town", "Town", body))
+		b, _ := mustConvert(t, w, foundry.Options{Visibility: foundry.VisibilityOpen})
+		got := findNode(t, b, "j:town").Body
+		// Nothing is private; what is not imported still has no name to show.
+		for _, frag := range []string{"vault:Vault of Azar", "spy:Zhentarim Spy", "ambush:Ambush: bandits betray party", "blank:(link)", "statblock:(link)", "cart:(link)", "nomap:(link)"} {
+			if !strings.Contains(got, frag) {
+				t.Errorf("open mode: %q lacks %q", got, frag)
+			}
+		}
+	})
+}
+
+// TestPinPaddingMatchesFoundry pins the padding to Foundry's own arithmetic,
+// `Math.ceil((padding * size) * (1 / grid)) * grid`. Written with a division
+// it is one grid square short for some sizes, this one among them: 525
+// instead of 600, which put the centre of the scene at 0.5357.
+func TestPinPaddingMatchesFoundry(t *testing.T) {
+	t.Parallel()
+	s := fvtt.Scene{
+		ID: "s", Name: "S", Width: 2100, Height: 2100, Padding: 0.25, GridType: 1, GridSize: 75, Ownership: observer,
+		Notes: []fvtt.Note{
+			{ID: "centre", Text: "Centre", X: 1650, Y: 1650},
+			{ID: "corner", Text: "Corner", X: 2700, Y: 2700},
+		},
+	}
+	b, notices := mustConvert(t, &fvtt.World{Scenes: []fvtt.Scene{s}}, foundry.Options{})
+	want := []bundle.Pin{{NodeID: "p:s:centre", X: 0.5, Y: 0.5}, {NodeID: "p:s:corner", X: 1, Y: 1}}
+	if got := findMap(t, b, "s:s").Pins; !slices.Equal(got, want) {
+		t.Errorf("pins = %+v\n  want %+v", got, want)
+	}
+	if len(notices) != 0 {
+		t.Errorf("notices = %+v", notices)
+	}
+}
+
+// TestEmptyJournalOfSkippedScene: a journal without text is imported for the
+// Pin or the Map that points at it, and for nothing else.
+func TestEmptyJournalOfSkippedScene(t *testing.T) {
+	t.Parallel()
+	blank := func(id string) fvtt.Journal { return fvtt.Journal{ID: id, Name: "Empty " + id, Ownership: observer} }
+	inPadding := fvtt.Note{ID: "n", EntryID: "j1", X: 5, Y: 5}
+	onMap := fvtt.Note{ID: "n", EntryID: "j1", X: 2000, Y: 2000}
+
+	t.Run("scene skipped", func(t *testing.T) {
+		t.Parallel()
+		s := sceneOf("s1", inPadding)
+		s.Journal = "j1"
+		w := &fvtt.World{Journals: []fvtt.Journal{blank("j1"), textJournal("j2", "Other", "<p>x</p>")}, Scenes: []fvtt.Scene{s}}
+		b, notices := mustConvert(t, w, foundry.Options{})
+		if got := nodeRefs(b); !slices.Equal(got, []string{"j:j2"}) {
+			t.Errorf("nodes = %v; the blank journal of a skipped scene was imported", got)
+		}
+		want := []bundle.Notice{{Code: "foundry_journals_empty", Count: 1}, {Code: "foundry_scenes_skipped", Count: 1}}
+		if !slices.Equal(notices, want) {
+			t.Errorf("notices = %+v, want %+v", notices, want)
+		}
+	})
+	t.Run("scene cut by the map cap", func(t *testing.T) {
+		t.Parallel()
+		first := sceneOf("a", fvtt.Note{ID: "n", Text: "Spot", X: 2000, Y: 2000})
+		second := sceneOf("b", onMap)
+		second.Journal = "j3"
+		w := &fvtt.World{Journals: []fvtt.Journal{blank("j1"), blank("j3")}, Scenes: []fvtt.Scene{first, second}}
+		b, notices, err := foundry.ConvertWithLimits(w, foundry.Options{}, 2000, 1, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkBundle(t, b, notices)
+		if got := nodeRefs(b); !slices.Equal(got, []string{"p:a:n"}) {
+			t.Errorf("nodes = %v", got)
+		}
+		if noticeCount(notices, "foundry_journals_empty") != 2 || noticeCount(notices, "foundry_scenes_skipped") != 1 {
+			t.Errorf("notices = %+v", notices)
+		}
+	})
+	t.Run("off-map note of a kept scene", func(t *testing.T) {
+		t.Parallel()
+		s := sceneOf("s1", inPadding, fvtt.Note{ID: "n2", Text: "Spot", X: 2000, Y: 2000})
+		w := &fvtt.World{Journals: []fvtt.Journal{blank("j1")}, Scenes: []fvtt.Scene{s}}
+		b, notices := mustConvert(t, w, foundry.Options{})
+		if hasNode(b, "j:j1") || noticeCount(notices, "foundry_journals_empty") != 1 {
+			t.Errorf("nodes = %v, notices = %+v; a Note that is not placed needs no entry", nodeRefs(b), notices)
+		}
+	})
+	t.Run("kept", func(t *testing.T) {
+		t.Parallel()
+		// Still imported: pinned, and anchored by a scene kept for its Pin.
+		s := sceneOf("s1", onMap)
+		s.Journal = "j3"
+		w := &fvtt.World{Journals: []fvtt.Journal{blank("j1"), blank("j3")}, Scenes: []fvtt.Scene{s}}
+		b, notices := mustConvert(t, w, foundry.Options{})
+		if got := nodeRefs(b); !slices.Equal(got, []string{"j:j1", "j:j3"}) {
+			t.Errorf("nodes = %v", got)
+		}
+		if findNode(t, b, "j:j3").Type != "location" || findMap(t, b, "s:s1").AnchorNodeID != "j:j3" || len(notices) != 0 {
+			t.Errorf("anchor = %+v, notices = %+v", findNode(t, b, "j:j3"), notices)
+		}
+	})
+}
+
+// TestMarkdownPageSecrets: a Markdown-format page can hold a secret block as
+// raw HTML. It is a GM note like any other, never part of the body.
+func TestMarkdownPageSecrets(t *testing.T) {
+	t.Parallel()
+	md := "# The butler\n\nServes **tea**.\n\n" +
+		"<section class=\"secret\">\nThe butler did it. @UUID[Actor.bob]{Bob} knows.\n</section>\n\n" +
+		"<section class=\"secret revealed\">\nEveryone suspects him.\n</section>\n"
+	for _, vis := range []foundry.Visibility{foundry.VisibilityFoundry, foundry.VisibilityOpen} {
+		j := fvtt.Journal{ID: "j", Name: "Butler", Ownership: observer, Pages: []fvtt.Page{
+			// Foundry keeps the rendered HTML beside the Markdown; the
+			// Markdown is the source.
+			{ID: "p", Name: "Butler", Type: "text", Markdown: md, HTML: "<h1>The butler</h1><p>stale</p>"},
+		}}
+		b, _ := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}}, foundry.Options{Visibility: vis})
+		n := findNode(t, b, "j:j")
+		if n.GMPrivate {
+			t.Fatalf("%s: the entry is private; the test would prove nothing", vis)
+		}
+		if strings.Contains(n.Body, "did it") || strings.Contains(n.Body, "Bob") || strings.Contains(n.Body, "section") {
+			t.Errorf("%s: secret in the body: %q", vis, n.Body)
+		}
+		if !strings.Contains(n.Body, "Serves **tea**.") || !strings.Contains(n.Body, "Everyone suspects him.") || strings.Contains(n.Body, "stale") {
+			t.Errorf("%s: body = %q", vis, n.Body)
+		}
+		notes, ok := aspect(n, "GM notes")
+		if !ok || !notes.GMPrivate || notes.Value != "The butler did it. Bob knows." || len(n.Aspects) != 1 {
+			t.Errorf("%s: aspects = %+v", vis, n.Aspects)
+		}
+	}
+}
+
+// TestPrivacyBoundaries pins the ownership thresholds a mutation could move
+// without any other test noticing.
+func TestPrivacyBoundaries(t *testing.T) {
+	t.Parallel()
+
+	t.Run("levels of a private scene are private", func(t *testing.T) {
+		t.Parallel()
+		for own, want := range map[int]bool{fvtt.OwnershipNone: true, fvtt.OwnershipLimited: true, fvtt.OwnershipObserver: false} {
+			s := levelScene("keep", "maps/ground.webp", "maps/upper.webp", "maps/roof.webp")
+			s["ownership"] = obj{"default": own}
+			files := append(docFiles(t, s),
+				file{"maps/ground.webp", webpBytes}, file{"maps/upper.webp", webpBytes}, file{"maps/roof.webp", webpBytes})
+			b, _ := mustConvert(t, readWorld(t, files...), foundry.Options{})
+			if len(b.Campaign.Maps) != 3 {
+				t.Fatalf("ownership %d: %d maps, want the scene and two levels", own, len(b.Campaign.Maps))
+			}
+			for _, m := range b.Campaign.Maps {
+				if m.GMPrivate != want {
+					t.Errorf("ownership %d: map %q private = %v, want %v", own, m.ID, m.GMPrivate, want)
+				}
+			}
+			// In open mode nothing is private, levels included.
+			b, _ = mustConvert(t, readWorld(t, files...), foundry.Options{Visibility: foundry.VisibilityOpen})
+			for _, m := range b.Campaign.Maps {
+				if m.GMPrivate {
+					t.Errorf("open mode: map %q is private", m.ID)
+				}
+			}
+		}
+	})
+
+	t.Run("a scene players see only limited is private", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			own  fvtt.Ownership
+			want bool
+		}{
+			{fvtt.Ownership{}, true}, {nobody, true}, {limited, true}, {observer, false},
+			{fvtt.Ownership{Known: true, Default: fvtt.OwnershipOwner}, false},
+		} {
+			// A Pin keeps the scene, and its free-text entry follows the Map.
+			s := sceneOf("s", fvtt.Note{ID: "n", Text: "Hideout", X: 2000, Y: 2000})
+			s.Ownership = tc.own
+			b, _ := mustConvert(t, &fvtt.World{Scenes: []fvtt.Scene{s}}, foundry.Options{})
+			if m := findMap(t, b, "s:s"); m.GMPrivate != tc.want || findNode(t, b, "p:s:n").GMPrivate != tc.want {
+				t.Errorf("%+v: map private = %v, entry private = %v, want %v", tc.own, m.GMPrivate, findNode(t, b, "p:s:n").GMPrivate, tc.want)
+			}
+		}
+	})
+
+	t.Run("a page players see only limited is a GM note", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			own    fvtt.Ownership
+			hidden bool
+		}{
+			{nobody, true}, {limited, true}, {observer, false},
+			{fvtt.Ownership{Known: true, Default: fvtt.OwnershipInherit}, false}, {fvtt.Ownership{}, false},
+		} {
+			j := textJournal("j", "J", "<p>Common knowledge.</p>")
+			j.Pages = append(j.Pages, fvtt.Page{ID: "p2", Name: "Behind the scenes", Type: "text", HTML: "<p>The mayor is a coward.</p>", Ownership: tc.own})
+			b, _ := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}}, foundry.Options{})
+			n := findNode(t, b, "j:j")
+			notes, _ := aspect(n, "GM notes")
+			inBody, inNotes := strings.Contains(n.Body, "coward"), strings.Contains(notes.Value, "coward")
+			if n.GMPrivate || inBody == tc.hidden || inNotes != tc.hidden || !strings.Contains(n.Body, "Common knowledge.") {
+				t.Errorf("%+v: body %q, GM notes %q", tc.own, n.Body, notes.Value)
+			}
+		}
+	})
+}
+
+// TestSceneWithoutPictureOrPin: a scene that is no Map is counted as skipped,
+// once, whatever its picture turned out to be.
+func TestSceneWithoutPictureOrPin(t *testing.T) {
+	t.Parallel()
+	w := readWorld(t, append(docFiles(t,
+		journal(idMill, "Mill", fvtt.OwnershipObserver, page("p", "Mill", "<p>x</p>")),
+		scene("video", "Video", "maps/v.png", fvtt.OwnershipObserver),
+		scene("gone", "Gone", "maps/gone.png", fvtt.OwnershipObserver),
+		scene("none", "None", "", fvtt.OwnershipObserver),
+	), file{"maps/v.png", webmBytes})...)
+	b, notices := mustConvert(t, w, foundry.Options{})
+	// A scene that is no Map says so once, and not again as a missing or an
+	// unsupported image.
+	if len(b.Campaign.Maps) != 0 || !slices.Equal(notices, []bundle.Notice{{Code: "foundry_scenes_skipped", Count: 3}}) {
+		t.Errorf("maps = %d, notices = %+v", len(b.Campaign.Maps), notices)
+	}
+	if !bytes.Contains(checkBundle(t, b, notices), []byte(`"j:`+idMill+`"`)) {
+		t.Error("the journal is gone")
+	}
+}
+
+// TestLongTexts: a text too long to convert whole. Before, a 15 MiB page of
+// dense markup cost two gigabytes of parse tree.
+func TestLongTexts(t *testing.T) {
+	blob := strings.Repeat("iVBORw0KGgoAAAANSUhEUgAA", (2<<20)/24)
+	para := "<p>The quick brown fox jumps over the lazy dog.</p>"
+	long := strings.Repeat(para, (3<<20)/len(para))
+
+	t.Run("a pasted picture costs no text", func(t *testing.T) {
+		t.Parallel()
+		j := textJournal("j", "J", `<p><img src="data:image/png;base64,`+blob+`" alt="Map"></p><p>The text after it.</p>`)
+		b, notices := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}}, foundry.Options{})
+		if n := findNode(t, b, "j:j"); n.Body != "Map\n\nThe text after it." || len(notices) != 0 {
+			t.Errorf("body = %q, notices = %+v", n.Body, notices)
+		}
+	})
+	t.Run("a long text is cut and says so", func(t *testing.T) {
+		t.Parallel()
+		// 3 MiB of secret text behind a short public page: under the body
+		// cap, so only the source limit can be what cuts it.
+		j := textJournal("j", "J", `<p>Public.</p><section class="secret">`+long+`</section><p>Never reached.</p>`)
+		a := fvtt.Actor{ID: "a", Name: "A", Type: "npc", Ownership: limited, System: map[string]any{"bio": "<p>Short.</p>"}}
+		b, notices := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}, Actors: []fvtt.Actor{a}}, foundry.Options{})
+		n := findNode(t, b, "j:j")
+		if n.Body != "Public." {
+			t.Errorf("body = %q; what follows a cut inside a secret block must not come out as public text", n.Body)
+		}
+		if len(n.Aspects) == 0 || !n.Aspects[0].GMPrivate || !strings.HasPrefix(n.Aspects[0].Value, "The quick brown fox") {
+			t.Errorf("aspects = %d", len(n.Aspects))
+		}
+		// One document was cut, the actor was not.
+		if got := noticeCount(notices, "foundry_text_truncated"); got != 1 {
+			t.Errorf("text truncated = %d, want 1", got)
+		}
+	})
+	t.Run("a markdown page likewise", func(t *testing.T) {
+		t.Parallel()
+		j := fvtt.Journal{ID: "j", Name: "J", Ownership: observer, Pages: []fvtt.Page{{
+			ID: "p", Name: "P", Type: "text",
+			Markdown: "Public.\n\n<section class=\"secret\">\n" + strings.Repeat("The quick brown fox.\n\n", (3<<20)/22) + "</section>\n\nNever reached.",
+		}}}
+		b, notices := mustConvert(t, &fvtt.World{Journals: []fvtt.Journal{j}}, foundry.Options{})
+		if n := findNode(t, b, "j:j"); n.Body != "Public." || noticeCount(notices, "foundry_text_truncated") != 1 {
+			t.Errorf("body = %q, notices = %+v", n.Body, notices)
+		}
+	})
+}
+
+// TestDenseMarkupIsBounded: the memory a page costs to convert does not grow
+// with the page.
+//
+// Not parallel: it reads the process's allocation counter.
+func TestDenseMarkupIsBounded(t *testing.T) {
+	j := textJournal("j", "J", strings.Repeat("a<br>", (12<<20)/5))
+	w := &fvtt.World{Journals: []fvtt.Journal{j}}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	b, notices, err := foundry.Convert(w, foundry.Options{})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Half a megabyte of this markup allocates some 100 MiB on its way
+	// through the converter; all twelve would be 2.5 GiB.
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 400 {
+		t.Errorf("allocated %d MiB converting a 12 MiB page", got)
+	}
+	if n := findNode(t, b, "j:j"); !strings.HasPrefix(n.Body, "a\na\na") || noticeCount(notices, "foundry_text_truncated") != 1 {
+		t.Errorf("body starts %.20q, notices = %+v", n.Body, notices)
+	}
+}

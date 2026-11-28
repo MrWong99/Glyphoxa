@@ -231,9 +231,22 @@ function importSummary(body: ImportResponseBody): ImportSummary {
 // same single slot (503) and the same answer as the bundle import, plus the
 // converter's notices.
 
-// The server's cap on one Foundry upload (internal/foundry MaxUploadBytes). The
-// dialog refuses a larger pick before it uploads; the server enforces it anyway.
-export const FOUNDRY_MAX_UPLOAD_BYTES = 96 * 1024 * 1024;
+// The server's cap on one Foundry upload (internal/foundry MaxUploadBytes). It
+// is a cap on the WHOLE multipart body, not on the files in it, and it is the
+// number the copy names ("64 MB").
+export const FOUNDRY_MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+
+// What the picked files may add up to. The body is the files plus a boundary
+// and headers for every part plus the visibility field; a megabyte is far more
+// than 64 parts need (a few hundred bytes each, even with long names), and it
+// keeps a pick the dialog accepts from being answered with a 413. The dialog
+// refuses a larger pick before it uploads; the server enforces its cap anyway.
+export const FOUNDRY_MAX_PICK_BYTES = FOUNDRY_MAX_UPLOAD_BYTES - 1024 * 1024;
+
+// How many files one upload takes (internal/bundle maxConvertUploads): the
+// server refuses when a 65th file part arrives. A world of loose files beyond
+// that goes up as a zip of its folder, which is one part.
+export const FOUNDRY_MAX_FILES = 64;
 
 // How Foundry's ownership becomes GM-only: "foundry" keeps what players could
 // not read there private; "open" makes everything but secret blocks and GM

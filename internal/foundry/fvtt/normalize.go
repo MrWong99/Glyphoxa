@@ -180,10 +180,10 @@ func page(m map[string]any, id string) Page {
 	return p
 }
 
-func (r *reader) addActor(m map[string]any, file string) error {
+func (r *reader) addActor(m map[string]any, file string) {
 	id, ok := r.identify(m, kindActor, file)
 	if !ok {
-		return nil
+		return
 	}
 	a := Actor{
 		ID:               id,
@@ -201,14 +201,10 @@ func (r *reader) addActor(m map[string]any, file string) error {
 	if system == nil {
 		system = getObj(m, "data")
 	}
-	if system != nil {
-		if _, ok := r.chargeSystem(system, 0); !ok {
-			return ErrTooLarge
-		}
+	if len(system) > 0 {
 		a.System = system
 	}
 	r.world.Actors = append(r.world.Actors, a)
-	return nil
 }
 
 func (r *reader) addFolder(m map[string]any) {

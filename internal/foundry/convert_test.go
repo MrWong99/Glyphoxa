@@ -75,9 +75,11 @@ func TestConvertRichWorld(t *testing.T) {
 		if want := []string{"Sword Coast", "Towns & Villages"}; !slices.Equal(n.Tags, want) {
 			t.Errorf("tags = %q, want %q", n.Tags, want)
 		}
-		// One page is public, so there is no page heading; the unlabelled link
-		// shows its target's name, the legacy one the name it was written with.
-		want := "## The town\n\nA **frontier** town. See Sildar, Sildar and Gundren Rockseeker."
+		// One page is public, so there is no page heading. Sildar's entry is
+		// GM-private, so the unlabelled link does not give its name away (the
+		// labelled one says what the GM wrote); the legacy link shows the name
+		// it was written with.
+		want := "## The town\n\nA **frontier** town. See Sildar, (link) and Gundren Rockseeker."
 		if n.Body != want {
 			t.Errorf("body = %q\n  want %q", n.Body, want)
 		}
@@ -148,10 +150,10 @@ func TestConvertRichWorld(t *testing.T) {
 
 	t.Run("edges", func(t *testing.T) {
 		want := []bundle.Edge{
-			// Phandalin's text: Sildar (twice, once), Gundren by name, Akra in the secret.
+			// Phandalin's text: Sildar (twice, once), Gundren by name. Akra is
+			// named only in the secret block, and Phandalin is public: no edge.
 			{From: "j:" + idSildar, To: "j:" + idPhandalin, Type: "mentioned_in"},
 			{From: "a:" + idGundren, To: "j:" + idPhandalin, Type: "mentioned_in"},
-			{From: "a:" + idAkra, To: "j:" + idPhandalin, Type: "mentioned_in"},
 			// Sildar's text names Phandalin, legacy by name.
 			{From: "j:" + idPhandalin, To: "j:" + idSildar, Type: "mentioned_in"},
 			// Gundren's public biography.
@@ -307,8 +309,19 @@ func TestConvertRefusals(t *testing.T) {
 
 func TestDefaultLimits(t *testing.T) {
 	t.Parallel()
-	if foundry.MaxNodes != 2000 || foundry.MaxMaps != 200 || foundry.MaxImageBytes != 64<<20 {
-		t.Errorf("limits = %d nodes, %d maps, %d image bytes", foundry.MaxNodes, foundry.MaxMaps, foundry.MaxImageBytes)
+	if foundry.MaxNodes != 2000 || foundry.MaxMaps != 200 || foundry.MaxImageBytes != 32<<20 || foundry.MaxImageLookups != 4000 {
+		t.Errorf("limits = %d nodes, %d maps, %d image bytes, %d lookups",
+			foundry.MaxNodes, foundry.MaxMaps, foundry.MaxImageBytes, foundry.MaxImageLookups)
+	}
+	// The mount in cmd/glyphoxa/main.go is built from these two. The field
+	// name is a wire contract with web/src/lib/download.ts, which appends its
+	// files as "export"; the cap is what the memory test in this package is
+	// measured against, and what the web dialog refuses above.
+	if foundry.UploadField != "export" {
+		t.Errorf("UploadField = %q; the web client sends \"export\"", foundry.UploadField)
+	}
+	if foundry.MaxUploadBytes != 64<<20 {
+		t.Errorf("MaxUploadBytes = %d, want 64 MiB", foundry.MaxUploadBytes)
 	}
 }
 
@@ -659,7 +672,10 @@ func TestLinks(t *testing.T) {
 			{ID: "empty", Name: "Empty One"},
 		},
 		Actors: []fvtt.Actor{
-			{ID: x, Name: "Xan", Type: "npc", System: map[string]any{"bio": "<p>Friend of @JournalEntry[ALPHA].</p>"}},
+			{
+				ID: x, Name: "Xan", Type: "npc", Ownership: fvtt.Ownership{Known: true, Default: fvtt.OwnershipLimited},
+				System: map[string]any{"bio": "<p>Friend of @JournalEntry[ALPHA].</p>"},
+			},
 			{ID: "skipped", Name: "Cart", Type: "vehicle"},
 		},
 	}
@@ -668,17 +684,21 @@ func TestLinks(t *testing.T) {
 		{From: "j:" + bb, To: "j:" + a, Type: "mentioned_in"},
 		{From: "j:" + cc, To: "j:" + a, Type: "mentioned_in"},
 		{From: "a:" + x, To: "j:" + a, Type: "mentioned_in"},
-		{From: "j:" + a, To: "j:" + bb, Type: "mentioned_in"}, // from inside a secret
+		// Beta names Alpha only inside a secret block: no edge from that.
 		{From: "j:" + a, To: "a:" + x, Type: "mentioned_in"},
 	}
 	if !slices.Equal(b.Campaign.Edges, want) {
 		t.Errorf("edges = %+v\n   want %+v", b.Campaign.Edges, want)
 	}
 	body := findNode(t, b, "j:"+a).Body
-	for _, frag := range []string{"gamma", "Xan", "Empty One", "cart", "gone"} {
+	for _, frag := range []string{"gamma", "Xan", "cart", "gone"} {
 		if !strings.Contains(body, frag) {
 			t.Errorf("body %q lacks %q", body, frag)
 		}
+	}
+	// A journal that is not imported has no entry whose name could be shown.
+	if strings.Contains(body, "Empty One") {
+		t.Errorf("body %q names a journal that was not imported", body)
 	}
 	if strings.Contains(body, "@") || strings.Contains(body, "UUID") {
 		t.Errorf("enricher syntax left in the body: %q", body)

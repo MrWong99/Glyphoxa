@@ -405,6 +405,11 @@ func checkBundle(t testing.TB, b *bundle.Bundle, notices []bundle.Notice) []byte
 			if len(m.Pins) != 0 || m.ImageBase64 == "" {
 				t.Errorf("child map %q has pins or no image", m.ID)
 			}
+			// A level is part of its scene; a public level of a private
+			// scene would show players a floor of a place they may not see.
+			if m.GMPrivate != maps[m.ParentMapID].GMPrivate {
+				t.Errorf("child map %q: private = %v, its parent's = %v", m.ID, m.GMPrivate, maps[m.ParentMapID].GMPrivate)
+			}
 		}
 		if (m.ImageBase64 == "") != (m.ContentType == "") {
 			t.Errorf("map %q: image and content type disagree", m.ID)
@@ -436,7 +441,7 @@ func checkBundle(t testing.TB, b *bundle.Bundle, notices []bundle.Notice) []byte
 			}
 		}
 	}
-	if imageBytes > 64<<20 {
+	if imageBytes > 32<<20 {
 		t.Errorf("%d image bytes", imageBytes)
 	}
 

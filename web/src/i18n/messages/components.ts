@@ -111,7 +111,9 @@ export const en = {
   "components.foundrySizeMB": "{n} MB",
   "components.foundrySizeKB": "{n} KB",
   "components.foundryOverLimit":
-    "These files are {size} together, and one import takes at most {max}. Leave out large images or videos, or import the world in parts.",
+    "These files are {size} together. One import takes at most {max}, and the upload itself needs a little of that. Leave out large images or videos, or import the world in parts.",
+  "components.foundryTooManyFiles":
+    "One import takes at most {max} files. Zip your world folder and upload the zip, or import the files in batches.",
   "components.foundryVisibilityLabel": "Visibility",
   "components.foundryVisibilityFoundry": "Keep Foundry's visibility",
   "components.foundryVisibilityOpen": "Let NPCs know everything",
@@ -281,6 +283,7 @@ export const de: Record<keyof typeof en, string> = {
     "{n} Teilnehmer-Verknüpfungen konnten nicht zugeordnet werden und wurden entfernt.",
 
   // — Import-Menü + FoundryImportDialog (#289) —
+  // gm_private heißt wie überall „nur für GM“ (knowledge.gmOnlyBadge), ohne Artikel.
   "components.importMenu": "Importieren",
   "components.importMenuBundle": "Kampagnen-Bundle…",
   "components.importMenuFoundry": "Foundry-VTT-Export…",
@@ -304,24 +307,26 @@ export const de: Record<keyof typeof en, string> = {
   "components.foundrySizeMB": "{n} MB",
   "components.foundrySizeKB": "{n} KB",
   "components.foundryOverLimit":
-    "Diese Dateien sind zusammen {size} groß, ein Import fasst höchstens {max}. Lass große Bilder oder Videos weg oder importiere die Welt in Teilen.",
+    "Diese Dateien sind zusammen {size} groß. Ein Import fasst höchstens {max}, und ein wenig davon braucht der Upload selbst. Lass große Bilder oder Videos weg oder importiere die Welt in Teilen.",
+  "components.foundryTooManyFiles":
+    "Ein Import fasst höchstens {max} Dateien. Packe deinen Weltordner in ein Zip und lade es hoch, oder importiere die Dateien in mehreren Durchgängen.",
   "components.foundryVisibilityLabel": "Sichtbarkeit",
   "components.foundryVisibilityFoundry": "Wie in Foundry belassen",
   "components.foundryVisibilityOpen": "NPCs alles wissen lassen",
   "components.foundryVisibilityFoundryHint":
-    "Einträge, die deine Spieler in Foundry nicht lesen konnten, sind nur für den GM und bleiben deinen NPCs verborgen.",
+    "Einträge, die deine Spieler in Foundry nicht lesen konnten, werden zu Einträgen nur für GM und bleiben deinen NPCs verborgen.",
   "components.foundryVisibilityOpenHint":
-    "Alle Einträge sind öffentlich, deine NPCs können also darauf zurückgreifen. Nur geheime Abschnitte und GM-Notizen bleiben nur für den GM.",
+    "Alle Einträge sind öffentlich, deine NPCs können also darauf zurückgreifen. Lediglich geheime Abschnitte und GM-Notizen bleiben nur für GM.",
   "components.foundryImportAction": "Importieren",
   "components.foundryFailedTitle": "Der Foundry-Export konnte nicht importiert werden",
   "components.foundryTooLarge":
-    "Dieser Upload ist zu groß oder entpackt mehr, als ein Import fasst. Lass große Bilder oder Videos weg oder importiere die Welt in Teilen.",
+    "Dieser Upload ist zu groß oder wird entpackt größer, als ein Import fasst. Lass große Bilder oder Videos weg oder importiere die Welt in Teilen.",
   "components.foundryErrorEmpty":
     "In diesen Dateien wurden keine Journaleinträge, Akteure oder Szenen gefunden. Lade ein Zip des Weltordners hoch oder JSON-Dateien aus „Daten exportieren“.",
   "components.foundryErrorTooManyEntries":
     "Dieser Export enthält mehr Einträge, als ein Import fasst (2.000). Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
   "components.foundryErrorBadOption":
-    "Die gewählte Sichtbarkeit wurde nicht verstanden. Lade die Seite neu und versuche es noch einmal.",
+    "Die gewählte Sichtbarkeit konnte nicht verarbeitet werden. Lade die Seite neu und versuche es noch einmal.",
   "components.foundryCountsLabel": "Was importiert wurde",
   "components.foundryCountEntries": "Einträge",
   "components.foundryCountConnections": "Verbindungen",
@@ -341,7 +346,7 @@ export const de: Record<keyof typeof en, string> = {
   "components.foundryNoticeImagesUnsupported":
     "Kartenbilder in einem Format, das sich nicht anzeigen lässt (Video, SVG): {count}. Diese Karten wurden ohne Bild importiert.",
   "components.foundryNoticeImagesOverBudget":
-    "Kartenbilder, die ausgelassen wurden, weil der Import schon so viele trug, wie er fasst: {count}",
+    "Kartenbilder, die ausgelassen wurden, weil das Bildkontingent des Imports ausgeschöpft war: {count}",
   "components.foundryNoticePinsDropped":
     "Kartennotizen, die sich nicht als Pins platzieren ließen: {count}",
   "components.foundryNoticePinsApproximate":

@@ -89,7 +89,7 @@ func TestRealWorld(t *testing.T) {
 			count(a.System)
 		}
 	}
-	t.Logf("system data values kept: %d of a budget of %d", nodes, defaultLimits().systemNodes)
+	t.Logf("system data values kept: %d", nodes)
 	t.Logf("title=%q system=%q core=%q", w.Title, w.System, w.CoreVersion)
 	t.Logf("journals=%d pages=%d actors=%d (with system data %d) scenes=%d levels=%d notes=%d folders=%d ignored=%d",
 		len(w.Journals), pages, len(w.Actors), withSystem, len(w.Scenes), levels, notes, len(w.Folders), w.IgnoredFiles)

@@ -109,8 +109,11 @@ func TestFromHTML(t *testing.T) {
 
 // TestLiteralMarkupNeutralized pins what happens to characters that are plain
 // text in the HTML but markup to the renderer: they stay as typed while they
-// are harmless and are swapped for a lookalike (or get a zero-width space in
-// front, at a block start) only where the renderer would otherwise format them.
+// are harmless. Where the renderer would otherwise format them, an emphasis
+// marker gets an invisible guard behind it that keeps it from opening, a block
+// marker a zero-width space in front; a lookalike replaces the character only
+// where neither helps (inside the converter's own emphasis, backticks,
+// brackets).
 func TestLiteralMarkupNeutralized(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -121,25 +124,25 @@ func TestLiteralMarkupNeutralized(t *testing.T) {
 		{"lone asterisk stays", "<p>2 * 3 = 6</p>", "2 * 3 = 6"},
 		{"spaced asterisks stay", "<p>2 * 3 * 4</p>", "2 * 3 * 4"},
 		{"footnote star stays", "<p>Price* applies</p>", "Price* applies"},
-		{"asterisk pair would be emphasis", "<p>a *b* c</p>", "a *b∗ c"},
-		{"double asterisk pair would be bold", "<p>**a**</p>", "**a∗∗"},
+		{"asterisk pair would be emphasis", "<p>a *b* c</p>", "a *" + feff + "b* c"},
+		{"double asterisk pair would be bold", "<p>**a**</p>", "**" + feff + "a**"},
 		{"snake case stays", "<p>my_var_name and __init__x</p>", "my_var_name and __init__x"},
-		{"underscore pair would be emphasis", "<p>_a_ b</p>", "_aˍ b"},
-		{"dunder would be bold", "<p>__init__</p>", "__init_ˍ"},
+		{"underscore pair would be emphasis", "<p>_a_ b</p>", "_" + feff + "a_ b"},
+		{"dunder would be bold", "<p>__init__</p>", "__init_" + feff + "_"},
 		{"lone backtick stays", "<p>it`s</p>", "it`s"},
 		{"backtick pair would be code", "<p>`a` b</p>", "`aˋ b"},
 		{"tilde stays", "<p>~5 gp, ~~approx</p>", "~5 gp, ~~approx"},
-		{"tilde pairs would strike", "<p>~~a~~</p>", "~~a~∼"},
+		{"tilde pairs would strike", "<p>~~a~~</p>", "~~a~" + feff + "~"},
 		{"brackets stay", "<p>[sic] and a[0]</p>", "[sic] and a[0]"},
 		{"typed link syntax would link", "<p>[a](https://e.com)</p>", "[a］(https://e.com)"},
 		{"bracket in a link label", `<p><a href="http://e.com">a]b</a></p>`, "[a］b](http://e.com)"},
 		{"literal star inside emphasis", "<p><i>a * b</i></p>", "*a ∗ b*"},
-		{"literal star before bold", "<p>*a <b>b</b></p>", "∗a **b**"},
-		{"star in code next to a literal opener", "<p>*a <code>b*c</code></p>", "*a `b∗c`"},
+		{"literal star before bold", "<p>*a <b>b</b></p>", zw + "*" + feff + "a **b**"},
+		{"star in code next to a literal opener", "<p>*a <code>b*c</code></p>", zw + "*" + feff + "a `b*c`"},
 		{"backtick inside code", "<p><code>a`b</code></p>", "`aˋb`"},
 		{"backticks around the edge of code", "<p><code>```x```</code></p>", "`ˋˋˋxˋˋˋ`"},
-		{"heading is one line to the renderer", "<h2>a *b<br>c* d</h2>", "## a *b c∗ d"},
-		{"table cell is one line to the renderer", "<table><tr><td>*a<br>b*</td></tr></table>", "| *a b∗ |\n| --- |"},
+		{"heading is one line to the renderer", "<h2>a *b<br>c* d</h2>", "## a *" + feff + "b c* d"},
+		{"table cell is one line to the renderer", "<table><tr><td>*a<br>b*</td></tr></table>", "| *" + feff + "a b* |\n| --- |"},
 		{"paragraph lines are separate to the renderer", "<p>a *b<br>c* d</p>", "a *b\nc* d"},
 		{"heading marker", "<p># not a heading</p>", zw + "# not a heading"},
 		{"hash without space stays", "<p>#hashtag</p>", "#hashtag"},
@@ -278,12 +281,12 @@ func TestEnrichers(t *testing.T) {
 		{"deferred roll", "<p>Roll [[/r 1d20+5]] or [[/roll 2d6]]{Damage} or [[/gmr 1d4]]</p>", "Roll 1d20+5 or Damage or 1d4", nil},
 		{"immediate roll", "<p>[[1d20]] and [[2d6 + 3]]{sum}</p>", "1d20 and sum", nil},
 		{"roll with a typed formula", "<p>[[/r 1d6[fire]]]</p>", "1d6[fire]", nil},
-		{"system rolls", "<p>[[/check dex]] [[/save ability=con dc=15]] [[/damage 2d6 fire]]{burn} [[/award 50xp]]</p>", "dex con 15 burn 50xp", nil},
+		{"system rolls", "<p>[[/check dex]] [[/save ability=con dc=15]] [[/damage 2d6 fire]]{burn} [[/award 50xp]]</p>", "Dexterity DC 15 Constitution burn 50xp", nil},
 		{"reference", "<p>&amp;Reference[condition=prone] &amp;Reference[blinded]{Blind}</p>", "prone Blind", nil},
-		{"pf2e enrichers", "<p>@Check[type:athletics|dc:15] @Damage[2d6[fire]] @Template[type:cone|distance:30]{30-foot cone} @Localize[PF2E.Some.Key]</p>", "athletics 2d6[fire] 30-foot cone PF2E.Some.Key", nil},
-		{"unknown enricher", "<p>@Foo[bar baz]{Label} @Quux[alpha beta]</p>", "Label alpha", nil},
+		{"pf2e enrichers", "<p>@Check[type:athletics|dc:15] @Damage[2d6[fire]] @Template[type:cone|distance:30]{30-foot cone} @Localize[PF2E.Some.Key]</p>", "DC 15 Athletics 2d6[fire] 30-foot cone Key", nil},
+		{"unknown enricher", "<p>@Foo[bar baz]{Label} @Quux[alpha beta]</p>", "Label alpha beta", nil},
 		{"not an enricher", "<p>mail me @home [1] a@b.c [[unclosed @UUID[unclosed</p>", "mail me @home [1] a@b.c [[unclosed @UUID[unclosed", nil},
-		{"label markup is neutralized like text", "<p>@UUID[Actor." + oid + "]{*Bob*}</p>", "*Bob∗", []Link{{Kind: "Actor", ID: oid}}},
+		{"label markup is neutralized like text", "<p>@UUID[Actor." + oid + "]{*Bob*}</p>", zw + "*" + feff + "Bob*", []Link{{Kind: "Actor", ID: oid}}},
 		{"enricher inside emphasis", "<p><b>@UUID[Actor." + oid + "]{Bob}</b></p>", "**Bob**", []Link{{Kind: "Actor", ID: oid}}},
 		{"enricher in a table cell", "<table><tr><td>@UUID[Actor." + oid + "]{Bob}</td></tr></table>", "| Bob |\n| --- |", []Link{{Kind: "Actor", ID: oid}}},
 		{"enricher untouched in pre", "<pre>@UUID[Actor." + oid + "]{Bob}</pre>", "```\n@UUID[Actor." + oid + "]{Bob}\n```", nil},
@@ -506,16 +509,17 @@ func TestDeepNesting(t *testing.T) {
 
 // TestSecretSurvivesParserRefusal: when the parser gives up on the document
 // (over 512 open elements), the fallback must still keep an unrevealed secret
-// out of the player-visible text.
+// out of the player-visible text. It cannot tell where the secret ends, so the
+// rest of the document is secret with it.
 func TestSecretSurvivesParserRefusal(t *testing.T) {
 	t.Parallel()
 	in := `<p>public</p><section class="secret"><p>hidden @UUID[Actor.cccccccccccccccc]{Bob}</p><script>x</script></section><p>after</p>` + strings.Repeat("<div>", 600) + "deep"
 	r := FromHTML(in, Options{})
 	checkOutput(t, "refused", r)
-	if strings.Contains(r.Markdown, "hidden") || !strings.Contains(r.Markdown, "public") || !strings.Contains(r.Markdown, "after") || !strings.Contains(r.Markdown, "deep") {
+	if r.Markdown != "public" {
 		t.Errorf("Markdown = %.200q", r.Markdown)
 	}
-	if !slices.Equal(r.Secrets, []string{"hidden Bob"}) {
+	if !slices.Equal(r.Secrets, []string{"hidden Bob\nafter\ndeep"}) {
 		t.Errorf("Secrets = %q", r.Secrets)
 	}
 	if !slices.Equal(r.Links, []Link{{Kind: "Actor", ID: "cccccccccccccccc"}}) {
@@ -555,7 +559,74 @@ func TestLargeInputIsLinear(t *testing.T) {
 	}
 }
 
+// secretMarker stands inside the secret block the fuzz test appends to every
+// input. secretReset ends whatever the input left open that would turn the
+// appended tags into something else — an attribute value, a tag, a comment —
+// so that the block is markup wherever markup is read at all.
+const (
+	secretMarker = "XSECRETMARKERX"
+	secretReset  = `'">-->`
+)
+
+// checkSecretHidden asserts the property that outranks all others: text inside
+// an unrevealed secret block is never in Result.Markdown.
+func checkSecretHidden(t *testing.T, in string) {
+	t.Helper()
+	if strings.Contains(in, secretMarker) {
+		return
+	}
+	doc := in + secretReset + `<section class="secret">` + secretMarker + `</section>`
+	opts := Options{Resolve: func(l Link) string { return l.Kind }}
+	if md := FromHTML(doc, opts).Markdown; strings.Contains(md, secretMarker) {
+		t.Errorf("FromHTML put secret text into Markdown for %q: %q", doc, md)
+	}
+	r := FromMarkdown(doc, opts)
+	if strings.Contains(r.Markdown, secretMarker) {
+		t.Errorf("FromMarkdown put secret text into Markdown for %q: %q", doc, r.Markdown)
+	}
+	for i, s := range append([]string{r.Markdown}, r.Secrets...) {
+		if !utf8.ValidString(s) && utf8.ValidString(in) {
+			t.Errorf("FromMarkdown output %d is not valid UTF-8 for input %q", i, doc)
+		}
+		if strings.Contains(strings.ToLower(s), "<script") {
+			t.Errorf("FromMarkdown output %d contains <script for input %q: %q", i, doc, s)
+		}
+		if i > 0 && s == "" {
+			t.Errorf("FromMarkdown: empty secret entry for input %q", doc)
+		}
+	}
+}
+
+func TestSecretHiddenAfterGarbage(t *testing.T) {
+	t.Parallel()
+	for _, in := range garbage {
+		checkSecretHidden(t, in)
+	}
+	for _, in := range secretPrefixes {
+		checkSecretHidden(t, in)
+	}
+}
+
+// secretPrefixes are contexts in which a parser reads what follows differently:
+// raw text, foreign content, tables, forms, an open Markdown fence.
+var secretPrefixes = []string{
+	"<select>", "<select><option>", "<textarea>", "<xmp>", "<plaintext>", "<title>", "<noscript>", "<iframe>", "<style>", "<script>",
+	"<sCript/>", "<style/>", "<textarea/>", "<video/>", "<select/>", "<svg/>", "<math/>", "<embed>", "<embed/>",
+	"<svg>", "<svg><desc>", "<svg><foreignObject><p>", "<math><mi>", "<math><annotation-xml encoding='text/html'>", "<template>",
+	"<table>", "<table><tr>", "<table><tr><td>", "<table><caption>", "<table><colgroup>", "<ul><li>", "<pre>", "<code>", "<h1>", "<a href='http://x'>",
+	"<object>", "<audio>", "<video>", "<canvas>", "<button>", "<form>", "<frameset>", "</body></html>", "<!--", "<![CDATA[", "<?php",
+	"<img alt=\"", "<a title='", "<div ", "<x@y ", "<", "</", "&", "```\n", "`", "    ", "> ", "- ", "@UUID[", "[[", "@Check[x]{",
+	`<section class="secret">`, `<section class="secret"><table><td>`, `<section class="secret revealed">`, "<section>",
+	strings.Repeat("<div>", 300), strings.Repeat("<div>", 600), strings.Repeat("<b>", 300), strings.Repeat("<table><tr><td>", 100),
+}
+
 func FuzzFromHTML(f *testing.F) {
+	for _, s := range secretPrefixes {
+		if len(s) < 4096 {
+			f.Add(s)
+		}
+	}
+	f.Add("# T\n\na <b>b</b> `c`\n\n<section class=\"secret\">\n\ns\n\n</section>\n\n- <i>x</i>\n\n```\n<p>\n```")
 	for _, s := range garbage {
 		if len(s) < 4096 {
 			f.Add(s)
@@ -570,5 +641,6 @@ func FuzzFromHTML(f *testing.F) {
 		if md := FromMarkdown(in, Options{}).Markdown; strings.Contains(strings.ToLower(md), "<script") {
 			t.Errorf("FromMarkdown kept <script for %q", in)
 		}
+		checkSecretHidden(t, in)
 	})
 }

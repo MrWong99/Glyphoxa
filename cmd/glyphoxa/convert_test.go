@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
+	"github.com/MrWong99/Glyphoxa/internal/foundry"
 )
 
 const convertJournalJSON = `{
@@ -131,5 +132,56 @@ func TestRunConvert_PublicEntryPoint(t *testing.T) {
 	t.Parallel()
 	if err := RunConvert(context.Background(), []string{"roll20"}); err == nil || !strings.Contains(err.Error(), "unknown source format") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestRunConvert_TooLarge: the CLI has the web upload's cap, checks it before
+// reading a byte, and says what to do about it.
+func TestRunConvert_TooLarge(t *testing.T) {
+	t.Parallel()
+	if foundry.MaxUploadBytes != 64<<20 {
+		t.Fatalf("MaxUploadBytes = %d; the message below names 64 MiB", foundry.MaxUploadBytes)
+	}
+	dir := t.TempDir()
+	// Sparse files: sized, but never written.
+	sized := func(name string, size int64) string {
+		path := filepath.Join(dir, name)
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := f.Truncate(size); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	big := sized("world.zip", 76<<20)
+	half := sized("half.zip", 32<<20)
+	rest := sized("rest.zip", 32<<20+1)
+
+	for name, args := range map[string][]string{
+		"one file":           {"foundry", big},
+		"several files":      {"foundry", half, rest},
+		"with a missing one": {"foundry", big, filepath.Join(dir, "nope.zip")},
+	} {
+		var stdout, stderr bytes.Buffer
+		err := runConvert(context.Background(), args, &stdout, &stderr)
+		switch {
+		case name == "with a missing one":
+			if err == nil || !strings.Contains(err.Error(), "nope.zip") {
+				t.Errorf("%s: err = %v", name, err)
+			}
+		case err == nil || !strings.Contains(err.Error(), "limit of 64 MiB") || !strings.Contains(err.Error(), "without its largest images"):
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("%s: wrote %d bytes to stdout", name, stdout.Len())
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	err := runConvert(context.Background(), []string{"foundry", big}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "the input is 76 MiB") {
+		t.Errorf("err = %v; want the size named", err)
 	}
 }

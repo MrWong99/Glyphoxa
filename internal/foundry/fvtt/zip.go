@@ -4,8 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"io"
-	"math"
 	"path"
 	"slices"
 	"strings"
@@ -35,43 +35,111 @@ func parentDir(p string) string {
 	return ""
 }
 
-// inflate reads one zip entry, charging every byte against the running
-// budget. ok is false when the entry is unreadable or larger than maxBytes;
-// the error is ErrTooLarge once the budget is spent. The entry's declared
-// size is only trusted to skip early, never to allocate.
+// streamChunk is the buffer a streamed entry is read through, and so the
+// most a stream can overshoot the expansion budget before it is stopped.
+const streamChunk = 32 << 10
+
+// inflate reads one zip entry whole. ok is false when the entry is larger
+// than maxBytes or does not inflate to exactly its declared size; the error is
+// ErrTooLarge once the expansion budget is spent.
+//
+// The declared size is charged before a byte is inflated and is all that is
+// allocated, so a bomb is refused without being read. It cannot understate
+// the entry either: archive/zip fails a stream that runs past its declared
+// size, and the read below stops at it regardless.
 func (r *reader) inflate(f *zip.File, maxBytes int64) ([]byte, bool, error) {
 	if f.UncompressedSize64 > uint64(maxBytes) {
 		return nil, false, nil
 	}
-	rc, err := f.Open()
-	if err != nil {
-		return nil, false, nil
-	}
-	defer rc.Close()
-	left := r.budget.remaining()
-	data, err := io.ReadAll(io.LimitReader(rc, min(maxBytes, left)+1))
-	if !r.budget.take(int64(len(data))) {
+	size := int64(f.UncompressedSize64)
+	if !r.take(size) {
 		return nil, false, ErrTooLarge
 	}
-	if err != nil || int64(len(data)) > maxBytes {
-		return nil, false, nil
+	data, n, ok := inflateExact(f)
+	r.inflated += n
+	return data, ok, nil
+}
+
+// chargedReader charges a stream to the expansion budget as it is read and
+// ends it with ErrTooLarge once the budget is spent.
+type chargedReader struct {
+	src io.Reader
+	r   *reader
+}
+
+func (c *chargedReader) Read(p []byte) (int, error) {
+	n, err := c.src.Read(p)
+	c.r.inflated += int64(n)
+	if !c.r.take(int64(n)) {
+		return 0, ErrTooLarge
 	}
-	return data, true, nil
+	return n, err
+}
+
+// stream returns a source that inflates a zip entry from its start each time
+// it is opened, for a file read line by line instead of held whole.
+func (r *reader) stream(f *zip.File) nedbSource {
+	return func() (io.Reader, func(), error) {
+		rc, err := f.Open()
+		if err != nil {
+			return nil, nil, err
+		}
+		return &chargedReader{src: rc, r: r}, func() { _ = rc.Close() }, nil
+	}
+}
+
+var centralHeaderSignature = []byte("PK\x01\x02")
+
+// centralHeaderLen is the fixed part of a central directory record; the
+// lengths of its name, extra field and comment sit at these offsets.
+const (
+	centralHeaderLen     = 46
+	centralHeaderNameLen = 28
+)
+
+// admitArchive counts what opening a zip would cost before it is opened.
+// archive/zip materializes every central directory record it can find, with
+// copies of its name, extra field and comment, and it finds them by walking
+// from the directory's start to the first bytes that are not a record:
+// neither the count nor the size in the end-of-directory record limits it. So
+// those are not consulted here. Every record starts with the same signature,
+// which makes the signatures in the file an upper bound on the records, and
+// the lengths behind each signature an upper bound on their bytes, whatever
+// the walk makes of them. The price is that a stored (uncompressed) zip
+// inside the archive counts with its parent.
+func (r *reader) admitArchive(data []byte) bool {
+	for i := 0; ; i += len(centralHeaderSignature) {
+		k := bytes.Index(data[i:], centralHeaderSignature)
+		if k < 0 {
+			return true
+		}
+		i += k
+		r.entries++
+		r.directory += centralHeaderLen
+		if i+centralHeaderLen <= len(data) {
+			for _, at := range []int{centralHeaderNameLen, centralHeaderNameLen + 2, centralHeaderNameLen + 4} {
+				r.directory += int64(binary.LittleEndian.Uint16(data[i+at:]))
+			}
+		}
+		if r.entries > r.lim.entries || r.directory > r.lim.directory {
+			return false
+		}
+	}
 }
 
 // readZip walks one archive: the world manifest, then the world's databases,
 // then loose document files, in that order so that the world's own copy of a
 // document wins over a stray export of it. Everything else becomes an asset.
 func (r *reader) readZip(data []byte) error {
+	if !r.admitArchive(data) {
+		return ErrTooLarge
+	}
 	// With GODEBUG=zipinsecurepath=0 NewReader reports traversal names as an
 	// error but still returns the reader; the names are cleaned below either
 	// way.
 	zr, _ := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if zr == nil {
 		return nil
-	}
-	if len(zr.File) > r.lim.entries {
-		return ErrTooLarge
 	}
 	var entries []archiveEntry
 	names := map[string]struct{}{}
@@ -125,7 +193,7 @@ func (r *reader) readZip(data []byte) error {
 		if r.manifestDepth >= 0 && e.depth >= r.manifestDepth {
 			continue
 		}
-		raw, ok, err := r.inflate(e.file, r.lim.document)
+		raw, ok, err := r.inflate(e.file, min(r.lim.document, maxManifestBytes))
 		if err != nil {
 			return err
 		}
@@ -165,30 +233,26 @@ func (r *reader) readZip(data []byte) error {
 		ext := path.Ext(e.lower)
 		document := ext == ".json" || ext == ".yml" || ext == ".yaml"
 		switch {
-		case underPacks(e.lower) && (document || ext == ".db"):
-			// A world's packs are module content the GM did not put on the
-			// table; unpacked sources under packs/ are skipped with them.
 		case ext == ".db":
+			// A NeDB file under packs/ is a compendium: module content the GM
+			// did not put on the table, like the LevelDB packs skipped above.
 			k, ok := nedbCollections[e.base()]
-			if !ok || converted[e.lower] {
+			if !ok || converted[e.lower] || underPacks(e.lower) {
 				continue
 			}
-			raw, ok, err := r.inflate(e.file, math.MaxInt64)
+			found, blank, err := r.readNeDB(r.stream(e.file), k)
 			if err != nil {
 				return err
 			}
-			found := false
-			if ok {
-				if found, err = r.readNeDB(raw, k); err != nil {
-					return err
-				}
-			}
 			// An empty collection file is a world without that kind of
 			// document, not a file that failed to parse.
-			if !found && len(bytes.TrimSpace(raw)) > 0 {
+			if !found && !blank {
 				r.world.IgnoredFiles++
 			}
 		case document:
+			// Loose documents are read wherever they lie, under packs/ too:
+			// that is where `fvtt package unpack` writes a compendium the GM
+			// chose to unpack and upload.
 			if skippedManifests[e.base()] {
 				continue
 			}
@@ -196,11 +260,14 @@ func (r *reader) readZip(data []byte) error {
 				return err
 			}
 		default:
-			r.assets.addFile(e.path, e.file)
+			r.assets.addFile(e.lower, e.file)
 		}
 	}
 	return nil
 }
+
+// maxManifestBytes caps a world.json, which is a page of metadata.
+const maxManifestBytes = 1 << 20
 
 func (r *reader) readArchivedDocument(e archiveEntry, ext string) error {
 	limit := r.lim.document
@@ -215,14 +282,15 @@ func (r *reader) readArchivedDocument(e archiveEntry, ext string) error {
 	if ok {
 		var v any
 		if ext == ".json" {
-			v, ok = parseJSON(raw)
+			v, ok, err = r.decodeJSON(raw, rootShape)
 		} else {
-			v, ok = parseYAML(raw)
+			v, ok, err = r.decodeYAML(raw, rootShape)
+		}
+		if err != nil {
+			return err
 		}
 		if ok {
-			if n, err = r.addValue(v, path.Base(e.path)); err != nil {
-				return err
-			}
+			n = r.addValue(v, path.Base(e.path))
 		}
 	}
 	if n == 0 {

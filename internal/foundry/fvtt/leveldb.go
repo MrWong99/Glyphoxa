@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/iterator"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 	"github.com/syndtr/goleveldb/leveldb/storage"
 	"github.com/syndtr/goleveldb/leveldb/util"
@@ -123,22 +125,50 @@ func parseLevelName(base string) (storage.FileDesc, bool) {
 // readLevelDB reads one world database out of the archive. read is false
 // when the directory does not open as a LevelDB database, in which case
 // nothing of it was added; the only error is ErrTooLarge.
+//
+// goleveldb needs random access to the files, so a directory is held in
+// memory whole, and read-only recovery replays its write-ahead logs into a
+// second copy. Both are therefore capped per directory, far below the
+// expansion budget, and a directory over either cap fails the Read rather
+// than being skipped: a world silently missing its journal is worse than a
+// clear refusal.
 func (r *reader) readLevelDB(coll levelCollection, entries []archiveEntry) (bool, error) {
-	stor := &memStorage{files: map[storage.FileDesc][]byte{}}
+	type dbFile struct {
+		fd      storage.FileDesc
+		current bool
+		file    archiveEntry
+	}
+	var (
+		files       []dbFile
+		total, logs uint64
+	)
 	for _, e := range entries {
 		base := e.base()
 		fd, ok := parseLevelName(base)
 		if !ok && base != "current" {
 			continue
 		}
-		data, readable, err := r.inflate(e.file, math.MaxInt64)
+		files = append(files, dbFile{fd: fd, current: base == "current", file: e})
+		// Saturating: a declared size near 2^64 must not wrap the sum.
+		size := min(e.file.UncompressedSize64, math.MaxInt64)
+		total = min(total+size, math.MaxInt64)
+		if ok && fd.Type == storage.TypeJournal {
+			logs = min(logs+size, math.MaxInt64)
+		}
+	}
+	if total > uint64(r.lim.database) || logs > uint64(r.lim.databaseLog) {
+		return false, ErrTooLarge
+	}
+	stor := &memStorage{files: map[storage.FileDesc][]byte{}}
+	for _, f := range files {
+		data, readable, err := r.inflate(f.file.file, r.lim.database)
 		if err != nil {
 			return false, err
 		}
 		if !readable {
 			return false, nil
 		}
-		if base == "current" {
+		if f.current {
 			// CURRENT names the live manifest, e.g. "MANIFEST-000051\n".
 			name := strings.ToLower(strings.TrimSpace(string(data)))
 			if m, ok := parseLevelName(name); ok && m.Type == storage.TypeManifest {
@@ -146,69 +176,101 @@ func (r *reader) readLevelDB(coll levelCollection, entries []archiveEntry) (bool
 			}
 			continue
 		}
-		if _, dup := stor.files[fd]; !dup {
-			stor.files[fd] = data
+		if _, dup := stor.files[f.fd]; !dup {
+			stor.files[f.fd] = data
 		}
 	}
-	docs, err := r.scanLevelDB(stor, coll)
+	err := r.scanLevelDB(stor, coll, int(logs))
 	if errors.Is(err, ErrTooLarge) {
 		return false, err
 	}
-	if err != nil {
-		return false, nil
-	}
-	for _, doc := range docs {
-		if _, err := r.addDoc(doc, coll.kind, ""); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
+	return err == nil, nil
 }
 
-// scanLevelDB opens the database read-only and returns the collection's
-// primary documents with their embedded documents joined in. Read-only mode
-// replays the write-ahead log in memory, which matters: a world that was
-// never compacted has all of its data in the .log and no table at all.
-func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection) (docs []map[string]any, err error) {
+// scanLevelDB opens the database read-only and adds the collection's primary
+// documents with their embedded documents joined in. Read-only mode replays
+// the write-ahead log in memory, which matters: a world that was never
+// compacted has all of its data in the .log and no table at all.
+//
+// Documents are added as they are read, never collected, so no more than one
+// primary document and its embedded documents are decoded at a time. To still
+// add nothing of a database that turns out unreadable halfway, the whole key
+// space is walked once before the first document is decoded.
+func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes int) (err error) {
 	// goleveldb guards its invariants with panics (a malformed internal key
 	// is one). In read-only mode it runs no background work over the data, so
 	// every such panic surfaces on this goroutine, where it becomes an error.
 	defer func() {
 		if p := recover(); p != nil {
-			docs, err = nil, fmt.Errorf("fvtt: leveldb: %v", p)
+			err = fmt.Errorf("fvtt: leveldb: %v", p)
 		}
 	}()
 	if err := checkLevelDB(stor, int(r.lim.document)+levelBlockSlack); err != nil {
-		return nil, err
+		return err
 	}
 	db, err := leveldb.Open(stor, &opt.Options{
-		ReadOnly:           true,
-		ErrorIfMissing:     true,
-		Strict:             opt.DefaultStrict | opt.StrictManifest,
+		ReadOnly:       true,
+		ErrorIfMissing: true,
+		Strict:         opt.DefaultStrict | opt.StrictManifest,
+		// The replayed log lands in a buffer of this capacity. Sized to the
+		// log, it is allocated once; left at the default it would grow by
+		// doubling and briefly hold the log three times over.
+		WriteBuffer:        max(logBytes, 4<<10),
 		BlockCacheCapacity: 1 << 20,
 		DisableBufferPool:  true,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("fvtt: leveldb: %w", err)
+		return fmt.Errorf("fvtt: leveldb: %w", err)
 	}
-	defer db.Close()
+	// A goroutine of goleveldb's keeps the closed database, and through it
+	// this storage, reachable for a second longer. The files must not wait
+	// that long to be collected: four world databases are read back to back,
+	// and the conversion that follows needs the room.
+	defer func() {
+		_ = db.Close()
+		stor.files = nil
+	}()
 
-	embedded := map[string]map[string]map[string]any{}
-	for field, prefix := range coll.embedded {
-		found := map[string]map[string]any{}
-		err := r.scanPrefix(db, prefix, func(id string, doc map[string]any) {
-			found[id] = doc
-		})
-		if err != nil {
-			return nil, err
-		}
-		embedded[field] = found
+	probe := db.NewIterator(nil, nil)
+	for probe.Next() {
 	}
-	err = r.scanPrefix(db, coll.primary, func(id string, doc map[string]any) {
+	probe.Release()
+	if err := probe.Error(); err != nil {
+		return fmt.Errorf("fvtt: leveldb: %w", err)
+	}
+
+	// One cursor per embedded collection, moving forward only, in step with
+	// the primary documents: both are sorted by the parent's id. Looking each
+	// embedded document up by key instead would decompress a whole table
+	// block per lookup, for as many lookups as a hostile document cares to
+	// list ids.
+	fields := slices.Sorted(maps.Keys(coll.embedded))
+	cursors := make([]*childCursor, len(fields))
+	for i, field := range fields {
+		it := db.NewIterator(util.BytesPrefix([]byte(coll.embedded[field])), nil)
+		defer it.Release()
+		cursors[i] = &childCursor{it: it, prefix: coll.embedded[field], valid: it.Next()}
+	}
+	it := db.NewIterator(util.BytesPrefix([]byte(coll.primary)), nil)
+	defer it.Release()
+	for it.Next() {
+		doc, err := r.levelValue(it.Value(), documentShape)
+		if err != nil {
+			return err
+		}
+		if doc == nil {
+			continue
+		}
+		id := strings.TrimPrefix(string(it.Key()), coll.primary)
 		if getStr(doc, "_id") == "" {
 			doc["_id"] = id
 		}
-		for field, found := range embedded {
+		for i, field := range fields {
+			elem := documentShape.fields[field].elem
+			children, err := r.children(cursors[i], id, elem)
+			if err != nil {
+				return err
+			}
 			// The primary document lists its embedded documents by id; an
 			// unpacked or NeDB-era value may already hold them inline.
 			refs := getArr(doc, field)
@@ -216,53 +278,91 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection) (docs []map
 			for _, ref := range refs {
 				switch t := ref.(type) {
 				case string:
-					if child, ok := found[id+"."+t]; ok {
-						joined = append(joined, child)
+					child, ok := children[t]
+					if !ok {
+						continue
 					}
+					// A child listed a thousand times is decoded once but
+					// becomes a thousand entries of the model, so each
+					// listing pays for its own.
+					if !r.prune.charge(elem.cost) {
+						return ErrTooLarge
+					}
+					joined = append(joined, child)
 				case map[string]any:
 					joined = append(joined, t)
 				}
 			}
 			doc[field] = joined
 		}
-		docs = append(docs, doc)
-	})
-	if err != nil {
-		return nil, err
+		r.addDoc(doc, coll.kind, "")
 	}
-	// Iteration is already in key order; the sort only states the intent.
-	slices.SortStableFunc(docs, func(a, b map[string]any) int {
-		return strings.Compare(getStr(a, "_id"), getStr(b, "_id"))
-	})
-	return docs, nil
-}
-
-// scanPrefix decodes every value under a key prefix. Values are charged
-// against the expansion budget as they are read: a table block is
-// snappy-compressed, so the bytes of the files alone do not bound them.
-func (r *reader) scanPrefix(db *leveldb.DB, prefix string, visit func(id string, doc map[string]any)) error {
-	it := db.NewIterator(util.BytesPrefix([]byte(prefix)), nil)
-	defer it.Release()
-	for it.Next() {
-		value := it.Value()
-		if !r.budget.take(int64(len(value))) {
-			return ErrTooLarge
+	// The probe above read every block these loops read, from memory, so an
+	// error here is not expected; were it to happen, what was added stays.
+	for _, c := range cursors {
+		if err := c.it.Error(); err != nil {
+			return fmt.Errorf("fvtt: leveldb: %w", err)
 		}
-		if int64(len(value)) > r.lim.document {
-			continue
-		}
-		v, ok := parseJSON(value)
-		if !ok {
-			continue
-		}
-		doc, ok := v.(map[string]any)
-		if !ok {
-			continue
-		}
-		visit(strings.TrimPrefix(string(it.Key()), prefix), doc)
 	}
 	if err := it.Error(); err != nil {
 		return fmt.Errorf("fvtt: leveldb: %w", err)
 	}
 	return nil
+}
+
+// childCursor walks one embedded collection ("!journal.pages!") in key
+// order.
+type childCursor struct {
+	it     iterator.Iterator
+	prefix string
+	valid  bool
+}
+
+// children returns the embedded documents stored under parent id, by their
+// own id, and leaves the cursor behind them. Parents must be asked for in key
+// order: what the cursor has passed is gone, which is how the embedded
+// documents of a deleted parent are skipped without being decoded. Foundry's
+// ids are sixteen letters and digits, for which the order of the parents is
+// the order of their embedded keys; ids of other shapes may sort differently
+// and lose their embedded documents.
+func (r *reader) children(c *childCursor, id string, s *shape) (map[string]map[string]any, error) {
+	want := []byte(c.prefix + id + ".")
+	for c.valid && bytes.Compare(c.it.Key(), want) < 0 {
+		c.valid = c.it.Next()
+	}
+	var out map[string]map[string]any
+	for c.valid && bytes.HasPrefix(c.it.Key(), want) {
+		child, err := r.levelValue(c.it.Value(), s)
+		if err != nil {
+			return nil, err
+		}
+		if child != nil {
+			if out == nil {
+				out = map[string]map[string]any{}
+			}
+			out[string(c.it.Key()[len(want):])] = child
+		}
+		c.valid = c.it.Next()
+	}
+	return out, nil
+}
+
+// levelValue decodes one stored document under shape s. Values are charged
+// against the expansion budget as they are read: a table block is
+// snappy-compressed, so the bytes of the files alone do not bound them. A
+// value that is too large or not a JSON object is skipped (nil, nil); the
+// only error is ErrTooLarge.
+func (r *reader) levelValue(value []byte, s *shape) (map[string]any, error) {
+	if !r.take(int64(len(value))) {
+		return nil, ErrTooLarge
+	}
+	if int64(len(value)) > r.lim.document {
+		return nil, nil
+	}
+	v, _, err := r.decodeJSON(value, s)
+	if err != nil {
+		return nil, err
+	}
+	doc, _ := v.(map[string]any)
+	return doc, nil
 }

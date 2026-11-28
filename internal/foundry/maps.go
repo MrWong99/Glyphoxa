@@ -11,18 +11,20 @@ import (
 )
 
 // maxImageBytes is how many raw image bytes one import carries. Base64 adds a
-// third and the bundle is held in memory next to the unpacked upload, so the
-// images of a large world cannot all come along; scenes with Pins go first.
-const maxImageBytes int64 = 64 << 20
+// third, and the bundle is held in memory next to the upload and what the
+// reader unpacked from it (see [MaxUploadBytes]), so the images of a large
+// world cannot all come along; scenes with Pins go first. An image two Maps
+// share counts once for each: the importer stores it once for each.
+const maxImageBytes int64 = 32 << 20
 
 // defaultGridSize is Foundry's, used when a scene carries none.
 const defaultGridSize = 100
 
 // placement is one Note that lands on its scene's Map.
 type placement struct {
-	// ref is the entry the Pin points at; empty for a free-text Note, whose
-	// entry (named label) is made only once the scene is known to be kept.
-	ref    string
+	// entry is the Foundry id of the journal the Pin points at; empty for a
+	// free-text Note, whose entry (named label) is made only when the Map is.
+	entry  string
 	noteID string
 	label  string
 	x, y   float64
@@ -34,18 +36,35 @@ type sceneMap struct {
 	private bool
 	places  []placement
 	dropped int
-	// kept is false once the scene lost its place to the Map cap.
+	// kept is true once the scene has its place under the Map cap.
 	kept bool
 
 	contentType string
 	image       string
-	children    []bundle.Map
+	// levels are the further levels that became Maps of their own; their refs
+	// are minted with the scene's.
+	levels []levelMap
 }
 
-// convertScenes turns scenes into Maps, their Notes into Pins and free-text
-// Notes into Location entries. It runs after the journals, because a Pin
-// needs to know which entries were imported.
-func (c *converter) convertScenes() []bundle.Map {
+// levelMap is one further level of a scene with a picture of its own.
+type levelMap struct {
+	level       *fvtt.Level
+	index       int
+	contentType string
+	image       string
+}
+
+// planScenes decides which scenes become Maps, with which Pins and pictures,
+// and from that which journals a Map needs. It creates no entry and mints no
+// ref: the entries come after it, the Maps (emitMaps) after those.
+//
+// The Map cap is applied before any picture is asked for. A scene with Pins is
+// a Map with or without one, so the scenes with Pins take their places first
+// and for nothing; a scene without is a Map only for its picture, and is
+// looked at only while there is a place left. However many scenes an upload
+// holds, the pictures asked for stay within the cap (and each is asked for
+// once, see image).
+func (c *converter) planScenes() []*sceneMap {
 	var scenes []*sceneMap
 	seen := map[string]struct{}{}
 	for i := range c.w.Scenes {
@@ -54,17 +73,15 @@ func (c *converter) convertScenes() []bundle.Map {
 			continue
 		}
 		seen[s.ID] = struct{}{}
+		if c.stopped() {
+			return nil
+		}
 		if s.Width <= 0 || s.Height <= 0 {
 			c.n.scenesSkipped++
 			continue
 		}
-		sm := &sceneMap{scene: s, private: c.private(s.Ownership, fvtt.OwnershipObserver)}
+		sm := &sceneMap{scene: s, private: c.scenePrivate(s)}
 		sm.places, sm.dropped = c.place(s)
-		// A scene with neither a Pin nor a picture is an empty rectangle.
-		if len(sm.places) == 0 && !c.hasImage(s) {
-			c.n.scenesSkipped++
-			continue
-		}
 		scenes = append(scenes, sm)
 	}
 
@@ -79,63 +96,73 @@ func (c *converter) convertScenes() []bundle.Map {
 		}
 	}
 	total := 0
+	budget := c.lim.imageBytes
 	for _, sm := range ranked {
-		if total == c.lim.maps {
+		if total == c.lim.maps || c.stopped() {
 			c.n.scenesSkipped++
 			continue
 		}
+		var src string
+		if len(sm.scene.Levels) > 0 {
+			src = sm.scene.Levels[0].Src
+		}
+		if len(sm.places) == 0 {
+			// A scene with neither a Pin nor a picture is an empty rectangle.
+			if !c.raster(src, budget) {
+				c.n.scenesSkipped++
+				continue
+			}
+		}
 		sm.kept = true
 		total++
-	}
-
-	budget := c.lim.imageBytes
-	for _, sm := range ranked {
-		if sm.kept && len(sm.scene.Levels) > 0 {
-			sm.contentType, sm.image = c.image(sm.scene.Levels[0].Src, &budget)
-		}
-	}
-	// Refs are minted in the world's order, so the output does not depend on
-	// which scenes happened to carry Pins.
-	mapRef := map[*sceneMap]string{}
-	for _, sm := range scenes {
-		if sm.kept {
-			mapRef[sm] = c.ref("s:", sm.scene.ID)
-		}
+		sm.contentType, sm.image = c.image(src, &budget)
 	}
 	for _, sm := range ranked {
 		if !sm.kept {
 			continue
 		}
-		name := cleanName(sm.scene.Name)
-		for k, level := range sm.scene.Levels {
+		for k := range sm.scene.Levels {
 			if k == 0 {
 				continue
 			}
-			if total == c.lim.maps {
+			if total == c.lim.maps || c.stopped() {
 				break
 			}
+			level := &sm.scene.Levels[k]
 			contentType, image := c.image(level.Src, &budget)
 			if image == "" {
 				continue // a further level is only worth a Map for its picture
 			}
-			levelName := cleanLine(level.Name, maxNameRunes)
-			if levelName == "" {
-				levelName = "Level " + strconv.Itoa(k+1)
-			}
 			total++
-			sm.children = append(sm.children, bundle.Map{
-				ID:          c.ref("s:", sm.scene.ID+":"+level.ID),
-				Name:        cleanName(name + " — " + levelName),
-				WidthPx:     sm.scene.Width,
-				HeightPx:    sm.scene.Height,
-				GMPrivate:   sm.private,
-				ParentMapID: mapRef[sm],
-				ContentType: contentType,
-				ImageBase64: image,
-			})
+			sm.levels = append(sm.levels, levelMap{level: level, index: k, contentType: contentType, image: image})
 		}
 	}
 
+	// Only a Map that is kept needs its journals: an entry without text is
+	// imported for the Pin or the anchor that points at it, never for a scene
+	// that was skipped.
+	for _, sm := range scenes {
+		if !sm.kept {
+			continue
+		}
+		if id := sm.scene.Journal; id != "" {
+			c.needed[id], c.anchors[id] = true, true
+		}
+		for _, p := range sm.places {
+			if p.entry != "" {
+				c.needed[p.entry] = true
+			}
+		}
+	}
+	return scenes
+}
+
+// emitMaps turns the planned scenes into Maps, their Notes into Pins and
+// free-text Notes into Location entries. It runs after the journals, because
+// a Pin points at an entry's ref.
+func (c *converter) emitMaps(scenes []*sceneMap) []bundle.Map {
+	// Refs are minted in the world's order, so the output does not depend on
+	// which scenes happened to carry Pins.
 	var out []bundle.Map
 	for _, sm := range scenes {
 		if !sm.kept {
@@ -143,7 +170,7 @@ func (c *converter) convertScenes() []bundle.Map {
 		}
 		s := sm.scene
 		m := bundle.Map{
-			ID:           mapRef[sm],
+			ID:           c.ref("s:", s.ID),
 			Name:         cleanName(s.Name),
 			WidthPx:      s.Width,
 			HeightPx:     s.Height,
@@ -161,7 +188,23 @@ func (c *converter) convertScenes() []bundle.Map {
 			c.n.pinsApproximate++
 		}
 		out = append(out, m)
-		out = append(out, sm.children...)
+		for _, lv := range sm.levels {
+			levelName := cleanLine(lv.level.Name, maxNameRunes)
+			if levelName == "" {
+				levelName = "Level " + strconv.Itoa(lv.index+1)
+			}
+			out = append(out, bundle.Map{
+				ID:       c.ref("s:", s.ID+":"+lv.level.ID),
+				Name:     cleanName(m.Name + " — " + levelName),
+				WidthPx:  s.Width,
+				HeightPx: s.Height,
+				// A level is part of its scene: as private as the scene is.
+				GMPrivate:   sm.private,
+				ParentMapID: m.ID,
+				ContentType: lv.contentType,
+				ImageBase64: lv.image,
+			})
+		}
 	}
 	return out
 }
@@ -175,9 +218,13 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 	}
 	width, height := float64(s.Width), float64(s.Height)
 	// Foundry pads the canvas around the scene rectangle by whole grid
-	// squares; Note positions count from the canvas corner.
-	originX := math.Ceil(s.Padding*width/g)*g - s.OffsetX
-	originY := math.Ceil(s.Padding*height/g)*g - s.OffsetY
+	// squares; Note positions count from the canvas corner. The product with
+	// the reciprocal is Foundry's own arithmetic and must stay: dividing by g
+	// rounds differently for some sizes (a 2100 px scene on a 75 px grid),
+	// and then the ceiling lands a whole square off.
+	inv := 1 / g
+	originX := math.Ceil((s.Padding*width)*inv)*g - s.OffsetX
+	originY := math.Ceil((s.Padding*height)*inv)*g - s.OffsetY
 
 	taken := map[string]struct{}{}
 	for _, n := range s.Notes {
@@ -195,8 +242,10 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 		}
 		p := placement{noteID: n.ID, label: cleanLine(n.Text, maxNameRunes), x: x, y: y}
 		key := ""
-		if ref, ok := c.journalRef[n.EntryID]; ok && n.EntryID != "" {
-			p.ref, key = ref, "ref\x00"+ref
+		// A journal of this world is imported for its Pin even when it has no
+		// text, so every one of them is an entry to point at.
+		if _, ok := c.journals[n.EntryID]; ok && n.EntryID != "" {
+			p.entry, key = n.EntryID, "entry\x00"+n.EntryID
 		} else if p.label != "" {
 			key = "text\x00" + p.label
 		} else {
@@ -218,8 +267,9 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 	var out []bundle.Pin
 	for _, p := range sm.places {
-		pin := bundle.Pin{NodeID: p.ref, X: p.x, Y: p.y}
-		if p.ref == "" {
+		ref := c.journalRef[p.entry]
+		pin := bundle.Pin{NodeID: ref, X: p.x, Y: p.y}
+		if p.entry == "" {
 			d := &doc{node: bundle.Node{
 				ID:        c.ref("p:", sm.scene.ID+":"+p.noteID),
 				Type:      kgvocab.NodeTypeLocation,
@@ -228,7 +278,9 @@ func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 			}}
 			c.add(d)
 			pin.NodeID = d.node.ID
-		} else if d := c.byRef[p.ref]; d != nil && p.label != d.node.Name {
+		} else if d := c.byRef[ref]; d == nil {
+			continue // only when the conversion was stopped half way
+		} else if p.label != d.node.Name {
 			pin.LabelOverride = p.label
 		}
 		out = append(out, pin)
@@ -236,13 +288,47 @@ func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 	return out
 }
 
-// hasImage reports whether a scene's first level is a picture a Map can show.
-func (c *converter) hasImage(s *fvtt.Scene) bool {
-	if len(s.Levels) == 0 {
-		return false
+// imageResult is what the upload said about one image source.
+type imageResult struct {
+	// contentType is empty for an asset that is no picture a Map can show.
+	contentType string
+	found       bool
+	size        int64
+	// encoded is the base64 text, made the first time the picture fitted the
+	// budget and shared by every Map that shows it.
+	encoded string
+}
+
+// lookup asks the upload for an image source, once: the answer is remembered,
+// and the bytes are encoded on the spot when they fit the budget, because
+// asking again would inflate them again. Past the lookup cap everything is
+// simply not there.
+func (c *converter) lookup(src string, budget int64) *imageResult {
+	if r, ok := c.images[src]; ok {
+		return r
 	}
-	data, ok := c.w.Asset(s.Levels[0].Src)
-	return ok && sniffImage(data) != ""
+	r := &imageResult{}
+	if len(c.images) < c.lim.imageLookups {
+		c.images[src] = r
+		c.stats.imageLookups++
+		if data, ok := c.w.Asset(src); ok {
+			r.found, r.size, r.contentType = true, int64(len(data)), sniffImage(data)
+			if r.contentType != "" && r.size <= budget {
+				r.encoded = base64.StdEncoding.EncodeToString(data)
+			}
+		}
+		// The reader keeps the asset it inflated last and has just let go
+		// of the one before.
+		c.pace.tick()
+	}
+	return r
+}
+
+// raster reports whether src is a picture a Map can show, without counting
+// anything: it decides whether a scene without Pins is a Map at all. The
+// budget is the one image will be asked with next.
+func (c *converter) raster(src string, budget int64) bool {
+	return src != "" && c.lookup(src, budget).contentType != ""
 }
 
 // image resolves a background image against the upload and charges it to the
@@ -252,20 +338,20 @@ func (c *converter) image(src string, budget *int64) (contentType, encoded strin
 	if src == "" {
 		return "", ""
 	}
-	data, ok := c.w.Asset(src)
-	if !ok {
+	r := c.lookup(src, *budget)
+	switch {
+	case !r.found:
 		c.n.imagesMissing++
 		return "", ""
-	}
-	contentType = sniffImage(data)
-	if contentType == "" {
+	case r.contentType == "":
 		c.n.imagesUnsupported++
 		return "", ""
-	}
-	if int64(len(data)) > *budget {
+	case r.encoded == "" || r.size > *budget:
+		// Not encoded means it did not fit when it was first asked for, and
+		// the budget only shrinks.
 		c.n.imagesOverBudget++
 		return "", ""
 	}
-	*budget -= int64(len(data))
-	return contentType, base64.StdEncoding.EncodeToString(data)
+	*budget -= r.size
+	return r.contentType, r.encoded
 }

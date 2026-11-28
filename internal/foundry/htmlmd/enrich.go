@@ -32,7 +32,7 @@ var legacyLinkKinds = map[string]bool{
 
 // rollCommands are the chat commands of a deferred inline roll whose argument
 // is a dice formula. Any other command (`/check`, `/save`, `/damage`, `/award`)
-// is a system enricher taking key=value options.
+// is a system enricher taking options (see system.go).
 var rollCommands = map[string]bool{
 	"r": true, "roll": true, "gmr": true, "gmroll": true, "br": true, "broll": true, "blindroll": true,
 	"sr": true, "selfroll": true, "pr": true, "publicroll": true,
@@ -116,10 +116,15 @@ func inlineRoll(s string, i int) (repl string, end int) {
 	switch {
 	case label != "":
 		return label, end
-	case command == "" || rollCommands[command]:
+	case command == "":
+		if text, ok := lookupText(body); ok {
+			return text, end
+		}
+		return strings.TrimSpace(body), end
+	case rollCommands[command]:
 		return strings.TrimSpace(body), end
 	default:
-		return readableAll(body), end
+		return systemRoll(command, body), end
 	}
 }
 
@@ -184,7 +189,7 @@ func (c *conv) bracketEnricher(s string, i int) (repl string, end int) {
 	if label != "" {
 		return label, end
 	}
-	return readableFirst(body), end
+	return systemEnricher(word, body), end
 }
 
 // braceLabel reads an optional `{label}` at i and returns it with the index
@@ -227,20 +232,34 @@ func (c *conv) linkText(l Link, label string) string {
 }
 
 func (c *conv) addLink(l Link) {
-	if _, dup := c.seen[l]; dup {
+	if _, dup := c.seen[l]; !dup {
+		if c.seen == nil {
+			c.seen = map[Link]struct{}{}
+		}
+		c.seen[l] = struct{}{}
+		c.links = append(c.links, l)
+	}
+	if c.inSecret {
 		return
 	}
-	if c.seen == nil {
-		c.seen = map[Link]struct{}{}
+	// Apart from the dedup above: a link that is in a secret block and in the
+	// public text is public, whichever comes first.
+	if _, dup := c.seenPublic[l]; !dup {
+		if c.seenPublic == nil {
+			c.seenPublic = map[Link]struct{}{}
+		}
+		c.seenPublic[l] = struct{}{}
+		c.public = append(c.public, l)
 	}
-	c.seen[l] = struct{}{}
-	c.links = append(c.links, l)
 }
 
 // parseUUID reads a Foundry document UUID: `Type.id`, with an optional
 // embedded `.JournalEntryPage.pageId`; `Compendium.pkg.pack.Type.id` (v11+) or
 // `Compendium.pkg.pack.id` (older); or a relative one starting with a dot,
-// which addresses a page of the journal the text itself belongs to.
+// which addresses a page of the journal the text itself belongs to. A
+// compendium UUID may end in the document's name instead of its id (Foundry
+// resolves both through the pack index); the name is then the link's Name, so
+// the link can be read without the pack.
 func parseUUID(target string) Link {
 	if strings.HasPrefix(target, ".") {
 		l := Link{Kind: "JournalEntryPage"}
@@ -257,9 +276,13 @@ func parseUUID(target string) Link {
 			return l
 		}
 		parts = parts[3:]
-		if len(parts) == 1 {
-			l.ID = parts[0]
-			return l
+		if len(parts) == 1 || !isDocumentKind(parts[0]) {
+			// A name may itself contain dots.
+			return idOrName(l, strings.Join(parts, "."))
+		}
+		if !isDocumentID(parts[1]) && (len(parts) < 4 || parts[2] != "JournalEntryPage") {
+			l.Kind = parts[0]
+			return idOrName(l, strings.Join(parts[1:], "."))
 		}
 	} else if len(parts) == 1 {
 		l.ID = parts[0]
@@ -314,31 +337,12 @@ func isDocumentID(s string) bool {
 
 func isLetter(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
 
-// optionTokens splits the content of a system enricher into its options,
-// reduced to their values: dnd5e writes `ability=dex dc=15`, pf2e
-// `type:athletics|dc:15`.
-func optionTokens(body string) []string {
-	tokens := strings.FieldsFunc(body, func(r rune) bool { return r == '|' || jsSpace(r) })
-	for i, tok := range tokens {
-		if eq := strings.IndexAny(tok, "=:"); eq >= 0 && eq+1 < len(tok) && !strings.ContainsAny(tok[:eq], "[(") {
-			tok = tok[eq+1:]
-		}
-		tokens[i] = strings.Trim(tok, `"'`)
+// isDocumentKind reports a document type as it stands in a compendium UUID
+// between the pack and the id.
+func isDocumentKind(s string) bool {
+	switch s {
+	case "Adventure", "Playlist", "JournalEntryPage":
+		return true
 	}
-	return tokens
-}
-
-// readableFirst is the stand-in for an unlabelled system enricher: its first
-// option's value (`&Reference[condition=prone]` reads "prone").
-func readableFirst(body string) string {
-	if tokens := optionTokens(body); len(tokens) > 0 {
-		return tokens[0]
-	}
-	return ""
-}
-
-// readableAll is the stand-in for an unlabelled system roll: every option's
-// value (`[[/damage 2d6 fire]]` reads "2d6 fire").
-func readableAll(body string) string {
-	return strings.Join(optionTokens(body), " ")
+	return legacyLinkKinds[s]
 }

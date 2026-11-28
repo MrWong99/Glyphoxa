@@ -48,16 +48,29 @@ func runConvert(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	}
 
 	// The same cap the web upload has: the converter holds the whole upload
-	// and its unpacked contents in memory.
+	// and its unpacked contents in memory. Sizes are checked before anything
+	// is read, so a file that is far too large costs nothing.
 	var total int64
+	for _, path := range fs.Args() {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("convert: %w", err)
+		}
+		total += info.Size()
+	}
+	if total > foundry.MaxUploadBytes {
+		return tooLargeError(total)
+	}
+	total = 0
 	uploads := make([]bundle.Upload, 0, fs.NArg())
 	for _, path := range fs.Args() {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return fmt.Errorf("convert: read %s: %w", path, err)
 		}
+		// Again on what was read: a file can grow between the two looks.
 		if total += int64(len(data)); total > foundry.MaxUploadBytes {
-			return fmt.Errorf("convert: the input files exceed %d MiB together", foundry.MaxUploadBytes>>20)
+			return tooLargeError(total)
 		}
 		uploads = append(uploads, bundle.Upload{Filename: filepath.Base(path), Data: data})
 	}
@@ -91,4 +104,12 @@ func runConvert(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		fmt.Fprintf(stderr, "notice: %s (%d)\n", n.Code, n.Count)
 	}
 	return nil
+}
+
+// tooLargeError says what a GM can do about an export over the upload cap:
+// the bulk of a world folder is its images, and the entries import without.
+func tooLargeError(total int64) error {
+	return fmt.Errorf("convert: the input is %d MiB, over the limit of %d MiB for one import — "+
+		"zip the world without its largest images or other media, or export the journals, actors and scenes as JSON",
+		(total+1<<20-1)>>20, foundry.MaxUploadBytes>>20)
 }

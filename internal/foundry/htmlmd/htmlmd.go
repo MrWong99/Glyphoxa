@@ -56,6 +56,11 @@ type Result struct {
 	// Links lists every document link found, in order, including those inside
 	// secret blocks, deduplicated.
 	Links []Link
+	// PublicLinks is the part of Links that occurs in Markdown, the
+	// player-visible text, in order. A link found only inside unrevealed secret
+	// blocks is not in it: that the two documents are connected is as secret
+	// as the block.
+	PublicLinks []Link
 }
 
 const (
@@ -88,24 +93,32 @@ func FromHTML(src string, opts Options) Result {
 		c.flush(f)
 		markdown = finish(joinBlocks(f.out))
 	}
-	return Result{Markdown: markdown, Secrets: c.secrets, Links: c.links}
+	return Result{Markdown: markdown, Secrets: c.secrets, Links: c.links, PublicLinks: c.public}
 }
 
-// FromMarkdown converts a Markdown-format journal page (text.format 2): the
-// Markdown is kept, and only Foundry's enrichers are rewritten.
+// FromMarkdown converts a Markdown-format journal page (text.format 2). The
+// Markdown is kept and Foundry's enrichers are rewritten. Raw HTML in the page
+// is converted or dropped (the renderer would show it as literal text), and an
+// unrevealed <section class="secret"> goes to Result.Secrets exactly as in
+// FromHTML; one whose end cannot be told for certain takes the rest of the
+// page with it.
 func FromMarkdown(src string, opts Options) Result {
 	c := &conv{opts: opts}
-	src = strings.ReplaceAll(src, "\r\n", "\n")
-	out := strings.TrimLeft(strings.TrimRightFunc(c.enrich(src), unicode.IsSpace), "\n")
-	return Result{Markdown: defuseScript(out), Links: c.links}
+	markdown := c.fromMarkdown(strings.ReplaceAll(src, "\r\n", "\n"))
+	return Result{Markdown: markdown, Secrets: c.secrets, Links: c.links, PublicLinks: c.public}
 }
 
 // conv is the state of one conversion.
 type conv struct {
-	opts    Options
-	links   []Link
-	seen    map[Link]struct{}
-	secrets []string
+	opts  Options
+	links []Link
+	seen  map[Link]struct{}
+	// public are the links recorded while inSecret was false. A path that
+	// collects secret text must set inSecret for as long as it does, or the
+	// links in that text count as public.
+	public     []Link
+	seenPublic map[Link]struct{}
+	secrets    []string
 	// inSecret: the walk is inside an unrevealed secret block, whose text is
 	// collected apart. A secret nested in it stays part of it.
 	inSecret bool
@@ -135,12 +148,16 @@ type flow struct {
 }
 
 // elements whose content is never text for a reader. Several of them hold raw
-// markup as their text node (script, style, noscript, iframe), which is why
-// they are dropped rather than walked.
+// markup as their text node (script, style, noscript, iframe, textarea, xmp,
+// plaintext), which is why they are dropped rather than walked: what looks
+// like a secret block in there is text to this parser, and may be a real one
+// to another. <select> is dropped for the same reason from the other side —
+// this parser discards the tags inside it, newer browsers keep them.
 var dropped = map[string]bool{
 	"script": true, "style": true, "template": true, "head": true, "title": true, "noscript": true,
 	"iframe": true, "noframes": true, "noembed": true, "object": true, "embed": true, "svg": true,
 	"math": true, "audio": true, "video": true, "canvas": true,
+	"select": true, "textarea": true, "xmp": true, "plaintext": true,
 }
 
 // blockLevel elements end the paragraph before and after them. Those without a
@@ -156,6 +173,21 @@ var blockLevel = map[string]bool{
 }
 
 func skipped(n *html.Node) bool { return dropped[n.Data] || n.Namespace != "" }
+
+// opensSkip reports whether a tag token of a dropped element starts content to
+// skip, on the paths that read tokens rather than a tree. <embed> is void. A
+// self-closing tag closes itself only in foreign content (<svg/>); on an HTML
+// element the slash means nothing, and the tokenizer is already reading the
+// content of a <script/> as raw text.
+func opensSkip(tt html.TokenType, tag string) bool {
+	switch tt {
+	case html.StartTagToken:
+		return tag != "embed"
+	case html.SelfClosingTagToken:
+		return tag != "embed" && tag != "svg" && tag != "math"
+	}
+	return false
+}
 
 func attr(n *html.Node, key string) string { return attrOf(n.Attr, key) }
 
@@ -317,7 +349,7 @@ func (c *conv) blockNode(n *html.Node, f *flow, depth, nest int) {
 		}
 	case "table":
 		c.flush(f)
-		f.out = append(f.out, c.table(n, depth)...)
+		f.out = append(f.out, c.table(n, depth, nest)...)
 	default:
 		switch {
 		case blockLevel[n.Data]:
@@ -404,7 +436,7 @@ func (c *conv) inlineNode(n *html.Node, il *inlineBuf, ctx inlineCtx, depth int)
 		// fetch to a host the source chose); a description survives as text.
 		il.text(attr(n, "alt"), ctx)
 	case "a":
-		if l, ok := contentLink(n); ok {
+		if l, ok := contentLinkAttrs(n.Attr); ok {
 			c.addLink(l)
 			before := il.texts
 			children(ctx)
@@ -530,16 +562,16 @@ func (c *conv) addSecret(markdown string) {
 	}
 }
 
-// contentLink reads a link Foundry already enriched to
+// contentLinkAttrs reads a link Foundry already enriched to
 // <a class="content-link" data-uuid="…">, as pasted or exported HTML has it.
-func contentLink(n *html.Node) (Link, bool) {
-	if target := linkTarget(attr(n, "data-uuid")); target != "" {
+func contentLinkAttrs(attrs []html.Attribute) (Link, bool) {
+	if target := linkTarget(attrOf(attrs, "data-uuid")); target != "" {
 		return parseUUID(target), true
 	}
-	if !hasClass(attr(n, "class"), "content-link") {
+	if !hasClass(attrOf(attrs, "class"), "content-link") {
 		return Link{}, false
 	}
-	l := Link{Kind: attr(n, "data-type"), ID: attr(n, "data-id"), Compendium: attr(n, "data-pack") != ""}
+	l := Link{Kind: attrOf(attrs, "data-type"), ID: attrOf(attrs, "data-id"), Compendium: attrOf(attrs, "data-pack") != ""}
 	return l, l.Kind != "" || l.ID != ""
 }
 
@@ -589,6 +621,11 @@ func (c *conv) list(n *html.Node, depth, nest int) string {
 			number++
 		}
 		lines := strings.Split(body, "\n")
+		// "[ ] " and "[x] " open a task item to the renderer, which would
+		// swallow the brackets of text that merely starts that way.
+		if taskStart(lines[0]) {
+			lines[0] = zeroWidth + lines[0]
+		}
 		indent := strings.Repeat(" ", len(marker))
 		for i, l := range lines {
 			switch {
@@ -688,22 +725,25 @@ func (c *conv) flatItems(n *html.Node, depth int) []string {
 // table renders a <table> as a GFM pipe table. The dialect needs a header
 // row, so the first row is it whether or not the source marked one. Cells are
 // inline content on one line with `|` written `\|` — the one escape the
-// renderer honors.
-func (c *conv) table(n *html.Node, depth int) []block {
+// renderer honors. A table used for page layout (see layoutTable) is not a
+// table to a reader: its cells are written one after the other as the blocks
+// they hold.
+func (c *conv) table(n *html.Node, depth, nest int) []block {
+	type cellRow struct {
+		cells []*html.Node
+		depth int
+	}
 	var out []block
-	var rows [][]string
-	width := 0
+	var rows []cellRow
 	row := func(tr *html.Node, depth int) {
-		var cells []string
+		r := cellRow{depth: depth + 1}
 		for cell := tr.FirstChild; cell != nil; cell = cell.NextSibling {
-			if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") {
-				continue
+			if cell.Type == html.ElementNode && (cell.Data == "td" || cell.Data == "th") {
+				r.cells = append(r.cells, cell)
 			}
-			cells = append(cells, strings.ReplaceAll(c.inlineOnly(cell, depth+1).joined(), "|", `\|`))
 		}
-		if len(cells) > 0 {
-			rows = append(rows, cells)
-			width = max(width, len(cells))
+		if len(r.cells) > 0 {
+			rows = append(rows, r)
 		}
 	}
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
@@ -723,22 +763,81 @@ func (c *conv) table(n *html.Node, depth int) []block {
 			}
 		}
 	}
-	if len(rows) == 0 {
+	if layoutTable(n) {
+		for _, r := range rows {
+			for _, cell := range r.cells {
+				out = append(out, c.blocksOf(cell, r.depth, nest)...)
+			}
+		}
+		return out
+	}
+	width := 0
+	lines := make([]string, 0, len(rows)+1)
+	texts := make([][]string, 0, len(rows))
+	for _, r := range rows {
+		cells := make([]string, len(r.cells))
+		for i, cell := range r.cells {
+			cells[i] = strings.ReplaceAll(c.inlineOnly(cell, r.depth).joined(), "|", `\|`)
+		}
+		texts = append(texts, cells)
+		width = max(width, len(cells))
+	}
+	if len(texts) == 0 {
 		return out
 	}
 	// Only the header has to be as wide as the widest row: the renderer pads
 	// short body rows itself and cuts anything past the header.
-	for len(rows[0]) < width {
-		rows[0] = append(rows[0], "")
+	for len(texts[0]) < width {
+		texts[0] = append(texts[0], "")
 	}
-	lines := make([]string, 0, len(rows)+1)
-	for i, cells := range rows {
+	for i, cells := range texts {
 		lines = append(lines, "| "+strings.Join(cells, " | ")+" |")
 		if i == 0 {
 			lines = append(lines, "|"+strings.Repeat(" --- |", width))
 		}
 	}
 	return append(out, block{blockOther, strings.Join(lines, "\n")})
+}
+
+// layoutTable reports a table that arranges a page rather than tabulating
+// data: a cell holds block structure a pipe-table cell cannot (a heading, a
+// list, a code block, a quote, a rule, another table), or the table is a
+// single row with several paragraphs in a cell — the two-column layout older
+// journals are full of. The walk is a loop that stops at the first such
+// element, so tables nested in tables are each scanned only up to the next
+// one.
+func layoutTable(table *html.Node) bool {
+	rows, paras, multi := 0, 0, false
+	n := table
+	for {
+		if n.FirstChild != nil && (n == table || !skipped(n)) {
+			n = n.FirstChild
+		} else {
+			for n != table && n.NextSibling == nil {
+				n = n.Parent
+			}
+			if n == table {
+				break
+			}
+			n = n.NextSibling
+		}
+		if n.Type != html.ElementNode {
+			continue
+		}
+		switch n.Data {
+		case "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "dl", "pre", "blockquote", "hr", "table":
+			return true
+		case "tr":
+			rows++
+		case "td", "th":
+			paras = 0
+		case "p":
+			if paras++; paras > 1 {
+				multi = true
+			}
+		}
+	}
+	return rows == 1 && multi
 }
 
 // fence renders a <pre> as a fenced code block, whitespace kept.
@@ -812,18 +911,23 @@ func (c *conv) rawText(root *html.Node) string {
 
 // fromTokens is the fallback for input the parser refuses (nesting past its
 // limit): the text of the document, read straight off the tokenizer, as
-// paragraphs without formatting. Secret blocks are still kept apart, by
-// counting <section> tags.
+// paragraphs without formatting. A tokenizer cannot tell which </section> a
+// parser would pair with a secret's start tag (one inside a table cell is
+// ignored, for a start), so this path does not try: from the first unrevealed
+// secret start tag on, everything is secret.
 func (c *conv) fromTokens(src string) string {
 	z := html.NewTokenizer(strings.NewReader(src))
 	main := &inlineBuf{}
 	il := main
-	secretDepth := 0
+	secret := false
 	skipTag, skipDepth := "", 0
-	endSecret := func() {
-		c.addSecret(joinBlocks(paragraphs(il)))
-		il, secretDepth = main, 0
+	enterSecret := func() {
+		if !secret {
+			secret, il = true, &inlineBuf{}
+			c.inSecret = true
+		}
 	}
+	defer func() { c.inSecret = false }()
 	for {
 		tt := z.Next()
 		if tt == html.ErrorToken {
@@ -832,6 +936,10 @@ func (c *conv) fromTokens(src string) string {
 		if tt == html.TextToken {
 			if skipTag == "" {
 				il.text(c.enrich(string(z.Text())), inlineCtx{})
+			} else if rawSecretStart(z.Raw()) {
+				// Text of a skipped element that another parser could read
+				// as markup.
+				enterSecret()
 			}
 			continue
 		}
@@ -840,12 +948,15 @@ func (c *conv) fromTokens(src string) string {
 		}
 		tok := z.Token()
 		tag := tok.Data
+		// Also inside a skipped element: a parser may have left it already.
+		if tt != html.EndTagToken && secretClass(tag, attrOf(tok.Attr, "class")) {
+			enterSecret()
+		}
 		if skipTag != "" {
 			if tag == skipTag {
-				switch tt {
-				case html.StartTagToken:
+				if opensSkip(tt, tag) {
 					skipDepth++
-				case html.EndTagToken:
+				} else if tt == html.EndTagToken {
 					if skipDepth--; skipDepth == 0 {
 						skipTag = ""
 					}
@@ -854,8 +965,7 @@ func (c *conv) fromTokens(src string) string {
 			continue
 		}
 		if dropped[tag] {
-			// <embed> is void: it has no end tag to wait for.
-			if tt == html.StartTagToken && tag != "embed" {
+			if opensSkip(tt, tag) {
 				skipTag, skipDepth = tag, 1
 			}
 			continue
@@ -865,19 +975,6 @@ func (c *conv) fromTokens(src string) string {
 			il.hardBreak()
 		case tag == "img":
 			il.text(attrOf(tok.Attr, "alt"), inlineCtx{})
-		case tag == "section" && tt == html.StartTagToken:
-			if secretDepth > 0 {
-				secretDepth++
-			} else if secretClass(tag, attrOf(tok.Attr, "class")) {
-				main.softBreak()
-				il, secretDepth = &inlineBuf{}, 1
-			} else {
-				il.softBreak()
-			}
-		case tag == "section" && tt == html.EndTagToken && secretDepth > 0:
-			if secretDepth--; secretDepth == 0 {
-				endSecret()
-			}
 		case tag == "a" && tt == html.StartTagToken:
 			if target := linkTarget(attrOf(tok.Attr, "data-uuid")); target != "" {
 				c.addLink(parseUUID(target))
@@ -886,8 +983,14 @@ func (c *conv) fromTokens(src string) string {
 			flattenEdge(tag, il)
 		}
 	}
-	if secretDepth > 0 {
-		endSecret()
+	if secret {
+		c.addSecret(joinBlocks(paragraphs(il)))
 	}
 	return finish(joinBlocks(paragraphs(main)))
+}
+
+// taskStart ports the renderer's TASK pattern (`^\[([ xX])\]\s+(.*)$`), which
+// it applies to the first line of every list item.
+func taskStart(line string) bool {
+	return len(line) > 3 && line[0] == '[' && (line[1] == ' ' || line[1] == 'x' || line[1] == 'X') && line[2] == ']' && line[3] == ' '
 }

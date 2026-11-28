@@ -126,8 +126,10 @@ func TestConvertedWorldImports(t *testing.T) {
 			t.Errorf("import result = %+v; bundle has %d nodes, %d edges, %d maps, %d pins, %d aspects, %d tags",
 				res, len(camp.Nodes), len(camp.Edges), len(camp.Maps), pins, aspects, tags)
 		}
-		if res.Nodes != 8 || res.Edges != 5 || res.Maps != 3 || res.Pins != 4 {
-			t.Errorf("counts = %d nodes, %d edges, %d maps, %d pins; want 8, 5, 3, 4", res.Nodes, res.Edges, res.Maps, res.Pins)
+		// Four edges, not five: the link inside Phandalin's secret block
+		// connects nothing.
+		if res.Nodes != 8 || res.Edges != 4 || res.Maps != 3 || res.Pins != 4 {
+			t.Errorf("counts = %d nodes, %d edges, %d maps, %d pins; want 8, 4, 3, 4", res.Nodes, res.Edges, res.Maps, res.Pins)
 		}
 
 		// What landed is what was converted.

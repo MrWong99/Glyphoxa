@@ -119,5 +119,11 @@ func readDoc(t testing.TB, name string, doc any) *World {
 
 // smallLimits are production's limits scaled down so a bomb fits in a test.
 func smallLimits() limits {
-	return limits{expanded: 64 << 10, entries: 50, document: 16 << 10, asset: 8 << 10, yaml: 8 << 10, systemNodes: 1000}
+	return limits{
+		expanded: 64 << 10, entries: 50, directory: 16 << 10,
+		document: 16 << 10, yaml: 8 << 10, yamlNodes: 3000,
+		database: 256 << 10, databaseLog: 128 << 10,
+		decoded: 256 << 10, subtree: 200,
+		asset: 8 << 10, assetWork: 64 << 10,
+	}
 }

@@ -106,8 +106,10 @@ func TestResolveLine(t *testing.T) {
 	}{
 		{"no sentinels", "**a**", "**a**"},
 		{"harmless ones all come back", ph("a_b * c [d] ~ `"), "a_b * c [d] ~ `"},
-		{"only the closing one is swapped", ph("*a*"), "*a∗"},
-		{"one class fails, the others come back", ph("*a* x_y [z]"), "*a∗ x_y [z]"},
+		{"an opener is guarded", ph("*a*"), "*" + feff + "a*"},
+		{"gender stars keep the asterisk", ph("Bürger*innen, Spieler*innen"), "Bürger*" + feff + "innen, Spieler*innen"},
+		{"a literal star inside real emphasis has no guard to take", "*a " + ph("*") + " b*", "*a ∗ b*"},
+		{"one class needs help, the others come back", ph("*a* x_y [z]"), "*" + feff + "a* x_y [z]"},
 		{"literal next to a real marker", "*" + ph("*") + "a*", "*∗a*"},
 		// The delimiter of a code span must not grow by the literal backticks
 		// beside it: the span would stay put and eat them.
@@ -151,8 +153,26 @@ func TestResolveLineKeepsFormatting(t *testing.T) {
 		if strings.ContainsFunc(got, isSentinel) {
 			t.Fatalf("resolveLine(%q) = %q leaks a sentinel", in, got)
 		}
-		if !slices.Equal(inlineSpans([]rune(got)), inlineSpans([]rune(neutral))) {
+		// A guard has no width: positions are compared with the guards
+		// counted out, and apart from them the line must be the neutral one
+		// character for character (lookalike or the real thing).
+		runes := []rune(got)
+		before := make([]int, len(runes)+1)
+		for j, r := range runes {
+			before[j+1] = before[j]
+			if r == guard {
+				before[j+1]++
+			}
+		}
+		spans := inlineSpans(runes)
+		for j, s := range spans {
+			spans[j] = span{s.kind, s.start - before[s.start], s.end - before[s.end], s.innerStart - before[s.innerStart], s.innerEnd - before[s.innerEnd]}
+		}
+		if !slices.Equal(spans, inlineSpans([]rune(neutral))) {
 			t.Fatalf("resolveLine(%q) = %q formats differently from %q", in, got, neutral)
+		}
+		if a, b := len([]rune(strings.ReplaceAll(got, feff, ""))), len([]rune(neutral)); a != b {
+			t.Fatalf("resolveLine(%q) = %q: %d runes without guards, want %d", in, got, a, b)
 		}
 	}
 }

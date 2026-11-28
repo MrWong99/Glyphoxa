@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRouterTransport } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
 import { useQuery } from "@connectrpc/connect-query";
@@ -12,6 +13,7 @@ import {
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
+import { de } from "@/i18n/messages/components";
 import { FoundryImportDialog } from "./FoundryImportDialog";
 
 // Only the upload is mocked: BundleRequestError and the 503/413 classification
@@ -20,7 +22,14 @@ vi.mock("@/lib/download", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/download")>()),
   importFoundryExport: vi.fn(),
 }));
-import { BundleRequestError, importFoundryExport, type FoundryImportSummary } from "@/lib/download";
+import {
+  BundleRequestError,
+  FOUNDRY_MAX_FILES,
+  FOUNDRY_MAX_PICK_BYTES,
+  FOUNDRY_MAX_UPLOAD_BYTES,
+  importFoundryExport,
+  type FoundryImportSummary,
+} from "@/lib/download";
 const mockImport = vi.mocked(importFoundryExport);
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
@@ -231,21 +240,91 @@ describe("FoundryImportDialog", () => {
     expect(mockImport.mock.calls[0][1]).toEqual({ visibility: "open" });
   });
 
-  it("refuses files over 96 MB before uploading anything", () => {
+  it("refuses a pick the 64 MB upload cannot hold before uploading anything", () => {
     const { dialog } = renderDialog();
-    pick(sized(zip("huge.zip"), 90 * 1024 * 1024), sized(zip("maps.zip"), 7 * 1024 * 1024));
+    pick(sized(zip("huge.zip"), 60 * 1024 * 1024), sized(zip("maps.zip"), 7 * 1024 * 1024));
 
     const alert = within(dialog).getByRole("alert");
-    expect(alert).toHaveTextContent(/97 MB/);
-    expect(alert).toHaveTextContent(/at most 96 MB/);
+    expect(alert).toHaveTextContent(/67 MB/);
+    expect(alert).toHaveTextContent(/at most 64 MB/);
+    expect(importButton()).toBeDisabled();
+    fireEvent.click(importButton());
+    expect(mockImport).not.toHaveBeenCalled();
+  });
+
+  // The server caps the WHOLE multipart body at 64 MiB, and that body is the
+  // files plus a boundary and headers per part plus the visibility field. So
+  // the pick has to stay a margin below the cap, or a pick the dialog accepts
+  // is answered with a 413 after the whole upload has run.
+  it("leaves room under the server's cap for the multipart envelope", () => {
+    expect(FOUNDRY_MAX_UPLOAD_BYTES).toBe(64 * 1024 * 1024);
+    expect(FOUNDRY_MAX_UPLOAD_BYTES - FOUNDRY_MAX_PICK_BYTES).toBeGreaterThanOrEqual(1024 * 1024);
+
+    const { dialog } = renderDialog();
+    // What the cap itself would hold is already too much for the files alone…
+    pick(sized(zip("at-the-cap.zip"), FOUNDRY_MAX_UPLOAD_BYTES));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/at most 64 MB/);
+    expect(importButton()).toBeDisabled();
+
+    pick(sized(zip("one-byte-over.zip"), FOUNDRY_MAX_PICK_BYTES + 1));
+    expect(within(dialog).getByRole("alert")).toBeInTheDocument();
+    expect(importButton()).toBeDisabled();
+
+    // …and exactly the margin below it is fine; a new pick replaces the refused one.
+    pick(sized(zip("fits.zip"), FOUNDRY_MAX_PICK_BYTES));
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    expect(importButton()).toBeEnabled();
+  });
+
+  it("refuses more files than one upload takes before uploading anything", () => {
+    expect(FOUNDRY_MAX_FILES).toBe(64);
+    const { dialog } = renderDialog();
+    const many = (n: number) => Array.from({ length: n }, (_, i) => json(`fvtt-JournalEntry-${i}.json`));
+
+    pick(...many(65));
+    const alert = within(dialog).getByRole("alert");
+    expect(alert).toHaveTextContent(/at most 64 files/);
+    expect(alert).toHaveTextContent(/zip/i);
     expect(importButton()).toBeDisabled();
     fireEvent.click(importButton());
     expect(mockImport).not.toHaveBeenCalled();
 
-    // Exactly at the cap is fine; a new pick replaces the refused one.
-    pick(sized(zip("fits.zip"), 96 * 1024 * 1024));
+    // The server refuses on the 65th part, so 64 go through.
+    pick(...many(64));
     expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
     expect(importButton()).toBeEnabled();
+  });
+
+  // The upload outlives the dialog's view of it: the form swaps to the result
+  // inside the SAME dialog, so what opened it is still known when it closes.
+  it("returns focus to what opened it when the result view is dismissed", async () => {
+    mockImport.mockResolvedValue(summaryFixture);
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <Providers transport={mockBackend()} queryClient={makeQueryClient()}>
+          <button type="button" onClick={() => setOpen(true)}>
+            opener
+          </button>
+          <FoundryImportDialog open={open} onClose={() => setOpen(false)} />
+        </Providers>
+      );
+    }
+    render(<Harness />);
+    const opener = screen.getByRole("button", { name: "opener" });
+    act(() => opener.focus());
+    fireEvent.click(opener);
+    await screen.findByRole("dialog", { name: "Import from Foundry VTT" });
+
+    pick(zip());
+    fireEvent.click(importButton());
+    const result = await screen.findByRole("dialog", { name: "Imported “Stormwreck Isle”" });
+    // Focus stays inside the dialog across the swap, not on the page behind it.
+    await waitFor(() => expect(result.contains(document.activeElement)).toBe(true));
+
+    fireEvent.click(within(result).getByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 
   describe("when the import is refused", () => {
@@ -264,6 +343,10 @@ describe("FoundryImportDialog", () => {
       );
       expect(alert).toHaveTextContent(/then try again/i);
       expect(alert).not.toHaveTextContent(/retry shortly/);
+      // The toast says the same thing, in the GM's language too.
+      expect(mockToast.error).toHaveBeenCalledOnce();
+      expect(mockToast.error.mock.calls[0][0]).toMatch(/^Couldn't import campaign: .*then try again/i);
+      expect(mockToast.error.mock.calls[0][0]).not.toMatch(/retry shortly/);
     });
 
     it("answers a 413 with the Foundry-specific too-large message", async () => {
@@ -277,10 +360,24 @@ describe("FoundryImportDialog", () => {
       ["foundry_empty", /No journal entries, actors or scenes were found/],
       ["foundry_too_many_entries", /more entries than one import can take/],
       ["foundry_bad_option", /visibility choice was not understood/],
+      // A stale page, or a count the client check let through.
+      ["upload_too_many_files", /at most 64 files/],
     ])("localizes the known error code %s", async (code, copy) => {
       const { alert } = await failWith(new BundleRequestError("server english", 400, code));
       expect(alert).toHaveTextContent(copy);
       expect(alert).not.toHaveTextContent("server english");
+      expect(alert).not.toHaveTextContent(/\{\w+\}/);
+    });
+
+    // The inline alert lives in a dialog the GM may have navigated away from
+    // by the time the server answers; the toast is anchored in the shell.
+    it("also raises a toast, so a refusal is heard after the dialog is gone", async () => {
+      await failWith(new BundleRequestError("server english", 400, "foundry_empty"));
+      expect(mockToast.error).toHaveBeenCalledOnce();
+      expect(mockToast.error).toHaveBeenCalledWith(
+        expect.stringMatching(/^Couldn't import campaign: No journal entries, actors or scenes were found/),
+      );
+      expect(mockToast.success).not.toHaveBeenCalled();
     });
 
     it("shows the server's own message for a code it does not know, or none", async () => {
@@ -299,6 +396,30 @@ describe("FoundryImportDialog", () => {
       mockImport.mockResolvedValue(summaryFixture);
       fireEvent.click(importButton());
       expect(await screen.findByRole("dialog", { name: "Imported “Stormwreck Isle”" })).toBeInTheDocument();
+    });
+  });
+
+  // The German catalog is not rendered by these tests; pin the terms the rest
+  // of the German UI has settled on.
+  describe("German copy", () => {
+    const foundry = Object.entries(de).filter(([key]) => key.startsWith("components.foundry"));
+
+    it("says „nur für GM“ like the rest of the UI, never „nur für den GM“", () => {
+      for (const [key, text] of foundry) expect(text, key).not.toMatch(/nur für den GM/i);
+      expect(de["components.foundryVisibilityFoundryHint"]).toMatch(/nur für GM/);
+      expect(de["components.foundryVisibilityOpenHint"]).toMatch(/nur für GM/);
+      // No doubled „Nur … nur“.
+      expect(de["components.foundryVisibilityOpenHint"]).not.toMatch(/Nur geheime/);
+    });
+
+    it("has the reviewed sentences", () => {
+      expect(de["components.foundryTooLarge"]).not.toMatch(/entpackt mehr/);
+      expect(de["components.foundryNoticeImagesOverBudget"]).not.toMatch(/trug/);
+      expect(de["components.foundryErrorBadOption"]).not.toMatch(/nicht verstanden/);
+    });
+
+    it("names no size the server does not enforce", () => {
+      for (const [key, text] of foundry) expect(text, key).not.toMatch(/96/);
     });
   });
 

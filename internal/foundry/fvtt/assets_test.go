@@ -125,7 +125,7 @@ func TestAssetLimits(t *testing.T) {
 			t.Fatalf("repeat lookup of a.png failed")
 		}
 	}
-	// ...but every distinct one draws on the expansion budget until it is
+	// ...but every distinct one draws on the inflation allowance until it is
 	// gone: nine 7 KiB assets do not fit in what 64 KiB has left.
 	served := 0
 	for _, n := range []string{"b", "c", "d", "e", "f", "g", "h", "i", "k"} {
@@ -133,11 +133,13 @@ func TestAssetLimits(t *testing.T) {
 			served++
 		}
 	}
-	if served == 0 || served >= 9 {
-		t.Errorf("served %d of 9 distinct assets, want the budget to cut some off", served)
+	if served != 8 {
+		t.Errorf("served %d of 9 distinct assets, want 8: a.png and eight more are 63 KiB of the 64 KiB allowance", served)
 	}
-	if _, ok := w.Asset("a.png"); !ok {
-		t.Errorf("an already charged asset stopped resolving once the budget ran out")
+	// Going back to an earlier asset means inflating it again, and there is
+	// nothing left to pay for that.
+	if _, ok := w.Asset("a.png"); ok {
+		t.Errorf("an asset was inflated again after the allowance ran out")
 	}
 
 	// A loose upload over the limit is refused too.

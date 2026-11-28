@@ -16,6 +16,8 @@ import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 import {
   BundleRequestError,
+  FOUNDRY_MAX_FILES,
+  FOUNDRY_MAX_PICK_BYTES,
   FOUNDRY_MAX_UPLOAD_BYTES,
   importFoundryExport,
   isBundleBusy,
@@ -32,16 +34,19 @@ import "./foundryImportDialog.css";
 // sniffs the content and does not trust the extension either way.
 const ACCEPT = ".zip,.json,.yml,.yaml,application/zip,application/json";
 
-// A world folder dropped in as loose files can be hundreds of names; the list
-// shows the first few and counts the rest.
+// A multi-select of exported documents can be dozens of names (one upload takes
+// FOUNDRY_MAX_FILES of them); the list shows the first few and counts the rest.
 const SHOWN_FILES = 6;
 
-// The converter's refusals (HTTP 400 with a code) that have copy of their own.
-// A code that is not here falls back to the server's message.
+// The refusals (HTTP 400 with a code) that have copy of their own: the
+// converter's, and the upload handler's file-count limit, which the dialog
+// checks itself but a stale page or a changed limit can still run into. A code
+// that is not here falls back to the server's message.
 const ERROR_COPY: Record<string, MessageKey> = {
   foundry_empty: "components.foundryErrorEmpty",
   foundry_too_many_entries: "components.foundryErrorTooManyEntries",
   foundry_bad_option: "components.foundryErrorBadOption",
+  upload_too_many_files: "components.foundryTooManyFiles",
 };
 
 // One sentence per notice the converter can attach to a SUCCESSFUL import. A
@@ -86,7 +91,8 @@ function failureFor(t: TFunc, err: unknown): Failure {
   const title = t("components.foundryFailedTitle");
   if (isBundleTooLarge(err)) return { tone: "danger", title, message: t("components.foundryTooLarge") };
   const key = err instanceof BundleRequestError && err.code ? ERROR_COPY[err.code] : undefined;
-  return { tone: "danger", title, message: key ? t(key) : errorMessage(err) };
+  // {max} is the file-count limit; the other sentences take no parameters.
+  return { tone: "danger", title, message: key ? t(key, { max: FOUNDRY_MAX_FILES }) : errorMessage(err) };
 }
 
 type Props = {
@@ -176,9 +182,11 @@ function FoundryImportForm({
   }, [failure]);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  // Refused here, before a 97 MB upload has run its course only to be answered
-  // with a 413. The server enforces the same cap regardless.
-  const overLimit = totalBytes > FOUNDRY_MAX_UPLOAD_BYTES;
+  // Refused here, before an oversized upload has run its course only to be
+  // answered with a 413 (or, for the file count, a 400). The server enforces
+  // both limits regardless.
+  const overLimit = totalBytes > FOUNDRY_MAX_PICK_BYTES;
+  const tooManyFiles = files.length > FOUNDRY_MAX_FILES;
 
   const onFilesChosen = (e: React.ChangeEvent<HTMLInputElement>) => {
     const chosen = Array.from(e.target.files ?? []);
@@ -191,7 +199,7 @@ function FoundryImportForm({
   };
 
   const run = async () => {
-    if (busy || files.length === 0 || overLimit) return;
+    if (busy || files.length === 0 || overLimit || tooManyFiles) return;
     setBusy(true);
     setFailure(null);
     try {
@@ -206,23 +214,21 @@ function FoundryImportForm({
     } catch (err) {
       // Stays open with the reason: the files and the choice are still there
       // for the retry.
-      setFailure(failureFor(t, err));
+      const refusal = failureFor(t, err);
+      setFailure(refusal);
+      // And a toast, as the bundle import does (ADR-0017): the dialog holds its
+      // own close while busy but cannot hold a navigation, and an alert in an
+      // unmounted form reports nowhere.
+      toast.error(t("components.couldntImportCampaign", { message: refusal.message }));
     } finally {
       setBusy(false);
     }
   };
 
-  if (summary) {
-    return (
-      <FoundryImportResult
-        summary={summary}
-        switchPending={switchPending}
-        onSwitch={() => onSwitch(summary)}
-        onClose={onClose}
-      />
-    );
-  }
-
+  // ONE dialog for the form and for the result. Swapping in a second <Dialog>
+  // would unmount the one that knows what opened it: the Import menu's trigger
+  // is handed over once (useRestoreFocus), so a fresh dialog could only give
+  // focus back to <body> when the GM answers "Not now".
   return (
     <Dialog
       open
@@ -230,152 +236,169 @@ function FoundryImportForm({
         // The server is converting the upload; closing now would lose the answer.
         if (!next && !busy) onClose();
       }}
-      title={t("components.foundryTitle")}
-      description={t("components.foundryDesc")}
-      // A stray click on the backdrop must not throw the chosen files away.
+      title={summary ? t("components.importedTitle", { name: summary.name }) : t("components.foundryTitle")}
+      description={
+        summary
+          ? t("components.importedSwitchPrompt", { name: summary.name })
+          : t("components.foundryDesc")
+      }
+      // A stray click on the backdrop must not throw the chosen files away, nor
+      // dismiss the result before it was read.
       closeOnOutsideClick={false}
       footer={
-        <>
-          <DialogClose>
-            <Button variant="ghost">{t("common.cancel")}</Button>
-          </DialogClose>
-          {/* Busy, not disabled, while the server converts (WorkingButton);
-              fetch exposes no upload progress, so there is no percentage. */}
-          <WorkingButton
-            variant="primary"
-            iconStart={<Upload />}
-            working={busy}
-            disabled={files.length === 0 || overLimit}
-            onClick={() => void run()}
-          >
-            {busy ? t("components.importing") : t("components.foundryImportAction")}
-          </WorkingButton>
-        </>
+        summary ? (
+          // Closing the result any other way is "Not now": the campaign is in
+          // the list, unselected.
+          <>
+            <DialogClose>
+              <Button variant="ghost">{t("components.importNotNow")}</Button>
+            </DialogClose>
+            <Button variant="primary" disabled={switchPending} onClick={() => onSwitch(summary)}>
+              {t("components.importSwitch")}
+            </Button>
+          </>
+        ) : (
+          <>
+            <DialogClose>
+              <Button variant="ghost">{t("common.cancel")}</Button>
+            </DialogClose>
+            {/* Busy, not disabled, while the server converts (WorkingButton);
+                fetch exposes no upload progress, so there is no percentage. */}
+            <WorkingButton
+              variant="primary"
+              iconStart={<Upload />}
+              working={busy}
+              disabled={files.length === 0 || overLimit || tooManyFiles}
+              onClick={() => void run()}
+            >
+              {busy ? t("components.importing") : t("components.foundryImportAction")}
+            </WorkingButton>
+          </>
+        )
       }
     >
-      <div className="gx-foundry-import">
-        <p className="gx-foundry-import__help">
-          {t("components.foundryWhatComes")} {t("components.foundryUploadHelp")}
-        </p>
+      {summary ? (
+        <FoundryImportResult summary={summary} />
+      ) : (
+        <div className="gx-foundry-import">
+          <p className="gx-foundry-import__help">
+            {t("components.foundryWhatComes")} {t("components.foundryUploadHelp")}
+          </p>
 
-        <Field label={t("components.foundryFilesLabel")} group>
-          {() => (
-            <div className="gx-foundry-import__files">
-              {/* Driven from the visible button, so it is off-screen and out of
-                  the tab order rather than a second, unlabelled control. */}
-              <input
-                ref={inputRef}
-                type="file"
-                multiple
-                accept={ACCEPT}
-                className="gx-visually-hidden"
-                tabIndex={-1}
-                aria-hidden="true"
-                onChange={onFilesChosen}
-              />
-              <Button
-                type="button"
-                variant="secondary"
-                iconStart={<FolderOpen />}
-                disabled={busy}
-                onClick={() => inputRef.current?.click()}
-              >
-                {files.length === 0
-                  ? t("components.foundryChooseFiles")
-                  : t("components.foundryChooseOtherFiles")}
-              </Button>
-              {files.length === 0 ? (
-                <span className="gx-field__hint">{t("components.foundryNoFiles")}</span>
-              ) : (
-                <>
-                  <ul className="gx-foundry-import__file-list" aria-label={t("components.foundryChosenFiles")}>
-                    {files.slice(0, SHOWN_FILES).map((file, i) => (
-                      // Two picked files can share a name (different folders).
-                      <li key={`${i}:${file.name}`}>{file.name}</li>
-                    ))}
-                    {files.length > SHOWN_FILES && (
-                      <li className="gx-foundry-import__file-more">
-                        {t("components.foundryMoreFiles", { n: files.length - SHOWN_FILES })}
-                      </li>
-                    )}
-                  </ul>
-                  <span className="gx-field__hint">
-                    {files.length === 1
-                      ? t("components.foundryFilesTotalOne", { size: formatSize(t, lang, totalBytes) })
-                      : t("components.foundryFilesTotalMany", {
-                          n: files.length,
-                          size: formatSize(t, lang, totalBytes),
-                        })}
-                  </span>
-                </>
-              )}
+          <Field label={t("components.foundryFilesLabel")} group>
+            {() => (
+              <div className="gx-foundry-import__files">
+                {/* Driven from the visible button, so it is off-screen and out of
+                    the tab order rather than a second, unlabelled control. */}
+                <input
+                  ref={inputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPT}
+                  className="gx-visually-hidden"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={onFilesChosen}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  iconStart={<FolderOpen />}
+                  disabled={busy}
+                  onClick={() => inputRef.current?.click()}
+                >
+                  {files.length === 0
+                    ? t("components.foundryChooseFiles")
+                    : t("components.foundryChooseOtherFiles")}
+                </Button>
+                {files.length === 0 ? (
+                  <span className="gx-field__hint">{t("components.foundryNoFiles")}</span>
+                ) : (
+                  <>
+                    <ul className="gx-foundry-import__file-list" aria-label={t("components.foundryChosenFiles")}>
+                      {files.slice(0, SHOWN_FILES).map((file, i) => (
+                        // Two picked files can share a name (different folders).
+                        <li key={`${i}:${file.name}`}>{file.name}</li>
+                      ))}
+                      {files.length > SHOWN_FILES && (
+                        <li className="gx-foundry-import__file-more">
+                          {t("components.foundryMoreFiles", { n: files.length - SHOWN_FILES })}
+                        </li>
+                      )}
+                    </ul>
+                    <span className="gx-field__hint">
+                      {files.length === 1
+                        ? t("components.foundryFilesTotalOne", { size: formatSize(t, lang, totalBytes) })
+                        : t("components.foundryFilesTotalMany", {
+                            n: files.length,
+                            size: formatSize(t, lang, totalBytes),
+                          })}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+          </Field>
+
+          {tooManyFiles && (
+            <Alert tone="danger">{t("components.foundryTooManyFiles", { max: FOUNDRY_MAX_FILES })}</Alert>
+          )}
+
+          {/* {max} is the server's cap, the number a GM can check a zip against;
+              the sentence says why a pick just under it is refused too. */}
+          {overLimit && (
+            <Alert tone="danger">
+              {t("components.foundryOverLimit", {
+                size: formatSize(t, lang, totalBytes),
+                max: formatSize(t, lang, FOUNDRY_MAX_UPLOAD_BYTES),
+              })}
+            </Alert>
+          )}
+
+          {/* Not a <Field group>: the SegmentedControl is already a group named
+              "Visibility", and a second group of the same name around it would be
+              announced twice. The visible label is that same name, so it is
+              hidden from a screen reader; the hint follows the choice. */}
+          <div className="gx-field">
+            <span className="gx-field__label" aria-hidden="true">
+              {t("components.foundryVisibilityLabel")}
+            </span>
+            <SegmentedControl
+              label={t("components.foundryVisibilityLabel")}
+              value={visibility}
+              onChange={setVisibility}
+              block
+              className="gx-foundry-import__visibility"
+              options={[
+                { value: "foundry", label: t("components.foundryVisibilityFoundry"), disabled: busy },
+                { value: "open", label: t("components.foundryVisibilityOpen"), disabled: busy },
+              ]}
+            />
+            <span className="gx-field__hint" role="status">
+              {visibility === "foundry"
+                ? t("components.foundryVisibilityFoundryHint")
+                : t("components.foundryVisibilityOpenHint")}
+            </span>
+          </div>
+
+          <p className="gx-foundry-import__rights">{t("components.foundryRights")}</p>
+
+          {failure && (
+            <div ref={failureRef}>
+              <Alert tone={failure.tone} title={failure.title}>
+                {failure.message}
+              </Alert>
             </div>
           )}
-        </Field>
-
-        {overLimit && (
-          <Alert tone="danger">
-            {t("components.foundryOverLimit", {
-              size: formatSize(t, lang, totalBytes),
-              max: formatSize(t, lang, FOUNDRY_MAX_UPLOAD_BYTES),
-            })}
-          </Alert>
-        )}
-
-        {/* Not a <Field group>: the SegmentedControl is already a group named
-            "Visibility", and a second group of the same name around it would be
-            announced twice. The visible label is that same name, so it is
-            hidden from a screen reader; the hint follows the choice. */}
-        <div className="gx-field">
-          <span className="gx-field__label" aria-hidden="true">
-            {t("components.foundryVisibilityLabel")}
-          </span>
-          <SegmentedControl
-            label={t("components.foundryVisibilityLabel")}
-            value={visibility}
-            onChange={setVisibility}
-            block
-            className="gx-foundry-import__visibility"
-            options={[
-              { value: "foundry", label: t("components.foundryVisibilityFoundry"), disabled: busy },
-              { value: "open", label: t("components.foundryVisibilityOpen"), disabled: busy },
-            ]}
-          />
-          <span className="gx-field__hint" role="status">
-            {visibility === "foundry"
-              ? t("components.foundryVisibilityFoundryHint")
-              : t("components.foundryVisibilityOpenHint")}
-          </span>
         </div>
-
-        <p className="gx-foundry-import__rights">{t("components.foundryRights")}</p>
-
-        {failure && (
-          <div ref={failureRef}>
-            <Alert tone={failure.tone} title={failure.title}>
-              {failure.message}
-            </Alert>
-          </div>
-        )}
-      </div>
+      )}
     </Dialog>
   );
 }
 
-// The result view: what came in, what the converter wants the GM to know, and
-// the same explicit switch the bundle import offers. Closing it any other way
-// is "Not now" — the campaign is in the list, unselected.
-function FoundryImportResult({
-  summary,
-  switchPending,
-  onSwitch,
-  onClose,
-}: {
-  summary: FoundryImportSummary;
-  switchPending: boolean;
-  onSwitch: () => void;
-  onClose: () => void;
-}) {
+// The result view's body: what came in, and what the converter wants the GM
+// to know. The switch itself is the dialog's footer.
+function FoundryImportResult({ summary }: { summary: FoundryImportSummary }) {
   const { t, lang } = useI18n();
 
   const counts: { label: string; value: number }[] = [
@@ -394,46 +417,26 @@ function FoundryImportResult({
   });
 
   return (
-    <Dialog
-      open
-      onOpenChange={(next) => {
-        if (!next) onClose();
-      }}
-      title={t("components.importedTitle", { name: summary.name })}
-      description={t("components.importedSwitchPrompt", { name: summary.name })}
-      closeOnOutsideClick={false}
-      footer={
-        <>
-          <DialogClose>
-            <Button variant="ghost">{t("components.importNotNow")}</Button>
-          </DialogClose>
-          <Button variant="primary" disabled={switchPending} onClick={onSwitch}>
-            {t("components.importSwitch")}
-          </Button>
-        </>
-      }
-    >
-      <div className="gx-foundry-import">
-        <ul className="gx-foundry-import__counts" aria-label={t("components.foundryCountsLabel")}>
-          {counts.map((count) => (
-            <li key={count.label} className="gx-foundry-import__count">
-              <span className="gx-foundry-import__count-value">{count.value.toLocaleString(lang)}</span>
-              <span className="gx-foundry-import__count-label">{count.label}</span>
-            </li>
-          ))}
-        </ul>
+    <div className="gx-foundry-import">
+      <ul className="gx-foundry-import__counts" aria-label={t("components.foundryCountsLabel")}>
+        {counts.map((count) => (
+          <li key={count.label} className="gx-foundry-import__count">
+            <span className="gx-foundry-import__count-value">{count.value.toLocaleString(lang)}</span>
+            <span className="gx-foundry-import__count-label">{count.label}</span>
+          </li>
+        ))}
+      </ul>
 
-        {notices.length > 0 && (
-          <section className="gx-foundry-import__notices">
-            <h3 className="gx-foundry-import__notices-title">{t("components.foundryNoticesTitle")}</h3>
-            <ul className="gx-foundry-import__notice-list" aria-label={t("components.foundryNoticesTitle")}>
-              {notices.map((notice) => (
-                <li key={notice.code}>{notice.text}</li>
-              ))}
-            </ul>
-          </section>
-        )}
-      </div>
-    </Dialog>
+      {notices.length > 0 && (
+        <section className="gx-foundry-import__notices">
+          <h3 className="gx-foundry-import__notices-title">{t("components.foundryNoticesTitle")}</h3>
+          <ul className="gx-foundry-import__notice-list" aria-label={t("components.foundryNoticesTitle")}>
+            {notices.map((notice) => (
+              <li key={notice.code}>{notice.text}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   );
 }

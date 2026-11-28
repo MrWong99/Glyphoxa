@@ -328,8 +328,10 @@ system:
       value: <p>cleric</p>
     level: 3
     born: 2001-12-14
-  hp: .inf
-  1: numeric key
+    hp: .inf
+    1: numeric key
+  attributes:
+    hp: 12
 prototypeToken:
   name: Akra
 _key: '!actors!yamlActor0000001'
@@ -353,11 +355,14 @@ _key: '!actors!yamlActor0000001'
 	if _, ok := details["born"].(string); !ok {
 		t.Errorf("born = %#v, want a string", details["born"])
 	}
-	if v, present := a.System["hp"]; !present || v != nil {
+	if v, present := details["hp"]; !present || v != nil {
 		t.Errorf("hp = %#v, want nil for an infinity", v)
 	}
-	if a.System["1"] != "numeric key" {
-		t.Errorf("numeric key lost: %#v", a.System)
+	if details["1"] != "numeric key" {
+		t.Errorf("numeric key lost: %#v", details)
+	}
+	if _, kept := a.System["attributes"]; kept {
+		t.Errorf("system data outside the biography's reach was decoded: %#v", a.System)
 	}
 	if w.CoreVersion != "12.331" {
 		t.Errorf("core = %q", w.CoreVersion)
@@ -575,33 +580,59 @@ func TestIgnoredAndEmpty(t *testing.T) {
 	}
 }
 
-func TestSystemNodeBudget(t *testing.T) {
+// TestSystemDataIsPruned pins what of an actor's system data is decoded: the
+// members a biography can live in, each only while it is small.
+func TestSystemDataIsPruned(t *testing.T) {
 	t.Parallel()
 	big := make([]any, 2000)
 	for i := range big {
 		big[i] = float64(i)
 	}
-	doc := mustJSON(t, obj{"_id": "a", "name": "Fat", "type": "npc", "items": []any{}, "system": obj{"junk": big}})
-	if _, err := readWith([]File{{Name: "a.json", Data: doc}}, smallLimits()); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("err = %v, want ErrTooLarge once system data passes the node budget", err)
+	actor := func(system obj) []File {
+		return []File{{Name: "a.json", Data: mustJSON(t, obj{"_id": "a", "name": "Fat", "type": "npc", "items": []any{}, "system": system})}}
+	}
+	lim := smallLimits()
+	lim.document, lim.expanded = 1<<20, 4<<20
+	// Bulk outside the kept members costs nothing, however much there is.
+	w, err := readWith(actor(obj{"junk": big, "attributes": obj{"hp": big}, "bio": "short"}), lim)
+	if err != nil {
+		t.Fatalf("junk beside the biography: %v", err)
+	}
+	if got := w.Actors[0].System; !reflect.DeepEqual(got, map[string]any{"bio": "short"}) {
+		t.Errorf("system = %#v, want only the biography member", got)
+	}
+	// A kept member with more values than a biography ever has is dropped,
+	// alone: its siblings stay.
+	w, err = readWith(actor(obj{"details": obj{"junk": big}, "notes": "kept"}), lim)
+	if err != nil {
+		t.Fatalf("oversized details: %v", err)
+	}
+	if got := w.Actors[0].System; got["details"] != nil || got["notes"] != "kept" {
+		t.Errorf("system = %#v, want details dropped and notes kept", got)
+	}
+	// No system data worth keeping is no system data.
+	w, err = readWith(actor(obj{"junk": big}), lim)
+	if err != nil || w.Actors[0].System != nil {
+		t.Errorf("system = %#v, err = %v, want nil", w.Actors[0].System, err)
 	}
 }
 
 func TestDeepNestingIsCapped(t *testing.T) {
 	t.Parallel()
 	deep := strings.Repeat(`{"a":`, 500) + `1` + strings.Repeat(`}`, 500)
-	doc := `{"_id":"a","name":"Deep","type":"npc","items":[],"system":` + deep + `}`
+	doc := `{"_id":"a","name":"Deep","type":"npc","items":[],"system":{"details":` + deep + `,"bio":"x"}}`
 	w, err := Read([]File{{Name: "a.json", Data: []byte(doc)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	depth := 0
-	for v := any(w.Actors[0].System); v != nil; depth++ {
-		m, _ := v.(map[string]any)
-		v = m["a"]
+	if sys := w.Actors[0].System; sys["details"] != nil || sys["bio"] != "x" {
+		t.Errorf("system = %#v, want the too deeply nested member dropped", sys)
 	}
-	if depth > maxTreeDepth+2 {
-		t.Errorf("system data kept %d levels, want at most %d", depth, maxTreeDepth+2)
+	// The same nesting where the model expects documents: decoding stops at
+	// the depth cap instead of following it down.
+	nested := strings.Repeat(`{"pages":[`, 500) + strings.Repeat(`]}`, 500)
+	if _, err := Read([]File{{Name: "j.json", Data: []byte(`{"_id":"j","name":"J","pages":[` + nested + `]}`)}}); err != nil {
+		t.Errorf("deeply nested pages: %v", err)
 	}
 	// Past encoding/json's own nesting limit the document is simply not one.
 	hostile := strings.Repeat("[", 200000)

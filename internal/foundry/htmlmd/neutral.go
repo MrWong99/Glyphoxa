@@ -13,8 +13,11 @@ import (
 // against a port of the renderer's own inline grammar: text characters travel
 // through the inline pipeline as private-use sentinels, and when a line is
 // finished each sentinel becomes the real character unless that would change
-// what the renderer formats — only then it becomes a visually equivalent
-// character the grammar ignores.
+// what the renderer formats. Where it would, an emphasis marker first gets an
+// invisible guard behind it that keeps it from opening (see guard), so prose
+// such as "Spieler*innen und Bürger*innen" keeps its asterisks; only where no
+// guard helps the character becomes a visually equivalent one the grammar
+// ignores.
 
 // Sentinels for literal text characters. The input is stripped of these six
 // runes first (see inlineBuf.text), so a sentinel in the pipeline always means
@@ -322,83 +325,184 @@ func hasPrefixRunes(rs []rune, prefix string) bool {
 	return true
 }
 
+// guard is put behind a literal `*`, `_` or `~` that would otherwise open
+// emphasis. Every opener of the renderer's grammar demands a character after
+// the marker that is not whitespace (`\*[^\s*]`, `\b_[^\s_]`, `~~[^\s~]`), and
+// U+FEFF is whitespace to JavaScript's \s while having no width: the marker
+// stays the character the author typed and can no longer open anything. That
+// is what keeps "Spieler*innen und Bürger*innen" in ASCII asterisks instead of
+// lookalikes. The input never holds this rune itself: inlineBuf.text collapses
+// it as whitespace.
+const guard rune = 0xFEFF
+
+// Restore states of one sentinel, in the order they are preferred.
+const (
+	asSafe  uint8 = iota // the lookalike
+	asReal               // the character itself
+	asGuard              // the character with the guard behind it
+)
+
+// lineState is one candidate rendering of a line: per sentinel, what it is
+// written as.
+type lineState struct {
+	src   []rune
+	state []uint8
+	ref   []span
+}
+
+// guardable reports whether the sentinel at i can take a guard: it is of a
+// class whose opener the guard defeats, and something that is not whitespace
+// follows it (only then could it open at all, and only then the guard is not
+// left dangling at the end of a line, where trimming would eat it).
+func (l *lineState) guardable(i int) bool {
+	switch l.src[i] {
+	case phStar, phUnder, phTilde:
+		return i+1 < len(l.src) && !jsSpace(l.src[i+1])
+	}
+	return false
+}
+
+// build writes the line under the current states. bounds maps every position
+// between two runes of the output to the position in src it corresponds to (a
+// guard shares the far side of its marker), so spans found in the output can
+// be compared with spans of the reference.
+func (l *lineState) build() (out []rune, bounds []int) {
+	out = make([]rune, 0, len(l.src)+8)
+	bounds = make([]int, 1, len(l.src)+9)
+	for i, r := range l.src {
+		if !isSentinel(r) {
+			out = append(out, r)
+			bounds = append(bounds, i+1)
+			continue
+		}
+		if l.state[i] == asSafe {
+			out = append(out, phSafe[r-phStar])
+			bounds = append(bounds, i+1)
+			continue
+		}
+		out = append(out, phReal[r-phStar])
+		bounds = append(bounds, i+1)
+		if l.state[i] == asGuard && l.guardable(i) {
+			out = append(out, guard)
+			bounds = append(bounds, i+1)
+		}
+	}
+	return out, bounds
+}
+
+// same reports whether the renderer formats the line under the current states
+// exactly as it formats the reference.
+func (l *lineState) same() bool {
+	out, bounds := l.build()
+	spans := inlineSpans(out)
+	if len(spans) != len(l.ref) {
+		return false
+	}
+	for i, s := range spans {
+		if (span{s.kind, bounds[s.start], bounds[s.end], bounds[s.innerStart], bounds[s.innerEnd]}) != l.ref[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *lineState) setAll(idx []int, st uint8) {
+	for _, i := range idx {
+		l.state[i] = st
+	}
+}
+
 // resolveLine turns the sentinels of one finished inline line into output
 // characters. The reference is the line with every sentinel as its lookalike:
 // there only the converter's own markers format. A sentinel may become the
 // real character exactly when the renderer's formatting stays identical to
 // that reference. All at once is tried first (ordinary prose passes), then
-// character class by class, then one by one within a work budget; whatever is
-// left keeps its lookalike.
+// character class by class — plain, then with a guard behind each marker —
+// then one by one within a work budget. Guards that turn out not to be needed
+// are taken back; whatever could not be restored at all keeps its lookalike,
+// which is left for the cases where the character really would pair up with
+// markup: a literal `*` inside the converter's own emphasis, a backtick or a
+// bracket (no guard exists for those).
 func resolveLine(s string) string {
 	if !strings.ContainsFunc(s, isSentinel) {
 		return s
 	}
-	src := []rune(s)
-	cur := make([]rune, len(src))
+	l := &lineState{src: []rune(s)}
+	l.state = make([]uint8, len(l.src))
 	var idx []int
-	for i, r := range src {
+	for i, r := range l.src {
 		if isSentinel(r) {
-			cur[i] = phSafe[r-phStar]
 			idx = append(idx, i)
-		} else {
-			cur[i] = r
 		}
 	}
-	ref := inlineSpans(cur)
-	same := func() bool { return slices.Equal(inlineSpans(cur), ref) }
-	set := func(i int, real bool) {
-		if real {
-			cur[i] = phReal[src[i]-phStar]
-		} else {
-			cur[i] = phSafe[src[i]-phStar]
-		}
+	out, _ := l.build()
+	l.ref = inlineSpans(out)
+	finish := func() string {
+		out, _ := l.build()
+		return string(out)
 	}
 
-	for _, i := range idx {
-		set(i, true)
+	l.setAll(idx, asReal)
+	if l.same() {
+		return finish()
 	}
-	if same() {
-		return string(cur)
-	}
-	for _, i := range idx {
-		set(i, false)
-	}
+	l.setAll(idx, asSafe)
 
-	var pending []int
+	var pending, guarded []int
 	for class := phStar; class < phEnd; class++ {
 		var mine []int
 		for _, i := range idx {
-			if src[i] == class {
+			if l.src[i] == class {
 				mine = append(mine, i)
 			}
 		}
 		if len(mine) == 0 {
 			continue
 		}
-		for _, i := range mine {
-			set(i, true)
-		}
-		if same() {
+		l.setAll(mine, asReal)
+		if l.same() {
 			continue
 		}
-		for _, i := range mine {
-			set(i, false)
+		if class == phStar || class == phUnder || class == phTilde {
+			l.setAll(mine, asGuard)
+			if l.same() {
+				guarded = append(guarded, mine...)
+				continue
+			}
 		}
+		l.setAll(mine, asSafe)
 		pending = append(pending, mine...)
 	}
 	slices.Sort(pending)
-	trials := restoreBudget / len(src)
-	for _, i := range pending {
+	trials := restoreBudget / len(l.src)
+	try := func(i int, st uint8) bool {
 		if trials <= 0 {
-			break
+			return false
 		}
 		trials--
-		set(i, true)
-		if !same() {
-			set(i, false)
+		prev := l.state[i]
+		l.state[i] = st
+		if l.same() {
+			return true
+		}
+		l.state[i] = prev
+		return false
+	}
+	for _, i := range pending {
+		if try(i, asReal) {
+			continue
+		}
+		if l.guardable(i) && try(i, asGuard) {
+			guarded = append(guarded, i)
 		}
 	}
-	return string(cur)
+	slices.Sort(guarded)
+	for _, i := range guarded {
+		if l.guardable(i) {
+			try(i, asReal)
+		}
+	}
+	return finish()
 }
 
 // zeroWidth is put in front of a text line that would otherwise open a block.
@@ -412,7 +516,9 @@ const zeroWidth = "\u200b"
 // converter never writes block syntax into paragraph text itself, so whatever
 // looks like it there came from the source text.
 func guardLine(line string) string {
-	if startsBlock(line) {
+	// A guard is whitespace to the renderer's block patterns as well: "*" with
+	// one behind it is a bullet marker like "* ".
+	if startsBlock(strings.ReplaceAll(line, string(guard), " ")) {
 		return zeroWidth + line
 	}
 	return line
@@ -420,7 +526,9 @@ func guardLine(line string) string {
 
 // startsBlock ports the renderer's line-start patterns (FENCE_OPEN, HEADING,
 // HR, QUOTE, LIST and the table delimiter row) for a line that is already
-// trimmed and holds only ASCII spaces as whitespace. It errs on the side of
+// trimmed and holds only ASCII spaces as whitespace (guardLine turns guards
+// into spaces first). The TASK pattern applies to list items only and is
+// ported by taskStart. It errs on the side of
 // guarding: any numbered marker counts, as inside a list item, and any line
 // made only of rule and delimiter characters does.
 func startsBlock(line string) bool {

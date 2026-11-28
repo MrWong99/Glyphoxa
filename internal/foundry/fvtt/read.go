@@ -3,82 +3,110 @@ package fvtt
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
+	"io"
 	"math"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf8"
 )
 
 // limits is the set of caps one Read runs under. Production uses
 // [defaultLimits]; the tests shrink them so a "bomb" is a few kilobytes
 // instead of half a gigabyte.
+//
+// They are sized together against one figure: the web pod's memory limit is
+// 512 MiB, and one upload — 64 MiB, buffered by the handler — must not be
+// able to push the heap past 384 MiB. What Read holds at one time, on top of
+// the upload, is at most the sum of:
+//
+//   - one inflated document (document, 16 MiB), or one database directory
+//     (database, 32 MiB) with its log replayed into a second copy
+//     (databaseLog, 8 MiB) and one table block the size of a document;
+//   - everything decoded so far (decoded, 24 MiB by the decoder's estimate);
+//   - the archive index (some 400 bytes per entry plus twice directory,
+//     about 12 MiB at the caps).
+//
+// Everything else is read, used and dropped. Measured with all of that
+// stacked into one 64 MiB upload (TestHeapWorstCaseFullScale), the heap
+// peaks between 196 and 218 MiB during Read, upload included, and the World
+// that remains holds 32 MiB. The caps bound what is live; the peak also
+// contains whatever garbage the collector has not got to yet, which is why
+// it varies from run to run.
 type limits struct {
+	// expanded caps the bytes inflated or parsed during Read, added up over
+	// every document and database. Nothing holds that much at once; the cap
+	// bounds the work.
 	expanded int64
-	entries  int
+	// entries and directory cap the archive entries (and loose files) of one
+	// Read and the bytes of their central directory records.
+	entries   int
+	directory int64
+	// document caps one JSON document: a file, a NeDB line or a LevelDB value.
 	document int64
-	asset    int64
-	// yaml caps one YAML document. It is far below document because a YAML
-	// parse costs many times its input in memory and an unpacked compendium
-	// document is kilobytes, never megabytes.
-	yaml int64
-	// systemNodes caps the JSON values kept across every Actor.System. The
-	// decoded tree is the one thing the World retains that can cost an order
-	// of magnitude more memory than the bytes it came from, so it has its own
-	// budget rather than riding on expanded.
-	systemNodes int
+	// yaml and yamlNodes cap one YAML document, by size and by the nodes it
+	// can parse into. They are far below document because a YAML parse costs
+	// a hundred times its input in memory, and an unpacked compendium
+	// document is kilobytes.
+	yaml      int64
+	yamlNodes int
+	// database caps the files of one LevelDB directory, which are held in
+	// memory together; databaseLog caps its write-ahead logs, which are
+	// replayed into a second copy.
+	database    int64
+	databaseLog int64
+	// decoded caps what the pruning decoder materializes over the whole Read,
+	// in its own cost estimate: it is what bounds the World.
+	decoded int64
+	// subtree caps the values of one generically decoded part of an actor's
+	// system data; a larger one is dropped.
+	subtree int
+	// asset caps one asset; assetWork caps the bytes [World.Asset] inflates
+	// over the World's lifetime, repeats included.
+	asset     int64
+	assetWork int64
 }
 
 func defaultLimits() limits {
 	return limits{
 		expanded:    MaxExpandedBytes,
 		entries:     MaxArchiveEntries,
+		directory:   2 << 20,
 		document:    MaxDocumentBytes,
+		yaml:        2 << 20,
+		yamlNodes:   300_000,
+		database:    32 << 20,
+		databaseLog: 8 << 20,
+		decoded:     24 << 20,
+		subtree:     4096,
 		asset:       MaxAssetBytes,
-		yaml:        4 << 20,
-		systemNodes: 4 << 20,
+		assetWork:   256 << 20,
 	}
 }
 
-// maxTreeDepth bounds every recursive walk over decoded document data; deeper
-// values are dropped. Foundry data nests a handful of levels.
+// maxTreeDepth bounds every recursive walk over document data; deeper values
+// are dropped. Foundry data nests a handful of levels.
 const maxTreeDepth = 64
-
-// budget is the running allowance of inflated bytes. It is shared between the
-// reader and the asset index, which keeps inflating after Read returned, hence
-// the lock.
-type budget struct {
-	mu   sync.Mutex
-	left int64
-}
-
-func (b *budget) remaining() int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.left
-}
-
-// take charges n bytes and reports whether the budget covered them. An
-// overdraft empties the budget, so every later charge fails too.
-func (b *budget) take(n int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if n > b.left {
-		b.left = 0
-		return false
-	}
-	b.left -= n
-	return true
-}
 
 // reader accumulates one World across every uploaded file.
 type reader struct {
 	lim    limits
-	budget *budget
 	world  *World
 	assets *assetStore
+	prune  pruner
+
+	// left is what remains of lim.expanded.
+	left int64
+	// inflated counts the bytes actually produced by decompressors. Nothing
+	// reads it but the tests, which pin that a bomb is refused before it is
+	// inflated, not after.
+	inflated int64
+	// entries and directory are the running totals held against the limits
+	// of the same names.
+	entries   int
+	directory int64
 
 	seen map[kind]map[string]struct{}
 	anon int
@@ -93,20 +121,42 @@ type reader struct {
 	adventureName string
 	systemVotes   map[string]int
 	bestCore      string
-	systemNodes   int
 }
 
-func readWith(files []File, lim limits) (*World, error) {
-	b := &budget{left: lim.expanded}
-	r := &reader{
+func newReader(lim limits) *reader {
+	return &reader{
 		lim:           lim,
-		budget:        b,
 		world:         &World{Folders: map[string]Folder{}},
-		assets:        newAssetStore(b, lim.asset),
+		assets:        newAssetStore(lim.asset, lim.assetWork),
+		prune:         pruner{left: lim.decoded, subtree: lim.subtree},
+		left:          lim.expanded,
 		seen:          map[kind]map[string]struct{}{},
 		manifestDepth: -1,
 		systemVotes:   map[string]int{},
 	}
+}
+
+// take charges n bytes against the expansion budget and reports whether it
+// covered them. An overdraft empties the budget, so every later charge fails
+// too.
+func (r *reader) take(n int64) bool {
+	if n > r.left {
+		r.left = 0
+		return false
+	}
+	r.left -= n
+	return true
+}
+
+func readWith(files []File, lim limits) (*World, error) {
+	r := newReader(lim)
+	if err := r.readAll(files); err != nil {
+		return nil, err
+	}
+	return r.finish()
+}
+
+func (r *reader) readAll(files []File) error {
 	for _, f := range files {
 		var err error
 		if isZip(f.Data) {
@@ -115,10 +165,10 @@ func readWith(files []File, lim limits) (*World, error) {
 			err = r.readLoose(f)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return r.finish()
+	return nil
 }
 
 func (r *reader) finish() (*World, error) {
@@ -176,6 +226,9 @@ var nedbCollections = map[string]kind{
 // readLoose handles one upload that is not a zip: a document, a world.json, a
 // NeDB file, or (failing all of those) an asset a document may point at.
 func (r *reader) readLoose(f File) error {
+	if r.entries++; r.entries > r.lim.entries {
+		return ErrTooLarge
+	}
 	name := cleanPath(f.Name)
 	base := strings.ToLower(path.Base(name))
 	ext := path.Ext(base)
@@ -187,7 +240,12 @@ func (r *reader) readLoose(f File) error {
 		return nil
 	}
 	if k, ok := nedbCollections[base]; ok {
-		found, err := r.readNeDB(f.Data, k)
+		if !r.take(int64(len(f.Data))) {
+			return ErrTooLarge
+		}
+		found, _, err := r.readNeDB(func() (io.Reader, func(), error) {
+			return bytes.NewReader(f.Data), func() {}, nil
+		}, k)
 		if err != nil {
 			return err
 		}
@@ -203,15 +261,12 @@ func (r *reader) readLoose(f File) error {
 		}
 		return nil
 	}
-	v, parsed := r.parseLoose(f.Data, ext)
-	if parsed {
-		n, err := r.addValue(v, path.Base(name))
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			return nil
-		}
+	v, parsed, err := r.parseLoose(f.Data, ext)
+	if err != nil {
+		return err
+	}
+	if parsed && r.addValue(v, path.Base(name)) > 0 {
+		return nil
 	}
 	if docLike || looksJSON(f.Data) {
 		r.world.IgnoredFiles++
@@ -225,20 +280,29 @@ func (r *reader) readLoose(f File) error {
 
 // parseLoose decodes an upload by its content: JSON when it opens like JSON,
 // else YAML when it is text. The extension only breaks the tie for YAML, where
-// content alone cannot tell a document from prose.
-func (r *reader) parseLoose(data []byte, ext string) (any, bool) {
-	if looksJSON(data) {
-		if v, ok := parseJSON(data); ok {
-			return v, true
+// content alone cannot tell a document from prose. The only error is
+// ErrTooLarge.
+func (r *reader) parseLoose(data []byte, ext string) (any, bool, error) {
+	asJSON := looksJSON(data)
+	asYAML := ext != ".json" && ext != ".db" && int64(len(data)) <= r.lim.yaml &&
+		(ext == ".yml" || ext == ".yaml" || looksText(data))
+	if !asJSON && !asYAML {
+		return nil, false, nil
+	}
+	// The bytes are in memory already, but parsing them is work like any
+	// other, so they draw on the same budget an archived file would.
+	if !r.take(int64(len(data))) {
+		return nil, false, ErrTooLarge
+	}
+	if asJSON {
+		if v, ok, err := r.decodeJSON(data, rootShape); ok || err != nil {
+			return v, ok, err
 		}
 	}
-	if ext == ".json" || ext == ".db" || int64(len(data)) > r.lim.yaml {
-		return nil, false
+	if !asYAML {
+		return nil, false, nil
 	}
-	if ext != ".yml" && ext != ".yaml" && !looksText(data) {
-		return nil, false
-	}
-	return parseYAML(data)
+	return r.decodeYAML(data, rootShape)
 }
 
 func looksText(data []byte) bool {
@@ -252,11 +316,14 @@ func (r *reader) readManifest(data []byte, depth int) {
 	if r.manifestDepth >= 0 && depth >= r.manifestDepth {
 		return
 	}
-	v, ok := parseJSON(data)
-	if !ok {
+	// A manifest's few strings are not worth an ErrTooLarge: it is decoded
+	// under a throwaway budget of its own.
+	p := pruner{left: 1 << 20}
+	data = trimJSON(data)
+	if !json.Valid(data) {
 		return
 	}
-	m, ok := v.(map[string]any)
+	m, ok := p.json(data, manifestShape, 0).(map[string]any)
 	if !ok {
 		return
 	}
@@ -346,37 +413,6 @@ func (r *reader) synthID(k kind) string {
 			return id
 		}
 	}
-}
-
-// chargeSystem counts the values of an actor's system data against the
-// retained-tree budget and drops whatever nests deeper than maxTreeDepth.
-func (r *reader) chargeSystem(v any, depth int) (any, bool) {
-	r.systemNodes++
-	if r.systemNodes > r.lim.systemNodes {
-		return nil, false
-	}
-	if depth > maxTreeDepth {
-		return nil, true
-	}
-	switch t := v.(type) {
-	case map[string]any:
-		for k, e := range t {
-			c, ok := r.chargeSystem(e, depth+1)
-			if !ok {
-				return nil, false
-			}
-			t[k] = c
-		}
-	case []any:
-		for i, e := range t {
-			c, ok := r.chargeSystem(e, depth+1)
-			if !ok {
-				return nil, false
-			}
-			t[i] = c
-		}
-	}
-	return v, true
 }
 
 // toInt converts a decoded number to an int, rejecting what does not fit so a

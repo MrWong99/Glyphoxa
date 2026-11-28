@@ -1,12 +1,13 @@
 package fvtt
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io"
 	"math"
 	"strings"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -93,20 +94,44 @@ func looksJSON(data []byte) bool {
 	return len(d) > 0 && (d[0] == '{' || d[0] == '[')
 }
 
-// parseJSON decodes one JSON value. encoding/json caps nesting itself, so a
-// deeply nested hostile document is an error, not a stack overflow.
-func parseJSON(data []byte) (any, bool) {
-	var v any
-	if err := json.Unmarshal(bytes.TrimPrefix(data, utf8BOM), &v); err != nil {
-		return nil, false
-	}
-	return v, true
+// trimJSON drops what may surround a JSON value: a byte order mark before it
+// and white space on either side.
+func trimJSON(data []byte) []byte {
+	return bytes.Trim(bytes.TrimPrefix(data, utf8BOM), " \t\r\n")
 }
 
-// parseYAML decodes the first YAML document and reshapes it to what
-// encoding/json would have produced, so the rest of the package (and
-// Actor.System's consumers) see one set of Go types whatever the source.
-func parseYAML(data []byte) (v any, ok bool) {
+// decodeJSON decodes the parts of a JSON text that shape s keeps. ok is false
+// for text that is not valid JSON; the only error is ErrTooLarge, once the
+// Read has decoded more than its budget. encoding/json caps nesting itself,
+// so a deeply nested hostile document is invalid, not a stack overflow.
+func (r *reader) decodeJSON(data []byte, s *shape) (any, bool, error) {
+	data = trimJSON(data)
+	if !json.Valid(data) {
+		return nil, false, nil
+	}
+	v := r.prune.json(data, s, 0)
+	if r.prune.spent {
+		return nil, false, ErrTooLarge
+	}
+	return v, true, nil
+}
+
+// decodeYAML decodes the parts of the first YAML document in data that shape
+// s keeps. ok is false for a text that is too large to parse safely or does
+// not parse; the only error is ErrTooLarge.
+func (r *reader) decodeYAML(data []byte, s *shape) (any, bool, error) {
+	data = bytes.TrimPrefix(data, utf8BOM)
+	if int64(len(data)) > r.lim.yaml || yamlNodeEstimate(data) > r.lim.yamlNodes {
+		return nil, false, nil
+	}
+	v, ok := r.pruneYAML(data, s)
+	if r.prune.spent {
+		return nil, false, ErrTooLarge
+	}
+	return v, ok, nil
+}
+
+func (r *reader) pruneYAML(data []byte, s *shape) (v any, ok bool) {
 	// yaml.v3 turns its own parse failures into errors, but a decoder bug on
 	// hostile input must not take the process down with it.
 	defer func() {
@@ -114,55 +139,13 @@ func parseYAML(data []byte) (v any, ok bool) {
 			v, ok = nil, false
 		}
 	}()
-	var raw any
-	if err := yaml.Unmarshal(bytes.TrimPrefix(data, utf8BOM), &raw); err != nil {
+	// Parsing into a Node keeps aliases as references; decoding into Go
+	// values here would expand each one before any budget could object.
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, false
 	}
-	return canonical(raw, 0), true
-}
-
-// canonical converts a yaml.v3 value tree to JSON's Go types: every number a
-// float64, every mapping a map[string]any. Values JSON cannot express
-// (infinities, binary scalars) become nil, i.e. absent.
-func canonical(v any, depth int) any {
-	if depth > maxTreeDepth*2 {
-		return nil
-	}
-	switch t := v.(type) {
-	case map[string]any:
-		for k, e := range t {
-			t[k] = canonical(e, depth+1)
-		}
-		return t
-	case map[any]any:
-		out := make(map[string]any, len(t))
-		for k, e := range t {
-			out[fmt.Sprint(k)] = canonical(e, depth+1)
-		}
-		return out
-	case []any:
-		for i, e := range t {
-			t[i] = canonical(e, depth+1)
-		}
-		return t
-	case string, bool:
-		return t
-	case int:
-		return float64(t)
-	case int64:
-		return float64(t)
-	case uint64:
-		return float64(t)
-	case float64:
-		if math.IsNaN(t) || math.IsInf(t, 0) {
-			return nil
-		}
-		return t
-	case time.Time:
-		return t.Format(time.RFC3339)
-	default:
-		return nil
-	}
+	return r.prune.yaml(&doc, s, 0), true
 }
 
 func getObj(m map[string]any, key string) map[string]any {
@@ -260,39 +243,30 @@ func exportUUID(m map[string]any) string {
 // addValue adds the document or array of documents v decoded to, and returns
 // how many of them were recognized. file is the name they arrived under, for
 // the id an export keeps only in its file name.
-func (r *reader) addValue(v any, file string) (int, error) {
+func (r *reader) addValue(v any, file string) int {
 	switch t := v.(type) {
 	case map[string]any:
-		ok, err := r.addDoc(t, kindNone, file)
-		if err != nil || !ok {
-			return 0, err
+		if r.addDoc(t, kindNone, file) {
+			return 1
 		}
-		return 1, nil
+		return 0
 	case []any:
 		n := 0
 		for _, e := range t {
-			m, isDoc := e.(map[string]any)
-			if !isDoc {
-				continue
-			}
-			ok, err := r.addDoc(m, kindNone, "")
-			if err != nil {
-				return n, err
-			}
-			if ok {
+			if m, isDoc := e.(map[string]any); isDoc && r.addDoc(m, kindNone, "") {
 				n++
 			}
 		}
-		return n, nil
+		return n
 	default:
-		return 0, nil
+		return 0
 	}
 }
 
 // addDoc adds one document, sniffing its kind unless the source already knows
 // it (a database collection, an Adventure's array). It reports whether the
-// object was a recognized Foundry document; the only error is ErrTooLarge.
-func (r *reader) addDoc(m map[string]any, k kind, file string) (bool, error) {
+// object was a recognized Foundry document.
+func (r *reader) addDoc(m map[string]any, k kind, file string) bool {
 	if k == kindNone {
 		k = sniff(m)
 	}
@@ -300,26 +274,25 @@ func (r *reader) addDoc(m map[string]any, k kind, file string) (bool, error) {
 	case kindJournal:
 		r.addJournal(m, file)
 	case kindActor:
-		if err := r.addActor(m, file); err != nil {
-			return false, err
-		}
+		r.addActor(m, file)
 	case kindScene:
 		r.addScene(m, file)
 	case kindFolder:
 		r.addFolder(m)
 	case kindAdventure:
-		return true, r.addAdventure(m)
+		r.addAdventure(m)
+		return true
 	default:
-		return false, nil
+		return false
 	}
 	r.noteStats(m)
-	return true, nil
+	return true
 }
 
 // addAdventure expands an Adventure into the documents it embeds. An entry
 // that is a string is a path left behind by `fvtt package unpack
 // --expandAdventures`; the file it names arrives as a document of its own.
-func (r *reader) addAdventure(m map[string]any) error {
+func (r *reader) addAdventure(m map[string]any) {
 	r.adventures++
 	r.adventureName = strings.TrimSpace(getStr(m, "name"))
 	for _, part := range []struct {
@@ -332,69 +305,144 @@ func (r *reader) addAdventure(m map[string]any) error {
 		{"scenes", kindScene},
 	} {
 		for _, e := range getArr(m, part.key) {
-			doc, ok := e.(map[string]any)
-			if !ok {
-				continue
-			}
-			if _, err := r.addDoc(doc, part.k, ""); err != nil {
-				return err
+			if doc, ok := e.(map[string]any); ok {
+				r.addDoc(doc, part.k, "")
 			}
 		}
 	}
-	return nil
+}
+
+// nedbSource opens a NeDB file's bytes from the start; done releases what
+// open acquired. The file is read twice and never held whole.
+type nedbSource func() (r io.Reader, done func(), err error)
+
+// lineReader yields the lines of a stream one at a time, in one reused
+// buffer. A line longer than limit is reported as such and not kept.
+type lineReader struct {
+	br    *bufio.Reader
+	buf   []byte
+	limit int
+}
+
+// next returns the next line without its newline. long reports a line over
+// the limit, whose bytes are gone. The error is io.EOF after the last line.
+func (l *lineReader) next() (line []byte, long bool, err error) {
+	l.buf = l.buf[:0]
+	some := false
+	for {
+		chunk, readErr := l.br.ReadSlice('\n')
+		some = some || len(chunk) > 0
+		switch need := len(l.buf) + len(chunk); {
+		case long:
+		case need > l.limit+1:
+			long, l.buf = true, l.buf[:0]
+		default:
+			if need > cap(l.buf) {
+				// Doubling, not append's quarter steps: a line of megabytes
+				// would otherwise leave five times its size in garbage.
+				grown := make([]byte, len(l.buf), min(max(2*cap(l.buf), need), l.limit+1))
+				copy(grown, l.buf)
+				l.buf = grown
+			}
+			l.buf = append(l.buf, chunk...)
+		}
+		switch {
+		case readErr == nil, errors.Is(readErr, io.EOF) && some:
+			return bytes.TrimSpace(l.buf), long, nil
+		case errors.Is(readErr, bufio.ErrBufferFull):
+		default:
+			return nil, false, readErr
+		}
+	}
+}
+
+// nedbLines runs visit over every line of a NeDB file that fits the document
+// limit, numbered from zero. ok is false for a stream that cannot be read to
+// its end; the only error is ErrTooLarge.
+func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte) error) (bool, error) {
+	src, done, err := open()
+	if err != nil {
+		return false, nil
+	}
+	defer done()
+	lr := lineReader{br: bufio.NewReaderSize(src, streamChunk), limit: int(min(r.lim.document, math.MaxInt32))}
+	for n := 0; ; n++ {
+		line, long, err := lr.next()
+		switch {
+		case errors.Is(err, io.EOF):
+			return true, nil
+		case errors.Is(err, ErrTooLarge):
+			return false, err
+		case err != nil:
+			return false, nil
+		}
+		if long || len(line) == 0 {
+			continue
+		}
+		if err := visit(n, line); err != nil {
+			return false, err
+		}
+	}
 }
 
 // readNeDB reads a pre-v11 collection file: JSON lines, append-only, where the
-// last line for an _id wins and a $$deleted line retracts it. It reports
-// whether any line was a document.
-func (r *reader) readNeDB(data []byte, k kind) (bool, error) {
-	docs := map[string]map[string]any{}
-	var order []string
-	for len(data) > 0 {
-		line := data
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			line, data = data[:i], data[i+1:]
-		} else {
-			data = nil
+// last line for an _id wins and a $$deleted line retracts it. found reports
+// whether any line was a document, blank whether the file held nothing at all.
+//
+// A world's file can be far larger than any one document in it, and decoding
+// every line only to throw most away would hold them all. So the file is
+// streamed twice: the first pass notes which line is the last word on each
+// _id, the second decodes exactly those lines, one at a time.
+func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error) {
+	// last maps an _id to the line that decides it, -1 once deleted.
+	last := map[string]int{}
+	blank = true
+	ok, err := r.nedbLines(open, func(n int, line []byte) error {
+		blank = false
+		if line = trimJSON(line); !json.Valid(line) || line[0] != '{' {
+			return nil
 		}
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 || int64(len(line)) > r.lim.document {
-			continue
-		}
-		v, ok := parseJSON(line)
-		if !ok {
-			continue
-		}
-		m, ok := v.(map[string]any)
-		if !ok || hasKey(m, "$$indexCreated") || hasKey(m, "$$indexRemoved") {
-			continue
-		}
+		// The head of every line is decoded and dropped at once; only a new
+		// _id stays, and is charged.
+		head := pruner{left: math.MaxInt64}
+		m, _ := head.json(line, nedbHeadShape, 0).(map[string]any)
 		id := getStr(m, "_id")
-		if id == "" {
-			continue
+		if id == "" || hasKey(m, "$$indexCreated") || hasKey(m, "$$indexRemoved") {
+			return nil
+		}
+		if _, known := last[id]; !known && !r.prune.charge(costMember+int64(len(id))) {
+			return ErrTooLarge
 		}
 		if deleted, _ := m["$$deleted"].(bool); deleted {
-			delete(docs, id)
-			continue
+			n = -1
 		}
-		if _, known := docs[id]; !known {
-			order = append(order, id)
-		}
-		docs[id] = m
+		last[id] = n
+		return nil
+	})
+	if err != nil || !ok {
+		return false, blank, err
 	}
-	found := false
-	for _, id := range order {
-		m, ok := docs[id]
+	winners := make(map[int]struct{}, len(last))
+	for _, n := range last {
+		if n >= 0 {
+			winners[n] = struct{}{}
+		}
+	}
+	last = nil
+	_, err = r.nedbLines(open, func(n int, line []byte) error {
+		if _, wins := winners[n]; !wins {
+			return nil
+		}
+		v := r.prune.json(trimJSON(line), documentShape, 0)
+		if r.prune.spent {
+			return ErrTooLarge
+		}
+		m, ok := v.(map[string]any)
 		if !ok {
-			continue
+			return nil
 		}
-		// An id deleted and written again appears twice in order; emit it once.
-		delete(docs, id)
-		ok, err := r.addDoc(m, k, "")
-		if err != nil {
-			return found, err
-		}
-		found = found || ok
-	}
-	return found, nil
+		found = r.addDoc(m, k, "") || found
+		return nil
+	})
+	return found, blank, err
 }

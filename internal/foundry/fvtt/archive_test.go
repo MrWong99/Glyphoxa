@@ -62,7 +62,8 @@ func worldEntries(t testing.TB, compact bool) []entry {
 		// A stale NeDB file left behind by v11's migration: the LevelDB
 		// directory beside it is authoritative.
 		{"myworld/data/journal.db", []byte(`{"_id":"jStale","name":"Stale","content":"<p>old</p>"}` + "\n")},
-		// World packs are module content, not the GM's table.
+		// An unpacked compendium is read: unpacking it and zipping the result
+		// is how a GM hands one over. The pack databases are not (below).
 		{"myworld/packs/monsters/_source/dragon.json", mustJSON(t, obj{"_id": "packActor", "name": "Dragon", "type": "npc", "items": []any{}, "system": obj{}, "_key": "!actors!packActor"})},
 		{"myworld/data/journal/lost/000001.json", []byte(`{"pages":[]}`)},
 		{"myworld/data/journal/LOG", []byte("log text")},
@@ -89,7 +90,7 @@ func TestWorldZipLevelDB(t *testing.T) {
 			if w.Title != "My World" || w.System != "dnd5e" || w.CoreVersion != "13.351" {
 				t.Errorf("manifest = %q %q %q", w.Title, w.System, w.CoreVersion)
 			}
-			if len(w.Journals) != 2 || len(w.Actors) != 1 || len(w.Scenes) != 2 || len(w.Folders) != 1 {
+			if len(w.Journals) != 2 || len(w.Actors) != 2 || len(w.Scenes) != 2 || len(w.Folders) != 1 {
 				t.Fatalf("got %d journals, %d actors, %d scenes, %d folders", len(w.Journals), len(w.Actors), len(w.Scenes), len(w.Folders))
 			}
 			if w.IgnoredFiles != 0 {
@@ -112,7 +113,10 @@ func TestWorldZipLevelDB(t *testing.T) {
 			if !strings.Contains(mill.Pages[0].HTML, "@UUID[JournalEntry.jInn0000000000001]") {
 				t.Errorf("page html = %q", mill.Pages[0].HTML)
 			}
-			if a := w.Actors[0]; a.ID != "aOoze000000000001" || a.TokenName != "Ooze" || a.System["details"] == nil {
+			if a := w.Actors[0]; a.ID != "packActor" || a.Name != "Dragon" {
+				t.Errorf("unpacked compendium actor = %+v", a)
+			}
+			if a := w.Actors[1]; a.ID != "aOoze000000000001" || a.TokenName != "Ooze" || a.System["details"] == nil {
 				t.Errorf("actor = %+v", a)
 			}
 			marsh, tower := w.Scenes[0], w.Scenes[1]
@@ -383,8 +387,8 @@ func TestZipBombs(t *testing.T) {
 }
 
 // TestLyingZipHeader builds an entry whose header declares ten bytes while
-// its deflate stream holds a megabyte: the declared size must not be what
-// bounds the read.
+// its deflate stream holds a megabyte. The entry is refused, and no more of
+// it is inflated than it declared.
 func TestLyingZipHeader(t *testing.T) {
 	t.Parallel()
 	payload := append(mustJSON(t, journalWithID("liar", "Liar")), bytes.Repeat([]byte(" "), 1<<20)...)
@@ -414,9 +418,16 @@ func TestLyingZipHeader(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = readWith([]File{{Name: "w.zip", Data: buf.Bytes()}}, smallLimits())
-	if !errors.Is(err, ErrNoDocuments) && !errors.Is(err, ErrTooLarge) {
-		t.Errorf("err = %v, want the lying entry refused", err)
+	r := newReader(smallLimits())
+	if err := r.readAll([]File{{Name: "w.zip", Data: buf.Bytes()}}); err != nil {
+		t.Fatalf("err = %v, want the lying entry skipped", err)
+	}
+	if _, err := r.finish(); !errors.Is(err, ErrNoDocuments) || r.world.IgnoredFiles != 1 {
+		t.Errorf("err = %v, ignored = %d, want the lying entry refused as one ignored file", err, r.world.IgnoredFiles)
+	}
+	// Ten declared bytes, and the one more that shows the stream runs on.
+	if r.inflated > 11 {
+		t.Errorf("inflated %d bytes of an entry declared as 10", r.inflated)
 	}
 }
 
@@ -509,8 +520,12 @@ func TestDeepPathsStayCheap(t *testing.T) {
 			entry{fmt.Sprintf("assets/%s%d.png", deep, i), nil})
 	}
 	data := zipOf(t, entries...)
+	// 16 MiB of path names is more directory than production admits; the
+	// walk behind that gate must be linear all the same.
+	lim := defaultLimits()
+	lim.directory = 64 << 20
 	start := time.Now()
-	w, err := Read([]File{{Name: "w.zip", Data: data}})
+	w, err := readWith([]File{{Name: "w.zip", Data: data}}, lim)
 	if err != nil {
 		t.Fatal(err)
 	}

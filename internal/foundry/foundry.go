@@ -18,10 +18,14 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/foundry/htmlmd"
 )
 
-// MaxUploadBytes caps a Foundry upload request. It sits below the Campaign
-// Bundle cap because a zipped world is expanded in memory, and below the 100 MB
-// request limit of the proxies a hosted deployment commonly sits behind.
-const MaxUploadBytes int64 = 96 << 20
+// MaxUploadBytes caps a Foundry upload request. It sits well below the
+// Campaign Bundle cap because the conversion holds four things in memory at
+// once — the upload, what the reader unpacked from it, the asset it inflated
+// last and the bundle with its images — and all of them together have to fit
+// the web process beside everything else it does (the converter's memory test
+// pins the sum). A world too big for it is uploaded without its largest
+// images, or as exported documents.
+const MaxUploadBytes int64 = 64 << 20
 
 // UploadField is the multipart field name of the uploaded file(s).
 const UploadField = "export"
@@ -56,6 +60,11 @@ const (
 	// maxMaps bounds the Maps of one import. Scenes past it are dropped, the
 	// ones carrying Pins last.
 	maxMaps = 200
+	// maxImageLookups bounds how many distinct image sources one conversion
+	// asks the upload for. A Map has one image, so no honest world needs more
+	// than a few per Map; the bound is for a crafted one with a hundred
+	// thousand scenes that each name a different file.
+	maxImageLookups = 20 * maxMaps
 
 	defaultCampaignName = "Foundry import"
 	campaignLanguage    = "en"
@@ -72,6 +81,13 @@ const (
 // are the GM's to add afterwards. The same world always converts to the same
 // bundle, byte for byte. A world too big to import, or one with nothing in it
 // to import, is a [*bundle.UploadError].
+//
+// What Foundry kept from the players stays GM-only in every form it could
+// leave by: an unrevealed secret block, a page or a biography field players
+// may not read becomes a GM-private Aspect, never body text; a link found
+// only in such text connects nothing, unless the entry it stands in is
+// GM-private as a whole; and an unlabelled link shows its target's name in
+// player-visible text only when that target is imported and not GM-private.
 func Convert(w *fvtt.World, opts Options) (*bundle.Bundle, []bundle.Notice, error) {
 	if w == nil {
 		return nil, nil, emptyError()
@@ -85,37 +101,61 @@ func Convert(w *fvtt.World, opts Options) (*bundle.Bundle, []bundle.Notice, erro
 		return nil, nil, &bundle.UploadError{Code: codeBadOption, Message: "unknown visibility option"}
 	}
 
-	return convert(w, open, opts.FallbackName, defaultLimits())
+	b, notices, _, err := convert(context.Background(), w, open, opts.FallbackName, defaultLimits())
+	return b, notices, err
 }
 
 // limits are the caps of one conversion; tests shrink them.
 type limits struct {
-	nodes      int
-	maps       int
-	imageBytes int64
+	nodes        int
+	maps         int
+	imageBytes   int64
+	imageLookups int
 }
 
 func defaultLimits() limits {
-	return limits{nodes: maxNodes, maps: maxMaps, imageBytes: maxImageBytes}
+	return limits{nodes: maxNodes, maps: maxMaps, imageBytes: maxImageBytes, imageLookups: maxImageLookups}
 }
 
-func convert(w *fvtt.World, open bool, fallbackName string, lim limits) (*bundle.Bundle, []bundle.Notice, error) {
+// convert runs one conversion. The order of its steps is what keeps secrets
+// secret and the work bounded:
+//
+//  1. survey: which journals and actors have text of their own. Only a
+//     document that is imported, and not GM-private, may have its name shown
+//     in a text players can read, and that has to be known for every document
+//     before the first text is converted for good.
+//  2. planScenes: which scenes become Maps, with which Pins and images. It
+//     comes before the journals because a journal without text is imported
+//     only for a Map that is really kept, and it applies the Map cap before it
+//     asks for a single image.
+//  3. the entries, then the Maps.
+//
+// stats reports how much work it did, for the tests that bound it.
+func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string, lim limits) (*bundle.Bundle, []bundle.Notice, stats, error) {
 	c := newConverter(w, open)
-	c.lim = lim
-	needed, anchors := c.sceneJournals()
-	c.convertJournals(needed, anchors)
+	c.ctx, c.lim = ctx, lim
+	c.survey()
+	scenes := c.planScenes()
+	c.markShown(scenes)
+	c.convertJournals()
 	c.convertActors()
-	maps := c.convertScenes()
+	maps := c.emitMaps(scenes)
+	c.stats.collections = c.pace.forced
+	// Checked once, here: every loop above stops early once the request is
+	// gone, and what they built by then is thrown away.
+	if err := ctx.Err(); err != nil {
+		return nil, nil, c.stats, fmt.Errorf("foundry: %w", err)
+	}
 
 	if len(c.docs) > lim.nodes {
-		return nil, nil, &bundle.UploadError{
+		return nil, nil, c.stats, &bundle.UploadError{
 			Code: codeTooManyEntries,
 			Message: fmt.Sprintf("the export holds %d entries; one import takes at most %d — export fewer folders at a time",
 				len(c.docs), lim.nodes),
 		}
 	}
 	if len(c.docs) == 0 && len(maps) == 0 {
-		return nil, nil, emptyError()
+		return nil, nil, c.stats, emptyError()
 	}
 
 	name := cleanLine(w.Title, maxNameRunes)
@@ -141,7 +181,17 @@ func convert(w *fvtt.World, open bool, fallbackName string, lim limits) (*bundle
 		},
 	}
 	c.n.filesIgnored = w.IgnoredFiles
-	return b, c.n.notices(), nil
+	return b, c.n.notices(), c.stats, nil
+}
+
+// stats counts the expensive steps of one conversion.
+type stats struct {
+	// imageLookups is how often the upload was asked for an asset.
+	imageLookups int
+	// conversions is how many rich texts went through the HTML converter.
+	conversions int
+	// collections is how often the conversion asked for a garbage collection.
+	collections int
 }
 
 func emptyError() *bundle.UploadError {
@@ -153,7 +203,8 @@ func emptyError() *bundle.UploadError {
 
 // ConvertUpload is the [bundle.Converter] for a Foundry upload: it reads the
 // uploaded files with [fvtt.Read] and runs [Convert]. The "visibility" option
-// selects the [Visibility].
+// selects the [Visibility]. A request that goes away stops the conversion at
+// the next document, so an abandoned upload does not hold the import slot.
 func ConvertUpload(ctx context.Context, uploads []bundle.Upload, options map[string]string) (*bundle.Bundle, []bundle.Notice, error) {
 	opts := Options{Visibility: Visibility(options["visibility"])}
 	switch opts.Visibility {
@@ -189,7 +240,8 @@ func ConvertUpload(ctx context.Context, uploads []bundle.Upload, options map[str
 	if err := ctx.Err(); err != nil {
 		return nil, nil, fmt.Errorf("foundry: %w", err)
 	}
-	return Convert(w, opts)
+	b, notices, _, err := convert(ctx, w, opts.Visibility == VisibilityOpen, opts.FallbackName, defaultLimits())
+	return b, notices, err
 }
 
 var _ bundle.Converter = ConvertUpload
@@ -206,10 +258,10 @@ func fileStem(name string) string {
 
 // converter is the state of one conversion.
 type converter struct {
+	ctx  context.Context
 	w    *fvtt.World
 	open bool
 	lim  limits
-	opts htmlmd.Options
 
 	// refs holds every ref key handed out, so no two entities share one.
 	refs map[string]struct{}
@@ -222,13 +274,48 @@ type converter struct {
 	journalRef, actorRef       map[string]string
 	journalByName, actorByName map[string]string
 	// names maps "<Kind>.<id>" of every document in the world, imported or
-	// not, to its name: what an unlabelled link shows.
+	// not, to its name: what an unlabelled link shows to the GM.
 	names map[string]string
+	// shown holds the "<Kind>.<id>" of every document that is imported and
+	// not GM-private: the only names an unlabelled link may show in a text
+	// players and NPCs read. Glyphoxa withholds the name of a private entry
+	// everywhere else, and a Foundry scene's name is the GM's own label.
+	shown map[string]bool
 
-	n counts
+	// sourceCut is set when a text of the document being converted was too
+	// long to convert whole; the document then counts as truncated.
+	sourceCut bool
+	// surveying is true during the first pass over the texts, which only
+	// finds out which documents have any; see rich.
+	surveying bool
+	// cache holds the texts the survey converted whose result does not depend
+	// on any document's name, so the second pass does not convert them again.
+	cache map[richKey]text
+	// journals and actors are what the survey learned, by Foundry id.
+	journals map[string]surveyed
+	actors   map[string]surveyed
+	// needed are the journals a kept Map pins or is anchored to: they import
+	// even without text. anchors are the ones a kept Map names as its own.
+	needed, anchors map[string]bool
+	// images remembers every image source asked for, so the upload is asked
+	// once per source however many scenes share it.
+	images map[string]*imageResult
+
+	n     counts
+	stats stats
+	pace  *gcPacer
 }
 
-// doc is one entry being built, with the links found in its text.
+// surveyed is what the first pass learned about a journal or an actor.
+type surveyed struct {
+	// hasText: it has text of its own, so it is imported.
+	hasText bool
+	private bool
+}
+
+// doc is one entry being built, with the links that may become Edges: every
+// link in the text of a GM-private entry, but only those in the
+// player-visible text of any other.
 type doc struct {
 	node  bundle.Node
 	links []htmlmd.Link
@@ -245,6 +332,14 @@ func newConverter(w *fvtt.World, open bool) *converter {
 		journalByName: map[string]string{},
 		actorByName:   map[string]string{},
 		names:         map[string]string{},
+		shown:         map[string]bool{},
+		cache:         map[richKey]text{},
+		journals:      map[string]surveyed{},
+		actors:        map[string]surveyed{},
+		needed:        map[string]bool{},
+		anchors:       map[string]bool{},
+		images:        map[string]*imageResult{},
+		pace:          newGCPacer(),
 	}
 	remember := func(kind, id, name string) {
 		key := kind + "." + id
@@ -261,13 +356,40 @@ func newConverter(w *fvtt.World, open bool) *converter {
 	for i := range w.Scenes {
 		remember(kindScene, w.Scenes[i].ID, w.Scenes[i].Name)
 	}
-	c.opts = htmlmd.Options{Resolve: func(l htmlmd.Link) string {
-		if l.Compendium || l.ID == "" {
-			return ""
-		}
-		return c.names[l.Kind+"."+l.ID]
-	}}
 	return c
+}
+
+// stopped reports that the request went away; every loop over the upload's
+// documents asks, so an abandoned conversion lets go of the import slot.
+func (c *converter) stopped() bool { return c.ctx.Err() != nil }
+
+// linkKey is the key of names and shown for a link that addresses a document
+// of this world by id, or "".
+func linkKey(l htmlmd.Link) string {
+	if l.Compendium || l.ID == "" {
+		return ""
+	}
+	return l.Kind + "." + l.ID
+}
+
+// markShown decides, once the survey and the scene plan are in, whose name an
+// unlabelled link may show in player-visible text.
+func (c *converter) markShown(scenes []*sceneMap) {
+	for id, j := range c.journals {
+		if (j.hasText || c.needed[id]) && !j.private {
+			c.shown[kindJournal+"."+id] = true
+		}
+	}
+	for id, a := range c.actors {
+		if a.hasText && !a.private {
+			c.shown[kindActor+"."+id] = true
+		}
+	}
+	for _, sm := range scenes {
+		if sm.kept && !sm.private {
+			c.shown[kindScene+"."+sm.scene.ID] = true
+		}
+	}
 }
 
 const (
@@ -338,7 +460,9 @@ func (c *converter) folderTags(chain []string) []string {
 
 // edges turns the links in every entry's text into mentioned_in Edges from
 // the entry a link points at to the entry whose text holds it. A link to
-// something that was not imported is no Edge.
+// something that was not imported is no Edge, and neither is one that only
+// GM-only text of a player-visible entry holds (see doc): an Edge has no
+// privacy of its own and shows wherever both its ends do.
 func (c *converter) edges() []bundle.Edge {
 	var out []bundle.Edge
 	type pair struct{ from, to string }

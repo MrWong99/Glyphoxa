@@ -2,6 +2,7 @@ package fvtt
 
 import (
 	"archive/zip"
+	"errors"
 	"io"
 	"net/url"
 	"path"
@@ -19,34 +20,79 @@ type assetEntry struct {
 	path string
 	file *zip.File
 	data []byte
-	// charged records that the entry's bytes were already counted against the
-	// expansion budget: a caller that looks the same image up twice must not
-	// pay for it twice, or a large world would run dry on repeat lookups.
-	charged bool
+	// bad records an entry that turned out unreadable or too large, so that
+	// asking again costs nothing.
+	bad bool
 }
 
 // assetStore is the reader's assetIndex. Entries are bucketed by file name,
 // the one segment every match must share.
 type assetStore struct {
-	mu       sync.Mutex
-	byName   map[string][]*assetEntry
-	budget   *budget
+	mu     sync.Mutex
+	byName map[string][]*assetEntry
+	// byPath finds an exact path without scanning its bucket; the first
+	// entry added under a path keeps it.
+	byPath   map[string]*assetEntry
 	maxBytes int64
+
+	// work is what remains of the bytes the store may still inflate. Every
+	// inflation draws on it, a repeated one too: the bytes are not kept, so
+	// a caller that alternates between two large images inflates them again
+	// each time, and without this the cost of a World would be lookups times
+	// size rather than something the upload bounds.
+	work int64
+	// last and lastData hold the most recently inflated entry, so that the
+	// usual "is it there?" followed by "give it to me" inflates once. One
+	// entry, not all of them: a cache of everything asked for would pin the
+	// whole archive, inflated, for as long as the World lives.
+	last     *assetEntry
+	lastData []byte
+	// resolved remembers which entry a src path matched (nil for none):
+	// matching scans every entry sharing the file name.
+	resolved map[string]*assetEntry
+	// scan is what remains of the bytes of entry paths the store may still
+	// compare while matching, the bound on that scan for srcs not seen
+	// before.
+	scan int64
+	// inflations counts the entries actually inflated, for the tests.
+	inflations int
 }
 
 var _ assetIndex = (*assetStore)(nil)
 
-func newAssetStore(b *budget, maxBytes int64) *assetStore {
-	return &assetStore{byName: map[string][]*assetEntry{}, budget: b, maxBytes: maxBytes}
+// Bounds on matching. A real import asks for a few hundred distinct srcs,
+// each scanning the handful of entries that share its file name.
+const (
+	maxResolvedSrcs = 4096
+	assetScanBytes  = 256 << 20
+)
+
+func newAssetStore(maxBytes, work int64) *assetStore {
+	return &assetStore{
+		byName:   map[string][]*assetEntry{},
+		byPath:   map[string]*assetEntry{},
+		maxBytes: maxBytes,
+		work:     work,
+		resolved: map[string]*assetEntry{},
+		scan:     assetScanBytes,
+	}
 }
 
 func (s *assetStore) add(name string, e *assetEntry) {
 	e.path = strings.ToLower(name)
 	base := baseName(e.path)
 	s.byName[base] = append(s.byName[base], e)
+	if _, taken := s.byPath[e.path]; !taken {
+		s.byPath[e.path] = e
+	}
 }
 
 func (s *assetStore) addFile(name string, f *zip.File) {
+	// archive/zip leaves each record's extra field as a slice of the buffer
+	// it read the name, extra field and comment into, which keeps that buffer
+	// alive for as long as the entry is indexed. Nothing reads it after the
+	// archive is opened.
+	f.Extra = nil
 	s.add(name, &assetEntry{file: f})
 }
 
@@ -104,11 +150,23 @@ func (s *assetStore) lookup(src string) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, want := range srcCandidates(src) {
-		if e := s.match(want); e != nil {
+		if e := s.resolve(want); e != nil {
 			return s.read(e)
 		}
 	}
 	return nil, false
+}
+
+// resolve is match, remembered per path.
+func (s *assetStore) resolve(want string) *assetEntry {
+	if e, known := s.resolved[want]; known {
+		return e
+	}
+	e := s.match(want)
+	if len(s.resolved) < maxResolvedSrcs {
+		s.resolved[want] = e
+	}
+	return e
 }
 
 // match finds the entry whose path shares the longest run of trailing
@@ -117,16 +175,21 @@ func (s *assetStore) lookup(src string) ([]byte, bool) {
 // "worlds/<world>/"), so the two are compared from the file name backwards.
 // An exact path wins outright; otherwise a tie for the longest run is
 // ambiguous and matches nothing, which also covers the bare file name shared
-// by several entries.
+// by several entries. Once the scan allowance is used up only exact paths
+// match.
 func (s *assetStore) match(want string) *assetEntry {
 	var (
 		best *assetEntry
 		run  int
 		tied bool
 	)
+	if e, exact := s.byPath[want]; exact {
+		return e
+	}
 	for _, e := range s.byName[baseName(want)] {
-		if e.path == want {
-			return e
+		if s.scan -= int64(len(e.path)) + 1; s.scan < 0 {
+			s.scan = 0
+			return nil
 		}
 		n := commonSuffix(e.path, want)
 		switch {
@@ -165,29 +228,54 @@ func (s *assetStore) read(e *assetEntry) ([]byte, bool) {
 		}
 		return e.data, true
 	}
-	if e.file.UncompressedSize64 > uint64(s.maxBytes) {
+	if e == s.last {
+		return s.lastData, true
+	}
+	// The declared size decides everything before a byte is inflated: over
+	// the limit or over what work is left, the entry is not opened. It cannot
+	// understate the entry, because archive/zip fails a stream that runs
+	// past it and the read below stops at it regardless.
+	size := e.file.UncompressedSize64
+	if e.bad || size > uint64(s.maxBytes) {
+		e.bad = true
 		return nil, false
 	}
-	rc, err := e.file.Open()
-	if err != nil {
+	if int64(size) > s.work {
 		return nil, false
+	}
+	s.work -= int64(size)
+	s.inflations++
+	// Dropped before the next one is allocated, so two never coexist here.
+	s.last, s.lastData = nil, nil
+	data, _, ok := inflateExact(e.file)
+	if !ok {
+		e.bad = true
+		return nil, false
+	}
+	s.last, s.lastData = e, data
+	return data, true
+}
+
+// inflateExact reads a zip entry into a buffer of exactly its declared size
+// and reports whether the stream held exactly that and passed its checksum.
+// n is the number of bytes that came out of the decompressor either way.
+func inflateExact(f *zip.File) (data []byte, n int64, ok bool) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, 0, false
 	}
 	defer rc.Close()
-	// The declared size is only good for refusing early; the limit on what is
-	// actually inflated is what holds against a lying header.
-	limit := s.maxBytes
-	if !e.charged {
-		limit = min(limit, s.budget.remaining())
+	data = make([]byte, f.UncompressedSize64)
+	got, err := io.ReadFull(rc, data)
+	if err != nil {
+		return nil, int64(got), false
 	}
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
-	if !e.charged {
-		if !s.budget.take(int64(len(data))) {
-			return nil, false
-		}
-		e.charged = err == nil && int64(len(data)) <= s.maxBytes
+	// One more read reaches the end of the stream, where archive/zip checks
+	// the size and the checksum.
+	var one [1]byte
+	extra, err := io.ReadFull(rc, one[:])
+	if !errors.Is(err, io.EOF) {
+		return nil, int64(got + extra), false
 	}
-	if err != nil || int64(len(data)) > s.maxBytes {
-		return nil, false
-	}
-	return data, true
+	return data, int64(got), true
 }

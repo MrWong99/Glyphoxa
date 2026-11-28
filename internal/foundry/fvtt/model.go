@@ -1,7 +1,9 @@
-// Package fvtt reads Foundry VTT exports — single documents, unpacked
-// compendium trees, Adventure documents and whole world folders — into one
-// version-neutral model. It knows Foundry's formats (v9 to v14) and nothing
-// about Glyphoxa.
+// Package fvtt reads Foundry VTT exports — single documents, Adventure
+// documents, unpacked compendium trees (the JSON or YAML files `fvtt package
+// unpack` writes, wherever they lie) and whole world folders — into one
+// version-neutral model. A world's own compendium databases under packs/ are
+// not read. It knows Foundry's formats (v9 to v14) and nothing about
+// Glyphoxa.
 package fvtt
 
 import "errors"
@@ -19,20 +21,37 @@ var (
 	// ErrNoDocuments means the upload held nothing this package recognizes as
 	// a Foundry journal entry, actor or scene.
 	ErrNoDocuments = errors.New("fvtt: no Foundry documents found")
-	// ErrTooLarge means the upload expands past [MaxExpandedBytes] or holds
-	// more than [MaxArchiveEntries] archive entries.
+	// ErrTooLarge means the upload is more than one Read will take on: it
+	// inflates past [MaxExpandedBytes], holds more than [MaxArchiveEntries]
+	// files, carries a world database larger than a database is allowed to
+	// be, or its documents decode to more than the model may hold.
 	ErrTooLarge = errors.New("fvtt: export is too large")
 )
 
-// Limits on what one upload may expand to. A zip is read lazily, so these
-// bound the bytes actually inflated, not the archive's declared size.
+// Limits on one upload. They are sized together so that reading any upload,
+// however hostile, holds a bounded amount of memory: see the unexported
+// limits in read.go for the caps that have no constant here (the size of the
+// decoded model, a world database, a YAML document, the archive's directory)
+// and for how they add up.
 const (
-	// MaxExpandedBytes caps the total bytes read out of archives and databases.
-	MaxExpandedBytes int64 = 384 << 20
-	// MaxArchiveEntries caps the entries of one zip.
-	MaxArchiveEntries = 100_000
-	// MaxDocumentBytes caps one JSON or YAML document file.
-	MaxDocumentBytes int64 = 32 << 20
+	// MaxExpandedBytes caps the bytes [Read] inflates out of archives and
+	// parses out of documents and databases, added up over the whole upload.
+	// A zip is read lazily and entry by entry, so this bounds the work done,
+	// not what is held at once. A NeDB collection file inside a zip is
+	// streamed twice and counts twice. Assets are not counted here:
+	// [World.Asset] has an allowance of its own.
+	MaxExpandedBytes int64 = 256 << 20
+	// MaxArchiveEntries caps the files of one upload: the entries of all its
+	// zips together plus its loose files. It is counted before an archive is
+	// opened, from the central directory signatures in its bytes, so a zip
+	// stored uncompressed inside another counts with it.
+	MaxArchiveEntries = 20_000
+	// MaxDocumentBytes caps one JSON document: a file, a line of a NeDB
+	// collection or a value of a LevelDB one. A larger document is skipped
+	// (and counted in [World.IgnoredFiles] when it was a file). A YAML
+	// document is capped far lower, at 2 MiB, because parsing YAML costs many
+	// times its size in memory.
+	MaxDocumentBytes int64 = 16 << 20
 	// MaxAssetBytes caps one asset returned by [World.Asset].
 	MaxAssetBytes int64 = 32 << 20
 )
@@ -61,8 +80,13 @@ type World struct {
 	// Folders is keyed by folder id.
 	Folders map[string]Folder
 
-	// IgnoredFiles counts uploaded or archived document-like files (.json,
-	// .yml, .yaml, .db) that were not a recognized Foundry document.
+	// IgnoredFiles counts what looked like a document and was not read as
+	// one: an uploaded or archived file with a document extension (.json,
+	// .yml, .yaml, .db), or any upload whose content opens like JSON, that is
+	// unparseable, over its size limit or not a Foundry document this package
+	// reads; and a world database directory that did not open. Package
+	// manifests (world.json, module.json, system.json, package.json) are
+	// never counted.
 	IgnoredFiles int
 
 	assets assetIndex
@@ -79,6 +103,13 @@ type assetIndex interface {
 // a query string), resolved against the files of the upload. It never fetches:
 // an absolute http(s) URL, a path that matches no uploaded file, an ambiguous
 // match and an asset over [MaxAssetBytes] all report false.
+//
+// The returned bytes are shared and must not be modified. Assets inside a zip
+// are inflated on demand and not kept, except the one asked for last, so
+// asking for the same src twice in a row is free while alternating between
+// srcs inflates each time. The World inflates 256 MiB in total over its
+// lifetime; past that, an asset that would have to be inflated again reports
+// false. Ask for each src once.
 func (w *World) Asset(src string) ([]byte, bool) {
 	if w == nil || w.assets == nil {
 		return nil, false
@@ -111,8 +142,10 @@ type Folder struct {
 // Journal is a JournalEntry. A pre-v10 entry (top-level content and img) is
 // normalized to one text page and, when it had an image, one image page.
 type Journal struct {
-	// ID is the document id: _id, else the id inside _stats.exportSource.uuid,
-	// else the id in an "fvtt-JournalEntry-<slug>-<id>.json" filename, else a
+	// ID is the document id: _id, else the id in _key ("!journal!<id>", which
+	// an unpacked compendium document carries), else the id inside
+	// _stats.exportSource.uuid, else the id in an
+	// "fvtt-JournalEntry-<slug>-<id>.json" filename, else a
 	// reader-synthesized value unique within the World.
 	ID        string
 	Name      string
@@ -154,8 +187,13 @@ type Actor struct {
 	Type      string
 	Folder    string
 	Ownership Ownership
-	// System is the system-specific data object ("system", or "data" before
-	// v10), decoded generically.
+	// System is the part of the system-specific data object ("system", or
+	// "data" before v10) that can hold a biography or a short fact about the
+	// actor: its members details, biography, description, notes and bio,
+	// decoded generically (JSON's Go types, whatever the source). Every other
+	// member — attributes, resources, items — is not decoded. A kept member
+	// that is implausibly large (thousands of values, or nested deeper than
+	// 64 levels) is nil; System is nil when none of the five is present.
 	System map[string]any
 	// TokenName is prototypeToken.name (token.name before v10).
 	TokenName        string
@@ -220,10 +258,14 @@ type Note struct {
 
 // Read parses an upload. Each file is, by content, one of: a JSON or YAML
 // Foundry document (JournalEntry, Actor, Scene, Folder or Adventure — an
-// Adventure contributes its embedded documents); or a zip holding any mix of
-// such documents, a world folder (world.json with data/<collection> LevelDB
-// directories, or data/<collection>.db NeDB files) and the asset files the
-// documents refer to.
+// Adventure contributes its embedded documents), or a JSON array of them; a
+// NeDB collection file (journal.db, actors.db, scenes.db, folders.db); or a
+// zip holding any mix of such documents, a world folder (world.json with
+// data/<collection> LevelDB directories, or data/<collection>.db NeDB files)
+// and the asset files the documents refer to.
+//
+// The error is [ErrNoDocuments] or [ErrTooLarge]; anything else that is wrong
+// with a file makes that file ignored, not the upload fail.
 func Read(files []File) (*World, error) {
 	return readWith(files, defaultLimits())
 }
