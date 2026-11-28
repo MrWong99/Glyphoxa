@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -65,6 +66,23 @@ const (
 	// than a few per Map; the bound is for a crafted one with a hundred
 	// thousand scenes that each name a different file.
 	maxImageLookups = 20 * maxMaps
+	// maxTextBytes bounds the text of one import: every entry's name, body,
+	// notes and tags, every Map's name and every Pin's label together. The
+	// bundle is held in memory beside the upload, then encoded and stored, and
+	// every entry is embedded; a source text can come out many times its own
+	// size (a thirty-byte link shows its target's name), so the sizes the
+	// reader bounds do not bound this. Sixteen megabytes is two and a half
+	// million words. A world past it is refused, like one with too many
+	// entries: which half to keep is not the converter's call.
+	maxTextBytes = 16 << 20
+	// maxWorkBytes bounds the source text that goes through the HTML
+	// converter in one import, counting a text again each time it is
+	// converted: the conversion holds the process-wide import slot, and
+	// converting is the expensive step. The reader hands on at most 24 MiB of
+	// text and no text is converted more than twice (see survey), so no
+	// upload the reader accepts comes near it; it is the converter's own
+	// bound, for whatever it is handed.
+	maxWorkBytes = 64 << 20
 
 	defaultCampaignName = "Foundry import"
 	campaignLanguage    = "en"
@@ -72,6 +90,7 @@ const (
 	codeEmpty          = "foundry_empty"
 	codeBadOption      = "foundry_bad_option"
 	codeTooManyEntries = "foundry_too_many_entries"
+	codeTooMuchText    = "foundry_too_much_text"
 )
 
 // Convert maps a read Foundry world onto a Campaign Bundle.
@@ -79,8 +98,9 @@ const (
 // The bundle carries no Agents and no Characters: an NPC without a voice logs
 // an error at every session start and a Character needs a Discord id, so both
 // are the GM's to add afterwards. The same world always converts to the same
-// bundle, byte for byte. A world too big to import, or one with nothing in it
-// to import, is a [*bundle.UploadError].
+// bundle, byte for byte. A world too big to import — more entries or more text
+// than one import takes — or one with nothing in it to import, is a
+// [*bundle.UploadError].
 //
 // What Foundry kept from the players stays GM-only in every form it could
 // leave by: an unrevealed secret block, a page or a biography field players
@@ -111,24 +131,38 @@ type limits struct {
 	maps         int
 	imageBytes   int64
 	imageLookups int
+	// textBytes is the text the bundle may carry, workBytes the source text
+	// the HTML converter may be given; see maxTextBytes and maxWorkBytes.
+	textBytes int64
+	workBytes int64
 }
 
 func defaultLimits() limits {
-	return limits{nodes: maxNodes, maps: maxMaps, imageBytes: maxImageBytes, imageLookups: maxImageLookups}
+	return limits{
+		nodes: maxNodes, maps: maxMaps, imageBytes: maxImageBytes, imageLookups: maxImageLookups,
+		textBytes: maxTextBytes, workBytes: maxWorkBytes,
+	}
 }
 
 // convert runs one conversion. The order of its steps is what keeps secrets
 // secret and the work bounded:
 //
-//  1. survey: which journals and actors have text of their own. Only a
-//     document that is imported, and not GM-private, may have its name shown
-//     in a text players can read, and that has to be known for every document
-//     before the first text is converted for good.
+//  1. survey: every journal's and actor's text is converted, once, into a
+//     draft of its entry. That tells which documents have text of their own.
+//     Only a document that is imported, and not GM-private, may have its name
+//     shown in a text players can read, and that has to be known for every
+//     document before any such text is final.
 //  2. planScenes: which scenes become Maps, with which Pins and images. It
-//     comes before the journals because a journal without text is imported
+//     comes before the entries because a journal without text is imported
 //     only for a Map that is really kept, and it applies the Map cap before it
 //     asks for a single image.
-//  3. the entries, then the Maps.
+//  3. the entry cap, before any work is done per entry.
+//  4. the entries, from their drafts: only the player-visible text of a
+//     draft that showed a name it must not show is converted a second time.
+//     Then the Maps.
+//
+// Everything stops at the first budget that runs out (fail), and the
+// conversion is refused.
 //
 // stats reports how much work it did, for the tests that bound it.
 func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string, lim limits) (*bundle.Bundle, []bundle.Notice, stats, error) {
@@ -136,23 +170,28 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 	c.ctx, c.lim = ctx, lim
 	c.survey()
 	scenes := c.planScenes()
+	if n := c.entryCount(scenes); n > lim.nodes && !c.stopped() {
+		// Known before a single entry is built: the cap refuses the upload
+		// without the work of the entries it will not import.
+		c.fail(tooManyEntries(n, lim.nodes))
+	}
 	c.markShown(scenes)
 	c.convertJournals()
 	c.convertActors()
 	maps := c.emitMaps(scenes)
 	c.stats.collections = c.pace.forced
+	c.stats.workBytes = c.work
 	// Checked once, here: every loop above stops early once the request is
-	// gone, and what they built by then is thrown away.
+	// gone or a budget ran out, and what they built by then is thrown away.
 	if err := ctx.Err(); err != nil {
 		return nil, nil, c.stats, fmt.Errorf("foundry: %w", err)
 	}
+	if c.err != nil {
+		return nil, nil, c.stats, c.err
+	}
 
 	if len(c.docs) > lim.nodes {
-		return nil, nil, c.stats, &bundle.UploadError{
-			Code: codeTooManyEntries,
-			Message: fmt.Sprintf("the export holds %d entries; one import takes at most %d — export fewer folders at a time",
-				len(c.docs), lim.nodes),
-		}
+		return nil, nil, c.stats, tooManyEntries(len(c.docs), lim.nodes)
 	}
 	if len(c.docs) == 0 && len(maps) == 0 {
 		return nil, nil, c.stats, emptyError()
@@ -168,6 +207,11 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 	nodes := make([]bundle.Node, len(c.docs))
 	for i, d := range c.docs {
 		nodes[i] = d.node
+	}
+	// Counted on what is handed on, whatever the steps above let through.
+	c.stats.textBytes = textBytes(name, nodes, maps)
+	if c.stats.textBytes > lim.textBytes {
+		return nil, nil, c.stats, tooMuchText()
 	}
 	b := &bundle.Bundle{
 		FormatVersion: bundle.FormatVersion,
@@ -192,6 +236,52 @@ type stats struct {
 	conversions int
 	// collections is how often the conversion asked for a garbage collection.
 	collections int
+	// workBytes is the source text that went through the HTML converter,
+	// every conversion counted; textBytes is the text of the bundle.
+	workBytes int64
+	textBytes int64
+}
+
+func tooManyEntries(have, most int) *bundle.UploadError {
+	return &bundle.UploadError{
+		Code: codeTooManyEntries,
+		Message: fmt.Sprintf("the export holds %d entries; one import takes at most %d — export fewer folders at a time",
+			have, most),
+	}
+}
+
+func tooMuchText() *bundle.UploadError {
+	return &bundle.UploadError{
+		Code: codeTooMuchText,
+		Message: fmt.Sprintf("the export holds more text than one import takes (%d MiB) — export fewer folders at a time",
+			maxTextBytes>>20),
+	}
+}
+
+// textBytes is the text a bundle carries: what maxTextBytes bounds.
+func textBytes(campaign string, nodes []bundle.Node, maps []bundle.Map) int64 {
+	n := int64(len(campaign))
+	for i := range nodes {
+		n += nodeBytes(&nodes[i])
+	}
+	for i := range maps {
+		n += int64(len(maps[i].Name))
+		for _, p := range maps[i].Pins {
+			n += int64(len(p.LabelOverride))
+		}
+	}
+	return n
+}
+
+func nodeBytes(node *bundle.Node) int64 {
+	n := int64(len(node.Name) + len(node.Body))
+	for _, a := range node.Aspects {
+		n += int64(len(a.Key) + len(a.Value))
+	}
+	for _, tag := range node.Tags {
+		n += int64(len(tag))
+	}
+	return n
 }
 
 func emptyError() *bundle.UploadError {
@@ -285,15 +375,22 @@ type converter struct {
 	// sourceCut is set when a text of the document being converted was too
 	// long to convert whole; the document then counts as truncated.
 	sourceCut bool
-	// surveying is true during the first pass over the texts, which only
-	// finds out which documents have any; see rich.
-	surveying bool
-	// cache holds the texts the survey converted whose result does not depend
-	// on any document's name, so the second pass does not convert them again.
-	cache map[richKey]text
-	// journals and actors are what the survey learned, by Foundry id.
-	journals map[string]surveyed
-	actors   map[string]surveyed
+	// journals and actors are the drafts the survey made, by Foundry id.
+	journals map[string]*draft
+	actors   map[string]*draft
+	// hiddenPages are the pages players may not read inside a journal they
+	// may (see pageHidden), whether or not they carry text. A Note that links
+	// one is as hidden as the page: its label and its position are the GM's.
+	hiddenPages map[pageRef]bool
+	// folders remembers what each folder id comes to, so a folder chain is
+	// walked once however many documents sit in it.
+	folders map[string]folderInfo
+	// work is the source text converted so far and drafted the text the
+	// drafts hold, against lim.workBytes and lim.textBytes.
+	work    int64
+	drafted int64
+	// err is the refusal that stopped the conversion; see fail.
+	err error
 	// needed are the journals a kept Map pins or is anchored to: they import
 	// even without text. anchors are the ones a kept Map names as its own.
 	needed, anchors map[string]bool
@@ -306,11 +403,68 @@ type converter struct {
 	pace  *gcPacer
 }
 
-// surveyed is what the first pass learned about a journal or an actor.
-type surveyed struct {
+// draft is what the survey made of one journal or actor: all of its entry
+// that comes out of its text. Every text was converted once for it.
+//
+// The body was converted with every unlabelled link showing its target's
+// name, because whose name may show is only known after the survey (see
+// markShown). asked lists the names it did show; if one of them turns out to
+// be withheld the body is converted again without it, and until then it must
+// not leave the converter (see redo). The GM notes show every name whatever
+// happens, and the links do not depend on names, so those are final.
+type draft struct {
+	private bool
 	// hasText: it has text of its own, so it is imported.
 	hasText bool
-	private bool
+	body    string
+	// notes are the GM-only texts as Aspects.
+	notes []bundle.Aspect
+	// links are the ones that may become Edges; see doc.
+	links []htmlmd.Link
+	// cutBody: the body lost text to the entry's length cap. cut: something
+	// else did, a GM note or a source too long to convert.
+	cutBody, cut bool
+	// skipped counts a journal's pages that carry no text.
+	skipped int
+	// asked are the documents ("<Kind>.<id>") whose names the body may show,
+	// up to maxAsked of them; askedMany says there were more.
+	asked     []string
+	askedMany bool
+	// bodySrc is the source of an actor's body, for converting it again.
+	bodySrc string
+}
+
+// pageRef names one page of a journal by the two Foundry ids.
+type pageRef struct{ journal, page string }
+
+// maxAsked is how many distinct names a draft remembers having shown. A body
+// naming more is converted again without asking which.
+const maxAsked = 32
+
+// ask notes that the draft's body showed the name of key.
+func (d *draft) ask(key string) {
+	if d.askedMany || slices.Contains(d.asked, key) {
+		return
+	}
+	if len(d.asked) == maxAsked {
+		d.askedMany = true
+		return
+	}
+	d.asked = append(d.asked, key)
+}
+
+// redo reports whether a draft's body shows a name that players may not see,
+// so that it has to be converted again.
+func (c *converter) redo(d *draft) bool {
+	if d.askedMany {
+		return true
+	}
+	for _, key := range d.asked {
+		if !c.shown[key] {
+			return true
+		}
+	}
+	return false
 }
 
 // doc is one entry being built, with the links that may become Edges: every
@@ -333,9 +487,10 @@ func newConverter(w *fvtt.World, open bool) *converter {
 		actorByName:   map[string]string{},
 		names:         map[string]string{},
 		shown:         map[string]bool{},
-		cache:         map[richKey]text{},
-		journals:      map[string]surveyed{},
-		actors:        map[string]surveyed{},
+		journals:      map[string]*draft{},
+		actors:        map[string]*draft{},
+		folders:       map[string]folderInfo{},
+		hiddenPages:   map[pageRef]bool{},
 		needed:        map[string]bool{},
 		anchors:       map[string]bool{},
 		images:        map[string]*imageResult{},
@@ -359,9 +514,45 @@ func newConverter(w *fvtt.World, open bool) *converter {
 	return c
 }
 
-// stopped reports that the request went away; every loop over the upload's
-// documents asks, so an abandoned conversion lets go of the import slot.
-func (c *converter) stopped() bool { return c.ctx.Err() != nil }
+// stopped reports that the request went away or the conversion was refused;
+// every loop over the upload's documents asks, so neither holds the import
+// slot any longer than it takes to notice.
+func (c *converter) stopped() bool { return c.err != nil || c.ctx.Err() != nil }
+
+// fail refuses the conversion; the first refusal is the one reported.
+func (c *converter) fail(err error) {
+	if c.err == nil {
+		c.err = err
+	}
+}
+
+// entryCount is how many entries the conversion will make: the journals and
+// actors with text, the journals a kept Map needs, and one for every free-text
+// Note on a kept Map.
+func (c *converter) entryCount(scenes []*sceneMap) int {
+	n := 0
+	for id, d := range c.journals {
+		if d.hasText || c.needed[id] {
+			n++
+		}
+	}
+	for _, d := range c.actors {
+		if d.hasText {
+			n++
+		}
+	}
+	for _, sm := range scenes {
+		if !sm.kept {
+			continue
+		}
+		for _, p := range sm.places {
+			if p.entry == "" {
+				n++
+			}
+		}
+	}
+	return n
+}
 
 // linkKey is the key of names and shown for a link that addresses a document
 // of this world by id, or "".
@@ -432,6 +623,27 @@ func (c *converter) private(o fvtt.Ownership, atLeast int) bool {
 // maxFolderDepth bounds a folder chain. Foundry nests three or four deep; the
 // bound (and the seen set) is for parents that point at each other.
 const maxFolderDepth = 32
+
+// folderInfo is what a folder comes to for the documents in it.
+type folderInfo struct {
+	// tags are the folder chain as tags, outermost first; typ is the entry
+	// type the chain's names suggest.
+	tags []string
+	typ  string
+}
+
+// folder works out a folder's tags and type, once per folder: a compendium's
+// worth of documents sits in a handful of folders, and walking a deep chain of
+// long names for each of them is the larger part of a refused upload's cost.
+func (c *converter) folder(id string) folderInfo {
+	if f, ok := c.folders[id]; ok {
+		return f
+	}
+	chain := c.folderChain(id)
+	f := folderInfo{tags: c.folderTags(chain), typ: typeOfFolders(chain)}
+	c.folders[id] = f
+	return f
+}
 
 // folderChain returns the names of a document's folders, nearest first.
 func (c *converter) folderChain(id string) []string {

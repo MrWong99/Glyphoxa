@@ -129,7 +129,9 @@ func (h *Handler) ServeConvertedImport(field string, maxBytes int64, conv Conver
 			case isMaxBytes(err):
 				writeImportError(w, http.StatusRequestEntityTooLarge, "upload exceeds maximum upload size")
 			case errors.As(err, &tooMany):
-				writeImportError(w, http.StatusBadRequest, tooMany.Error())
+				// Coded like a converter's refusal: the web tier has copy of
+				// its own for this one.
+				writeUploadError(w, &UploadError{Code: codeTooManyFiles, Message: tooMany.Error()})
 			default:
 				writeImportError(w, http.StatusBadRequest, "missing or invalid upload")
 			}
@@ -172,6 +174,10 @@ type convertedImportResponse struct {
 	importResponse
 	Notices []Notice `json:"notices"`
 }
+
+// codeTooManyFiles is the stable code of the 400 that refuses a request with
+// more file parts than [maxConvertUploads].
+const codeTooManyFiles = "upload_too_many_files"
 
 // tooManyUploadsError is readConvertForm refusing a request with more file
 // parts than [maxConvertUploads]. Its text is safe to show.

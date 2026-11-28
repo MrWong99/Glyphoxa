@@ -73,6 +73,35 @@ func TestBoundSource(t *testing.T) {
 	})
 }
 
+// TestCutParagraphs: a body is cut where a paragraph ends, unless that would
+// throw most of it away; and what is kept is a copy.
+func TestCutParagraphs(t *testing.T) {
+	t.Parallel()
+	words := strings.Repeat("word ", 40) // 200 runes
+	for name, tc := range map[string]struct {
+		text string
+		want string
+		cut  bool
+	}{
+		"short":                  {"one\n\ntwo", "one\n\ntwo", false},
+		"at the limit":           {strings.Repeat("é", 100), strings.Repeat("é", 100), false},
+		"last paragraph dropped": {strings.Repeat("a", 60) + "\n\n" + strings.Repeat("b", 60), strings.Repeat("a", 60), true},
+		// The boundary is in the first half: the paragraph's beginning is
+		// worth more than a clean end.
+		"a line, then a long paragraph": {"1\n\n" + words, "1\n\n" + strings.TrimSpace(words[:95]), true},
+		"one long paragraph":            {words, strings.TrimSpace(words[:100]), true},
+		"no boundary at all":            {strings.Repeat("ü", 300), strings.Repeat("ü", 100), true},
+	} {
+		got, cut := cutParagraphs(tc.text, 100)
+		if got != tc.want || cut != tc.cut {
+			t.Errorf("%s: got %q (cut=%v), want %q (cut=%v)", name, got, cut, tc.want, tc.cut)
+		}
+		if n := utf8.RuneCountInString(got); n > 100 {
+			t.Errorf("%s: %d runes", name, n)
+		}
+	}
+}
+
 // TestGCPacer: the pacer asks for a collection once gcPace bytes were
 // allocated without one, and not before.
 //

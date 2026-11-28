@@ -273,25 +273,32 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes in
 			}
 			// The primary document lists its embedded documents by id; an
 			// unpacked or NeDB-era value may already hold them inline.
-			refs := getArr(doc, field)
-			joined := make([]any, 0, len(refs))
-			for _, ref := range refs {
+			var joined []any
+			for _, ref := range getArr(doc, field) {
 				switch t := ref.(type) {
 				case string:
 					child, ok := children[t]
 					if !ok {
 						continue
 					}
-					// A child listed a thousand times is decoded once but
-					// becomes a thousand entries of the model, so each
-					// listing pays for its own.
-					if !r.prune.charge(elem.cost) {
-						return ErrTooLarge
+					// An id listed again finds nothing: an embedded document
+					// is decoded once, charged once and joined once, at its
+					// first listing. Joining it per listing would hand on
+					// thousands of documents sharing one text for the price
+					// of the ids.
+					delete(children, t)
+					if getStr(child, "_id") == "" {
+						// The key is where the id lives; t was charged when
+						// the list was decoded.
+						child["_id"] = t
 					}
 					joined = append(joined, child)
 				case map[string]any:
 					joined = append(joined, t)
 				}
+			}
+			if joined == nil {
+				joined = []any{}
 			}
 			doc[field] = joined
 		}

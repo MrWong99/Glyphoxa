@@ -294,7 +294,7 @@ func (r *reader) addDoc(m map[string]any, k kind, file string) bool {
 // --expandAdventures`; the file it names arrives as a document of its own.
 func (r *reader) addAdventure(m map[string]any) {
 	r.adventures++
-	r.adventureName = strings.TrimSpace(getStr(m, "name"))
+	r.adventureName = cutLine(strings.TrimSpace(getStr(m, "name")))
 	for _, part := range []struct {
 		key string
 		k   kind

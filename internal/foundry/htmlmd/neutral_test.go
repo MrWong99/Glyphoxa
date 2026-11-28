@@ -64,7 +64,7 @@ func TestInlineSpans(t *testing.T) {
 	for _, tc := range tests {
 		var parts []string
 		for _, s := range inlineSpans([]rune(tc.in)) {
-			parts = append(parts, string(s.kind)+"@"+itoa(s.start)+"-"+itoa(s.end))
+			parts = append(parts, string(s.kind)+"@"+itoa(int(s.start))+"-"+itoa(int(s.end)))
 		}
 		if got := strings.Join(parts, " "); got != tc.want {
 			t.Errorf("inlineSpans(%q) = %q, want %q", tc.in, got, tc.want)
@@ -157,7 +157,7 @@ func TestResolveLineKeepsFormatting(t *testing.T) {
 		// counted out, and apart from them the line must be the neutral one
 		// character for character (lookalike or the real thing).
 		runes := []rune(got)
-		before := make([]int, len(runes)+1)
+		before := make([]int32, len(runes)+1)
 		for j, r := range runes {
 			before[j+1] = before[j]
 			if r == guard {

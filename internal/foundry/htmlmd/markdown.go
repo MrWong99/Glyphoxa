@@ -1,6 +1,7 @@
 package htmlmd
 
 import (
+	"bytes"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,14 +16,28 @@ import (
 // page with the HTML tokenizer, hands the text between tags through as the
 // Markdown it is, and turns the tags into the nearest Markdown or drops them.
 //
-// Secrecy outranks fidelity here. The tokenizer sees tags, not a tree, so it
-// cannot know for certain which </section> a browser would pair with a secret's
-// start tag. Wherever that is in doubt the secret is not closed, and the rest
-// of the page goes with it into Result.Secrets rather than into the Markdown.
+// Secrecy outranks fidelity here, and two things stand between this path and
+// knowing what a player's browser shows. The tokenizer sees tags, not a tree,
+// so it cannot know which </section> a browser would pair with a secret's
+// start tag. And the browser never parses the page itself but what Foundry's
+// Markdown converter (showdown) made of it, which turns a tag inside code into
+// text, one inside a link's title into an attribute value, and a line it takes
+// for a link definition into nothing.
+//
+// So the path does not try to follow either. A secret starts wherever a start
+// tag for one can be read, in the page as written or with its character
+// references decoded, even inside text or an attribute this tokenizer does not
+// read as markup. And once open, a secret closes only where its end is beyond
+// doubt: nothing since its start but plain text and elements that cannot keep
+// a </section> from closing it, nothing the Markdown converter could have
+// taken the end tag into. Anything else, and the rest of the page goes with it
+// into Result.Secrets rather than into the Markdown.
 
 // mdOut is one output document of the Markdown path: the public text, or one
 // secret block.
 type mdOut struct {
+	// c is the conversion, which says how much text the document still takes.
+	c   *conv
 	buf []byte
 	// level is the break the buffer ends in: 0 inside a line, 1 at a line
 	// start, 2 at a paragraph start. Whitespace the source has there would
@@ -51,12 +66,13 @@ type mdOut struct {
 	linkMark int
 }
 
-func newMdOut() *mdOut { return &mdOut{level: 2} }
+func (c *conv) newMdOut() *mdOut { return &mdOut{c: c, level: 2} }
 
 func (o *mdOut) write(s string) {
-	if s == "" {
+	if s = o.c.take(s); s == "" {
 		return
 	}
+	o.buf = reserve(o.buf, len(o.pending)+len(o.deferred)+len(s))
 	o.buf = append(o.buf, o.pending...)
 	o.buf = append(o.buf, o.deferred...)
 	o.buf = append(o.buf, s...)
@@ -90,18 +106,23 @@ func (o *mdOut) text(s string) {
 		s = s[nl+1:]
 		i -= nl + 1
 	}
-	if o.deferred != "" {
+	if o.deferred != "" && !o.c.full() {
 		// Leading whitespace goes in front of the waiting markers.
 		o.buf = append(o.buf, o.pending...)
-		o.buf = append(o.buf, s[:i]...)
+		o.buf = append(o.buf, o.c.take(s[:i])...)
 		o.pending = ""
 		s = s[i:]
 	}
 	o.write(s)
 }
 
+// trimRight drops the trailing bytes that are in cut.
 func (o *mdOut) trimRight(cut string) {
-	o.buf = []byte(strings.TrimRight(string(o.buf), cut))
+	n := len(o.buf)
+	for n > 0 && strings.IndexByte(cut, o.buf[n-1]) >= 0 {
+		n--
+	}
+	o.buf = o.buf[:n]
 }
 
 // brk ends the paragraph.
@@ -145,18 +166,25 @@ func (o *mdOut) openMarker(m string) {
 	if o.inPre {
 		return
 	}
-	o.deferred += m
 	if o.open == nil {
 		o.open = map[string]int{}
 	}
-	o.open[m]++
+	// An element inside one of its own kind adds nothing to the text, and
+	// its marker would break the pair around it (`**a**b**c**`); it is only
+	// counted, so that its end tag is not taken for the outer one's.
+	if o.open[m]++; o.open[m] > 1 {
+		return
+	}
+	o.deferred += m
 }
 
 func (o *mdOut) closeMarker(m string) {
 	if o.inPre || o.open[m] == 0 {
 		return
 	}
-	o.open[m]--
+	if o.open[m]--; o.open[m] > 0 {
+		return
+	}
 	if strings.HasSuffix(o.deferred, m) {
 		o.deferred = o.deferred[:len(o.deferred)-len(m)]
 		return
@@ -166,7 +194,12 @@ func (o *mdOut) closeMarker(m string) {
 	for end > 0 && (o.buf[end-1] == ' ' || o.buf[end-1] == '\t') {
 		end--
 	}
-	tail := string(o.buf[end:])
+	tail := " "
+	if len(o.buf)-end <= 16 {
+		// A longer run of blanks is not moved behind every marker in turn;
+		// it reads as one space anyway.
+		tail = string(o.buf[end:])
+	}
 	o.buf = o.buf[:end]
 	o.write(m + tail)
 }
@@ -193,8 +226,8 @@ func (o *mdOut) done(c *conv) string {
 	if o.inPre {
 		o.endPre()
 	}
-	s := strings.TrimLeft(strings.TrimRightFunc(string(o.buf), unicode.IsSpace), "\n")
-	return defuseScript(s)
+	// The string is made of what is kept, not cut out of the whole buffer.
+	return defuseScript(string(bytes.TrimLeft(bytes.TrimRightFunc(o.buf, unicode.IsSpace), "\n")))
 }
 
 func (o *mdOut) endPre() {
@@ -333,26 +366,131 @@ type secretScan struct {
 	open bool
 	// depth counts the <section> elements open inside it, itself included.
 	depth int
-	// cells counts the open table, cell and caption elements. A parser
-	// ignores a </section> while one of them is open inside the section, so
-	// the scan does too.
-	cells map[string]int
 	// terminal: the block's end can no longer be told; it runs to the end of
 	// the page.
 	terminal bool
 }
 
-// sectionScope lists the elements across which an HTML parser will not close
-// a <section>.
-var sectionScope = map[string]bool{"table": true, "td": true, "th": true, "caption": true}
+// simpleTag lists the elements that may stand between a secret's start and
+// its end without putting the end in doubt. None of them is one an HTML parser
+// refuses to close a section across (table, td, th, caption, marquee, applet,
+// object, template, html and foreign content are), none switches the
+// tokenizer to raw text, and none is code to the Markdown converter. With
+// only these open, a </section> closes the innermost open section, for the
+// parser as for the count kept here.
+var simpleTag = map[string]bool{
+	"a": true, "abbr": true, "address": true, "article": true, "aside": true, "b": true, "big": true,
+	"blockquote": true, "br": true, "center": true, "cite": true, "dd": true, "del": true, "dfn": true,
+	"div": true, "dl": true, "dt": true, "em": true, "figcaption": true, "figure": true, "font": true,
+	"footer": true, "h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true, "header": true,
+	"hr": true, "i": true, "img": true, "ins": true, "li": true, "main": true, "mark": true, "nav": true,
+	"ol": true, "p": true, "q": true, "s": true, "small": true, "span": true, "strike": true, "strong": true,
+	"sub": true, "sup": true, "u": true, "ul": true, "wbr": true,
+}
 
-func (s *secretScan) blocked() bool {
-	for _, n := range s.cells {
-		if n > 0 {
-			return true
+// mdLine follows the page as the Markdown converter reads it, far enough to
+// tell where it could have taken an end tag for something else.
+//
+// Besides code, that is its link syntax, in every form of which some part
+// swallows a tag: the target and the title of `[text](target "title")` become
+// attribute values, as does the label of an image; so does the id of
+// `[text][id]`; and a line that is a link definition (`[id]: target "title"`)
+// is removed from the page. All of them need a bracket first, so a paragraph
+// is followed bracket by bracket, and a blank line, which no such syntax
+// crosses, starts afresh.
+type mdLine struct {
+	// depth counts the brackets open in the paragraph: a tag in there may be
+	// an image's label or a reference's id.
+	depth int
+	// tail: a bracket closed in front of `(` or `:`, or an image started. A
+	// target or a title may run from there to anywhere in the paragraph.
+	tail bool
+	// after: the last thing read was a closing bracket, give or take spaces
+	// and one line break; newline says that break was read.
+	after, newline bool
+	// bang: the last byte was `!`.
+	bang bool
+	// start: the line holds nothing so far but what may stand in front of a
+	// link definition (indentation, quote and list markers). defined: it
+	// opened with a bracket after that, and so may be a definition, whose id
+	// runs up to the last `]:` on the line, over other brackets.
+	start, defined bool
+	// indent: the line holds a tab or four spaces in a row, which is how an
+	// indented code block starts, also behind a quote or list marker.
+	indent bool
+	spaces int
+	// blank: the line so far is empty or blank, and started in a text token.
+	blank bool
+}
+
+// doubt reports whether a tag at this point may be something else to the
+// Markdown converter than the tag it is.
+func (m *mdLine) doubt() bool { return m.depth > 0 || m.tail || m.defined || m.indent }
+
+// feed reads the raw text of one token. It reports whether the token holds
+// what opens code spans and fences: a backtick, or three tildes in a row.
+func (m *mdLine) feed(raw []byte, text bool) (code bool) {
+	if !text {
+		m.blank = false
+	}
+	tildes := 0
+	for _, b := range raw {
+		if b == '~' {
+			if tildes++; tildes >= 3 {
+				code = true
+			}
+		} else {
+			tildes = 0
+		}
+		if m.after {
+			switch b {
+			case '(', ':':
+				m.tail = true
+				m.after = false
+			case ' ', '\t':
+			case '\n':
+				m.after = !m.newline
+				m.newline = true
+			default:
+				m.after = false
+			}
+		}
+		bang := m.bang
+		m.bang = b == '!'
+		switch b {
+		case ' ':
+			if m.spaces++; m.spaces >= 4 {
+				m.indent = true
+			}
+			continue
+		case '\t':
+			m.indent = true
+			continue
+		case '\n':
+			if m.blank {
+				m.depth, m.tail, m.after = 0, false, false
+			}
+			m.indent, m.spaces, m.blank = false, 0, text
+			m.start, m.defined = true, false
+			continue
+		case '`':
+			code = true
+		case '[':
+			m.depth++
+			m.tail = m.tail || bang
+			m.defined = m.defined || m.start
+		case ']':
+			if m.depth > 0 {
+				m.depth--
+			}
+			m.after, m.newline = true, false
+		}
+		m.spaces, m.blank = 0, false
+		if !strings.ContainsRune(">-*+.)0123456789", rune(b)) {
+			m.start = false
 		}
 	}
-	return false
+	return code
 }
 
 // validTag reports a name an HTML element can have. What the tokenizer reads as
@@ -369,26 +507,93 @@ func validTag(name string) bool {
 	return true
 }
 
-// rawSecretStart reports whether text that is not parsed as markup (the
-// content of a skipped or raw-text element) spells the start tag of a secret
-// section. It is deliberately crude and errs towards yes: another parser may
-// read that text as markup.
-func rawSecretStart(text []byte) bool {
-	s := strings.ToLower(string(text))
-	for {
-		i := strings.Index(s, "<section")
-		if i < 0 {
-			return false
+// indexFold returns the index of word, which is lower-case ASCII, in b,
+// whatever the case of the ASCII letters there.
+func indexFold(b []byte, word string) int {
+	for i := 0; i+len(word) <= len(b); i++ {
+		j := 0
+		for j < len(word) {
+			c := b[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != word[j] {
+				break
+			}
+			j++
 		}
-		s = s[i+len("<section"):]
-		tag := s
-		if j := strings.IndexByte(s, '<'); j >= 0 {
-			tag = s[:j]
-		}
-		if strings.Contains(tag, "secret") {
-			return true
+		if j == len(word) {
+			return i
 		}
 	}
+	return -1
+}
+
+// secretWord reports whether b spells "secret", as written or once its
+// character references are decoded (`&#115;ecret`).
+func secretWord(b []byte) bool {
+	if indexFold(b, "secret") >= 0 {
+		return true
+	}
+	return bytes.IndexByte(b, '&') >= 0 && indexFold([]byte(html.UnescapeString(string(b))), "secret") >= 0
+}
+
+// rawSecretStart reports whether text that is not parsed as markup here (the
+// content of a skipped or raw-text element, a comment, the inside of a tag)
+// spells the start tag of a secret section. It is deliberately crude and errs
+// towards yes: another parser may read that text as markup, and it would
+// decode the character references of the attributes it finds.
+func rawSecretStart(text []byte) bool {
+	i := indexFold(text, "<section")
+	return i >= 0 && secretWord(text[i+len("<section"):])
+}
+
+// unslash returns raw without its backslashes. The Markdown converter removes
+// one in front of punctuation, so `class\="secret"` may reach the browser as
+// the attribute it does not look like.
+func unslash(raw []byte) []byte {
+	if bytes.IndexByte(raw, '\\') < 0 {
+		return raw
+	}
+	return bytes.ReplaceAll(raw, []byte{'\\'}, nil)
+}
+
+// plainTag reports a tag written on one line with nothing in it that Markdown
+// could act on: letters, digits, spaces, and the punctuation of attributes.
+// Only such a tag reaches the browser as it stands in the page for certain.
+func plainTag(raw []byte) bool {
+	if len(raw) < 3 || raw[0] != '<' || raw[len(raw)-1] != '>' {
+		return false
+	}
+	for _, b := range raw[1 : len(raw)-1] {
+		if !isLetter(b) && (b < '0' || b > '9') && !strings.ContainsRune(` ="'-/`, rune(b)) {
+			return false
+		}
+	}
+	return true
+}
+
+// plainEndTag reports `</section>` as it has to be written to count as the
+// end of a secret: on one line, nothing but spaces before the bracket.
+func plainEndTag(raw []byte) bool {
+	const open = "</section"
+	if len(raw) <= len(open) || !strings.EqualFold(string(raw[:len(open)]), open) || raw[len(raw)-1] != '>' {
+		return false
+	}
+	return len(bytes.Trim(raw[len(open):len(raw)-1], " ")) == 0
+}
+
+// markdownSecretStart reports whether a start tag of a Markdown page opens an
+// unrevealed secret. Beyond what the attributes say as this tokenizer reads
+// them: a tag that is not plain may reach the browser with other attributes
+// than these (a link in it breaks a quoted value open, a line taken for a
+// link definition vanishes, a backslash is removed), and then the mere word
+// decides, revealed or not.
+func markdownSecretStart(name string, attrs []html.Attribute, raw []byte) bool {
+	if name != "section" {
+		return false
+	}
+	return secretClass(name, attrOf(attrs, "class")) || (!plainTag(raw) && secretWord(unslash(raw)))
 }
 
 // decodeEntities decodes the well-formed character references (`&amp;`,
@@ -426,20 +631,21 @@ func decodeEntities(s string) string {
 // file. It returns the public Markdown and records secrets and links on c.
 func (c *conv) fromMarkdown(src string) string {
 	z := html.NewTokenizer(strings.NewReader(src))
-	pub := newMdOut()
+	pub := c.newMdOut()
 	cur := pub
 	var sec secretScan
+	line := mdLine{start: true}
 	skipTag, skipDepth := "", 0
 
 	openSecret := func() {
 		pub.brk()
-		cur = newMdOut()
+		cur = c.newMdOut()
 		sec = secretScan{open: true, depth: 1}
 		c.inSecret = true
 	}
 	closeSecret := func() {
 		if s := cur.done(c); s != "" {
-			c.secrets = append(c.secrets, s)
+			c.secrets = push(c.secrets, s)
 		}
 		cur, sec = pub, secretScan{}
 		c.inSecret = false
@@ -457,28 +663,59 @@ func (c *conv) fromMarkdown(src string) string {
 		if tt == html.ErrorToken {
 			break
 		}
+		raw := z.Raw()
+		// What the Markdown converter has seen of the line and the paragraph
+		// before this token decides whether an end tag here is one.
+		before := line
+		if line.feed(raw, tt == html.TextToken) && sec.open {
+			sec.terminal = true
+		}
 		if tt == html.TextToken {
 			if skipTag != "" {
-				if rawSecretStart(z.Raw()) {
+				if rawSecretStart(unslash(raw)) {
 					lose()
 				}
 				continue
 			}
-			text := decodeEntities(string(z.Raw()))
-			if !cur.inPre {
-				text = c.enrich(text)
+			text := decodeEntities(string(raw))
+			if !cur.inPre && hasEnricher(text) {
+				// In one piece: where a text starts decides what of its
+				// leading whitespace is kept.
+				room := *c.side()
+				c.enriched = c.enriched[:0]
+				c.enrich(text, func(part string) bool {
+					c.enriched = append(reserve(c.enriched, len(part)), part...)
+					return len(c.enriched) <= room
+				})
+				text = string(c.enriched)
 			}
 			cur.text(text)
 			continue
 		}
 		if tt != html.StartTagToken && tt != html.EndTagToken && tt != html.SelfClosingTagToken {
-			continue // comments, doctypes
+			// Comments and doctypes: not text, and not on the list of what a
+			// secret may hold and still end.
+			if rawSecretStart(unslash(raw)) {
+				lose()
+			} else if sec.open {
+				sec.terminal = true
+			}
+			continue
 		}
-		raw := string(z.Raw())
+		// Reading the token rewrites the tokenizer's buffer in place (names
+		// lower-cased, attribute values decoded), so the tag as written is
+		// copied first.
+		c.tagRaw = append(c.tagRaw[:0], raw...)
+		raw = c.tagRaw
 		tok := z.Token()
 		name := tok.Data
 		start := tt != html.EndTagToken
-		secretStart := start && secretClass(name, attrOf(tok.Attr, "class"))
+		secretStart := start && markdownSecretStart(name, tok.Attr, raw)
+		// A start tag written inside this one: in an attribute value, which a
+		// link in front of it may have ended early.
+		if rawSecretStart(unslash(raw[1:])) {
+			lose()
+		}
 
 		if skipTag != "" {
 			// A parser may have left the skipped element long before its end
@@ -499,15 +736,17 @@ func (c *conv) fromMarkdown(src string) string {
 			continue
 		}
 		if !validTag(name) {
-			cur.autolink(raw, start)
+			if sec.open {
+				sec.terminal = true
+			}
+			cur.autolink(string(raw), start)
 			continue
 		}
 		if dropped[name] {
 			// Inside a secret, an element whose content is skipped makes the
 			// tag count unreliable: a parser can ignore the end tag the skip
-			// waits for, or close the element early. Script and style content
-			// is opaque to every parser alike.
-			if sec.open && start && name != "embed" && name != "script" && name != "style" {
+			// waits for, or close the element early.
+			if sec.open {
 				sec.terminal = true
 			}
 			if opensSkip(tt, name) {
@@ -522,8 +761,12 @@ func (c *conv) fromMarkdown(src string) string {
 			case secretStart:
 				openSecret()
 				continue
-			case !start && sec.open && !sec.terminal && !sec.blocked():
-				if sec.depth--; sec.depth == 0 {
+			case sec.open && !sec.terminal:
+				// The end of a section inside the secret, or of the secret:
+				// only if this is an end tag for the browser too.
+				if before.doubt() || !plainEndTag(raw) {
+					sec.terminal = true
+				} else if sec.depth--; sec.depth == 0 {
 					closeSecret()
 					continue
 				}
@@ -531,15 +774,8 @@ func (c *conv) fromMarkdown(src string) string {
 			cur.brk()
 			continue
 		}
-		if sec.open && sectionScope[name] {
-			if sec.cells == nil {
-				sec.cells = map[string]int{}
-			}
-			if start {
-				sec.cells[name]++
-			} else if sec.cells[name] > 0 {
-				sec.cells[name]--
-			}
+		if sec.open && !simpleTag[name] {
+			sec.terminal = true
 		}
 		cur.tag(c, name, tok.Attr, start)
 	}

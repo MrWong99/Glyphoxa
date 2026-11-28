@@ -209,8 +209,9 @@ func TestConvertStopsWhenTheRequestIsGone(t *testing.T) {
 }
 
 // TestTextsAreConvertedOnce: finding out which documents have text does not
-// double the work. Only a text with an unlabelled link to a document of the
-// world is converted a second time, once the names are decided.
+// double the work. Every text is converted once; only the player-visible text
+// of an entry that names a document players may not know of is converted a
+// second time, and no text a third.
 func TestTextsAreConvertedOnce(t *testing.T) {
 	t.Parallel()
 	w := &fvtt.World{}
@@ -218,24 +219,43 @@ func TestTextsAreConvertedOnce(t *testing.T) {
 		w.Journals = append(w.Journals, textJournal(fmt.Sprintf("j%02d", i), fmt.Sprintf("J%02d", i),
 			`<p>Text `+fmt.Sprint(i)+` with @UUID[JournalEntry.j00]{a label} and @UUID[JournalEntry.nowhere].</p>`))
 	}
-	_, _, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 200, 1<<20)
-	if err != nil {
-		t.Fatal(err)
+	convert := func(want int, why string) *bundle.Bundle {
+		t.Helper()
+		b, _, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 200, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if work.Conversions != want {
+			t.Errorf("%d conversions, want %d: %s", work.Conversions, want, why)
+		}
+		return b
 	}
-	if work.Conversions != 20 {
-		t.Errorf("%d conversions for 20 texts", work.Conversions)
-	}
+	convert(20, "no text shows a name")
+
+	// A name players may see is final the first time.
 	w.Journals[3].Pages[0].HTML = `<p>See @UUID[JournalEntry.j00].</p><section class="secret">And @UUID[JournalEntry.j01].</section>`
-	b, _, work, err := foundry.ConvertCounting(context.Background(), w, foundry.Options{}, 2000, 200, 1<<20)
-	if err != nil {
-		t.Fatal(err)
+	b := convert(20, "the names shown are all of player-visible entries")
+	if n := findNode(t, b, "j:j03"); n.Body != "See J00." || aspectValue(n, "GM notes") != "And J01." {
+		t.Errorf("body = %q, aspects %+v", n.Body, n.Aspects)
 	}
-	if work.Conversions != 21 {
-		t.Errorf("%d conversions, want 21: one text names another document", work.Conversions)
+
+	// A name they may not see: the body once more, and the secret (which
+	// keeps every name) not again.
+	w.Journals[0].Ownership = fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone}
+	w.Journals[1].Ownership = fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone}
+	b = convert(21, "one player-visible text names a GM-private entry")
+	if n := findNode(t, b, "j:j03"); n.Body != "See (link)." || aspectValue(n, "GM notes") != "And J01." {
+		t.Errorf("body = %q, aspects %+v", n.Body, n.Aspects)
 	}
-	if n := findNode(t, b, "j:j03"); n.Body != "See J00." {
-		t.Errorf("body = %q", n.Body)
-	}
+
+	// A journal of several pages has only its player-visible ones redone,
+	// and identical texts are each converted, once.
+	w.Journals[3].Pages = append(w.Journals[3].Pages,
+		fvtt.Page{ID: "h", Name: "Hidden", Type: "text", HTML: `<p>Of @UUID[JournalEntry.j01].</p>`,
+			Ownership: fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone}},
+		fvtt.Page{ID: "q", Name: "Plain", Type: "text", HTML: `<p>Plain.</p>`},
+		fvtt.Page{ID: "r", Name: "Plain again", Type: "text", HTML: `<p>Plain.</p>`})
+	convert(26, "23 texts, and the three player-visible pages of one journal again")
 }
 
 // edgeSet lists the edges as "from>to".

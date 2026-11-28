@@ -49,7 +49,11 @@ func heapPeak(fn func()) uint64 {
 	fn()
 	stop.Store(true)
 	<-done
-	return peak
+	// Once more here: a call over in less than a sampling interval may not
+	// have been sampled at all.
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return max(peak, m.HeapInuse)
 }
 
 // noise is n incompressible bytes, the same every run.

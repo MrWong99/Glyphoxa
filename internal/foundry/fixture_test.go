@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
+	"github.com/MrWong99/Glyphoxa/internal/foundry"
 	"github.com/MrWong99/Glyphoxa/internal/foundry/fvtt"
 )
 
@@ -316,6 +317,9 @@ func checkBundle(t testing.TB, b *bundle.Bundle, notices []bundle.Notice) []byte
 	}
 	if len(camp.Maps) > 200 {
 		t.Errorf("%d maps", len(camp.Maps))
+	}
+	if text := bundleText(b); text > foundry.MaxTextBytes {
+		t.Errorf("the bundle carries %d bytes of text, over %d", text, foundry.MaxTextBytes)
 	}
 
 	nodes := map[string]bundle.Node{}

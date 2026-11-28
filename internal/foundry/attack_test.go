@@ -1,0 +1,458 @@
+package foundry_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/opt"
+	"github.com/syndtr/goleveldb/leveldb/util"
+
+	"github.com/MrWong99/Glyphoxa/internal/bundle"
+	"github.com/MrWong99/Glyphoxa/internal/foundry"
+	"github.com/MrWong99/Glyphoxa/internal/foundry/fvtt"
+)
+
+// The attacks are uploads built to cost as much as the caps allow, kept from
+// the review that broke the import's memory and time contract four ways. Each
+// goes through ConvertUpload at the default limits and has to stay inside the
+// contract of one import:
+//
+//   - memory: what the request adds to the heap, the upload included, stays
+//     under memoryContract (the web pod has 512 MiB);
+//   - text: the bundle that comes back carries at most foundry.MaxTextBytes;
+//   - time: it is done within timeContract of CPU, because the request holds
+//     the process-wide import slot.
+//
+// TestAttacks runs them all scaled down, each against a bound of its own that
+// a regression of its kind breaks. TestAttacksFullScale runs them at the real
+// sizes against the contract; it allocates hundreds of megabytes per attack
+// and is run by hand, best one attack per process:
+//
+//	FOUNDRY_FULL_SCALE=1 go test -run 'TestAttacksFullScale/level-dup-mid$' -v ./internal/foundry/
+const timeContract = 10 * time.Second
+
+type attack struct {
+	name string
+	// build makes the upload; full says at the real size.
+	build func(t testing.TB, full bool) []byte
+	// refused is the code of the refusal an attack ends in, at either size
+	// ("" for one that converts) — or, when fullRefused is set, at the real
+	// size only.
+	refused     string
+	fullRefused bool
+	// quickMiB and quickTime bound the scaled-down run: what the request may
+	// add to the heap, upload included, and how long it may take. They sit
+	// at about twice what the run measures, far below what the defect cost.
+	quickMiB  int
+	quickTime time.Duration
+}
+
+// listedPage is a LevelDB world of journals that each list one embedded page
+// many times: the reader charged the list and shared the text, so 24 MiB of
+// budget bought eighty thousand copies of a page, which the converter then
+// converted, joined and kept one by one.
+func listedPage(html string, listings, journals int, compact bool, padTo int) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		n, pad := journals, padTo
+		if !full {
+			n, pad = max(journals/10, 1), 0
+		}
+		refs := make([]string, listings)
+		for i := range refs {
+			refs[i] = "p"
+		}
+		files := levelDB(t, compact, func(put func(key string, doc obj)) {
+			for j := range n {
+				id := fmt.Sprintf("j%015d", j)
+				put("!journal!"+id, obj{"_id": id, "name": "J", "pages": refs, "ownership": obj{"default": 2}})
+				put("!journal.pages!"+id+".p", page("p", "P", html))
+			}
+		})
+		z := newZip(t)
+		for name, data := range files {
+			z.add("world/data/journal/"+name, data, zip.Deflate)
+		}
+		z.pad(pad)
+		return z.bytes()
+	}
+}
+
+// levelDB writes a LevelDB directory with goleveldb and returns its files;
+// compact says whether the log is compacted into a table, as in a world that
+// has been open for a while, or left as the log of one freshly saved.
+func levelDB(t testing.TB, compact bool, fill func(put func(key string, doc obj))) map[string][]byte {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := leveldb.OpenFile(dir, &opt.Options{WriteBuffer: 64 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill(func(key string, doc obj) {
+		if err := db.Put([]byte(key), marshal(t, doc), nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if compact {
+		if err := db.CompactRange(util.Range{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[e.Name()] = data
+	}
+	return files
+}
+
+const (
+	linkedActor = "aaaaaaaaaaaaaaaa"
+	// denseBytes is the length of a page that is all markup: the converter
+	// reads half a megabyte of one text.
+	denseBytes = 500 << 10
+	// padded is the size the padded attacks are filled up to.
+	padded = int(foundry.MaxUploadBytes) - 1<<20
+)
+
+// linkNames is journals of unlabelled links to an actor with the longest name
+// there is: thirty bytes that show eight hundred, so half a megabyte of
+// source came out at thirteen, and the entry kept a slice of it.
+func linkNames(journals, pagesEach, ownership, padTo int) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		n, pad := journals, padTo
+		if !full {
+			n, pad = max(journals/8, 1), 0
+		}
+		z := newZip(t)
+		z.add("d/actor.json", marshal(t, actor(linkedActor, longName, "npc", ownership,
+			obj{"details": obj{"biography": obj{"value": "<p>bio</p>"}}})), zip.Deflate)
+		for i := range n {
+			var pages []obj
+			for k := range pagesEach {
+				if !full && k == 6 {
+					break
+				}
+				pages = append(pages, page(fmt.Sprintf("p%d", k), "P",
+					fmt.Sprintf("<p>%d.%d</p>", i, k)+strings.Repeat("@UUID[Actor."+linkedActor+"] ", denseBytes/30)))
+			}
+			z.add(fmt.Sprintf("d/j%03d.json", i), marshal(t, journal(fmt.Sprintf("j%015d", i), "J", ownership, pages...)), zip.Deflate)
+		}
+		z.pad(pad)
+		return z.bytes()
+	}
+}
+
+// densePages is journals of one page each, all markup: unit repeated to half
+// a megabyte. linked starts each with an unlabelled link to the next journal;
+// withheld makes that a link to a GM-private one, whose name the body may not
+// show, so that every body is converted a second time.
+func densePages(z *zipBuilder, t testing.TB, unit string, journals int, linked, withheld bool) {
+	if withheld {
+		z.add("d/private.json", marshal(t, journal("jprivate00000000", "The Hidden Hand", fvtt.OwnershipNone,
+			page("p", "P", "<p>Theirs.</p>"))), zip.Deflate)
+	}
+	for i := range journals {
+		head := fmt.Sprintf("<p>%d</p>", i)
+		switch {
+		case withheld:
+			head = fmt.Sprintf("<p>%d @UUID[JournalEntry.jprivate00000000]</p>", i)
+		case linked:
+			head = fmt.Sprintf("<p>%d @UUID[JournalEntry.j%015d]</p>", i, (i+1)%journals)
+		}
+		z.add(fmt.Sprintf("d/j%03d.json", i), marshal(t, journal(fmt.Sprintf("j%015d", i), "J", fvtt.OwnershipObserver,
+			page("p", "P", head+strings.Repeat(unit, denseBytes/len(unit))))), zip.Deflate)
+	}
+}
+
+// combined is the worst shape there is for memory: eight scenes with pictures
+// of the largest size (the first is in the upload byte for byte and takes the
+// whole image budget, the others are zeros that inflate to 32 MiB each when
+// asked for), forty-four journals of dense markup that are each converted
+// twice, and padding up to the upload cap. With `a<br>` for markup it held;
+// with emphasis it came to 510 MiB.
+func combined(unit string) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		images, journals, size := 8, 44, padded
+		if !full {
+			images, journals, size = 3, 4, int(foundry.MaxUploadBytes)/2
+		}
+		z := newZip(t)
+		for i := range images {
+			src := fmt.Sprintf("maps/level%02d.png", i)
+			z.add(fmt.Sprintf("d/s%03d.json", i), marshal(t, scene(fmt.Sprintf("s%015d", i), "S", src, fvtt.OwnershipObserver,
+				note("n", "", "Spot", 2000, 2000))), zip.Deflate)
+			img := bigPNG(int(fvtt.MaxAssetBytes))
+			if i == 0 {
+				copy(img[8:], noise(1, len(img)-8))
+				z.add(src, img, zip.Store)
+			} else {
+				z.add(src, img, zip.Deflate)
+			}
+		}
+		densePages(z, t, unit, journals, true, true)
+		z.pad(size)
+		return z.bytes()
+	}
+}
+
+// dense is forty-four journals of dense markup and nothing else: a few
+// kilobytes of upload. With inline rolls for markup it held the import slot
+// for forty-one seconds.
+func dense(unit string, withheld bool) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		journals := 44
+		if !full {
+			journals = 6
+			if raceEnabled {
+				journals = 2
+			}
+		}
+		z := newZip(t)
+		densePages(z, t, unit, journals, true, withheld)
+		return z.bytes()
+	}
+}
+
+// folderChain is folders inside one another, with long names, and journals in
+// the innermost. Thirty-two deep with twelve thousand journals, more than one
+// import takes, walking the chain for every one of them cost twelve seconds
+// before the upload was refused; twenty folders with names of a megabyte
+// cost 2.8 GiB until the reader cut such names short.
+func folderChain(folders, journals, nameBytes int) func(testing.TB, bool) []byte {
+	return func(t testing.TB, full bool) []byte {
+		n := journals
+		if !full {
+			n = journals / 4
+		}
+		var docs []obj
+		parent := ""
+		for i := range folders {
+			id := fmt.Sprintf("f%015d", i)
+			docs = append(docs, folder(id, fmt.Sprintf("%02d ", i)+strings.Repeat("n", nameBytes), parent))
+			parent = id
+		}
+		for i := range n {
+			j := journal(fmt.Sprintf("j%015d", i), "J", fvtt.OwnershipObserver, page("p", "P", "<p>x</p>"))
+			j["folder"] = parent
+			docs = append(docs, j)
+		}
+		// A file each: together the folders are past what one document may be.
+		z := newZip(t)
+		for i, d := range docs {
+			z.add(fmt.Sprintf("d/%05d.json", i), marshal(t, d), zip.Deflate)
+		}
+		return z.bytes()
+	}
+}
+
+// sceneLevels is one scene with an id of eight megabytes and three hundred
+// levels that share one picture: every level's Map ref was built from the id.
+func sceneLevels(t testing.TB, _ bool) []byte {
+	srcs := make([]string, 300)
+	for i := range srcs {
+		srcs[i] = "maps/a.png"
+	}
+	s := levelScene("s", srcs...)
+	s["_id"] = strings.Repeat("s", 8<<20)
+	z := newZip(t)
+	z.add("d/scene.json", marshal(t, s), zip.Deflate)
+	z.add("maps/a.png", bigPNG(1<<10), zip.Deflate)
+	return z.bytes()
+}
+
+const mixedUnit = "*a* _b_ **c** ~~d~~ `e` [f](g) # "
+
+var attacks = []attack{
+	// One embedded page listed many times (LevelDB).
+	{name: "level-dup-one-small", build: listedPage("<p>"+strings.Repeat("x", 2<<10)+"</p>", 80_000, 1, true, 0), quickMiB: 16, quickTime: time.Second},
+	{name: "level-dup-log-only", build: listedPage("<p>"+strings.Repeat("x", 4<<10)+"</p>", 80_000, 1, false, 0), quickMiB: 16, quickTime: time.Second},
+	{name: "level-dup-mid", build: listedPage(strings.Repeat("a<br>", 4000), 80_000, 1, true, 0), quickMiB: 20, quickTime: time.Second},
+	{name: "level-dup-one-big", build: listedPage("<p>"+strings.Repeat("x", denseBytes)+"</p>", 60_000, 1, true, 0), quickMiB: 24, quickTime: time.Second},
+	{name: "level-dup-dense", build: listedPage(strings.Repeat("a<br>", denseBytes/5), 200, 1, true, 0), quickMiB: 32, quickTime: 2 * time.Second},
+	{name: "level-dup-bodies", build: listedPage("<p>"+strings.Repeat("\U00020000", 3000)+"</p>", 33, 880, true, padded-3<<20), quickMiB: 16, quickTime: time.Second},
+
+	// Unlabelled links that show a long name.
+	{name: "link-name-small-upload", build: linkNames(44, 1, fvtt.OwnershipNone, 0), refused: "foundry_too_much_text", fullRefused: true, quickMiB: 32, quickTime: 2 * time.Second},
+	{name: "link-name-public", build: linkNames(44, 1, fvtt.OwnershipObserver, 0), refused: "foundry_too_much_text", fullRefused: true, quickMiB: 32, quickTime: 2 * time.Second},
+	{name: "link-name-one-journal", build: linkNames(1, 28, fvtt.OwnershipNone, padded-3<<20), quickMiB: 32, quickTime: 2 * time.Second},
+
+	// The largest pictures and dense text together, by markup.
+	{name: "combined/br", build: combined("a<br>")},
+	{name: "combined/list", build: combined("- "), quickMiB: 224, quickTime: 4 * time.Second},
+	{name: "combined/quote", build: combined("> ")},
+	{name: "combined/heading", build: combined("# ")},
+	{name: "combined/code", build: combined("`a` ")},
+	{name: "combined/underscore", build: combined("_a_ ")},
+	{name: "combined/star", build: combined("*a* ")},
+	{name: "combined/mixed", build: combined(mixedUnit), quickMiB: 224, quickTime: 4 * time.Second},
+	{name: "combined/strike", build: combined("~~a~~ ")},
+
+	// Dense text alone: time.
+	{name: "dense/roll-empty", build: dense("[[]]", false), quickMiB: 32, quickTime: 3 * time.Second},
+	{name: "dense/roll-empty-withheld", build: dense("[[]]", true)},
+	{name: "dense/roll-a", build: dense("[[a]]", true)},
+	{name: "dense/roll-formula", build: dense("[[/r 1]]", true)},
+	{name: "dense/roll-labelled", build: dense("[[a]]{b}", true)},
+	{name: "dense/br-withheld", build: dense("a<br>", true)},
+	{name: "dense/mixed-withheld", build: dense(mixedUnit, true), quickMiB: 64, quickTime: 3 * time.Second},
+	{name: "dense/strike-withheld", build: dense("~~a~~ ", true)},
+
+	// Folders and ids (found when the reader was fixed).
+	{name: "folder-names", build: folderChain(20, 100, 1<<20), quickMiB: 32, quickTime: 2 * time.Second},
+	{name: "folder-chain-9000", build: folderChain(32, 9000, 1000), refused: "foundry_too_many_entries", quickMiB: 32, quickTime: 2 * time.Second},
+	{name: "folder-chain-12000", build: folderChain(32, 12000, 1000), refused: "foundry_too_many_entries"},
+	{name: "scene-id-levels", build: sceneLevels, quickMiB: 40, quickTime: 2 * time.Second},
+}
+
+// measurement is one attack's cost.
+type measurement struct {
+	upload   int
+	attrib   int64 // peak HeapInuse over what was in use before, plus the upload
+	retained int64 // HeapInuse over the same once the call is over, bundle alive
+	text     int64
+	wall     time.Duration
+	cpu      time.Duration
+	nodes    int
+	maps     int
+	err      error
+	notices  []bundle.Notice
+}
+
+// heapInuse is the heap in use after collecting twice: what a sync.Pool held
+// goes with the second collection.
+func heapInuse() int64 {
+	runtime.GC()
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapInuse)
+}
+
+// runAttack converts one upload and measures it. Not for parallel tests: the
+// heap is the whole process's.
+func runAttack(t *testing.T, data []byte) measurement {
+	t.Helper()
+	if int64(len(data)) > foundry.MaxUploadBytes {
+		t.Fatalf("the fixture is %d bytes, over the upload cap", len(data))
+	}
+	// A copy of its own size: the builder's buffer has room to spare.
+	uploads := []bundle.Upload{{Filename: "world.zip", Data: bytes.Clone(data)}}
+	data = nil //nolint:ineffassign,wastedassign // lets go of the builder's buffer before the heap is read
+	m := measurement{upload: len(uploads[0].Data)}
+	base := heapInuse()
+	var b *bundle.Bundle
+	start, cpu := time.Now(), cpuTime()
+	peak := heapPeak(func() { b, m.notices, m.err = foundry.ConvertUpload(context.Background(), uploads, nil) })
+	m.wall, m.cpu = time.Since(start), cpuTime()-cpu
+	m.attrib = int64(peak) - base + int64(m.upload)
+	m.retained = heapInuse() - base + int64(m.upload)
+	if b != nil {
+		m.text, m.nodes, m.maps = bundleText(b), len(b.Campaign.Nodes), len(b.Campaign.Maps)
+		checkBundle(t, b, m.notices)
+	}
+	runtime.KeepAlive(uploads)
+	runtime.KeepAlive(b)
+	return m
+}
+
+func (m measurement) log(t *testing.T, name string) {
+	t.Helper()
+	outcome := fmt.Sprintf("%d entries, %d maps, %.1f MiB of text", m.nodes, m.maps, mib(m.text))
+	if m.err != nil {
+		outcome = "refused: " + uploadCode(m.err)
+	}
+	t.Logf("%-26s upload %6.3f MiB  heap +%6.1f MiB  kept %6.1f MiB  wall %v  cpu %v  %s",
+		name, mib(int64(m.upload)), mib(m.attrib), mib(m.retained),
+		m.wall.Round(time.Millisecond), m.cpu.Round(time.Millisecond), outcome)
+}
+
+func mib(n int64) float64 { return float64(n) / (1 << 20) }
+
+// check asserts what holds at either size: the outcome and the text bound.
+func (m measurement) check(t *testing.T, a attack, full bool) {
+	t.Helper()
+	want := a.refused
+	if a.fullRefused && !full {
+		want = ""
+	}
+	switch {
+	case want == "" && m.err != nil:
+		t.Fatalf("refused: %v", m.err)
+	case uploadCode(m.err) != want:
+		t.Fatalf("err = %v, want a refusal with the code %s", m.err, want)
+	}
+	if m.text > foundry.MaxTextBytes {
+		t.Errorf("the bundle carries %.1f MiB of text, over the %d MiB an import takes", mib(m.text), foundry.MaxTextBytes>>20)
+	}
+}
+
+// TestAttacks runs the attacks scaled down. Not parallel: they measure the
+// heap.
+func TestAttacks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("allocates a few hundred megabytes")
+	}
+	for _, a := range attacks {
+		if a.quickMiB == 0 {
+			continue // a variant; its kind is covered by another and it runs at full scale
+		}
+		if raceEnabled && strings.HasPrefix(a.name, "combined/") {
+			// Building and checking a hundred megabytes of pictures takes
+			// twenty seconds under the race detector. TestMemoryContract is
+			// the same shape and runs there.
+			continue
+		}
+		t.Run(a.name, func(t *testing.T) {
+			m := runAttack(t, a.build(t, false))
+			m.log(t, a.name)
+			m.check(t, a, false)
+			if m.attrib > int64(a.quickMiB)<<20 {
+				t.Errorf("the request added %.1f MiB to the heap, over %d MiB", mib(m.attrib), a.quickMiB)
+			}
+			// The race detector makes converting twenty times slower.
+			if !raceEnabled && m.wall > a.quickTime {
+				t.Errorf("took %v, over %v", m.wall, a.quickTime)
+			}
+		})
+	}
+}
+
+// TestAttacksFullScale runs the attacks at the real sizes against the
+// contract of one import.
+func TestAttacksFullScale(t *testing.T) {
+	if os.Getenv("FOUNDRY_FULL_SCALE") == "" {
+		t.Skip("set FOUNDRY_FULL_SCALE=1 to run the attacks at the 64 MiB cap")
+	}
+	for _, a := range attacks {
+		t.Run(a.name, func(t *testing.T) {
+			m := runAttack(t, a.build(t, true))
+			m.log(t, a.name)
+			m.check(t, a, true)
+			if m.attrib > memoryContract {
+				t.Errorf("the request added %.1f MiB to the heap, over the %d MiB contract", mib(m.attrib), memoryContract>>20)
+			}
+			if spent := max(m.cpu, m.wall); !raceEnabled && spent > timeContract {
+				t.Errorf("took %v (%v of CPU), over %v", m.wall, m.cpu, timeContract)
+			}
+		})
+	}
+}

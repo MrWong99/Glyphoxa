@@ -2,6 +2,7 @@ package foundry
 
 import (
 	"html"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -44,34 +45,64 @@ func cleanResult(r htmlmd.Result) text {
 	return t
 }
 
-// richKey identifies a source text: the same text converts the same way.
+// richKey identifies a source text and how it is written.
 type richKey struct {
 	src      string
 	markdown bool
 }
 
+const (
+	// maxBodyBytes and maxNoteBytes are what an entry's body and its GM notes
+	// can come to in bytes; text past them is cut whatever it says.
+	maxBodyBytes = maxBodyRunes * utf8.UTFMax
+	maxNoteBytes = kgvocab.MaxAspectsPerNode * kgvocab.MaxAspectValueRunes * utf8.UTFMax
+	// maxTextOutput is what one conversion may write: a body's worth of
+	// player-visible text and a body's worth of secrets. A thirty-byte link
+	// shows a name of up to 800 bytes, so the source limit alone would let
+	// one text come out at thirteen megabytes.
+	maxTextOutput = 2 * max(maxBodyBytes, maxNoteBytes)
+)
+
 // run converts one source text, asking resolve for the name an unlabelled
-// link shows.
+// link shows. Every conversion goes through here and is charged to the work
+// budget, by the bytes the HTML converter is given plus a sixteenth of the
+// source's own length for the pass that shortens an oversized one. Once the
+// budget is spent the conversion is refused and nothing more is converted.
 func (c *converter) run(key richKey, resolve func(htmlmd.Link) string) text {
-	c.stats.conversions++
-	opts := htmlmd.Options{Resolve: resolve}
-	src, cut := boundSource(key.src)
-	var t text
-	if key.markdown {
-		t = cleanResult(htmlmd.FromMarkdown(src, opts))
-	} else {
-		t = cleanResult(htmlmd.FromHTML(src, opts))
+	if c.stopped() || !c.charge(min(len(key.src), maxSourceBytes)+len(key.src)>>4) {
+		return text{}
 	}
-	t.cut = cut
+	c.stats.conversions++
+	opts := htmlmd.Options{Resolve: resolve, MaxOutput: maxTextOutput}
+	src, cut := boundSource(key.src)
+	var r htmlmd.Result
+	if key.markdown {
+		r = htmlmd.FromMarkdown(src, opts)
+	} else {
+		r = htmlmd.FromHTML(src, opts)
+	}
+	t := cleanResult(r)
+	t.cut = cut || r.Truncated
+	c.sourceCut = c.sourceCut || t.cut
 	c.pace.tick() // the parse tree is garbage now
 	return t
 }
 
+// charge counts n bytes of source text against the work budget and reports
+// whether the budget still holds; when it does not, the conversion is refused.
+func (c *converter) charge(n int) bool {
+	c.work += int64(n)
+	if c.work > c.lim.workBytes {
+		c.fail(tooMuchText())
+		return false
+	}
+	return true
+}
+
 const (
 	// maxSourceBytes is how much of one rich text is converted. Converting
-	// HTML costs memory in proportion to its markup, not its size: a megabyte
-	// of `a<br>` builds over a hundred megabytes of parse tree, and one page
-	// may be sixteen megabytes long. An entry keeps 100 000 characters of
+	// HTML costs memory in proportion to its markup, not its size, and one
+	// page may be sixteen megabytes long. An entry keeps 100 000 characters of
 	// body and as many of GM notes at most, so a source past half a megabyte
 	// is text that would be cut anyway.
 	maxSourceBytes = 512 << 10
@@ -155,6 +186,16 @@ func shortenBlobs(s string) string {
 	return b.String()
 }
 
+// The three resolvers: which name an unlabelled link shows depends on who
+// reads the text it stands in.
+//
+// GM-only text — the body of a GM-private entry, a hidden page, a GM-only
+// field, a secret block wherever it stands — shows every name (nameOf).
+// Text players read shows a name only for a target in shown, and a neutral
+// placeholder otherwise (shownName). shown is not known while the survey
+// runs, so there such a text shows every name and its draft remembers which
+// (naming); see draft.
+
 // nameOf is the name an unlabelled link shows to the GM: its target's,
 // whatever that document's visibility and whether or not it is imported.
 func (c *converter) nameOf(l htmlmd.Link) string {
@@ -164,64 +205,36 @@ func (c *converter) nameOf(l htmlmd.Link) string {
 	return ""
 }
 
-// rich converts Foundry rich text (HTML, or a Markdown-format page) for a
-// place in the bundle. private says the place is GM-only: the body of a
-// GM-private entry, or GM notes. There an unlabelled link shows its target's
-// name; in text players read it does so only for a target in shown, and falls
-// back to a neutral placeholder otherwise. Secret blocks inside a
-// player-visible text are GM notes, so they get the names regardless.
-//
-// During the survey no names are decided yet. A text that asks for none comes
-// out the same either way and is kept for the second pass; whether a text is
-// empty never depends on a name, which is all the survey needs to know.
-func (c *converter) rich(src string, markdown, private bool) text {
-	if strings.TrimSpace(src) == "" {
-		return text{} // skips the parser
+// shownName is the name an unlabelled link shows in text players read.
+func (c *converter) shownName(l htmlmd.Link) string {
+	if key := linkKey(l); key != "" && c.shown[key] {
+		return c.names[key]
 	}
-	key := richKey{src: src, markdown: markdown}
-	if t, ok := c.cache[key]; ok {
-		if !c.surveying {
-			// Used up; an identical text elsewhere is converted again.
-			delete(c.cache, key)
-		}
-		c.sourceCut = c.sourceCut || t.cut
-		return t
-	}
-	t := c.convertRich(key, private)
-	c.sourceCut = c.sourceCut || t.cut
-	return t
+	return ""
 }
 
-func (c *converter) convertRich(key richKey, private bool) text {
-	if c.surveying {
-		asked := false
-		t := c.run(key, func(l htmlmd.Link) string {
-			if c.nameOf(l) != "" {
-				asked = true
-			}
-			return ""
-		})
-		if !asked {
-			c.cache[key] = t
-		}
-		return t
-	}
-	if private {
-		return c.run(key, c.nameOf)
-	}
-	withheld := false
-	t := c.run(key, func(l htmlmd.Link) string {
+// naming is the survey's resolver for the player-visible text of d.
+func (c *converter) naming(d *draft) func(htmlmd.Link) string {
+	return func(l htmlmd.Link) string {
 		name := c.nameOf(l)
-		if name != "" && !c.shown[linkKey(l)] {
-			withheld = true
-			return ""
+		if name != "" {
+			d.ask(linkKey(l))
 		}
 		return name
-	})
-	if withheld && len(t.secrets) > 0 {
-		t.secrets = c.run(key, c.nameOf).secrets
 	}
-	return t
+}
+
+// resolver picks the resolver for a text of d: gmOnly says the text is
+// GM-only, final that shown is known (the second conversion of a body).
+func (c *converter) resolver(d *draft, gmOnly, final bool) func(htmlmd.Link) string {
+	switch {
+	case gmOnly:
+		return c.nameOf
+	case final:
+		return c.shownName
+	default:
+		return c.naming(d)
+	}
 }
 
 // plainMarkdown renders a plain string (a page name) as Markdown text that
@@ -235,11 +248,21 @@ func plainMarkdown(s string) string {
 	return strings.Join(strings.Fields(clean(md)), " ")
 }
 
-// survey is the first pass over the journals and actors: it finds out which
-// have text of their own, and so will be imported, and which are GM-private.
+// heading is plainMarkdown for a page name, charged like any conversion.
+func (c *converter) heading(name string) string {
+	if !c.charge(len(name)) {
+		return ""
+	}
+	return plainMarkdown(name)
+}
+
+// survey is the first pass over the journals and actors: it converts their
+// texts, each once, into drafts. A draft says whether its document has text
+// of its own, and so will be imported, and whether it is GM-private; and it
+// is the entry's text already, unless its body has to be converted again (see
+// draft). The drafts' text counts against the import's text budget here, so a
+// world with too much of it is refused before the rest is converted.
 func (c *converter) survey() {
-	c.surveying = true
-	defer func() { c.surveying = false }()
 	for i := range c.w.Journals {
 		j := &c.w.Journals[i]
 		if _, dup := c.journals[j.ID]; dup {
@@ -248,9 +271,24 @@ func (c *converter) survey() {
 		if c.stopped() {
 			return
 		}
-		private := c.journalPrivate(j)
-		jt := c.journalText(j, private)
-		c.journals[j.ID] = surveyed{hasText: jt.body != "" || len(jt.notes) > 0, private: private}
+		d := &draft{private: c.journalPrivate(j)}
+		for k := range j.Pages {
+			// If two pages share an id, either being hidden hides the Note.
+			if p := &j.Pages[k]; c.pageHidden(p, d.private) {
+				c.hiddenPages[pageRef{j.ID, p.ID}] = true
+			}
+		}
+		c.sourceCut = false
+		jt := c.journalText(j, d, false)
+		d.hasText = jt.body != "" || len(jt.notes) > 0
+		d.body, d.cutBody = cutParagraphs(jt.body, maxBodyRunes)
+		var cutNotes bool
+		d.notes, cutNotes = gmNotes(jt.notes, kgvocab.MaxAspectsPerNode)
+		d.cutBody = d.cutBody || jt.cutBody
+		d.cut = cutNotes || jt.cutNotes || c.sourceCut
+		d.links, d.skipped = jt.links, jt.skipped
+		c.journals[j.ID] = d
+		c.drafts(d)
 	}
 	for i := range c.w.Actors {
 		a := &c.w.Actors[i]
@@ -262,13 +300,35 @@ func (c *converter) survey() {
 		}
 		typ := typeOfActor(a.Type)
 		if typ == "" {
-			c.actors[a.ID] = surveyed{}
+			c.actors[a.ID] = &draft{}
 			continue
 		}
-		private := c.actorPrivate(a, typ)
-		body, notes, _ := c.biography(a.System, private)
-		c.actors[a.ID] = surveyed{hasText: body != "" || len(notes) > 0, private: private}
+		d := &draft{private: c.actorPrivate(a, typ)}
+		c.sourceCut = false
+		body, notes := c.biography(a.System, d)
+		d.hasText = body != "" || len(notes) > 0
+		if d.hasText {
+			d.notes = smallAspects(a.System)
+		}
+		d.body, d.cutBody = cutParagraphs(body, maxBodyRunes)
+		gm, cutNotes := gmNotes(notes, kgvocab.MaxAspectsPerNode-len(d.notes))
+		d.notes = append(d.notes, gm...)
+		d.cut = cutNotes || c.sourceCut
+		c.actors[a.ID] = d
+		c.drafts(d)
 	}
+}
+
+// drafts counts a finished draft's text against the text budget.
+func (c *converter) drafts(d *draft) {
+	c.drafted += int64(len(d.body))
+	for _, a := range d.notes {
+		c.drafted += int64(len(a.Key) + len(a.Value))
+	}
+	if c.drafted > c.lim.textBytes {
+		c.fail(tooMuchText())
+	}
+	c.pace.tick()
 }
 
 // The three rules by which Foundry's ownership becomes the GM-private flag.
@@ -306,22 +366,35 @@ func mediaPage(pageType string) bool {
 	}
 }
 
-// section is one page's contribution to an entry.
+// section is one page's contribution to an entry: the page's name and its
+// text.
 type section struct {
-	heading  string
+	name     string
 	markdown string
 }
 
-func joinSections(secs []section, headings bool) string {
-	parts := make([]string, 0, len(secs))
-	for _, s := range secs {
-		if headings && s.heading != "" {
-			parts = append(parts, "## "+s.heading+paragraphStop+s.markdown)
-		} else {
-			parts = append(parts, s.markdown)
-		}
+// joinSections joins pages into one text, each under its name as a heading
+// when headings is set. The headings are made here and not per page: most
+// journals are one page and show none.
+func (c *converter) joinSections(secs []section, headings bool) string {
+	if len(secs) == 1 && !headings {
+		return secs[0].markdown
 	}
-	return strings.Join(parts, paragraphStop)
+	var b strings.Builder
+	for i, s := range secs {
+		if i > 0 {
+			b.WriteString(paragraphStop)
+		}
+		if headings {
+			if heading := c.heading(s.name); heading != "" {
+				b.WriteString("## ")
+				b.WriteString(heading)
+				b.WriteString(paragraphStop)
+			}
+		}
+		b.WriteString(s.markdown)
+	}
+	return b.String()
 }
 
 // journalText is what a journal's pages come to.
@@ -334,19 +407,37 @@ type journalText struct {
 	links []htmlmd.Link
 	// skipped counts the pages that carry no text: pictures, PDFs.
 	skipped int
+	// cutBody and cutNotes: text was left out because the entry could not
+	// have kept it.
+	cutBody, cutNotes bool
 }
 
-func (c *converter) journalText(j *fvtt.Journal, private bool) journalText {
-	type converted struct {
+// journalText converts a journal's pages. final is false for the survey,
+// which converts every page; true when only the body is wanted again, with
+// the names players may see (see draft) — then the hidden pages, the secrets
+// and the links, none of which depend on that, are left alone.
+//
+// It holds on to no more text than the entry can keep: a body's worth of
+// player-visible text and as much of GM notes. Further pages are still
+// converted, for their links, but their text is dropped at once, so a journal
+// of a thousand long pages costs the memory of one.
+func (c *converter) journalText(j *fvtt.Journal, d *draft, final bool) journalText {
+	type piece struct {
 		sec     section
+		hasText bool
 		secrets []string
 		hidden  bool
 	}
 	var (
-		pages []converted
-		out   journalText
+		pieces               []piece
+		out                  journalText
+		nonEmpty, public     int
+		bodyBytes, noteBytes int
 	)
 	for k := range j.Pages {
+		if c.stopped() {
+			break
+		}
 		p := &j.Pages[k]
 		hasMarkdown := strings.TrimSpace(p.Markdown) != ""
 		if mediaPage(p.Type) || (!hasMarkdown && strings.TrimSpace(p.HTML) == "") {
@@ -357,15 +448,18 @@ func (c *converter) journalText(j *fvtt.Journal, private bool) journalText {
 			}
 			continue
 		}
-		hidden := c.pageHidden(p, private)
-		var t text
-		if hasMarkdown {
-			t = c.rich(p.Markdown, true, private || hidden)
-		} else {
-			t = c.rich(p.HTML, false, private || hidden)
+		hidden := c.pageHidden(p, d.private)
+		gmOnly := d.private || hidden
+		if final && gmOnly {
+			continue
 		}
+		key := richKey{src: p.HTML}
+		if hasMarkdown {
+			key = richKey{src: p.Markdown, markdown: true}
+		}
+		t := c.run(key, c.resolver(d, gmOnly, final))
 		switch {
-		case private:
+		case d.private:
 			out.links = append(out.links, t.links...)
 		case !hidden:
 			out.links = append(out.links, t.public...)
@@ -373,27 +467,52 @@ func (c *converter) journalText(j *fvtt.Journal, private bool) journalText {
 		if t.empty() {
 			continue
 		}
-		pages = append(pages, converted{
-			sec:     section{heading: plainMarkdown(p.Name), markdown: t.markdown},
-			secrets: t.secrets,
-			hidden:  hidden,
-		})
+		nonEmpty++
+		pc := piece{hidden: hidden}
+		if t.markdown != "" {
+			room, most, cut := &bodyBytes, maxBodyBytes, &out.cutBody
+			if hidden {
+				room, most, cut = &noteBytes, maxNoteBytes, &out.cutNotes
+			} else {
+				public++
+			}
+			if *room <= most {
+				pc.sec, pc.hasText = section{name: p.Name, markdown: t.markdown}, true
+				*room += len(t.markdown)
+			} else {
+				*cut = true
+			}
+		}
+		for _, secret := range t.secrets {
+			if final {
+				break
+			}
+			if noteBytes > maxNoteBytes {
+				out.cutNotes = true
+				break
+			}
+			pc.secrets = append(pc.secrets, secret)
+			noteBytes += len(secret)
+		}
+		if pc.hasText || len(pc.secrets) > 0 {
+			pieces = append(pieces, pc)
+		}
 	}
 	// Headings tell pages apart: the body gets them when it holds more
 	// than one page, a hidden page when the journal has more than that
 	// one. GM notes keep the order of the pages they came from.
-	var public []section
-	for _, pg := range pages {
+	var body []section
+	for _, pc := range pieces {
 		switch {
-		case pg.sec.markdown == "":
-		case pg.hidden:
-			out.notes = append(out.notes, joinSections([]section{pg.sec}, len(pages) > 1))
+		case !pc.hasText:
+		case pc.hidden:
+			out.notes = append(out.notes, c.joinSections([]section{pc.sec}, nonEmpty > 1))
 		default:
-			public = append(public, pg.sec)
+			body = append(body, pc.sec)
 		}
-		out.notes = append(out.notes, pg.secrets...)
+		out.notes = append(out.notes, pc.secrets...)
 	}
-	out.body = joinSections(public, len(public) > 1)
+	out.body = c.joinSections(body, public > 1)
 	return out
 }
 
@@ -405,48 +524,52 @@ func (c *converter) convertJournals() {
 			continue
 		}
 		seen[j.ID] = struct{}{}
-		if c.stopped() {
+		d := c.journals[j.ID]
+		if c.stopped() || d == nil {
 			return
 		}
-		if !c.journals[j.ID].hasText && !c.needed[j.ID] {
+		if !d.hasText && !c.needed[j.ID] {
 			c.n.journalsEmpty++
 			continue
 		}
-		private := c.journalPrivate(j)
-		c.sourceCut = false
-		jt := c.journalText(j, private)
-		c.n.pagesSkipped += jt.skipped
+		c.n.pagesSkipped += d.skipped
+		body, cutBody := d.body, d.cutBody
+		if c.redo(d) {
+			// The draft's body shows a name players may not see; it goes no
+			// further than this.
+			jt := c.journalText(j, d, true)
+			body, cutBody = cutParagraphs(jt.body, maxBodyRunes)
+			cutBody = cutBody || jt.cutBody
+		}
 
-		chain := c.folderChain(j.Folder)
-		typ := typeOfFolders(chain)
+		folder := c.folder(j.Folder)
+		typ := folder.typ
 		if typ == kgvocab.NodeTypeNote && c.anchors[j.ID] {
 			typ = kgvocab.NodeTypeLocation
 		}
-		body, cutBody := cutParagraphs(jt.body, maxBodyRunes)
-		aspects, cutNotes := gmNotes(jt.notes, kgvocab.MaxAspectsPerNode)
-		if cutBody || cutNotes || c.sourceCut {
+		if cutBody || d.cut {
 			c.n.textTruncated++
 		}
 		if j.CompendiumSource != "" {
 			c.n.moduleContent++
 		}
-		d := &doc{
+		n := &doc{
 			node: bundle.Node{
 				ID:        c.ref("j:", j.ID),
 				Type:      typ,
 				Name:      cleanName(j.Name),
 				Body:      body,
-				GMPrivate: private,
-				Aspects:   aspects,
-				Tags:      c.folderTags(chain),
+				GMPrivate: d.private,
+				Aspects:   d.notes,
+				Tags:      slices.Clone(folder.tags),
 			},
-			links: jt.links,
+			links: d.links,
 		}
-		c.add(d)
-		c.journalRef[j.ID] = d.node.ID
+		c.add(n)
+		c.journalRef[j.ID] = n.node.ID
 		if name := foldName(j.Name); name != "" {
 			if _, taken := c.journalByName[name]; !taken {
-				c.journalByName[name] = d.node.ID
+				c.journalByName[name] = n.node.ID
 			}
 		}
 	}
@@ -460,7 +583,8 @@ func (c *converter) convertActors() {
 			continue
 		}
 		seen[a.ID] = struct{}{}
-		if c.stopped() {
+		d := c.actors[a.ID]
+		if c.stopped() || d == nil {
 			return
 		}
 		typ := typeOfActor(a.Type)
@@ -468,20 +592,18 @@ func (c *converter) convertActors() {
 			c.n.actorsSkipped++
 			continue
 		}
-		if !c.actors[a.ID].hasText {
+		if !d.hasText {
 			// A world's bestiary is hundreds of stat blocks with no prose;
 			// importing each as an empty entry would bury the real ones.
 			c.n.actorsNoBio++
 			continue
 		}
-		private := c.actorPrivate(a, typ)
-		c.sourceCut = false
-		body, notes, links := c.biography(a.System, private)
-
-		aspects := smallAspects(a.System)
-		body, cutBody := cutParagraphs(body, maxBodyRunes)
-		gm, cutNotes := gmNotes(notes, kgvocab.MaxAspectsPerNode-len(aspects))
-		if cutBody || cutNotes || c.sourceCut {
+		body, cutBody := d.body, d.cutBody
+		if c.redo(d) {
+			// As for a journal: the draft's body stays here.
+			body, cutBody = cutParagraphs(c.run(richKey{src: d.bodySrc}, c.shownName).markdown, maxBodyRunes)
+		}
+		if cutBody || d.cut {
 			c.n.textTruncated++
 		}
 		if a.CompendiumSource != "" {
@@ -491,23 +613,23 @@ func (c *converter) convertActors() {
 		if cleanLine(name, maxNameRunes) == "" {
 			name = a.TokenName
 		}
-		d := &doc{
+		n := &doc{
 			node: bundle.Node{
 				ID:        c.ref("a:", a.ID),
 				Type:      typ,
 				Name:      cleanName(name),
 				Body:      body,
-				GMPrivate: private,
-				Aspects:   append(aspects, gm...),
-				Tags:      c.folderTags(c.folderChain(a.Folder)),
+				GMPrivate: d.private,
+				Aspects:   d.notes,
+				Tags:      slices.Clone(c.folder(a.Folder).tags),
 			},
-			links: links,
+			links: d.links,
 		}
-		c.add(d)
-		c.actorRef[a.ID] = d.node.ID
+		c.add(n)
+		c.actorRef[a.ID] = n.node.ID
 		if folded := foldName(a.Name); folded != "" {
 			if _, taken := c.actorByName[folded]; !taken {
-				c.actorByName[folded] = d.node.ID
+				c.actorByName[folded] = n.node.ID
 			}
 		}
 	}
@@ -520,51 +642,56 @@ func object(m map[string]any, key string) map[string]any {
 	return o
 }
 
-// biography finds an actor's prose in its system data. Systems disagree on
-// where it lives, so the known places are probed in a fixed order and the
-// first with text wins. body is what players may read; notes are GM-only.
-// private says the actor's entry is GM-private as a whole. links are the ones
-// that may become Edges (see doc): those of a GM-only field count only then.
-func (c *converter) biography(system map[string]any, private bool) (body string, notes []string, links []htmlmd.Link) {
+// biography finds an actor's prose in its system data, for the actor's draft.
+// Systems disagree on where it lives, so the known places are probed in a
+// fixed order and the first with text wins. body is what players may read;
+// notes are GM-only. The draft is given the links that may become Edges (see
+// doc; those of a GM-only field count only for a GM-private actor) and the
+// source of the body, in case that has to be converted again.
+func (c *converter) biography(system map[string]any, d *draft) (body string, notes []string) {
 	// read converts a field; gmOnly says its text goes to the GM notes.
-	read := func(v any, gmOnly bool) (text, bool) {
+	read := func(v any, gmOnly bool) (text, string, bool) {
 		s, _ := v.(string)
-		t := c.rich(s, false, private || gmOnly)
-		return t, !t.empty()
+		if strings.TrimSpace(s) == "" {
+			return text{}, "", false // skips the parser
+		}
+		t := c.run(richKey{src: s}, c.resolver(d, d.private || gmOnly, false))
+		return t, s, !t.empty()
 	}
 	found := false
-	take := func(t text) {
+	take := func(t text, src string) {
 		body, found = t.markdown, true
+		d.bodySrc = src
 		notes = append(notes, t.secrets...)
-		if private {
-			links = append(links, t.links...)
+		if d.private {
+			d.links = append(d.links, t.links...)
 		} else {
-			links = append(links, t.public...)
+			d.links = append(d.links, t.public...)
 		}
 	}
 	takeGMOnly := func(t text) {
 		notes = append(notes, t.whole()...)
-		if private {
-			links = append(links, t.links...)
+		if d.private {
+			d.links = append(d.links, t.links...)
 		}
 	}
 	details := object(system, "details")
 
 	if bio, ok := details["biography"].(map[string]any); ok {
-		if public, hasPublic := read(bio["public"], false); hasPublic {
+		if public, src, hasPublic := read(bio["public"], false); hasPublic {
 			// dnd5e keeps a player-facing biography beside the full one; when
 			// it wrote one, the full text is what it held back.
-			take(public)
-			if value, ok := read(bio["value"], true); ok {
+			take(public, src)
+			if value, _, ok := read(bio["value"], true); ok {
 				takeGMOnly(value)
 			}
-		} else if value, ok := read(bio["value"], false); ok {
-			take(value)
-		} else if t, ok := read(bio["backstory"], false); ok {
-			take(t)
+		} else if value, src, ok := read(bio["value"], false); ok {
+			take(value, src)
+		} else if t, src, ok := read(bio["backstory"], false); ok {
+			take(t, src)
 		}
-	} else if t, ok := read(details["biography"], false); ok {
-		take(t)
+	} else if t, src, ok := read(details["biography"], false); ok {
+		take(t, src)
 	}
 	if !found {
 		for _, v := range []any{
@@ -573,17 +700,17 @@ func (c *converter) biography(system map[string]any, private bool) (body string,
 			object(system, "description")["value"], system["description"],
 			details["description"], object(details, "notes")["value"], system["notes"], system["bio"],
 		} {
-			if t, ok := read(v, false); ok {
-				take(t)
+			if t, src, ok := read(v, false); ok {
+				take(t, src)
 				break
 			}
 		}
 	}
 	// pf2e's GM-only notes, wherever the public text came from.
-	if t, ok := read(details["privateNotes"], true); ok {
+	if t, _, ok := read(details["privateNotes"], true); ok {
 		takeGMOnly(t)
 	}
-	return body, notes, links
+	return body, notes
 }
 
 // smallAspects lifts the short facts most systems keep beside the biography.

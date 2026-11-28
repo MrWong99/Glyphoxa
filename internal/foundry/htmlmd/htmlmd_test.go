@@ -449,6 +449,9 @@ func checkOutput(t *testing.T, in string, r Result) {
 			t.Errorf("empty secret entry for input %q", in)
 		}
 	}
+	if n := outputBytes(r); n > MaxOutputBytes {
+		t.Errorf("%d bytes of output for input %.80q, limit %d", n, in, MaxOutputBytes)
+	}
 	// Backslashes are never written as escapes — the renderer has none — except
 	// `\|` in a table cell. One that was text in the source stays text.
 	if got, had := strings.Count(strings.ReplaceAll(r.Markdown, `\|`, ""), `\`), strings.Count(html.UnescapeString(in), `\`); got > had {
@@ -497,6 +500,17 @@ func TestDeepNesting(t *testing.T) {
 			r := FromHTML(in, Options{})
 			checkOutput(t, tag, r)
 			all := r.Markdown + strings.Join(r.Secrets, "\n")
+			if depth > maxTags {
+				// More markup than one conversion reads: the text behind it
+				// is cut off, and the result says so.
+				if !r.Truncated || strings.Contains(all, "needle") {
+					t.Errorf("%s x %d: Truncated %v, markdown %.80q", tag, depth, r.Truncated, r.Markdown)
+				}
+				continue
+			}
+			if r.Truncated {
+				t.Errorf("%s x %d: reported as truncated", tag, depth)
+			}
 			if !strings.Contains(all, "needle") || !strings.Contains(all, "tail") {
 				t.Errorf("%s x %d: text lost: markdown %.80q, %d secrets", tag, depth, r.Markdown, len(r.Secrets))
 			}
@@ -627,6 +641,12 @@ func FuzzFromHTML(f *testing.F) {
 		}
 	}
 	f.Add("# T\n\na <b>b</b> `c`\n\n<section class=\"secret\">\n\ns\n\n</section>\n\n- <i>x</i>\n\n```\n<p>\n```")
+	for _, tc := range leakShapes {
+		f.Add(tc.in)
+	}
+	for _, tc := range markdownLeakShapes {
+		f.Add(tc.in)
+	}
 	for _, s := range garbage {
 		if len(s) < 4096 {
 			f.Add(s)

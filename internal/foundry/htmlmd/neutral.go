@@ -1,8 +1,10 @@
 package htmlmd
 
 import (
-	"slices"
+	"bytes"
+	"math/bits"
 	"strings"
+	"unicode/utf8"
 )
 
 // The web renderer (web/src/components/ui/Markdown.tsx) has no backslash
@@ -71,6 +73,10 @@ const rendererMaxDepth = 4
 // costs a handful of linear scans instead of one per character.
 const restoreBudget = 2_000_000
 
+// minTrials is the fewest trial scans the one-by-one pass is worth starting
+// with.
+const minTrials = 16
+
 // jsSpace reports what JavaScript's \s matches. The renderer's regexes decide
 // with it whether a marker can open, so the port has to agree exactly.
 func jsSpace(r rune) bool {
@@ -93,8 +99,74 @@ func jsWord(r rune) bool {
 // moving the span.
 type span struct {
 	kind                 byte
-	start, end           int
-	innerStart, innerEnd int
+	start, end           int32
+	innerStart, innerEnd int32
+}
+
+// scan is one run of the port of the INLINE regex over a line. It either
+// records the spans it finds or compares them, as they come, with the spans of
+// a reference line, and stops at the first that differs.
+type scan struct {
+	// out, when set, receives the spans.
+	out *[]span
+	// ref is what the spans are compared with otherwise; next is how many of
+	// them were matched so far, and r maps positions onto the reference's.
+	ref  []span
+	next int
+	r    *resolver
+	// stop: a span differed from the reference.
+	stop bool
+	// runs holds the backtick runs of every string being scanned, innermost
+	// last; see tickRuns.
+	runs []tickRun
+}
+
+// tickRun is one run of backticks in a string under scan: where it starts, how
+// long it is, and the length of the longest run from it to the end of the
+// string.
+type tickRun struct{ start, n, most int32 }
+
+// tickRuns appends the backtick runs of rs to sc.runs and returns them. A code
+// span opened by t backticks closes at the first later run of t or more, and
+// the regex tries every run as an opener at each of its lengths in turn (a run
+// of seven as seven, then from its second backtick as six, and so on). Looking
+// through the text for each of those costs the length of the line per try.
+// With the runs listed and the longest still to come known for each, a try
+// that cannot close costs nothing, and one that can reads only the runs it
+// then skips.
+func (sc *scan) tickRuns(rs []rune) []tickRun {
+	mark := len(sc.runs)
+	for i := 0; i < len(rs); i++ {
+		if rs[i] != '`' {
+			continue
+		}
+		j := i + 1
+		for j < len(rs) && rs[j] == '`' {
+			j++
+		}
+		sc.runs = push(sc.runs, tickRun{start: int32(i), n: int32(j - i)})
+		i = j
+	}
+	runs := sc.runs[mark:]
+	most := int32(0)
+	for k := len(runs) - 1; k >= 0; k-- {
+		most = max(most, runs[k].n)
+		runs[k].most = most
+	}
+	return runs
+}
+
+func (sc *scan) emit(kind byte, start, end, innerStart, innerEnd int) {
+	if sc.out != nil {
+		*sc.out = push(*sc.out, span{kind, int32(start), int32(end), int32(innerStart), int32(innerEnd)})
+		return
+	}
+	got := span{kind, sc.r.canon(start), sc.r.canon(end), sc.r.canon(innerStart), sc.r.canon(innerEnd)}
+	if sc.next >= len(sc.ref) || sc.ref[sc.next] != got {
+		sc.stop = true
+		return
+	}
+	sc.next++
 }
 
 // inlineSpans ports the INLINE regex and renderInline's recursion: it returns
@@ -104,23 +176,34 @@ type span struct {
 // scanner reproduce the backtracking engine exactly.
 func inlineSpans(rs []rune) []span {
 	var out []span
-	scanInline(rs, 0, 0, &out)
+	sc := scan{out: &out}
+	sc.inline(rs, 0, 0)
 	return out
 }
 
-// scanInline scans one string at one recursion depth. base is its offset in
-// the top-level line. The no* variables memoize a failed closer search ("no
-// closer at or after this index"), which keeps the scan linear on input that
-// is all openers.
-func scanInline(rs []rune, base, depth int, out *[]span) {
+// inline scans one string at one recursion depth. base is its offset in the
+// top-level line.
+func (sc *scan) inline(rs []rune, base, depth int) {
 	if depth > rendererMaxDepth {
 		return
 	}
+	mark := len(sc.runs)
+	sc.scanString(rs, base, depth)
+	sc.runs = sc.runs[:mark]
+}
+
+// scanString is the body of inline. The no* variables memoize a failed closer
+// search ("no closer at or after this index"), which keeps the scan linear on
+// input that is all openers.
+func (sc *scan) scanString(rs []rune, base, depth int) {
 	n := len(rs)
 	noBold, noBoldU, noStrike, noEm, noEmU, noClose := n+1, n+1, n+1, n+1, n+1, n+1
 	closeFrom, closeAt := -1, -1 // cache: the first ] at or after closeFrom is at closeAt
 	badClose := -1               // a ] whose href failed: every [ sharing it fails too
-	var noTicks map[int]int
+	// ticks are the backtick runs of rs, listed when the first one is met;
+	// tick is the one the scan is in or behind.
+	var ticks []tickRun
+	tick := 0
 	at := func(i int, r rune) bool { return i < n && rs[i] == r }
 	// opens: the character after an opening marker must exist and be neither
 	// whitespace nor the marker itself ([^\s*] and friends).
@@ -130,52 +213,51 @@ func scanInline(rs []rune, base, depth int, out *[]span) {
 		right := i < n && jsWord(rs[i])
 		return left != right
 	}
-	emit := func(kind byte, start, end, innerStart, innerEnd int) {
-		*out = append(*out, span{kind, base + start, base + end, base + innerStart, base + innerEnd})
-		if kind != 'c' {
-			scanInline(rs[innerStart:innerEnd], base+innerStart, depth+1, out)
+	// found records a construct and scans its content, which the renderer
+	// formats on its own. It reports whether the scan goes on.
+	found := func(kind byte, start, end, innerStart, innerEnd int) bool {
+		sc.emit(kind, base+start, base+end, base+innerStart, base+innerEnd)
+		if kind != 'c' && !sc.stop {
+			sc.inline(rs[innerStart:innerEnd], base+innerStart, depth+1)
 		}
+		return !sc.stop
 	}
 	for i := 0; i < n; {
 		switch rs[i] {
 		case '`':
 			// (`+)([^`][\s\S]*?)\1 — only the whole run can open: a shorter
 			// prefix would leave a backtick where the code must start.
-			t := 1
-			for at(i+t, '`') {
-				t++
+			if ticks == nil {
+				ticks = sc.tickRuns(rs)
 			}
+			for int(ticks[tick].start+ticks[tick].n) <= i {
+				tick++
+			}
+			// What is left of the run from here: counting it out at each of
+			// its backticks would be quadratic in its length.
+			t := int(ticks[tick].start+ticks[tick].n) - i
 			if i+t >= n {
 				i += t
 				continue
 			}
-			if from := i + t + 1; from < noTicks[t] || noTicks[t] == 0 {
-				found := -1
-				run := 0
-				for j := from; j < n; j++ {
-					if rs[j] != '`' {
-						run = 0
-						continue
-					}
-					if run++; run == t {
-						found = j - t + 1
-						break
-					}
+			if tick+1 < len(ticks) && int(ticks[tick+1].most) >= t {
+				next := tick + 1
+				for int(ticks[next].n) < t {
+					next++
 				}
-				if found >= 0 {
-					emit('c', i, found+t, i+t, found)
-					i = found + t
-					continue
+				closer := int(ticks[next].start)
+				if !found('c', i, closer+t, i+t, closer) {
+					return
 				}
-				if noTicks == nil {
-					noTicks = map[int]int{}
-				}
-				noTicks[t] = from
+				i = closer + t
+				continue
 			}
 		case '*':
 			if at(i+1, '*') && opens(i+2, '*') && i+3 < noBold {
 				if j := indexPair(rs, i+3, '*'); j >= 0 {
-					emit('b', i, j+2, i+2, j)
+					if !found('b', i, j+2, i+2, j) {
+						return
+					}
 					i = j + 2
 					continue
 				}
@@ -183,7 +265,9 @@ func scanInline(rs []rune, base, depth int, out *[]span) {
 			}
 			if opens(i+1, '*') && i+2 < noEm {
 				if j := indexRune(rs, i+2, '*'); j >= 0 {
-					emit('e', i, j+1, i+1, j)
+					if !found('e', i, j+1, i+1, j) {
+						return
+					}
 					i = j + 1
 					continue
 				}
@@ -198,7 +282,9 @@ func scanInline(rs []rune, base, depth int, out *[]span) {
 					}
 				}
 				if j+1 < n {
-					emit('B', i, j+2, i+2, j)
+					if !found('B', i, j+2, i+2, j) {
+						return
+					}
 					i = j + 2
 					continue
 				}
@@ -212,7 +298,9 @@ func scanInline(rs []rune, base, depth int, out *[]span) {
 					}
 				}
 				if j < n {
-					emit('E', i, j+1, i+1, j)
+					if !found('E', i, j+1, i+1, j) {
+						return
+					}
 					i = j + 1
 					continue
 				}
@@ -221,7 +309,9 @@ func scanInline(rs []rune, base, depth int, out *[]span) {
 		case '~':
 			if at(i+1, '~') && opens(i+2, '~') && i+3 < noStrike {
 				if j := indexPair(rs, i+3, '~'); j >= 0 {
-					emit('s', i, j+2, i+2, j)
+					if !found('s', i, j+2, i+2, j) {
+						return
+					}
 					i = j + 2
 					continue
 				}
@@ -243,7 +333,9 @@ func scanInline(rs []rune, base, depth int, out *[]span) {
 				break
 			}
 			if end := hrefEnd(rs, closeAt+1); end >= 0 {
-				emit('l', i, end, i+1, closeAt)
+				if !found('l', i, end, i+1, closeAt) {
+					return
+				}
 				i = end
 				continue
 			}
@@ -335,84 +427,153 @@ func hasPrefixRunes(rs []rune, prefix string) bool {
 // it as whitespace.
 const guard rune = 0xFEFF
 
-// Restore states of one sentinel, in the order they are preferred.
+// Restore states of one sentinel, in the order they are preferred, and two
+// marks the passes of resolve leave on it.
 const (
 	asSafe  uint8 = iota // the lookalike
 	asReal               // the character itself
 	asGuard              // the character with the guard behind it
+	asMask  uint8 = 3
+
+	markPending uint8 = 4 // its class could not be restored as a whole
+	markGuarded uint8 = 8 // it was restored with a guard
 )
 
-// lineState is one candidate rendering of a line: per sentinel, what it is
-// written as.
-type lineState struct {
+// resolveWork is how many characters one conversion may scan over to restore
+// literal markup characters, beyond the two scans every line gets. A line is
+// scanned whole for every restore it tries, so a text that is all marker soup
+// could otherwise cost a multiple of its length for every character in it;
+// when the work is used up, what is left keeps its lookalikes.
+const resolveWork = 2 << 20
+
+// resolver turns the sentinels of finished lines into output characters. It
+// belongs to one conversion and keeps its buffers between lines: restoring
+// tries a line many times over, and a megabyte line must not cost a fresh
+// megabyte each time.
+type resolver struct {
+	// line is where a caller renders the line to resolve.
+	line []byte
+	// src is the line as runes, state what each sentinel in it is written as,
+	// and out the line written under those states.
 	src   []rune
 	state []uint8
-	ref   []span
+	out   []rune
+	// guards has a bit for every position of out that holds a guard, and rank
+	// the number of guards before each word of it. Without its guards a line
+	// under any states has a rune for every rune of src, which is how spans
+	// found in out are compared with the reference's.
+	guards   []uint64
+	rank     []int32
+	anyGuard bool
+	// ref are the spans of the reference: the line with every sentinel as its
+	// lookalike, where only the converter's own markers format.
+	ref []span
+	// runs is the scanner's list of backtick runs, kept between scans.
+	runs []tickRun
+	// work is what is left of resolveWork.
+	work int
+	// lines is the slice inlineBuf.lines returns, reused from call to call.
+	lines []string
+}
+
+// canon maps a position in out to the position it has without the guards.
+func (r *resolver) canon(p int) int32 {
+	if !r.anyGuard {
+		return int32(p)
+	}
+	w := p >> 6
+	return int32(p) - r.rank[w] - int32(bits.OnesCount64(r.guards[w]&(1<<(p&63)-1)))
 }
 
 // guardable reports whether the sentinel at i can take a guard: it is of a
 // class whose opener the guard defeats, and something that is not whitespace
 // follows it (only then could it open at all, and only then the guard is not
 // left dangling at the end of a line, where trimming would eat it).
-func (l *lineState) guardable(i int) bool {
-	switch l.src[i] {
+func (r *resolver) guardable(i int) bool {
+	switch r.src[i] {
 	case phStar, phUnder, phTilde:
-		return i+1 < len(l.src) && !jsSpace(l.src[i+1])
+		return i+1 < len(r.src) && !jsSpace(r.src[i+1])
 	}
 	return false
 }
 
-// build writes the line under the current states. bounds maps every position
-// between two runes of the output to the position in src it corresponds to (a
-// guard shares the far side of its marker), so spans found in the output can
-// be compared with spans of the reference.
-func (l *lineState) build() (out []rune, bounds []int) {
-	out = make([]rune, 0, len(l.src)+8)
-	bounds = make([]int, 1, len(l.src)+9)
-	for i, r := range l.src {
-		if !isSentinel(r) {
-			out = append(out, r)
-			bounds = append(bounds, i+1)
+// build writes the line under the current states into out.
+func (r *resolver) build() {
+	out := r.out[:0]
+	r.anyGuard = false
+	for i, c := range r.src {
+		if !isSentinel(c) {
+			out = append(out, c)
 			continue
 		}
-		if l.state[i] == asSafe {
-			out = append(out, phSafe[r-phStar])
-			bounds = append(bounds, i+1)
+		st := r.state[i] & asMask
+		if st == asSafe {
+			out = append(out, phSafe[c-phStar])
 			continue
 		}
-		out = append(out, phReal[r-phStar])
-		bounds = append(bounds, i+1)
-		if l.state[i] == asGuard && l.guardable(i) {
+		out = append(out, phReal[c-phStar])
+		if st == asGuard && r.guardable(i) {
+			if !r.anyGuard {
+				r.anyGuard = true
+				clear(r.guards)
+			}
+			r.guards[len(out)>>6] |= 1 << (len(out) & 63)
 			out = append(out, guard)
-			bounds = append(bounds, i+1)
 		}
 	}
-	return out, bounds
+	r.out = out
+	if r.anyGuard {
+		sum := int32(0)
+		for w, g := range r.guards {
+			r.rank[w] = sum
+			sum += int32(bits.OnesCount64(g))
+		}
+	}
 }
 
 // same reports whether the renderer formats the line under the current states
 // exactly as it formats the reference.
-func (l *lineState) same() bool {
-	out, bounds := l.build()
-	spans := inlineSpans(out)
-	if len(spans) != len(l.ref) {
-		return false
-	}
-	for i, s := range spans {
-		if (span{s.kind, bounds[s.start], bounds[s.end], bounds[s.innerStart], bounds[s.innerEnd]}) != l.ref[i] {
-			return false
+func (r *resolver) same() bool {
+	r.build()
+	sc := scan{ref: r.ref, r: r, runs: r.runs}
+	sc.inline(r.out, 0, 0)
+	r.runs = sc.runs[:0]
+	return !sc.stop && sc.next == len(r.ref)
+}
+
+// setClass sets the state of every sentinel of one class, and its marks.
+func (r *resolver) setClass(class rune, st uint8) {
+	for i, c := range r.src {
+		if c == class {
+			r.state[i] = st
 		}
 	}
-	return true
 }
 
-func (l *lineState) setAll(idx []int, st uint8) {
-	for _, i := range idx {
-		l.state[i] = st
+// setAll sets the state of every sentinel.
+func (r *resolver) setAll(st uint8) {
+	for i, c := range r.src {
+		if isSentinel(c) {
+			r.state[i] = st
+		}
 	}
 }
 
-// resolveLine turns the sentinels of one finished inline line into output
+// grow returns s with room for n elements, its length zero.
+func grow[T any](s []T, n int) []T {
+	if cap(s) >= n {
+		return s[:0]
+	}
+	return make([]T, 0, max(n, 2*cap(s)))
+}
+
+// resolveLine resolves one line outside a conversion.
+func resolveLine(s string) string {
+	r := resolver{work: resolveWork}
+	return r.resolve([]byte(s))
+}
+
+// resolve turns the sentinels of one finished inline line into output
 // characters. The reference is the line with every sentinel as its lookalike:
 // there only the converter's own markers format. A sentinel may become the
 // real character exactly when the renderer's formatting stays identical to
@@ -423,86 +584,128 @@ func (l *lineState) setAll(idx []int, st uint8) {
 // which is left for the cases where the character really would pair up with
 // markup: a literal `*` inside the converter's own emphasis, a backtick or a
 // bracket (no guard exists for those).
-func resolveLine(s string) string {
-	if !strings.ContainsFunc(s, isSentinel) {
-		return s
+func (r *resolver) resolve(line []byte) string {
+	if !hasSentinel(line) {
+		return string(line)
 	}
-	l := &lineState{src: []rune(s)}
-	l.state = make([]uint8, len(l.src))
-	var idx []int
-	for i, r := range l.src {
-		if isSentinel(r) {
-			idx = append(idx, i)
-		}
-	}
-	out, _ := l.build()
-	l.ref = inlineSpans(out)
-	finish := func() string {
-		out, _ := l.build()
-		return string(out)
-	}
-
-	l.setAll(idx, asReal)
-	if l.same() {
-		return finish()
-	}
-	l.setAll(idx, asSafe)
-
-	var pending, guarded []int
-	for class := phStar; class < phEnd; class++ {
-		var mine []int
-		for _, i := range idx {
-			if l.src[i] == class {
-				mine = append(mine, i)
+	n := utf8.RuneCount(line)
+	r.src = grow(r.src, n)
+	var present [phEnd - phStar]bool
+	// guards is how many guards the line can take at most: one behind every
+	// sentinel of a class that has them.
+	guards := 0
+	for len(line) > 0 {
+		c, size := utf8.DecodeRune(line)
+		line = line[size:]
+		r.src = append(r.src, c)
+		if isSentinel(c) {
+			present[c-phStar] = true
+			if c == phStar || c == phUnder || c == phTilde {
+				guards++
 			}
 		}
-		if len(mine) == 0 {
+	}
+	r.state = grow(r.state, n)[:n]
+	clear(r.state)
+	r.out = grow(r.out, n+guards)
+	words := (n+guards)>>6 + 2
+	r.guards, r.rank = grow(r.guards, words)[:words], grow(r.rank, words)[:words]
+	r.build()
+	r.ref = r.ref[:0]
+	sc := scan{out: &r.ref, runs: r.runs}
+	sc.inline(r.out, 0, 0)
+	r.runs = sc.runs[:0]
+	// spend charges one scan of the line to the conversion's budget.
+	spend := func() bool {
+		if r.work < n {
+			return false
+		}
+		r.work -= n
+		return true
+	}
+
+	r.setAll(asReal)
+	if r.same() {
+		return string(r.out)
+	}
+	r.setAll(asSafe)
+
+	pending, guarded := false, false
+	// built: out is the line under the current states.
+	built := false
+	for class := phStar; class < phEnd; class++ {
+		if !present[class-phStar] {
 			continue
 		}
-		l.setAll(mine, asReal)
-		if l.same() {
+		r.setClass(class, asReal)
+		if built = spend() && r.same(); built {
 			continue
 		}
 		if class == phStar || class == phUnder || class == phTilde {
-			l.setAll(mine, asGuard)
-			if l.same() {
-				guarded = append(guarded, mine...)
+			r.setClass(class, asGuard|markGuarded)
+			if built = spend() && r.same(); built {
+				guarded = true
 				continue
 			}
 		}
-		l.setAll(mine, asSafe)
-		pending = append(pending, mine...)
+		r.setClass(class, asSafe|markPending)
+		pending = true
 	}
-	slices.Sort(pending)
-	trials := restoreBudget / len(l.src)
+	trials := restoreBudget / n
+	if trials < minTrials {
+		// A line this long gets too few to matter, and each costs a pass
+		// over all of it.
+		trials = 0
+	}
 	try := func(i int, st uint8) bool {
-		if trials <= 0 {
+		if trials <= 0 || !spend() {
 			return false
 		}
 		trials--
-		prev := l.state[i]
-		l.state[i] = st
-		if l.same() {
+		prev := r.state[i]
+		r.state[i] = st
+		if built = r.same(); built {
 			return true
 		}
-		l.state[i] = prev
+		r.state[i] = prev
 		return false
 	}
-	for _, i := range pending {
-		if try(i, asReal) {
-			continue
-		}
-		if l.guardable(i) && try(i, asGuard) {
-			guarded = append(guarded, i)
-		}
-	}
-	slices.Sort(guarded)
-	for _, i := range guarded {
-		if l.guardable(i) {
-			try(i, asReal)
+	if pending {
+		for i := range r.src {
+			if r.state[i]&markPending == 0 || try(i, asReal) {
+				continue
+			}
+			if r.guardable(i) && try(i, asGuard|markGuarded) {
+				guarded = true
+			}
 		}
 	}
-	return finish()
+	if guarded {
+		for i := range r.src {
+			if r.state[i]&markGuarded != 0 && r.guardable(i) {
+				try(i, asReal)
+			}
+		}
+	}
+	if !built {
+		r.build()
+	}
+	return string(r.out)
+}
+
+// hasSentinel reports whether b holds one of the sentinel runes, which are
+// the three bytes EE 80 80 to EE 80 85.
+func hasSentinel(b []byte) bool {
+	for {
+		i := bytes.IndexByte(b, 0xEE)
+		if i < 0 || i+2 >= len(b) {
+			return false
+		}
+		if b[i+1] == 0x80 && b[i+2] >= 0x80 && b[i+2] < 0x80+byte(phEnd-phStar) {
+			return true
+		}
+		b = b[i+1:]
+	}
 }
 
 // zeroWidth is put in front of a text line that would otherwise open a block.
@@ -516,22 +719,36 @@ const zeroWidth = "\u200b"
 // converter never writes block syntax into paragraph text itself, so whatever
 // looks like it there came from the source text.
 func guardLine(line string) string {
-	// A guard is whitespace to the renderer's block patterns as well: "*" with
-	// one behind it is a bullet marker like "* ".
-	if startsBlock(strings.ReplaceAll(line, string(guard), " ")) {
+	if startsBlock(line) {
 		return zeroWidth + line
 	}
 	return line
 }
 
+// guardBytes is the guard as it stands in a line.
+const guardBytes = "\ufeff"
+
 // startsBlock ports the renderer's line-start patterns (FENCE_OPEN, HEADING,
 // HR, QUOTE, LIST and the table delimiter row) for a line that is already
-// trimmed and holds only ASCII spaces as whitespace (guardLine turns guards
-// into spaces first). The TASK pattern applies to list items only and is
-// ported by taskStart. It errs on the side of
-// guarding: any numbered marker counts, as inside a list item, and any line
-// made only of rule and delimiter characters does.
+// trimmed and holds no whitespace but ASCII spaces and guards. The TASK
+// pattern applies to list items only and is ported by taskStart. It errs on
+// the side of guarding: any numbered marker counts, as inside a list item,
+// and any line made only of rule and delimiter characters does.
 func startsBlock(line string) bool {
+	// A guard is whitespace to the renderer's block patterns as well: "*" with
+	// one behind it is a bullet marker like "* ". All patterns but the last
+	// are decided by the first few characters of the line.
+	head := line
+	if len(head) > 64 {
+		head = head[:64]
+	}
+	if strings.Contains(head, guardBytes) {
+		head = strings.ReplaceAll(head, guardBytes, " ")
+	}
+	return blockHead(head) || ruleLine(line)
+}
+
+func blockHead(line string) bool {
 	if line == "" {
 		return false
 	}
@@ -544,13 +761,28 @@ func startsBlock(line string) bool {
 	if (line[0] == '-' || line[0] == '*' || line[0] == '+') && len(line) > 1 && line[1] == ' ' {
 		return true
 	}
-	if d := len(line) - len(strings.TrimLeft(line, "0123456789")); d >= 1 && d <= 9 && d+1 < len(line) && (line[d] == '.' || line[d] == ')') && line[d+1] == ' ' {
-		return true
+	d := len(line) - len(strings.TrimLeft(line, "0123456789"))
+	return d >= 1 && d <= 9 && d+1 < len(line) && (line[d] == '.' || line[d] == ')') && line[d+1] == ' '
+}
+
+// ruleLine reports a rule ("---", "* * *"), a lone dash that a list marker in
+// front would turn into one ("- - -"), or a delimiter row ("--|--") under a
+// line with a pipe: a line of nothing but those characters, spaces and guards.
+func ruleLine(line string) bool {
+	marks := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '-', '*', '_':
+			marks = true
+		case '|', ':', ' ':
+		default:
+			if !strings.HasPrefix(line[i:], guardBytes) {
+				return false
+			}
+			i += len(guardBytes) - 1
+		}
 	}
-	// A rule ("---", "* * *"), a lone dash that a list marker in front would
-	// turn into one ("- - -"), or a delimiter row ("--|--") under a line with
-	// a pipe.
-	return strings.Trim(line, "-*_|: ") == "" && strings.ContainsAny(line, "-*_")
+	return marks
 }
 
 // defuseScript breaks every "<script", in any case, with a zero-width space

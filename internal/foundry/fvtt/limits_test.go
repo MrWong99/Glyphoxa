@@ -426,24 +426,4 @@ func TestLevelDBJoin(t *testing.T) {
 			t.Errorf("%s: pages = %v, want %v", name, got, want)
 		}
 	}
-
-	refs := make([]any, 2000)
-	for i := range refs {
-		refs[i] = "p1"
-	}
-	repeated := map[string]any{
-		"!journal!aaaaaaaaaaaaaaaa":          obj{"_id": "aaaaaaaaaaaaaaaa", "name": "A", "pages": refs},
-		"!journal.pages!aaaaaaaaaaaaaaaa.p1": page("p1"),
-	}
-	lim := smallLimits() // decoded 256 KiB
-	lim.document, lim.expanded, lim.database = 256<<10, 4<<20, 1<<20
-	data := zipOf(t, levelDB(t, "w/data/journal", true, repeated)...)
-	if _, err := readWith([]File{{Name: "w.zip", Data: data}}, lim); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("one page listed 2000 times against 256 KiB: err = %v, want ErrTooLarge", err)
-	}
-	lim.decoded = 4 << 20
-	w, err := readWith([]File{{Name: "w.zip", Data: data}}, lim)
-	if err != nil || len(w.Journals[0].Pages) != 2000 {
-		t.Errorf("with room for them: err = %v", err)
-	}
 }

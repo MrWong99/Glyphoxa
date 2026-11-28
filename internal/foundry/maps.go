@@ -28,6 +28,9 @@ type placement struct {
 	noteID string
 	label  string
 	x, y   float64
+	// private: the Note is the GM's alone although its entry is not; see
+	// hiddenPages.
+	private bool
 }
 
 // sceneMap is one scene on its way to becoming a Map.
@@ -246,6 +249,9 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 		// text, so every one of them is an entry to point at.
 		if _, ok := c.journals[n.EntryID]; ok && n.EntryID != "" {
 			p.entry, key = n.EntryID, "entry\x00"+n.EntryID
+			// Foundry shows a Note to whoever may see what it links, and a
+			// Note that names a page links that page.
+			p.private = n.PageID != "" && c.hiddenPages[pageRef{n.EntryID, n.PageID}]
 		} else if p.label != "" {
 			key = "text\x00" + p.label
 		} else {
@@ -268,7 +274,7 @@ func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 	var out []bundle.Pin
 	for _, p := range sm.places {
 		ref := c.journalRef[p.entry]
-		pin := bundle.Pin{NodeID: ref, X: p.x, Y: p.y}
+		pin := bundle.Pin{NodeID: ref, X: p.x, Y: p.y, GMPrivate: p.private}
 		if p.entry == "" {
 			d := &doc{node: bundle.Node{
 				ID:        c.ref("p:", sm.scene.ID+":"+p.noteID),

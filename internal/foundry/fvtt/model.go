@@ -63,6 +63,16 @@ type File struct {
 }
 
 // World is everything read from an upload.
+//
+// Two rules hold for every document in it, whatever format it was read from.
+// A one-line field — a name, a label, a type — is cut to 1024 bytes, and an
+// id or a reference to one that is longer than that counts as absent (a
+// document then gets a synthesized id, a folder is dropped, and a Note whose
+// link is that long is dropped rather than read as a free-text one). And
+// within one parent an embedded id contributes once: of several pages, notes
+// or levels with the same _id the first listed is kept and the rest dropped,
+// as is a LevelDB parent's second listing of an id. Text (a page's HTML or
+// Markdown, an actor's System) is never cut by the reader.
 type World struct {
 	// Title is world.json's title, else the name of the single Adventure
 	// document, else empty.
@@ -151,7 +161,8 @@ type Journal struct {
 	Name      string
 	Folder    string
 	Ownership Ownership
-	// Pages are sorted by Sort, ties by original order.
+	// Pages are sorted by Sort, ties by original order. Their IDs are unique
+	// within the Journal.
 	Pages []Page
 	// CompendiumSource is _stats.compendiumSource or flags.core.sourceId when
 	// it names a compendium ("Compendium...."), else empty.
@@ -160,6 +171,8 @@ type Journal struct {
 
 // Page is a JournalEntryPage.
 type Page struct {
+	// ID is _id (for a page of a LevelDB world that stores none, the id in
+	// its key), else a positional stand-in ("page-3").
 	ID   string
 	Name string
 	// Type is "text", "image", "pdf", "video" or a system-defined type. A
@@ -230,8 +243,10 @@ type Scene struct {
 	// Levels holds one entry per background image, initial level first. v10
 	// to v13 scenes (background.src) and pre-v10 scenes (img) yield exactly one
 	// Level with an empty ID; a scene with no background image yields none.
+	// Non-empty IDs are unique within the Scene.
 	Levels []Level
-	Notes  []Note
+	// Notes have IDs unique within the Scene.
+	Notes []Note
 }
 
 // Level is one background image of a scene (v14 scene levels).

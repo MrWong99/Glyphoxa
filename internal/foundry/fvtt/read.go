@@ -328,9 +328,9 @@ func (r *reader) readManifest(data []byte, depth int) {
 		return
 	}
 	r.manifestDepth = depth
-	r.world.Title = getStr(m, "title")
-	r.system = getStr(m, "system")
-	r.coreVersion = getStr(m, "coreVersion")
+	r.world.Title = cutLine(getStr(m, "title"))
+	r.system = cutLine(getStr(m, "system"))
+	r.coreVersion = cutLine(getStr(m, "coreVersion"))
 }
 
 // noteStats feeds the System and CoreVersion fallbacks from one document.

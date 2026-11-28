@@ -509,7 +509,8 @@ func TestLenientTypes(t *testing.T) {
 	if j.ID != "weird" || j.Name != "" || j.Folder != "" || j.Ownership.Known {
 		t.Errorf("journal = %+v", j)
 	}
-	if len(j.Pages) != 3 {
+	// The second "p" repeats an id and is dropped; the first one wins.
+	if len(j.Pages) != 2 {
 		t.Fatalf("pages = %+v", j.Pages)
 	}
 	if p := j.Pages[0]; p.Type != "text" || !p.ShowTitle || p.HTML != "" || !reflect.DeepEqual(p.Ownership, Ownership{Known: true, Users: map[string]int{"u": 2, "v": 3}}) {
@@ -518,8 +519,8 @@ func TestLenientTypes(t *testing.T) {
 	if p := j.Pages[1]; p.Markdown != "" || p.HTML != "" {
 		t.Errorf("page 1 = %+v, want a string format not to enable markdown", p)
 	}
-	if j.Pages[1].ID == j.Pages[2].ID || j.Pages[0].ID == "" {
-		t.Errorf("page ids not unique: %q %q %q", j.Pages[0].ID, j.Pages[1].ID, j.Pages[2].ID)
+	if j.Pages[1].ID != "p" || j.Pages[0].ID == "" || j.Pages[0].ID == "p" {
+		t.Errorf("page ids = %q %q, want a stand-in and p", j.Pages[0].ID, j.Pages[1].ID)
 	}
 	if a := w.Actors[0]; a.System != nil || a.TokenName != "" || a.Type != "" {
 		t.Errorf("actor = %+v", a)

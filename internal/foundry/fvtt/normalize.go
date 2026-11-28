@@ -6,7 +6,46 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
+
+// maxLineBytes bounds every one-line field of the model: names, labels,
+// types, ids and the references that hold ids. Foundry's ids are sixteen
+// characters and its names a line of text, so nothing real comes near it.
+//
+// The bound is there because these are the fields other documents point at.
+// The decoded budget charges a string once, where it is decoded, but a name
+// is used once per reference to it: every entry in a folder is tagged with
+// the names of the whole folder chain, every level's map id is built from
+// its scene's id. A megabyte in such a field, paid for once, would be worked
+// through again for each of thousands of cheap references (measured before
+// the bound: a 26 KB upload of twenty folders and a hundred journals took
+// 37 s and 2.8 GB to convert). Text — a page's content, a biography — is not
+// bounded here: it belongs to one document and is referred to by none.
+const maxLineBytes = 1024
+
+// cutLine cuts a one-line field to maxLineBytes, at a rune boundary. What
+// was cut off is not kept alive by the result.
+func cutLine(s string) string {
+	if len(s) <= maxLineBytes {
+		return s
+	}
+	i := maxLineBytes
+	for i > maxLineBytes-utf8.UTFMax && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return strings.Clone(s[:i])
+}
+
+// shortID returns an id or a reference to one, or nothing when it is longer
+// than any id is: half an id would name a different document, so an
+// oversized one counts as absent.
+func shortID(s string) string {
+	if len(s) > maxLineBytes {
+		return ""
+	}
+	return s
+}
 
 // documentID finds a document's id: _id, else the id in its _key, else the
 // id in the UUID an export stamped, else the id an export left in its file
@@ -53,7 +92,7 @@ func exportFileID(file string, k kind) string {
 // identify resolves and reserves the id for a primary document. ok is false
 // for a duplicate, which the caller drops.
 func (r *reader) identify(m map[string]any, k kind, file string) (string, bool) {
-	id := documentID(m, k, file)
+	id := shortID(documentID(m, k, file))
 	if id == "" {
 		id = r.synthID(k)
 	}
@@ -97,7 +136,7 @@ func compendiumSource(m map[string]any) string {
 		getStr(getObj(getObj(m, "flags"), "core"), "sourceId"),
 	} {
 		if strings.HasPrefix(src, "Compendium.") {
-			return src
+			return cutLine(src)
 		}
 	}
 	return ""
@@ -110,18 +149,20 @@ func (r *reader) addJournal(m map[string]any, file string) {
 	}
 	j := Journal{
 		ID:               id,
-		Name:             getStr(m, "name"),
-		Folder:           getStr(m, "folder"),
+		Name:             cutLine(getStr(m, "name")),
+		Folder:           shortID(getStr(m, "folder")),
 		Ownership:        ownership(m),
 		CompendiumSource: compendiumSource(m),
 	}
-	pageIDs := map[string]struct{}{}
+	pageIDs := embeddedIDs{}
 	for i, e := range getArr(m, "pages") {
 		pm, ok := e.(map[string]any)
 		if !ok {
 			continue
 		}
-		j.Pages = append(j.Pages, page(pm, embeddedID(pm, "page", i, pageIDs)))
+		if id, ok := pageIDs.take(pm, "page", i); ok {
+			j.Pages = append(j.Pages, page(pm, id))
+		}
 	}
 	if len(j.Pages) == 0 {
 		// Before v10 an entry was its own single page: text in content, an
@@ -138,29 +179,51 @@ func (r *reader) addJournal(m map[string]any, file string) {
 	r.world.Journals = append(r.world.Journals, j)
 }
 
-// embeddedID returns an embedded document's _id, or a positional stand-in
-// when it has none or repeats an earlier one: consumers key on these ids
-// within their parent.
-func embeddedID(m map[string]any, label string, index int, taken map[string]struct{}) string {
-	id := getStr(m, "_id")
-	if _, dup := taken[id]; id == "" || dup {
-		id = label + "-" + strconv.Itoa(index+1)
-		for n := 2; ; n++ {
-			if _, dup := taken[id]; !dup {
-				break
-			}
-			id = label + "-" + strconv.Itoa(index+1) + "-" + strconv.Itoa(n)
-		}
+// embeddedIDs hands out the ids of one parent's embedded documents of one
+// collection (a journal's pages, a scene's notes) and remembers them. The
+// value is true for an id a document carried, false for a stand-in.
+//
+// Foundry keys an embedded collection by _id, so one parent never
+// legitimately holds an id twice. Where an export does — a hand-edited file,
+// a YAML alias, a LevelDB parent listing one id many times — the id
+// contributes once and the first document listed with it wins, wherever the
+// documents come from. (Foundry itself would keep the last one's data in the
+// first one's place. First-wins is what this package does for whole documents
+// too, and it means a repeat is dropped without being looked at.)
+type embeddedIDs map[string]bool
+
+// take returns the id for the embedded document m, listed at index, and
+// reports whether m is to be kept: false when its _id repeats one an earlier
+// document of the parent carried. A document without an _id (or with one too
+// long to be an id) cannot be told from any other, so it is kept under a
+// positional stand-in, as is one whose _id happens to look like a stand-in
+// handed out before it: consumers key on these ids within their parent.
+func (ids embeddedIDs) take(m map[string]any, label string, index int) (string, bool) {
+	id := shortID(getStr(m, "_id"))
+	real, taken := ids[id]
+	if id != "" && taken && real {
+		return "", false
 	}
-	taken[id] = struct{}{}
-	return id
+	if id != "" && !taken {
+		ids[id] = true
+		return id, true
+	}
+	id = label + "-" + strconv.Itoa(index+1)
+	for n := 2; ; n++ {
+		if _, taken := ids[id]; !taken {
+			break
+		}
+		id = label + "-" + strconv.Itoa(index+1) + "-" + strconv.Itoa(n)
+	}
+	ids[id] = false
+	return id, true
 }
 
 func page(m map[string]any, id string) Page {
 	p := Page{
 		ID:        id,
-		Name:      getStr(m, "name"),
-		Type:      cmp.Or(getStr(m, "type"), "text"),
+		Name:      cutLine(getStr(m, "name")),
+		Type:      cutLine(cmp.Or(getStr(m, "type"), "text")),
 		ShowTitle: true,
 		Src:       getStr(m, "src"),
 		Caption:   getStr(getObj(m, "image"), "caption"),
@@ -187,15 +250,15 @@ func (r *reader) addActor(m map[string]any, file string) {
 	}
 	a := Actor{
 		ID:               id,
-		Name:             getStr(m, "name"),
-		Type:             getStr(m, "type"),
-		Folder:           getStr(m, "folder"),
+		Name:             cutLine(getStr(m, "name")),
+		Type:             cutLine(getStr(m, "type")),
+		Folder:           shortID(getStr(m, "folder")),
 		Ownership:        ownership(m),
 		CompendiumSource: compendiumSource(m),
 	}
-	a.TokenName = getStr(getObj(m, "prototypeToken"), "name")
+	a.TokenName = cutLine(getStr(getObj(m, "prototypeToken"), "name"))
 	if a.TokenName == "" {
-		a.TokenName = getStr(getObj(m, "token"), "name")
+		a.TokenName = cutLine(getStr(getObj(m, "token"), "name"))
 	}
 	system := getObj(m, "system")
 	if system == nil {
@@ -208,15 +271,15 @@ func (r *reader) addActor(m map[string]any, file string) {
 }
 
 func (r *reader) addFolder(m map[string]any) {
-	id := documentID(m, kindFolder, "")
+	id := shortID(documentID(m, kindFolder, ""))
 	if id == "" || !r.claim(kindFolder, id) {
 		return
 	}
 	r.world.Folders[id] = Folder{
 		ID:     id,
-		Name:   getStr(m, "name"),
-		Type:   getStr(m, "type"),
-		Parent: cmp.Or(getStr(m, "folder"), getStr(m, "parent")),
+		Name:   cutLine(getStr(m, "name")),
+		Type:   cutLine(getStr(m, "type")),
+		Parent: shortID(cmp.Or(getStr(m, "folder"), getStr(m, "parent"))),
 	}
 }
 
@@ -227,13 +290,13 @@ func (r *reader) addScene(m map[string]any, file string) {
 	}
 	s := Scene{
 		ID:          id,
-		Name:        getStr(m, "name"),
-		Folder:      getStr(m, "folder"),
+		Name:        cutLine(getStr(m, "name")),
+		Folder:      shortID(getStr(m, "folder")),
 		Ownership:   ownership(m),
 		GridType:    1,
 		Padding:     0.25,
-		Journal:     getStr(m, "journal"),
-		JournalPage: getStr(m, "journalEntryPage"),
+		Journal:     shortID(getStr(m, "journal")),
+		JournalPage: shortID(getStr(m, "journalEntryPage")),
 	}
 	s.Width, _ = getInt(m, "width")
 	s.Height, _ = getInt(m, "height")
@@ -279,7 +342,7 @@ func (r *reader) addScene(m map[string]any, file string) {
 	}
 	s.Transformed = transformed(textures)
 
-	noteIDs := map[string]struct{}{}
+	noteIDs := embeddedIDs{}
 	for i, e := range getArr(m, "notes") {
 		nm, ok := e.(map[string]any)
 		if !ok {
@@ -291,11 +354,22 @@ func (r *reader) addScene(m map[string]any, file string) {
 			// A pin without a position cannot be placed anywhere.
 			continue
 		}
+		entry, entryPage := getStr(nm, "entryId"), getStr(nm, "pageId")
+		if shortID(entry) != entry || shortID(entryPage) != entryPage {
+			// A link too long to be an id cannot be kept, and without it the
+			// note would pass for a free-text one, its label no longer
+			// answering to the visibility of what it pointed at.
+			continue
+		}
+		id, ok := noteIDs.take(nm, "note", i)
+		if !ok {
+			continue
+		}
 		s.Notes = append(s.Notes, Note{
-			ID:      embeddedID(nm, "note", i, noteIDs),
-			EntryID: getStr(nm, "entryId"),
-			PageID:  getStr(nm, "pageId"),
-			Text:    getStr(nm, "text"),
+			ID:      id,
+			EntryID: entry,
+			PageID:  entryPage,
+			Text:    cutLine(getStr(nm, "text")),
 			X:       x,
 			Y:       y,
 		})
@@ -306,7 +380,10 @@ func (r *reader) addScene(m map[string]any, file string) {
 // sceneLevels reads a v14 scene's levels: the initial level (initialLevel,
 // else the lowest sort) first, then the rest by sort, keeping only those
 // with a background image. It also returns the texture transform of the level
-// that ends up first, the one note positions are mapped onto.
+// that ends up first, the one note positions are mapped onto. A level id
+// listed twice contributes once, the first listing winning (see
+// [embeddedIDs]); a level without an id is kept as it is, since the model
+// hands level ids on verbatim.
 func sceneLevels(m map[string]any) ([]Level, map[string]any) {
 	type candidate struct {
 		level    Level
@@ -314,15 +391,21 @@ func sceneLevels(m map[string]any) ([]Level, map[string]any) {
 		textures map[string]any
 	}
 	var all []candidate
+	seen := map[string]struct{}{}
 	for _, e := range getArr(m, "levels") {
 		lm, ok := e.(map[string]any)
 		if !ok {
 			continue
 		}
+		id := shortID(getStr(lm, "_id"))
+		if _, dup := seen[id]; dup && id != "" {
+			continue
+		}
+		seen[id] = struct{}{}
 		c := candidate{
 			level: Level{
-				ID:   getStr(lm, "_id"),
-				Name: getStr(lm, "name"),
+				ID:   id,
+				Name: cutLine(getStr(lm, "name")),
 				Src:  getStr(getObj(lm, "background"), "src"),
 			},
 			textures: getObj(lm, "textures"),

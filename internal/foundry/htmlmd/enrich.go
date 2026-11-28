@@ -38,22 +38,31 @@ var rollCommands = map[string]bool{
 	"sr": true, "selfroll": true, "pr": true, "publicroll": true,
 }
 
-// enrich rewrites every enricher in s and records the links it finds.
-func (c *conv) enrich(s string) string {
-	if !strings.ContainsAny(s, "@&[") {
-		return s
-	}
-	var b strings.Builder
+// enrich rewrites every enricher in s and records the links it finds. The
+// result is handed to emit piece by piece, in order: text that stays as it is
+// comes as the part of s it is, so a megabyte without enrichers is never
+// copied. emit reports whether it takes more; once it does not, the rest of s
+// is left unread, so a megabyte of enrichers never builds more than fits.
+func (c *conv) enrich(s string, emit func(string) bool) {
 	last := 0
 	// rollDead: no inline roll starting before this index can close (its line
 	// holds no "]]" from the last failed search onward).
 	rollDead := 0
+	// lineEnd is the end of the line the scan is in, looked up once per line.
+	lineEnd := -1
+	c.brackets.valid = false
 	for i := 0; i < len(s); {
 		repl, end := "", -1
 		switch s[i] {
 		case '[':
 			if i >= rollDead && i+1 < len(s) && s[i+1] == '[' {
-				repl, end = inlineRoll(s, i)
+				if lineEnd < i {
+					lineEnd = len(s)
+					if nl := strings.IndexByte(s[i:], '\n'); nl >= 0 {
+						lineEnd = i + nl
+					}
+				}
+				repl, end = inlineRoll(s, i, lineEnd)
 				if end < 0 {
 					rollDead = -end
 				}
@@ -65,27 +74,28 @@ func (c *conv) enrich(s string) string {
 			i++
 			continue
 		}
-		b.WriteString(s[last:i])
-		b.WriteString(repl)
+		more := emit(s[last:i]) && emit(repl)
 		last, i = end, end
+		if !more {
+			// Nothing more is written, so nothing more is read: what a
+			// reader never sees does not link anywhere either.
+			c.truncated = c.truncated || last < len(s)
+			return
+		}
 	}
-	if last == 0 {
-		return s
-	}
-	b.WriteString(s[last:])
-	return b.String()
+	emit(s[last:])
 }
 
+// hasEnricher reports whether s can hold an enricher at all.
+func hasEnricher(s string) bool { return strings.ContainsAny(s, "@&[") }
+
 // inlineRoll reads `[[/cmd formula]]{label}` or `[[formula]]` at i (Foundry's
-// pattern: `\[\[(\/[a-zA-Z]+\s)?(.*?)(]{2,3})(?:{([^}]+)})?`). On a match it
-// returns the replacement and the index after it. Otherwise end is negative
-// and -end is the index before which no roll can close.
-func inlineRoll(s string, i int) (repl string, end int) {
+// pattern: `\[\[(\/[a-zA-Z]+\s)?(.*?)(]{2,3})(?:{([^}]+)})?`). lineEnd is the
+// index of the line break after i, or len(s). On a match it returns the
+// replacement and the index after it. Otherwise end is negative and -end is
+// the index before which no roll can close.
+func inlineRoll(s string, i, lineEnd int) (repl string, end int) {
 	j := i + 2
-	lineEnd := len(s)
-	if nl := strings.IndexByte(s[j:], '\n'); nl >= 0 {
-		lineEnd = j + nl
-	}
 	k := strings.Index(s[j:lineEnd], "]]")
 	if k < 0 {
 		return "", -max(lineEnd, i+1)
@@ -128,6 +138,53 @@ func inlineRoll(s string, i int) (repl string, end int) {
 	}
 }
 
+// bracketMatch finds the bracket that closes an enricher's. Looking for it
+// from each `@Word[` on its own costs maxEnricherLen steps for every one that
+// never closes, which a text of nothing else turns into hundreds of steps per
+// byte. Matching all brackets of a stretch of text at once costs two steps per
+// byte whatever the text is.
+type bracketMatch struct {
+	valid bool
+	// base is where the matched stretch starts; closer[i] is the index of the
+	// bracket closing the one at base+i, or 0 for none.
+	base   int
+	closer [maxEnricherLen]int32
+	// stack holds the brackets open at the point the matching has reached.
+	stack [2 * maxEnricherLen]int32
+}
+
+// closeOf returns the index of the bracket that closes the one at open, as
+// counting brackets from there would find it, or -1 when there is none within
+// maxEnricherLen.
+func (m *bracketMatch) closeOf(s string, open int) int {
+	if !m.valid || open < m.base || open >= m.base+maxEnricherLen {
+		m.valid, m.base = true, open
+		clear(m.closer[:min(maxEnricherLen, len(s)-open)])
+		// Twice the length: a bracket at the end of the stretch may close
+		// maxEnricherLen further on.
+		depth := 0
+		for k := open; k < len(s) && k < open+2*maxEnricherLen; k++ {
+			switch s[k] {
+			case '[':
+				m.stack[depth] = int32(k - open)
+				depth++
+			case ']':
+				if depth > 0 {
+					depth--
+					if at := m.stack[depth]; at < maxEnricherLen {
+						m.closer[at] = int32(k)
+					}
+				}
+			}
+		}
+	}
+	// A closer is never at index 0, where the text has the enricher's `@`.
+	if k := int(m.closer[open-m.base]); k > 0 && k < open+maxEnricherLen {
+		return k
+	}
+	return -1
+}
+
 // bracketEnricher reads `@Word[...]{label}` or `&Word[...]{label}` at i. It
 // returns end < 0 when the text there is not an enricher.
 func (c *conv) bracketEnricher(s string, i int) (repl string, end int) {
@@ -139,18 +196,7 @@ func (c *conv) bracketEnricher(s string, i int) (repl string, end int) {
 		return "", -1
 	}
 	word := s[i+1 : w]
-	closeAt := -1
-	depth := 0
-	for k := w; k < len(s) && k < w+maxEnricherLen; k++ {
-		if s[k] == '[' {
-			depth++
-		} else if s[k] == ']' {
-			if depth--; depth == 0 {
-				closeAt = k
-				break
-			}
-		}
-	}
+	closeAt := c.brackets.closeOf(s, w)
 	if closeAt < 0 {
 		return "", -1
 	}
@@ -231,26 +277,70 @@ func (c *conv) linkText(l Link, label string) string {
 	return linkPlaceholder
 }
 
+// Marks of a link in conv.seen.
+const (
+	linkListed uint8 = 1 << iota
+	linkPublic
+)
+
 func (c *conv) addLink(l Link) {
-	if _, dup := c.seen[l]; !dup {
-		if c.seen == nil {
-			c.seen = map[Link]struct{}{}
+	marks, known := c.seen[l]
+	if !known {
+		if len(c.links) >= maxLinks {
+			c.truncated = true
+			return
 		}
-		c.seen[l] = struct{}{}
+		if c.seen == nil {
+			c.seen = map[Link]uint8{}
+		}
+		// The link's fields are pieces of the source text; what is kept must
+		// not hold all of that text in memory.
+		l = cloneLink(l)
 		c.links = append(c.links, l)
+		marks = linkListed
 	}
-	if c.inSecret {
+	// A link that is in a secret block and in the public text is public,
+	// whichever comes first.
+	if !c.inSecret && marks&linkPublic == 0 {
+		if known {
+			l = cloneLink(l)
+		}
+		c.public = append(c.public, l)
+		marks |= linkPublic
+	} else if known {
 		return
 	}
-	// Apart from the dedup above: a link that is in a secret block and in the
-	// public text is public, whichever comes first.
-	if _, dup := c.seenPublic[l]; !dup {
-		if c.seenPublic == nil {
-			c.seenPublic = map[Link]struct{}{}
-		}
-		c.seenPublic[l] = struct{}{}
-		c.public = append(c.public, l)
+	c.seen[l] = marks
+}
+
+func cloneLink(l Link) Link {
+	l.Kind = knownKind(l.Kind)
+	l.ID, l.Name, l.PageID = strings.Clone(l.ID), strings.Clone(l.Name), strings.Clone(l.PageID)
+	return l
+}
+
+// knownKind returns kind as a string of its own: the constant for one of
+// legacyLinkKinds, a copy for any other.
+func knownKind(kind string) string {
+	switch kind {
+	case "Actor":
+		return "Actor"
+	case "Cards":
+		return "Cards"
+	case "Item":
+		return "Item"
+	case "Scene":
+		return "Scene"
+	case "JournalEntry":
+		return "JournalEntry"
+	case "Macro":
+		return "Macro"
+	case "RollTable":
+		return "RollTable"
+	case "PlaylistSound":
+		return "PlaylistSound"
 	}
+	return strings.Clone(kind)
 }
 
 // parseUUID reads a Foundry document UUID: `Type.id`, with an optional

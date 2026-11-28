@@ -82,17 +82,27 @@ func cutRunes(s string, maxRunes int) string {
 	return s
 }
 
-// cutParagraphs shortens text to at most maxRunes runes, at the last paragraph
-// boundary that fits when there is one, and reports whether it cut anything.
+// cutParagraphs shortens text to at most maxRunes runes and reports whether it
+// cut anything. It cuts at the last paragraph boundary that fits, or failing
+// that at the last word — failing that too, at the length. A boundary counts
+// only in the second half of what fits: a text that is a short line and then
+// one paragraph of a hundred thousand characters keeps the paragraph's
+// beginning, not the line alone.
 func cutParagraphs(text string, maxRunes int) (string, bool) {
-	if utf8.RuneCountInString(text) <= maxRunes {
+	// The byte length bounds the rune count from above and from below, which
+	// settles it without a pass over a text that is far too long or short.
+	if len(text) <= maxRunes || (len(text) <= maxRunes*utf8.UTFMax && utf8.RuneCountInString(text) <= maxRunes) {
 		return text, false
 	}
 	cut := cutRunes(text, maxRunes)
-	if i := strings.LastIndex(cut, paragraphStop); i > 0 {
+	if i := strings.LastIndex(cut, paragraphStop); i > 0 && i >= len(cut)/2 {
+		cut = cut[:i]
+	} else if i := strings.LastIndexFunc(cut, unicode.IsSpace); i >= len(cut)/2 {
 		cut = cut[:i]
 	}
-	return strings.TrimRightFunc(cut, unicode.IsSpace), true
+	// Copied: a slice of the text would keep all of it alive for as long as
+	// the bundle lives, megabytes for the hundred thousand characters kept.
+	return strings.Clone(strings.TrimRightFunc(cut, unicode.IsSpace)), true
 }
 
 // splitParagraphs breaks text into pieces of at most maxRunes runes, packing
@@ -158,7 +168,9 @@ func gmNotes(texts []string, slots int) ([]bundle.Aspect, bool) {
 		if i > 0 {
 			key += " " + strconv.Itoa(i+1)
 		}
-		aspects = append(aspects, bundle.Aspect{Key: key, Value: chunk, GMPrivate: true})
+		// Copied, for the reason cutParagraphs copies: a chunk is a slice of
+		// its text.
+		aspects = append(aspects, bundle.Aspect{Key: key, Value: strings.Clone(chunk), GMPrivate: true})
 	}
 	return aspects, cut
 }

@@ -329,6 +329,11 @@ func TestServeConvertedImport_Parts(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("65 files: code=%d body=%q, want 400", rec.Code, rec.Body.String())
 		}
+		// The web dialog has copy of its own for this refusal and finds it by
+		// the code, as it does a converter's.
+		if _, code := errorBody(t, rec); code != "upload_too_many_files" {
+			t.Errorf("65 files: code %q, want upload_too_many_files (body %q)", code, rec.Body.String())
+		}
 		if msg, _ := errorBody(t, rec); !strings.Contains(msg, "64") {
 			t.Errorf("error=%q, want the limit named", msg)
 		}

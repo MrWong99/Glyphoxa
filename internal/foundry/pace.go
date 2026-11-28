@@ -6,8 +6,11 @@ import (
 )
 
 // gcPace is how much the process may allocate, with no collection in between,
-// before a conversion asks for one.
-const gcPace = 32 << 20
+// before a conversion asks for one. One conversion of a dense text leaves up to
+// 25 MiB behind, so this is not a bound on the garbage but on how much of it
+// is left lying when the next conversion starts; at 32 MiB the worst upload
+// measured 30 MiB more than at 16, for the same time.
+const gcPace = 16 << 20
 
 // gcPacer keeps the garbage of a conversion from piling up on top of what the
 // import has to hold anyway.

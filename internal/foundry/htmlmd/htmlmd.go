@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -44,6 +45,9 @@ type Options struct {
 	// carries no {label}. Nil, or an empty return, falls back to the link's own
 	// Name or a neutral placeholder.
 	Resolve func(Link) string
+	// MaxOutput caps the bytes of Result.Markdown and Result.Secrets together;
+	// each gets half. Zero means MaxOutputBytes.
+	MaxOutput int
 }
 
 // Result is a converted text.
@@ -61,6 +65,12 @@ type Result struct {
 	// blocks is not in it: that the two documents are connected is as secret
 	// as the block.
 	PublicLinks []Link
+	// Truncated reports that the conversion stopped short of the whole text:
+	// the output reached its limit (Options.MaxOutput), or the source held
+	// more markup or more links than one conversion takes, and what came
+	// after is not in Markdown, Secrets or Links. What is there is complete up
+	// to the cut, and a secret block open at the cut is secret to its end.
+	Truncated bool
 }
 
 const (
@@ -73,11 +83,34 @@ const (
 	// depth; deeper lists join the innermost level and deeper quotes lose
 	// their marker.
 	maxNest = 4
+
+	// MaxOutputBytes is the default limit on the output of one conversion,
+	// Markdown and Secrets together. It is a fixed number because the size of
+	// the output is not a function of the size of the source: an unlabelled
+	// link is thirty bytes that are replaced by its target's name, which may
+	// be hundreds.
+	MaxOutputBytes = 1 << 20
+	// maxTags is how much markup FromHTML parses: the source is cut before
+	// the tag past this many. The parse tree costs memory per tag, not per
+	// byte — a megabyte of `a<p>` is half a million nodes of over a hundred
+	// bytes each, and a table costs the parser several times the work of a
+	// paragraph. A page a person wrote stays far below the limit: with this
+	// many tags in it, a text that still fits an entry has three characters
+	// to the tag.
+	maxTags = 32 << 10
+	// maxLinks is how many distinct links one conversion records.
+	maxLinks = 4096
 )
 
 // FromHTML converts Foundry HTML.
 func FromHTML(src string, opts Options) Result {
-	c := &conv{opts: opts}
+	c := newConv(opts)
+	if cut := tagLimit(src, maxTags); cut < len(src) {
+		// Text is only ever lost behind a cut, and a secret block the cut
+		// leaves open is secret to its end for the parser and the tokenizer
+		// alike.
+		src, c.truncated = src[:cut], true
+	}
 	var markdown string
 	// The body context makes the parser accept a fragment and a whole document
 	// alike. It refuses input nested deeper than 512 open elements; such input
@@ -93,7 +126,22 @@ func FromHTML(src string, opts Options) Result {
 		c.flush(f)
 		markdown = finish(joinBlocks(f.out))
 	}
-	return Result{Markdown: markdown, Secrets: c.secrets, Links: c.links, PublicLinks: c.public}
+	return c.result(markdown)
+}
+
+// tagLimit returns the index of the tag after the first limit ones in src, or
+// len(src) when it has no more than that. Anything that opens with `<` counts:
+// each makes the parser build a node, and the text before it another.
+func tagLimit(src string, limit int) int {
+	at := 0
+	for range limit + 1 {
+		i := strings.IndexByte(src[at:], '<')
+		if i < 0 {
+			return len(src)
+		}
+		at += i + 1
+	}
+	return at - 1
 }
 
 // FromMarkdown converts a Markdown-format journal page (text.format 2). The
@@ -103,25 +151,152 @@ func FromHTML(src string, opts Options) Result {
 // FromHTML; one whose end cannot be told for certain takes the rest of the
 // page with it.
 func FromMarkdown(src string, opts Options) Result {
-	c := &conv{opts: opts}
-	markdown := c.fromMarkdown(strings.ReplaceAll(src, "\r\n", "\n"))
-	return Result{Markdown: markdown, Secrets: c.secrets, Links: c.links, PublicLinks: c.public}
+	c := newConv(opts)
+	// Line ends as Foundry's Markdown converter normalizes them: where a line
+	// starts decides what is code to it.
+	if strings.Contains(src, "\r") {
+		src = strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n")
+	}
+	return c.result(c.fromMarkdown(src))
 }
 
 // conv is the state of one conversion.
 type conv struct {
 	opts  Options
 	links []Link
-	seen  map[Link]struct{}
+	// seen holds the marks of every link in links.
+	seen map[Link]uint8
 	// public are the links recorded while inSecret was false. A path that
 	// collects secret text must set inSecret for as long as it does, or the
 	// links in that text count as public.
-	public     []Link
-	seenPublic map[Link]struct{}
-	secrets    []string
+	public  []Link
+	secrets []string
 	// inSecret: the walk is inside an unrevealed secret block, whose text is
 	// collected apart. A secret nested in it stays part of it.
 	inSecret bool
+	// room is how many bytes of text the conversion still takes, for the
+	// public text and for the secrets. Text is counted where it enters the
+	// output buffers, so nothing downstream ever holds more than the limit
+	// plus the markup written around it; result cuts to the exact limit.
+	room [2]int
+	// limit is what room started as.
+	limit int
+	// truncated: something was left out; see Result.Truncated.
+	truncated bool
+	res       resolver
+	brackets  bracketMatch
+	// tagRaw holds the tag being read on the Markdown path, as written, and
+	// enriched the text being read there once its enrichers are rewritten.
+	tagRaw, enriched []byte
+}
+
+func newConv(opts Options) *conv {
+	limit := opts.MaxOutput
+	if limit <= 0 {
+		limit = MaxOutputBytes
+	}
+	limit /= 2
+	return &conv{opts: opts, room: [2]int{limit, limit}, limit: limit, res: resolver{work: resolveWork}}
+}
+
+// side returns the room of the text being written: public or secret.
+func (c *conv) side() *int {
+	if c.inSecret {
+		return &c.room[1]
+	}
+	return &c.room[0]
+}
+
+// full reports that the text being written takes no more.
+func (c *conv) full() bool { return *c.side() <= 0 }
+
+// take charges s to the room of the text being written and returns as much of
+// it as still fits.
+func (c *conv) take(s string) string {
+	room := c.side()
+	if len(s) > *room {
+		c.truncated = true
+		s = cutString(s, max(*room, 0))
+	}
+	*room -= len(s)
+	return s
+}
+
+// cutString returns at most n bytes of s, ending on a rune boundary.
+func cutString(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// put appends text to an inline buffer, within the room there is. Text inside
+// a link pays for the link's address too: the address is written once for
+// every line of the label, so a long one in front of many short lines would
+// otherwise be megabytes that nothing counted.
+func (c *conv) put(il *inlineBuf, s string, ctx inlineCtx) {
+	if ctx.href != "" && s != "" {
+		room := c.side()
+		if *room < len(ctx.href) {
+			c.truncated = true
+			*room = 0
+			return
+		}
+		*room -= len(ctx.href)
+	}
+	if s = c.take(s); s != "" {
+		il.text(s, ctx)
+	}
+}
+
+// text appends the text of a text node: with its enrichers rewritten, except
+// inside code, where the brackets are the point.
+func (c *conv) text(il *inlineBuf, s string, ctx inlineCtx) {
+	if ctx.style&styleCode != 0 || !hasEnricher(s) {
+		c.put(il, s, ctx)
+		return
+	}
+	c.enrich(s, func(part string) bool {
+		c.put(il, part, ctx)
+		return !c.full()
+	})
+}
+
+// result finishes a conversion: the output cut to its limit, and every string
+// in it a string of its own rather than a piece of something larger.
+func (c *conv) result(markdown string) Result {
+	r := Result{Links: c.links, PublicLinks: c.public}
+	r.Markdown = c.fit(markdown, c.limit)
+	room := c.limit
+	for _, s := range c.secrets {
+		if room <= 0 {
+			c.truncated = true
+			break
+		}
+		if s = c.fit(s, room); s != "" {
+			r.Secrets = append(r.Secrets, s)
+		}
+		room -= len(s)
+	}
+	r.Truncated = c.truncated
+	return r
+}
+
+// fit cuts s to n bytes, at the end of a line where one is near, and returns
+// it without the memory of what was cut off.
+func (c *conv) fit(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	c.truncated = true
+	s = cutString(s, n)
+	if nl := strings.LastIndexByte(s, '\n'); nl >= len(s)/2 {
+		s = s[:nl]
+	}
+	return strings.Clone(strings.TrimRightFunc(s, unicode.IsSpace))
 }
 
 type blockKind uint8
@@ -145,6 +320,10 @@ type block struct {
 type flow struct {
 	out []block
 	il  inlineBuf
+}
+
+func (f *flow) add(blocks ...block) {
+	f.out = append(reserve(f.out, len(blocks)), blocks...)
 }
 
 // elements whose content is never text for a reader. Several of them hold raw
@@ -212,8 +391,31 @@ func hasClass(classes, name string) bool {
 // secretClass reports an unrevealed secret block by tag name and class
 // attribute. Foundry marks GM-only passages as <section class="secret"> and
 // adds "revealed" once the GM shows one to the players.
+//
+// The two classes are matched from opposite sides, because a wrong guess costs
+// differently. "secret" is taken in any case and between any whitespace: a
+// block mistaken for a secret is text withheld. "revealed" has to be the exact
+// class a browser would match, lower case and between the five characters
+// HTML splits classes at: a block mistaken for revealed is a secret shown.
 func secretClass(tag, classes string) bool {
-	return tag == "section" && hasClass(classes, "secret") && !hasClass(classes, "revealed")
+	return tag == "section" && hasClass(classes, "secret") && !hasExactClass(classes, "revealed")
+}
+
+// hasExactClass reports whether a class attribute holds name the way a
+// browser's class matching decides it.
+func hasExactClass(classes, name string) bool {
+	for classes != "" {
+		tok := classes
+		if i := strings.IndexAny(classes, " \t\n\f\r"); i >= 0 {
+			tok, classes = classes[:i], classes[i+1:]
+		} else {
+			classes = ""
+		}
+		if tok == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *conv) isSecret(n *html.Node) bool {
@@ -223,28 +425,30 @@ func (c *conv) isSecret(n *html.Node) bool {
 // flush closes the paragraph being collected. A blank line in it (two <br> in
 // a row) splits it in two.
 func (c *conv) flush(f *flow) {
-	f.out = append(f.out, paragraphs(&f.il)...)
-	f.il = inlineBuf{}
+	f.out = c.paragraphs(f.out, &f.il)
+	f.il.reset()
 }
 
-func paragraphs(il *inlineBuf) []block {
+// paragraphs appends the paragraphs collected in il to out.
+func (c *conv) paragraphs(out []block, il *inlineBuf) []block {
 	if il.empty() {
-		return nil
+		return out
 	}
-	var out []block
-	var para []string
-	for _, line := range il.lines() {
+	lines := il.lines(&c.res)
+	// The lines of a paragraph are collected in the slice they came in.
+	para := lines[:0]
+	for _, line := range lines {
 		if line != "" {
 			para = append(para, guardLine(line))
 			continue
 		}
 		if len(para) > 0 {
-			out = append(out, block{blockPara, strings.Join(para, "\n")})
-			para = nil
+			out = push(out, block{blockPara, strings.Join(para, "\n")})
+			para = para[:0]
 		}
 	}
 	if len(para) > 0 {
-		out = append(out, block{blockPara, strings.Join(para, "\n")})
+		out = push(out, block{blockPara, strings.Join(para, "\n")})
 	}
 	return out
 }
@@ -286,7 +490,7 @@ func (c *conv) blockChildren(n *html.Node, f *flow, depth, nest int) {
 func (c *conv) blockNode(n *html.Node, f *flow, depth, nest int) {
 	switch n.Type {
 	case html.TextNode:
-		f.il.text(c.enrich(n.Data), inlineCtx{})
+		c.text(&f.il, n.Data, inlineCtx{})
 		return
 	case html.ElementNode:
 	default:
@@ -306,23 +510,23 @@ func (c *conv) blockNode(n *html.Node, f *flow, depth, nest int) {
 	switch n.Data {
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		c.flush(f)
-		if text := c.inlineOnly(n, depth).joined(); text != "" {
+		if text := c.inlineOnly(n, depth).joined(&c.res); text != "" {
 			// The renderer sheds a closing run of #; a heading that really
 			// ends in one ("C #") keeps it behind a zero-width space.
 			if strings.HasSuffix(text, "#") {
 				text += zeroWidth
 			}
-			f.out = append(f.out, block{blockOther, strings.Repeat("#", int(n.Data[1]-'0')) + " " + text})
+			f.add(block{blockOther, strings.Repeat("#", int(n.Data[1]-'0')) + " " + text})
 		}
 	case "br":
 		f.il.hardBreak()
 	case "hr":
 		c.flush(f)
-		f.out = append(f.out, block{blockRule, "---"})
+		f.add(block{blockRule, "---"})
 	case "pre":
 		c.flush(f)
 		if s := c.fence(n); s != "" {
-			f.out = append(f.out, block{blockOther, s})
+			f.add(block{blockOther, s})
 		}
 	case "blockquote":
 		c.flush(f)
@@ -332,24 +536,16 @@ func (c *conv) blockNode(n *html.Node, f *flow, depth, nest int) {
 			break
 		}
 		if inner := joinBlocks(c.blocksOf(n, depth, nest+1)); inner != "" {
-			lines := strings.Split(inner, "\n")
-			for i, l := range lines {
-				if l == "" {
-					lines[i] = ">"
-				} else {
-					lines[i] = "> " + l
-				}
-			}
-			f.out = append(f.out, block{blockOther, strings.Join(lines, "\n")})
+			f.add(block{blockOther, prefixLines(inner, "> ", "> ", ">")})
 		}
 	case "ul", "ol":
 		c.flush(f)
 		if s := c.list(n, depth, nest); s != "" {
-			f.out = append(f.out, block{blockList, s})
+			f.add(block{blockList, s})
 		}
 	case "table":
 		c.flush(f)
-		f.out = append(f.out, c.table(n, depth, nest)...)
+		f.add(c.table(n, depth, nest)...)
 	default:
 		switch {
 		case blockLevel[n.Data]:
@@ -389,7 +585,7 @@ func (c *conv) inlineOnly(n *html.Node, depth int) *inlineBuf {
 func (c *conv) inlineNode(n *html.Node, il *inlineBuf, ctx inlineCtx, depth int) {
 	switch n.Type {
 	case html.TextNode:
-		il.text(c.textOf(n.Data, ctx), ctx)
+		c.text(il, n.Data, ctx)
 		return
 	case html.ElementNode:
 	default:
@@ -434,14 +630,14 @@ func (c *conv) inlineNode(n *html.Node, il *inlineBuf, ctx inlineCtx, depth int)
 	case "img":
 		// Images are not part of the dialect (and a remote one would be a
 		// fetch to a host the source chose); a description survives as text.
-		il.text(attr(n, "alt"), ctx)
+		c.put(il, attr(n, "alt"), ctx)
 	case "a":
 		if l, ok := contentLinkAttrs(n.Attr); ok {
 			c.addLink(l)
 			before := il.texts
 			children(ctx)
 			if il.texts == before {
-				il.text(c.linkText(l, ""), ctx)
+				c.put(il, c.linkText(l, ""), ctx)
 			}
 			break
 		}
@@ -453,7 +649,7 @@ func (c *conv) inlineNode(n *html.Node, il *inlineBuf, ctx inlineCtx, depth int)
 			before := il.texts
 			children(ctx)
 			if il.texts == before {
-				il.text(href, ctx)
+				c.put(il, href, ctx)
 			}
 			break
 		}
@@ -473,15 +669,6 @@ func (c *conv) inlineNode(n *html.Node, il *inlineBuf, ctx inlineCtx, depth int)
 	}
 }
 
-// textOf applies the enrichers to a text node, except inside code, where the
-// brackets are the point.
-func (c *conv) textOf(s string, ctx inlineCtx) string {
-	if ctx.style&styleCode != 0 {
-		return s
-	}
-	return c.enrich(s)
-}
-
 // flatten writes the text of a whole subtree as inline content without
 // recursing: the fallback below maxDepth. Formatting is lost there, line
 // structure and secrecy are not.
@@ -491,7 +678,7 @@ func (c *conv) flatten(root *html.Node, il *inlineBuf, ctx inlineCtx) {
 		descend := false
 		switch n.Type {
 		case html.TextNode:
-			il.text(c.textOf(n.Data, ctx), ctx)
+			c.text(il, n.Data, ctx)
 		case html.ElementNode:
 			switch {
 			case skipped(n):
@@ -500,7 +687,7 @@ func (c *conv) flatten(root *html.Node, il *inlineBuf, ctx inlineCtx) {
 			case n.Data == "br":
 				il.hardBreak()
 			case n.Data == "img":
-				il.text(attr(n, "alt"), ctx)
+				c.put(il, attr(n, "alt"), ctx)
 			default:
 				flattenEdge(n.Data, il)
 				descend = true
@@ -553,12 +740,12 @@ func (c *conv) flattenSecret(n *html.Node) {
 		c.flatten(ch, &il, inlineCtx{})
 	}
 	c.inSecret = false
-	c.addSecret(joinBlocks(paragraphs(&il)))
+	c.addSecret(joinBlocks(c.paragraphs(nil, &il)))
 }
 
 func (c *conv) addSecret(markdown string) {
 	if s := finish(markdown); s != "" {
-		c.secrets = append(c.secrets, s)
+		c.secrets = push(c.secrets, s)
 	}
 }
 
@@ -580,28 +767,45 @@ func contentLinkAttrs(attrs []html.Attribute) (Link, bool) {
 // when it is not an absolute http(s) URL.
 func absoluteHref(href string) string {
 	href = strings.TrimFunc(href, jsSpace)
-	for _, scheme := range []string{"https://", "http://"} {
+	for _, scheme := range [...]string{"https://", "http://"} {
 		if len(href) <= len(scheme) || !strings.EqualFold(href[:len(scheme)], scheme) {
 			continue
 		}
+		// Most addresses are in that form already and are returned as they
+		// are.
+		plain := href[:len(scheme)] == scheme
+		for i := len(scheme); plain && i < len(href); i++ {
+			plain = href[i] < utf8.RuneSelf && !hrefEscaped(rune(href[i]))
+		}
+		if plain {
+			return href
+		}
 		var b strings.Builder
+		b.Grow(len(href) + 8)
 		b.WriteString(scheme)
 		for _, r := range href[len(scheme):] {
-			// Besides what the pattern forbids: angle brackets and the
-			// backslash, so a URL can neither spell a tag nor read as an
-			// escape in a table cell.
-			if r < 0x21 || r == 0x7f || jsSpace(r) || strings.ContainsRune(`()<>\`, r) {
-				for _, by := range []byte(string(r)) {
-					b.WriteByte('%')
-					b.WriteString(strings.ToUpper(strconv.FormatUint(uint64(by)+0x100, 16)[1:]))
-				}
+			if !hrefEscaped(r) {
+				b.WriteRune(r)
 				continue
 			}
-			b.WriteRune(r)
+			var buf [utf8.UTFMax]byte
+			for _, by := range buf[:utf8.EncodeRune(buf[:], r)] {
+				const hex = "0123456789ABCDEF"
+				b.WriteByte('%')
+				b.WriteByte(hex[by>>4])
+				b.WriteByte(hex[by&15])
+			}
 		}
 		return b.String()
 	}
 	return ""
+}
+
+// hrefEscaped reports a character absoluteHref percent-encodes. Besides what
+// the renderer's pattern forbids: angle brackets and the backslash, so a URL
+// can neither spell a tag nor read as an escape in a table cell.
+func hrefEscaped(r rune) bool {
+	return r < 0x21 || r == 0x7f || jsSpace(r) || r == '(' || r == ')' || r == '<' || r == '>' || r == '\\'
 }
 
 // list renders a <ul> or <ol>. Items sit one per line; an item's further
@@ -620,23 +824,20 @@ func (c *conv) list(n *html.Node, depth, nest int) string {
 			marker = strconv.Itoa(number) + ". "
 			number++
 		}
-		lines := strings.Split(body, "\n")
 		// "[ ] " and "[x] " open a task item to the renderer, which would
 		// swallow the brackets of text that merely starts that way.
-		if taskStart(lines[0]) {
-			lines[0] = zeroWidth + lines[0]
+		if taskStart(body) {
+			body = zeroWidth + body
 		}
-		indent := strings.Repeat(" ", len(marker))
-		for i, l := range lines {
-			switch {
-			case i == 0:
-				lines[i] = marker + l
-			case l != "":
-				lines[i] = indent + l
-			}
+		if !strings.Contains(body, "\n") {
+			items = push(items, marker+body)
+			return
 		}
-		items = append(items, strings.Join(lines, "\n"))
+		items = push(items, prefixLines(body, marker, strings.Repeat(" ", len(marker)), ""))
 	}
+	// One flow serves every item: an item's blocks are joined into its text
+	// before the next one is read.
+	f := &flow{}
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
 		if nest+1 >= maxNest {
 			for _, body := range c.flatItems(ch, depth+1) {
@@ -644,7 +845,7 @@ func (c *conv) list(n *html.Node, depth, nest int) string {
 			}
 			continue
 		}
-		f := &flow{}
+		f.out = f.out[:0]
 		c.blockNode(ch, f, depth+1, nest+1)
 		c.flush(f)
 		if body := itemBody(f.out, ordered); body != "" {
@@ -652,6 +853,30 @@ func (c *conv) list(n *html.Node, depth, nest int) string {
 		}
 	}
 	return strings.Join(items, "\n")
+}
+
+// prefixLines puts first in front of the first line of text, rest in front of
+// every further line that holds something, and blank in front of those that
+// do not. It writes the result in one piece: a line at a time, a megabyte of
+// short lines is a hundred thousand small strings that all live until they
+// are joined.
+func prefixLines(text, first, rest, blank string) string {
+	var b strings.Builder
+	b.Grow(len(text) + len(first) + strings.Count(text, "\n")*max(len(rest), len(blank)))
+	b.WriteString(first)
+	for {
+		l, more, found := strings.Cut(text, "\n")
+		b.WriteString(l)
+		if !found {
+			return b.String()
+		}
+		b.WriteByte('\n')
+		if text = more; text == "" || text[0] == '\n' {
+			b.WriteString(blank)
+		} else {
+			b.WriteString(rest)
+		}
+	}
 }
 
 // itemBody joins the blocks of one list item. A sub-list directly under the
@@ -685,7 +910,7 @@ func (c *conv) flatItems(n *html.Node, depth int) []string {
 	il := &inlineBuf{}
 	done := func() {
 		var lines []string
-		for _, l := range il.lines() {
+		for _, l := range il.lines(&c.res) {
 			if l != "" {
 				lines = append(lines, guardLine(l))
 			}
@@ -739,11 +964,11 @@ func (c *conv) table(n *html.Node, depth, nest int) []block {
 		r := cellRow{depth: depth + 1}
 		for cell := tr.FirstChild; cell != nil; cell = cell.NextSibling {
 			if cell.Type == html.ElementNode && (cell.Data == "td" || cell.Data == "th") {
-				r.cells = append(r.cells, cell)
+				r.cells = push(r.cells, cell)
 			}
 		}
 		if len(r.cells) > 0 {
-			rows = append(rows, r)
+			rows = push(rows, r)
 		}
 	}
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
@@ -752,7 +977,7 @@ func (c *conv) table(n *html.Node, depth, nest int) []block {
 		}
 		switch ch.Data {
 		case "caption":
-			out = append(out, paragraphs(c.inlineOnly(ch, depth+1))...)
+			out = c.paragraphs(out, c.inlineOnly(ch, depth+1))
 		case "tr":
 			row(ch, depth+1)
 		case "thead", "tbody", "tfoot":
@@ -777,7 +1002,7 @@ func (c *conv) table(n *html.Node, depth, nest int) []block {
 	for _, r := range rows {
 		cells := make([]string, len(r.cells))
 		for i, cell := range r.cells {
-			cells[i] = strings.ReplaceAll(c.inlineOnly(cell, r.depth).joined(), "|", `\|`)
+			cells[i] = strings.ReplaceAll(c.inlineOnly(cell, r.depth).joined(&c.res), "|", `\|`)
 		}
 		texts = append(texts, cells)
 		width = max(width, len(cells))
@@ -840,28 +1065,39 @@ func layoutTable(table *html.Node) bool {
 	return rows == 1 && multi
 }
 
-// fence renders a <pre> as a fenced code block, whitespace kept.
+// fence renders a <pre> as a fenced code block, whitespace kept, without the
+// empty lines at its start and end.
 func (c *conv) fence(n *html.Node) string {
-	lines := strings.Split(c.rawText(n), "\n")
-	for i, l := range lines {
-		l = strings.TrimRightFunc(l, unicode.IsSpace)
+	text := c.take(c.rawText(n))
+	var b strings.Builder
+	blank := 0 // empty lines since the last line written
+	for more := true; more; {
+		var l string
+		l, text, more = strings.Cut(text, "\n")
+		if l = strings.TrimRightFunc(l, unicode.IsSpace); l == "" {
+			blank++
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("```")
+			blank = 0
+		}
+		for range blank + 1 {
+			b.WriteByte('\n')
+		}
+		blank = 0
 		// A line of the code that is itself a fence would end the block
 		// early.
 		if strings.HasPrefix(strings.TrimLeft(l, " "), "```") {
-			l = zeroWidth + l
+			b.WriteString(zeroWidth)
 		}
-		lines[i] = l
+		b.WriteString(l)
 	}
-	for len(lines) > 0 && lines[0] == "" {
-		lines = lines[1:]
-	}
-	for len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	if len(lines) == 0 {
+	if b.Len() == 0 {
 		return ""
 	}
-	return "```\n" + strings.Join(lines, "\n") + "\n```"
+	b.WriteString("\n```")
+	return b.String()
 }
 
 // rawText collects the text under n as written (no collapsing, no enrichers),
@@ -935,7 +1171,7 @@ func (c *conv) fromTokens(src string) string {
 		}
 		if tt == html.TextToken {
 			if skipTag == "" {
-				il.text(c.enrich(string(z.Text())), inlineCtx{})
+				c.text(il, string(z.Text()), inlineCtx{})
 			} else if rawSecretStart(z.Raw()) {
 				// Text of a skipped element that another parser could read
 				// as markup.
@@ -974,7 +1210,7 @@ func (c *conv) fromTokens(src string) string {
 		case tag == "br":
 			il.hardBreak()
 		case tag == "img":
-			il.text(attrOf(tok.Attr, "alt"), inlineCtx{})
+			c.put(il, attrOf(tok.Attr, "alt"), inlineCtx{})
 		case tag == "a" && tt == html.StartTagToken:
 			if target := linkTarget(attrOf(tok.Attr, "data-uuid")); target != "" {
 				c.addLink(parseUUID(target))
@@ -984,9 +1220,9 @@ func (c *conv) fromTokens(src string) string {
 		}
 	}
 	if secret {
-		c.addSecret(joinBlocks(paragraphs(il)))
+		c.addSecret(joinBlocks(c.paragraphs(nil, il)))
 	}
-	return finish(joinBlocks(paragraphs(main)))
+	return finish(joinBlocks(c.paragraphs(nil, main)))
 }
 
 // taskStart ports the renderer's TASK pattern (`^\[([ xX])\]\s+(.*)$`), which
