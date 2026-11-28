@@ -543,7 +543,8 @@ func TestGetCurrentUser_GuestWorkspace(t *testing.T) {
 		// The list's rights for A deliberately disagree with what the policy
 		// authorized (a change racing the request): `guest` must report the
 		// authorized ones.
-		{CampaignID: campaignA, CampaignName: "Saltmarsh", TenantName: "Gil's Table", Rights: []string{"wiki.read", "transcripts.read"}},
+		// Mika plays a Character in A and none in B (ADR-0066).
+		{CampaignID: campaignA, CampaignName: "Saltmarsh", TenantName: "Gil's Table", Rights: []string{"wiki.read", "transcripts.read"}, HasCharacter: true},
 		{CampaignID: campaignB, CampaignName: "Strahd", TenantName: "Ana's Table", Rights: []string{"planning.use"}},
 	}}
 
@@ -569,6 +570,14 @@ func TestGetCurrentUser_GuestWorkspace(t *testing.T) {
 		}
 		if len(got.GetGuestWorkspaces()) != 2 || got.GetGuestWorkspaces()[1].GetCampaignId() != campaignB.String() {
 			t.Fatalf("guest_workspaces = %+v, want both shared campaigns", got.GetGuestWorkspaces())
+		}
+		// has_character is the store's per-Campaign answer, on the current
+		// workspace and in the list alike: it is what makes "My character" exist.
+		if !g.GetHasCharacter() || !got.GetGuestWorkspaces()[0].GetHasCharacter() {
+			t.Errorf("has_character: guest=%v list[0]=%v, want true for campaign A", g.GetHasCharacter(), got.GetGuestWorkspaces()[0].GetHasCharacter())
+		}
+		if got.GetGuestWorkspaces()[1].GetHasCharacter() {
+			t.Error("has_character = true for campaign B, where the user plays no Character")
 		}
 		// planning.use is listed with what it implies.
 		wantB := []managementv1.GuestRight{

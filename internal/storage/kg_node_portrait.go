@@ -57,7 +57,7 @@ func (s *Store) SetNodePortrait(ctx context.Context, campaignID, nodeID uuid.UUI
 	var oldKey string
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
-		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &aspects, &oldKey,
+		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID, &aspects, &oldKey,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KGNode{}, "", ErrNotFound

@@ -436,6 +436,75 @@ service CampaignService {
   // CodeNotFound. State-changing: the auth + CSRF interceptors guard it.
   rpc DeleteCharacter(DeleteCharacterRequest) returns (DeleteCharacterResponse);
 
+  // ── Player Profiles, Stand-ins and the Session Journal (ADR-0066) ──────────
+  // The first four procedures are a PLAYER's own: every Campaign Guest may call
+  // them whatever rights they hold, and they act on the Character bound to the
+  // caller's Discord User in the Campaign the request acts in — never on an id
+  // from the wire. The five after them are the GM's.
+
+  // GetMyCharacter returns the Character the caller plays in this Campaign,
+  // with their Player Profile and their own latest Journal Entries. The
+  // response's character is UNSET when no Character is bound to the caller. It
+  // is a read (NO_SIDE_EFFECTS).
+  rpc GetMyCharacter(GetMyCharacterRequest) returns (GetMyCharacterResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // UpdateMyCharacter saves the caller's own Character: name, aliases and
+  // Player Profile, and nothing else. No bound Character is CodeNotFound. A
+  // changed name or a new alias must be a plain single-line name
+  // (CodeInvalidArgument), as is a Profile over the length limit. A name or
+  // alias already used by an Agent, another Character or another wiki entry is
+  // CodeAlreadyExists (reason character_name_taken); a Profile for a Character
+  // with no linked wiki entry is CodeFailedPrecondition (reason
+  // character_no_entry); a save too soon after the last is
+  // CodeResourceExhausted (reason character_save_too_soon). State-changing.
+  rpc UpdateMyCharacter(UpdateMyCharacterRequest) returns (UpdateMyCharacterResponse);
+
+  // SetMyStandInConsent turns the caller's own Stand-in Consent on or off.
+  // Turning it off takes a live Stand-in out of the session. No bound Character
+  // is CodeNotFound. State-changing.
+  rpc SetMyStandInConsent(SetMyStandInConsentRequest) returns (SetMyStandInConsentResponse);
+
+  // DeleteMyJournalEntry deletes one of the caller's OWN Journal Entries. An
+  // entry that is not theirs — or does not exist — is CodeNotFound.
+  // State-changing.
+  rpc DeleteMyJournalEntry(DeleteMyJournalEntryRequest) returns (DeleteMyJournalEntryResponse);
+
+  // SetCharacterStandIn is the GM's stand-in save for a Character: the voice
+  // and/or consent, each only when present. The GM may turn consent ON only for
+  // a player who has no account, or for the Character they play themselves —
+  // otherwise CodeFailedPrecondition (reason standin_consent_player_owned);
+  // turning it OFF is always allowed. An unknown id is CodeNotFound.
+  // State-changing.
+  rpc SetCharacterStandIn(SetCharacterStandInRequest) returns (SetCharacterStandInResponse);
+
+  // SetCharacterProfile is the GM's proxy write of a Player Profile, allowed
+  // under the same rule as consent (reason character_profile_player_owned
+  // otherwise); clearing it is always allowed. A Profile for a Character with no
+  // linked wiki entry is CodeFailedPrecondition (reason character_no_entry).
+  // State-changing.
+  rpc SetCharacterProfile(SetCharacterProfileRequest) returns (SetCharacterProfileResponse);
+
+  // SetCharacterNode links a Character to a wiki entry, or — with an empty
+  // node_id — creates one for it. A Node that is not an unlinked `character`
+  // entry of this Campaign is CodeFailedPrecondition (reason
+  // character_node_unlinkable); creating one while another entry already has the
+  // Character's name is CodeFailedPrecondition (reason
+  // character_entry_name_taken); an unknown Character or Node is CodeNotFound.
+  // State-changing.
+  rpc SetCharacterNode(SetCharacterNodeRequest) returns (SetCharacterNodeResponse);
+
+  // ListCharacterJournal returns a Character's Journal Entries for the GM,
+  // newest session first. It is a read (NO_SIDE_EFFECTS).
+  rpc ListCharacterJournal(ListCharacterJournalRequest) returns (ListCharacterJournalResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // DeleteCharacterJournalEntry deletes one Journal Entry of the Campaign. An
+  // unknown id is CodeNotFound. State-changing.
+  rpc DeleteCharacterJournalEntry(DeleteCharacterJournalEntryRequest) returns (DeleteCharacterJournalEntryResponse);
+
   // ListDiscordVoiceMembers lists the Discord Users currently in the operator's
   // configured voice channel — the Players panel's member picker (#279). Read
   // from the voice-state cache the Bot already receives (GuildVoiceStates
@@ -1207,6 +1276,10 @@ message Node {
   // told, because the alternative is requesting an image that isn't there and
   // rendering the browser's broken-image glyph.
   bool has_portrait = 11;
+  // character_id is set on a Player Character's entry (ADR-0066): the linked
+  // Character's UUID, empty otherwise. The body of such an entry is the Player
+  // Profile — the player's own text, which the wiki editor cannot change.
+  string character_id = 12;
 }
 
 // CreateNodeRequest is the Knowledge panel's "Add entry" payload. The campaign is
@@ -1504,6 +1577,10 @@ message KnowledgeProposal {
     ProposedEdge edge = 6;
     ProposedNode node = 7;
   }
+  // journal_character_name is set on a proposal the Session Journal filed about
+  // a Player Character (ADR-0066): that Character's name. Empty for an Agent's
+  // own proposal.
+  string journal_character_name = 8;
 }
 
 // ListKnowledgeProposalsRequest is the (empty) request; the active campaign is
@@ -1882,6 +1959,9 @@ message GuestWorkspace {
   string tenant_name = 3;
   // rights is the normalized set the GM granted.
   repeated GuestRight rights = 4;
+  // has_character is true when the caller plays a Character in this Campaign
+  // (ADR-0066) — the "My character" destination exists only then.
+  bool has_character = 5;
 }
 
 // InvitationKind says what a `/join/<token>` link grants (ADR-0065).
@@ -2755,6 +2835,14 @@ service SessionService {
   // resulting muted-Agent id set. It fails with CodeFailedPrecondition when no
   // Voice Session is active. State-changing.
   rpc SetAllMute(SetAllMuteRequest) returns (SetAllMuteResponse);
+  // SetStandIn activates or deactivates the Stand-in for one Player Character
+  // in the live Voice Session (ADR-0066), returning the resulting active
+  // Character id set. It fails with CodeFailedPrecondition when no Voice Session
+  // is active or the Stand-in cannot be activated — the Glyphoxa-Error-Reason
+  // header says why (standin_no_consent, standin_voiceless, standin_no_entry,
+  // standin_name_collision, standin_notice_failed) — and CodeNotFound when
+  // character_id is not a Character of the Active Campaign. State-changing.
+  rpc SetStandIn(SetStandInRequest) returns (SetStandInResponse);
   // SearchTranscriptLines returns the operator's Active Campaign transcript Lines
   // whose text matches the query, ranked by relevance (#120, ADR-0011 amendment).
   // It backs the Session screen's transcript search box and shares ONE query path
@@ -3209,6 +3297,10 @@ message GetSessionResponse {
   // (#130) — an approximate figure the screen labels "estimated", never a billed
   // amount. 0 when idle or no caps are configured.
   double estimated_spend_usd = 5;
+  // standin_character_ids are the Characters with a live Stand-in (ADR-0066),
+  // set ONLY while a Voice Session is active — the reload truth for the
+  // Stand-in controls.
+  repeated string standin_character_ids = 6;
 }
 
 // SetAgentMuteRequest toggles one Agent's mute in the live Voice Session (#211).
@@ -3236,6 +3328,22 @@ message SetAllMuteRequest {
 message SetAllMuteResponse {
   // muted_agent_ids are the currently-muted Agents' ids after the toggle.
   repeated string muted_agent_ids = 1;
+}
+
+// SetStandInRequest toggles one Character's Stand-in in the live Voice Session
+// (ADR-0066).
+message SetStandInRequest {
+  // character_id is the Player Character of the Active Campaign.
+  string character_id = 1;
+  // active turns the Stand-in on (true) or off (false).
+  bool active = 2;
+}
+
+// SetStandInResponse carries the active Stand-in set after the change.
+message SetStandInResponse {
+  // standin_character_ids are the Characters with a live Stand-in after the
+  // toggle.
+  repeated string standin_character_ids = 1;
 }
 
 // StartSessionRequest names the voice channel to join; the active campaign is
@@ -3448,6 +3556,21 @@ message Character {
   string discord_user_id = 4;
   // linked_user_id is the linked Glyphoxa user id, empty until Discord OAuth.
   string linked_user_id = 5;
+  // node_id is the Character's linked wiki entry (ADR-0066), "" when unlinked.
+  string node_id = 6;
+  // standin_consent is the stored Stand-in Consent flag. Whether a Stand-in may
+  // actually be activated is standin_allowed.
+  bool standin_consent = 7;
+  // standin_consent_by says who gave it: "" | "player" | "gm".
+  string standin_consent_by = 8;
+  // standin_voice is the selected Stand-in voice id, "" when unset.
+  string standin_voice = 9;
+  // player_has_account is true when the player has a Glyphoxa account — the GM
+  // can then neither give consent nor write the Profile on their behalf.
+  bool player_has_account = 10;
+  // standin_allowed is the consent rule evaluated server-side: consent is on,
+  // and it is the player's own or the GM's for a player with no account.
+  bool standin_allowed = 11;
 }
 
 // ListCharactersRequest is the (empty) request; the campaign is resolved
@@ -3501,6 +3624,152 @@ message DeleteCharacterRequest {
 
 // DeleteCharacterResponse is empty.
 message DeleteCharacterResponse {}
+
+// CharacterJournalEntry is one Session Journal entry (ADR-0066): where a
+// Character was, what they wanted and what they last did in one Voice Session,
+// written from their player's own speech. It is not canon.
+message CharacterJournalEntry {
+  // id is the entry's UUID.
+  string id = 1;
+  // voice_session_id is the Voice Session the entry is about.
+  string voice_session_id = 2;
+  // session_started_at is when that session started.
+  google.protobuf.Timestamp session_started_at = 3;
+  // was_at is where the Character was when the session ended.
+  string was_at = 4;
+  // wanted is what the Character was after.
+  string wanted = 5;
+  // last_did is the last thing the Character did.
+  string last_did = 6;
+}
+
+// MyCharacter is the Character the caller plays, as THEY see it (ADR-0066).
+message MyCharacter {
+  // id is the Character's UUID.
+  string id = 1;
+  // name is the Character's display name.
+  string name = 2;
+  // aliases are alternate names Address Detection also matches.
+  repeated string aliases = 3;
+  // profile is the Player Profile: the player's own description of the
+  // Character, which a Stand-in plays from.
+  string profile = 4;
+  // has_entry is false when the Character has no linked wiki entry yet: the
+  // Profile cannot be saved until the GM links or creates one.
+  bool has_entry = 5;
+  // standin_consent is the caller's Stand-in Consent.
+  bool standin_consent = 6;
+  // standin_consent_by says who gave it: "" | "player" | "gm".
+  string standin_consent_by = 7;
+  // standin_voice_set is true when the GM has picked a Stand-in voice.
+  bool standin_voice_set = 8;
+  // journal is the caller's own Journal Entries, the latest ten.
+  repeated CharacterJournalEntry journal = 9;
+}
+
+// GetMyCharacterRequest is the (empty) request; the Character is resolved from
+// the caller and the Campaign the request acts in.
+message GetMyCharacterRequest {}
+
+// GetMyCharacterResponse carries the caller's Character.
+message GetMyCharacterResponse {
+  // character is UNSET when no Character is bound to the caller.
+  MyCharacter character = 1;
+}
+
+// UpdateMyCharacterRequest is the caller's own full save.
+message UpdateMyCharacterRequest {
+  // name is required.
+  string name = 1;
+  // aliases replace the Character's alias set.
+  repeated string aliases = 2;
+  // profile replaces the Player Profile ("" clears it).
+  string profile = 3;
+}
+
+// UpdateMyCharacterResponse carries the saved Character.
+message UpdateMyCharacterResponse {
+  MyCharacter character = 1;
+}
+
+// SetMyStandInConsentRequest sets the caller's own Stand-in Consent.
+message SetMyStandInConsentRequest {
+  bool consent = 1;
+}
+
+// SetMyStandInConsentResponse carries the Character after the change.
+message SetMyStandInConsentResponse {
+  MyCharacter character = 1;
+}
+
+// DeleteMyJournalEntryRequest addresses one of the caller's own Journal Entries.
+message DeleteMyJournalEntryRequest {
+  string id = 1;
+}
+
+// DeleteMyJournalEntryResponse is empty.
+message DeleteMyJournalEntryResponse {}
+
+// SetCharacterStandInRequest is the GM's stand-in save. An absent field is left
+// exactly as it is.
+message SetCharacterStandInRequest {
+  // id addresses the Character.
+  string id = 1;
+  // voice is the Stand-in voice id to select ("" clears it), when present.
+  optional string voice = 2;
+  // consent is the new Stand-in Consent, when present.
+  optional bool consent = 3;
+}
+
+// SetCharacterStandInResponse carries the updated Character.
+message SetCharacterStandInResponse {
+  Character character = 1;
+}
+
+// SetCharacterProfileRequest is the GM's proxy write of a Player Profile.
+message SetCharacterProfileRequest {
+  // id addresses the Character.
+  string id = 1;
+  // profile replaces the Player Profile ("" clears it).
+  string profile = 2;
+}
+
+// SetCharacterProfileResponse carries the updated Character.
+message SetCharacterProfileResponse {
+  Character character = 1;
+}
+
+// SetCharacterNodeRequest links a Character to a wiki entry.
+message SetCharacterNodeRequest {
+  // id addresses the Character.
+  string id = 1;
+  // node_id is the entry to link; "" creates one for the Character.
+  string node_id = 2;
+}
+
+// SetCharacterNodeResponse carries the updated Character.
+message SetCharacterNodeResponse {
+  Character character = 1;
+}
+
+// ListCharacterJournalRequest addresses the Character whose journal to list.
+message ListCharacterJournalRequest {
+  string character_id = 1;
+}
+
+// ListCharacterJournalResponse carries the Character's Journal Entries, newest
+// session first.
+message ListCharacterJournalResponse {
+  repeated CharacterJournalEntry entries = 1;
+}
+
+// DeleteCharacterJournalEntryRequest addresses the Journal Entry to delete.
+message DeleteCharacterJournalEntryRequest {
+  string id = 1;
+}
+
+// DeleteCharacterJournalEntryResponse is empty.
+message DeleteCharacterJournalEntryResponse {}
 
 // DiscordVoiceMember is one Discord User currently in the operator's voice
 // channel (#279): the snowflake id to bind a Character to, a display name, and

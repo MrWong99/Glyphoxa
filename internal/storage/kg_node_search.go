@@ -93,6 +93,11 @@ func (s *Store) searchNodes(ctx context.Context, campaignID uuid.UUID, query str
 		if err != nil {
 			return nil, fmt.Errorf("storage: scan kg node search row: %w", err)
 		}
+		if publicOnly {
+			// The prompt-facing search never returns a Player Profile (ADR-0066);
+			// the GM's wiki search does.
+			n.blankPlayerProfile()
+		}
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {

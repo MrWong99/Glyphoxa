@@ -47,9 +47,15 @@ type KGNode struct {
 	// AgentID is the optional NPC-Node ↔ Character NPC Agent link (#132, ADR-0008
 	// amendment): the "voiced by" cast Agent. Only an NPC Node may carry it (DB
 	// CHECK); NULL when the Node is wiki-only or not an NPC.
-	AgentID   uuid.NullUUID
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	AgentID uuid.NullUUID
+	// CharacterID is the linked Player Character (ADR-0066); only a 'character'
+	// Node may carry it (DB CHECK). When set, Body is that Character's Player
+	// Profile: written only through the own-character path or the GM proxy, never
+	// by UpdateNode, and BLANKED by every prompt-facing read except the Stand-in's
+	// own ([PromptKGView.CharacterNode]).
+	CharacterID uuid.NullUUID
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 	// PortraitBlobKey names the Node's portrait bytes in the blob seam (#590);
 	// empty means no portrait. Written only by SetNodePortrait — the editor
 	// mutations never touch it, so a save cannot drop a portrait.
@@ -80,13 +86,13 @@ type NewKGNode struct {
 }
 
 const kgNodeColumns = `
-	id, campaign_id, node_type, name, body, gm_private, agent_id, created_at, updated_at, portrait_blob_key`
+	id, campaign_id, node_type, name, body, gm_private, agent_id, created_at, updated_at, portrait_blob_key, character_id`
 
 func scanKGNode(row pgx.Row) (KGNode, error) {
 	var n KGNode
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
-		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey,
+		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID,
 	)
 	return n, err
 }
@@ -112,7 +118,7 @@ func scanKGNodeAspects(row pgx.Row) (KGNode, error) {
 	var aspects []byte
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
-		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &aspects,
+		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID, &aspects,
 	)
 	if err != nil {
 		return n, err
@@ -150,6 +156,11 @@ type KGNodeUpdate struct {
 	Name       string
 	Body       string
 	GMPrivate  bool
+	// ProtectLinked additionally freezes the NAME and VISIBILITY of a Node linked
+	// to a Player Character (ADR-0066). The handler sets it for a Campaign Guest:
+	// a guest with wiki.edit must not be able to rename or hide another player's
+	// entry. It changes nothing for an unlinked Node.
+	ProtectLinked bool
 }
 
 // UpdateNode saves a Knowledge Graph Node's editor fields (name/body/gm_private)
@@ -157,6 +168,10 @@ type KGNodeUpdate struct {
 // touched (immutable, ADR-0008). The write is scoped to (id, campaign_id) (#342),
 // so a Node in another Campaign matches no row and yields ErrNotFound — a
 // cross-campaign mutation is refused server-side. A missing id yields ErrNotFound.
+//
+// For a Node linked to a Player Character the Body is ignored — see the
+// statement below — and with ProtectLinked so are Name and GMPrivate. The
+// returned row is what is actually stored.
 func (s *Store) UpdateNode(ctx context.Context, u KGNodeUpdate) (KGNode, error) {
 	// A wiki edit that changes the embedded TEXT (name or body) invalidates any
 	// existing embedding: reset it to NULL + clear the model stamp so the row
@@ -165,19 +180,29 @@ func (s *Store) UpdateNode(ctx context.Context, u KGNodeUpdate) (KGNode, error) 
 	// embedding intact (the vector is unchanged), avoiding a needless re-embed. The
 	// CASE keys off IS DISTINCT FROM so the decision is made in the same statement
 	// with no extra read.
+	//
+	// The Player Profile rail (ADR-0066) lives in this statement too, so it holds
+	// for every caller: the body of a Node linked to a Character is NEVER written
+	// here — an editor opened before the player saved would otherwise put its
+	// stale copy back. $6 (ProtectLinked) also keeps a linked Node's name and
+	// gm_private. Every SET expression reads the OLD row, so the embedding
+	// decision compares against exactly the name and body the statement will write.
+	const newName = `CASE WHEN $6 AND character_id IS NOT NULL THEN name ELSE $2 END`
+	const textChanged = `name IS DISTINCT FROM ` + newName + `
+			                          OR (character_id IS NULL AND body IS DISTINCT FROM $3)`
 	row := s.db.QueryRow(ctx,
 		`UPDATE kg_node SET
-		    embedding = CASE WHEN name IS DISTINCT FROM $2 OR body IS DISTINCT FROM $3
+		    embedding = CASE WHEN `+textChanged+`
 		                     THEN NULL ELSE embedding END,
-		    embedding_model = CASE WHEN name IS DISTINCT FROM $2 OR body IS DISTINCT FROM $3
+		    embedding_model = CASE WHEN `+textChanged+`
 		                           THEN '' ELSE embedding_model END,
-		    name = $2,
-		    body = $3,
-		    gm_private = $4,
+		    name = `+newName+`,
+		    body = CASE WHEN character_id IS NULL THEN $3 ELSE body END,
+		    gm_private = CASE WHEN $6 AND character_id IS NOT NULL THEN gm_private ELSE $4 END,
 		    updated_at = now()
 		  WHERE id = $1 AND campaign_id = $5
 		 RETURNING `+kgNodeColumns,
-		u.ID, u.Name, u.Body, u.GMPrivate, u.CampaignID)
+		u.ID, u.Name, u.Body, u.GMPrivate, u.CampaignID, u.ProtectLinked)
 	updated, err := scanKGNode(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KGNode{}, ErrNotFound
@@ -208,6 +233,22 @@ func (s *Store) DeleteNode(ctx context.Context, campaignID, id uuid.UUID) (portr
 		return "", fmt.Errorf("storage: delete kg node %s: %w", id, err)
 	}
 	return portraitBlobKey, nil
+}
+
+// NodeCharacterID returns the Player Character a Node is linked to (invalid when
+// it is linked to none) — what a handler asks before letting a Campaign Guest
+// delete an entry (ADR-0066). ErrNotFound when the Node is not in the Campaign.
+func (s *Store) NodeCharacterID(ctx context.Context, campaignID, nodeID uuid.UUID) (uuid.NullUUID, error) {
+	var id uuid.NullUUID
+	err := s.db.QueryRow(ctx,
+		`SELECT character_id FROM kg_node WHERE id = $1 AND campaign_id = $2`, nodeID, campaignID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.NullUUID{}, ErrNotFound
+	}
+	if err != nil {
+		return uuid.NullUUID{}, fmt.Errorf("storage: character of kg node %s: %w", nodeID, err)
+	}
+	return id, nil
 }
 
 // MapSeedContext returns the PUBLIC material a generated map's prompt may be
@@ -315,7 +356,7 @@ const kgFactsCap = 50
 // Node columns from `kg_node n` joined to a ranked CTE — the bare list would be
 // ambiguous.
 const kgNodeColumnsN = `
-	n.id, n.campaign_id, n.node_type, n.name, n.body, n.gm_private, n.agent_id, n.created_at, n.updated_at, n.portrait_blob_key`
+	n.id, n.campaign_id, n.node_type, n.name, n.body, n.gm_private, n.agent_id, n.created_at, n.updated_at, n.portrait_blob_key, n.character_id`
 
 // AgentNodeFacts returns the edge-aware Hot Context fact set for a Character NPC
 // Agent (#133, ADR-0008 amendment): the Agent's own linked Node plus its
@@ -334,6 +375,10 @@ const kgNodeColumnsN = `
 // only, filtered inside the aggregate's SQL. A gm_private Aspect on an otherwise
 // public Node is therefore unreachable from prompt assembly by construction —
 // which is the whole point of splitting visibility per fact.
+//
+// A neighbour that is a Player Character's entry comes back with its body
+// blanked (ADR-0066): an NPC may know the Character exists and its public facts,
+// never the player's Profile.
 func (s *Store) AgentNodeFacts(ctx context.Context, agentID uuid.UUID) ([]KGNode, error) {
 	rows, err := s.db.Query(ctx,
 		`WITH own AS (
@@ -389,12 +434,23 @@ func (s *Store) AgentNodeFacts(ctx context.Context, agentID uuid.UUID) ([]KGNode
 		if err != nil {
 			return nil, fmt.Errorf("storage: scan agent node fact: %w", err)
 		}
+		n.blankPlayerProfile()
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("storage: agent node facts for agent %s: %w", agentID, err)
 	}
 	return out, nil
+}
+
+// blankPlayerProfile drops the body of a Node linked to a Player Character: that
+// body is the Player Profile (ADR-0066), which is not canon and reaches no prompt
+// but the Stand-in's own. The prompt-facing reads call it on every row they
+// return; the Node's name and public Aspects stay.
+func (n *KGNode) blankPlayerProfile() {
+	if n.CharacterID.Valid {
+		n.Body = ""
+	}
 }
 
 // scanKGNodeFact scans the neighbourhood projection: a Node with its public
@@ -404,7 +460,7 @@ func scanKGNodeFact(row pgx.Row) (KGNode, error) {
 	var aspects []byte
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
-		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &aspects, &n.RelationNote, &n.RelationDisposition,
+		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID, &aspects, &n.RelationNote, &n.RelationDisposition,
 	)
 	if err != nil {
 		return n, err

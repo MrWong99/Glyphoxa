@@ -199,7 +199,33 @@ func scanChunkMatch(row pgx.Row) (ChunkMatch, error) {
 // multi-agent chunk is returned for every one of its participants (containment,
 // not equality). NULL-embedding rows are excluded.
 func (s *Store) SearchChunksByAgent(ctx context.Context, campaignID, agentID uuid.UUID, query []float32, k int) ([]ChunkMatch, error) {
-	return s.searchChunks(ctx, campaignID, &agentID, query, k)
+	return s.searchChunks(ctx, campaignID, chunkScope{agentID: &agentID}, query, k)
+}
+
+// StandInChunkMark is how a Stand-in's line is marked inside a Transcript
+// Chunk's content: "Name (stand-in): …" where an ordinary line is "Name: …"
+// (ADR-0066). This is the ONE definition — the chunker writes it and
+// [Store.SearchChunksBySpeaker] excludes on it.
+const StandInChunkMark = " (stand-in): "
+
+// SearchChunksBySpeaker is the Stand-in's memory (ADR-0066): the k Transcript
+// Chunks in campaignID nearest the query vector in which the PLAYER —
+// discordUserID — was a speaker, i.e. what that person was actually part of.
+// A chunk carrying [StandInChunkMark] is excluded whoever spoke in it, so a
+// Stand-in never learns from what a Stand-in said. The mark is a text
+// predicate and fails closed: a chunk that merely contains the literal is
+// excluded too. NULL-embedding rows are excluded.
+func (s *Store) SearchChunksBySpeaker(ctx context.Context, campaignID uuid.UUID, discordUserID string, query []float32, k int) ([]ChunkMatch, error) {
+	return s.searchChunks(ctx, campaignID, chunkScope{speakerID: discordUserID}, query, k)
+}
+
+// chunkScope narrows a chunk search within its Campaign. The zero value is the
+// Campaign-wide (world-context) mode; at most one field is set.
+type chunkScope struct {
+	// agentID keeps chunks whose participated set contains the Agent.
+	agentID *uuid.UUID
+	// speakerID keeps chunks the Discord User spoke in and no Stand-in did.
+	speakerID string
 }
 
 // SearchChunksByCampaign is world-context retrieval (ADR-0011): the k Transcript
@@ -207,13 +233,15 @@ func (s *Store) SearchChunksByAgent(ctx context.Context, campaignID, agentID uui
 // ignored — topical Campaign context the NPC "may not personally know".
 // NULL-embedding rows are excluded.
 func (s *Store) SearchChunksByCampaign(ctx context.Context, campaignID uuid.UUID, query []float32, k int) ([]ChunkMatch, error) {
-	return s.searchChunks(ctx, campaignID, nil, query, k)
+	return s.searchChunks(ctx, campaignID, chunkScope{}, query, k)
 }
 
-// searchChunks runs the shared nearest-neighbour query for both retrieval modes:
+// searchChunks runs the shared nearest-neighbour query for every retrieval mode:
 // cosine distance (<=>) against the query vector, ascending (nearest first). It
-// is always scoped to one Campaign and to non-null embeddings; a non-nil agentID
-// adds the participated-set containment filter (NPC-knowledge mode). k <= 0 is a
+// is always scoped to one Campaign and to non-null embeddings; scope adds the
+// participated-set containment filter (NPC-knowledge mode) or the speaker
+// filter (Stand-in mode), which needs no index of its own — it only narrows the
+// Campaign's rows the exact scan already reads. k <= 0 is a
 // caller bug and errors rather than silently defaulting. The query vector reuses
 // encodeVector + a server-side ::vector cast, so storage carries no pgvector-go
 // dependency.
@@ -229,25 +257,29 @@ func (s *Store) SearchChunksByCampaign(ctx context.Context, campaignID uuid.UUID
 // through transcript_chunk_campaign_idx, their distances computed, and the top k
 // taken by a heap sort. Only (id, distance) is materialized; the k winners are
 // joined back for their columns.
-func (s *Store) searchChunks(ctx context.Context, campaignID uuid.UUID, agentID *uuid.UUID, query []float32, k int) ([]ChunkMatch, error) {
+func (s *Store) searchChunks(ctx context.Context, campaignID uuid.UUID, scope chunkScope, query []float32, k int) ([]ChunkMatch, error) {
 	if k <= 0 {
 		return nil, fmt.Errorf("storage: search chunks: k must be > 0, got %d", k)
 	}
 	// Family annotation for the query-latency histogram (#605): the label rides
 	// the context, so the SQL below (and pgx's statement cache) is untouched.
 	ctx = withQueryFamily(ctx, famSearchChunks)
-	// $1 campaign, $2 query vector (also the <=> operand), [$3 agent], $N limit.
+	// $1 campaign, $2 query vector (also the <=> operand), [$3.. scope], $N limit.
 	args := []any{campaignID, encodeVector(query)}
-	agentFilter := ""
-	if agentID != nil {
-		args = append(args, *agentID)
-		agentFilter = " AND participated_agent_ids @> ARRAY[$3]::uuid[]"
+	scopeFilter := ""
+	switch {
+	case scope.agentID != nil:
+		args = append(args, *scope.agentID)
+		scopeFilter = " AND participated_agent_ids @> ARRAY[$3]::uuid[]"
+	case scope.speakerID != "":
+		args = append(args, scope.speakerID, StandInChunkMark)
+		scopeFilter = " AND speaker_discord_user_ids @> ARRAY[$3]::text[] AND strpos(content, $4) = 0"
 	}
 	args = append(args, k)
 	sql := `WITH scoped AS MATERIALIZED (
 		     SELECT id AS hit_id, embedding <=> $2::vector AS distance
 		       FROM transcript_chunk
-		      WHERE campaign_id = $1 AND embedding IS NOT NULL` + agentFilter + `
+		      WHERE campaign_id = $1 AND embedding IS NOT NULL` + scopeFilter + `
 		 ), nearest AS (
 		     SELECT hit_id, distance FROM scoped ORDER BY distance, hit_id LIMIT $` + strconv.Itoa(len(args)) + `
 		 )

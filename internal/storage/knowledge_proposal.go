@@ -36,6 +36,13 @@ type KnowledgeProposal struct {
 	Status             string
 	CreatedAt          time.Time
 	ReviewedAt         *time.Time
+	// JournalCharacterID is set on a proposal the Session Journal job filed about
+	// a Player Character (ADR-0066); the Butler is still its authoring Agent.
+	// Invalid on an Agent's own proposal — and on a journal proposal whose
+	// Character has since been deleted. JournalCharacterName is that Character's
+	// name, joined by the same reads ("" when there is none).
+	JournalCharacterID   uuid.NullUUID
+	JournalCharacterName string
 }
 
 // knowledgeProposalJoinColumns selects the proposal columns plus the joined
@@ -43,15 +50,27 @@ type KnowledgeProposal struct {
 // inner: an authoring_agent_id always references a live agents row (ON DELETE
 // CASCADE reaps the proposal with its Agent), so a pending proposal always has a
 // name.
+//
+// The journal Character is a LEFT join ([knowledgeProposalJoins]): most
+// proposals have none, and one whose Character was deleted keeps its row.
 const knowledgeProposalJoinColumns = `
 	p.id, p.campaign_id, p.authoring_agent_id, a.name,
-	p.proposed_write, p.status, p.created_at, p.reviewed_at`
+	p.proposed_write, p.status, p.created_at, p.reviewed_at,
+	p.journal_character_id, COALESCE(jc.name, '')`
+
+// knowledgeProposalJoins is the FROM clause [knowledgeProposalJoinColumns]
+// selects from.
+const knowledgeProposalJoins = `
+	   FROM knowledge_proposal p
+	   JOIN agents a ON a.id = p.authoring_agent_id
+	   LEFT JOIN character jc ON jc.id = p.journal_character_id`
 
 func scanKnowledgeProposalJoined(row pgx.Row) (KnowledgeProposal, error) {
 	var p KnowledgeProposal
 	err := row.Scan(
 		&p.ID, &p.CampaignID, &p.AuthoringAgentID, &p.AuthoringAgentName,
 		&p.ProposedWrite, &p.Status, &p.CreatedAt, &p.ReviewedAt,
+		&p.JournalCharacterID, &p.JournalCharacterName,
 	)
 	return p, err
 }
@@ -89,9 +108,7 @@ func (s *Store) CreateKnowledgeProposal(ctx context.Context, campaignID, agentID
 // queue yields an empty slice, not an error.
 func (s *Store) ListPendingKnowledgeProposals(ctx context.Context, campaignID uuid.UUID) ([]KnowledgeProposal, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT `+knowledgeProposalJoinColumns+`
-		   FROM knowledge_proposal p
-		   JOIN agents a ON a.id = p.authoring_agent_id
+		`SELECT `+knowledgeProposalJoinColumns+knowledgeProposalJoins+`
 		  WHERE p.campaign_id = $1 AND p.status = 'pending'
 		  ORDER BY p.created_at, p.id`, campaignID)
 	if err != nil {
@@ -120,9 +137,7 @@ func (s *Store) ListPendingKnowledgeProposals(ctx context.Context, campaignID uu
 // proposal only.
 func (s *Store) GetPendingKnowledgeProposal(ctx context.Context, campaignID, id uuid.UUID) (KnowledgeProposal, error) {
 	row := s.db.QueryRow(ctx,
-		`SELECT `+knowledgeProposalJoinColumns+`
-		   FROM knowledge_proposal p
-		   JOIN agents a ON a.id = p.authoring_agent_id
+		`SELECT `+knowledgeProposalJoinColumns+knowledgeProposalJoins+`
 		  WHERE p.id = $1 AND p.campaign_id = $2 AND p.status = 'pending'`, id, campaignID)
 	p, err := scanKnowledgeProposalJoined(row)
 	if errors.Is(err, pgx.ErrNoRows) {

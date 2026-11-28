@@ -196,12 +196,13 @@ func (STTFinal) EventName() string { return "stt.final" }
 // for SSE consumers and test diagnostics, but not load-bearing for routing.
 type AddressTarget struct {
 	AgentID   string
-	AgentRole string // AgentRoleButler or AgentRoleCharacter
+	AgentRole string // AgentRoleButler, AgentRoleCharacter or AgentRoleStandIn
 	Name      string
 }
 
 // The two Agent Role values an [AddressTarget] may carry (CONTEXT.md "Agent
-// Role"). They are the sole valid AgentRole strings: the matchers validate
+// Role"). With [AgentRoleStandIn] below — which is not an Agent Role — they
+// are the sole valid AgentRole strings: the matchers validate
 // against them at construction and the Butler GM-address gate
 // ([orchestrator.WithButlerGMGate]) keys off AgentRoleButler, so a mistyped or
 // empty role is a wiring error caught loudly rather than a silently disarmed
@@ -210,6 +211,14 @@ const (
 	AgentRoleButler    = "butler"
 	AgentRoleCharacter = "character"
 )
+
+// AgentRoleStandIn is the role string an [AddressTarget] carries when it is a
+// Stand-in — the session-scoped AI voice for an absent Player's Character
+// (ADR-0066). A Stand-in is NOT an Agent and this is not a third Agent Role:
+// there is no agents row behind it, and its AgentID is the CHARACTER's id. It
+// shares the field so the one routing path can carry it; the Butler GM-address
+// gate keys on [AgentRoleButler] alone and is unaffected.
+const AgentRoleStandIn = "standin"
 
 // AddressRouted marks the routing decision for one [STTFinal] utterance.
 //
@@ -531,6 +540,44 @@ type MuteChanged struct {
 
 // EventName implements [Event].
 func (MuteChanged) EventName() string { return "mute.changed" }
+
+// StandInChanged marks a Stand-in being activated or deactivated in the live
+// Voice Session (ADR-0066). The session Manager publishes it AFTER writing its
+// authoritative stand-in set (the [MuteChanged] ordering precedent), and the
+// surfaces react: the wirenpc wiring adds or removes the Stand-in in the address
+// matcher, the orchestrator's stand-in reactor cuts the floor on a deactivation,
+// and the SSE relay forwards it to the web panel.
+//
+// CharacterID is the Player Character's id — the Stand-in's voice-plane id —
+// and Name its display name. Active=true means the Stand-in is now live. Reason
+// is one of the StandInReason* constants.
+type StandInChanged struct {
+	At          time.Time
+	CharacterID string
+	Name        string
+	Active      bool
+	Reason      string
+	// SessionID is the voice_sessions uuid string of the Voice Session this event
+	// originated in (#487, session-scoped attribution). "" means session-local /
+	// pre-stamp — the single-session default before [Forward] stamps it onto the
+	// process bus. Additive per ADR-0020 (wire names unchanged).
+	SessionID string
+}
+
+// EventName implements [Event].
+func (StandInChanged) EventName() string { return "standin.changed" }
+
+// Why a Stand-in changed state ([StandInChanged].Reason).
+const (
+	// StandInReasonGM: the GM turned it on or off.
+	StandInReasonGM = "gm"
+	// StandInReasonPlayerSpoke: the player it stands in for spoke — they are
+	// present after all, so the Stand-in steps back.
+	StandInReasonPlayerSpoke = "player_spoke"
+	// StandInReasonWithdrawn: its read-model row is gone — consent was turned
+	// off, the Character was rebound or deleted, or the guest was removed.
+	StandInReasonWithdrawn = "withdrawn"
+)
 
 // TapeConsentChanged marks a change to one Speaker's rollover-tape consent (#306,
 // ADR-0051) in the live Voice Session. The presence layer publishes it AFTER
