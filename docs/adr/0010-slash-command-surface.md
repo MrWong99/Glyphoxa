@@ -50,3 +50,14 @@ Decided:
 - **Commands still register per configured Guild** via the idempotent bulk overwrite; a repeat ensure with an unchanged token+Guild re-PUTs nothing, and central-token Tenants share one client without duplicate registration churn.
 - **Voice Sessions borrow the Tenant's client from the registry** (`session.ClientSource`) instead of a single shared `ClientProvider`; a session start resolves the client keyed by its own Tenant's token.
 - **Interim GM/Guild gate**: with no single configured Guild, the server-side Gate authorizes an interaction from ANY resolved Tenant's Guild (`Clients.KnownGuild`); #490's `TenantResolver` narrows an interaction to its owning Tenant (and restores per-Tenant GM scoping).
+
+## Amendment: `/standin` — a flat GM-only live control (2026-11-28, #527)
+
+ADR-0066 adds one flat command, `/standin character:<name> [off:True]`, registered beside `/say` and `/direct` in both the all-Mode and the voice-worker command lists and gated server-side by `Gate.Authorize` like every other GM-only command.
+
+- **`character`** autocompletes over every Character of the live session's Campaign (not only the eligible ones, so a refusal can say why) and accepts the autocomplete id or a case-insensitive whole name. Aliases are not matched, and a name shared by two Characters is refused.
+- **`off`** deactivates; without it the command activates.
+- **It Defers first** on both the local and the cross-pod path (the #335 rule): activation is several reads, a Discord REST post and a write, and can pass the three-second deadline. The cross-pod path relays through the claim plane (ADR-0057 amendment).
+- **Refusals are typed and GM-actionable**: no consent, no voice, no readable wiki entry, a name that cannot safely be an address, a notice that could not be posted, no live Voice Session.
+
+An active Stand-in is a valid `/say` and `/direct` target (the two listers are wrapped with `presence.WithStandIns`); it is never a `/glyphoxa mute` or `muteall` target.

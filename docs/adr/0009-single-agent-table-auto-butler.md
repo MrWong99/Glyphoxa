@@ -52,3 +52,9 @@ the same auto-Butler trigger invariant.
 ## Amendment (Q14, 2026-05-28)
 
 The original default grant set `dice` + `transcript_search` + `rules_lookup` named tools that do not yet exist. Per Q14 we ship **only the `dice` Tool** in v1.0 (PoC); further tools are added when their building blocks land (transcript search needs the ADR-0011 pgvector path wired into a Tool; rules lookup needs an SRD corpus). The Butler's **as-built default grant is `dice` only**; `transcript_search` and `rules_lookup` join the default set as those tools are built. See the Q14 ADR for the Tool framework.
+
+## Amendment: a Stand-in is not an Agent; Agent Role stays two values (2026-11-28, #527)
+
+Issue #527 asked for a third Agent Role `standin`. ADR-0066 decides against it: a Stand-in has **no `agents` row and no `agent_role` value**. What configures it lives on the Player Character (`character.standin_voice`, `character.standin_consent`), and the voice worker materializes a roster entry at activation whose id is the Character's id. `agent_role` therefore stays `butler` | `character`, and nothing in this ADR moves: one Butler per Campaign, the Butler invariants, the mute surfaces (a Stand-in is not a mute target; deactivating it is the off switch), the Cast screen and `SetNodeAgent` are untouched.
+
+`standin` does exist as a string in four places, none of them this table: the voice-plane role (`voiceevent.AgentRoleStandIn`), the Transcript Line Kind (ADR-0040), the web pill, and a third bounded value of the `agent_role` metric label (`observe.AgentRole`).

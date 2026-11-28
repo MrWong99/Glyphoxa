@@ -187,3 +187,33 @@ this is added at `docs/adr/0005-single-binary-modes-no-audio-rpc.md`.
   the ones decision (a)'s client registry and (b)'s claim plane close.
 - **ADR-0014** — the SSE relay (Hop-A) stays deferred; this ADR does not
   change that.
+
+**Amendment (2026-11-28, #527, ADR-0066): control kind `standin`, and a table
+the web tier can read.** Activating or deactivating a Stand-in relays through
+`voice_session_controls` like mute and say (the #503 plane): one new kind,
+`standin`, whose row carries the Character id as the target, the wanted state,
+and — on the way back — the resulting active set. A worker that predates the
+kind fails the row honestly ("unknown control kind") instead of ignoring it.
+A typed refusal travels back as a fail code and is mapped to the same reason on
+the far side; a storage error with no fail code surfaces as the generic worker
+message. The control never retargets a pod.
+
+The live set itself is session state on the hosting Voice Instance, re-seeded
+on every Discord reconnect cycle like the mute set. The split web tier holds no
+live state, so **`voice_session_standin` is the read model**: the web switch,
+`/say` and `/direct` autocompletion on another pod, and the reload truth all
+read it. The division of authority is deliberate. The in-memory set is what the
+voice loop routes on; the table is authoritative for **removal** only. Every
+withdrawal (the player's switch, the GM's, a rebind, a guest removal, deleting
+the Character) deletes the row in the same transaction as the change, and the
+hosting worker reconciles its live Stand-ins against the table every five
+seconds, dropping any whose row is gone. No relay is involved in a withdrawal,
+so it cannot be lost with one. The rows of a session are cleared when its loop
+exits.
+
+Two consequences for operators. The **Session Journal job is consumed only by
+the web/all tier** (ADR-0049 amendment); a voice worker only enqueues it. And
+the activation notice is posted by whichever process handles the activation
+through that Tenant's standing Discord client: a process with no Discord
+clients has no notifier, so activation there fails closed with
+`standin_notice_failed`.

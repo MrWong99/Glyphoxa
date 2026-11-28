@@ -120,3 +120,17 @@ one path that ended a clean turn with none and a barged Reaction with two, was
 removed (ADR-0025). Residual: a sentence synthesized to zero
 audio chunks without an error is never signalled and pairs with the next
 sentence's `FirstAudio`.
+
+**Amendment (2026-11-28, #527, ADR-0066 — a third Line Kind, `standin`).** A
+line spoken by a Stand-in is persisted with kind `standin` beside `user` and
+`agent`. It comes from the ordinary relay projection of an Agent turn — the
+same coalescing and the same delivered-speech-only rule (ADR-0012) — and is
+labelled with the Player Character's bare name; the kind, not the name, is what
+marks it, and the web renders it with the "Stand-in" pill. A `/say` spoken
+through an active Stand-in, and a reply steered by `/direct`, are `standin`
+lines too. The kind is what keeps
+Stand-in speech out of three readers: it is never read as the player's own
+lines by the Session Journal job, never recorded as an Agent's participation,
+and (at the chunk grain, by the mark in ADR-0011's amendment) never recalled as
+the Character's memory. Search and replay treat it like an Agent line. Bundles
+carry the kind verbatim (ADR-0053, format v4).

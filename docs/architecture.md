@@ -406,6 +406,45 @@ wraps the STT, TTS and LLM start calls, classifying typed
 `pkg/voice/providererr.HTTPError` values; the per-turn deadline is never extended
 and a barge-in cancellation aborts mid-backoff (ADR-0044).
 
+### 2.8 Stand-ins
+
+> ADR-0066 ([Player Profiles, Stand-ins, Session Journal](adr/0066-player-profiles-stand-ins-session-journal.md))
+
+A **Stand-in** voices an absent Player's Character for one Voice Session. It is
+**not an Agent**: there is no `agents` row and no third `agent_role`. The
+session Manager (`internal/session/standin.go`) keeps a per-session set of
+active Stand-ins; `internal/wirenpc` turns each into a roster entry whose id is
+the **Character's id**, with the voice-plane role `standin`, the Character's
+`standin_voice`, and the same `agent.Replier` every NPC uses.
+
+| Concern | Where | Rule |
+|---|---|---|
+| Activation rails | `session.Manager.SetStandIn` | valid Stand-in Consent, a voice, a readable Character Node, a usable name (`standin.MatchNames`); each refusal is a typed sentinel with a fail code |
+| Public notice | `standin.NoticeOn`, posted through the Tenant's Discord client | synchronous, **before** the Stand-in goes live; a failed post fails the activation (`standin_notice_failed`) |
+| Addressing | `address.Agent.ExcludeSpeakerID` | never addressed by its own player; fails closed on an unattributed final (§2.2) |
+| Player returns | `STTFinal` subscription in the Manager | the player's first attributed utterance deactivates it |
+| Withdrawal | `voice_session_standin` + a 5 s reconcile | the row is deleted in the transaction that withdraws consent; the worker drops any Stand-in whose row is gone |
+| Cut | `orchestrator.StandInCut` | deactivation yields the floor if the Stand-in holds it, ending the turn like a mute (`TurnEndMute`) |
+| Prompt | `standin.Persona` + `standin.NewFacts` | fixed built-in prompt in the stable prefix; Player Profile, public Aspects and the three latest Journal Entries in the volatile tail (ADR-0059) |
+| Memory | `recall.ForSpeaker` → `Store.SearchChunksBySpeaker` | only Transcript Chunks the player spoke in; chunks carrying the stand-in mark are excluded; no World memory. With no embeddings provider it has none |
+| Tools | — | none: Tool Grants key on `agents.id`, so the grant set is empty by construction |
+| Transcript | Line Kind `standin`; chunk text `Name (stand-in): …` | always marked, in both grains (§6.2) |
+
+The LLM model is taken from the session's first Agent spec. `/say` and `/direct`
+accept an active Stand-in as a target; the mute surfaces do not. In the split
+shape `SetStandIn` relays through `voice_session_controls` (kind `standin`), and
+the web tier reads which Stand-ins are live from `voice_session_standin`, since
+it holds no live state itself. The set is re-seeded on every Discord reconnect
+cycle and cleared when the session's loop exits.
+
+**The Session Journal** is the off-session half (`internal/journal`). The
+session-end path enqueues a `journal.session` job (ADR-0049); the handler — run
+by the **web/all tier's** job runner, never by a standalone voice worker — makes
+one metered LLM call per Player Character whose player spoke
+(`billing.OffSession`, ADR-0054), stores a Journal Entry in `character_journal`
+and files at most two Knowledge Proposals under the Butler. It reads only the
+prompt-facing Knowledge Graph view; `standin` lines are never evidence.
+
 ---
 
 ## 3. Agents and the Tool framework
@@ -506,11 +545,11 @@ One `.proto` source of truth (`proto/glyphoxa/management/v1/management.proto`)
 serves both Go (`connect-go`) and TypeScript. Shipped services, all under
 `glyphoxa.management.v1` and all implemented in `internal/rpc`:
 
-- `CampaignService` — Campaigns, Active Campaign, Agents, KG Nodes/Edges, Tool Grants, Campaign Guests and campaign Invitations
+- `CampaignService` — Campaigns, Active Campaign, Agents, KG Nodes/Edges, Tool Grants, Campaign Guests and campaign Invitations, Characters with their stand-in settings, Player Profile and Session Journal — including the four own-character procedures a Campaign Guest reaches without any Guest Right (ADR-0066)
 - `AuthService` — `GetCurrentUser`, `GetAdmissionMode` and `GetInvitation` (the unauthenticated procedures), `Logout`, `RenameTenant`, `SwitchWorkspace`
 - `AdminService` — Platform-Admin-only (ADR-0065): access overview, Access Grants, access Invitations, user suspension, the per-Tenant Platform Keys switch
 - `ProviderService` — Provider Configs, Discord settings, invite resolution, spend caps
-- `SessionService` — session snapshot, Start/Stop, mute, transcript search
+- `SessionService` — session snapshot, Start/Stop, mute, `SetStandIn`, transcript search
 - `VoiceService` — ElevenLabs voice catalog + preview, Groq model catalog, provider health
 - `ChatService` — Butler Planning Threads (ADR-0062): list/get/create/rename/delete, `PlanningExchange`
 
@@ -624,10 +663,11 @@ Shipped commands (`internal/presence`):
 | `/glyphoxa mute <npc>` / `muteall` | GM only | matcher-internal mute state |
 | `/say <text>` | GM only | an NPC speaks the given text in the live session |
 | `/direct as:<npc>` | GM only | a hidden GM note steering that NPC's next replies (ADR-0059) |
+| `/standin character:<name> [off]` | GM only | activates or deactivates a Stand-in for an absent player's Character, after a public notice (ADR-0066, §2.8) |
 | `/where map:<map>` | GM only | sets the Party Marker so NPCs know their surroundings (ADR-0060) |
 
-**Tree vs ADR.** `mute`/`muteall`, `recap`, `/say`'s final shape, `/direct`
-and `/where` postdate ADR-0010. ADR-0010 says the Butler handles a command "when
+**Tree vs ADR.** `mute`/`muteall`, `recap`, `/say`'s final shape, `/direct`,
+`/where` and `/standin` postdate ADR-0010. ADR-0010 says the Butler handles a command "when
 reasoning is required" — no command reaches the Butler today; `/roll` is answered by
 the Bot binary running the built-in `dice` Tool directly (§3). Per the ADR's #102
 amendment, "GM only" in v1.0 means *the invoking Discord User's snowflake is on the
@@ -669,7 +709,10 @@ One Postgres, plus pgvector. All access goes through `internal/storage`.
 
 `tenant`, `campaign`, `agents`, `provider_config`, `deployment_config`,
 `tool_agent_grant`, `users`, `sessions`, `voice_sessions`, `transcript_line`,
-`transcript_chunk`, `kg_node`, `kg_edge`.
+`transcript_chunk`, `kg_node`, `kg_edge`, `character`, and — since ADR-0066 —
+`character_journal` (one Journal Entry per Character and Voice Session) and
+`voice_session_standin` (which Stand-ins are live in a Voice Session; the read
+model the web tier uses, §2.8).
 
 ### 6.2 The two Transcript grains
 
@@ -684,6 +727,10 @@ mistake ADR-0040 exists to prevent:
 | Written by | `transcript.Relay` — async UPSERT off a non-blocking queue | `transcript.Chunker` |
 | Retrieval | tsvector (`00015_transcript_line_fts.sql`) | pgvector ANN, partial HNSW index on non-null embeddings |
 | Ordering key | `seq` (the relay's monotonic frame seq) | — |
+
+A line's kind is `user`, `agent` or — for a Stand-in (§2.8) — `standin`; the
+chunk grain marks the same speech as `Name (stand-in): …`, which is what keeps it
+out of a Stand-in's own recall.
 
 `voice_sessions.line_count` is `COUNT(*)` of Transcript Lines, made authoritative
 by a flush barrier through the relay's own writer queue on Stop. The bus delivers
@@ -722,6 +769,12 @@ visibility.
 - An NPC **Node** and a Character NPC **Agent** are separate records. The optional
   link is a nullable, unique `kg_node.agent_id`, set manually from the Campaign
   screen; creating an Agent never auto-creates a Node.
+- A Player **Character** has at most one **Character Node**: a `Character` Node
+  carrying a unique `kg_node.character_id`, created or adopted with the Character
+  (ADR-0008 sixth amendment). Its body is the **Player Profile** — written only
+  through the own-character path, skipped by the ordinary `UpdateNode`, and
+  blanked in every prompt-facing read except that Character's own Stand-in
+  (§2.8).
 - `gm_private` filtering applies to neighbour expansion too: an Edge may exist to a
   private Node without surfacing it into an NPC's Hot Context (`internal/kgfacts`).
 

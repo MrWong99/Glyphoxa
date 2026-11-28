@@ -105,3 +105,17 @@ shape, are imported byte-identical. **Revisit when a model picker exists**: a
 deliberate `eleven_v3` pin exported from such a UI would be silently remapped,
 so the rewrite must then be gated (for example on the bundle's export date or a
 format bump).
+
+## Amendment: format v4 — Character entries, stand-in voice, Journal Entries (2026-11-28, #527)
+
+ADR-0066 bumps `FormatVersion` to 4. Every addition is `omitempty`, so v1–v3 bundles stay valid and import unchanged.
+
+- **A Character carries `node_id`** (its bundle-local wiki entry reference), **`standin_voice`** and **`standin_consent`**. Characters are imported after Nodes and linked through `NewCharacter.NodeID`; an unknown reference, or an entry that cannot be linked, fails the import as an invalid bundle rather than falling through to an auto-created entry. A Character with no reference (any format version) follows ADR-0008's sixth amendment: adopt, create, or stay unlinked.
+- **`standin_voice` passes the same check as every imported voice** (`storage.VoiceFromJSON`) and is written through `NewCharacter.StandInVoice`.
+- **Stand-in Consent is carried but never applied.** Consent belongs to a person on a deployment; an import forces it off for every Character and reports how many it reset. This is the "nothing silently coerced" rule: the exclusion is loud.
+- **Journal Entries travel with the history flag**, under their Voice Session, keyed by the Discord User whose speech they came from. On import each is attached to the imported Character bound to that Discord User; one with no such Character is dropped and counted. A second entry for the same (Character, session) is dropped and counted too — first wins.
+- **Line Kind `standin` and the chunk mark travel verbatim.**
+
+The import result (`ImportResult`, and the HTTP response) gains four counters: `CharacterNodes` / `character_nodes` (entries auto-created for Characters, kept out of `nodes` so the bundle's own node count still round-trips), `StandInConsentsReset` / `standin_consents_reset`, `JournalEntries` / `journal_entries` and `DroppedJournalEntries` / `dropped_journal_entries`. The web import dialog shows the reset and dropped counts when they are above zero.
+
+**Secrets exclusion is unaffected**: none of the additions is a credential, and the bundle structs remain the allowlist.

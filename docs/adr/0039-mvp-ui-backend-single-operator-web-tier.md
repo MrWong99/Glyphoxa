@@ -155,3 +155,13 @@ choice. On this surface:
 - **`GetProviderHealth` has no chat entry.** Its one LLM entry is the voice
   LLM. A health probe of the chat choice is a follow-up; until then the card
   states which key the chat runs on, which a probe would not change.
+
+## Amendment: the Player Character surface — own-character RPCs, stand-in controls, Line Kind `standin` (2026-11-28, #527)
+
+ADR-0066 adds ten procedures to the management surface, all additive:
+
+- **Own-character, guest-reachable, no id on the wire** (`CampaignService`): `GetMyCharacter`, `UpdateMyCharacter`, `SetMyStandInConsent`, `DeleteMyJournalEntry`. The Character is resolved server-side from the caller's Discord User ID in the Campaign the request acts in (ADR-0065 amendment).
+- **GM-only** (`CampaignService`): `SetCharacterStandIn` (voice, and consent where the GM may give it), `SetCharacterProfile` (on someone's behalf, or clear), `SetCharacterNode` (link or create the wiki entry), `ListCharacterJournal`, `DeleteCharacterJournalEntry`.
+- **GM-only, live** (`SessionService`): `SetStandIn`, the web twin of `/standin`. Its refusals carry the `Glyphoxa-Error-Reason` header (`standin_no_consent`, `standin_voiceless`, `standin_no_entry`, `standin_name_collision`, `standin_notice_failed`, `no_active_session`); a relay that could not be confirmed is `Unavailable`, the mute handler's mapping.
+
+Existing messages grow: `Character` gains `node_id`, the stand-in fields, `player_has_account`, `standin_allowed` and `is_own`; `Node` gains `character_id`; `KnowledgeProposal` gains `journal_character_name`; `GetSessionResponse` gains `standin_character_ids`; `GuestWorkspace` gains `has_character`. The session event stream gains one frame, `standin` (`character_id`, `name`, `active`, `reason`), and a Transcript Line may carry kind `standin` (ADR-0040 amendment).

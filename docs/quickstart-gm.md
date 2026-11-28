@@ -463,6 +463,66 @@ reachable for its guests; unarchiving brings every guest back as they were.
 Whoever runs the instance can see every guest on the Admin screen and can
 suspend any of them.
 
+### 4d. Players — Characters, Player Profiles and Stand-ins
+
+**Players** is where you bind each **Discord User** at your table to their
+**Character**, so the Transcript names who is speaking. Since
+[ADR-0066](adr/0066-player-profiles-stand-ins-session-journal.md) a Character
+also carries what lets an AI voice cover for a player who misses a session — a
+**Stand-in**. Three things have to be in place, and the row's chip names the
+one that is missing (*Stand-in ready* / *no consent* / *no voice* / *no wiki
+entry*):
+
+- **A wiki entry.** Creating a Character creates a `Character` entry of the same
+  name in the wiki, or adopts an empty one that already has that name. If an
+  entry of that name exists *with text*, nothing is linked: choose **Link
+  existing entry…** (you confirm that its text becomes the player's profile) or
+  rename and **Create entry**. The entry is yours like any other — Aspects,
+  relations, tags, portrait, visibility — **except its body**, which is the
+  **Player Profile**. A GM-private entry cannot be read by a Stand-in and blocks
+  it.
+- **A stand-in voice.** Pick it under **Stand-in voice**. It is a separate voice
+  from any NPC's and is never the player's own.
+- **Stand-in Consent.** The player's standing permission. Who may give it
+  depends on whether the player has a Glyphoxa account:
+
+  | The player… | Profile is written by | Consent is given by |
+  |---|---|---|
+  | is a **Campaign Guest** (§4c), or has signed in at all | the player, under **My character** | the player, under **My character** |
+  | has no account on this instance | you, on their behalf | you, after asking them |
+  | is you (your own Character) | you | you |
+
+  You can always switch consent **off** and always **clear** a profile. Consent
+  you gave for someone stops counting the moment they get an account — also when
+  you add them as a guest by Discord ID, before they ever sign in — and the row
+  then says *Needs the player's own confirmation*. Rebinding the Character to
+  another Discord User, or removing the guest, resets consent.
+
+**What the player sees.** A Campaign Guest whose Discord account is bound to a
+Character gets a **My character** page, whatever Guest Rights you ticked (even
+none). There they edit the Character's name, aliases and profile (up to 3000
+characters), switch consent, and read and delete their own **Session journal**.
+Names a player types are restricted to letters, digits, spaces, apostrophes,
+hyphens and periods, and may not clash with an NPC, another Character or another
+wiki entry — they end up in every NPC's prompt. A profile is public wiki text:
+anyone you gave *Read the wiki* can read it, and the page says so.
+
+> A player's own save within **5 seconds** of the Character last changing —
+> including your creating or editing it in Players — is refused ("You saved a
+> moment ago", `character_save_too_soon`). Trying again a moment later works.
+
+**The Session journal.** After every Voice Session, short automatic notes are
+written for each bound Character whose player spoke: where they were, what they
+were after, what they last did. They appear on the Character's wiki entry (for
+you) and on **My character** (for the player), are marked auto-written and are
+**not canon**. Lasting facts the notes turn up arrive in your Proposals queue as
+*Session journal · {name}*, at most two per Character per session; nothing
+reaches the wiki unless you approve it. The journal is written whether or not
+the player allowed a Stand-in, costs one LLM call per Character per session
+against your usage, and is skipped silently when the allowance is spent. The
+session-start notice in the channel mentions it. A player can delete their own
+entries; you can delete any.
+
 ---
 
 ## 5. Run a Voice Session
@@ -568,6 +628,42 @@ the table:
   it may come back to the same NPC — which will then answer freshly, with the
   interruption in its context. An "as I was saying…" is emergent, never scripted.
 
+### 5e. Stand-ins — voicing an absent player's Character
+
+When a player is away and their Character is *Stand-in ready* (§4d), the **Voice
+control** panel lists it under **Stand-ins**. Flip the switch — or run
+`/standin character:<name>` — and confirm. Before the Stand-in can speak, the
+Bot posts a notice in the voice channel's chat:
+
+> **Kira** is voiced by an AI stand-in for this session — Kira's player is away
+> and has allowed it. Say Kira's name to talk to them. Stand-in lines are marked
+> in the transcript.
+
+If that notice cannot be posted (the Bot may not write there), the Stand-in stays
+off. A Stand-in is never live without the table having been told.
+
+How it behaves:
+
+- **Say the Character's name to talk to it**; whoever did may follow up without
+  repeating the name, exactly as with a Character NPC.
+- **It is cautious by design.** It speaks briefly, only from the profile, your
+  public Aspects on the entry, the last three journal entries and the scenes its
+  player actually spoke in. It takes no decision the player could not take back,
+  never rolls dice, uses no Tools and defers to you.
+- **It never answers its own player.** The first time that player speaks in the
+  session, the Stand-in switches itself off and says so in the channel.
+- **`/say` and `/direct` work on it**; there is no mute for it. Switching it off
+  (`/standin character:<name> off:True`, or the switch) is the off switch and
+  cuts a sentence in progress.
+- **Its lines are marked** with a *Stand-in* pill in the Transcript, under the
+  Character's name.
+- **It lasts one session.** Every Stand-in is off again when the session ends.
+
+A refused activation says what is missing: no consent, no voice, no readable
+wiki entry, or a name that cannot be used as a call — an everyday word ("Wolf")
+or one that equals an NPC's name or alias; rename one of the two. If the player
+withdraws consent mid-session, the Stand-in stops within about five seconds.
+
 ---
 
 ## 6. Slash Command reference
@@ -597,12 +693,15 @@ no Tenant owns — and DMs — are refused.
 | `/glyphoxa mute <npc>` | `npc` (string, **required**, autocompletes) | GM only | ephemeral | Mutes one Agent's voice in the live Voice Session. Despite the option name it accepts **any** Agent, the Butler included; it resolves the autocomplete value, then an exact name, then an alias. Refused when no Voice Session is active. |
 | `/glyphoxa muteall` | — | GM only | ephemeral | Mutes every Agent's voice in the live Voice Session. Refused when no Voice Session is active. |
 | `/glyphoxa recap` | — | GM only | ephemeral | Summarises the session so far from the Transcript. |
-| `/say <text>` | `text` (string, **required**) | GM only | ephemeral | Makes an NPC speak the given text verbatim in the live Voice Session. |
+| `/say <text>` | `text` (string, **required**) | GM only | ephemeral | Makes an NPC — or an active Stand-in — speak the given text verbatim in the live Voice Session. |
 | `/direct as:<npc>` | `as` (string, **required**, autocompletes) + the note | GM only | ephemeral | A hidden GM note that steers that NPC's next replies; never heard, never in the Transcript ([ADR-0059](adr/0059-volatile-hot-context-tail-gm-directives.md)). |
+| `/standin character:<name>` | `character` (string, **required**, autocompletes), `off` (boolean, optional) | GM only | ephemeral | Lets an AI **Stand-in** voice an absent player's Character for this Voice Session, after posting a public notice in the channel; `off:True` switches it off again. `character` takes the autocomplete value or the Character's whole name (not an alias). Refused, with the reason, when the player has not consented, no stand-in voice or wiki entry is set, or the name cannot be used as a call ([ADR-0066](adr/0066-player-profiles-stand-ins-session-journal.md), §5e). |
 | `/where map:<map>` | `map` (required), `at` (a Pin, optional) | GM only | ephemeral | Sets where the party is, so NPCs know their surroundings ([ADR-0060](adr/0060-maps-and-pins.md)). |
 
 There is deliberately **no unmute Slash Command** — un-muting is done on the
-Session screen's Voice control panel (§5c).
+Session screen's Voice control panel (§5c). An active Stand-in can be targeted
+by `/say` and `/direct` but not by `mute` or `muteall`; `/standin … off:True`
+is its off switch.
 
 This table is the complete registered surface. Keep it current as later epics add
 commands.
