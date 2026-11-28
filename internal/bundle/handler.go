@@ -31,10 +31,23 @@ type Handler struct {
 	// what a composition with no blob backend can honestly offer.
 	Blobs blob.Store
 	Log   *slog.Logger
+
+	// importStore, when set, replaces the Postgres adapter as the seam an upload
+	// is imported through. Only tests set it: it lets the upload mounts be driven
+	// end to end without a database.
+	importStore TxRunner
 }
 
 // pg is the export/import adapter for this handler's store and blob seam.
 func (h *Handler) pg() PGStore { return PGStore{Store: h.Store, Blobs: h.Blobs} }
+
+// importRunner is the seam an uploaded bundle is imported through.
+func (h *Handler) importRunner() TxRunner {
+	if h.importStore != nil {
+		return h.importStore
+	}
+	return h.pg()
+}
 
 // ServeExport streams a campaign bundle download: GET
 // /api/v1/campaigns/{id}/export. The {id} path value must parse as a UUID (400
@@ -217,13 +230,25 @@ func (h *Handler) ServeImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	resp, ok := h.importBundle(w, r, b)
+	if !ok {
+		return
+	}
+	writeImportJSON(w, resp)
+}
+
+// importBundle is the tail every upload mount shares once it holds a decoded
+// [Bundle]: resolve the Tenant, run [Import], and map its failures onto the
+// response. ok is false when it has already written an error response; on
+// success nothing has been written yet, so a caller can add to the 200 body.
+func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle) (resp importResponse, ok bool) {
 	u, ok := auth.CurrentUser(r.Context())
 	if !ok {
 		// RequireSession injects the operator, so a miss is a wiring bug, not a
 		// client error.
 		h.logError("no operator in import context", errors.New("missing user"))
 		http.Error(w, "import failed", http.StatusInternalServerError)
-		return
+		return importResponse{}, false
 	}
 	// The Tenant the policy authorized for this request (the guarded mount is
 	// TenantRequired) wins: since ADR-0065 it is not always the Tenant the user
@@ -236,28 +261,26 @@ func (h *Handler) ServeImport(w http.ResponseWriter, r *http.Request) {
 		if tenantID, err = h.Store.TenantForUser(r.Context(), u.ID); err != nil {
 			h.logError("resolve tenant for import", err)
 			http.Error(w, "import failed", http.StatusInternalServerError)
-			return
+			return importResponse{}, false
 		}
 	}
 
-	res, err := Import(r.Context(), h.pg(), tenantID, b)
+	res, err := Import(r.Context(), h.importRunner(), tenantID, b)
 	if err != nil {
 		if errors.Is(err, ErrNewerFormat) || errors.Is(err, ErrUnsupportedFormat) || errors.Is(err, ErrInvalidBundle) {
 			writeImportError(w, http.StatusBadRequest, importErrorMessage(err))
-			return
+			return importResponse{}, false
 		}
 		if errors.Is(err, blob.ErrTooLarge) {
 			writeImportError(w, http.StatusBadRequest, fmt.Sprintf("a map image is too large (max %d MiB)", blob.MaxSize>>20))
-			return
+			return importResponse{}, false
 		}
 		h.logError("import bundle", err)
 		http.Error(w, "import failed", http.StatusInternalServerError)
-		return
+		return importResponse{}, false
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(importResponse{
+	return importResponse{
 		CampaignID:             res.CampaignID.String(),
 		Name:                   res.Name,
 		Agents:                 res.Agents,
@@ -276,7 +299,14 @@ func (h *Handler) ServeImport(w http.ResponseWriter, r *http.Request) {
 		Lines:                  res.Lines,
 		Chunks:                 res.Chunks,
 		DroppedParticipantRefs: res.DroppedParticipantRefs,
-	})
+	}, true
+}
+
+// writeImportJSON writes an upload mount's 200 body.
+func writeImportJSON(w http.ResponseWriter, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // bundlePart walks the multipart body to its "bundle" part and returns it

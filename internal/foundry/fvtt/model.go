@@ -4,11 +4,7 @@
 // about Glyphoxa.
 package fvtt
 
-import (
-	"errors"
-
-	"github.com/syndtr/goleveldb/leveldb"
-)
+import "errors"
 
 // Ownership levels (CONST.DOCUMENT_OWNERSHIP_LEVELS).
 const (
@@ -229,6 +225,5 @@ type Note struct {
 // directories, or data/<collection>.db NeDB files) and the asset files the
 // documents refer to.
 func Read(files []File) (*World, error) {
-	_ = leveldb.Open
-	return nil, ErrNoDocuments
+	return readWith(files, defaultLimits())
 }

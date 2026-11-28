@@ -177,7 +177,7 @@ describe("Campaigns: the list", () => {
     expect(screen.getByText(/cast of NPCs, the world wiki, the maps/)).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Your campaigns" })).not.toBeInTheDocument();
     // The page's own actions are there from the first visit.
-    expect(screen.getByRole("button", { name: "Import bundle" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Import" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "New campaign" }).length).toBeGreaterThan(0);
   });
 

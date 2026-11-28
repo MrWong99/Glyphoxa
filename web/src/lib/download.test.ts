@@ -5,6 +5,7 @@ import {
   downloadBlob,
   fetchCampaignExport,
   importCampaignBundle,
+  importFoundryExport,
   isBundleBusy,
   isBundleTooLarge,
 } from "./download";
@@ -344,5 +345,144 @@ describe("importCampaignBundle", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 504 })));
     await expect(importCampaignBundle(bundleFile())).rejects.toThrow(/^HTTP 504$/);
     vi.unstubAllGlobals();
+  });
+});
+
+describe("importFoundryExport", () => {
+  const worldZip = () => new File(["PK"], "my-world.zip", { type: "application/zip" });
+  const journal = () => new File(["{}"], "fvtt-JournalEntry-inn.json", { type: "application/json" });
+
+  const okBody = (extra: Record<string, unknown> = {}) =>
+    new Response(
+      JSON.stringify({
+        campaign_id: "camp-f1",
+        name: "Stormwreck",
+        agents: 0,
+        nodes: 12,
+        edges: 7,
+        characters: 0,
+        maps: 3,
+        pins: 5,
+        sessions: 0,
+        lines: 0,
+        chunks: 0,
+        dropped_participant_refs: 0,
+        notices: [],
+        ...extra,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+
+  afterEach(() => {
+    document.cookie = "glyphoxa_csrf=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    vi.unstubAllGlobals();
+  });
+
+  it("POSTs one 'export' file part per file plus the visibility field, with the CSRF header", async () => {
+    document.cookie = "glyphoxa_csrf=tok-123";
+    const fetchMock = vi.fn().mockResolvedValue(okBody());
+    vi.stubGlobal("fetch", fetchMock);
+
+    await importFoundryExport([worldZip(), journal()], { visibility: "open" });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/v1/campaigns/import/foundry");
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({ "X-CSRF-Token": "tok-123" });
+    // Same-origin cookie auth: never opt out of credentials (ADR-0041).
+    expect(init.credentials).toBeUndefined();
+    const form = init.body as FormData;
+    const parts = form.getAll("export");
+    expect(parts).toHaveLength(2);
+    expect(parts.every((part) => part instanceof File)).toBe(true);
+    expect(parts.map((part) => (part as File).name)).toEqual(["my-world.zip", "fvtt-JournalEntry-inn.json"]);
+    expect(form.get("visibility")).toBe("open");
+  });
+
+  it("returns the counts, with maps and pins, and the converter's notices", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        okBody({
+          notices: [{ code: "foundry_pages_skipped", count: 4 }, { code: "foundry_pins_approximate" }],
+        }),
+      ),
+    );
+
+    const summary = await importFoundryExport([worldZip()], { visibility: "foundry" });
+
+    expect(summary).toEqual({
+      campaignId: "camp-f1",
+      name: "Stormwreck",
+      agents: 0,
+      nodes: 12,
+      edges: 7,
+      characters: 0,
+      sessions: 0,
+      lines: 0,
+      chunks: 0,
+      droppedParticipantRefs: 0,
+      maps: 3,
+      pins: 5,
+      notices: [{ code: "foundry_pages_skipped", count: 4 }, { code: "foundry_pins_approximate" }],
+    });
+  });
+
+  it("reads absent or malformed notices as none, never as a failure", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(okBody({ notices: undefined, maps: undefined, pins: undefined }))
+      .mockResolvedValueOnce(okBody({ notices: [null, "x", { count: 2 }, { code: "" }, { code: "ok", count: "3" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const bare = await importFoundryExport([worldZip()], { visibility: "foundry" });
+    expect(bare.notices).toEqual([]);
+    expect(bare.maps).toBe(0);
+    expect(bare.pins).toBe(0);
+
+    const odd = await importFoundryExport([worldZip()], { visibility: "foundry" });
+    // Only the entry with a usable code survives; its non-numeric count is dropped.
+    expect(odd.notices).toEqual([{ code: "ok" }]);
+  });
+
+  it("throws the converter's message WITH its code on a 400", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "no Foundry documents found in the upload", code: "foundry_empty" }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const err = await importFoundryExport([worldZip()], { visibility: "foundry" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BundleRequestError);
+    expect((err as BundleRequestError).status).toBe(400);
+    expect((err as BundleRequestError).code).toBe("foundry_empty");
+    expect((err as Error).message).toBe("no Foundry documents found in the upload");
+  });
+
+  it("carries no code for an error body without one, and classifies 503 and 413", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "another campaign import or export is in progress; retry shortly" }), {
+          status: 503,
+        }),
+      )
+      // The MaxBytesReader refusal is plain text, not JSON.
+      .mockResolvedValueOnce(new Response("upload exceeds maximum size\n", { status: 413 }))
+      .mockResolvedValueOnce(new Response("", { status: 502 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const busy = await importFoundryExport([worldZip()], { visibility: "foundry" }).catch((e: unknown) => e);
+    expect(isBundleBusy(busy)).toBe(true);
+    expect((busy as BundleRequestError).code).toBeUndefined();
+
+    const big = await importFoundryExport([worldZip()], { visibility: "foundry" }).catch((e: unknown) => e);
+    expect(isBundleTooLarge(big)).toBe(true);
+    expect((big as Error).message).toBe("upload exceeds maximum size");
+
+    await expect(importFoundryExport([worldZip()], { visibility: "foundry" })).rejects.toThrow(/^HTTP 502$/);
   });
 });

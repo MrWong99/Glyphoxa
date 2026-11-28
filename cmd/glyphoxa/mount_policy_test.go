@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 )
@@ -39,6 +40,9 @@ func TestPlainMountPolicy(t *testing.T) {
 		// policy authorized for the request, not in whatever Tenant the user
 		// operates — which a revoked GM still does.
 		"POST /api/v1/campaigns/import": auth.TenantRequired,
+		// The Foundry VTT import (#289) creates a Campaign exactly as the bundle
+		// import does, so it takes the same posture for the same reason.
+		"POST /api/v1/campaigns/import/foundry": auth.TenantRequired,
 	}
 	if !maps.Equal(plainMountPolicy, want) {
 		t.Fatalf("plainMountPolicy drifted from the pinned #446 table:\n got  %v\n want %v\n"+
@@ -95,18 +99,43 @@ func TestPlainMountGuestPolicy(t *testing.T) {
 			t.Errorf("%s: a state-changing mount is open to guests (%v)", pattern, posture.Rights())
 		}
 	}
-	// The three that must stay closed, named — so removing one from this list
+	// The four that must stay closed, named — so removing one from this list
 	// is as deliberate as adding a row above.
 	for _, pattern := range []string{
 		"GET /api/v1/sessions/{id}/events",
 		"GET /api/v1/campaigns/{id}/export",
 		importMountPattern,
+		foundryImportMountPattern,
 	} {
 		if plainMountGuestPolicy[pattern].Reachable() {
 			t.Errorf("%s is open to Campaign Guests; it is GM-only by decision", pattern)
 		}
 		if _, mounted := plainMountPolicy[pattern]; !mounted {
 			t.Errorf("%s is no longer a plain mount; update this list", pattern)
+		}
+	}
+}
+
+// TestPlainMountUploadDeadline pins which plain mounts get the long post-auth
+// body deadline: exactly the two that receive an upload. A new upload mount
+// without it is cut off at the listener's default mid-transfer; a read mount
+// with it would hand an authenticated slow-loris thirty minutes.
+func TestPlainMountUploadDeadline(t *testing.T) {
+	t.Parallel()
+	if importMountPattern != "POST /api/v1/campaigns/import" ||
+		foundryImportMountPattern != "POST /api/v1/campaigns/import/foundry" {
+		t.Fatalf("import mount patterns drifted: %q, %q", importMountPattern, foundryImportMountPattern)
+	}
+	for pattern := range plainMountPolicy {
+		want := time.Duration(0)
+		if pattern == importMountPattern || pattern == foundryImportMountPattern {
+			want = auth.UploadBodyReadTimeout
+		}
+		if got := plainMountBodyReadTimeout(pattern); got != want {
+			t.Errorf("%s: body read timeout %v, want %v", pattern, got, want)
+		}
+		if want != 0 && !strings.HasPrefix(pattern, "POST ") {
+			t.Errorf("%s: an upload deadline on a mount that takes no body", pattern)
 		}
 	}
 }

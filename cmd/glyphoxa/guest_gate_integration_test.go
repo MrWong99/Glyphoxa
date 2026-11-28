@@ -285,8 +285,8 @@ func TestGuestGate_EndToEnd_DefaultDeny(t *testing.T) {
 			}
 			closed++
 		}
-		if closed != 3 {
-			t.Errorf("%d mounts are closed to guests, want 3 (the SSE relay, the bundle export and import)", closed)
+		if closed != 4 {
+			t.Errorf("%d mounts are closed to guests, want 4 (the SSE relay, the bundle export and import, the Foundry import)", closed)
 		}
 	})
 
@@ -532,6 +532,9 @@ func TestGuestGate_EndToEnd_RevokedGMIsOnlyAGuest(t *testing.T) {
 	if status, body := w.do("tok-ex", http.MethodPost, "/api/v1/campaigns/import", ""); status != http.StatusForbidden {
 		t.Errorf("bundle import as a GM without a grant: %d %q; want 403", status, body)
 	}
+	if status, body := w.do("tok-ex", http.MethodPost, "/api/v1/campaigns/import/foundry", ""); status != http.StatusForbidden {
+		t.Errorf("Foundry import as a GM without a grant: %d %q; want 403", status, body)
+	}
 	// …and so it stays once the guest row is gone and nothing resolves at
 	// all: their own Tenant is still not a workspace.
 	if err := w.store.RemoveCampaignGuest(ctx, w.alpha, ex.User.ID); err != nil {
@@ -539,6 +542,9 @@ func TestGuestGate_EndToEnd_RevokedGMIsOnlyAGuest(t *testing.T) {
 	}
 	if status, body := w.do("tok-ex", http.MethodPost, "/api/v1/campaigns/import", ""); status != http.StatusUnauthorized {
 		t.Errorf("bundle import with no workspace at all: %d %q; want 401 (never an import into the revoked tenant)", status, body)
+	}
+	if status, body := w.do("tok-ex", http.MethodPost, "/api/v1/campaigns/import/foundry", ""); status != http.StatusUnauthorized {
+		t.Errorf("Foundry import with no workspace at all: %d %q; want 401 (never an import into the revoked tenant)", status, body)
 	}
 	if _, err := w.store.AddCampaignGuest(ctx, w.alpha, revoked, []string{"wiki.read"}, ex.User.ID); err != nil {
 		t.Fatalf("re-add guest: %v", err)

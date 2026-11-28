@@ -33,6 +33,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
 	"github.com/MrWong99/Glyphoxa/internal/embedworker"
+	"github.com/MrWong99/Glyphoxa/internal/foundry"
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
 	"github.com/MrWong99/Glyphoxa/internal/idleclose"
 	"github.com/MrWong99/Glyphoxa/internal/jobs"
@@ -121,6 +122,12 @@ func main() {
 			return
 		case "export":
 			if err := RunExport(context.Background(), os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		case "convert":
+			if err := RunConvert(context.Background(), os.Args[2:]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
@@ -1614,6 +1621,10 @@ var plainMountPolicy = map[string]auth.TenantMode{
 	// session with no workspace is refused before a byte of the upload is
 	// read. The POST method already makes the guard demand the CSRF pair.
 	importMountPattern: auth.TenantRequired,
+	// The Foundry VTT import (#289) converts its upload to a bundle and then
+	// IS a bundle import: it creates a Campaign in the Tenant the policy
+	// authorized, so it takes the same posture.
+	foundryImportMountPattern: auth.TenantRequired,
 }
 
 // plainMountGuestPolicy is the guest half of the plain-mount table (ADR-0065):
@@ -1624,7 +1635,8 @@ var plainMountPolicy = map[string]auth.TenantMode{
 //
 //   - the live SSE relay (GET /api/v1/sessions/{id}/events) is the GM console's
 //     live view; a guest reads a session through the snapshot;
-//   - the bundle export and import carry or replace a whole Campaign.
+//   - the bundle export and import carry or replace a whole Campaign, and
+//     the Foundry VTT import creates one.
 //
 // Every handler listed scopes to the guest Campaign itself and withholds what
 // the guest's rights do not cover; the posture only decides who may knock.
@@ -1645,6 +1657,25 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 // tables key on it: its auth posture above and its post-auth upload body
 // deadline in managementMounts.
 const importMountPattern = "POST /api/v1/campaigns/import"
+
+// foundryImportMountPattern is the Foundry VTT import route (#289): a
+// converting sibling of the bundle import, keyed by the same two tables.
+const foundryImportMountPattern = "POST /api/v1/campaigns/import/foundry"
+
+// plainMountBodyReadTimeout is the post-auth body read deadline a plain mount
+// gets, zero meaning the listener default. Only the two mounts that receive a
+// large upload (a bundle up to 192 MiB, a Foundry export up to 96 MiB) are
+// extended, and the guard arms it only once the session + CSRF gate has
+// passed — every other mount, and every unauthenticated caller of these two,
+// keeps the default. TestPlainMountUploadDeadline pins the set.
+func plainMountBodyReadTimeout(pattern string) time.Duration {
+	switch pattern {
+	case importMountPattern, foundryImportMountPattern:
+		return auth.UploadBodyReadTimeout
+	default:
+		return 0
+	}
+}
 
 // relay serves the live transcript over SSE + a JSON snapshot (#73, ADR-0014):
 // its two plain net/http reads mount OUTSIDE the Connect /api prefix at
@@ -2000,6 +2031,12 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		// POST method makes the guard demand the CSRF double-submit (ADR-0016)
 		// the SPA satisfies with the script-readable glyphoxa_csrf cookie.
 		importMountPattern: http.HandlerFunc(bundleHandler.ServeImport),
+		// Foundry VTT import (#289): the same handler type converts the upload
+		// to a bundle first (the converter never touches the database), then
+		// imports it through the bundle path — one slot, one tenant rule, one
+		// transaction. Same gate as the bundle import.
+		foundryImportMountPattern: bundleHandler.ServeConvertedImport(
+			foundry.UploadField, foundry.MaxUploadBytes, foundry.ConvertUpload),
 	}
 	if len(plainHandlers) != len(plainMountPolicy) {
 		panic(fmt.Sprintf("plain mounts and plainMountPolicy disagree: %d handlers, %d policy rows — every plain mount must declare its posture (#446)",
@@ -2016,13 +2053,8 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 			// posture: GM-only.
 			Guest:   plainMountGuestPolicy[pattern],
 			Handler: plainHandlers[pattern],
-		}
-		// The bundle import is the one plain mount that receives a large body
-		// (up to 192 MiB): the guard extends its body deadline once the
-		// session + CSRF gate has passed. Every other mount — and every
-		// unauthenticated caller of this one — keeps the listener default.
-		if pattern == importMountPattern {
-			row.BodyReadTimeout = auth.UploadBodyReadTimeout
+			// Zero (the listener default) for all but the upload mounts.
+			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
 		}
 		rows = append(rows, row)
 	}

@@ -1,6 +1,6 @@
-/* Campaign Bundle import (#294): the "Import bundle" button on the Campaigns
- * page, which opens the native file picker, then a confirm → success/switch
- * dialog flow. */
+/* The "Import" menu button on the Campaigns page. Its Campaign Bundle item
+ * (#294) opens the native file picker, then a confirm → success/switch dialog
+ * flow; the Foundry VTT item has its own dialog (foundryImportDialog.css). */
 
 /* The button and, under it, the last upload's failure. */
 .gx-import-campaign {
