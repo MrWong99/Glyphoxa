@@ -458,6 +458,11 @@ func (l *ClaimLoop) executeControl(ctx context.Context, tenantID uuid.UUID, c st
 		return nil, l.mgr.SpeakAsButler(execCtx, tenantID, c.SayText)
 	case storage.VoiceControlDirect:
 		return nil, l.mgr.DirectAs(execCtx, tenantID, c.AgentID, c.SayText, c.DirectTurns)
+	case storage.VoiceControlStandIn:
+		// AgentID carries the Character id and Muted the wanted state. The execute
+		// budget covers the checks and the notice; the writes after the notice run
+		// detached from it (ADR-0066).
+		return l.mgr.SetStandIn(execCtx, tenantID, c.AgentID, c.Muted)
 	default:
 		// A future verb this binary does not know: fail it honestly rather than
 		// leave it pending forever (the requester surfaces the message verbatim).

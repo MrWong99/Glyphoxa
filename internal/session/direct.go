@@ -37,9 +37,10 @@ const stickyTurns = -1
 // the directive rides (each single-target reply the Agent generates consumes
 // one); turns <= 0 keeps it active until cleared, replaced, or session end.
 //
-// It rejects an agentID that is not a voiced Character of the session's
-// Campaign — a foreign agent, an unknown id, or the Butler (the GM's own
-// assistant needs no secret stage notes) — with ErrAgentNotInCampaign, and
+// It rejects an agentID that is neither a voiced Character of the session's
+// Campaign nor an active Stand-in (ADR-0066) — a foreign agent, an unknown id,
+// or the Butler (the GM's own assistant needs no secret stage notes) — with
+// ErrAgentNotInCampaign, and
 // fails ErrNoActiveSession once the handle is stale. Validation and the write
 // are SESSION-ATOMIC (mirrors SetAgentMute): the Campaign is listed with no
 // lock held, then the state is written only if this handle's session is still
@@ -51,19 +52,31 @@ const stickyTurns = -1
 // there is no event for the relay to leak.
 func (l *LiveSession) DirectAs(ctx context.Context, agentID, text string, turns int) error {
 	// Stale-fast before the roster read (the SetAgentMute shape): no store
-	// round-trip for a session that is already gone.
-	if err := l.revalidate(nil); err != nil {
+	// round-trip for a session that is already gone. The same look tells whether
+	// the target is an active Stand-in (ADR-0066), which is steered like a
+	// Character NPC but is no Agent — the roster below does not list it.
+	var standIn bool
+	if err := l.revalidate(func() { _, standIn = l.as.standIns[agentID] }); err != nil {
 		return err
 	}
-	agents, err := l.m.store.ListAgents(ctx, l.as.campaignID)
-	if err != nil {
-		return fmt.Errorf("session: list agents for direct: %w", err)
-	}
-	if !agentInList(voicedAgents(agents), agentID) {
-		return ErrAgentNotInCampaign
+	if !standIn {
+		agents, err := l.m.store.ListAgents(ctx, l.as.campaignID)
+		if err != nil {
+			return fmt.Errorf("session: list agents for direct: %w", err)
+		}
+		if !agentInList(voicedAgents(agents), agentID) {
+			return ErrAgentNotInCampaign
+		}
 	}
 
-	return l.revalidate(func() {
+	gone := false
+	if err := l.revalidate(func() {
+		// A Stand-in that stepped back since the look above takes no note: its
+		// deactivation already cleared the slot, and nothing would clear it again.
+		if _, still := l.as.standIns[agentID]; standIn && !still {
+			gone = true
+			return
+		}
 		if text == "" {
 			delete(l.as.directives, agentID)
 			return
@@ -73,7 +86,13 @@ func (l *LiveSession) DirectAs(ctx context.Context, agentID, text string, turns 
 			remaining = stickyTurns
 		}
 		l.as.directives[agentID] = &directiveState{text: text, remaining: remaining}
-	})
+	}); err != nil {
+		return err
+	}
+	if gone {
+		return ErrAgentNotInCampaign
+	}
+	return nil
 }
 
 // DirectAs routes to [LiveSession.DirectAs] on tenantID's session; no session

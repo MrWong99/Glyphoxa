@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -180,8 +181,9 @@ func (l *LiveSession) SetAllMute(ctx context.Context, muted bool) ([]string, err
 
 // SayAs publishes a GM-puppeteered direct-speech request (#295, ADR-0010): the
 // voiced Agent with agentID speaks text verbatim in this Voice Session. It
-// rejects an agentID that is not an Agent of the session's Campaign — a foreign
-// agent or an unknown id — with ErrAgentNotInCampaign. The now-voiced Butler
+// rejects an agentID that is neither an Agent of the session's Campaign nor an
+// active Stand-in (ADR-0066) — a foreign agent or an unknown id — with
+// ErrAgentNotInCampaign. The now-voiced Butler
 // (ADR-0009 #299 amendment) IS a valid target reached via
 // [LiveSession.SpeakAsButler]; the Discord /say roster still excludes it
 // (say.go's voiced filter), so a GM cannot puppet it by hand.
@@ -201,29 +203,46 @@ func (l *LiveSession) SayAs(ctx context.Context, agentID, text string) error {
 	// Stale-fast before the roster read (the pre-handle SayAs checked the active
 	// session first, so an ended session never reached the store and a store
 	// error could never mask ErrNoActiveSession); the publish-guarding check
-	// below stays the authoritative one.
-	if err := l.revalidate(nil); err != nil {
+	// below stays the authoritative one. The same look finds an active Stand-in
+	// (ADR-0066): the GM may puppet it like a Character NPC, but it is no Agent,
+	// so the roster below does not list it and it carries its own role.
+	var (
+		standIn   wirenpc.StandIn
+		isStandIn bool
+	)
+	if err := l.revalidate(func() { standIn, isStandIn = l.as.standIns[agentID] }); err != nil {
 		return err
 	}
-	agents, err := l.m.store.ListAgents(ctx, l.as.campaignID)
-	if err != nil {
-		return fmt.Errorf("session: list agents for say: %w", err)
-	}
-	var target storage.Agent
-	found := false
-	for _, a := range agents {
-		if a.ID.String() == agentID {
-			target = a
-			found = true
-			break
+	var target voiceevent.AddressTarget
+	if isStandIn {
+		target = voiceevent.AddressTarget{AgentID: agentID, AgentRole: voiceevent.AgentRoleStandIn, Name: standIn.Name}
+	} else {
+		agents, err := l.m.store.ListAgents(ctx, l.as.campaignID)
+		if err != nil {
+			return fmt.Errorf("session: list agents for say: %w", err)
+		}
+		found := false
+		for _, a := range agents {
+			if a.ID.String() == agentID {
+				target = voiceevent.AddressTarget{AgentID: agentID, AgentRole: sayRole(a.Role), Name: a.Name}
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ErrAgentNotInCampaign
 		}
 	}
-	if !found {
-		return ErrAgentNotInCampaign
-	}
 
-	if err := l.revalidate(nil); err != nil {
+	gone := false
+	if err := l.revalidate(func() {
+		_, still := l.as.standIns[agentID]
+		gone = isStandIn && !still
+	}); err != nil {
 		return err
+	}
+	if gone {
+		return ErrAgentNotInCampaign // the Stand-in stepped back since the look above
 	}
 	// Idle Close activity (ADR-0061): the Bot is about to speak. Inbound room audio
 	// is the only OTHER thing that marks, and a GM puppeteering NPCs into a silent
@@ -236,12 +255,8 @@ func (l *LiveSession) SayAs(ctx context.Context, agentID, text string) error {
 	l.as.bus.Publish(voiceevent.SpeakRequested{ // #487: onto this session's bus (Forward stamps to process)
 		At:     time.Now(),
 		TurnID: voiceevent.NewTurnID(),
-		Target: voiceevent.AddressTarget{
-			AgentID:   agentID,
-			AgentRole: sayRole(target.Role),
-			Name:      target.Name,
-		},
-		Text: text,
+		Target: target,
+		Text:   text,
 	})
 	return nil
 }

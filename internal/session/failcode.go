@@ -57,6 +57,13 @@ var controlFailCodes = []struct {
 	{"no_active_session", ErrNoActiveSession},
 	{"agent_not_in_campaign", ErrAgentNotInCampaign},
 	{"butler_voiceless", ErrButlerVoiceless},
+	// The Stand-in refusals (ADR-0066).
+	{"character_not_in_campaign", ErrCharacterNotInCampaign},
+	{"standin_no_consent", ErrStandInNoConsent},
+	{"standin_voiceless", ErrStandInVoiceless},
+	{"standin_no_entry", ErrStandInNoEntry},
+	{"standin_name_collision", ErrStandInNameCollision},
+	{"standin_notice_failed", ErrStandInNoticeFailed},
 }
 
 // EncodeControlFailure renders a Manager live-control refusal for

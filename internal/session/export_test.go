@@ -79,3 +79,10 @@ func (m *Manager) AnyLive() bool {
 	}
 	return false
 }
+
+// SetStandInReconcileIntervalForTest shrinks the Stand-in reconcile interval
+// (ADR-0066) from the production 5s so a withdrawal is observable in
+// milliseconds. Test-only; called before any session starts.
+func (m *Manager) SetStandInReconcileIntervalForTest(d time.Duration) {
+	m.standInReconcileEvery = d
+}
