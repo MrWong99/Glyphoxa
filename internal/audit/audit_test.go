@@ -97,3 +97,14 @@ func TestRecorder_WriteFailureIsLogged(t *testing.T) {
 		t.Errorf("log = %s, want the append failure", buf.String())
 	}
 }
+
+// A NUL (or other control character) in an id field must not reach the
+// trail: Postgres refuses it in jsonb, which would let the caller make the
+// insert fail and so opt out of being recorded.
+func TestTargets_StripsControlCharacters(t *testing.T) {
+	t.Parallel()
+	got := audit.Targets(&managementv1.UpdateBoardRequest{Id: "b\x00-1\n", NodeIds: []string{"\x00", "n\x072"}})
+	if got["id"] != "b-1" || got["node_ids"] != ",n2" {
+		t.Fatalf("Targets = %q, want control characters stripped", got)
+	}
+}

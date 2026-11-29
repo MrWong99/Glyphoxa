@@ -100,3 +100,15 @@ func TestAuditEvents_RoundTrip(t *testing.T) {
 		t.Fatalf("after purge = %+v, %v; want the recent event still naming the deleted campaign", left, err)
 	}
 }
+
+// Hostile target values that survive sanitising still insert: the trail
+// must never be skippable by what a caller puts in a request.
+func TestAuditEvents_UnusualTargetValues(t *testing.T) {
+	st := migrated(t)
+	if err := st.AppendAuditEvent(context.Background(), storage.AuditEvent{
+		Source: storage.AuditSourceWeb, Action: "/x/Update", Outcome: storage.AuditOutcomeOK,
+		Targets: map[string]string{"id": `"quoted" \ back ünïcode 🐉`},
+	}); err != nil {
+		t.Fatalf("AppendAuditEvent: %v", err)
+	}
+}

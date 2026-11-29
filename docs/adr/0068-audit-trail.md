@@ -64,9 +64,13 @@ the trail intact. That's the case someone most often asks about later.
 
 ### Recording never fails the request
 
-The write runs after the handler answers, on a context detached from the
-request's cancellation and bounded at 5 s. A failed write is logged at ERROR
-and the request still succeeds. Every event is also logged as one structured
+The write runs once the handler has returned, but before its response is
+sent (a Connect interceptor's return gates the send), on a context detached
+from the request's cancellation and bounded at 5 s. A mutation therefore pays
+one INSERT round trip; a stalled database delays it by at most the bound. A
+failed write is logged at ERROR and the request still succeeds. Recorded values
+are stripped of NUL and other control characters, which Postgres would
+refuse, so a caller cannot make their own row fail to insert. Every event is also logged as one structured
 `audit` line, so it survives a database outage for as long as the logs do.
 Slash-command events are written off the disgo event goroutine.
 

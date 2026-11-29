@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/MrWong99/Glyphoxa/internal/audit"
 )
 
 // Cookie names (ADR-0016). The session cookie is HttpOnly so script can't read
@@ -168,7 +170,10 @@ func clampAudit(s string, limit int) string {
 	if len(s) > limit {
 		s = s[:limit]
 	}
-	return strings.ToValidUTF8(s, "")
+	// Control characters too: Postgres refuses a NUL in text, and an
+	// audit or session insert that fails on caller-chosen bytes would let
+	// the caller decide what gets recorded.
+	return audit.Clean(s)
 }
 
 // sessionCookie builds the HttpOnly session cookie (ADR-0016: HttpOnly, Secure,

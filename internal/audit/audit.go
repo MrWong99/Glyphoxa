@@ -5,8 +5,8 @@
 // build a [storage.AuditEvent] and hand it to a [Recorder].
 //
 // Recording never fails the request it describes: the write runs after the
-// handler, on a context detached from the request's cancellation, and a
-// failed write is logged at ERROR rather than returned.
+// handler returned, on a context detached from the request's cancellation,
+// and a failed write is logged at ERROR rather than returned.
 package audit
 
 import (
@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -51,8 +52,9 @@ func NewRecorder(store Store, log *slog.Logger) *Recorder {
 }
 
 // Record logs the event and appends it to the trail. It blocks for the insert
-// (bounded by writeTimeout) so an event is durable before the call returns —
-// the handler's response is already written by then.
+// (bounded by writeTimeout) so an event is durable before the call returns.
+// The policy calls it after the handler returned and before the response is
+// sent, so a slow database delays that response by at most writeTimeout.
 func (r *Recorder) Record(ctx context.Context, e storage.AuditEvent) {
 	attrs := []any{
 		"source", e.Source, "action", e.Action, "outcome", e.Outcome,
@@ -153,9 +155,26 @@ func isID(name string) bool { return name == "id" || strings.HasSuffix(name, "_i
 
 func isIDList(name string) bool { return name == "ids" || strings.HasSuffix(name, "_ids") }
 
+// clamp makes a request-supplied value safe to store: cut to
+// maxTargetValue bytes, invalid UTF-8 dropped, and NUL and other control
+// characters removed. Postgres refuses a NUL in jsonb (and text), so without
+// this a caller could append one to any id field and make the insert fail —
+// opting their own request out of the trail.
 func clamp(s string) string {
-	if len(s) <= maxTargetValue {
-		return s
+	if len(s) > maxTargetValue {
+		s = s[:maxTargetValue]
 	}
-	return strings.ToValidUTF8(s[:maxTargetValue], "")
+	return Clean(s)
+}
+
+// Clean drops invalid UTF-8 and every control character (NUL included) from
+// s. Shared with the auth package for values it records itself.
+func Clean(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
