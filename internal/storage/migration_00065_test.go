@@ -201,9 +201,6 @@ func TestMigration00065_BackfillsCharacterNodes(t *testing.T) {
 	if !publicMatch(borinNode, "borin") {
 		t.Error("fts_public lost a linked entry's name")
 	}
-	if _, err := pool.Exec(ctx, `UPDATE kg_node SET body = '' WHERE id = $1`, borinNode); err != nil {
-		t.Fatalf("clear the Profile: %v", err)
-	}
 
 	var total int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM kg_node WHERE campaign_id = $1`, campaignID).Scan(&total); err != nil {
@@ -212,6 +209,18 @@ func TestMigration00065_BackfillsCharacterNodes(t *testing.T) {
 
 	if _, err := provider.DownTo(ctx, 64); err != nil {
 		t.Fatalf("migrate down to 00064: %v", err)
+	}
+	// The Profile outlives Down but only as a GM-private entry: the older
+	// schema would otherwise show it to Agents and guests.
+	var borinPrivate bool
+	if err := pool.QueryRow(ctx, `SELECT gm_private FROM kg_node WHERE id = $1`, borinNode).Scan(&borinPrivate); err != nil {
+		t.Fatalf("read Borin's Node: %v", err)
+	}
+	if !borinPrivate {
+		t.Error("after Down, an entry holding a Player Profile is public")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE kg_node SET body = '', gm_private = false WHERE id = $1`, borinNode); err != nil {
+		t.Fatalf("clear the Profile: %v", err)
 	}
 	// Down deleted nothing, and fts_public is the pre-00065 vector again.
 	var afterDown int

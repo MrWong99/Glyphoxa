@@ -150,6 +150,14 @@ DROP TABLE IF EXISTS character_journal;
 -- The links are simply dropped with the column. A later Up does not stack
 -- duplicates either way: an entry left behind empty is adopted again by step 1.
 --
+-- A linked entry's body is its Player Profile, which only this schema keeps out
+-- of Agents' search and guest reads; the older binary would show it to both.
+-- So every linked entry that holds one becomes GM-private before the link
+-- goes: the player's text is kept but reaches only the GM. A later Up adopts
+-- only empty entries, so the GM links such a Character again in the Players
+-- panel.
+UPDATE kg_node SET gm_private = true WHERE character_id IS NOT NULL AND body <> '';
+--
 -- fts_public goes back to its 00042 definition; it must be dropped before
 -- character_id, which its expression reads.
 DROP INDEX IF EXISTS kg_node_fts_public_idx;

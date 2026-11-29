@@ -286,6 +286,10 @@ type activeSession struct {
 	// watch keeps reading until the row is gone even with no Stand-in left.
 	// Guarded by Manager.mu.
 	standInStale bool
+	// standInFailedReads counts the reconcile passes in a row that could not
+	// read the consent behind the live Stand-ins. At standInMaxFailedReads the
+	// pass withdraws them: consent fails closed. Guarded by Manager.mu.
+	standInFailedReads int
 	// rosterNames are the routing names (names and aliases) of the Agents the
 	// voice loop's Matcher holds, as the loop reported them when it loaded its
 	// roster ([wirenpc.Config.OnRosterLoaded]). nil until then. The roster is a
