@@ -58,9 +58,20 @@ type limits struct {
 	// of which goleveldb turns into fifteen times its bytes of bookkeeping.
 	// A real manifest is a few kilobytes: LevelDB starts a new one each time
 	// the database is opened.
-	database    int64
-	databaseLog int64
-	manifest    int64
+	//
+	// databaseEntries caps the entries of one directory by count: those of
+	// its logs plus those of its tables, every version and every tombstone.
+	// goleveldb replays a log into a memtable at some 150 bytes of heap an
+	// entry, and its iterators skip the hidden versions of a key inside one
+	// call, at up to 1.5 µs an entry; neither can be interrupted or paced
+	// from here, so 1.9 million minimal entries were 360 MiB or a second and
+	// a half. At the cap they are 30 MiB and a fifth of a second. A database
+	// at the 32 MiB cap of documents as small as a real world's shortest
+	// (260 bytes) holds 120,000.
+	database        int64
+	databaseLog     int64
+	manifest        int64
+	databaseEntries int
 	// decoded caps what the pruning decoder materializes over the whole Read,
 	// in its own cost estimate: it is what bounds the World.
 	decoded int64
@@ -75,17 +86,18 @@ type limits struct {
 
 func defaultLimits() limits {
 	return limits{
-		expanded:    MaxExpandedBytes,
-		entries:     MaxArchiveEntries,
-		directory:   2 << 20,
-		document:    MaxDocumentBytes,
-		database:    32 << 20,
-		databaseLog: 8 << 20,
-		manifest:    1 << 20,
-		decoded:     24 << 20,
-		subtree:     4096,
-		asset:       MaxAssetBytes,
-		assetWork:   256 << 20,
+		expanded:        MaxExpandedBytes,
+		entries:         MaxArchiveEntries,
+		directory:       2 << 20,
+		document:        MaxDocumentBytes,
+		database:        32 << 20,
+		databaseLog:     8 << 20,
+		manifest:        1 << 20,
+		databaseEntries: MaxDatabaseEntries,
+		decoded:         24 << 20,
+		subtree:         4096,
+		asset:           MaxAssetBytes,
+		assetWork:       256 << 20,
 	}
 }
 
@@ -108,6 +120,10 @@ type reader struct {
 	halt     error
 	unpolled int64
 	pacer    *gcPacer
+	// meter is the source of the archive being read, meters those of every
+	// archive of the Read. See meteredSource.
+	meter  *meteredSource
+	meters []*meteredSource
 
 	// left is what remains of lim.expanded.
 	left int64
@@ -306,6 +322,14 @@ func (r *reader) finish() (*World, error) {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	w.assets = r.assets
+	// The assets are inflated after the Read, through the same meters. The
+	// reader's poll is not theirs to call then (its pacer and its counters
+	// belong to the Read, and a lookup may come from another goroutine); the
+	// context still is, so an asset asked for after it ended is not there.
+	ctx := r.ctx
+	for _, m := range r.meters {
+		m.check = ctx.Err
+	}
 	return w, nil
 }
 

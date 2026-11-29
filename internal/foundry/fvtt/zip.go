@@ -57,6 +57,10 @@ func (r *reader) inflate(f *zip.File, maxBytes int64) ([]byte, bool, error) {
 	}
 	data, n, ok, err := inflateExact(f, r.step)
 	r.inflated += n
+	if err == nil && !ok {
+		// The source ended the read, not the entry: see meteredSource.
+		err = r.sourceErr()
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -103,6 +107,9 @@ func (r *reader) stream(f *zip.File) nedbSource {
 	return func() (io.Reader, func(), error) {
 		rc, err := f.Open()
 		if err != nil {
+			if stop := r.sourceErr(); stop != nil {
+				err = stop
+			}
 			return nil, nil, err
 		}
 		return &chargedReader{src: rc, r: r}, func() { _ = rc.Close() }, nil
@@ -158,16 +165,37 @@ func (r *reader) readZip(data []byte) error {
 	// With GODEBUG=zipinsecurepath=0 NewReader reports traversal names as an
 	// error but still returns the reader; the names are cleaned below either
 	// way.
-	zr, _ := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	//
+	// The archive is read through a meter, which is what bounds the work of
+	// inflating it by the compressed bytes consumed and lets the context end
+	// an entry that inflates to nothing for seconds.
+	meter := newMeteredSource(data, r.poll)
+	r.meter = meter
+	r.meters = append(r.meters, meter)
+	zr, _ := zip.NewReader(meter, int64(len(data)))
+	if err := r.sourceErr(); err != nil {
+		return err
+	}
 	if zr == nil {
 		// It opens like a zip and is none that can be read: whatever it
 		// holds is left out.
 		r.world.IgnoredFiles++
 		return nil
 	}
+	// Entries that share bytes are refused before one is inflated.
+	bomb := overlapping(zr.File)
+	if err := r.sourceErr(); err != nil {
+		return err
+	}
+	if bomb {
+		return ErrTooLarge
+	}
 	var entries []archiveEntry
 	names := map[string]struct{}{}
 	for _, f := range zr.File {
+		if err := r.poll(); err != nil {
+			return err
+		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
 			continue
 		}
@@ -269,13 +297,16 @@ func (r *reader) readZip(data []byte) error {
 		if !ok || underPacks(d+"/") {
 			continue
 		}
+		// Whether or not the directory opens: the file beside it is the
+		// collection as it was before the migration, with what the GM has
+		// hidden or deleted since. A database that cannot be read leaves the
+		// collection out; it does not bring the old one back.
+		converted[d+".db"] = true
 		read, err := r.readLevelDB(coll, databases[d])
 		if err != nil {
 			return err
 		}
-		if read {
-			converted[d+".db"] = true
-		} else {
+		if !read {
 			r.world.IgnoredFiles++
 		}
 		// The directory's files went with the database: up to lim.database
@@ -329,11 +360,23 @@ func (r *reader) readZip(data []byte) error {
 		default:
 			r.assets.addFile(e.lower, e.file)
 		}
-		if err := r.step(0); err != nil {
+		if err := r.poll(); err != nil {
 			return err
 		}
 	}
-	return nil
+	// A read the meter refused may have looked like a damaged entry to
+	// whoever asked for it.
+	return r.sourceErr()
+}
+
+// sourceErr is the error that ended the archive being read, if one did: the
+// context's, or ErrTooLarge once more compressed bytes were read than an
+// honest archive needs.
+func (r *reader) sourceErr() error {
+	if r.meter == nil {
+		return nil
+	}
+	return r.meter.err
 }
 
 // isLevelFile reports a name LevelDB gives the files of a database that hold

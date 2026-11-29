@@ -248,6 +248,7 @@ describe("FoundryImportDialog", () => {
     "foundry_ownership_missing",
     "foundry_yaml_skipped",
     "foundry_documents_dropped",
+    "foundry_notes_private",
   ];
 
   it("has a sentence for every notice code the server can send", async () => {
@@ -272,6 +273,18 @@ describe("FoundryImportDialog", () => {
       expect(text).not.toMatch(/foundry_/);
       expect(text).not.toMatch(/\{\w+\}/);
     }
+  });
+
+  it("says how many map notes came in GM-only because their journal entry or page is missing", async () => {
+    mockImport.mockResolvedValue({ ...summaryFixture, notices: [{ code: "foundry_notes_private", count: 1234 }] });
+    renderDialog();
+    pick(zip());
+    fireEvent.click(importButton());
+
+    const result = await screen.findByRole("dialog", { name: "Imported “Stormwreck Isle”" });
+    const notices = within(result).getByRole("list", { name: "Worth knowing" });
+    const [pins] = within(notices).getAllByRole("listitem").map((item) => item.textContent);
+    expect(pins).toMatch(/^Map notes that came in GM-only because .* is not in the import: 1,234\. Share those pins yourself/);
   });
 
   it("says why documents without ownership came in GM-only, and which choice changes that", async () => {
@@ -329,7 +342,7 @@ describe("FoundryImportDialog", () => {
     const [files, documents] = within(notices).getAllByRole("listitem").map((item) => item.textContent);
     expect(files).toMatch(/^Files that were not recognised and were ignored: 3\. .*copy that could be read, so check how it is shared\.$/);
     expect(documents).toMatch(
-      /^Documents in a database that were damaged or too large and were left out: 524,288\. .*copy that could be read, so check how it is shared\.$/,
+      /^Records in a database that were damaged or too large and could not be read: 524,288\. .*copy that could be read, which may be an older version, so check its text and how it is shared\.$/,
     );
   });
 

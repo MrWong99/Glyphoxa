@@ -225,7 +225,7 @@ func (r *reader) scanLevelDB(stor *memStorage, coll levelCollection, logBytes in
 		}
 		return r.step(size)
 	}
-	if err := checkLevelDB(stor, int(r.lim.document)+levelBlockSlack, spend, item); err != nil {
+	if err := checkLevelDB(stor, int(r.lim.document)+levelBlockSlack, r.lim.databaseEntries, spend, item); err != nil {
 		return err
 	}
 	if err := r.poll(); err != nil {

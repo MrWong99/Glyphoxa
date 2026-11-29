@@ -60,6 +60,8 @@ func TestPinToAHiddenPage(t *testing.T) {
 			"GM cellar door": true, "GM rumour spot": true, "GM sketch spot": true,
 			// Its entry is GM-private, and so is every Pin to it.
 			"GM hideout": true,
+			// The page may be one the import could not read: the GM's.
+			"A page that is not there": true,
 		}},
 		{foundry.VisibilityOpen, map[string]bool{}},
 	} {

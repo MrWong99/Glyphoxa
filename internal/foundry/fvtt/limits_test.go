@@ -78,7 +78,6 @@ func TestNeDBStreaming(t *testing.T) {
 		`{"_id":"c","name":"C1","content":"x"}`,
 		`{"_id":"c","$$deleted":true}`,
 		`{"_id":"c","name":"C2","content":"back"}`,
-		`{"_id":"d","name":"D","content":"` + strings.Repeat("x", 17<<10) + `"}`,
 		`{"_id":"e","name":"E1","content":"kept"}`,
 		// An invalid later line does not shadow the valid earlier one.
 		`{"_id":"e","name":"E2","content":`,
@@ -100,10 +99,10 @@ func TestNeDBStreaming(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("journals = %v, want %v", got, want)
 		}
-		// "not json at all", the array, the line over the cap and the cut
-		// line in the middle; not the cut line at the end.
-		if w.IgnoredFiles != 4 || w.DroppedDocuments != 4 {
-			t.Errorf("ignored = %d, dropped = %d, want 4 and 4", w.IgnoredFiles, w.DroppedDocuments)
+		// "not json at all", the array and the cut line in the middle; not
+		// the cut line at the end.
+		if w.IgnoredFiles != 3 || w.DroppedDocuments != 3 {
+			t.Errorf("ignored = %d, dropped = %d, want 3 and 3", w.IgnoredFiles, w.DroppedDocuments)
 		}
 	}
 	t.Run("loose", func(t *testing.T) {

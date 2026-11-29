@@ -300,7 +300,7 @@ var (
 		"foundry_scenes_skipped", "foundry_images_missing", "foundry_images_unsupported",
 		"foundry_images_over_budget", "foundry_pins_dropped", "foundry_pins_approximate",
 		"foundry_text_truncated", "foundry_module_content", "foundry_files_ignored", "foundry_links_dropped",
-		"foundry_ownership_missing", "foundry_yaml_skipped", "foundry_documents_dropped",
+		"foundry_ownership_missing", "foundry_yaml_skipped", "foundry_documents_dropped", "foundry_notes_private",
 	}
 )
 

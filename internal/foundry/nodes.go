@@ -278,9 +278,9 @@ func (c *converter) survey() {
 		d := c.newDraft(c.journalPrivate(j))
 		for k := range j.Pages {
 			// If two pages share an id, either being hidden hides the Note.
-			if p := &j.Pages[k]; c.pageHidden(p, d.private) {
-				c.hiddenPages[pageRef{j.ID, p.ID}] = true
-			}
+			p := &j.Pages[k]
+			ref := pageRef{j.ID, p.ID}
+			c.hiddenPages[ref] = c.hiddenPages[ref] || c.pageHidden(p, d.private)
 		}
 		c.sourceCut = false
 		jt := c.journalText(j, d, false)
@@ -355,7 +355,10 @@ func (c *converter) journalPrivate(j *fvtt.Journal) bool {
 // player it was made for. One user alone is its maker — a villain built on a
 // character sheet, or any NPC in a system that has only the one actor type —
 // and the default level decides, as for every other actor. A user's level
-// counts for nothing else: a GM's own entry cannot be told from a player's.
+// above the default counts for nothing else: a GM's own entry cannot be told
+// from a player's. A user's level below what makes the actor the players'
+// does count, for every actor: it makes the actor GM-private (see private),
+// unless it is a player character two users hold.
 //
 // An export that carries no ownership at all (Foundry's own "Export Data"
 // strips it) says nothing about who holds the sheet, so nobody is known to:
@@ -387,8 +390,13 @@ func (c *converter) scenePrivate(s *fvtt.Scene) bool {
 // pageHidden reports a page players may not read inside a journal they may:
 // it is kept from the body exactly like a secret block.
 func (c *converter) pageHidden(p *fvtt.Page, journalPrivate bool) bool {
-	return !c.open && !journalPrivate && p.Ownership.Known &&
-		p.Ownership.Default != fvtt.OwnershipInherit && p.Ownership.Default < fvtt.OwnershipObserver
+	if c.open || journalPrivate || !p.Ownership.Known {
+		return false
+	}
+	// A user the page lists below observer is a player it is hidden from,
+	// whatever its default: see private.
+	return (p.Ownership.Default != fvtt.OwnershipInherit && p.Ownership.Default < fvtt.OwnershipObserver) ||
+		userBelow(p.Ownership, fvtt.OwnershipObserver)
 }
 
 // pageSource picks the text of a page that is converted.

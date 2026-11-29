@@ -83,17 +83,27 @@ func TestNoteToJournalNobodyCounted(t *testing.T) {
 		// read: the journal was read, and the Pin points at its entry.
 		read    bool
 		dropped int
+		// refused: the reader refuses the upload whole (a database line over
+		// the size cap, since the seventh review: the line may be the newest
+		// state of a document whose older line would be read in its place).
+		refused bool
 	}{
-		"the journal read":               {world(file{name: "w/data/journal.db", data: []byte(public + gone(0))}), true, 0},
-		"a line over the size cap":       {world(file{name: "w/data/journal.db", data: []byte(public + gone(17<<20))}), false, 1},
-		"a database under another name":  {world(file{name: "w/data/journal.db", data: []byte(public)}, file{name: "w/data/journal-old.db", data: []byte(gone(0))}), false, 0},
-		"a compendium database":          {world(file{name: "w/data/journal.db", data: []byte(public)}, file{name: "w/packs/journal.db", data: []byte(gone(0))}), false, 0},
-		"a text file":                    {world(file{name: "w/data/journal.db", data: []byte(public)}, file{name: "w/vault.txt", data: []byte(gone(0))}), false, 0},
-		"a damaged zip beside the world": {append(world(file{name: "w/data/journal.db", data: []byte(public)}), bundle.Upload{Filename: "journal.zip", Data: damaged}), false, 0},
-		"not uploaded at all":            {world(file{name: "w/data/journal.db", data: []byte(public)}), false, 0},
+		"the journal read":               {world(file{name: "w/data/journal.db", data: []byte(public + gone(0))}), true, 0, false},
+		"a line over the size cap":       {world(file{name: "w/data/journal.db", data: []byte(public + gone(17<<20))}), false, 0, true},
+		"a database under another name":  {world(file{name: "w/data/journal.db", data: []byte(public)}, file{name: "w/data/journal-old.db", data: []byte(gone(0))}), false, 0, false},
+		"a compendium database":          {world(file{name: "w/data/journal.db", data: []byte(public)}, file{name: "w/packs/journal.db", data: []byte(gone(0))}), false, 0, false},
+		"a text file":                    {world(file{name: "w/data/journal.db", data: []byte(public)}, file{name: "w/vault.txt", data: []byte(gone(0))}), false, 0, false},
+		"a damaged zip beside the world": {append(world(file{name: "w/data/journal.db", data: []byte(public)}), bundle.Upload{Filename: "journal.zip", Data: damaged}), false, 0, false},
+		"not uploaded at all":            {world(file{name: "w/data/journal.db", data: []byte(public)}), false, 0, false},
 	} {
 		for _, vis := range []string{"foundry", "open"} {
 			b, notices, err := foundry.ConvertUpload(context.Background(), tc.uploads, map[string]string{"visibility": vis})
+			if tc.refused {
+				if !errors.Is(err, bundle.ErrTooLarge) || b != nil {
+					t.Errorf("%s (%s): err = %v, bundle = %v; want the upload refused as too large", name, vis, err, b != nil)
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatalf("%s (%s): %v", name, vis, err)
 			}

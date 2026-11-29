@@ -190,7 +190,7 @@ func smallLimits() limits {
 	return limits{
 		expanded: 64 << 10, entries: 50, directory: 16 << 10,
 		document: 16 << 10,
-		database: 256 << 10, databaseLog: 128 << 10, manifest: 64 << 10,
+		database: 256 << 10, databaseLog: 128 << 10, manifest: 64 << 10, databaseEntries: 200_000,
 		decoded: 256 << 10, subtree: 200,
 		asset: 8 << 10, assetWork: 64 << 10,
 	}

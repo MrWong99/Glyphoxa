@@ -344,6 +344,9 @@ func (l *lineReader) next() (line []byte, long bool, err error) {
 func (r *reader) nedbLines(open nedbSource, visit func(n int, line []byte, long bool) error) (bool, error) {
 	src, done, err := open()
 	if err != nil {
+		if r.fatal(err) {
+			return false, err
+		}
 		return false, nil
 	}
 	defer done()
@@ -401,10 +404,13 @@ func (r *reader) readNeDB(open nedbSource, k kind) (found, blank bool, err error
 			unread = false
 		}
 		if long {
-			// Foundry reads a line of any length; this is a document of the
-			// world that the import leaves out.
-			r.drop()
-			return nil
+			// Foundry reads a line of any length, and this one may be the
+			// last word on a document: the version that hides it, or the
+			// line that deletes it. Which document cannot be told without
+			// reading the line, so passing it over would let an older line
+			// of the same _id stand. The upload is refused instead, as it is
+			// for a LevelDB value over the same cap.
+			return ErrTooLarge
 		}
 		if line = trimJSON(line); len(line) == 0 {
 			return nil

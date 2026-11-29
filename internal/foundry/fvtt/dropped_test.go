@@ -61,15 +61,8 @@ func TestEveryDropIsCounted(t *testing.T) {
 		journals         int
 	}{
 		// NeDB lines.
-		{name: "a NeDB line over the document cap, beside a readable one",
-			files:   []File{{Name: "w.zip", Data: zipOf(t, scene, entry{"w/data/journal.db", []byte(public + "\n" + private(17<<10) + "\n")})}},
-			ignored: 1, dropped: 1, journals: 1},
-		{name: "a NeDB line over the document cap, the only line (the file counts too)",
-			files:   []File{{Name: "w.zip", Data: zipOf(t, scene, entry{"w/data/journal.db", []byte(private(17<<10) + "\n")})}},
-			ignored: 2, dropped: 1},
-		{name: "a NeDB line over the document cap, loose",
-			files:   []File{sceneFile, {Name: "journal.db", Data: []byte(public + "\n" + private(17<<10))}},
-			ignored: 1, dropped: 1, journals: 1},
+		// A NeDB line over the document cap is not a drop: it refuses the
+		// upload (TestOverlongNeDBLineRefusesTheUpload).
 		{name: "a NeDB line with an id that cannot be handed on",
 			files:   []File{{Name: "w.zip", Data: zipOf(t, scene, entry{"w/data/journal.db", []byte(public + "\n" + `{"_id":"\ud800","name":"Gone","content":"x","permission":{"default":0}}` + "\n")})}},
 			ignored: 1, dropped: 1, journals: 1},

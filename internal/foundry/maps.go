@@ -33,6 +33,9 @@ type placement struct {
 	// world, with Foundry's visibility kept (see place). (A Note whose entry
 	// is private is the GM's too; see pins.)
 	private bool
+	// orphan: private for the one reason that the journal, or the page, the
+	// Note names is not in the import. Counted for the GM (codeNotesPrivate).
+	orphan bool
 }
 
 // sceneMap is one scene on its way to becoming a Map.
@@ -190,6 +193,14 @@ func (c *converter) emitMaps(scenes []*sceneMap) []bundle.Map {
 		}
 		c.unowned(s.Ownership)
 		c.n.pinsDropped += sm.dropped
+		if !sm.private {
+			// On a Map that is the GM's anyway the Pin lost nothing.
+			for i := range sm.places {
+				if sm.places[i].orphan {
+					c.n.notesPrivate++
+				}
+			}
+		}
 		if len(m.Pins) > 0 && (s.Transformed || (s.GridType >= 2 && s.GridType <= 5)) {
 			// Hex grids pad the canvas by their own rule and a transformed
 			// background does not cover the scene rectangle; the Pins are
@@ -257,7 +268,17 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 			p.entry, key = n.EntryID, "entry\x00"+n.EntryID
 			// Foundry shows a Note to whoever may see what it links, and a
 			// Note that names a page links that page.
-			p.private = n.PageID != "" && c.hiddenPages[pageRef{n.EntryID, n.PageID}]
+			if n.PageID != "" {
+				// A page the journal does not hold was deleted, and Foundry
+				// then shows the Note to whoever may see the journal; or it
+				// is a hidden page the import could not read (a LevelDB
+				// value that is no JSON). As with a journal that is missing
+				// (below) the two cannot be told apart, so with Foundry's
+				// visibility kept the Note is the GM's.
+				hidden, known := c.hiddenPages[pageRef{n.EntryID, n.PageID}]
+				p.orphan = !known && !c.open
+				p.private = hidden || p.orphan
+			}
 		} else if p.label != "" {
 			key = "text\x00" + p.label
 			// A Note that names a journal the world does not hold. Foundry
@@ -275,6 +296,7 @@ func (c *converter) place(s *fvtt.Scene) (places []placement, dropped int) {
 			// GM-only, and the GM shares it by hand. Importing "open" keeps
 			// it public, like everything else.
 			p.private = n.EntryID != "" && !c.open
+			p.orphan = p.private
 		} else {
 			dropped++ // points at nothing that was imported and says nothing
 			continue

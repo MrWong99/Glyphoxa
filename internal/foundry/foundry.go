@@ -135,6 +135,10 @@ const (
 	// number is the upload's to choose, so they have a count of their own
 	// beside the files that were ignored.
 	codeDocumentsDropped = "foundry_documents_dropped"
+	// codeNotesPrivate is the notice that counts the Pins of Maps players
+	// may see which came in GM-private because the journal, or the page of
+	// it, that their Note names is not in the import; see place.
+	codeNotesPrivate = "foundry_notes_private"
 )
 
 // Convert maps a read Foundry world onto a Campaign Bundle.
@@ -625,9 +629,12 @@ type converter struct {
 	// journals and actors are the drafts the survey made, by Foundry id.
 	journals map[string]*draft
 	actors   map[string]*draft
-	// hiddenPages are the pages players may not read inside a journal they
-	// may (see pageHidden), whether or not they carry text. A Note that links
-	// one is as hidden as the page: its label and its position are the GM's.
+	// hiddenPages holds every page of every journal: true for the pages
+	// players may not read inside a journal they may (see pageHidden),
+	// whether or not they carry text, false for the others. A Note that links
+	// a hidden one is as hidden as the page: its label and its position are
+	// the GM's. A Note that names a page which is not here at all is the GM's
+	// too, with Foundry's visibility kept (see place).
 	hiddenPages map[pageRef]bool
 	// unrendered are the Markdown pages whose HTML held no text and that were
 	// read from their Markdown instead; see pageText.
@@ -881,11 +888,29 @@ func (c *converter) add(d *doc) {
 
 // private applies the visibility option: with Foundry's visibility kept, a
 // document is GM-private unless every player has at least the given level.
+//
+// Every player means the default and every user the document lists: a level
+// a user holds below atLeast ({"default":2,"<user>":0}) is one player Foundry
+// hides the document from, and Glyphoxa has no flag for "everybody but one",
+// so the document is the GM's. A user's level above the default shows it to
+// nobody else and changes nothing (the one exception is actorPrivate's).
 func (c *converter) private(o fvtt.Ownership, atLeast int) bool {
 	if c.open {
 		return false
 	}
-	return !o.Known || o.Default < atLeast
+	return !o.Known || o.Default < atLeast || userBelow(o, atLeast)
+}
+
+// userBelow reports an ownership that gives some user a level of their own
+// below atLeast. A user who inherits (OwnershipInherit) has the default and
+// is not below it.
+func userBelow(o fvtt.Ownership, atLeast int) bool {
+	for _, level := range o.Users {
+		if level != fvtt.OwnershipInherit && level < atLeast {
+			return true
+		}
+	}
+	return false
 }
 
 // foldName is the key a legacy by-name link is matched on.
@@ -907,6 +932,7 @@ type counts struct {
 	ownershipMissing             int
 	yamlSkipped                  int
 	documentsDropped             int
+	notesPrivate                 int
 }
 
 // unowned counts a document that was imported, or a scene that became a Map,
@@ -942,6 +968,7 @@ func (n *counts) notices() []bundle.Notice {
 		{Code: codeOwnershipMissing, Count: n.ownershipMissing},
 		{Code: codeYAMLSkipped, Count: n.yamlSkipped},
 		{Code: codeDocumentsDropped, Count: n.documentsDropped},
+		{Code: codeNotesPrivate, Count: n.notesPrivate},
 	}
 	var out []bundle.Notice
 	for _, notice := range all {

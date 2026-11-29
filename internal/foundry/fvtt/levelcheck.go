@@ -57,6 +57,18 @@ type levelCheck struct {
 	item func(size int) error
 	// block is where data blocks are decoded, one after another.
 	block []byte
+	// entries counts down the entries the database may still hold: those of
+	// its logs and, version by version and tombstones included, those of its
+	// tables' data blocks. See limits.databaseEntries.
+	entries int
+}
+
+// entry counts one entry of a log or of a data block.
+func (c *levelCheck) entry(size int) error {
+	if c.entries--; c.entries < 0 {
+		return ErrTooLarge
+	}
+	return c.item(size)
 }
 
 // checkLevelDB validates the live manifest and every table it references,
@@ -67,8 +79,14 @@ type levelCheck struct {
 // anything. goleveldb replays the logs when the database is opened and
 // iterates every version of every key, shadowed and deleted ones too, and
 // none of that work shows in the keys it then hands out.
-func checkLevelDB(stor *memStorage, maxBlock int, spend, item func(n int) error) error {
-	c := &levelCheck{maxBlock: maxBlock, spend: spend, item: item}
+//
+// More than maxEntries of them is ErrTooLarge: what an entry costs goleveldb
+// (a slot in the memtable that the log is replayed into, a step inside one
+// call of an iterator that skips hidden versions) is spent where this
+// package cannot look at its context or pace the collector, so their number
+// is bounded before the database is opened.
+func checkLevelDB(stor *memStorage, maxBlock, maxEntries int, spend, item func(n int) error) error {
+	c := &levelCheck{maxBlock: maxBlock, spend: spend, item: item, entries: maxEntries}
 	if c.spend == nil {
 		c.spend = func(int) error { return nil }
 	}
@@ -151,7 +169,7 @@ func (c *levelCheck) log(data []byte) error {
 			if !ok {
 				break
 			}
-			if err := c.item(size); err != nil {
+			if err := c.entry(size); err != nil {
 				return err
 			}
 			batch += size
@@ -395,7 +413,7 @@ func (c *levelCheck) table(table []byte) error {
 			}
 		}
 		return walkBlock(data, func(key int, value []byte) error {
-			return c.item(key + len(value))
+			return c.entry(key + len(value))
 		})
 	})
 }

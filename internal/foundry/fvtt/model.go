@@ -31,7 +31,12 @@ var (
 	// ErrTooLarge means the upload is more than one Read will take on: it
 	// inflates past [MaxExpandedBytes], holds more than [MaxArchiveEntries]
 	// files, carries a world database larger than a database is allowed to
-	// be, or its documents decode to more than the model may hold.
+	// be or with more than [MaxDatabaseEntries] entries, or its documents
+	// decode to more than the model may hold. It is also what refuses a NeDB
+	// line longer than [MaxDocumentBytes] (the line may be the one that
+	// hides or deletes a document, so it cannot be passed over), a zip in
+	// which two entries share compressed bytes, and a zip that takes more
+	// than four times its size in compressed bytes to read.
 	ErrTooLarge = errors.New("fvtt: export is too large")
 )
 
@@ -57,9 +62,15 @@ const (
 	// stored uncompressed inside another counts with it.
 	MaxArchiveEntries = 20_000
 	// MaxDocumentBytes caps one JSON document: a file, a line of a NeDB
-	// collection or a value of a LevelDB one. A larger document is skipped
-	// and counted in [World.IgnoredFiles].
+	// collection or a value of a LevelDB one. A larger file is skipped and
+	// counted in [World.IgnoredFiles]; a larger line or value fails the Read
+	// with [ErrTooLarge].
 	MaxDocumentBytes int64 = 16 << 20
+	// MaxDatabaseEntries caps the entries of one LevelDB directory: those of
+	// its write-ahead logs plus those of its tables, every stored version of
+	// a key and every deletion marker counted. A directory with more fails
+	// the Read with [ErrTooLarge] before it is opened.
+	MaxDatabaseEntries = 200_000
 	// MaxAssetBytes caps one asset returned by [World.Asset].
 	MaxAssetBytes int64 = 32 << 20
 )
@@ -179,8 +190,7 @@ type World struct {
 	// which were not read themselves. Each is counted in IgnoredFiles too.
 	// They are:
 	//
-	//   - a line of a NeDB file that is longer than [MaxDocumentBytes], that
-	//     is not a JSON object (except the last line of the file: an
+	//   - a line of a NeDB file that is not a JSON object (except the last line of the file: an
 	//     interrupted write leaves that, and Foundry drops it as well), or
 	//     whose _id cannot be handed on exactly (see the rules on ids
 	//     above);
@@ -230,6 +240,12 @@ type assetIndex interface {
 // srcs inflates each time. The World inflates 256 MiB in total over its
 // lifetime; past that, an asset that would have to be inflated again reports
 // false. Ask for each src once.
+//
+// An asset inside a zip is also inflated under the context its World was
+// read with ([ReadContext]) and under the zip's allowance of compressed
+// bytes (four times its size, shared with the Read): once that context has
+// ended or the allowance is spent, such an asset reports false. A World must
+// be used while the context it was read under is alive.
 func (w *World) Asset(src string) ([]byte, bool) {
 	if w == nil || w.assets == nil {
 		return nil, false

@@ -124,8 +124,9 @@ func slowUploads(t testing.TB) map[string]func() []File {
 		// A table whose every key has a block of its own: the index that
 		// checkLevelDB walks and goleveldb loads is as long as the data.
 		"leveldb of tiny blocks": func() []File {
-			// 21 MiB of table; the directory's cap leaves no room to scale.
-			return zipped(tinyBlockDB(t, "w/data/journal", 400_000/light))
+			// 10 MiB of table, just under the cap on a database's entries,
+			// which leaves no room to scale.
+			return zipped(tinyBlockDB(t, "w/data/journal", (MaxDatabaseEntries-10_000)/light))
 		},
 		"leveldb log": func() []File {
 			doc := map[string]any{"!journal!abc": obj{"_id": "abc", "name": "J", "pages": []any{}}}
@@ -344,7 +345,7 @@ func TestReaderPacesTheCollector(t *testing.T) {
 		"zip of many documents":  40,
 		"nedb of one id, zipped": 40,
 		"leveldb":                72,
-		// The table (21 MiB), its index twice (goleveldb's copy and the one
+		// The table (10 MiB), its index twice (goleveldb's copy and the one
 		// checkLevelDB walked) and the pace.
 		"leveldb of tiny blocks": 88,
 		"leveldb log":            48,

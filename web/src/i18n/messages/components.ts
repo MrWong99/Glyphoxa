@@ -187,8 +187,14 @@ export const en = {
     "YAML files are not read: {count}. Unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and import those files. An entry that is also in a file that was read came from that copy alone, so check how it is shared.",
   // Lines of a NeDB file or values of a LevelDB that are no JSON object or
   // are over the size one document may have (fvtt.World.DroppedDocuments).
+  // "Could not be read as stored", not "left out": the count includes
+  // records whose document was imported all the same, from another record.
   "components.foundryNoticeDocumentsDropped":
-    "Documents in a database that were damaged or too large and were left out: {count}. An entry that is also stored elsewhere in the upload was imported from the copy that could be read, so check how it is shared.",
+    "Records in a database that were damaged or too large and could not be read: {count}. An entry that is also stored elsewhere in the upload was imported from the copy that could be read, which may be an older version, so check its text and how it is shared.",
+  // Pins on maps players can see whose note names a journal entry, or a page
+  // of one, that is not in the import (internal/foundry, place).
+  "components.foundryNoticeNotesPrivate":
+    "Map notes that came in GM-only because the journal entry or page they point to is not in the import: {count}. Share those pins yourself if your players should see them.",
 
   // — PlayerBindForm (Character bind, #279) —
   "components.characterNameLabel": "Character name",
@@ -398,7 +404,9 @@ export const de: Record<keyof typeof en, string> = {
   "components.foundryNoticeYamlSkipped":
     "YAML-Dateien werden nicht gelesen: {count}. Entpacke das Kompendium noch einmal ohne die Option --yaml (JSON ist der Standard der Foundry-CLI) und importiere diese Dateien. Ein Eintrag, der auch in einer gelesenen Datei steht, stammt allein aus dieser Kopie. Prüfe deshalb, wie er freigegeben ist.",
   "components.foundryNoticeDocumentsDropped":
-    "Dokumente in einer Datenbank, die beschädigt oder zu groß waren und ausgelassen wurden: {count}. Ein Eintrag, der an anderer Stelle im Upload noch einmal gespeichert ist, wurde aus der lesbaren Kopie importiert. Prüfe deshalb, wie er freigegeben ist.",
+    "Datensätze in einer Datenbank, die beschädigt oder zu groß waren und nicht gelesen werden konnten: {count}. Ein Eintrag, der an anderer Stelle im Upload noch einmal gespeichert ist, wurde aus der lesbaren Kopie importiert, die eine ältere Fassung sein kann. Prüfe deshalb seinen Text und wie er freigegeben ist.",
+  "components.foundryNoticeNotesPrivate":
+    "Kartennotizen, die nur für GM importiert wurden, weil der Journaleintrag oder die Seite, auf die sie zeigen, nicht im Import enthalten ist: {count}. Gib diese Pins selbst frei, wenn deine Spieler sie sehen sollen.",
 
   // — PlayerBindForm —
   "components.characterNameLabel": "Charaktername",

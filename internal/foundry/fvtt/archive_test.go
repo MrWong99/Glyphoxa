@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -221,18 +222,52 @@ func TestWorldZipNeDB(t *testing.T) {
 	}
 }
 
-func TestCorruptLevelDBFallsBackToNeDB(t *testing.T) {
+// TestCorruptLevelDBDoesNotFallBackToNeDB: the NeDB file v11's migration
+// leaves beside a LevelDB directory is the collection as it was before, with
+// what the GM has hidden or deleted since. It is not read when the directory
+// does not open either: an unreadable database leaves its collection out.
+func TestCorruptLevelDBDoesNotFallBackToNeDB(t *testing.T) {
 	t.Parallel()
-	w := readZip(t,
-		entry{"w/data/journal/CURRENT", []byte("MANIFEST-000001\n")},
-		entry{"w/data/journal/MANIFEST-000001", []byte("not a manifest at all")},
-		entry{"w/data/journal.db", []byte(`{"_id":"j1","name":"Kept","content":"<p>x</p>"}` + "\n")},
-	)
-	if len(w.Journals) != 1 || w.Journals[0].Name != "Kept" {
-		t.Errorf("journals = %+v", w.Journals)
+	stale := entry{"w/data/journal.db", []byte(`{"_id":"j1","name":"Stale","content":"<p>old</p>","permission":{"default":2}}` + "\n")}
+	scene := entry{"w/data/scenes.db", []byte(`{"_id":"s1","name":"S","width":10,"height":10}` + "\n")}
+	whole := levelDB(t, "w/data/journal", true, map[string]any{
+		"!journal!j1": obj{"_id": "j1", "name": "Hidden", "pages": []any{}, "ownership": obj{"default": 0}},
+	})
+	cut := slices.Clone(whole)
+	tables := 0
+	for i, e := range cut {
+		if strings.HasSuffix(e.name, ".ldb") {
+			cut[i].data = e.data[:len(e.data)-7]
+			tables++
+		}
 	}
-	if w.IgnoredFiles != 1 {
-		t.Errorf("ignored = %d, want the unreadable database counted", w.IgnoredFiles)
+	if tables == 0 {
+		t.Fatal("the fixture has no table to damage")
+	}
+	for name, dir := range map[string][]entry{
+		"no manifest": {
+			{"w/data/journal/CURRENT", []byte("MANIFEST-000001\n")},
+			{"w/data/journal/MANIFEST-000001", []byte("not a manifest at all")},
+		},
+		"a cut table": cut,
+		// The directory is in upper case, the file beside it is not.
+		"another case": {
+			{"w/data/Journal/CURRENT", []byte("MANIFEST-000001\n")},
+			{"w/data/Journal/MANIFEST-000001", []byte("not a manifest at all")},
+		},
+	} {
+		w := readZip(t, append([]entry{stale, scene}, dir...)...)
+		if len(w.Journals) != 0 {
+			t.Errorf("%s: journals = %+v, want none: the stale file was read", name, w.Journals)
+		}
+		if len(w.Scenes) != 1 || w.IgnoredFiles != 1 {
+			t.Errorf("%s: %d scenes, ignored = %d, want the scene and the unreadable database counted", name, len(w.Scenes), w.IgnoredFiles)
+		}
+	}
+	// The control: the directory as it was written is read, and hides j1.
+	w := readZip(t, append([]entry{stale, scene}, whole...)...)
+	if len(w.Journals) != 1 || w.Journals[0].Name != "Hidden" || w.IgnoredFiles != 0 {
+		t.Errorf("intact: journals = %+v, ignored = %d", w.Journals, w.IgnoredFiles)
 	}
 }
 

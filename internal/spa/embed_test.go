@@ -12,9 +12,9 @@ import (
 // either quote style or unquoted — an html-minify pass (removeAttributeQuotes)
 // would otherwise emit src=/assets/index-abc.js and slip past a quote-only
 // pattern, silently retiring the check below. A regexp rather than an HTML
-// parser is deliberate: the input is machine-generated Vite output, and
-// golang.org/x/net (the only reasonable parser) is in neither go.mod nor
-// go.sum — a whole new module dependency to read two tags is a bad trade.
+// parser is deliberate: the input is machine-generated Vite output, and two
+// tags do not need golang.org/x/net/html (in go.mod since the Foundry import,
+// ADR-0066, where hostile HTML does need a real parser).
 //
 // Accepted residual: the unquoted alternative lets a match start inside another
 // attribute's value, so prose containing a literal "src=" (say in a <meta

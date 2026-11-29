@@ -141,7 +141,7 @@ func noSpend(int) error { return nil }
 
 // checkTable checks one table with nothing charged.
 func checkTable(table []byte, maxBlock int) error {
-	return (&levelCheck{maxBlock: maxBlock, spend: noSpend, item: noSpend}).table(table)
+	return (&levelCheck{maxBlock: maxBlock, spend: noSpend, item: noSpend, entries: 1 << 30}).table(table)
 }
 
 func TestTableCheck(t *testing.T) {
@@ -207,15 +207,15 @@ func TestCheckLevelDBTiesTableSizeToManifest(t *testing.T) {
 			{Type: storage.TypeTable, Num: 999}: []byte("an unreferenced table is never opened, so never checked"),
 		}}
 	}
-	if err := checkLevelDB(stor(len(table)), 1<<16, nil, nil); err != nil {
+	if err := checkLevelDB(stor(len(table)), 1<<16, 1<<30, nil, nil); err != nil {
 		t.Errorf("matching size refused: %v", err)
 	}
 	// goleveldb looks for the footer at the manifest's size; a size that is
 	// not the file's would aim it at bytes this check never looked at.
-	if err := checkLevelDB(stor(len(table)-10), 1<<16, nil, nil); !errors.Is(err, errLevelDB) {
+	if err := checkLevelDB(stor(len(table)-10), 1<<16, 1<<30, nil, nil); !errors.Is(err, errLevelDB) {
 		t.Errorf("size mismatch: err = %v, want a refusal", err)
 	}
-	if err := checkLevelDB(&memStorage{files: map[storage.FileDesc][]byte{}}, 1<<16, nil, nil); !errors.Is(err, errLevelDB) {
+	if err := checkLevelDB(&memStorage{files: map[storage.FileDesc][]byte{}}, 1<<16, 1<<30, nil, nil); !errors.Is(err, errLevelDB) {
 		t.Errorf("no manifest: err = %v, want a refusal", err)
 	}
 }
@@ -383,7 +383,7 @@ func TestCheckVisitsEveryItem(t *testing.T) {
 		}
 		table := tableOf(stored, typ, nil, nil)
 		var items []int
-		c := &levelCheck{maxBlock: 1 << 16, spend: noSpend, item: func(size int) error { items = append(items, size); return nil }}
+		c := &levelCheck{entries: 1 << 30, maxBlock: 1 << 16, spend: noSpend, item: func(size int) error { items = append(items, size); return nil }}
 		if err := c.table(table); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -423,7 +423,7 @@ func TestCheckVisitsEveryItem(t *testing.T) {
 		for i, log := range logs {
 			stor.files[storage.FileDesc{Type: storage.TypeJournal, Num: int64(10 + i)}] = log
 		}
-		if err := checkLevelDB(stor, 1<<16, nil, func(int) error { items++; return nil }); err != nil {
+		if err := checkLevelDB(stor, 1<<16, 1<<30, nil, func(int) error { items++; return nil }); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -453,7 +453,7 @@ func TestCheckVisitsEveryItem(t *testing.T) {
 	// what was read of the entries.
 	for i, want := range [][]int{{7, 2, 0, batchHeaderLen + 9, batchHeaderLen}, {12, batchHeaderLen + 12, 3, batchHeaderLen + 3, 5}} {
 		var sizes []int
-		c := &levelCheck{item: func(size int) error { sizes = append(sizes, size); return nil }}
+		c := &levelCheck{entries: 1 << 30, item: func(size int) error { sizes = append(sizes, size); return nil }}
 		if err := c.log(logs[i]); err != nil || !reflect.DeepEqual(sizes, want) {
 			t.Errorf("log %d: items = %v, err = %v, want %v", i, sizes, err, want)
 		}
