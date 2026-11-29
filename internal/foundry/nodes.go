@@ -357,8 +357,10 @@ func (c *converter) journalPrivate(j *fvtt.Journal) bool {
 // and the default level decides, as for every other actor. A user's level
 // above the default counts for nothing else: a GM's own entry cannot be told
 // from a player's. A user's level below what makes the actor the players'
-// does count, for every actor: it makes the actor GM-private (see private),
-// unless it is a player character two users hold.
+// does count, for every actor: it makes the actor GM-private (see private).
+// A player character two users hold is the one exception, and only when the
+// default already hides it: a user held below a default that shows it keeps
+// it private however many users hold it.
 //
 // An export that carries no ownership at all (Foundry's own "Export Data"
 // strips it) says nothing about who holds the sheet, so nobody is known to:
@@ -372,6 +374,13 @@ func (c *converter) actorPrivate(a *fvtt.Actor, typ string) bool {
 		return false
 	}
 	if typ != kgvocab.NodeTypeCharacter || !a.Ownership.Known {
+		return true
+	}
+	// A default that shows the sheet to every player, with one user held
+	// explicitly below it, is Foundry hiding the character from that one
+	// player. Two holders do not outweigh that: Glyphoxa has no flag for
+	// "everybody but one", so the character is the GM's.
+	if a.Ownership.Default >= fvtt.OwnershipLimited && userBelow(a.Ownership, fvtt.OwnershipLimited) {
 		return true
 	}
 	holders := 0

@@ -514,6 +514,13 @@ func TestActorVisibility(t *testing.T) {
 		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 2}}, false, false},
 		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipObserver}, false, false},
 		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipLimited}, false, false},
+		// A default that shows the sheet to every player, with one player
+		// held explicitly below it, hides the character from that player:
+		// two holders do not make it public then. Below a default that
+		// already hides it, an explicit 0 changes nothing.
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipObserver, Users: map[string]int{"gm": 3, "ann": 3, "bob": 0}}, false, true},
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipLimited, Users: map[string]int{"gm": 3, "ann": 3, "bob": 0}}, false, true},
+		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3, "ann": 3, "bob": 0}}, false, false},
 		// A villain built on a character sheet has its maker and no one
 		// else: systems with one actor type keep every NPC that way.
 		{"character", fvtt.Ownership{Known: true, Default: fvtt.OwnershipNone, Users: map[string]int{"gm": 3}}, false, true},

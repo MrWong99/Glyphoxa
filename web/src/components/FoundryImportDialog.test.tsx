@@ -47,6 +47,8 @@ const summaryFixture: FoundryImportSummary = {
   lines: 0,
   chunks: 0,
   droppedParticipantRefs: 0,
+  standInConsentsReset: 0,
+  droppedJournalEntries: 0,
   maps: 6,
   pins: 17,
   notices: [],

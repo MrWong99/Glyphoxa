@@ -41,7 +41,8 @@ func TestUserBelowThresholdIsPrivate(t *testing.T) {
 		// private: journal, page, scene and NPC, with Foundry's visibility.
 		private bool
 		// pc: the player character. Two users who hold its sheet make it
-		// the players' whatever else the ownership says (actorPrivate).
+		// the players' — unless a user is held explicitly below a default
+		// that shows it to every player (actorPrivate).
 		pc bool
 	}{
 		"no users":                    {nil, false, false},
@@ -50,7 +51,7 @@ func TestUserBelowThresholdIsPrivate(t *testing.T) {
 		"a user at the default":       {map[string]int{"gm": 3, "ann": 2}, false, false},
 		"a user at none":              {map[string]int{"gm": 3, "ann": 0}, true, true},
 		"only a user at none":         {map[string]int{"ann": 0}, true, true},
-		"two holders, a user at none": {map[string]int{"gm": 3, "bob": 3, "ann": 0}, true, false},
+		"two holders, a user at none": {map[string]int{"gm": 3, "bob": 3, "ann": 0}, true, true},
 	} {
 		// The page sits in a journal of its own that every player may read,
 		// so only the page's users decide about it.

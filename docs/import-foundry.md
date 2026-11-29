@@ -54,7 +54,8 @@ Things worth knowing about the default mode:
   no per-player visibility.
 - A map note whose journal is not part of the upload becomes GM-only.
 - A player character is public when it is shared with everyone or owned by at
-  least two users; otherwise open it up by hand.
+  least two users; otherwise open it up by hand. Hiding it from one player in
+  Foundry keeps it GM-only, however many users own it.
 
 Check the result before your next session: the summary lists what was skipped
 and why.

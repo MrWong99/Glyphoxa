@@ -77,7 +77,8 @@ The option `visibility` has two values.
   holder cannot be told from the GM's own entry). A per-user level below the
   threshold makes the document GM-private even when the default is above it:
   Glyphoxa has no per-player visibility, and the one player Foundry hid it from
-  could otherwise read it.
+  could otherwise read it. That holds for a player character too: two holders
+  make it public only while no user is held below a default that shows it.
 - `open`: every entry is public. Secret blocks and GM-only biography fields stay
   private in both modes.
 
