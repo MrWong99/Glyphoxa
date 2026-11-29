@@ -87,6 +87,8 @@ func (r ReplyStrategy) enabled() bool { return r.Whole != nil || r.Stream != nil
 //     [MuteCut] reactor beside [BargeIn], so muting the Agent that is SPEAKING
 //     cuts its turn. Outside a barge group there is no floor to cut, which is
 //     why the mute view lives here.
+//   - A [StandInCut] reactor is always bound on that floor: deactivating the
+//     Stand-in that is speaking cuts its turn (ADR-0066). It takes no view.
 //   - Gate is installed on the replier (a new turn is refused once the spend
 //     soft cap is crossed, #130) and shared with [WithDirectSpeech] (a /say
 //     opens a turn too). [WithClipReplay] deliberately bypasses it — a replay
@@ -339,6 +341,10 @@ func (c *Conversation) Register(ctx context.Context) (cancel func()) {
 			if c.barge.Mutes != nil {
 				reactors = append(reactors, NewMuteCut(c.floor))
 			}
+			// Stand-in cut (ADR-0066): deactivating the Stand-in that is speaking cuts
+			// its floor. Same slot as the mute cut; it needs no view — the event alone
+			// names the holder to cut — so it is bound whenever the floor exists.
+			reactors = append(reactors, NewStandInCut(c.floor))
 		}
 		reactors = append(reactors, replier)
 	}

@@ -251,6 +251,8 @@ func toProtoKnowledgeProposal(p storage.KnowledgeProposal) *managementv1.Knowled
 		AuthoringAgentId:   p.AuthoringAgentID.String(),
 		AuthoringAgentName: p.AuthoringAgentName,
 		CreatedAt:          timestamppb.New(p.CreatedAt),
+		// Set when the Session Journal filed it (ADR-0066): whose journal.
+		JournalCharacterName: p.JournalCharacterName,
 	}
 
 	var w tool.ProposedWrite

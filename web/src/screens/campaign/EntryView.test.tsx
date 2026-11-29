@@ -6,6 +6,10 @@ import { create } from "@bufbuild/protobuf";
 import {
   AgentSchema,
   CampaignService,
+  CharacterJournalEntrySchema,
+  DeleteCharacterJournalEntryResponseSchema,
+  GuestRight,
+  ListCharacterJournalResponseSchema,
   EdgeSchema,
   EdgeType,
   ListNodeAppearancesResponseSchema,
@@ -17,6 +21,7 @@ import {
 import type { Node } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
+import { AsGuest } from "@/test/guest";
 import { CampaignScreenProvider } from "./campaignContext";
 import { EntryView } from "./EntryView";
 
@@ -62,8 +67,18 @@ const EDGES = create(ListNodeEdgesResponseSchema, {
 
 function renderView(
   node: Node = BART,
-  opts: { edgesFail?: boolean; mentionsFail?: boolean; tags?: string[] } = {},
+  opts: { edgesFail?: boolean; mentionsFail?: boolean; tags?: string[]; guest?: GuestRight[] } = {},
 ) {
+  const journalCalls: string[] = [];
+  const journalDeletes: string[] = [];
+  let journal = [
+    create(CharacterJournalEntrySchema, {
+      id: "j-1",
+      wasAt: "On the pier at Saltmarsh",
+      wanted: "To find the smuggler",
+      lastDid: "Bribed the harbourmaster",
+    }),
+  ];
   const onEdit = vi.fn();
   const onClose = vi.fn();
   const onOpenNode = vi.fn();
@@ -82,12 +97,20 @@ function renderView(
         if (opts.mentionsFail && mentionCalls === 1) throw new ConnectError("search down", Code.Unavailable);
         return create(ListNodeAppearancesResponseSchema, { appearances: [] });
       },
+      listCharacterJournal: (req) => {
+        journalCalls.push(req.characterId);
+        return create(ListCharacterJournalResponseSchema, { entries: journal });
+      },
+      deleteCharacterJournalEntry: (req) => {
+        journalDeletes.push(req.id);
+        journal = journal.filter((j) => j.id !== req.id);
+        return create(DeleteCharacterJournalEntryResponseSchema, {});
+      },
     });
   });
   const queryClient = makeQueryClient();
   queryClient.setDefaultOptions({ queries: { retry: false } });
-  render(
-    <Providers transport={transport} queryClient={queryClient}>
+  const page = (
       <CampaignScreenProvider
         value={{
           campaign: undefined,
@@ -105,9 +128,13 @@ function renderView(
           onOpenNode={onOpenNode}
         />
       </CampaignScreenProvider>
+  );
+  render(
+    <Providers transport={transport} queryClient={queryClient}>
+      {opts.guest ? <AsGuest rights={opts.guest}>{page}</AsGuest> : page}
     </Providers>,
   );
-  return { onEdit, onClose, onOpenNode, openAgent };
+  return { onEdit, onClose, onOpenNode, openAgent, journalCalls, journalDeletes };
 }
 
 describe("EntryView", () => {
@@ -196,5 +223,65 @@ describe("EntryView", () => {
     expect(screen.getByText("This whole entry is GM-only. Your NPCs never see it.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Write it up" }));
     expect(onEdit).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ADR-0066: a Player Character's entry. Its text is the Player Profile — the
+// player's words, not the GM's — and the GM reads that Character's Session
+// Journal there.
+describe("EntryView: a player character's entry", () => {
+  const KIRA = create(NodeSchema, {
+    id: "kira",
+    nodeType: NodeType.CHARACTER,
+    name: "Kira",
+    body: "Speaks **softly**.",
+    characterId: "ch-1",
+  });
+
+  it("marks the entry and labels its text as the player's profile", () => {
+    renderView(KIRA);
+    const page = screen.getByTestId("entry-view");
+    expect(within(page).getByText("Player character")).toBeInTheDocument();
+    const profile = within(page).getByRole("region", { name: "Player profile — written by the player" });
+    // Still rendered, still read-only.
+    expect(within(profile).getByText("softly").tagName).toBe("STRONG");
+    expect(within(page).queryByRole("textbox")).toBeNull();
+  });
+
+  it("says so when the player has written nothing, instead of inviting the GM to write it", () => {
+    renderView(create(NodeSchema, { ...KIRA, body: "" }));
+    const profile = screen.getByRole("region", { name: "Player profile — written by the player" });
+    expect(profile).toHaveTextContent("The player has not written a profile yet.");
+    expect(screen.queryByRole("button", { name: "Write it up" })).toBeNull();
+  });
+
+  it("shows the GM that character's session journal, and deletes an entry after asking", async () => {
+    const { journalCalls, journalDeletes } = renderView(KIRA);
+    const journal = await screen.findByRole("region", { name: "Session journal" });
+    expect(journalCalls).toEqual(["ch-1"]);
+    expect(journal).toHaveTextContent(/Written automatically after each session/);
+    expect(journal).toHaveTextContent(/not part of the world's canon/);
+    expect(await within(journal).findByText("On the pier at Saltmarsh")).toBeInTheDocument();
+
+    fireEvent.click(within(journal).getByRole("button", { name: /Delete the journal entry/ }));
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete entry" }));
+    await waitFor(() => expect(journalDeletes).toEqual(["j-1"]));
+    await waitFor(() => expect(screen.queryByText("On the pier at Saltmarsh")).toBeNull());
+  });
+
+  it("keeps the journal from a guest: it is the GM's to read", async () => {
+    const { journalCalls } = renderView(KIRA, { guest: [GuestRight.WIKI_READ] });
+    expect(screen.getByText("Player character")).toBeInTheDocument();
+    await screen.findByText("Saltmarsh");
+    expect(screen.queryByRole("region", { name: "Session journal" })).toBeNull();
+    expect(journalCalls).toEqual([]);
+  });
+
+  it("an ordinary entry has neither the mark nor a journal", async () => {
+    const { journalCalls } = renderView();
+    expect(screen.queryByText("Player character")).toBeNull();
+    expect(screen.queryByRole("region", { name: /Player profile/ })).toBeNull();
+    await screen.findByText("Saltmarsh");
+    expect(journalCalls).toEqual([]);
   });
 });

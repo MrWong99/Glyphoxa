@@ -183,6 +183,7 @@ func (s *AuthServer) fillGuestWorkspaces(ctx context.Context, u storage.User, re
 			CampaignName: w.CampaignName,
 			TenantName:   w.TenantName,
 			Rights:       GuestRightsToProto(GuestRightsFromStrings(w.Rights)),
+			HasCharacter: w.HasCharacter,
 		}
 		resp.GuestWorkspaces = append(resp.GuestWorkspaces, pb)
 		if acting && w.CampaignID == scope.CampaignID {
@@ -191,6 +192,7 @@ func (s *AuthServer) fillGuestWorkspaces(ctx context.Context, u storage.User, re
 				CampaignName: pb.CampaignName,
 				TenantName:   pb.TenantName,
 				Rights:       GuestRightsToProto(scope.Rights.List()),
+				HasCharacter: pb.HasCharacter,
 			}
 		}
 	}
@@ -198,6 +200,8 @@ func (s *AuthServer) fillGuestWorkspaces(ctx context.Context, u storage.User, re
 		// The guest row vanished between the policy's resolution and the list
 		// read (a removal race), or no list store is wired. The request WAS
 		// authorized as this guest, so say so rather than render a GM shell.
+		// has_character stays false: nothing here knows it, and a guest whose
+		// row is gone has no "My character" to open anyway.
 		resp.Guest = &managementv1.GuestWorkspace{
 			CampaignId: scope.CampaignID.String(),
 			TenantName: resp.GetTenantName(),

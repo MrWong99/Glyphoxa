@@ -24,3 +24,14 @@ The only async worker today is `internal/embedworker` — a single-purpose in-pr
 ## Relationship to other ADRs
 
 ADR-0039 (replica modes the claim must be safe across), ADR-0043 (the "rows are the source of truth, sweep on boot" spirit), ADR-0048 (enrichment results land through the blob seam), ADR-0046 (enrichment spend is metered; see #311).
+
+## Amendment: job kind `journal.session` (2026-11-28, #527)
+
+ADR-0066 adds one kind on the runner as it stands. The session-end path only **enqueues** it (after the Appearance job, payload = the Voice Session id); the handler writes one Journal Entry per Player Character whose player spoke and files at most two Knowledge Proposals per Character.
+
+- **Consumed by the web/all tier only.** The handler is registered where the Appearance handler is; a standalone voice worker enqueues and never runs it. A deployment with voice workers and no web/all process accumulates `journal.session` rows.
+- **Idempotent per (Character, session).** A retried job skips a Character that already has an entry for that session, so a retry never pays for the same call twice or files the proposals again.
+- **Quiet ends are not failures.** An exhausted allowance (`billing.ErrAllowanceExhausted`) or a missing Platform Key entitlement ends the job with no entry and no retry. Every other error, a key-resolution failure included, is returned and retried under the runner's normal attempts.
+- **Not enqueued for a session that ended by crash or orphan reconcile** — only the normal loop exit schedules it.
+
+Job metrics come from the existing per-kind series; none was added.

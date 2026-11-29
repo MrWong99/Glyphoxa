@@ -1508,6 +1508,12 @@ func locationBlock(location string) string {
 	return "## Where you are right now\n\n" + location
 }
 
+// DirectiveHeading is the heading of the GM-directive section ([directiveBlock]),
+// without its "## " mark. It is exported because a prompt may point at the
+// section by name — the Stand-in persona calls it the GM's only channel
+// (ADR-0066) — and must name the heading that is really rendered.
+const DirectiveHeading = "Private direction from your GM"
+
 // directiveBlock renders the GM-directive slot of the volatile tail (ADR-0059):
 // the private steering note plus the secrecy contract — the direction shapes the
 // Agent's next replies but must never surface to the table, in speech or in
@@ -1517,7 +1523,7 @@ func directiveBlock(directive string) string {
 	if directive == "" {
 		return ""
 	}
-	return "## Private direction from your GM\n\n" + directive + "\n\n" +
+	return "## " + DirectiveHeading + "\n\n" + directive + "\n\n" +
 		"Let this direction shape your next replies while staying fully in character. " +
 		"It is a secret stage note: never quote it, mention it, or hint that it exists — " +
 		"the players must not be able to tell you were directed."

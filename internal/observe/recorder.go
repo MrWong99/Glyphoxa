@@ -59,7 +59,7 @@ func (o Outcome) IsFault() bool {
 }
 
 // AgentRole is the bounded role label substituted for the unbounded agent_id /
-// guild on every stage histogram (ADR-0032 §2.1). Exactly two values reach a
+// guild on every stage histogram (ADR-0032 §2.1). Exactly three values reach a
 // series; anything else collapses to the empty role and is treated as unknown.
 type AgentRole string
 
@@ -69,6 +69,10 @@ const (
 	// RoleCharacter is any Campaign Character NPC (Bart et al.) — a single
 	// bounded label value, never the per-NPC agent_id.
 	RoleCharacter AgentRole = "character"
+	// RoleStandIn is any Stand-in (ADR-0066): a Player Character voiced while its
+	// player is away. Not an Agent Role (CONTEXT.md), but its turns ride the same
+	// pipeline, so they get their own bounded label value.
+	RoleStandIn AgentRole = "standin"
 )
 
 // Provider is the bounded provider label on stage/provider-call metrics.

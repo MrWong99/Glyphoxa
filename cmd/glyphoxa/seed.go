@@ -149,7 +149,8 @@ func runSeedBundle(ctx context.Context, log *slog.Logger, path string) error {
 	}
 	log.Info("seed: imported campaign bundle",
 		"campaign", res.Name, "agents", res.Agents, "nodes", res.Nodes,
-		"edges", res.Edges, "characters", res.Characters)
+		"edges", res.Edges, "characters", res.Characters,
+		"character_nodes", res.CharacterNodes)
 	return nil
 }
 

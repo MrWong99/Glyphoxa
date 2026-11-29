@@ -73,6 +73,9 @@ func WithSessionID(e Event, sessionID string) Event {
 	case ConnectionStateChanged:
 		ev.SessionID = sessionID
 		return ev
+	case StandInChanged:
+		ev.SessionID = sessionID
+		return ev
 	default:
 		return e
 	}
@@ -121,6 +124,8 @@ func SessionIDOf(e Event) string {
 	case SpendCapReached:
 		return ev.SessionID
 	case ConnectionStateChanged:
+		return ev.SessionID
+	case StandInChanged:
 		return ev.SessionID
 	default:
 		return ""

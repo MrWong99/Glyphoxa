@@ -19,6 +19,7 @@ import { CampaignSettingsPanel } from "./CampaignSettingsPanel";
 import { CastPanel } from "./CastPanel";
 import { KnowledgePanel } from "./KnowledgePanel";
 import { MapsPanel } from "./MapsPanel";
+import { MyCharacterPanel } from "./MyCharacterPanel";
 import { OverviewPanel } from "./OverviewPanel";
 import { PlanningPanel } from "./PlanningPanel";
 import { stopExchangesOutside } from "./planningStream";
@@ -32,7 +33,7 @@ import "./campaignHost.css";
 
 // The views that read line by line (a queue of sentences, a form) sit on the
 // narrow page; the ones with a list and a detail pane take the wide one.
-const NARROW_VIEWS: ReadonlySet<CampaignView> = new Set(["proposals", "settings"]);
+const NARROW_VIEWS: ReadonlySet<CampaignView> = new Set(["proposals", "settings", "character"]);
 
 // The Campaign screen is a thin HOST (ADR-0063 amendment). It does four things
 // and nothing else:
@@ -49,7 +50,8 @@ const NARROW_VIEWS: ReadonlySet<CampaignView> = new Set(["proposals", "settings"
 //
 // Everything a view does lives in its own panel file (OverviewPanel, CastPanel,
 // KnowledgePanel, MapsPanel, PlayersPanel, ProposalsPanel, PlanningPanel,
-// SharingPanel, CampaignSettingsPanel). The host takes no callbacks from the route: it reaches
+// SharingPanel, CampaignSettingsPanel, and MyCharacterPanel — the one view that
+// is a Campaign Guest's alone, ADR-0066). The host takes no callbacks from the route: it reaches
 // navigation through useScreenNav(), so it — and every panel — stays router-free.
 
 // useCampaignEpoch counts Active Campaign CHANGES: it stays 0 while the first
@@ -214,6 +216,8 @@ function CampaignHost({ view }: { view: CampaignView }) {
           <ProposalsPanel />
         ) : view === "sharing" ? (
           <SharingPanel />
+        ) : view === "character" ? (
+          <MyCharacterPanel />
         ) : view === "planning" && guestCampaign ? (
           // A guest's campaign id comes with their Workspace: nothing to wait for.
           <PlanningPanel key={guestCampaign.id} campaignId={guestCampaign.id} />

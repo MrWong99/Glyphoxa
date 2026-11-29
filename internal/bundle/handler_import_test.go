@@ -334,6 +334,49 @@ func TestServeImport(t *testing.T) {
 			t.Errorf("dropped_participant_refs = %d, want 1 (ghost dropped)", payload.DroppedParticipantRefs)
 		}
 	})
+
+	// ADR-0066: consent never travels, and the response is where the GM learns
+	// it — a reset that is not reported is a Stand-in that silently will not
+	// start. The other v4 counters ride the same always-present shape.
+	t.Run("v4 counters: consent reset, character entries, journal", func(t *testing.T) {
+		base := time.Date(2026, 11, 20, 19, 0, 0, 0, time.UTC)
+		v4 := encodeBundle(t, &bundle.Bundle{
+			FormatVersion: bundle.FormatVersion,
+			Campaign: bundle.Campaign{
+				Name: "Stand-in Counters", System: "dnd5e", Language: "en",
+				Characters: []bundle.Character{
+					{Name: "Kira", DiscordUserID: "211111111111111111", StandInConsent: true},
+				},
+				History: &bundle.History{Sessions: []bundle.Session{{
+					ID: "s1", StartedAt: base, Status: "ended",
+					Journal: []bundle.JournalEntry{
+						{DiscordUserID: "211111111111111111", WasAt: "the vault", CreatedAt: base},
+						{DiscordUserID: "999", WasAt: "nobody's", CreatedAt: base},
+					},
+				}}},
+			},
+		})
+		body, ct := multipartBundle(t, v4)
+		rec := httptest.NewRecorder()
+		route.ServeHTTP(rec, authedImport(t, body, ct))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code=%d body=%q, want 200", rec.Code, rec.Body.String())
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode 200 body: %v", err)
+		}
+		for key, want := range map[string]float64{
+			"standin_consents_reset":  1,
+			"character_nodes":         1,
+			"journal_entries":         1,
+			"dropped_journal_entries": 1,
+		} {
+			if got, ok := payload[key]; !ok || got != want {
+				t.Errorf("%s = %v (present %v), want %v", key, got, ok, want)
+			}
+		}
+	})
 }
 
 // TestServeImportLargeUploadWithoutTempDir is #657: the production image is

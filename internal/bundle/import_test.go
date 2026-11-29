@@ -239,12 +239,17 @@ func TestImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListNodes: %v", err)
 	}
-	if len(nodes) != 2 {
-		t.Fatalf("node count = %d, want 2", len(nodes))
+	// 3, not 2: Frodo's wiki entry is created with the Character (ADR-0066),
+	// exported like any Node, and re-linked on import rather than minted again.
+	if len(nodes) != 3 || res.Nodes != 3 || res.CharacterNodes != 0 {
+		t.Fatalf("node count = %d (result %d, %d created for characters), want 3/3/0",
+			len(nodes), res.Nodes, res.CharacterNodes)
 	}
-	var npcNode, locNode storage.KGNode
+	var npcNode, locNode, pcNode storage.KGNode
 	for _, n := range nodes {
 		switch n.Type {
+		case storage.KGNodeCharacter:
+			pcNode = n
 		case storage.KGNodeNPC:
 			npcNode = n
 			if !n.AgentID.Valid || n.AgentID.UUID != dstBart.ID {
@@ -288,6 +293,10 @@ func TestImportRoundTrip(t *testing.T) {
 	if chars[0].Name != "Frodo" || chars[0].DiscordUserID != "123456789" ||
 		len(chars[0].Aliases) != 1 || chars[0].Aliases[0] != "Mr. Underhill" {
 		t.Fatalf("character not round-tripped: %+v", chars[0])
+	}
+	if pcNode.Name != "Frodo" || !chars[0].NodeID.Valid || chars[0].NodeID.UUID != pcNode.ID {
+		t.Errorf("Frodo's entry link = %v, want the imported 'character' node %s (%q)",
+			chars[0].NodeID, pcNode.ID, pcNode.Name)
 	}
 }
 

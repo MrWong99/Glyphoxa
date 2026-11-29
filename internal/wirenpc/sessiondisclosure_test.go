@@ -242,3 +242,16 @@ func TestSessionOnce_FiresUntilSuccess(t *testing.T) {
 	var nilOnce *sessionOnce
 	nilOnce.do(func() bool { t.Error("nil sessionOnce fired"); return true })
 }
+
+// TestTranscriptionDisclosure_NamesTheSessionJournal: the notice players see at
+// session start also tells them that notes on their characters are written
+// afterwards, and for whom (ADR-0066).
+func TestTranscriptionDisclosure_NamesTheSessionJournal(t *testing.T) {
+	const sentence = "After the session, short automatic notes on where each player character left off are written for the GM and that character's player."
+	if !strings.Contains(transcriptionDisclosureContent, sentence) {
+		t.Errorf("disclosure = %q, want the Session Journal sentence", transcriptionDisclosureContent)
+	}
+	if got := sessionDisclosureContent("https://glyphoxa.example/privacy", true); !strings.Contains(got, sentence) {
+		t.Errorf("combined disclosure = %q, want the Session Journal sentence", got)
+	}
+}

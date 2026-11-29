@@ -1720,7 +1720,12 @@
    the muted base while the transcript gives them their own colour. One shared
    npc+butler rule also painted every Character NPC in the Butler's gold, which
    is the one colour on this list that means a specific speaker. The muted base
-   above now only catches a kind we do not recognise. */
+   above now only catches a kind we do not recognise.
+
+   `standin` (ADR-0066) is the fifth: an AI voice speaking for an absent
+   player's Character. PARITY: session.css carries the same [data-kind="standin"]
+   rule for .gx-line__who — a kind added to one sheet must be added to the
+   other, or a Stand-in's line reads as "unknown" in one of the two places. */
 .gx-kg-appearances__who[data-kind="gm"] {
   color: var(--text-strong);
 }
@@ -1735,6 +1740,30 @@
 
 .gx-kg-appearances__who[data-kind="npc"] {
   color: var(--text-default);
+}
+
+/* A Stand-in speaks for a Player Character, so it wears the player's colour —
+   which is exactly why the name alone must not be all there is: the pill below
+   is what tells an AI's line from the player's own. */
+.gx-kg-appearances__who[data-kind="standin"] {
+  color: var(--rune);
+}
+
+/* The transcript's "Stand-in" pill, beside the name. PARITY: session.css
+   .gx-line__tag[data-kind="standin"] — dashed, because an AI speaking in a
+   player's place must never read as the player. */
+.gx-kg-appearances__tag {
+  margin-left: var(--spacing-xs);
+  padding: 1px 6px;
+  border: 1px dashed var(--rune);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-base);
+  font-size: var(--body-2xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--rune);
 }
 
 .gx-kg-appearances__text {
@@ -1784,3 +1813,140 @@
   gap: var(--spacing-xs);
 }
 
+
+/* ── Session Journal (ADR-0066) ─────────────────────────────────────────────
+ * Shown in two places: under a Player Character's wiki entry (the GM) and on
+ * "My character" (the player). Here, not in a panel's sheet, because the
+ * Campaign host loads this one for every view. */
+.gx-journal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+
+.gx-journal__title {
+  margin: 0;
+  font-family: var(--font-base);
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: var(--overline-tracking);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+/* "Automatic, not canon": a note about the list, not an alarm. */
+.gx-journal__banner {
+  margin: 0;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-left: 2px solid var(--border-strong);
+  background: var(--surface-inset);
+  font-size: var(--body-sm);
+  color: var(--text-muted);
+}
+
+.gx-journal__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gx-journal__entry {
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.gx-journal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.gx-journal__when {
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-muted);
+}
+
+.gx-journal__facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  margin: 0;
+}
+
+.gx-journal__row {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  gap: var(--spacing-sm);
+  font-size: var(--body-sm);
+}
+
+.gx-journal__row dt {
+  color: var(--text-muted);
+}
+
+.gx-journal__row dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── My character (ADR-0066): a guest's own Character ─────────────────────── */
+.gx-my-character {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-lg);
+  min-width: 0;
+}
+
+.gx-my-character__card {
+  padding: var(--spacing-lg);
+}
+
+.gx-my-character__consent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.gx-my-character__decline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-xs);
+}
+
+.gx-my-character__decline > p {
+  margin: 0;
+}
+
+.gx-my-character__explain {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-default);
+}
+
+.gx-my-character__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+/* The hint on the left, the character count pushed to the right edge. */
+.gx-my-character__profile-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+}
+
+.gx-my-character__count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

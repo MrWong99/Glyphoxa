@@ -247,9 +247,10 @@ func TestImportFake_TwiceMintsIndependentCampaigns(t *testing.T) {
 			t.Errorf("agent ref %q reused id %s across imports", ref, id)
 		}
 	}
-	if len(f.campaigns) != 2 || len(f.agents) != 6 || len(f.nodes) != 4 ||
+	// 6 nodes: each import brings its 2 and creates Frodo's entry (ADR-0066).
+	if len(f.campaigns) != 2 || len(f.agents) != 6 || len(f.nodes) != 6 ||
 		len(f.characters) != 2 || len(f.sessions) != 2 {
-		t.Errorf("fake holds %d/%d/%d/%d/%d campaigns/agents/nodes/characters/sessions, want 2/6/4/2/2",
+		t.Errorf("fake holds %d/%d/%d/%d/%d campaigns/agents/nodes/characters/sessions, want 2/6/6/2/2",
 			len(f.campaigns), len(f.agents), len(f.nodes), len(f.characters), len(f.sessions))
 	}
 }

@@ -8,6 +8,7 @@ import {
   ScrollText,
   Settings,
   Share2,
+  UserRound,
   ShieldCheck,
   SlidersHorizontal,
   Users,
@@ -93,8 +94,24 @@ export const CAMPAIGN_DESTINATIONS: readonly CampaignDestination[] = [
   { view: "settings", label: "shell.navCampaignSettings", lede: "shell.ledeCampaignSettings", icon: SlidersHorizontal },
 ];
 
+/**
+ * A Campaign Guest's own Character (ADR-0066). It is NOT in the GM's list — the
+ * GM edits every Character, their own included, in Players — and it is offered
+ * LAST, so a guest who is shared the wiki still lands on the wiki and only a
+ * guest with nothing but a bound Character lands here.
+ */
+export const MY_CHARACTER_DESTINATION: CampaignDestination = {
+  view: "character",
+  label: "character.tab",
+  lede: "character.lede",
+  guestLede: "character.lede",
+  icon: UserRound,
+  guestNeeds: "myCharacter",
+};
+
 export function campaignDestination(view: CampaignView): CampaignDestination {
-  // CAMPAIGN_DESTINATIONS covers every CampaignView (pinned by destinations.test.ts).
+  if (view === MY_CHARACTER_DESTINATION.view) return MY_CHARACTER_DESTINATION;
+  // With it, CAMPAIGN_DESTINATIONS covers every CampaignView (pinned by destinations.test.ts).
   return CAMPAIGN_DESTINATIONS.find((d) => d.view === view) ?? CAMPAIGN_DESTINATIONS[0];
 }
 
@@ -150,14 +167,16 @@ export const SCREEN_DESTINATIONS: readonly ScreenDestination[] = [
 export type DestinationViewer = {
   isPlatformAdmin?: boolean;
   /** Set while the session acts as a Campaign Guest. */
-  guest?: Pick<GuestWorkspace, "rights">;
+  guest?: Pick<GuestWorkspace, "rights" | "hasCharacter">;
 };
 
 /** The Campaign views this viewer is offered: all of them, or a guest's share. */
 export function campaignDestinationsFor(viewer: DestinationViewer | undefined): readonly CampaignDestination[] {
   if (!viewer?.guest) return CAMPAIGN_DESTINATIONS;
   const can = capabilitiesFor(viewer.guest);
-  return CAMPAIGN_DESTINATIONS.filter((d) => d.guestNeeds !== undefined && can[d.guestNeeds]);
+  return [...CAMPAIGN_DESTINATIONS, MY_CHARACTER_DESTINATION].filter(
+    (d) => d.guestNeeds !== undefined && can[d.guestNeeds],
+  );
 }
 
 /**

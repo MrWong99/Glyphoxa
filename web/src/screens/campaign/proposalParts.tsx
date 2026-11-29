@@ -41,6 +41,31 @@ function nodeTypeLabel(t: TFunc, nt: NodeType): string {
   return t(metaOf(nt).labelKey);
 }
 
+/**
+ * Who a suggestion is from. An Agent's own carries the Agent's name. One the
+ * Session Journal filed about a Player Character (ADR-0066) is stored under the
+ * Butler, but nobody at the table proposed it: it is named for the journal and
+ * the Character instead, so the GM can tell the two apart — and filter on it.
+ */
+export function proposalAuthor(p: KnowledgeProposal, t: TFunc): string {
+  return p.journalCharacterName !== ""
+    ? t("knowledge.journalProposalAuthor", { name: p.journalCharacterName })
+    : p.authoringAgentName;
+}
+
+/** JournalBadge marks a Session Journal suggestion as automatic; nothing otherwise. */
+export function JournalBadge({ proposal }: { proposal: KnowledgeProposal }) {
+  const { t } = useI18n();
+  if (proposal.journalCharacterName === "") return null;
+  return (
+    <span title={t("knowledge.journalAutoTip")}>
+      <Badge variant="neutral" size="sm">
+        {t("knowledge.journalAutoBadge")}
+      </Badge>
+    </span>
+  );
+}
+
 /** KindBadge labels the proposal's kind, or "Unreadable" when the write is unset. */
 export function KindBadge({ proposal }: { proposal: KnowledgeProposal }) {
   const { t } = useI18n();

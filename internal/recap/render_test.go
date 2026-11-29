@@ -14,6 +14,7 @@ func TestRenderLine(t *testing.T) {
 		want string
 	}{
 		{name: "with tag", line: storage.TranscriptLine{Who: "Bart", Tag: "npc", Text: "Well met."}, want: "Bart (npc): Well met.\n"},
+		{name: "stand-in keeps its pill", line: storage.TranscriptLine{Who: "Kira", Tag: "Stand-in", Kind: "standin", Text: "I check the door."}, want: "Kira (Stand-in): I check the door.\n"},
 		{name: "no tag omits parens", line: storage.TranscriptLine{Who: "GM", Tag: "", Text: "You enter the tavern."}, want: "GM: You enter the tavern.\n"},
 	}
 	for _, tt := range tests {

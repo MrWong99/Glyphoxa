@@ -489,6 +489,49 @@ If a Voice Session has no Highlights yet, the Highlights strip's empty state
 points the GM at the top-bar campaign menu → Campaign settings, where the
 **Rollover tape** toggle lives.
 
+## Player Profiles, Stand-ins and the Session Journal
+
+[ADR-0066](adr/0066-player-profiles-stand-ins-session-journal.md) adds three
+connected things: a **Player Profile** a player writes about their own
+Character, a **Session Journal** written automatically after each Voice Session,
+and a **Stand-in** — an AI voice the GM can switch on for an absent player's
+Character. The GM walkthrough is [quickstart-gm.md §4d and §5e](quickstart-gm.md).
+What an operator needs to know:
+
+- **Nothing to configure.** There is no environment variable, Helm value or
+  feature flag. Migration `00065` adds the schema and links every existing
+  Character to a wiki entry where that is unambiguous (it creates one, or adopts
+  an empty same-named `Character` entry; a Character whose name is already used
+  by another entry is left for the GM to link).
+- **It costs LLM calls outside a session.** The journal job makes one call per
+  bound Character whose player spoke, per ended Voice Session, on the Tenant's
+  LLM provider. It is metered on the Usage Ledger like every off-session call,
+  counts against the allowance and the hard cap, and is skipped without an error
+  when the allowance is spent or the Tenant may not use Platform Keys. It runs
+  for every such Character, **independent of Stand-in Consent**.
+- **Which process does what.** The journal job (`journal.session`) is consumed
+  only by the **`web`/`all`** job runner; a standalone `voice` worker only
+  enqueues it. A Stand-in itself lives on the process hosting the Voice Session.
+  Activation posts a notice in the session's channel first and is refused with
+  `standin_notice_failed` if that fails — the Bot needs permission to send
+  messages there. A process with no Discord client cannot post it and refuses
+  every activation it handles itself; in the split shape `web` relays to the
+  hosting `voice` worker instead (see the
+  [fleet rollout notes](devs/2026-07-20-voice-fleet-rollout.md)).
+- **A Stand-in's memory needs embeddings.** Recall of the scenes a player spoke
+  in uses the same Ollama embeddings as NPC memory (`GLYPHOXA_OLLAMA_URL`).
+  Without it a Stand-in still works, from the profile and the journal only.
+- **Slash Command.** `/standin` is registered per Guild with the other
+  commands, by the process that owns the Bot gateways.
+- **Campaign Bundles** are format v4. Stand-in Consent is never imported: an
+  import turns it off for every Character and the result reports
+  `standin_consents_reset`, alongside `character_nodes`, `journal_entries` and
+  `dropped_journal_entries`.
+- **Privacy text.** Stand-in processing and the automatic per-character notes
+  are personal-data processing your privacy policy has to describe. The
+  session-start notice in the channel already mentions the notes; the policy
+  text is yours to write before you offer the feature to players.
+
 ## Environment variable reference
 
 Every variable the shipped binary reads. See `.env.example` for a copy-paste
@@ -569,5 +612,6 @@ CPU-starved pod cannot meet, degrading recall to no-memory on timeout.
 - [ADR-0016](adr/0016-cookies-discord-only-oauth.md) — cookies + Discord-only OAuth.
 - [ADR-0004](adr/0004-byok-provider-key-matrix.md) — BYOK provider key matrix.
 - [ADR-0034](adr/0034-deployment-artifacts.md) — deployment artifacts (container/Helm).
+- [ADR-0066](adr/0066-player-profiles-stand-ins-session-journal.md) — Player Profiles, Stand-ins (`/standin`) and the Session Journal.
 - [deploy/k3s-proxmox.md](deploy/k3s-proxmox.md) — hosting Glyphoxa on a k3s cluster (Proxmox home lab, DynDNS + TLS); [deploy/saas-operations.md](deploy/saas-operations.md) — subscription Plans, platform keys, and the `glyphoxa billing` cost/revenue surface (ADR-0054).
 - [docs/agents/live-npc-run.md](agents/live-npc-run.md) — the `voice`-mode live NPC run guide.

@@ -36,6 +36,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
 	"github.com/MrWong99/Glyphoxa/internal/idleclose"
 	"github.com/MrWong99/Glyphoxa/internal/jobs"
+	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
@@ -54,6 +55,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/spa"
 	"github.com/MrWong99/Glyphoxa/internal/speaker"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
+	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/transcript"
@@ -543,13 +545,14 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 		})
 		go recaller.Warm(ctx)
 		context.AfterFunc(ctx, recaller.Close)
-		deps.Memory = recaller
+		// The Agents' recall and the Stand-ins' (ADR-0066), from the one recaller.
+		withMemoryRecall(&deps, recaller)
 	}
 
 	runner := func(rctx context.Context, c wirenpc.Config) error {
 		return wirenpc.RunFromDB(rctx, c, pool, cipher)
 	}
-	mgr := session.NewManager(store, runner, cfg, cipher, log, true, deps)
+	mgr := vd.newManager(store, runner, cfg, cipher, log, true, deps)
 
 	// The claim-plane session control (#491 review item 1): in WORKER mode
 	// /glyphoxa start and end must NOT drive the Manager directly — that would run a
@@ -568,20 +571,10 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// via the ButlerControl otherwise.
 	intentControl := session.NewIntentControl(store, log, voiceIntentControlConfig(os.Getenv))
 
-	// Register the full tenant command surface (start/end/search/mute/say/recap),
-	// then seed the standing clients so the commands appear with no session live.
-	reg.Register(
-		presence.UseCommand(store),
-		presence.StartCommand(store, intentControl),
-		presence.EndCommand(intentControl),
-		presence.SearchCommand(store, intentControl),
-		presence.RecapCommand(store, intentControl, recapEngine, session.NewButlerControl(mgr, intentControl)),
-		presence.MuteCommand(mgr, store, intentControl),
-		presence.MuteAllCommand(mgr, store, intentControl),
-		presence.SayCommand(mgr, store, intentControl),
-		presence.DirectCommand(mgr, store, intentControl),
-		presence.WhereCommand(mgr, store),
-	)
+	// Register the full tenant command surface (start/end/search/mute/say/recap/
+	// standin), then seed the standing clients so the commands appear with no
+	// session live.
+	reg.Register(voiceWorkerCommands(mgr, store, intentControl, recapEngine)...)
 	// Seed + reconcile the standing clients in the background (#642): Run ensures
 	// every Tenant at once, and an unreachable Discord must not hold up the claim
 	// loop below — a claimed session ensures its Tenant's client on demand.
@@ -647,6 +640,10 @@ type voiceDeps struct {
 	// builder does not have: the caller starts its single goroutine with
 	// `go vd.idleGuard.Run(ctx)` against the same ctx that scopes the process.
 	idleGuard *idleclose.Guard
+	// standInCampaigns is the Stand-in facts recaller's campaign lookup
+	// (ADR-0066), already inside deps.StandInFacts and still unbound: newManager
+	// points it at the Manager it builds.
+	standInCampaigns *standInCampaigns
 }
 
 // buildVoiceDeps assembles the Manager's shared persistence collaborators — the
@@ -714,6 +711,9 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 	warnIdleClosePolicy(idlePolicy, log)
 	idleGuard := idleclose.New(idlePolicy, log)
 
+	// Bound to the Manager once it exists (voiceDeps.newManager).
+	standInCampaigns := &standInCampaigns{}
+
 	deps := session.Deps{
 		Registry:   sessions,
 		Transcript: relay,
@@ -746,6 +746,15 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		// Index this session's mentions when it ends (#545). An enqueue, not the
 		// work — the matching runs on the job runner.
 		Appearances: appearanceIndexer{jobEnqueuer{store}},
+		// Write each player's Session Journal when the session ends (ADR-0066).
+		// An enqueue too: the model call runs on the web tier's job runner.
+		Journals: journalScheduler{jobEnqueuer{store}},
+		// The Stand-in track (ADR-0066): its storage, its channel notices and the
+		// facts a Stand-in speaks from. The notifier is a true nil without Discord
+		// clients, and the Manager then refuses to switch a Stand-in on.
+		StandIns:      standInStore{store},
+		StandInNotice: newStandInNotifier(clients),
+		StandInFacts:  standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
 		// Monthly plan-allowance gate (ADR-0055 gate (b)): store-backed only in
 		// `open` Admission Mode; nil (a no-op) in allowlist mode.
 		Allowance: allowanceForMode(admission, store),
@@ -783,7 +792,7 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 			return discordUserID != "" && gmID.IsGMInTenant(tenantID, discordUserID)
 		}
 	}
-	return voiceDeps{recapEngine: recapEngine, offSession: offSession, speakerResolver: speakerResolver, relay: relay, deps: deps, idleGuard: idleGuard}
+	return voiceDeps{recapEngine: recapEngine, offSession: offSession, speakerResolver: speakerResolver, relay: relay, deps: deps, idleGuard: idleGuard, standInCampaigns: standInCampaigns}
 }
 
 // drainVoiceWorker runs the -mode voice worker to SIGTERM and then tears it down in
@@ -1260,10 +1269,11 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		})
 		go recaller.Warm(ctx)
 		context.AfterFunc(ctx, recaller.Close)
-		deps.Memory = recaller
+		// The Agents' recall and the Stand-ins' (ADR-0066), from the one recaller.
+		withMemoryRecall(&deps, recaller)
 	}
 
-	mgr := session.NewManager(store, runner, cfg, cipher, log, withVoice, deps)
+	mgr := vd.newManager(store, runner, cfg, cipher, log, withVoice, deps)
 	// Mixed-deployment guard (#483 M3): -mode all must never share a database a
 	// split (-mode web + -mode voice) deployment is driving — the broad reconcile
 	// below would close live workers' rows and intent-less sessions would break
@@ -1305,36 +1315,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// bespoke and recap/import stay synchronous RPCs. With an empty registry the
 	// runner idles without touching the DB.
 	jobRunner := jobs.New(store, metrics, log, jobs.Config{})
-	// Session Highlights candidate purge (#308, ADR-0051/0049): the 7-day sweep of a
-	// session's still-candidate highlights. Idempotent + at-least-once — it drops
-	// each clip through the blob seam FIRST, then the rows. Registered in web AND all
-	// mode (the sweep needs only the DB + blob backend, not the voice loop).
-	jobRunner.Register(highlight.JobKindPurgeCandidates, highlight.PurgeHandler(store, blobStore, log))
-	// Session Highlight campaign-clip sweep (#308, ADR-0048/0049): drops a hard-deleted
-	// Campaign's clip blobs, enqueued in the delete's own transaction (idempotent).
-	jobRunner.Register(highlight.JobKindSweepCampaignClips, highlight.CampaignSweepHandler(blobStore, log))
-	// Session Highlight AI image enrichment (#311, ADR-0004 amendment/0049): a
-	// promoted Highlight gets a Gemini-generated scene that lands through the blob
-	// seam. The factory resolves the tenant's image BYOK key under the hybrid policy
-	// (ADR-0039): a saved key needs the cipher (else a loud error, never a silent
-	// env fallback), no row falls back to GEMINI_API_KEY, and neither present is
-	// ErrImageNotConfigured (the handler leaves the Highlight intact without media).
-	imageFactory := newImageFactory(store, cipher, keyEnt)
-	jobRunner.Register(highlight.JobKindEnrichImage, highlight.EnrichImageHandler(store, blobStore, imageFactory, offSession, metrics, log))
-	// Session Highlight sound enrichment (#312, ADR-0004 amendment/0049): the
-	// GM's opt-in "Add sound" action generates an ElevenLabs sting or Music
-	// track that attaches as a separate blob. The factory rides the tenant's
-	// tts Provider Config iff its provider is ElevenLabs — deliberately no new
-	// Component; anything else is highlight.ErrSoundNotConfigured (the handler
-	// leaves the Highlight intact without media).
-	soundFactory := newSoundFactory(store, cipher, keyEnt)
-	jobRunner.Register(highlight.JobKindEnrichSound, highlight.EnrichSoundHandler(store, blobStore, soundFactory, offSession, log))
-	// The Knowledge Graph appearance index (#545, ADR-0008 amendment): one pass per
-	// ended session, matching its committed Transcript Lines against the campaign's
-	// entry names. A job because the work is per-session and must never touch a
-	// voice turn; idempotent, so a retry writes nothing new.
-	jobRunner.Register(appearance.JobKindIndexSession,
-		appearance.IndexHandler(store, address.DefaultEncoders(), log))
+	registerWebJobHandlers(jobRunner, store, blobStore, cipher, keyEnt, offSession, metrics, assistEngine, log)
 	go jobRunner.Run(ctx)
 
 	// Boot-time retention backstop (#308, ADR-0051, the ReconcileOrphans/#184 spirit):
@@ -1369,40 +1350,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		// it resolves the Active Campaign through the SAME shared slash resolver
 		// (resolveActiveCampaign over the store + Manager), so it can never diverge
 		// from /glyphoxa start.
-		reg.Register(
-			presence.UseCommand(store),
-			presence.StartCommand(store, mgr),
-			presence.EndCommand(mgr),
-			presence.SearchCommand(store, mgr),
-			// /glyphoxa recap (#273): recaps the Active Campaign's latest ended Voice
-			// Session via the SAME shared slash resolver, delivered per the invoker's
-			// choice (voiced/public/ephemeral, #271). The Manager is the ButlerVoicer
-			// (#365): the now-voiced Butler (ADR-0009 #299) speaks a `voiced` recap via
-			// SpeakAsButler → SayAs, so it lands as a KindButler transcript line; with no
-			// live session OR a voiceless Butler a voiced request degrades to public text.
-			presence.RecapCommand(store, mgr, recapEngine, mgr),
-			// /glyphoxa mute <npc> + muteall (#211): the Manager is their SessionMuter
-			// and the mute view the live loop reads (NewManager wired cfg.Mutes = mgr).
-			// The nil PoolSession is deliberate: -mode all hosts every session in this
-			// one process, so the local Manager read is already the whole truth (#483).
-			presence.MuteCommand(mgr, store, nil),
-			presence.MuteAllCommand(mgr, store, nil),
-			// /say <text> as:<agent> (#295, ADR-0010): GM puppeteering. The Manager is the
-			// SayControl (its SayAs publishes SpeakRequested on the shared bus, which the
-			// live loop's DirectSpeech reactor renders in the NPC's Voice); store lists the
-			// voiced roster for the resolver + autocomplete.
-			presence.SayCommand(mgr, store, nil),
-			// /direct as:<agent> [note] [turns] (ADR-0059): the Regie track. The Manager
-			// is the DirectControl AND the directive recaller the Repliers pull from
-			// (NewManager wired cfg.Directives = mgr), so the note reaches exactly one
-			// Agent's Hot Context tail — steering, not the /say puppet takeover.
-			presence.DirectCommand(mgr, store, nil),
-			// /where map:<map> [at:<pin>] (#540, ADR-0060): the Party Marker's Discord
-			// half. The web Maps tab sets the same state by dragging, but a GM mid-scene
-			// is in Discord, not in a browser tab. GM-only and ephemeral — where the party
-			// is going next is the GM's information until they say it out loud.
-			presence.WhereCommand(mgr, store),
-		)
+		reg.Register(allModeCommands(mgr, store, recapEngine)...)
 		// Seed the per-tenant registry at boot (AC: the commands appear with no Voice
 		// Session), one standing client per distinct Bot token (#489, ADR-0039
 		// presence-before-request), then reconcile out-of-band changes (a raw DB
@@ -1520,6 +1468,123 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		clients.Close()
 	}
 	return err
+}
+
+// voiceWorkerCommands is the tenant command surface of a -mode voice worker.
+// start/end/search/recap go through intentControl (the claim plane); the live
+// controls drive the local Manager when this worker hosts the session and relay
+// through intentControl otherwise. It mirrors [allModeCommands] command for
+// command — a function of its own so a test can hold the two side by side.
+func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentControl *session.IntentControl, recapEngine *recap.Engine) []presence.Command {
+	return []presence.Command{
+		presence.UseCommand(store),
+		presence.StartCommand(store, intentControl),
+		presence.EndCommand(intentControl),
+		presence.SearchCommand(store, intentControl),
+		presence.RecapCommand(store, intentControl, recapEngine, session.NewButlerControl(mgr, intentControl)),
+		presence.MuteCommand(mgr, store, intentControl),
+		presence.MuteAllCommand(mgr, store, intentControl),
+		// An active Stand-in (ADR-0066) is a /say and /direct target; see
+		// allModeCommands.
+		presence.SayCommand(mgr, puppetTargets(store), intentControl),
+		presence.DirectCommand(mgr, puppetTargets(store), intentControl),
+		presence.WhereCommand(mgr, store),
+		presence.StandInCommand(mgr, store, intentControl),
+	}
+}
+
+// allModeCommands is the tenant command surface of the `all` Mode process, which
+// hosts every Voice Session itself: each command drives the in-process Manager
+// directly.
+func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *recap.Engine) []presence.Command {
+	return []presence.Command{
+		presence.UseCommand(store),
+		presence.StartCommand(store, mgr),
+		presence.EndCommand(mgr),
+		presence.SearchCommand(store, mgr),
+		// /glyphoxa recap (#273): recaps the Active Campaign's latest ended Voice
+		// Session via the SAME shared slash resolver, delivered per the invoker's
+		// choice (voiced/public/ephemeral, #271). The Manager is the ButlerVoicer
+		// (#365): the now-voiced Butler (ADR-0009 #299) speaks a `voiced` recap via
+		// SpeakAsButler → SayAs, so it lands as a KindButler transcript line; with no
+		// live session OR a voiceless Butler a voiced request degrades to public text.
+		presence.RecapCommand(store, mgr, recapEngine, mgr),
+		// /glyphoxa mute <npc> + muteall (#211): the Manager is their SessionMuter
+		// and the mute view the live loop reads (NewManager wired cfg.Mutes = mgr).
+		// The nil PoolSession is deliberate: -mode all hosts every session in this
+		// one process, so the local Manager read is already the whole truth (#483).
+		presence.MuteCommand(mgr, store, nil),
+		presence.MuteAllCommand(mgr, store, nil),
+		// /say <text> as:<agent> (#295, ADR-0010): GM puppeteering. The Manager is the
+		// SayControl (its SayAs publishes SpeakRequested on the shared bus, which the
+		// live loop's DirectSpeech reactor renders in the NPC's Voice); store lists the
+		// voiced roster for the resolver + autocomplete.
+		// An active Stand-in (ADR-0066) is a /say and /direct target for as long as it
+		// is live, so those two listers also read the session's Stand-ins. Mute stays
+		// on the plain roster: a Stand-in is switched off, not muted.
+		presence.SayCommand(mgr, puppetTargets(store), nil),
+		// /direct as:<agent> [note] [turns] (ADR-0059): the Regie track. The Manager
+		// is the DirectControl AND the directive recaller the Repliers pull from
+		// (NewManager wired cfg.Directives = mgr), so the note reaches exactly one
+		// Agent's Hot Context tail — steering, not the /say puppet takeover.
+		presence.DirectCommand(mgr, puppetTargets(store), nil),
+		// /where map:<map> [at:<pin>] (#540, ADR-0060): the Party Marker's Discord
+		// half. The web Maps tab sets the same state by dragging, but a GM mid-scene
+		// is in Discord, not in a browser tab. GM-only and ephemeral — where the party
+		// is going next is the GM's information until they say it out loud.
+		presence.WhereCommand(mgr, store),
+		// /standin character:<name> [off] (ADR-0066): the GM lets an AI Stand-in speak
+		// for an absent player's Character, or switches it off. The nil pool is the
+		// same statement as on mute: this process hosts every session.
+		presence.StandInCommand(mgr, store, nil),
+	}
+}
+
+// jobRegistrar is the registration half of the job runner, so a test can read
+// back which kinds the web tier handles.
+type jobRegistrar interface {
+	Register(kind string, h jobs.HandlerFunc)
+}
+
+// registerWebJobHandlers binds every production job kind to its handler. It
+// runs in web AND all Mode, never on a standalone voice worker: a worker only
+// enqueues.
+func registerWebJobHandlers(r jobRegistrar, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, metrics *observe.PrometheusRecorder, assistEngine *assist.Engine, log *slog.Logger) {
+	// Session Highlights candidate purge (#308, ADR-0051/0049): the 7-day sweep of a
+	// session's still-candidate highlights. Idempotent + at-least-once — it drops
+	// each clip through the blob seam FIRST, then the rows. Registered in web AND all
+	// mode (the sweep needs only the DB + blob backend, not the voice loop).
+	r.Register(highlight.JobKindPurgeCandidates, highlight.PurgeHandler(store, blobStore, log))
+	// Session Highlight campaign-clip sweep (#308, ADR-0048/0049): drops a hard-deleted
+	// Campaign's clip blobs, enqueued in the delete's own transaction (idempotent).
+	r.Register(highlight.JobKindSweepCampaignClips, highlight.CampaignSweepHandler(blobStore, log))
+	// Session Highlight AI image enrichment (#311, ADR-0004 amendment/0049): a
+	// promoted Highlight gets a Gemini-generated scene that lands through the blob
+	// seam. The factory resolves the tenant's image BYOK key under the hybrid policy
+	// (ADR-0039): a saved key needs the cipher (else a loud error, never a silent
+	// env fallback), no row falls back to GEMINI_API_KEY, and neither present is
+	// ErrImageNotConfigured (the handler leaves the Highlight intact without media).
+	imageFactory := newImageFactory(store, cipher, keyEnt)
+	r.Register(highlight.JobKindEnrichImage, highlight.EnrichImageHandler(store, blobStore, imageFactory, offSession, metrics, log))
+	// Session Highlight sound enrichment (#312, ADR-0004 amendment/0049): the
+	// GM's opt-in "Add sound" action generates an ElevenLabs sting or Music
+	// track that attaches as a separate blob. The factory rides the tenant's
+	// tts Provider Config iff its provider is ElevenLabs — deliberately no new
+	// Component; anything else is highlight.ErrSoundNotConfigured (the handler
+	// leaves the Highlight intact without media).
+	soundFactory := newSoundFactory(store, cipher, keyEnt)
+	r.Register(highlight.JobKindEnrichSound, highlight.EnrichSoundHandler(store, blobStore, soundFactory, offSession, log))
+	// The Knowledge Graph appearance index (#545, ADR-0008 amendment): one pass per
+	// ended session, matching its committed Transcript Lines against the campaign's
+	// entry names. A job because the work is per-session and must never touch a
+	// voice turn; idempotent, so a retry writes nothing new.
+	r.Register(appearance.JobKindIndexSession,
+		appearance.IndexHandler(store, address.DefaultEncoders(), log))
+	// The Session Journal (ADR-0066): one pass per ended session, writing each
+	// present player's Journal Entry from their own speech and filing what it
+	// learned as pending proposals. It makes a model call, so it borrows the assist
+	// Engine's key resolution and off-session metering.
+	r.Register(journal.JobKind, journal.Handler(journal.FromStorage(store), assistEngine, log))
 }
 
 // managementMounts wires the auth tier and the management Connect services into
@@ -1665,6 +1730,9 @@ type sessionControl interface {
 	Spend(tenantID uuid.UUID) spend.Status
 	IsCampaignLive(campaignID uuid.UUID) bool
 	ReplayHighlight(ctx context.Context, tenantID uuid.UUID, clipKey string) error
+	// SetStandIn switches a Character's Stand-in on or off in the Tenant's live
+	// session (ADR-0066) and returns the resulting active set.
+	SetStandIn(ctx context.Context, tenantID uuid.UUID, characterID string, active bool) ([]string, error)
 	// ActiveVoiceChannelID reports the channel the Tenant's LIVE session joined
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.

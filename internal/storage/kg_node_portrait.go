@@ -57,7 +57,7 @@ func (s *Store) SetNodePortrait(ctx context.Context, campaignID, nodeID uuid.UUI
 	var oldKey string
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
-		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &aspects, &oldKey,
+		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID, &aspects, &oldKey,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KGNode{}, "", ErrNotFound
@@ -145,6 +145,10 @@ func (s *Store) ListCampaignPortraitKeys(ctx context.Context, campaignID uuid.UU
 //
 // A gm_private Node yields ErrNotFound — a secret character has no public
 // depiction to generate. The GM can still upload a portrait for one by hand.
+//
+// A Character's entry comes back with its body blanked: that body is the Player
+// Profile (ADR-0066), which reaches no prompt but the Stand-in's own — an image
+// prompt sent to a provider included. Its name and public Aspects still seed.
 func (s *Store) PortraitSeedContext(ctx context.Context, campaignID, nodeID uuid.UUID) (KGNode, error) {
 	row := s.db.QueryRow(ctx,
 		`SELECT `+kgNodeColumnsAspects(true)+`
@@ -157,5 +161,6 @@ func (s *Store) PortraitSeedContext(ctx context.Context, campaignID, nodeID uuid
 	if err != nil {
 		return KGNode{}, fmt.Errorf("storage: portrait seed context %s: %w", nodeID, err)
 	}
+	node.blankPlayerProfile()
 	return node, nil
 }

@@ -25,7 +25,7 @@ import (
 // *storage.Store satisfies it structurally and tests fake it. It enumerates
 // EXACTLY the allowlisted reads (ADR-0053 §2): campaign, agents, per-agent
 // grants, KG nodes/edges, characters, and — only when history is requested —
-// voice sessions, transcript lines, and transcript chunks. The
+// voice sessions, transcript lines, transcript chunks and Journal Entries. The
 // secrets-exclusion property is visible ON this seam: there is no method that
 // could read provider_config, deployment_config, users, or auth sessions, so
 // no secret byte can reach a bundle through it. Never widen it with one.
@@ -41,6 +41,9 @@ import (
 // (started_at DESC, id DESC); ListTranscriptLines (seq — the ADR-0040 replay
 // order). ListTranscriptChunks with includeVectors=false returns Embedding ""
 // — Export always passes false (ADR-0053 §3, the destination re-embeds).
+// ListCampaignJournal (session started_at, created_at, id), all-empty rows
+// included. ListCharacters must project each Character's linked Node
+// (Character.NodeID) — the entry reference a v4 bundle carries.
 type ExportStore interface {
 	GetCampaign(ctx context.Context, id uuid.UUID) (storage.Campaign, error)
 	ListAgents(ctx context.Context, campaignID uuid.UUID) ([]storage.Agent, error)
@@ -63,6 +66,8 @@ type ExportStore interface {
 	// (seq — the append order the exchange loop wrote under).
 	ListPlanningThreads(ctx context.Context, campaignID uuid.UUID) ([]storage.PlanningThread, error)
 	ListPlanningMessages(ctx context.Context, campaignID, threadID uuid.UUID) ([]storage.PlanningMessage, error)
+	// The Session Journal (ADR-0066), read only when history is requested.
+	ListCampaignJournal(ctx context.Context, campaignID uuid.UUID) ([]storage.CharacterJournalEntry, error)
 	// ReadMapImage fetches a Map's bytes THROUGH THE BLOB SEAM (ADR-0048) — the
 	// one read on this interface that is not SQL. It is here rather than on a
 	// separate seam so the secrets-exclusion property stays visible in one place:
@@ -99,6 +104,15 @@ type ExportStore interface {
 //   - InsertTranscriptChunk never writes an embedding or embedding_model
 //     (ADR-0011): imported chunks are always the destination embedworker's
 //     backlog.
+//   - CreateCharacter settles the Character's wiki entry in the same call
+//     (ADR-0066): with NewCharacter.NodeID set it links EXACTLY that Node or
+//     fails with storage.ErrCharacterNodeUnlinkable; without one it creates a
+//     fresh entry, adopts the one empty same-named 'character' entry, or
+//     leaves the Character unlinked. It never writes Stand-in Consent.
+//     GetCharacter reports the resulting link in Character.NodeID.
+//   - RecordCharacterJournal stores CreatedAt verbatim when set and writes
+//     nothing (inserted=false) for a (Character, Voice Session) that already
+//     has an entry.
 type ImportStore interface {
 	CreateCampaign(ctx context.Context, c storage.NewCampaign) (uuid.UUID, error)
 	GetButler(ctx context.Context, campaignID uuid.UUID) (storage.Agent, error)
@@ -111,6 +125,8 @@ type ImportStore interface {
 	SetNodeAgent(ctx context.Context, campaignID, nodeID uuid.UUID, agentID uuid.NullUUID) (storage.KGNode, error)
 	CreateEdge(ctx context.Context, e storage.NewKGEdge) (storage.KGEdge, error)
 	CreateCharacter(ctx context.Context, c storage.NewCharacter) (uuid.UUID, error)
+	GetCharacter(ctx context.Context, campaignID, id uuid.UUID) (storage.Character, error)
+	RecordCharacterJournal(ctx context.Context, n storage.NewCharacterJournal, proposals []storage.JournalProposal) (inserted bool, err error)
 	ImportVoiceSession(ctx context.Context, v storage.VoiceSession) (uuid.UUID, error)
 	UpsertTranscriptLine(ctx context.Context, l storage.TranscriptLine) error
 	InsertTranscriptChunk(ctx context.Context, c storage.TranscriptChunk) (uuid.UUID, error)

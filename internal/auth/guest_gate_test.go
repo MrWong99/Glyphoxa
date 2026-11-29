@@ -110,6 +110,12 @@ var wantGuestProcedures = map[string][]auth.GuestRight{
 	"/glyphoxa.management.v1.CampaignService/GetActiveCampaign":      nil,
 	"/glyphoxa.management.v1.CampaignService/ListSupportedLanguages": nil,
 
+	// The player's own Character (ADR-0066): no right required.
+	"/glyphoxa.management.v1.CampaignService/GetMyCharacter":       nil,
+	"/glyphoxa.management.v1.CampaignService/UpdateMyCharacter":    nil,
+	"/glyphoxa.management.v1.CampaignService/SetMyStandInConsent":  nil,
+	"/glyphoxa.management.v1.CampaignService/DeleteMyJournalEntry": nil,
+
 	"/glyphoxa.management.v1.AdminService/GetAccessOverview":      nil,
 	"/glyphoxa.management.v1.AdminService/GrantAccess":            nil,
 	"/glyphoxa.management.v1.AdminService/RevokeAccess":           nil,
@@ -188,6 +194,29 @@ func TestGuestGate_TableIsPinned(t *testing.T) {
 		if strings.Contains(proc, "CampaignGuest") || strings.Contains(proc, "CampaignInvitation") ||
 			strings.HasSuffix(proc, "/ListCampaignAccess") {
 			t.Errorf("guest-management procedure %s is guest-reachable", proc)
+		}
+	}
+}
+
+// TestGuestGate_StandInProceduresAreGMOnly pins the GM's side of ADR-0066. A
+// guest may write their OWN Character through the four `My` procedures, but
+// never reach the ones that address a Character by id: those would let one
+// player give consent for, write the Profile of, or read the journal of another.
+func TestGuestGate_StandInProceduresAreGMOnly(t *testing.T) {
+	t.Parallel()
+	for _, proc := range []string{
+		"/glyphoxa.management.v1.CampaignService/SetCharacterStandIn",
+		"/glyphoxa.management.v1.CampaignService/SetCharacterProfile",
+		"/glyphoxa.management.v1.CampaignService/SetCharacterNode",
+		"/glyphoxa.management.v1.CampaignService/ListCharacterJournal",
+		"/glyphoxa.management.v1.CampaignService/DeleteCharacterJournalEntry",
+		"/glyphoxa.management.v1.SessionService/SetStandIn",
+	} {
+		if !auth.GMOnlyProcedure(proc) {
+			t.Errorf("%s is not classified GM-only", proc)
+		}
+		if posture := auth.GuestProcedurePosture(proc); posture.Reachable() || posture.Admits(auth.RightSet{}) {
+			t.Errorf("%s is guest-reachable", proc)
 		}
 	}
 }

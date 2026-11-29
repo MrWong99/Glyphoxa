@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -233,6 +234,10 @@ type activeSession struct {
 	// ActiveVoiceChannelID, so channel-scoped consumers (the Players panel member
 	// list) follow the session rather than the stored default.
 	channelID string
+	// sessionID is session.ID, fixed at Start. runLoop rewrites session when the
+	// row closes, so the Stand-in watch and ops — which run beside the loop — read
+	// the id from here.
+	sessionID uuid.UUID
 	session   storage.VoiceSession
 	endErr    error
 	cancel    context.CancelFunc
@@ -267,6 +272,35 @@ type activeSession struct {
 	// Manager.mu.
 	directives map[string]*directiveState
 
+	// standIns is the volatile, session-local set of active Stand-ins (ADR-0066),
+	// keyed by Character id — the Stand-in's id on the voice plane. Fresh-empty
+	// per Start and gone with the session; the voice_session_standin rows are its
+	// read model for other processes. Guarded by Manager.mu.
+	standIns map[string]wirenpc.StandIn
+	// standInDrops counts, per Character id, how often its Stand-in was taken out
+	// of standIns. A switch-on compares the count from when it was issued with the
+	// one it finds at its turn, so a drop that overtook it wins
+	// ([LiveSession.SetStandIn]). Guarded by Manager.mu.
+	standInDrops map[string]uint64
+	// standInStale records that a read-model row delete failed, so the reconcile
+	// watch keeps reading until the row is gone even with no Stand-in left.
+	// Guarded by Manager.mu.
+	standInStale bool
+	// standInFailedReads counts the reconcile passes in a row that could not
+	// read the consent behind the live Stand-ins. At standInMaxFailedReads the
+	// pass withdraws them: consent fails closed. Guarded by Manager.mu.
+	standInFailedReads int
+	// rosterNames are the routing names (names and aliases) of the Agents the
+	// voice loop's Matcher holds, as the loop reported them when it loaded its
+	// roster ([wirenpc.Config.OnRosterLoaded]). nil until then. The roster is a
+	// session-start snapshot, so these — not the Agent rows — are what a Stand-in's
+	// name must not collide with on the voice plane. Guarded by Manager.mu.
+	rosterNames []string
+	// stopStandInWatch ends the session's Stand-in watch (the STTFinal
+	// subscription and the reconcile ticker). Set in Start before the loop
+	// launches; runLoop calls it once the loop returns.
+	stopStandInWatch func()
+
 	// meter is the session's spend meter (#130, ADR-0046), non-nil only when the
 	// Tenant configured at least one cap at Start. It is the cfg.Gate and rides the
 	// teed StageMetrics, and backs Manager.Spend(). Dies with the session.
@@ -300,6 +334,23 @@ type activeSession struct {
 	// Ordered AFTER Manager.mu: an op takes pubMu, then Manager.mu for the set write,
 	// drops Manager.mu, publishes while still holding pubMu, then drops pubMu.
 	pubMu sync.Mutex
+
+	// standInMu serializes the SLOW work of THIS session's Stand-in ops — an
+	// activation holds it from its checks through the notice to the event; a
+	// deactivation and a reconcile pass across their row deletes and notices —
+	// so rows and notices never interleave. It is held across database and
+	// Discord round trips, which is why no roster drop waits for it — not the
+	// GM's, not the player's first word, not a withdrawal the reconcile pass
+	// found: that part runs under standInPubMu alone. Independent of pubMu
+	// (a notice post must not hold up a mute). Ordered BEFORE standInPubMu and
+	// Manager.mu.
+	standInMu sync.Mutex
+	// standInPubMu makes one Stand-in set write and its StandInChanged publish a
+	// single step (the pubMu pattern, #211), so two overlapping ops can never
+	// publish their events in the reverse order of their set writes. Held only
+	// across the in-process publish, never across I/O. Ordered AFTER standInMu
+	// and BEFORE Manager.mu.
+	standInPubMu sync.Mutex
 }
 
 // spendHardReason is the end_reason a hard-cap-ended session records: an 'ended'
@@ -329,6 +380,15 @@ type Manager struct {
 	clients    ClientSource        // resolves the Tenant's standing Discord client per session (#489); nil = base provider
 	// appearances enqueues the end-of-session KG appearance index (#545); nil off.
 	appearances AppearanceIndexer
+	// journals enqueues the end-of-session Session Journal (ADR-0066); nil off.
+	journals JournalScheduler
+	// standIns and standInNotice back the Stand-in track (ADR-0066). Either one
+	// nil refuses every activation: a Stand-in is never live without its notice.
+	standIns      StandInStore
+	standInNotice StandInNotifier
+	// standInReconcileEvery is how often a session re-reads its Stand-in rows;
+	// standInReconcileInterval in prod, shrunk in tests.
+	standInReconcileEvery time.Duration
 	// gmSpeakerForTenant overlays cfg.GMSpeaker per Start with the session's Tenant
 	// (#490); nil leaves the base deployment-wide gate.
 	gmSpeakerForTenant func(tenantID uuid.UUID, discordUserID string) bool
@@ -486,6 +546,21 @@ type Deps struct {
 	// check) leaves every session unenrolled and the voice loop untapped —
 	// byte-for-byte the pre-Idle-Close behaviour.
 	IdleGuard *idleclose.Guard
+	// StandIns is the storage behind the Stand-in track (ADR-0066), and
+	// StandInNotice posts its channel notices. Both are needed to switch a
+	// Stand-in on; with either nil every activation is refused
+	// ErrStandInNoticeFailed, because a Stand-in must never speak unannounced.
+	StandIns      StandInStore
+	StandInNotice StandInNotifier
+	// StandInMemory and StandInFacts are the Stand-in's recallers, wired onto the
+	// base voice config every session copies: memory scoped to the exchanges the
+	// Character's player took part in, and the Character's own profile and
+	// journal. nil leaves the Stand-in without that context.
+	StandInMemory func(discordUserID string) agent.MemoryRecaller
+	StandInFacts  agent.FactsRecaller
+	// Journals enqueues the Session Journal at session end (see
+	// [JournalScheduler]). nil writes no journal.
+	Journals JournalScheduler
 }
 
 // NewManager wraps the store, loop runner, base config and collaborator deps in
@@ -524,6 +599,10 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 		speakerNameForCampaign: deps.SpeakerNameForCampaign,
 		speakerTenants:         deps.SpeakerTenants,
 		idleGuard:              deps.IdleGuard,
+		journals:               deps.Journals,
+		standIns:               deps.StandIns,
+		standInNotice:          deps.StandInNotice,
+		standInReconcileEvery:  standInReconcileInterval,
 		log:                    log,
 		enabled:                enabled,
 		endTimeout:             endTimeout,
@@ -544,6 +623,11 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 	m.base.Facts = deps.Facts
 	m.base.Location = deps.Location
 	m.appearances = deps.Appearances
+	// The Manager IS the live Stand-in view (ADR-0066, the MuteView pattern): it
+	// owns the session-local set the roster is reconciled to.
+	m.base.StandIns = m
+	m.base.StandInMemory = deps.StandInMemory
+	m.base.StandInFacts = deps.StandInFacts
 	m.base.ToolDeps = deps.Tools
 	// cfg.Highlights is NO LONGER wired on the base config (#488): with N concurrent
 	// sessions the detector Sink must be per-session, so Start sets cfg.Highlights to
@@ -777,16 +861,19 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	}
 
 	as := &activeSession{
-		campaignID:  campaignID,
-		tenantID:    tenantID,
-		channelID:   channelID,
-		session:     vs,
-		cancel:      cancel,
-		done:        make(chan struct{}),
-		bus:         sessionBus,
-		stopForward: stopForward,
-		muted:       map[string]struct{}{},        // fresh: every new session starts all-unmuted (AC5)
-		directives:  map[string]*directiveState{}, // fresh: no directive survives a session boundary (ADR-0059)
+		campaignID:   campaignID,
+		tenantID:     tenantID,
+		channelID:    channelID,
+		sessionID:    vs.ID,
+		session:      vs,
+		cancel:       cancel,
+		done:         make(chan struct{}),
+		bus:          sessionBus,
+		stopForward:  stopForward,
+		muted:        map[string]struct{}{},        // fresh: every new session starts all-unmuted (AC5)
+		directives:   map[string]*directiveState{}, // fresh: no directive survives a session boundary (ADR-0059)
+		standIns:     map[string]wirenpc.StandIn{}, // fresh: a Stand-in lasts one session at most (ADR-0066)
+		standInDrops: map[string]uint64{},
 	}
 
 	// Idle Close (ADR-0061): enroll this session in the Voice Instance's watchdog
@@ -916,6 +1003,17 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	// no active session, no-op inside policyEnd, and latch the handle closed,
 	// exempting the session from every future check for the rest of its life.
 	as.idle.Activate()
+	// Watch the session's Stand-ins (ADR-0066): the player speaking, and the
+	// store withdrawing a row. Subscribed HERE, before the loop launches, so no
+	// transcript of the session can precede the watch; runLoop stops it.
+	as.stopStandInWatch = m.startStandInWatch(runCtx, as)
+	// Learn the names the loop's Matcher holds (ADR-0066 name rail): the loop
+	// loads its roster after this returns and reports it once.
+	cfg.OnRosterLoaded = func(names []string) {
+		m.mu.Lock()
+		as.rosterNames = slices.Clone(names)
+		m.mu.Unlock()
+	}
 	go m.runLoop(runCtx, as, cfg)
 	m.mu.Unlock()
 	return vs, nil
@@ -1035,6 +1133,7 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 
 	loopErr := m.run(ctx, cfg)
 	stopUsageFlush()
+	as.stopStandInWatch() // the Stand-in watch ends with the loop (ADR-0066)
 
 	// End the session's bridge and resolvability IMMEDIATELY — before the
 	// multi-second finalizers (transcript/highlight/chunk flush, CloseVoiceSession)
@@ -1080,7 +1179,8 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	//   1. flush the Usage Ledger          (billing; needs nothing from the others)
 	//   2. drain the transcript            (yields the terminal row's line_count)
 	//   3. write the terminal row
-	//   4. highlights, appearance index, chunk flush   (best-effort)
+	//   4. highlights, appearance index, session journal, stand-in rows,
+	//      chunk flush                     (best-effort)
 	//   5. flush the ledger again          (anything step 4 metered)
 	//
 	// The terminal row stays behind the transcript drain because one write carries
@@ -1168,6 +1268,29 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 			m.log.Warn("enqueue appearance index before end", "err", err, "voice_session", as.session.ID)
 		}
 		apCancel()
+	}
+
+	// Schedule the Session Journal (ADR-0066): where each player's Character left
+	// off. Like the appearance index it reads transcript_line, so it too comes
+	// after the transcript drain, and it too is only an enqueue with its own
+	// budget — best-effort, never a reason a session cannot end.
+	if m.journals != nil {
+		jCtx, jCancel := context.WithTimeout(base, m.endTimeout)
+		if err := m.journals.JournalSession(jCtx, as.session.ID); err != nil {
+			m.log.Warn("enqueue session journal before end", "err", err, "voice_session", as.session.ID)
+		}
+		jCancel()
+	}
+
+	// Empty the Stand-in read model (ADR-0066): the set died with the loop, and
+	// its rows must not claim a Stand-in in a session that is over. Best-effort —
+	// the rows are only ever read through a running session.
+	if m.standIns != nil {
+		siCtx, siCancel := context.WithTimeout(base, m.endTimeout)
+		if err := m.standIns.ClearSessionStandIns(siCtx, as.session.ID); err != nil {
+			m.log.Warn("clear stand-ins before end", "err", err, "voice_session", as.session.ID)
+		}
+		siCancel()
 	}
 
 	// Close the session's open Transcript Chunk (#104, ADR-0011): a lone trailing

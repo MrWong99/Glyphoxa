@@ -661,3 +661,47 @@ func TestStageSubscriberSpinelessTextDeliveredRecorded(t *testing.T) {
 		t.Fatalf("spine-less text_delivered outcomes = %+v, want one [text_delivered]", got)
 	}
 }
+
+// TestNormalizeRole pins the bounded agent_role mapping (ADR-0032 §2.1): the two
+// Agent Roles and the Stand-in role (ADR-0066) pass through, anything else
+// collapses to the empty role so no unbounded value reaches a series.
+func TestNormalizeRole(t *testing.T) {
+	cases := map[string]AgentRole{
+		voiceevent.AgentRoleButler:    RoleButler,
+		voiceevent.AgentRoleCharacter: RoleCharacter,
+		voiceevent.AgentRoleStandIn:   RoleStandIn,
+		"":                            "",
+		"Standin":                     "",
+		"npc":                         "",
+	}
+	for in, want := range cases {
+		if got := normalizeRole(in); got != want {
+			t.Errorf("normalizeRole(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestStageSubscriberStandInRoleLabel pins that a Stand-in turn lands on the
+// headline histogram under agent_role="standin" (ADR-0066) — its own bounded
+// label value, not folded into "character" and not dropped to the empty role.
+func TestStageSubscriberStandInRoleLabel(t *testing.T) {
+	rec := NewPrometheusRecorder()
+	bus := voiceevent.NewBus()
+	NewStageSubscriber(rec).Subscribe(bus)
+
+	bus.Publish(voiceevent.STTFinal{At: base, TurnID: "T", SpeechEndAt: base})
+	bus.Publish(voiceevent.AddressRouted{At: base.Add(40 * time.Millisecond), TurnID: "T", Target: voiceevent.AddressTarget{AgentRole: voiceevent.AgentRoleStandIn}})
+	bus.Publish(voiceevent.TTSInvoked{At: base.Add(900 * time.Millisecond), TurnID: "T"})
+	bus.Publish(voiceevent.FirstAudio{At: base.Add(1100 * time.Millisecond), TurnID: "T"})
+	bus.Publish(voiceevent.FirstOpus{At: base.Add(1200 * time.Millisecond), TurnID: "T"})
+
+	out := scrape(t, rec)
+	if want := `glyphoxa_voice_response_latency_seconds_count{agent_role="standin"} 1`; !strings.Contains(out, want) {
+		t.Errorf("scrape missing %q\n%s", want, filterGlyphoxa(out))
+	}
+	for _, leak := range []string{`agent_role="character"`, `agent_role=""`} {
+		if strings.Contains(out, "glyphoxa_voice_response_latency_seconds_count{"+leak) {
+			t.Errorf("stand-in turn leaked onto %s\n%s", leak, filterGlyphoxa(out))
+		}
+	}
+}

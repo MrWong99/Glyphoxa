@@ -4,6 +4,7 @@ import { en } from "@/i18n";
 import { CAMPAIGN_VIEWS } from "@/screens/campaign/views";
 import {
   CAMPAIGN_DESTINATIONS,
+  MY_CHARACTER_DESTINATION,
   SCREEN_DESTINATIONS,
   campaignDestination,
   screenDestination,
@@ -16,7 +17,8 @@ import { SCREENS } from "./screenNav";
 // destination, it would be routable but unreachable — these pin the two in step.
 describe("destinations", () => {
   it("has exactly one destination per campaign view, in the views' order", () => {
-    expect(CAMPAIGN_DESTINATIONS.map((d) => d.view)).toEqual([...CAMPAIGN_VIEWS]);
+    // The GM's views, then the one view that is a guest's alone (ADR-0066).
+    expect([...CAMPAIGN_DESTINATIONS, MY_CHARACTER_DESTINATION].map((d) => d.view)).toEqual([...CAMPAIGN_VIEWS]);
     for (const view of CAMPAIGN_VIEWS) expect(campaignDestination(view).view).toBe(view);
   });
 
@@ -46,11 +48,13 @@ describe("destinations", () => {
   });
 
   it("gives every destination a label that reads as a name, and every view a lede", () => {
-    const labels = [...CAMPAIGN_DESTINATIONS, ...SCREEN_DESTINATIONS].map((d) => en[d.label]);
+    const labels = [...CAMPAIGN_DESTINATIONS, MY_CHARACTER_DESTINATION, ...SCREEN_DESTINATIONS].map(
+      (d) => en[d.label],
+    );
     for (const label of labels) expect(label).toMatch(/\S/);
     // No two destinations share a name — "Settings" (the campaign's) and
     // "Setup" (the Tenant's) are distinct on purpose.
     expect(new Set(labels).size).toBe(labels.length);
-    for (const d of CAMPAIGN_DESTINATIONS) expect(en[d.lede]).toMatch(/\.$/);
+    for (const d of [...CAMPAIGN_DESTINATIONS, MY_CHARACTER_DESTINATION]) expect(en[d.lede]).toMatch(/\.$/);
   });
 });

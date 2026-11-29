@@ -422,6 +422,15 @@ export const en = {
   "knowledge.mergeTagsBody":
     "Every entry tagged “{from}” will carry “{into}” instead, and “{from}” disappears. This can't be undone.",
   "knowledge.mergeTagsConfirm": "Merge tags",
+  // ── Player characters, profiles and the journal (ADR-0066) ────────────────
+  "knowledge.playerCharacterBadge": "Player character",
+  "knowledge.playerProfileLabel": "Player profile — written by the player",
+  "knowledge.playerProfileEmpty": "The player has not written a profile yet.",
+  "knowledge.playerProfileEditorHint": "This is the player's own text. It can't be edited here; the player changes it under My character.",
+  "knowledge.playerEntryGuestHint": "This is a player character's entry: only the GM can rename, hide or delete it.",
+  "knowledge.journalProposalAuthor": "Session journal · {name}",
+  "knowledge.journalAutoBadge": "auto",
+  "knowledge.journalAutoTip": "Suggested automatically after a session, from what this character's player said. Nobody at the table proposed it.",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -830,4 +839,13 @@ export const de: Record<keyof typeof en, string> = {
   "knowledge.mergeTagsBody":
     "Jeder Eintrag mit „{from}“ trägt danach „{into}“, und „{from}“ verschwindet. Das lässt sich nicht rückgängig machen.",
   "knowledge.mergeTagsConfirm": "Tags zusammenführen",
+  // ── Player characters, profiles and the journal (ADR-0066) ────────────────
+  "knowledge.playerCharacterBadge": "Spielercharakter",
+  "knowledge.playerProfileLabel": "Spielerprofil – von der Spielerin oder dem Spieler geschrieben",
+  "knowledge.playerProfileEmpty": "Die Person hat noch kein Profil geschrieben.",
+  "knowledge.playerProfileEditorHint": "Das ist der eigene Text der Person. Er lässt sich hier nicht bearbeiten; die Person ändert ihn unter „Mein Charakter“.",
+  "knowledge.playerEntryGuestHint": "Das ist der Eintrag eines Spielercharakters: Nur die Spielleitung kann ihn umbenennen, verbergen oder löschen.",
+  "knowledge.journalProposalAuthor": "Sitzungsjournal · {name}",
+  "knowledge.journalAutoBadge": "auto",
+  "knowledge.journalAutoTip": "Nach einer Sitzung automatisch vorgeschlagen – aus dem, was die Spielerin oder der Spieler dieses Charakters gesagt hat. Niemand am Tisch hat es vorgeschlagen.",
 };

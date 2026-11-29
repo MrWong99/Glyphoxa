@@ -12,6 +12,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/search"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/transcript"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 )
 
@@ -67,6 +68,27 @@ func stamp(t time.Time) string {
 	return t.UTC().Format("2006-01-02")
 }
 
+// standInMarkNote is the sentence both transcript-reading tools carry in their
+// description, so the model knows what the mark on a speaker means.
+const standInMarkNote = ` A speaker marked "(stand-in)" was an AI stand-in voicing an absent player's ` +
+	`character, not the player: never report such a line as the player's own words or decision.`
+
+// speakerLabel renders who said a transcript line. A Stand-in's Line is stored
+// under the Character's bare name (ADR-0066) and only its kind says an AI spoke
+// it, so the kind becomes the same "(stand-in)" mark a Transcript Chunk carries
+// ([storage.StandInChunkMark]). "" for a hit without a speaker — a semantic
+// chunk, whose text names its speakers (and marks its Stand-ins) inline.
+func speakerLabel(who, kind string) string {
+	who = strings.TrimSpace(who)
+	if who == "" {
+		return ""
+	}
+	if kind == string(transcript.KindStandIn) {
+		return who + storage.StandInChunkMark
+	}
+	return who + ": "
+}
+
 // --- search_transcripts -----------------------------------------------------
 
 // transcriptSearcher is the #591 engine surface the tool needs; *search.Engine
@@ -85,7 +107,7 @@ func (searchTranscriptsTool) Name() string { return "search_transcripts" }
 func (searchTranscriptsTool) Description() string {
 	return "Search everything said in this campaign's past voice sessions. " +
 		"Returns matching transcript passages with speaker and date. " +
-		"Use it to check what actually happened before answering from memory."
+		"Use it to check what actually happened before answering from memory." + standInMarkNote
 }
 
 func (searchTranscriptsTool) InputSchema() json.RawMessage {
@@ -125,7 +147,7 @@ func (t searchTranscriptsTool) Execute(ctx context.Context, args json.RawMessage
 	}
 	var b strings.Builder
 	for _, h := range res.Hits {
-		line := fmt.Sprintf("- [%s] %s: %s\n", stamp(h.At), h.Who, h.Snippet)
+		line := fmt.Sprintf("- [%s] %s%s\n", stamp(h.At), speakerLabel(h.Who, h.Kind), h.Snippet)
 		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(line) > toolResultBudget {
 			break
 		}
@@ -199,6 +221,9 @@ func (t findNodeTool) Execute(ctx context.Context, args json.RawMessage, _ any) 
 	return strings.TrimRight(b.String(), "\n"), nil
 }
 
+// playerProfileLabel precedes the body of a Player Character's entry.
+const playerProfileLabel = "Player's own description of their character (not established fact):"
+
 // formatNode renders one KG entry for the model: name, type, GM-only marker,
 // aspects (the chat is a GM-only surface, so private aspects are included),
 // and a bounded body excerpt.
@@ -226,6 +251,14 @@ func formatNode(n storage.KGNode) string {
 		b.WriteString("\n")
 	}
 	if body := strings.TrimSpace(n.Body); body != "" {
+		// The body of a Player Character's entry is the Player Profile
+		// (ADR-0066): the player's own words about their Character, not canon.
+		// It is shown — this is the GM's surface — but labelled, so the Butler
+		// does not propose facts from it as if the world had established them.
+		if n.CharacterID.Valid {
+			b.WriteString(playerProfileLabel)
+			b.WriteString("\n")
+		}
 		b.WriteString(capRunes(body, nodeBodyExcerptMax))
 		b.WriteString("\n")
 	}
@@ -251,7 +284,7 @@ func (appearancesOfTool) Name() string { return "appearances_of" }
 
 func (appearancesOfTool) Description() string {
 	return "Find when a campaign entity (NPC, location, item, …) was last mentioned in a voice session: " +
-		"returns its most recent transcript mentions, newest first, with what was said."
+		"returns its most recent transcript mentions, newest first, with what was said." + standInMarkNote
 }
 
 func (appearancesOfTool) InputSchema() json.RawMessage {
@@ -304,7 +337,7 @@ func (t appearancesOfTool) Execute(ctx context.Context, args json.RawMessage, _ 
 		fmt.Fprintf(&b, "None recorded — %s has not been mentioned in any voice session.\n", node.Name)
 	}
 	for _, h := range hits {
-		line := fmt.Sprintf("- [%s] %s: %s\n", stamp(h.SessionStartedAt), h.Who, capRunes(h.Text, search.SnippetRunes))
+		line := fmt.Sprintf("- [%s] %s%s\n", stamp(h.SessionStartedAt), speakerLabel(h.Who, h.Kind), capRunes(h.Text, search.SnippetRunes))
 		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(line) > toolResultBudget {
 			break
 		}

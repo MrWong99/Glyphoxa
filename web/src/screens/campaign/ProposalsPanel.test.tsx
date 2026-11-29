@@ -332,6 +332,41 @@ describe("Suggestions inbox: reading", () => {
   });
 });
 
+// ADR-0066: the Session Journal files its suggestions under the Butler's id,
+// but the GM must be able to tell a model's after-session guess about a Player
+// Character from something an Agent heard at the table.
+describe("Suggestions inbox: from the session journal", () => {
+  const journalProposal = create(KnowledgeProposalSchema, {
+    id: "p-journal",
+    authoringAgentId: "butler",
+    authoringAgentName: "Glyphoxa",
+    journalCharacterName: "Kira",
+    createdAt: at(4),
+    write: { case: "fact", value: create(ProposedFactSchema, { subject: "Kira", fact: "She owes the harbourmaster." }) },
+  });
+
+  it("names the journal and the character in place of the agent, with an auto badge", async () => {
+    renderPanel([factProposal, journalProposal]);
+    await screen.findByText(/She owes the harbourmaster\./);
+    const card = row(/She owes the harbourmaster\./);
+    expect(within(card).getByText("Session journal · Kira")).toBeInTheDocument();
+    expect(within(card).getByText("auto")).toBeInTheDocument();
+    expect(card).not.toHaveTextContent("Glyphoxa");
+    // An Agent's own suggestion is untouched.
+    const other = row(/He fears the dark\./);
+    expect(other).toHaveTextContent("Innkeeper NPC");
+    expect(within(other).queryByText("auto")).toBeNull();
+  });
+
+  it("is its own author in the filter and in the row's checkbox", async () => {
+    renderPanel([edgeProposal, journalProposal]);
+    await screen.findByText(/She owes the harbourmaster\./);
+    expect(
+      within(row(/She owes the harbourmaster\./)).getByRole("checkbox", { name: /Session journal · Kira/ }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("Suggestions inbox: one at a time", () => {
   it("adds a suggestion to the wiki, removing it from the queue", async () => {
     const { approveCalls } = renderPanel([factProposal]);

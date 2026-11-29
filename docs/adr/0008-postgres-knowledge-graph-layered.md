@@ -76,3 +76,13 @@ So an Appearance is a **retrieval index that lives beside the graph**: `node_app
 - **`gm_private` entries are indexed and shown.** This is the operator's own retrieval over their own campaign (ADR-0039/0041); hiding a GM's secret from the GM's own search would make the index lie about their world. Nothing here is player- or prompt-facing.
 
 The v2.x temporal line is still untouched: this records WHERE something was said, not a timeline of what became true when.
+
+## Sixth amendment: a Player Character gets a linked Node; its body is the Player Profile (2026-11-28, #527)
+
+ADR-0066 adds the Player Character counterpart of the 2026-07-04 NPC link: a nullable, **unique** `kg_node.character_id` (migration `00065`), restricted to `node_type = 'character'` by a CHECK and held to the same Campaign by a composite foreign key onto `character (id, campaign_id)`. Deleting the Character nulls the link and keeps the entry. A Node carrying it is a **Character Node**.
+
+- **Created with the Character, unless that would duplicate a name.** On create, on the `00065` backfill and on a bundle import without an entry reference: no Node of that name → a fresh `character` Node; exactly one unlinked, empty `character` Node of that name → it is adopted; anything else → the Character stays unlinked and the GM links or creates the entry (`SetCharacterNode`). The #479 rename rule carries over: the Node's name follows the Character's while the two still match.
+- **The body of a Character Node is the Player Profile, and the whole-Node save does not write it.** `UpdateNode` leaves the body of a linked Node untouched in SQL, whoever calls it; only the own-character path (`UpdateMyCharacter`) and the GM proxy (`SetCharacterProfile`) write it. For a Campaign Guest the save also leaves the name and visibility alone, and a guest cannot delete the entry. Aspects, Edges, tags, portrait and visibility stay GM-owned.
+- **Prompt-facing reads blank the body.** `PromptKGView` returns a Character Node with its name and public Aspects only; the body reaches exactly one consumer, the Stand-in's own read (`PromptKGView.CharacterNode`). A Profile is player-written and never canon, so no other Agent recites it as world fact. A `gm_private` Character Node is unreadable there too, which is why it blocks Stand-in activation.
+
+"The Persona is never copied from a Node" stands unchanged: a Stand-in has a fixed built-in prompt and receives the Profile as facts in the volatile tail (ADR-0059), not as a Persona.

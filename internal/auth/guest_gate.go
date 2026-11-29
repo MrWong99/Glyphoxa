@@ -81,6 +81,15 @@ var guestProcedures = map[string]GuestPosture{
 	managementv1connect.CampaignServiceGetActiveCampaignProcedure: GuestAny(),
 	// A static registry read (language codes) the header renders with.
 	managementv1connect.CampaignServiceListSupportedLanguagesProcedure: GuestAny(),
+	// The player's own Character (ADR-0066): their Profile, their Stand-in
+	// Consent, their Journal Entries. No right gates these — a guest with no
+	// rights at all still decides whether an AI may speak for them. Each handler
+	// resolves the Character from the CALLER's Discord User in the guest
+	// Campaign and never takes a Character id from the wire.
+	managementv1connect.CampaignServiceGetMyCharacterProcedure:       GuestAny(),
+	managementv1connect.CampaignServiceUpdateMyCharacterProcedure:    GuestAny(),
+	managementv1connect.CampaignServiceSetMyStandInConsentProcedure:  GuestAny(),
+	managementv1connect.CampaignServiceDeleteMyJournalEntryProcedure: GuestAny(),
 
 	// AdminService is deployment-scoped and ignores the workspace: a Platform
 	// Admin who happens to be acting as someone's guest must still be able to
@@ -201,6 +210,14 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.CampaignServiceCreateCharacterProcedure:     {},
 	managementv1connect.CampaignServiceUpdateCharacterProcedure:     {},
 	managementv1connect.CampaignServiceDeleteCharacterProcedure:     {},
+	// The GM's side of a Player Character (ADR-0066): the Stand-in voice, the
+	// proxy consent and Profile for a player with no account, the entry link,
+	// and every player's Journal Entries.
+	managementv1connect.CampaignServiceSetCharacterStandInProcedure:         {},
+	managementv1connect.CampaignServiceSetCharacterProfileProcedure:         {},
+	managementv1connect.CampaignServiceSetCharacterNodeProcedure:            {},
+	managementv1connect.CampaignServiceListCharacterJournalProcedure:        {},
+	managementv1connect.CampaignServiceDeleteCharacterJournalEntryProcedure: {},
 
 	// Knowledge work that spends the host's budget, and the GM's review queue.
 	managementv1connect.CampaignServiceFindDuplicateEntriesProcedure:     {},
@@ -245,6 +262,7 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.SessionServiceStopSessionProcedure:              {},
 	managementv1connect.SessionServiceSetAgentMuteProcedure:             {},
 	managementv1connect.SessionServiceSetAllMuteProcedure:               {},
+	managementv1connect.SessionServiceSetStandInProcedure:               {},
 	managementv1connect.SessionServiceGenerateRecapProcedure:            {},
 
 	// Curating and sharing Highlights.

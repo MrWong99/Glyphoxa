@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
+	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
@@ -52,6 +53,9 @@ type kgNodeStore interface {
 	// whether a retry duplicates the entry.
 	CreateNodeWithAspects(ctx context.Context, n storage.NewKGNode, aspects []storage.NewKGNodeAspect) (storage.KGNode, error)
 	UpdateNodeWithAspects(ctx context.Context, u storage.KGNodeUpdate, w storage.KGNodeAspectWrite) (storage.KGNode, error)
+	// NodeCharacterID reports the Player Character a Node is linked to, if any
+	// (ADR-0066); storage.ErrNotFound when the Node is not in the Campaign.
+	NodeCharacterID(ctx context.Context, campaignID, nodeID uuid.UUID) (uuid.NullUUID, error)
 }
 
 // toStorageAspects validates and maps the wire Aspect rows onto their storage
@@ -205,12 +209,18 @@ func (s *kgNodes) UpdateNode(
 	// The editor fields and the aspect list are ONE act to the GM, so they are one
 	// transaction here. The aspect write runs on every save — including an empty
 	// list, which is how the GM clears the last aspect.
+	//
+	// A Player Character's entry holds that player's Profile (ADR-0066): storage
+	// never writes its body from here for anyone, and for a Campaign Guest
+	// ProtectLinked also freezes its name and visibility.
+	_, guest := auth.Guest(ctx)
 	updated, err := s.store.UpdateNodeWithAspects(ctx, storage.KGNodeUpdate{
-		ID:         id,
-		CampaignID: c.ID,
-		Name:       strings.TrimSpace(m.GetName()),
-		Body:       m.GetBody(),
-		GMPrivate:  m.GetGmPrivate(),
+		ID:            id,
+		CampaignID:    c.ID,
+		Name:          strings.TrimSpace(m.GetName()),
+		Body:          m.GetBody(),
+		GMPrivate:     m.GetGmPrivate(),
+		ProtectLinked: guest,
 	}, storage.KGNodeAspectWrite{Known: knownAspectIDs(m.GetKnownAspectIds()), Rows: aspects})
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -247,6 +257,21 @@ func (s *kgNodes) DeleteNode(
 	c, err := s.active.campaignFor(ctx, "DeleteNode", "node_id", id)
 	if err != nil {
 		return nil, err
+	}
+
+	// A Player Character's entry carries that player's Profile and journal
+	// context (ADR-0066): a Campaign Guest with wiki.edit may not remove it.
+	if _, guest := auth.Guest(ctx); guest {
+		linked, err := s.store.NodeCharacterID(ctx, c.ID, id)
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("node not found"))
+		case err != nil:
+			return nil, internalErr(s.active.logger(), "DeleteNode: load character link failed", err, "node_id", id)
+		case linked.Valid:
+			return nil, connect.NewError(connect.CodePermissionDenied,
+				errors.New("a player character's entry can only be removed by the GM"))
+		}
 	}
 
 	portraitKey, err := s.store.DeleteNode(ctx, c.ID, id)
@@ -309,7 +334,8 @@ func (s *kgNodes) SearchNodes(
 }
 
 // toProtoNode maps a storage.KGNode onto its wire representation. agent_id carries
-// the NPC-Node ↔ Agent link (#132) when set, else empty.
+// the NPC-Node ↔ Agent link (#132) when set, else empty; character_id likewise
+// carries the Player Character link (ADR-0066), whose body is the Player Profile.
 func toProtoNode(n storage.KGNode) *managementv1.Node {
 	pn := &managementv1.Node{
 		Id:         n.ID.String(),
@@ -326,6 +352,9 @@ func toProtoNode(n storage.KGNode) *managementv1.Node {
 	}
 	if n.AgentID.Valid {
 		pn.AgentId = n.AgentID.UUID.String()
+	}
+	if n.CharacterID.Valid {
+		pn.CharacterId = n.CharacterID.UUID.String()
 	}
 	for _, a := range n.Aspects {
 		pn.Aspects = append(pn.Aspects, &managementv1.NodeAspect{

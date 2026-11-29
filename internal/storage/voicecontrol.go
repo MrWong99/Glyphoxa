@@ -38,6 +38,10 @@ const (
 	// ADR-0059): SayText carries the directive text ('' clears), DirectTurns the
 	// committed-turn bound (0 = sticky until cleared/replaced/session end).
 	VoiceControlDirect VoiceSessionControlKind = "direct"
+	// VoiceControlStandIn activates/deactivates one Stand-in (Manager.SetStandIn,
+	// ADR-0066): AgentID carries the CHARACTER id, Muted the requested state
+	// (true = active), and ResultIDs the resulting active Character id set.
+	VoiceControlStandIn VoiceSessionControlKind = "standin"
 )
 
 // VoiceSessionControlStatus is a control row's lifecycle state.

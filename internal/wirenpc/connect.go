@@ -14,6 +14,8 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire/codec"
@@ -283,22 +285,33 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// TextSink is set on butler-role specs only inside rosterDepsForLive.
 	textPoster := newVoiceChannelPoster(client, channel)
 
-	conv, roster, cleanup, err := buildConversation(cycleConversationDeps(bus, log, cfg, teeSynth, pump, textPoster))
+	// Everything above is the Discord side of the cycle; from here on it serves
+	// the Conversation [serveJoined] hands it.
+	return serveJoined(bus, log, cfg, teeSynth, pump, textPoster, func(conv *orchestrator.Conversation, _ *Roster) error {
+		return servePipeline(cycleCtx, cfg, bus, log, client, channel, disclosed, conv, cdc, sess)
+	})
+}
+
+// serveJoined is the half of a connect cycle that does not care how the cycle
+// got its voice connection: it builds the Conversation — with its roster already
+// following the session's mutes and Stand-ins ([buildCycle]) — hands it to serve,
+// and undoes the wiring when serve returns. It is the ONE place a cycle gets its
+// Conversation from: [connectAndServe] calls it once Discord is joined, and the
+// Discord-less cycle of the end-to-end tests (TestCycles) calls it too, so what
+// those tests prove about a cycle's roster is proven about this call site.
+func serveJoined(bus *voiceevent.Bus, log *slog.Logger, cfg Config, synth tts.Synthesizer, pump playbackPump, textPoster func(ctx context.Context, text string) error, serve func(conv *orchestrator.Conversation, roster *Roster) error) error {
+	conv, roster, release, err := buildCycle(bus, log, cfg, synth, pump, textPoster)
 	if err != nil {
-		return fmt.Errorf("wirenpc: build pipeline: %w", err)
+		return err
 	}
-	// cleanup closes the per-cycle VAD session (not the shared Silero engine — see
-	// buildConversation). Without it each reconnect cycle (issue #44) would leak a
-	// Silero session that nothing ever closed.
-	defer cleanup()
+	defer release()
+	return serve(conv, roster)
+}
 
-	// Mute control (#211): subscribe roster.SetMuted to MuteChanged so a GM mute
-	// (web panel or /glyphoxa mute) de-routes the NPC live, and seed the current
-	// mute state so a mid-session Discord RECONNECT re-applies the mutes onto the
-	// freshly-rebuilt roster. nil Mutes = feature off, so both are inert (voice
-	// standalone / bench unchanged).
-	defer wireMutes(bus, roster, cfg.Mutes)()
-
+// servePipeline is the Discord side of serving a built Conversation: the tape
+// consent wiring, the session-start disclosure, the highlight detector and the
+// inbound pipeline, which runs until the cycle ends.
+func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, log *slog.Logger, client *bot.Client, channel snowflake.ID, disclosed *sessionOnce, conv *orchestrator.Conversation, cdc *codec.Codec, sess *gxvoice.Session) error {
 	// Rollover-tape consent (#306, ADR-0051): reseed the tape from the durable
 	// consent rows at cycle start and reconcile on every (campaign-filtered)
 	// TapeConsentChanged. A nil Tape (campaign not armed) makes it inert. The
@@ -349,6 +362,43 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	pipeOpts = append(pipeOpts, activityInboundOptions(cfg.Activity)...)
 	pipe := wire.NewPipeline(conv, cdc, log, cfg.Guild, cfg.Metrics, pipeOpts...)
 	return resolveStallCause(cycleCtx, pipe.Run(cycleCtx, sess))
+}
+
+// buildCycle builds one live cycle's Conversation TOGETHER WITH the wiring that
+// keeps its freshly built roster equal to the session's state. buildConversation
+// assembles the roster from the Agents alone, with nobody muted and no Stand-in
+// in it; a cycle that served on that roster as-is would be wrong in ways nothing
+// else shows — a Stand-in announced in the channel, recorded in the read model,
+// shown as live in the web app, and never answering. So the two are one step,
+// and [serveJoined] is its only caller outside the tests of this function.
+//
+// release unsubscribes the wiring and then closes the per-cycle VAD session
+// (not the shared Silero engine — see buildConversation; without it each
+// reconnect cycle, issue #44, would leak a Silero session nothing ever closed).
+func buildCycle(bus *voiceevent.Bus, log *slog.Logger, cfg Config, synth tts.Synthesizer, pump playbackPump, textPoster func(ctx context.Context, text string) error) (conv *orchestrator.Conversation, roster *Roster, release func(), err error) {
+	conv, roster, cleanup, err := buildConversation(cycleConversationDeps(bus, log, cfg, synth, pump, textPoster))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("wirenpc: build pipeline: %w", err)
+	}
+
+	// Mute control (#211): subscribe roster.SetMuted to MuteChanged so a GM mute
+	// (web panel or /glyphoxa mute) de-routes the NPC live, and seed the current
+	// mute state so a mid-session Discord RECONNECT re-applies the mutes onto the
+	// freshly-rebuilt roster. nil Mutes = feature off, so both are inert (voice
+	// standalone / bench unchanged).
+	unwireMutes := wireMutes(bus, roster, cfg.Mutes)
+
+	// Stand-ins (ADR-0066): put the session's active Stand-ins back — this is
+	// what carries them across a mid-session reconnect — and follow every later
+	// change. The notice in the channel is not posted again. nil StandIns =
+	// feature off.
+	unwireStandIns := wireStandIns(bus, roster, cfg.StandIns, cfg.CampaignID)
+
+	return conv, roster, func() {
+		unwireStandIns()
+		unwireMutes()
+		cleanup()
+	}, nil
 }
 
 // resolveStallCause surfaces a watchdog verdict as errMediaStall so

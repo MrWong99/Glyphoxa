@@ -132,6 +132,17 @@ func RunFromDB(ctx context.Context, cfg Config, pool *pgxpool.Pool, cipher *cryp
 // dialling Discord. Production always uses [connectAndServe].
 var serveCycle = connectAndServe
 
+// rosterRoutingNames lists every name the session's Matcher routes to an Agent:
+// each spec's name followed by its aliases, in roster order.
+func rosterRoutingNames(npcs []npcSpec) []string {
+	var names []string
+	for _, n := range npcs {
+		names = append(names, n.name)
+		names = append(names, n.aliases...)
+	}
+	return names
+}
+
 // sessionConfig resolves what a Voice Session fixes ONCE at its start and every
 // reconnect cycle then shares: the env-only path's hardcoded NPC when no roster
 // was loaded, the player-character names the prompt lists (from the loaded
@@ -233,6 +244,12 @@ func Run(ctx context.Context, cfg Config) error {
 		log = slog.New(slog.DiscardHandler)
 	}
 	cfg = sessionConfig(cfg, log)
+	// The roster is fixed from here to the end of the session — every reconnect
+	// cycle rebuilds its Matcher from these same specs. Report the names it
+	// routes on, once, before any cycle can serve (see [Config.OnRosterLoaded]).
+	if cfg.OnRosterLoaded != nil {
+		cfg.OnRosterLoaded(rosterRoutingNames(cfg.npcs))
+	}
 	// The env-only path arrives with no resolved LLM; RunFromDB arrives resolved
 	// (a no-op here). Either way every cycle below sees a concrete provider and
 	// model, never the "" that used to mean "whatever the adapter defaults to".

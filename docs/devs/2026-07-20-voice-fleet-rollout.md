@@ -163,6 +163,44 @@ to one interval. The bus fast path stays (instant same-pod), `PublishToCampaign`
 stays in the consent handler, and ADR-0051 holds because `ReconcileConsent`
 authoritatively clears a revoked Speaker's ring. The poller dies with the cycle ctx.
 
+## Stand-ins and the Session Journal in the fleet (#527, ADR-0066)
+
+A Stand-in (an AI voice for an absent player's Character) is live state on the
+worker that HOSTS the session, like the mute set. Three fleet facts follow.
+
+- **Activation relays; withdrawal does not.** `/standin` and the web switch
+  write a `voice_session_controls` row of kind `standin` when the handling pod
+  is not the host (target = the Character id, the mute flag = wanted state, the
+  result = the resulting active set). A worker image older than the kind fails
+  such a row with "unknown control kind" rather than ignoring it, so during a
+  rolling upgrade a Stand-in may be refused until the hosting worker is new. A
+  withdrawal — the player or GM turning consent off, a rebind, a guest removal,
+  a deleted Character — deletes the `voice_session_standin` row in the same
+  transaction, and the hosting worker re-reads that table every 5 s while it has
+  Stand-ins and drops any whose row is gone. Cross-pod staleness is bounded to
+  that interval, the same shape as the consent poller above; a failed read keeps
+  the Stand-in until the next successful one.
+- **The web tier reads `voice_session_standin`.** It holds no live state, so the
+  Session screen's switches, and `/say` / `/direct` autocompletion on the owner
+  pod, come from that table. A worker clears its session's rows when the session
+  loop exits. In the split shape the web learns that a Stand-in stepped back on
+  its next session poll, without the reason; the channel notice carries it.
+- **The notice needs a Discord client in the activating process.** Activation
+  posts a public notice through the Tenant's standing client before the
+  Stand-in goes live, and fails closed with `standin_notice_failed` when it
+  cannot. A process that owns no Discord clients has no notifier at all, so
+  every activation handled there is refused with that reason. In the split
+  shape that is never the case in practice: a `web` replica relays to the
+  hosting worker, which does own the client.
+- **`journal.session` jobs run on the web/all tier only.** A voice worker
+  enqueues one job per ended session; the handler is registered on the web/all
+  job runner. A fleet with no healthy `web` (or `all`) replica writes no Session
+  Journals and the rows queue up until one is back. The job makes one metered
+  LLM call per Character whose player spoke (ADR-0054), and ends quietly when
+  the Tenant's allowance is spent.
+
+There is no environment variable for any of this.
+
 ## One-time upgrade transition
 
 The FIRST `helm upgrade` from a pre-#492 chart to this one has a brief transition

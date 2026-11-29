@@ -5,7 +5,9 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,12 +39,17 @@ func fullBundle() *Bundle {
 			},
 			Nodes: []Node{
 				{ID: "n1", Type: "npc", Name: "Barliman", Body: "Innkeeper.", GMPrivate: true, AgentID: "a1"},
+				{ID: "n2", Type: "character", Name: "Frodo", Body: "Carries more than he says."},
 			},
 			Edges: []Edge{
 				{From: "n1", To: "a1", Type: "is"},
 			},
 			Characters: []Character{
-				{Name: "Frodo", Aliases: []string{"Mr. Underhill"}, DiscordUserID: "123"},
+				{
+					Name: "Frodo", Aliases: []string{"Mr. Underhill"}, DiscordUserID: "123",
+					// v4 (ADR-0066): entry ref, stand-in voice, informational consent.
+					NodeID: "n2", StandInVoice: json.RawMessage(`{"provider_voice":"frodo"}`), StandInConsent: true,
+				},
 			},
 			PlanningThreads: []PlanningThread{
 				{Title: "session prep", Messages: []PlanningMessage{
@@ -64,6 +71,9 @@ func fullBundle() *Bundle {
 						},
 						Chunks: []Chunk{
 							{Content: "Hi there", SpeakerDiscordUserIDs: []string{"123"}, ParticipatedAgentIDs: []string{"a1"}, StartedAt: end},
+						},
+						Journal: []JournalEntry{
+							{DiscordUserID: "123", WasAt: "the common room", Wanted: "a quiet table", LastDid: "ordered ale", CreatedAt: end},
 						},
 					},
 				},
@@ -126,15 +136,43 @@ func TestCheckVersionErrors(t *testing.T) {
 	}
 }
 
-func TestDecodeNewerVersionMessage(t *testing.T) {
-	raw := []byte(`{"format_version":4,"exported_at":"2026-07-10T20:00:00Z","campaign":{"name":"x","system":"y","language":"de","agents":[]}}`)
-	_, err := Decode(bytes.NewReader(raw))
+// newerVersionJSON is a bundle one format version ahead of this build, with an
+// optional extra top-level member. Derived from FormatVersion so the next bump
+// does not turn these into tests of a version this build supports.
+func newerVersionJSON(extra string) []byte {
+	return fmt.Appendf(nil,
+		`{"format_version":%d,"exported_at":"2026-07-10T20:00:00Z",%s"campaign":{"name":"x","system":"y","language":"de","agents":[]}}`,
+		FormatVersion+1, extra)
+}
+
+// assertNamesBothVersions checks the refusal names the bundle's version and
+// this build's (ADR-0053 §7).
+func assertNamesBothVersions(t *testing.T, err error) {
+	t.Helper()
 	if !errors.Is(err, ErrNewerFormat) {
 		t.Fatalf("want ErrNewerFormat, got %v", err)
 	}
-	msg := err.Error()
-	if !bytes.Contains([]byte(msg), []byte("4")) || !bytes.Contains([]byte(msg), []byte("3")) {
-		t.Fatalf("message must mention both versions, got %q", msg)
+	want := fmt.Sprintf("format_version %d; this build supports %d", FormatVersion+1, FormatVersion)
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("message must mention both versions (%q), got %q", want, err)
+	}
+}
+
+func TestDecodeNewerVersionMessage(t *testing.T) {
+	_, err := Decode(bytes.NewReader(newerVersionJSON("")))
+	assertNamesBothVersions(t, err)
+}
+
+// TestCheckVersionAcceptsEveryShippedFormat: v4 (ADR-0066) is current, and
+// every older format still imports — each bump was omitempty additions only.
+func TestCheckVersionAcceptsEveryShippedFormat(t *testing.T) {
+	if FormatVersion != 4 {
+		t.Fatalf("FormatVersion = %d, want 4", FormatVersion)
+	}
+	for v := 1; v <= 4; v++ {
+		if err := CheckVersion(v); err != nil {
+			t.Errorf("CheckVersion(%d) = %v, want nil", v, err)
+		}
 	}
 }
 
@@ -165,18 +203,12 @@ func TestDecodeOlderVersionStillImports(t *testing.T) {
 }
 
 func TestDecodeNewerVersionWithNewFieldStillRefused(t *testing.T) {
-	// A real v4 bundle adds fields unknown to this v3 build. The version gate
-	// must fire BEFORE strict unknown-field decoding, so an old build tells the
-	// operator "format is newer", not a cryptic unknown-field error.
-	raw := []byte(`{"format_version":4,"exported_at":"2026-07-10T20:00:00Z","new_v4_section":{"x":1},"campaign":{"name":"x","system":"y","language":"de","agents":[]}}`)
-	_, err := Decode(bytes.NewReader(raw))
-	if !errors.Is(err, ErrNewerFormat) {
-		t.Fatalf("want ErrNewerFormat, got %v", err)
-	}
-	msg := err.Error()
-	if !bytes.Contains([]byte(msg), []byte("4")) || !bytes.Contains([]byte(msg), []byte("3")) {
-		t.Fatalf("message must mention both versions, got %q", msg)
-	}
+	// A bundle from the NEXT format adds fields unknown to this build. The
+	// version gate must fire BEFORE strict unknown-field decoding, so an old
+	// build tells the operator "format is newer", not a cryptic unknown-field
+	// error.
+	_, err := Decode(bytes.NewReader(newerVersionJSON(`"new_section":{"x":1},`)))
+	assertNamesBothVersions(t, err)
 }
 
 func TestDecodeOlderVersionUnsupported(t *testing.T) {

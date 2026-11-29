@@ -1,6 +1,9 @@
 import { useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { toast } from "sonner";
+
+import { useI18n } from "@/i18n";
 import { useMuteCache } from "./muteCache";
 
 // useSessionEvents is the SSE transcript client (#73, ADR-0014 Hop-B). When a
@@ -9,7 +12,9 @@ import { useMuteCache } from "./muteCache";
 // entry from an EventSource (ADR-0018: no parallel React state tree). The
 // EventSource closes on unmount / when the session ends.
 
-export type LineKind = "gm" | "player" | "npc" | "butler";
+// "standin" is a line an AI Stand-in spoke for an absent player's Character
+// (ADR-0066): `who` is the Character's bare name, the kind and pill mark it.
+export type LineKind = "gm" | "player" | "npc" | "butler" | "standin";
 
 // TranscriptLine mirrors the relay's Line JSON. id is stable so a turn's
 // coalescing NPC reply upserts in place; ts is RFC3339.
@@ -82,6 +87,44 @@ type SessionTranscript = Transcript & {
   retrySnapshot: () => void;
 };
 
+// The highest SSE id of a "standin" frame this tab has acted on, per session.
+// A replayed line or mute lands on the same state again, but a replayed
+// stand-down would raise its toast again — minutes later, about a Stand-in
+// that may be live once more.
+//
+// The relay keeps most of that away by itself: a fresh attach (a page load, a
+// reload — no Last-Event-ID) gets its ring replayed WITHOUT the "standin"
+// frames. What is left is the reconnect of such a stream. It resumes from the
+// last id it saw, and that can lie below a stand-in frame the relay held back
+// as history — the newest frame in the ring, or one behind a connection that
+// dropped mid-replay — which the relay now sends as missed. After a reload
+// this tab has already said it once. A frame at or below the cursor is such a
+// replay and is skipped whole; the live set comes from GetSession either way.
+// Kept in sessionStorage so a reload keeps it, with the map covering a browser
+// that refuses storage.
+const standInSeq = new Map<string, number>();
+const standInSeqKey = (sessionId: string) => `gx-standin-seq:${sessionId}`;
+
+function standInCursor(sessionId: string): number {
+  const held = standInSeq.get(sessionId);
+  if (held !== undefined) return held;
+  try {
+    const stored = Number(sessionStorage.getItem(standInSeqKey(sessionId)));
+    return Number.isFinite(stored) ? stored : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function advanceStandInCursor(sessionId: string, seq: number) {
+  standInSeq.set(sessionId, seq);
+  try {
+    sessionStorage.setItem(standInSeqKey(sessionId), String(seq));
+  } catch {
+    // Storage is unavailable: the map still covers this page's life.
+  }
+}
+
 // Patch is one stream frame's edit to the cached Transcript.
 type Patch = (prev: Transcript | undefined) => Transcript;
 
@@ -102,7 +145,12 @@ export function useSessionEvents(
   // The SSE "mute" frame patches the SHARED getSession cache (not the transcript
   // cache), so the Voice panel reflects a mute from EITHER surface without a
   // reload (#211, AC5). patchOne is referentially stable, so it is a safe effect dep.
-  const { patchOne, patchSpendCap } = useMuteCache();
+  const { patchOne, patchSpendCap, patchStandIn } = useMuteCache();
+  // The standin frame raises a toast; a ref keeps the stream from being torn
+  // down and reopened when the display language changes.
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   // Sessions whose live stream this hook has already opened at least once — the
   // reopen-after-browse resync (#270) keys off it. A ref so it survives re-renders
   // and effect re-runs without itself triggering one.
@@ -194,12 +242,24 @@ export function useSessionEvents(
     // Re-sync the authoritative snapshot on a RECONNECT (any "open" after the
     // first, FIX 3): the Last-Event-ID ring replay covers bounded lag, this
     // covers an unbounded gap. upsert-by-id makes the refetch + replay overlap
-    // idempotent. The flag spans re-created sources too — a replacement
-    // EventSource starts with no Last-Event-ID at all.
+    // idempotent. The flag spans re-created sources too.
     let everConnected = false;
+    // The highest SSE id any source of this effect has delivered. The browser
+    // resumes a dropped connection from it by itself (Last-Event-ID), but a
+    // source we re-create starts without one — and the relay takes an attach
+    // with no cursor for a page that was never open: it replays its whole ring
+    // and holds the "standin" frames back as history. So a replacement names
+    // the cursor in the URL (the relay reads ?last_event_id= when the header is
+    // absent) and gets what it missed, stand-in announcements included.
+    let lastSeenId = 0;
+    const seen = (e: Event) => {
+      const id = Number((e as MessageEvent).lastEventId);
+      if (Number.isFinite(id) && id > lastSeenId) lastSeenId = id;
+    };
 
     const connect = () => {
-      const source = new EventSource(`/api/v1/sessions/${sessionId}/events`);
+      const url = `/api/v1/sessions/${sessionId}/events`;
+      const source = new EventSource(lastSeenId > 0 ? `${url}?last_event_id=${lastSeenId}` : url);
       es = source;
 
       source.addEventListener("open", () => {
@@ -223,18 +283,50 @@ export function useSessionEvents(
       });
 
       source.addEventListener("line", (e) => {
+        seen(e);
         const line = JSON.parse((e as MessageEvent).data) as TranscriptLine;
         apply((prev) => upsertLine(prev, line));
       });
       source.addEventListener("status", (e) => {
+        seen(e);
         const s = JSON.parse((e as MessageEvent).data) as { status: "live" | "idle"; typing: TypingState };
         apply((prev) => ({ ...(prev ?? EMPTY), status: s.status, typing: s.typing }));
       });
       source.addEventListener("mute", (e) => {
+        seen(e);
         const m = JSON.parse((e as MessageEvent).data) as { agent_id: string; muted: boolean };
         patchOne(m.agent_id, m.muted);
       });
+      source.addEventListener("standin", (e) => {
+        seen(e);
+        // A Stand-in went live or stepped back (ADR-0066): flip it on the
+        // shared getSession cache, like a mute. One that left for a reason the
+        // GM did not cause is said aloud — the player spoke, or the consent,
+        // the binding or the Character itself is gone.
+        //
+        // A frame this tab has already acted on is not news when a reconnect
+        // replays it (see standInCursor). Should the relay ever restart
+        // mid-session and count from 1 again, a live frame is skipped here too
+        // — then the session poll moves the row and the Voice panel says the
+        // stand-in stepped back.
+        const seq = Number((e as MessageEvent).lastEventId);
+        if (Number.isFinite(seq) && seq > 0) {
+          if (seq <= standInCursor(sessionId)) return;
+          advanceStandInCursor(sessionId, seq);
+        }
+        const s = JSON.parse((e as MessageEvent).data) as {
+          character_id: string;
+          name: string;
+          active: boolean;
+          reason?: string;
+        };
+        patchStandIn(s.character_id, s.active);
+        if (s.active) return;
+        if (s.reason === "player_spoke") toast(tRef.current("session.standinPlayerSpoke", { name: s.name }));
+        else if (s.reason === "withdrawn") toast(tRef.current("session.standinWithdrawn", { name: s.name }));
+      });
       source.addEventListener("spendcap", (e) => {
+        seen(e);
         // The session's estimated spend crossed a cap (#130): flip the spend-cap
         // state on the shared getSession cache so the Session screen shows the
         // spend-cap-reached badge immediately; the interval refetch fills in the
@@ -243,6 +335,7 @@ export function useSessionEvents(
         patchSpendCap(s.level);
       });
       source.addEventListener("connection", (e) => {
+        seen(e);
         // The gateway connection state moved (#123): reflect connecting → connected
         // live, or failed with its readable reason — no page reload.
         const c = JSON.parse((e as MessageEvent).data) as { state: ConnectionState; detail?: string };
@@ -260,7 +353,7 @@ export function useSessionEvents(
       clearTimeout(retryTimer);
       es?.close();
     };
-  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap]);
+  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap, patchStandIn]);
 
   // snapshotFailed only counts for a session that exists — a null id is the
   // never-run state, not a failure — and only when the snapshot NEVER landed (no

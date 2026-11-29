@@ -52,18 +52,23 @@ const (
 // their Speaker Lane's SpeakerID (#281, ADR-0050 as amended by ADR-0055): a GM
 // snowflake (tenant-bound operator or env-allowlisted, per the GMChecker) lands
 // in the gm lane, everyone else in player; an unattributed or resolver-off line
-// stays in the anonymous player lane. Agent replies map to npc/butler.
+// stays in the anonymous player lane. Agent replies map to npc/butler; a
+// Stand-in's reply (ADR-0066) — an AI voice for an absent Player's Character,
+// not an Agent — gets its own Kind, so the line can carry the bare Character
+// name and still never read as the player's own speech.
 type Kind string
 
 const (
-	KindGM     Kind = "gm"
-	KindPlayer Kind = "player"
-	KindNPC    Kind = "npc"
-	KindButler Kind = "butler"
+	KindGM      Kind = "gm"
+	KindPlayer  Kind = "player"
+	KindNPC     Kind = "npc"
+	KindButler  Kind = "butler"
+	KindStandIn Kind = "standin"
 )
 
 // kindFor maps a speaker role to its transcript Kind. role is the
-// AddressTarget.AgentRole ("butler"/"character") for an Agent reply, or one of
+// AddressTarget.AgentRole ("butler"/"character") for an Agent reply, "standin"
+// for a Stand-in's (ADR-0066), or one of
 // the human pseudo-roles "gm"/"player" for human STT. Human lines derive their
 // Kind directly in resolveHuman (#281); this helper serves the Agent-reply path
 // and still maps an explicit "gm"/"player" input for completeness.
@@ -71,6 +76,8 @@ func kindFor(role string) Kind {
 	switch role {
 	case "butler":
 		return KindButler
+	case voiceevent.AgentRoleStandIn:
+		return KindStandIn
 	case "gm":
 		return KindGM
 	case "player":
@@ -80,14 +87,16 @@ func kindFor(role string) Kind {
 	}
 }
 
-// tagFor is the tiny uppercase pill the SPA renders beside an Agent's name —
-// none for a human line.
+// tagFor is the tiny uppercase pill the SPA renders beside an Agent's or
+// Stand-in's name — none for a human line.
 func tagFor(k Kind) string {
 	switch k {
 	case KindButler:
 		return "Butler"
 	case KindNPC:
 		return "NPC"
+	case KindStandIn:
+		return "Stand-in"
 	default:
 		return ""
 	}
@@ -150,6 +159,18 @@ type status struct {
 type muteFrame struct {
 	AgentID string `json:"agent_id"`
 	Muted   bool   `json:"muted"`
+}
+
+// standinFrame is the payload of a "standin" SSE frame (ADR-0066): one Stand-in
+// was activated or deactivated, so the web Voice panel patches that Character's
+// row without a reload. Reason is a voiceevent.StandInReason* value. Like the
+// mute frame it is a delta — the authoritative current set is
+// GetSession.standin_character_ids.
+type standinFrame struct {
+	CharacterID string `json:"character_id"`
+	Name        string `json:"name"`
+	Active      bool   `json:"active"`
+	Reason      string `json:"reason"`
 }
 
 // spendcapFrame is the payload of a "spendcap" SSE frame (#130): the session's
@@ -652,6 +673,15 @@ func (r *Relay) fold(e voiceevent.Event) {
 		// ring for Last-Event-ID replay; there is NO transcript-line change and NO
 		// snapshot change — a mid-session reload reads the true state from GetSession.
 		r.emit(st, sid, Frame{Event: "mute", Data: mustJSON(muteFrame{AgentID: ev.AgentID, Muted: ev.Muted})})
+	case voiceevent.StandInChanged:
+		// A Stand-in went live or stood down (ADR-0066): forward a "standin" frame so
+		// the web Voice panel tracks it without a reload — a player speaking up retires
+		// their own Stand-in with no GM action. Same shape as the mute frame: it rides
+		// the ring for Last-Event-ID replay, with NO transcript-line and NO snapshot
+		// change — a mid-session reload reads the true set from GetSession.
+		r.emit(st, sid, Frame{Event: "standin", Data: mustJSON(standinFrame{
+			CharacterID: ev.CharacterID, Name: ev.Name, Active: ev.Active, Reason: ev.Reason,
+		})})
 	case voiceevent.SpendCapReached:
 		// The session's estimated spend crossed a cap (#130): forward a "spendcap"
 		// frame so the Session screen shows the spend-cap-reached state live. It rides
@@ -730,13 +760,13 @@ func (r *Relay) liveTyping() Typing {
 // emitLine upserts the line into the session's display state (replacing a turn's
 // coalescing reply in place), emits a "line" frame, and derives the typing
 // indicator from the line's kind (FIX 1). Deriving it from the LAST emitted line
-// — Agent line => "<who> is speaking…", human line => listening — matches the
+// — Agent or Stand-in line => "<who> is speaking…", human line => listening — matches the
 // design rule; the turn's TurnEnded (every turn gets one, a clean turn
 // `completed`) then returns it to listening. Caller holds r.mu.
 func (r *Relay) emitLine(st *sessionState, sid string, l Line) {
 	r.upsertLine(st, sid, l)
 	switch l.Kind {
-	case KindNPC, KindButler:
+	case KindNPC, KindButler, KindStandIn:
 		r.setTyping(st, sid, Typing{Active: true, Label: l.Who + " is speaking…", State: TypingSpeaking, Who: l.Who})
 	default: // KindPlayer / KindGM — a human line means we are back to listening
 		r.setTyping(st, sid, r.liveTyping())
