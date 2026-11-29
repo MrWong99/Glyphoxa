@@ -89,6 +89,12 @@ const (
 	// standInReconcileInterval is how often a session with Stand-ins re-reads its
 	// rows. It is the upper bound on how long a withdrawn Stand-in keeps speaking.
 	standInReconcileInterval = 5 * time.Second
+	// standInMaxFailedReads is how many reconcile passes in a row may fail to
+	// read the consent behind the live Stand-ins before they are withdrawn
+	// anyway. A withdrawal the store cannot confirm then takes at most
+	// standInMaxFailedReads × standInReconcileInterval (plus the read budgets)
+	// to reach the session, instead of lasting as long as the outage.
+	standInMaxFailedReads = 3
 	// standInNoticeTimeout bounds one notice post.
 	standInNoticeTimeout = 2 * time.Second
 	// standInWriteTimeout bounds one read-model read or write.
@@ -563,8 +569,10 @@ func hasWord(text string) bool {
 // the moment the player gets an account (ADR-0066), and nothing on that path
 // touches the Stand-in rows — so the consent rule is re-read here, for the
 // Stand-ins that are live. A row no Stand-in holds — the row of a lapsed consent,
-// or the leftover of a failed delete — is removed. A failed read changes nothing:
-// the Stand-in stays live until the next tick that can read.
+// or the leftover of a failed delete — is removed. A failed read changes nothing
+// at first: the Stand-in stays live until the next tick that can read. After
+// standInMaxFailedReads passes in a row that could not read, every live
+// Stand-in is withdrawn — consent that cannot be confirmed fails closed.
 //
 // Like a deactivation it runs in two halves. Finding a withdrawal and taking the
 // Stand-in out of the roster needs no lock: it reads, then drops through
@@ -602,6 +610,7 @@ func (m *Manager) reconcileStandIns(ctx context.Context, as *activeSession) {
 		}
 		if ctx.Err() == nil {
 			m.log.Warn("reconcile stand-ins: read rows", "err", err, "voice_session", as.sessionID)
+			m.standInReadFailed(as, held)
 		}
 		return
 	}
@@ -636,10 +645,23 @@ func (m *Manager) reconcileStandIns(ctx context.Context, as *activeSession) {
 	for _, id := range gone {
 		withdraw(id)
 	}
+	readFailed := false
 	for _, id := range backed {
-		if m.standInConsentLapsed(ctx, as, id) {
+		lapsed, ok := m.standInConsentLapsed(ctx, as, id)
+		if !ok {
+			readFailed = true
+			continue
+		}
+		if lapsed {
 			withdraw(id)
 		}
+	}
+	if readFailed && ctx.Err() == nil {
+		m.standInReadFailed(as, held)
+	} else if !readFailed {
+		m.mu.Lock()
+		as.standInFailedReads = 0
+		m.mu.Unlock()
 	}
 
 	// The slow half is owed only for a Stand-in dropped above or a row nobody
@@ -678,21 +700,60 @@ func (m *Manager) reconcileStandIns(ctx context.Context, as *activeSession) {
 
 // standInConsentLapsed reports whether the consent behind a live Stand-in is
 // known to be gone: the Character no longer exists, or
-// [storage.Character.StandInAllowed] is false. A failed read is not a lapse.
-func (m *Manager) standInConsentLapsed(ctx context.Context, as *activeSession, id uuid.UUID) bool {
+// [storage.Character.StandInAllowed] is false. ok is false when the read
+// failed: that is not a lapse by itself (see [Manager.standInReadFailed]).
+func (m *Manager) standInConsentLapsed(ctx context.Context, as *activeSession, id uuid.UUID) (lapsed, ok bool) {
 	readCtx, cancel := context.WithTimeout(ctx, standInWriteTimeout)
 	defer cancel()
 	c, err := m.standIns.GetCharacter(readCtx, as.campaignID, id)
 	if errors.Is(err, storage.ErrNotFound) {
-		return true
+		return true, true
 	}
 	if err != nil {
 		if ctx.Err() == nil {
 			m.log.Warn("reconcile stand-ins: read character", "err", err, "voice_session", as.sessionID, "character", id)
 		}
-		return false
+		return false, false
 	}
-	return !c.StandInAllowed()
+	return !c.StandInAllowed(), true
+}
+
+// standInReadFailed counts a reconcile pass that could not read the consent
+// behind the Stand-ins it held, and at standInMaxFailedReads in a row withdraws
+// every one of them still live. Their rows stay: the next pass that can read
+// removes them as rows no Stand-in holds.
+func (m *Manager) standInReadFailed(as *activeSession, held map[string]wirenpc.StandIn) {
+	m.mu.Lock()
+	as.standInFailedReads++
+	failed := as.standInFailedReads
+	if failed >= standInMaxFailedReads {
+		as.standInFailedReads = 0
+		as.standInStale = true // the rows are owed a delete
+	}
+	m.mu.Unlock()
+	if failed < standInMaxFailedReads || len(held) == 0 {
+		return
+	}
+	m.log.Warn("reconcile stand-ins: consent unreadable, withdrawing", "voice_session", as.sessionID, "failed_reads", failed, "stand_ins", len(held))
+	var withdrawn []wirenpc.StandIn
+	for id, was := range held {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			continue
+		}
+		same := func(s wirenpc.StandIn) bool { return s.ActivatedAt.Equal(was.ActivatedAt) }
+		if s, ok := m.dropStandIn(as, parsed, voiceevent.StandInReasonWithdrawn, same); ok {
+			withdrawn = append(withdrawn, s)
+		}
+	}
+	if len(withdrawn) == 0 {
+		return
+	}
+	as.standInMu.Lock()
+	defer as.standInMu.Unlock()
+	for _, s := range withdrawn {
+		m.standInNotify(as, standin.NoticeOff(s.Name, voiceevent.StandInReasonWithdrawn))
+	}
 }
 
 // standInIDsLocked returns the active Stand-in Character ids as a sorted slice.

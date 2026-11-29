@@ -65,21 +65,36 @@ func TestStandIn_GMGivenConsentLapsesWhenThePlayerGetsAnAccount(t *testing.T) {
 	}
 }
 
-// TestStandIn_ReconcileKeepsAStandInWhoseCharacterCannotBeRead: a store fault on
-// the consent re-read changes nothing — the same posture as a failed row read.
-func TestStandIn_ReconcileKeepsAStandInWhoseCharacterCannotBeRead(t *testing.T) {
-	h := newStandInHarness(t, nil)
-	kira := h.character("Kira", nil)
-	h.mustActivate(kira)
+// TestStandIn_UnreadableConsentFailsClosed: a store fault on the consent
+// re-read is not a lapse by itself, but consent that stays unreadable for
+// standInMaxFailedReads passes in a row withdraws the Stand-in — a player who
+// switched consent off during an outage is not spoken for until it ends. The
+// row survives the fault and is removed once the store reads again.
+func TestStandIn_UnreadableConsentFailsClosed(t *testing.T) {
+	for name, fault := range map[string]func(f *standInFake){
+		"character read": func(f *standInFake) { f.charErr = errors.New("pg down") },
+		"row read":       func(f *standInFake) { f.idsErr = errors.New("pg down") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newStandInHarness(t, nil)
+			kira := h.character("Kira", nil)
+			h.mustActivate(kira)
 
-	h.si.with(func(f *standInFake) { f.charErr = errors.New("pg down") })
-	from := h.si.reads()
-	waitFor(t, 2*time.Second, func() bool { return h.si.reads() >= from+3 })
-	if got := h.activeIDs(); len(got) != 1 {
-		t.Fatalf("active while the Character cannot be read = %v, want Kira still live", got)
-	}
-	if !h.si.hasRow(kira.ID) {
-		t.Fatal("the row was deleted on a store fault")
+			h.si.with(fault)
+			waitFor(t, 2*time.Second, func() bool { return len(h.activeIDs()) == 0 })
+			waitFor(t, 2*time.Second, func() bool {
+				return slices.Contains(h.notes.posted(), standin.NoticeOff("Kira", voiceevent.StandInReasonWithdrawn))
+			})
+			if last := h.lastEvent(); last.Active || last.Reason != voiceevent.StandInReasonWithdrawn {
+				t.Fatalf("last event = %+v, want a withdrawn deactivation", last)
+			}
+			if !h.si.hasRow(kira.ID) {
+				t.Fatal("the row was deleted while the store was failing")
+			}
+
+			h.si.with(func(f *standInFake) { f.charErr, f.idsErr = nil, nil })
+			waitFor(t, 2*time.Second, func() bool { return !h.si.hasRow(kira.ID) })
+		})
 	}
 }
 

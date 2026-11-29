@@ -396,11 +396,16 @@ another Character references.
 
 ## Open before release
 
-The Datenschutzerklärung does not yet describe AI stand-in processing or the
-automatic per-character session notes. That text is a human task and gates the
-release that ships this, not the merge. The Journal runs for every bound player
-who spoke, independent of Stand-in Consent (the operator's decision); the
-legal basis and retention for it are recorded with that policy text.
+The Datenschutzerklärung describes the Player Profile, the Session Journal and
+the Stand-in in section 4a (with retention in section 7 and withdrawal in
+section 8). The Journal runs for every bound player who spoke, independent of
+Stand-in Consent (the operator's decision), on Art. 6(1)(f) like transcription;
+the Stand-in rests on consent, Art. 6(1)(a). The operator confirms that text.
+
+Rolling the migration back keeps every Player Profile but makes the entry that
+holds it GM-private, since the older schema would show its body to Agents and
+guests; a later Up does not re-link such an entry, so the GM links it again in
+the Players panel.
 
 ## Relationship to other ADRs
 

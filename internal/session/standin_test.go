@@ -722,19 +722,8 @@ func TestStandIn_ReconcilesToTheStore(t *testing.T) {
 	kira := h.character("Kira", nil)
 	h.mustActivate(kira)
 
-	// A read fault hides a withdrawal: nothing may change.
-	h.si.with(func(f *standInFake) {
-		f.idsErr = errors.New("pg down")
-		delete(f.rows, kira.ID)
-	})
-	// Three failed reads later the watch has demonstrably looked and left it alone.
-	failedFrom := h.si.reads()
-	waitFor(t, 2*time.Second, func() bool { return h.si.reads() >= failedFrom+3 })
-	if got := h.activeIDs(); len(got) != 1 {
-		t.Fatalf("active during a failing reconcile read = %v, want Kira still live", got)
-	}
-
-	h.si.with(func(f *standInFake) { f.idsErr = nil })
+	// The row goes: the next pass withdraws the Stand-in.
+	h.si.with(func(f *standInFake) { delete(f.rows, kira.ID) })
 	waitFor(t, 2*time.Second, func() bool { return len(h.activeIDs()) == 0 })
 	waitFor(t, 2*time.Second, func() bool { return len(h.notes.posted()) == 2 })
 	events := h.seen()

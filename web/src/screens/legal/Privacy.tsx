@@ -135,6 +135,49 @@ export function Privacy() {
         <p>Die Stimme von Agenten/NPCs ist synthetisch und enthält keine personenbezogenen Daten der Teilnehmenden.</p>
       </Section>
 
+      <Section heading="4a. Spielerprofil, Sitzungsjournal und KI-Vertretung">
+        <p>
+          Ist ein Discord-Konto in einer Kampagne einem Spielercharakter zugeordnet, kommen
+          drei Funktionen hinzu:
+        </p>
+        <ul>
+          <li>
+            <strong>Spielerprofil:</strong> Sie können zu Ihrem eigenen Charakter einen
+            kurzen Text schreiben. Er ist für alle sichtbar, die das Kampagnenwiki lesen
+            dürfen, und wird gespeichert, bis Sie ihn ändern oder die Kampagne gelöscht
+            wird. Die Agenten der Kampagne erhalten ihn nicht — nur Ihre eigene
+            KI-Vertretung (unten), wenn Sie ihr zugestimmt haben.
+          </li>
+          <li>
+            <strong>Sitzungsjournal:</strong> Nach jeder Sprachsitzung, in der Sie
+            gesprochen haben, werden Ihre Transkriptzeilen dieser Sitzung an einen der
+            unter Ziffer 5 genannten Sprachmodell-Anbieter übermittelt, der daraus eine
+            kurze, nicht kanonische Notiz zu Ihrem Charakter schreibt (wo er war, was er
+            wollte, was er zuletzt tat). Die Notiz sehen nur Sie und die Spielleitung; Sie
+            können Ihre eigenen Einträge jederzeit löschen. Bis zu zwei dauerhafte
+            Fakten daraus werden der Spielleitung als Vorschlag vorgelegt und nur mit
+            ihrer Zustimmung ins Kampagnenwissen übernommen. Rechtsgrundlage ist wie bei
+            der Transkription Art. 6 Abs. 1 lit. f DSGVO (berechtigtes Interesse an der
+            Fortführung des gemeinsamen Spiels); Sie können dem jederzeit widersprechen
+            (Ziffer 8).
+          </li>
+          <li>
+            <strong>KI-Vertretung (Stand-in):</strong> Fehlen Sie in einer Sitzung, kann
+            die Spielleitung für diese eine Sitzung eine KI-Stimme für Ihren Charakter
+            sprechen lassen — <em>nur mit Ihrer Einwilligung</em> (Art. 6 Abs. 1 lit. a
+            DSGVO), die Sie unter „Mein Charakter“ erteilen und jederzeit mit Wirkung für
+            die Zukunft widerrufen können. Hat eine Person kein Glyphoxa-Konto, hält die
+            Spielleitung deren Antwort für sie fest; sobald die Person ein Konto hat, zählt
+            nur noch ihre eigene Einwilligung. Die Vertretung nutzt Ihr Profil, den
+            Wiki-Eintrag Ihres Charakters und Ihr Sitzungsjournal und spricht mit einer
+            synthetischen Stimme, nie mit Ihrer eigenen. Bei jedem Einschalten erscheint
+            ein Hinweis im Textkanal; was sie sagt, wird im Transkript als Vertretung
+            gekennzeichnet und nie als Ihre eigene Äußerung gewertet. Die Einwilligung
+            wird bei einem Kampagnenexport nicht übertragen.
+          </li>
+        </ul>
+      </Section>
+
       <Section heading="5. Empfänger und eingesetzte Dienstleister">
         <p>
           Zur Erbringung des Dienstes werden Inhalte an die folgenden Anbieter übermittelt.
@@ -209,6 +252,10 @@ export function Privacy() {
             Einbettungen und Highlights vollständig.
           </li>
           <li>
+            <strong>Spielerprofile und Sitzungsjournal:</strong> bis Sie bzw. die
+            Spielleitung sie löschen oder die Kampagne gelöscht wird.
+          </li>
+          <li>
             <strong>Audio-Ringspeicher:</strong> maximal ca. 120 Sekunden, Verwerfung
             spätestens am Sitzungsende.
           </li>
@@ -228,9 +275,9 @@ export function Privacy() {
           (Art. 17), Einschränkung der Verarbeitung (Art. 18), Datenübertragbarkeit
           (Art. 20) sowie ein <strong>Widerspruchsrecht</strong> gegen Verarbeitungen auf
           Grundlage berechtigter Interessen (Art. 21 DSGVO). Erteilte Einwilligungen —
-          etwa für die Aufnahmefunktion — können Sie jederzeit mit Wirkung für die Zukunft
-          widerrufen (Art. 7 Abs. 3 DSGVO), im Spiel über die Schaltfläche
-          <strong> Revoke</strong>.
+          etwa für die Aufnahmefunktion oder die KI-Vertretung — können Sie jederzeit mit
+          Wirkung für die Zukunft widerrufen (Art. 7 Abs. 3 DSGVO), im Spiel über die
+          Schaltfläche <strong> Revoke</strong> bzw. unter „Mein Charakter“.
         </p>
         <p>
           Wenden Sie sich dafür an <OperatorValue value={OPERATOR.email} />. Unabhängig
