@@ -15,6 +15,8 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/audit"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 )
 
@@ -90,6 +92,11 @@ type Registry struct {
 	// -mode voice WORKER flips this false at boot and the elector turns it on only
 	// once this Instance wins the presence_owner row.
 	active atomic.Bool
+
+	// audit, when set ([Registry.SetAudit]), records every slash command the
+	// elected owner dispatched — who ran what in which Guild, and how it ended
+	// (ADR-0068). Autocomplete and component clicks are not recorded.
+	audit audit.Sink
 
 	mu    sync.RWMutex
 	cmds  map[string]Command // dispatch key -> command
@@ -210,6 +217,33 @@ func (r *Registry) Definitions() []discord.ApplicationCommandCreate {
 	return defs
 }
 
+// SetAudit wires the Audit Trail sink for slash commands (ADR-0068). Call it
+// before the presence starts dispatching; nil turns recording off.
+func (r *Registry) SetAudit(sink audit.Sink) { r.audit = sink }
+
+// recordCommand writes one slash command's Audit Trail row.
+func (r *Registry) recordCommand(ctx context.Context, key string, ic *Interaction, tenantID uuid.UUID, outcome string, took time.Duration) {
+	if r.audit == nil {
+		return
+	}
+	e := storage.AuditEvent{
+		Source:         storage.AuditSourceDiscord,
+		Action:         "/" + key,
+		Outcome:        outcome,
+		ActorDiscordID: ic.userID,
+		Duration:       took,
+	}
+	if ic.guildID != "" {
+		e.Targets = map[string]string{"guild_id": ic.guildID}
+	}
+	if tenantID != uuid.Nil {
+		e.TenantID = &tenantID
+	}
+	// Off the disgo event goroutine: the reply has gone out, and a slow
+	// database must not stall the next interaction.
+	go r.audit.Record(ctx, e)
+}
+
 // HandleCommand is the disgo listener for slash-command interactions. It builds
 // an Interaction over the event and dispatches it; every path answers the
 // interaction (a reply or an ephemeral error), never a silent drop.
@@ -256,6 +290,7 @@ func (r *Registry) dispatch(base context.Context, key string, ic *Interaction) {
 	authCancel()
 	if err != nil {
 		_ = ic.ReplyEphemeral(gateMessage(err))
+		r.recordCommand(base, key, ic, uuid.Nil, "denied", 0)
 		return
 	}
 	// Thread the resolved Tenant into the handler: every campaign read below is
@@ -272,10 +307,14 @@ func (r *Registry) dispatch(base context.Context, key string, ic *Interaction) {
 	watchdog := time.AfterFunc(time.Until(deadline), cancel)
 	defer watchdog.Stop()
 	ic.onDefer = func() { watchdog.Stop() }
+	start := time.Now()
+	outcome := storage.AuditOutcomeOK
 	if err := cmd.Handle(ctx, ic); err != nil {
+		outcome = "error"
 		r.log.Error("presence: slash command handler failed", "command", key, "err", err)
 		_ = ic.ReplyEphemeral("Something went wrong handling that command.")
 	}
+	r.recordCommand(base, key, ic, tenantID, outcome, time.Since(start))
 }
 
 // HandleAutocomplete is the disgo listener for autocomplete interactions. It

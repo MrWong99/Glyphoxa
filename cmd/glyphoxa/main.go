@@ -28,6 +28,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/appearance"
 	"github.com/MrWong99/Glyphoxa/internal/assist"
+	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
@@ -518,6 +519,8 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	gate := presence.NewGate(gmID, presence.NewStorageTenantResolver(store))
 	reg := presence.NewRegistry(gate, log)
 	reg.SetActive(false)
+	// Audit Trail (ADR-0068): every slash command this Instance dispatches.
+	reg.SetAudit(audit.NewRecorder(store, log))
 	reg.Register(presence.RollCommand(tool.NewDice()))
 	reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
 	clients := presence.NewClients(store, cipher, reg, cfg.Token, log)
@@ -1026,6 +1029,15 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// ctx, so SIGTERM stops it.
 	go purgeExpiredSessions(ctx, store, sessionPurgeInterval, log)
 
+	// The Audit Trail (ADR-0068): one recorder for every entry point this
+	// process serves — Connect mutations and plain mounts (the policy below),
+	// sign-ins (the OAuth callback) and slash commands (the presence). Rows
+	// carry client addresses, so they are purged after the retention window,
+	// on the same daily cadence as expired sessions.
+	auditRec := audit.NewRecorder(store, log)
+	auditRetention := envDuration(os.Getenv, "GLYPHOXA_AUDIT_RETENTION", defaultAuditRetention)
+	go purgeAuditEvents(ctx, store, auditRetention, sessionPurgeInterval, log)
+
 	// Signup default plan (ADR-0055): resolved once here, preflighted FATALLY in
 	// `open` mode — a bad slug must fail the boot, not every signup after OAuth.
 	signupPlanSlug := strings.TrimSpace(os.Getenv("GLYPHOXA_SIGNUP_PLAN_SLUG"))
@@ -1150,6 +1162,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		// seam. A DM or an unknown Guild is cleanly rejected.
 		gate := presence.NewGate(gmID, presence.NewStorageTenantResolver(store))
 		reg = presence.NewRegistry(gate, log)
+		reg.SetAudit(auditRec)
 		reg.Register(presence.RollCommand(tool.NewDice()))
 		// Rollover-tape consent buttons (#306, ADR-0051): the disclosure message's
 		// Consent/Revoke buttons write the presser's consent row and publish
@@ -1834,6 +1847,11 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		// Campaign Guests are admitted in both modes (ADR-0065 lane 2).
 		Guests: store,
 	}, edge, log)
+	// Audit Trail (ADR-0068): sign-ins here, Connect mutations and plain
+	// mounts through the policy below. The recorder is stateless, so this is
+	// the same trail runWeb's presence writes to.
+	auditRec := audit.NewRecorder(store, log)
+	oauth.SetAudit(auditRec)
 	// What a session acts as — its own Tenant or a guest Campaign — is
 	// resolved per request by ONE value, shared by the policy below and the
 	// AuthServer, so "has a workspace of their own" cannot mean two things.
@@ -1855,7 +1873,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// policy resolves a workspace per request and, for a guest, runs the guest
 	// gate — default-deny on both transports. The Connect half of the gate is
 	// auth's procedure table; the plain-mount half is plainMountGuestPolicy.
-	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces)
+	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack

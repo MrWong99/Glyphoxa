@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/MrWong99/Glyphoxa/internal/audit"
 )
 
 // Cookie names (ADR-0016). The session cookie is HttpOnly so script can't read
@@ -109,21 +111,28 @@ type EdgeConfig struct {
 //
 // Whichever source wins, the result is bounded by [auditIP].
 func (e EdgeConfig) clientIP(r *http.Request) string {
+	return e.clientIPFrom(r.Header, r.RemoteAddr)
+}
+
+// clientIPFrom is [EdgeConfig.clientIP] over the raw evidence, for callers
+// that hold headers and a peer address rather than an *http.Request (the
+// Connect interceptor's Audit Trail rows, ADR-0068).
+func (e EdgeConfig) clientIPFrom(header http.Header, remoteAddr string) string {
 	if e.ClientIPHeader != "" {
-		if ip := strings.TrimSpace(r.Header.Get(e.ClientIPHeader)); ip != "" {
+		if ip := strings.TrimSpace(header.Get(e.ClientIPHeader)); ip != "" {
 			return auditIP(ip)
 		}
 	}
-	if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
+	if xff := header.Values("X-Forwarded-For"); len(xff) > 0 {
 		hops := strings.Split(xff[len(xff)-1], ",")
 		if last := strings.TrimSpace(hops[len(hops)-1]); last != "" {
 			return auditIP(last)
 		}
 	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		return auditIP(host)
 	}
-	return auditIP(r.RemoteAddr)
+	return auditIP(remoteAddr)
 }
 
 // Bounds on the two request-derived strings every session row stores
@@ -161,7 +170,10 @@ func clampAudit(s string, limit int) string {
 	if len(s) > limit {
 		s = s[:limit]
 	}
-	return strings.ToValidUTF8(s, "")
+	// Control characters too: Postgres refuses a NUL in text, and an
+	// audit or session insert that fails on caller-chosen bytes would let
+	// the caller decide what gets recorded.
+	return audit.Clean(s)
 }
 
 // sessionCookie builds the HttpOnly session cookie (ADR-0016: HttpOnly, Secure,

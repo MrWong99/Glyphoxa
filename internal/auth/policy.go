@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -53,6 +54,9 @@ type Policy struct {
 	// workspaces, when wired ([Policy.WithWorkspaces]), replaces tenants: the
 	// policy then resolves a WORKSPACE and runs the guest gate.
 	workspaces WorkspaceResolver
+	// audit, when wired ([Policy.WithAudit]), records every state-changing
+	// request both adapters gate (ADR-0068).
+	audit *auditor
 }
 
 // NewPolicy builds the shared policy. tr may be nil only when every evaluation
@@ -70,6 +74,20 @@ func NewPolicy(a Authenticator, tr TenantResolver) *Policy {
 // request is ever a guest. A nil resolver leaves the policy as it was.
 func (p *Policy) WithWorkspaces(wr WorkspaceResolver) *Policy {
 	p.workspaces = wr
+	return p
+}
+
+// WithAudit makes both adapters record every state-changing request — a
+// non-read Connect procedure, a non-GET plain mount — and every such request
+// an AUTHENTICATED caller was refused, into the Audit Trail (ADR-0068). edge
+// decides which client address is recorded, exactly as for the session row.
+// A nil sink leaves the policy unaudited. Returns p for chaining.
+func (p *Policy) WithAudit(sink audit.Sink, edge EdgeConfig) *Policy {
+	if sink == nil {
+		p.audit = nil
+		return p
+	}
+	p.audit = &auditor{sink: sink, edge: edge}
 	return p
 }
 
@@ -222,7 +240,9 @@ func (p *Policy) Evaluate(ctx context.Context, in Input, c Check) Verdict {
 	// CSRF applies regardless of authentication state: a public state-changing
 	// procedure still needs the double-submit pair.
 	if deny := evaluateCSRF(in.CSRFCookie, in.CSRFHeader, c.CSRF); deny != DenyNone {
-		return Verdict{Deny: deny}
+		// The caller's identity rides a denial only for the Audit Trail: the
+		// adapters never inject a denied verdict's principal.
+		return Verdict{Deny: deny, User: u, HasUser: hasUser}
 	}
 	if p.workspaces != nil && hasUser {
 		return p.evaluateWorkspace(ctx, u, in.SessionToken, c)
@@ -266,7 +286,9 @@ func (p *Policy) evaluateWorkspace(ctx context.Context, u storage.User, token st
 	if w.Guest {
 		scope := GuestScope{CampaignID: w.CampaignID, Rights: RightSetFromStrings(w.Rights)}
 		if !c.Guest.Admits(scope.Rights) {
-			return Verdict{Deny: DenyGuest}
+			// Identity kept for the Audit Trail only (see the CSRF denial).
+			return Verdict{Deny: DenyGuest, User: u, HasUser: true, Guest: scope, IsGuest: true,
+				Tenant: w.TenantID, HasTenant: true}
 		}
 		v.Guest, v.IsGuest = scope, true
 	}

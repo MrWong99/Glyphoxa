@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
 // This file is the declarative policy table for the plain (non-Connect)
@@ -122,7 +124,11 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			Tenant: row.Tenant,
 			Guest:  row.Guest,
 		})
+		audited := p.audit != nil && !safeMethod(r.Method)
 		if v.Deny != DenyNone {
+			if audited {
+				p.audit.recordDenial(r.Context(), storage.AuditSourceHTTP, row.Pattern, v, r.Header, r.RemoteAddr, mountTargets(row.Pattern, r))
+			}
 			// Refused before the handler read anything: do not sit draining a
 			// body the caller may never send.
 			abandonBody(w, r)
@@ -130,7 +136,15 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			return
 		}
 		extendBodyDeadline(w, row.BodyReadTimeout)
-		row.Handler.ServeHTTP(w, r.WithContext(v.Context(r.Context())))
+		if !audited {
+			row.Handler.ServeHTTP(w, r.WithContext(v.Context(r.Context())))
+			return
+		}
+		sw := &statusWriter{ResponseWriter: w}
+		start := time.Now()
+		row.Handler.ServeHTTP(sw, r.WithContext(v.Context(r.Context())))
+		p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(sw.status), v,
+			r.Header, r.RemoteAddr, mountTargets(row.Pattern, r), time.Since(start))
 	})
 }
 

@@ -1149,6 +1149,39 @@ func purgeExpiredSessions(ctx context.Context, store expiredSessionPurger, inter
 	}
 }
 
+// auditPurger is the housekeeping write [purgeAuditEvents] needs.
+// *storage.Store satisfies it.
+type auditPurger interface {
+	PurgeAuditEventsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
+// defaultAuditRetention is how long an Audit Trail row is kept (ADR-0068):
+// 180 days, long enough to answer "who deleted this last season", short
+// enough that the client addresses it carries are not kept indefinitely.
+// GLYPHOXA_AUDIT_RETENTION (a Go duration, e.g. 2160h) overrides it.
+const defaultAuditRetention = 180 * 24 * time.Hour
+
+// purgeAuditEvents deletes Audit Trail rows older than retention now and then
+// once per interval until ctx is cancelled. Like the session purge it never
+// fails the boot and is idempotent across replicas.
+func purgeAuditEvents(ctx context.Context, store auditPurger, retention, interval time.Duration, log *slog.Logger) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		switch purged, err := store.PurgeAuditEventsBefore(ctx, time.Now().Add(-retention)); {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("purge of old audit events failed; retrying on the next pass", "err", err)
+		case err == nil && purged > 0:
+			log.Info("purged audit events past retention", "count", purged, "retention", retention.String())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 // mixedModeGuardStore is the read surface the -mode all mixed-deployment guard
 // needs (#483 M3). *storage.Store satisfies it.
 type mixedModeGuardStore interface {

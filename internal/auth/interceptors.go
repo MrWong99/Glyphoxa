@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+
+	"github.com/MrWong99/Glyphoxa/internal/audit"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
 // This file is the Connect ADAPTER over the shared auth policy (policy.go,
@@ -74,11 +77,23 @@ func (i policyInterceptor) evaluate(ctx context.Context, procedure string, heade
 // every management RPC has always had.
 func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		v := i.evaluate(ctx, req.Spec().Procedure, req.Header(), req.Spec().IdempotencyLevel)
+		spec := req.Spec()
+		v := i.evaluate(ctx, spec.Procedure, req.Header(), spec.IdempotencyLevel)
+		audited := i.p.audit != nil && auditedProcedure(spec.Procedure, spec.IdempotencyLevel)
 		if v.Deny != DenyNone {
+			if audited {
+				i.p.audit.recordDenial(ctx, storage.AuditSourceWeb, spec.Procedure, v, req.Header(), req.Peer().Addr, audit.Targets(req.Any()))
+			}
 			return nil, denialError(v.Deny)
 		}
-		return next(v.Context(ctx), req)
+		if !audited {
+			return next(v.Context(ctx), req)
+		}
+		start := time.Now()
+		resp, err := next(v.Context(ctx), req)
+		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v,
+			req.Header(), req.Peer().Addr, audit.Targets(req.Any()), time.Since(start))
+		return resp, err
 	}
 }
 
@@ -94,11 +109,25 @@ func (i policyInterceptor) WrapStreamingClient(next connect.StreamingClientFunc)
 // sees the stream.
 func (i policyInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		v := i.evaluate(ctx, conn.Spec().Procedure, conn.RequestHeader(), conn.Spec().IdempotencyLevel)
+		spec := conn.Spec()
+		v := i.evaluate(ctx, spec.Procedure, conn.RequestHeader(), spec.IdempotencyLevel)
+		audited := i.p.audit != nil && auditedProcedure(spec.Procedure, spec.IdempotencyLevel)
 		if v.Deny != DenyNone {
+			if audited {
+				i.p.audit.recordDenial(ctx, storage.AuditSourceWeb, spec.Procedure, v, conn.RequestHeader(), conn.Peer().Addr, nil)
+			}
 			return denialError(v.Deny)
 		}
-		return next(v.Context(ctx), conn)
+		if !audited {
+			return next(v.Context(ctx), conn)
+		}
+		// A stream's request messages are read by the handler, so its targets
+		// are not known here; the procedure, actor and outcome are.
+		start := time.Now()
+		err := next(v.Context(ctx), conn)
+		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v,
+			conn.RequestHeader(), conn.Peer().Addr, nil, time.Since(start))
+		return err
 	}
 }
 
