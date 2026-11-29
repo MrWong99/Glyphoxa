@@ -430,6 +430,8 @@ describe("importFoundryExport", () => {
       lines: 0,
       chunks: 0,
       droppedParticipantRefs: 0,
+      standInConsentsReset: 0,
+      droppedJournalEntries: 0,
       maps: 3,
       pins: 5,
       notices: [{ code: "foundry_pages_skipped", count: 4 }, { code: "foundry_pins_approximate" }],
