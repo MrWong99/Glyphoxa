@@ -302,6 +302,52 @@ integer; a blank, non-numeric, zero or negative value keeps the default, so a
 fat-fingered override never silently disables the alarm). Both the standing
 presence gateway and the per-session voice clients are counted.
 
+## 8. Auditing activity (the Audit Trail)
+
+Every state-changing request is a row in `audit_event`
+([ADR-0068](../adr/0068-audit-trail.md)): Connect mutations (`source = 'web'`),
+state-changing plain mounts (`http`), sign-ins and refused sign-ins (`auth`), and
+slash commands (`discord`). Reads are not recorded. Each row names the actor
+(`actor_user_id`, `actor_discord_id`, `actor_name` at the time), `tenant_id`,
+`campaign_id`, whether they acted as a Campaign Guest, the request's identifier
+fields (`targets`, never payloads), `outcome` (`ok`, a Connect code, an HTTP
+status, or `denied_*`), `ip`, `ua` and `duration_ms`. Each event is also logged
+as a JSON line with `"msg":"audit"`.
+
+The web image has no shell, so query it through the Postgres pod. Pipe the SQL
+over stdin; inline quotes break through `kubectl exec`:
+
+```sh
+kubectl -n glyphoxa exec -i glyphoxa-postgres-0 -- \
+  sh -c 'psql -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-glyphoxa}' <<'SQL'
+-- Who did anything in the last 7 days, and how much
+SELECT actor_name, actor_discord_id, source, count(*), min(at), max(at)
+  FROM audit_event WHERE at > now() - interval '7 days'
+ GROUP BY 1, 2, 3 ORDER BY max(at) DESC;
+
+-- Everything one person did, newest first
+SELECT at, source, action, outcome, targets, campaign_id, ip
+  FROM audit_event WHERE actor_discord_id = '<snowflake>'
+ ORDER BY at DESC LIMIT 200;
+
+-- Every delete, and every refusal
+SELECT at, actor_name, action, outcome, targets FROM audit_event
+ WHERE action ILIKE '%/Delete%' OR outcome LIKE 'denied%' ORDER BY at DESC;
+
+-- What guests did
+SELECT at, actor_name, action, outcome, targets FROM audit_event
+ WHERE guest ORDER BY at DESC;
+SQL
+```
+
+To see what a deleted or changed entry looked like, take its id from `targets`
+and look it up in the nightly dump from before the event (`/var/backups/glyphoxa`,
+[backup-restore.md](backup-restore.md)).
+
+Rows older than `GLYPHOXA_AUDIT_RETENTION` (default 180 days) are purged daily.
+Older activity is gone from the trail but may still show in the backups that
+remain.
+
 ## See also
 
 - [ADR-0054](../adr/0054-saas-plans-platform-keys-usage-ledger.md) — the

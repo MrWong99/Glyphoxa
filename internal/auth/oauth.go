@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -43,6 +44,26 @@ type OAuth struct {
 	edge     EdgeConfig // proxy facts: cookie Secure, trusted client-IP header
 	now      func() time.Time
 	log      *slog.Logger
+	// audit, when wired ([OAuth.SetAudit]), records every sign-in outcome in
+	// the Audit Trail (ADR-0068).
+	audit *auditor
+}
+
+// SetAudit records every sign-in — admitted or refused — in the Audit Trail
+// (ADR-0068), with the client address the session row would get. A nil sink
+// turns it off.
+func (o *OAuth) SetAudit(sink audit.Sink) {
+	if sink == nil {
+		o.audit = nil
+		return
+	}
+	o.audit = &auditor{sink: sink, edge: o.edge}
+}
+
+// auditRoute turns a log prefix ("oauth campaign join") into the audit
+// action's route ("campaign_join").
+func auditRoute(what string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(what, "oauth "), " ", "_")
 }
 
 // notAuthorizedRedirect is where the callback sends a Discord User it refuses —
@@ -297,6 +318,16 @@ func (o *OAuth) Callback(w http.ResponseWriter, r *http.Request) {
 // refusal, and no more revealing: they already hold the token. Everyone else
 // gets the non-leaky not_authorized signal.
 func (o *OAuth) reject(w http.ResponseWriter, r *http.Request, du DiscordUser, joinToken string, why rejection) {
+	outcome := "denied_not_admitted"
+	switch {
+	case why == rejectSuspended:
+		outcome = "denied_suspended"
+	case why == rejectAUPRequired && joinToken != "":
+		outcome = "denied_aup_required"
+	case joinToken != "":
+		outcome = "denied_invitation_invalid"
+	}
+	o.audit.login(r.Context(), r, "rejected", outcome, du.ID, du.DisplayName(), nil, nil)
 	switch {
 	case why == rejectSuspended:
 		o.log.Warn("oauth callback: rejected suspended Discord user", "discord_user_id", du.ID)
@@ -349,7 +380,7 @@ func (o *OAuth) joinCampaign(w http.ResponseWriter, r *http.Request, du DiscordU
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	o.issueSession(w, r, "oauth campaign join", red.User.ID, &red.CampaignID)
+	o.issueSession(w, r, "oauth campaign join", du, red.User.ID, &red.CampaignID)
 }
 
 // loginGuest signs in a Discord User who already is a Campaign Guest and
@@ -377,13 +408,13 @@ func (o *OAuth) loginGuest(w http.ResponseWriter, r *http.Request, du DiscordUse
 		o.reject(w, r, du, "", rejectSuspended)
 		return
 	}
-	o.issueSession(w, r, "oauth guest login", user.ID, &guestCampaign)
+	o.issueSession(w, r, "oauth guest login", du, user.ID, &guestCampaign)
 }
 
 // issueSession mints the session + CSRF pair for an admitted user, stores the
 // session — acting as a guest of guestCampaign when set — sets the cookies and
 // redirects into the app. what prefixes the log lines.
-func (o *OAuth) issueSession(w http.ResponseWriter, r *http.Request, what string, userID uuid.UUID, guestCampaign *uuid.UUID) {
+func (o *OAuth) issueSession(w http.ResponseWriter, r *http.Request, what string, du DiscordUser, userID uuid.UUID, guestCampaign *uuid.UUID) {
 	sessionToken, err := newToken()
 	if err != nil {
 		o.log.Error(what+": mint session token", "err", err)
@@ -409,6 +440,7 @@ func (o *OAuth) issueSession(w http.ResponseWriter, r *http.Request, what string
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	o.audit.login(r.Context(), r, auditRoute(what), storage.AuditOutcomeOK, du.ID, du.DisplayName(), &userID, guestCampaign)
 	secure := o.edge.SecureCookies
 	http.SetCookie(w, sessionCookie(sessionToken, secure, expires))
 	http.SetCookie(w, csrfCookie(csrfToken, secure, expires))
@@ -437,6 +469,7 @@ func (o *OAuth) loginPlatformAdmin(w http.ResponseWriter, r *http.Request, du Di
 	// non-leaky signal as an allowlist rejection. Unset for every self-host
 	// that never touched `glyphoxa user suspend` — behavior-preserving.
 	if user.SuspendedAt != nil {
+		o.audit.login(ctx, r, "rejected", "denied_suspended", du.ID, du.DisplayName(), &user.ID, nil)
 		o.log.Warn("oauth callback: rejected suspended Discord user", "discord_user_id", du.ID)
 		http.Redirect(w, r, notAuthorizedRedirect, http.StatusFound)
 		return
@@ -472,6 +505,7 @@ func (o *OAuth) loginPlatformAdmin(w http.ResponseWriter, r *http.Request, du Di
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	o.audit.login(ctx, r, "platform_admin", storage.AuditOutcomeOK, du.ID, du.DisplayName(), &user.ID, nil)
 
 	secure := o.edge.SecureCookies
 	http.SetCookie(w, sessionCookie(sessionToken, secure, expires))
@@ -495,6 +529,7 @@ func (o *OAuth) loginPlatformAdmin(w http.ResponseWriter, r *http.Request, du Di
 // every returning open-mode login (the login screen re-asks each time).
 func (o *OAuth) signup(w http.ResponseWriter, r *http.Request, du DiscordUser, aupAccepted bool) {
 	if !aupAccepted {
+		o.audit.login(r.Context(), r, "rejected", "denied_aup_required", du.ID, du.DisplayName(), nil, nil)
 		o.log.Warn("oauth signup: refused open-mode signup without AUP acknowledgment", "discord_user_id", du.ID)
 		http.Redirect(w, r, aupRequiredRedirect, http.StatusFound)
 		return
@@ -557,6 +592,7 @@ func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser
 	}
 	res, err := o.adm.Signup.ProvisionSignup(r.Context(), p)
 	if errors.Is(err, storage.ErrUserSuspended) {
+		o.audit.login(r.Context(), r, "rejected", "denied_suspended", du.ID, du.DisplayName(), nil, nil)
 		o.log.Warn(what+": rejected suspended Discord user", "discord_user_id", du.ID)
 		http.Redirect(w, r, notAuthorizedRedirect, http.StatusFound)
 		return
@@ -566,6 +602,11 @@ func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	route := auditRoute(what)
+	if res.Created {
+		route += "_new_tenant"
+	}
+	o.audit.login(r.Context(), r, route, storage.AuditOutcomeOK, du.ID, du.DisplayName(), &res.User.ID, nil)
 
 	secure := o.edge.SecureCookies
 	http.SetCookie(w, sessionCookie(sessionToken, secure, expires))

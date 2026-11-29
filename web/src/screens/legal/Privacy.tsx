@@ -58,6 +58,17 @@ export function Privacy() {
           Wir setzen keine Analyse- oder Werbe-Cookies ein.
         </p>
         <p>
+          Zu jeder Anmeldesitzung speichern wir IP-Adresse und Browserkennung
+          (User-Agent). Außerdem protokollieren wir jede Anmeldung — auch abgelehnte —
+          und jede ändernde Aktion (etwa Anlegen, Bearbeiten oder Löschen von Inhalten,
+          Einladungen und Freigaben, Slash-Befehle in Discord) mit Zeitpunkt,
+          Discord-Benutzer-ID und Anzeigename, der betroffenen Kampagne, den Kennungen
+          der betroffenen Einträge, dem Ergebnis sowie IP-Adresse und User-Agent. Die
+          Inhalte selbst werden dabei nicht gespeichert. Zweck ist die Abwehr von
+          Missbrauch und die Nachvollziehbarkeit von Änderungen in gemeinsam genutzten
+          Kampagnen; Rechtsgrundlage ist Art. 6 Abs. 1 lit. f DSGVO.
+        </p>
+        <p>
           Der Aufruf von Discord selbst unterliegt der Datenschutzerklärung von Discord
           (Discord Netherlands B.V. / Discord Inc.).
         </p>
@@ -261,6 +272,13 @@ export function Privacy() {
           </li>
           <li>
             <strong>Clip-Kandidaten:</strong> bis zur Durchsicht, spätestens 7 Tage.
+          </li>
+          <li>
+            <strong>Anmeldesitzungen:</strong> bis zum Abmelden bzw. Ablauf (30 Tage),
+            danach höchstens einen weiteren Tag.
+          </li>
+          <li>
+            <strong>Aktivitätsprotokoll (Ziffer 2):</strong> 180 Tage.
           </li>
           <li>
             <strong>Server-Logdateien:</strong> kurzfristig zur Fehlersuche und

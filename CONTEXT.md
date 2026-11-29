@@ -141,6 +141,7 @@ A multi-tenant TTRPG voice-and-knowledge platform: AI agents (Butler and Charact
 | **Presence owner** | The single Voice Instance elected via the `presence_owner` claim row to dispatch gateway interactions for a shared (central) bot token; every other Voice Instance holding a session on that token still receives the events but drops them, so dispatch is exactly-once (ADR-0057). | Owner pod, Leader (leader election is the mechanism, not the term) |
 | **Voice Session Intent** | A durable request row in `voice_session_intents` that a Voice Instance claims (`FOR UPDATE SKIP LOCKED`), runs, heartbeats, and closes; a stale heartbeat means the claiming Voice Instance is dead — the session is never migrated to another instance, only restarted (ADR-0006, ADR-0057). | Claim row, Session claim |
 | **Web Instance** | A process running in `web` Mode that serves the web app and admin API. | Server, Web server |
+| **Audit Trail** | The append-only `audit_event` table (ADR-0068): one row per state-changing request — Connect mutation, state-changing plain mount, sign-in outcome, slash command — naming the actor, Tenant, Campaign, the request's identifier fields (never its payload), the outcome and the client address. Reads are not recorded. Purged after `GLYPHOXA_AUDIT_RETENTION` (default 180 days). | Access log, Activity log, Event log |
 
 ## Relationships
 

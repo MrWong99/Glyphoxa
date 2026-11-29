@@ -109,21 +109,28 @@ type EdgeConfig struct {
 //
 // Whichever source wins, the result is bounded by [auditIP].
 func (e EdgeConfig) clientIP(r *http.Request) string {
+	return e.clientIPFrom(r.Header, r.RemoteAddr)
+}
+
+// clientIPFrom is [EdgeConfig.clientIP] over the raw evidence, for callers
+// that hold headers and a peer address rather than an *http.Request (the
+// Connect interceptor's Audit Trail rows, ADR-0068).
+func (e EdgeConfig) clientIPFrom(header http.Header, remoteAddr string) string {
 	if e.ClientIPHeader != "" {
-		if ip := strings.TrimSpace(r.Header.Get(e.ClientIPHeader)); ip != "" {
+		if ip := strings.TrimSpace(header.Get(e.ClientIPHeader)); ip != "" {
 			return auditIP(ip)
 		}
 	}
-	if xff := r.Header.Values("X-Forwarded-For"); len(xff) > 0 {
+	if xff := header.Values("X-Forwarded-For"); len(xff) > 0 {
 		hops := strings.Split(xff[len(xff)-1], ",")
 		if last := strings.TrimSpace(hops[len(hops)-1]); last != "" {
 			return auditIP(last)
 		}
 	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		return auditIP(host)
 	}
-	return auditIP(r.RemoteAddr)
+	return auditIP(remoteAddr)
 }
 
 // Bounds on the two request-derived strings every session row stores
