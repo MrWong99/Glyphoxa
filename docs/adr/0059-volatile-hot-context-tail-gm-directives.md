@@ -175,3 +175,11 @@ plain system string and no breakpoint.
 - **The other half of "nothing regresses there".** With the system messages
   folded into one field, the tail still reaches an Anthropic model ahead of the
   history rather than after it, as before.
+
+## Amendment: a Stand-in's prompt keeps the split; other prefixes are not rewritten (2026-11-28, #527)
+
+A Stand-in (ADR-0066) is built by the same `agent.Replier` with the same layout. Nothing in `pkg/voice/agent` changed for it.
+
+- **Stable prefix.** A fixed built-in prompt (`standin.Persona`) in place of a GM-written Persona — brief, cautious, speaks only from what it is shown, takes no decision the player could not take back, never rolls, defers to the GM — followed by the usual roster and output rules. It is session-constant: a Stand-in that stays active keeps its prefix and its history, and one whose voice or aliases change under the same id is not rebuilt (deactivate and reactivate to pick those up).
+- **Volatile tail.** The facts block carries the Character's own material: the Player Profile and the GM's public Aspects ("Who you are"), then up to three latest Journal Entries ("Where you left off", labelled auto-written and possibly wrong). The memory block is the speaker-filtered recall (ADR-0011 amendment); Campaign-wide World memory is suppressed. These ride under the existing facts header, which is why the agent package needed no change. A `/direct` note for a Stand-in uses the directive track unchanged.
+- **Other Agents' prefixes are not rewritten on activation.** Their party list is fixed at session start; the Character stays in it whether its player is present or stood in for, and no Agent is told that a Stand-in is speaking. Rewriting every prefix mid-session would invalidate every cache for a fact the table was already told in the channel.

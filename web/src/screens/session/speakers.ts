@@ -5,9 +5,9 @@ import type { LineKind, TypingState } from "./useSessionEvents";
 // Who is speaking, as the Session screen shows it: the localized form of the
 // few labels the relay invents itself, and one colour per speaker.
 //
-// The relay (internal/transcript/relay.go) writes three English labels that are
-// not names: the anonymous human lane "Player / DM", and the pills "NPC" and
-// "Butler" (#695). Every other `who` is data — a Character, an Agent, a Discord
+// The relay (internal/transcript/relay.go) writes four English labels that are
+// not names: the anonymous human lane "Player / DM", and the pills "NPC",
+// "Butler" (#695) and "Stand-in" (ADR-0066). Every other `who` is data — a Character, an Agent, a Discord
 // display name — and is never translated. They are matched on their exact wire
 // spelling, so a player who really is called "NPC" in Discord is unaffected
 // unless the line is also an Agent's.
@@ -24,10 +24,11 @@ export function speakerName(who: string, kind: LineKind | string, t: TFunc): str
   return who;
 }
 
-/** The pill beside an Agent's name ("NPC" / "Butler"), localized. */
+/** The pill beside an Agent's name ("NPC" / "Butler" / "Stand-in"), localized. */
 export function tagLabel(tag: string | undefined, kind: LineKind | string, t: TFunc): string {
   if (!tag) return "";
   if (kind === "butler" || tag === "Butler") return t("session.tagButler");
+  if (kind === "standin" || tag === "Stand-in") return t("session.tagStandIn");
   if (kind === "npc" || tag === "NPC") return t("session.tagNpc");
   return tag;
 }
@@ -92,7 +93,9 @@ export function hashSlot(name: string): number {
  * The colour a line's speaker is drawn in, or undefined to keep the kind's
  * default (the GM, the Butler and the unnamed lane each have one in the
  * stylesheet). A Character NPC gets the colour its row has in the voice rail
- * (Agent.speaker_color); a named player gets a stable one from their name.
+ * (Agent.speaker_color); a named player gets a stable one from their name, and
+ * a Stand-in — whose `who` is the Character's bare name — the same one, so the
+ * Character keeps its colour whoever speaks for it; the pill tells them apart.
  */
 export function speakerColor(
   who: string,
@@ -103,6 +106,7 @@ export function speakerColor(
     const agent = agents.get(fold(who));
     return agent ? speakerVar(agent.speakerColor) : undefined;
   }
+  if (kind === "standin") return speakerVar(hashSlot(who));
   if (kind === "player" && who !== UNKNOWN_SPEAKER) return speakerVar(hashSlot(who));
   return undefined;
 }

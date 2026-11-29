@@ -122,16 +122,19 @@ func TestMuteCommand_IdleEphemeral(t *testing.T) {
 // fakePool is a PoolControl for the cross-pod control tests (#503): it scripts
 // the claim plane's pool-wide Active answer and records the relayed controls.
 type fakePool struct {
-	live        bool
-	campaignID  uuid.UUID
-	mutedIDs    []string
-	muteErr     error
-	sayErr      error
-	agentCalls  []muteCall
-	allCalls    []bool
-	sayCalls    []poolSayCall
-	directCalls []poolDirectCall
-	directErr   error
+	live         bool
+	campaignID   uuid.UUID
+	mutedIDs     []string
+	muteErr      error
+	sayErr       error
+	agentCalls   []muteCall
+	allCalls     []bool
+	sayCalls     []poolSayCall
+	directCalls  []poolDirectCall
+	directErr    error
+	standInCalls []standInCall
+	standInIDs   []string
+	standInErr   error
 }
 
 type poolSayCall struct {
@@ -159,6 +162,11 @@ func (f *fakePool) SetAllMute(_ context.Context, _ uuid.UUID, muted bool) ([]str
 func (f *fakePool) SayAs(_ context.Context, _ uuid.UUID, id, text string) error {
 	f.sayCalls = append(f.sayCalls, poolSayCall{id, text})
 	return f.sayErr
+}
+
+func (f *fakePool) SetStandIn(_ context.Context, _ uuid.UUID, id string, active bool) ([]string, error) {
+	f.standInCalls = append(f.standInCalls, standInCall{id, active})
+	return f.standInIDs, f.standInErr
 }
 
 type poolDirectCall struct {

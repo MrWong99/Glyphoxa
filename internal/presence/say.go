@@ -45,6 +45,9 @@ type SayControl interface {
 // (ADR-0009/0024), so puppeteering it needs the Butler voicer on-ramp — the
 // #299-blocked follow-up (ButlerVoicer = SayAs(GetButler id)).
 //
+// An active Stand-in (ADR-0066) is a puppet target too when agents is wrapped
+// with WithStandIns; the command itself does not tell the two apart.
+//
 // pool is the claim-plane control relay for the replicas>1 fleet (#503, nil in
 // -mode all) — see MuteCommand. The no-Defer note above holds for the LOCAL
 // path only: the cross-pod branch DOES Defer, since the relay polls the hosting

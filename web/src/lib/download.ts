@@ -23,6 +23,11 @@ export type ImportSummary = {
   // dropped (#381/#388). Not fatal — the import still succeeds; the UI surfaces
   // a warning note when > 0. The field is always present (zero absent-safe).
   droppedParticipantRefs: number;
+  // Stand-in caveats of a v4 bundle (ADR-0066), both zero absent-safe: bundled
+  // Stand-in Consents are never applied (each player gives it again), and a
+  // Journal Entry whose player has no Character in the bundle is dropped.
+  standInConsentsReset: number;
+  droppedJournalEntries: number;
 };
 
 // BundleRequestError is what both bundle endpoints throw on a non-OK answer: the
@@ -186,6 +191,9 @@ type ImportResponseBody = {
   pins?: number;
   // Optional: a pre-#386 server omits it; default to 0 (zero absent-safe).
   dropped_participant_refs?: number;
+  // Optional: a pre-ADR-0066 server omits both.
+  standin_consents_reset?: number;
+  dropped_journal_entries?: number;
   notices?: unknown;
 };
 
@@ -221,6 +229,8 @@ function importSummary(body: ImportResponseBody): ImportSummary {
     lines: body.lines,
     chunks: body.chunks,
     droppedParticipantRefs: body.dropped_participant_refs ?? 0,
+    standInConsentsReset: body.standin_consents_reset ?? 0,
+    droppedJournalEntries: body.dropped_journal_entries ?? 0,
   };
 }
 

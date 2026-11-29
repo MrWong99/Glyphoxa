@@ -33,7 +33,8 @@ export function writeNodeToList(queryClient: QueryClient, node: Node): void {
 
 // One invalidation for every read of the Knowledge Graph (#534).
 //
-// The same nodes and edges are now served by EIGHT queries — the list, the wiki
+// The same nodes and edges are now served by EIGHT queries (plus the Characters
+// that point at them, see below) — the list, the wiki
 // search, a node's relations, and the whole-graph payload the Graph view renders —
 // and they are mutated from three different surfaces: the Knowledge panel, the
 // relations editor inside it, and the proposal review queue. Each surface used to
@@ -66,7 +67,28 @@ export function invalidateKnowledgeReads(queryClient: QueryClient): void {
     // must not leave the lens and the readiness marks describing the old world.
     CampaignService.method.getAgentFactPreview,
     CampaignService.method.getRosterReadiness,
+    // A Character points at its wiki entry (ADR-0066), and deleting that entry
+    // unlinks it server-side. Left out, the Players view kept the dead node id:
+    // the row read "Stand-in ready" for a Character that no longer had an entry.
+    CampaignService.method.listCharacters,
   );
+}
+
+/**
+ * invalidateCharacterWrites drops what creating, renaming, rebinding or deleting
+ * a Character changes.
+ *
+ * A Character and its wiki entry are written together (ADR-0066): creating a
+ * Character creates the entry, renaming renames it, deleting deletes or unlinks
+ * it. So the reads of the Knowledge Graph go with the Character list —
+ * otherwise the Stand-in fieldset looks a new Character's entry up in a list
+ * from before it existed and reports that the profile "couldn't be loaded", and
+ * the wiki keeps the old name or a deleted entry. Two surfaces write Characters
+ * (the Players view and the Session screen's bind affordance); both call this.
+ */
+export function invalidateCharacterWrites(queryClient: QueryClient): void {
+  // listCharacters is one of the reads invalidateKnowledgeReads drops.
+  invalidateKnowledgeReads(queryClient);
 }
 
 /**

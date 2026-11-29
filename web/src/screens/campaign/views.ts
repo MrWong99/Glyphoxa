@@ -8,7 +8,8 @@
 // edits the campaign record itself (name, System, Campaign Language, highlight
 // recording) — not to be confused with the Tenant-wide Setup screen. `sharing`
 // is who else may open the campaign: its Campaign Guests and invitation links
-// (ADR-0065).
+// (ADR-0065). `character` is a Campaign Guest's own Character (ADR-0066): it
+// is last, and no GM destination names it.
 
 export const CAMPAIGN_VIEWS = [
   "overview",
@@ -20,6 +21,7 @@ export const CAMPAIGN_VIEWS = [
   "planning",
   "sharing",
   "settings",
+  "character",
 ] as const;
 
 export type CampaignView = (typeof CAMPAIGN_VIEWS)[number];

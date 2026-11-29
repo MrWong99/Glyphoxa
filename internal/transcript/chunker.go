@@ -341,7 +341,8 @@ func (c *Chunker) bufferAgentSentence(sid string, ev voiceevent.TTSInvoked) {
 // confirms it was delivered (ADR-0012: transcripts reflect what listeners actually
 // heard). FirstAudio pairs FIFO with TTSInvoked by arrival order within the TurnID
 // (event.go), so it pops pending's head. The first delivered sentence OPENS the
-// turn's utterance (one utterance per Agent turn, records the Agent, bumps the
+// turn's utterance (one utterance per Agent turn, records the Agent — never a
+// Stand-in, which is not one — bumps the
 // count); later delivered sentences append to that same line. A FirstAudio with
 // nothing pending — a straggler after TurnEnded cleared the buffer — is a no-op.
 func (c *Chunker) commitDelivered(sid string, ev voiceevent.FirstAudio) {
@@ -358,10 +359,14 @@ func (c *Chunker) commitDelivered(sid string, ev voiceevent.FirstAudio) {
 		// a chunk close detached the line, this re-opens a CONTINUATION in the next
 		// chunk (started_at = this delivery's time, Agent in the new chunk's set).
 		oc := c.ensureOpen(sid, ev.At)
-		t.line = &chunkLine{text: nameOr(t.target.Name, "NPC") + ": " + s}
+		t.line = &chunkLine{text: chunkLabel(t.target) + s}
 		oc.entries = append(oc.entries, t.line)
 		oc.turnIDs = append(oc.turnIDs, ev.TurnID)
-		c.recordAgent(oc, t.target)
+		// A Stand-in's id is a Character id, not an Agent id (ADR-0066):
+		// participated_agent_ids stays Agents-only.
+		if t.target.AgentRole != voiceevent.AgentRoleStandIn {
+			c.recordAgent(oc, t.target)
+		}
 		oc.count++
 		c.afterAppend(sid, oc)
 		return
@@ -373,6 +378,19 @@ func (c *Chunker) commitDelivered(sid string, ev voiceevent.FirstAudio) {
 		t.line.text += " "
 	}
 	t.line.text += s
+}
+
+// chunkLabel is the "Who: " prefix that opens a turn's chunk line. A Stand-in's
+// (ADR-0066) carries [storage.StandInChunkMark] instead of the bare colon, so
+// the chunk grain — which has no Kind column — can still tell the AI voice from
+// the player's own speech. commitDelivered opens the line with it and
+// abortSentence's opener check compares against it: they must agree, or a failed
+// opening sentence leaves an empty labelled line behind (the #436 shadow bug).
+func chunkLabel(t voiceevent.AddressTarget) string {
+	if t.AgentRole == voiceevent.AgentRoleStandIn {
+		return nameOr(t.Name, "NPC") + storage.StandInChunkMark
+	}
+	return nameOr(t.Name, "NPC") + ": "
 }
 
 // abortSentence handles a [voiceevent.TTSStreamFailed] (#436): the turn's most
@@ -413,7 +431,7 @@ func (c *Chunker) abortSentence(sid string, ev voiceevent.TTSStreamFailed) {
 		return
 	}
 	switch {
-	case t.line.text == nameOr(t.target.Name, "NPC")+": "+s:
+	case t.line.text == chunkLabel(t.target)+s:
 		// The failed sentence opened the line — no delivered text remains, so the
 		// line leaves the open chunk entirely and the turn re-opens on a later
 		// delivered sentence. Checked FIRST and by equality: an opener also ends

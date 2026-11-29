@@ -109,6 +109,10 @@ func (c campaignRetriever) SearchChunksByAgent(context.Context, uuid.UUID, uuid.
 	return nil, nil
 }
 
+func (c campaignRetriever) SearchChunksBySpeaker(context.Context, uuid.UUID, string, []float32, int) ([]storage.ChunkMatch, error) {
+	return nil, nil
+}
+
 func (c campaignRetriever) SearchChunksByCampaign(_ context.Context, campaignID uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
 	return []storage.ChunkMatch{chunkMatch(c.world[campaignID])}, nil
 }
@@ -358,6 +362,10 @@ func TestFinal_SupersedesAPartialTheSpeculatorAlreadyTook(t *testing.T) {
 type cancelDuringSearch struct{ searching chan struct{} }
 
 func (c cancelDuringSearch) SearchChunksByAgent(context.Context, uuid.UUID, uuid.UUID, []float32, int) ([]storage.ChunkMatch, error) {
+	return nil, nil
+}
+
+func (c cancelDuringSearch) SearchChunksBySpeaker(context.Context, uuid.UUID, string, []float32, int) ([]storage.ChunkMatch, error) {
 	return nil, nil
 }
 

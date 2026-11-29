@@ -1,11 +1,13 @@
 package wirenpc
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 )
 
 // TestSessionSTTTerms_PriorityOrder: the names the recognizer is biased towards
@@ -129,5 +131,43 @@ func TestResolveSTTHints_LanguageHintIsThePrimarySubtag(t *testing.T) {
 	hints, _ := resolveSTTHints(Config{STTLanguageHint: true, language: "de-DE"})
 	if hints.language != "de" {
 		t.Errorf("language hint = %q, want de", hints.language)
+	}
+}
+
+// TestSessionSTTTerms_StandInReadyNamesComeBeforeAliases: a Character that can be
+// voiced by a Stand-in — its player allowed it and it has a voice — has a name
+// that ROUTES once the GM switches the Stand-in on, so it is listed with the
+// names that route, ahead of every alias the provider's cap may cut. A Character
+// that cannot be stood in for stays in the player tail.
+func TestSessionSTTTerms_StandInReadyNamesComeBeforeAliases(t *testing.T) {
+	voice, err := json.Marshal(tts.Voice{ProviderID: "elevenlabs", VoiceID: "v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	npcs := []npcSpec{
+		{name: "Flo", aliases: []string{"Florian"}},
+		{name: "Glyphoxa", role: string(storage.AgentRoleButler), addressOnly: true, aliases: []string{"Glyph"}},
+	}
+	players := []storage.Character{
+		{Name: "Artusas", Aliases: []string{"Art"}},
+		{Name: "Thorin", Aliases: []string{"Eichenschild"}, StandInVoice: voice,
+			StandInConsent: true, StandInConsentBy: storage.StandInConsentByPlayer},
+		// Consent without a voice, and a voice without consent: not ready.
+		{Name: "Kira", StandInConsent: true, StandInConsentBy: storage.StandInConsentByPlayer, StandInVoice: json.RawMessage(`{}`)},
+		{Name: "Mehra", StandInVoice: voice},
+		// The GM's word does not stand for a player who has an account.
+		{Name: "Bront", StandInVoice: voice, StandInConsent: true, StandInConsentBy: storage.StandInConsentByGM, PlayerHasAccount: true},
+	}
+
+	got := sessionSTTTerms(npcs, players, "de")
+	want := []string{
+		"Flo", "Glyphoxa", // the names that route today
+		"Thorin",           // and the one that routes once its Stand-in is on
+		"Florian", "Glyph", // aliases
+		"Artusas", "Kira", "Mehra", "Bront", // the other player characters
+		"Art", "Eichenschild",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("terms = %q\n want %q", got, want)
 	}
 }

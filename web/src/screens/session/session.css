@@ -414,6 +414,46 @@
   color: var(--text-subtle);
 }
 
+/* Stand-ins (ADR-0066): the Characters an AI voice can speak for, under the
+ * NPC rows. */
+.gx-voice-panel__standins {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--border-default);
+}
+.gx-voice-panel__subtitle {
+  margin: 0;
+  font-size: var(--body-sm);
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.gx-voice-row[data-on] .gx-voice-row__state {
+  color: var(--rune);
+  font-weight: 700;
+}
+/* Why a Character has no stand-in yet; it opens Players, where that is fixed. */
+.gx-voice-row__fix {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--body-xs);
+  color: var(--status-warning);
+  text-decoration: underline;
+  cursor: pointer;
+}
+/* The notice the dialog quotes, as it will stand in the channel. */
+.gx-standin-notice {
+  display: block;
+  margin: var(--spacing-sm) 0 0;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-left: 3px solid var(--border-default);
+  color: var(--text-default);
+}
+
 /* ---- Banners in the main column -------------------------------------------- */
 
 /* Subtle inset summary of the prior session, shown only while idle: the line,
@@ -676,6 +716,12 @@
 .gx-line__who[data-kind="butler"] {
   color: var(--gold);
 }
+/* A Stand-in speaks under its Character's name, in the colour the player's own
+ * lines have; the pill is what marks it (ADR-0066). Keep in step with the
+ * [data-kind="standin"] rules in screens/campaign/campaign.css. */
+.gx-line__who[data-kind="standin"] {
+  color: var(--gx-speaker, var(--rune));
+}
 
 /* Tiny uppercase pill beside an Agent's name: gold for the Butler, subtle for
  * a Character NPC. */
@@ -692,6 +738,12 @@
 .gx-line__tag[data-kind="butler"] {
   border-color: var(--gold);
   color: var(--gold);
+}
+/* Dashed: an AI speaking in a player's place must never read as the player. */
+.gx-line__tag[data-kind="standin"] {
+  border-style: dashed;
+  border-color: var(--rune);
+  color: var(--rune);
 }
 
 .gx-line__ts {

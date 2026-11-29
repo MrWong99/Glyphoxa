@@ -22,3 +22,12 @@
 ## Relationship to other ADRs
 
 ADR-0030 (narrowed; amendment note added there), ADR-0029 (SupportsScope narrowing is the enforcement vehicle), ADR-0028 (Tool registry the handler lives in), ADR-0008 (NPC-Node↔Agent link defining "its own Node"), ADR-0011 (similarity surfacing in review).
+
+## Amendment: journal proposals are filed under the Butler and marked with their Character (2026-11-28, #527)
+
+ADR-0066 adds a second author of proposals that is not an Agent speaking: the Session Journal job. Two consequences for this ADR.
+
+- **A Stand-in proposes nothing.** It has no `agents` row and no Tool Grants (ADR-0029 amendment), so it cannot reach `remember_knowledge`. This holds by construction, not by a handler check.
+- **The Journal's lasting facts enter the same queue.** At most two per Character per session, filed under the Campaign's Butler — the author column is a mandatory Agent reference, the planning-chat precedent — and marked with `knowledge_proposal.journal_character_id`. The review queue shows them as "Session journal · {Character}" in place of the Agent name. Approval lands a **public** Aspect on the Character's entry; nothing enters the Knowledge Graph unapproved. A Campaign with no Butler gets Journal Entries and no proposals.
+
+They are never echoed back to the Butler as its own pending proposals, in voice or in the planning chat. And two things ADR-0066 introduces are **not canon** and never become so without a proposal the GM approves: a Player Profile (the body of a Character's entry, which is also withheld from the "already established" text the proposal Tools quote) and a Journal Entry (not a Knowledge Graph row at all).

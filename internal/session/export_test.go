@@ -4,8 +4,12 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
 // TickForTest runs one claim-loop tick synchronously (reap → claim-and-start
@@ -78,4 +82,50 @@ func (m *Manager) AnyLive() bool {
 		}
 	}
 	return false
+}
+
+// SetStandInReconcileIntervalForTest shrinks the Stand-in reconcile interval
+// (ADR-0066) from the production 5s so a withdrawal is observable in
+// milliseconds. Test-only; called before any session starts.
+func (m *Manager) SetStandInReconcileIntervalForTest(d time.Duration) {
+	m.standInReconcileEvery = d
+}
+
+// StandInsHeardForTest reports which of tenantID's active Stand-ins the final e
+// would step back (ADR-0066) — the decision [Manager.standInHeard] makes on the
+// publisher's goroutine, without acting on it. Test-only.
+func (m *Manager) StandInsHeardForTest(tenantID uuid.UUID, e voiceevent.STTFinal) []string {
+	m.mu.Lock()
+	as := m.active[tenantID]
+	m.mu.Unlock()
+	if as == nil {
+		return nil
+	}
+	ids, _ := m.standInsHeard(as, e)
+	return ids
+}
+
+// LiveRosterNamesForTest returns the routing names tenantID's voice loop
+// reported for its session-start roster. Test-only.
+func (m *Manager) LiveRosterNamesForTest(tenantID uuid.UUID) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	as := m.active[tenantID]
+	if as == nil {
+		return nil
+	}
+	return append([]string(nil), as.rosterNames...)
+}
+
+// DeactivateStandInForTest runs one whole deactivation of characterID in
+// tenantID's session, with the caller's still predicate — the seam through which
+// [Manager.standInHeard] spares a Stand-in that was switched back on after the
+// words that would have stepped it back. Test-only.
+func (m *Manager) DeactivateStandInForTest(tenantID, characterID uuid.UUID, reason string, still func(wirenpc.StandIn) bool) {
+	m.mu.Lock()
+	as := m.active[tenantID]
+	m.mu.Unlock()
+	if as != nil {
+		m.deactivateStandIn(as, characterID, reason, still)
+	}
 }

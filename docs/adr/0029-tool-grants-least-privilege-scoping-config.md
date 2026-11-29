@@ -18,3 +18,7 @@ The config may **narrow a Tool's authority** for one Agent, not just tune it. Th
 `internal/` is empty and there is no `agents` table yet (the orchestrator work is in-memory/cassette-driven, and migration tooling is Q15). So Tool Grants are an **in-memory value now** — a set of `{tool_name, config}` on the Agent config the orchestrator already holds. When the `agents` table lands (its own future slice, gated on Q15), grants hydrate from the DB into the *identical* in-memory shape. The orchestrator never knows the difference. No grant table in the dice PoC.
 
 **Why:** modeling the grant as a struct with optional scoping config now (vs a `[]string`) avoids a later migration of a live interface; enforcing scope in the handler is the only safe place; deferring persistence keeps the DB layer from being forced into existence early.
+
+## Amendment: a Stand-in's grant set is empty by construction (2026-11-28, #527)
+
+*Amended by ADR-0066 (2026-11-28):* a Stand-in (the session-scoped AI voice for an absent player's Character) is not an Agent and has no `agents` row. `tool_agent_grant` keys on `agents.id`, so a grant for a Stand-in cannot be stored; its grant set is empty, grant-stripping declares it no Tools, and it never rolls dice or proposes knowledge. No handler refuses anything here — there is nothing to refuse. The rule this ADR sets is unchanged and is what makes that safe: authority is decided by grants and enforced in handlers and storage, never by the prompt.

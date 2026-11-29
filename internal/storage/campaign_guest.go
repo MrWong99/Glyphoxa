@@ -205,6 +205,9 @@ func (s *Store) UpdateCampaignGuest(ctx context.Context, campaignID, userID uuid
 // refusal the removed person would undo the removal by opening it — with the
 // link's rights, which may be wider than what the GM gave them. A link created
 // afterwards, or adding them by Discord User ID, still lets them back in.
+//
+// If the removed person plays a Character in the Campaign, its Stand-in Consent
+// is reset and its Stand-in withdrawn from any live session (ADR-0066).
 func (s *Store) RemoveCampaignGuest(ctx context.Context, campaignID, userID uuid.UUID) error {
 	return s.InTx(ctx, func(tx *Store) error {
 		var discordUserID string
@@ -221,6 +224,20 @@ func (s *Store) RemoveCampaignGuest(ctx context.Context, campaignID, userID uuid
 		}
 		if err := tx.refuseInvitations(ctx, discordUserID, &campaignID); err != nil {
 			return err
+		}
+		// Stand-in Consent goes with the access (ADR-0066): it was given by
+		// someone who could see and change it, and a removed guest can do neither.
+		// The Character itself stays — it is the GM's roster. The live read-model
+		// rows are deleted here so the hosting worker drops the Stand-in.
+		if _, err := tx.db.Exec(ctx,
+			`UPDATE character SET standin_consent = false, standin_consent_by = '', standin_consent_at = NULL
+			  WHERE campaign_id = $1 AND discord_user_id = $2 AND standin_consent`, campaignID, discordUserID); err != nil {
+			return fmt.Errorf("storage: reset removed guest's stand-in consent: %w", err)
+		}
+		if _, err := tx.db.Exec(ctx,
+			`DELETE FROM voice_session_standin s USING character c
+			  WHERE s.character_id = c.id AND c.campaign_id = $1 AND c.discord_user_id = $2`, campaignID, discordUserID); err != nil {
+			return fmt.Errorf("storage: withdraw removed guest's stand-in: %w", err)
 		}
 		if _, err := tx.db.Exec(ctx,
 			`UPDATE sessions SET guest_campaign_id = NULL
@@ -637,6 +654,10 @@ type GuestWorkspace struct {
 	TenantName string
 	Rights     []string
 	AddedAt    time.Time
+	// HasCharacter is true when the user plays a Character in this Campaign
+	// (character.discord_user_id is theirs) — what makes the "My character"
+	// destination exist for them (ADR-0066).
+	HasCharacter bool
 }
 
 // ListGuestWorkspaces returns every Campaign the user can act in as a guest,
@@ -646,8 +667,11 @@ type GuestWorkspace struct {
 func (s *Store) ListGuestWorkspaces(ctx context.Context, userID uuid.UUID) ([]GuestWorkspace, error) {
 	needGrant, admins, recorded := s.accessArgs()
 	rows, err := s.db.Query(ctx,
-		`SELECT c.id, c.name, t.name, cg.rights, cg.created_at
+		`SELECT c.id, c.name, t.name, cg.rights, cg.created_at,
+		        EXISTS (SELECT 1 FROM character pc
+		                 WHERE pc.campaign_id = c.id AND pc.discord_user_id = u.discord_user_id)
 		   FROM campaign_guest cg
+		   JOIN users u ON u.id = cg.user_id
 		   JOIN campaign c ON c.id = cg.campaign_id
 		   JOIN tenant t ON t.id = c.tenant_id
 		  WHERE cg.user_id = $1
@@ -662,7 +686,7 @@ func (s *Store) ListGuestWorkspaces(ctx context.Context, userID uuid.UUID) ([]Gu
 	var out []GuestWorkspace
 	for rows.Next() {
 		var w GuestWorkspace
-		if err := rows.Scan(&w.CampaignID, &w.CampaignName, &w.TenantName, &w.Rights, &w.AddedAt); err != nil {
+		if err := rows.Scan(&w.CampaignID, &w.CampaignName, &w.TenantName, &w.Rights, &w.AddedAt, &w.HasCharacter); err != nil {
 			return nil, fmt.Errorf("storage: scan guest workspace: %w", err)
 		}
 		w.Rights = nonNilRights(w.Rights)

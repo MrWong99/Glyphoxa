@@ -557,3 +557,25 @@ func filterGlyphoxa(s string) string {
 	}
 	return b.String()
 }
+
+// TestPrometheusRecorderStandInRoleLabel pins the third bounded agent_role value
+// (ADR-0066): a Stand-in's headline latency is its own series beside "butler" and
+// "character".
+func TestPrometheusRecorderStandInRoleLabel(t *testing.T) {
+	rec := NewPrometheusRecorder()
+	rec.ResponseLatency(RoleButler, time.Second)
+	rec.ResponseLatency(RoleCharacter, time.Second)
+	rec.ResponseLatency(RoleStandIn, time.Second)
+	rec.ResponseLatency(RoleStandIn, 2*time.Second)
+
+	out := scrape(t, rec)
+	for _, want := range []string{
+		`glyphoxa_voice_response_latency_seconds_count{agent_role="butler"} 1`,
+		`glyphoxa_voice_response_latency_seconds_count{agent_role="character"} 1`,
+		`glyphoxa_voice_response_latency_seconds_count{agent_role="standin"} 2`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("scrape missing %q", want)
+		}
+	}
+}

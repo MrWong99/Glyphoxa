@@ -53,6 +53,12 @@ type SessionManager interface {
 	// estimated USD + cap state, the reload truth for the Session screen's spend-cap
 	// badge. The zero Status when that Tenant is idle or no caps are configured.
 	Spend(tenantID uuid.UUID) spend.Status
+	// SetStandIn switches the AI Stand-in for one absent Player's Character on
+	// or off in tenantID's live session (ADR-0066), returning the resulting
+	// sorted active Character ids. Every activation rail — consent, voice, a
+	// readable entry, an addressable name, the posted notice — is the
+	// Manager's; each refusal is its own session sentinel.
+	SetStandIn(ctx context.Context, tenantID uuid.UUID, characterID string, active bool) ([]string, error)
 }
 
 // SessionStore is the narrow storage surface SessionServer needs: the operator's
@@ -75,6 +81,10 @@ type SessionStore interface {
 	// check (#274): the resolved Active Campaign must own every requested id, else
 	// CodeNotFound (existence never leaked). storage.ErrNotFound for a missing id.
 	GetVoiceSession(ctx context.Context, id uuid.UUID) (storage.VoiceSession, error)
+	// SessionStandInIDs is the live session's active Stand-in read model
+	// (ADR-0066), sorted. It is the reload truth in every deployment mode: the
+	// hosting worker writes it, so the web tier needs no relay to read it.
+	SessionStandInIDs(ctx context.Context, sessionID uuid.UUID) ([]uuid.UUID, error)
 }
 
 // RecapEngine regenerates a Butler-flavoured Recap over the given Voice Sessions
@@ -191,11 +201,12 @@ func (s *SessionServer) GetSession(
 		// scoped to THIS Tenant's session (#488).
 		sp := s.mgr.Spend(tenantID)
 		return connect.NewResponse(&managementv1.GetSessionResponse{
-			Session:           toProtoVoiceSession(vs),
-			Active:            true,
-			MutedAgentIds:     s.mgr.MutedAgentIDs(tenantID), // reload truth while live (AC5)
-			SpendCapState:     string(sp.State),
-			EstimatedSpendUsd: sp.EstimatedUSD,
+			Session:             toProtoVoiceSession(vs),
+			Active:              true,
+			MutedAgentIds:       s.mgr.MutedAgentIDs(tenantID), // reload truth while live (AC5)
+			SpendCapState:       string(sp.State),
+			EstimatedSpendUsd:   sp.EstimatedUSD,
+			StandinCharacterIds: s.standInIDs(ctx, vs.ID),
 		}), nil
 	}
 
@@ -416,6 +427,75 @@ func (s *SessionServer) SetAgentMute(
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
 	return connect.NewResponse(&managementv1.SetAgentMuteResponse{MutedAgentIds: ids}), nil
+}
+
+// standInIDs reads the live session's active Stand-in Character ids from the
+// store (ADR-0066). A failed read is logged and reports none: the Session
+// screen must still load, and the next poll corrects it.
+func (s *SessionServer) standInIDs(ctx context.Context, sessionID uuid.UUID) []string {
+	ids, err := s.store.SessionStandInIDs(ctx, sessionID)
+	if err != nil {
+		s.log.Warn("GetSession: read active stand-ins failed", "session_id", sessionID, "err", err)
+		return nil
+	}
+	return mapSlice(ids, uuid.UUID.String)
+}
+
+// SetStandIn switches the AI Stand-in for one Character on or off in the live
+// Voice Session (ADR-0066) and returns the resulting active set. The Manager
+// owns every rail; this handler only names each refusal for the web: an id
+// that is no Character of the session's Campaign is CodeNotFound; missing
+// consent, voice or readable entry, a name that cannot be an address, and a
+// notice that could not be posted are CodeFailedPrecondition with their own
+// reason; no live session is CodeFailedPrecondition; an unconfirmed relay is
+// CodeUnavailable. The request context is passed through unshortened — the
+// Manager refuses an activation it cannot announce in time.
+func (s *SessionServer) SetStandIn(
+	ctx context.Context,
+	req *connect.Request[managementv1.SetStandInRequest],
+) (*connect.Response[managementv1.SetStandInResponse], error) {
+	notFound := connect.NewError(connect.CodeNotFound, errors.New("no such Character in the Active Campaign"))
+	characterID, err := uuid.Parse(req.Msg.GetCharacterId())
+	if err != nil {
+		return nil, notFound // a non-UUID id names no Character (session-independent)
+	}
+	tenantID, err := s.tenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// The canonical lower-case form: it is the Stand-in's id on the voice plane.
+	ids, err := s.mgr.SetStandIn(ctx, tenantID, characterID.String(), req.Msg.GetActive())
+	switch {
+	case err == nil:
+	case errors.Is(err, session.ErrSplitMode):
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errSplitMode)
+	case errors.Is(err, session.ErrControlPending):
+		return nil, connect.NewError(connect.CodeUnavailable, errControlPending)
+	case errors.Is(err, session.ErrNoActiveSession):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonNoActiveSession, "no active voice session")
+	case errors.Is(err, session.ErrCharacterNotInCampaign):
+		return nil, notFound
+	case errors.Is(err, session.ErrStandInNoConsent):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInNoConsent,
+			"the player has not allowed a stand-in for this character")
+	case errors.Is(err, session.ErrStandInVoiceless):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInVoiceless,
+			"pick a stand-in voice for this character first")
+	case errors.Is(err, session.ErrStandInNoEntry):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInNoEntry,
+			"this character has no wiki entry the stand-in can read — link one, and make sure it is not private")
+	case errors.Is(err, session.ErrStandInNameCollision):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInNameCollision,
+			"this character's name cannot be told apart from another voice or an everyday word — rename the character")
+	case errors.Is(err, session.ErrStandInNoticeFailed):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInNoticeFailed,
+			"the stand-in notice could not be posted to the voice channel, so the stand-in was not started")
+	default:
+		s.log.Error("SetStandIn: manager stand-in failed", "character_id", characterID, "err", err)
+		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+	}
+	return connect.NewResponse(&managementv1.SetStandInResponse{StandinCharacterIds: ids}), nil
 }
 
 // SetAllMute mutes or unmutes every voiced Agent of the Active Campaign (the

@@ -130,4 +130,5 @@ decisions are recorded as dated amendments inside the original ADR.
 | [0063](adr/0063-campaign-subnav-in-sidebar.md) | Campaign sub-views move into the sidebar, addressed by path |
 | [0064](adr/0064-voice-media-path-liveness.md) | Voice media-path liveness: UDP keepalive, receive watchdog, honest close reason |
 | [0065](adr/0065-web-managed-access-platform-admins-grants-campaign-guests.md) | Web-managed access: Platform Admins in the environment, Access Grants and Campaign Guests in the database |
-| [0066](adr/0066-foundry-file-import-converter-to-campaign-bundle.md) | Foundry VTT file import: a converter that emits a Campaign Bundle |
+| [0066](adr/0066-player-profiles-stand-ins-session-journal.md) | Player Characters get a wiki entry, a player-owned Profile, a Session Journal, and a consented Stand-in (`/standin`; not an Agent Role) |
+| [0067](adr/0067-foundry-file-import-converter-to-campaign-bundle.md) | Foundry VTT file import: a converter that emits a Campaign Bundle |

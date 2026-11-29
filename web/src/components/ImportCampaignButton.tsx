@@ -28,6 +28,27 @@ function droppedRefsNote(t: TFunc, n: number): string {
     : t("components.importDroppedRefMany", { n });
 }
 
+// standInNotes phrases the two Stand-in caveats of an import. Like the dropped
+// refs these are caveats on a SUCCESSFUL import: Stand-in Consent is never
+// copied by a bundle (each player gives it again), and a journal entry whose
+// player is not in the bundle has no Character to belong to.
+function standInNotes(t: TFunc, summary: ImportSummary): string[] {
+  const notes: string[] = [];
+  const consents = summary.standInConsentsReset;
+  if (consents > 0) {
+    notes.push(
+      consents === 1 ? t("components.importConsentsResetOne") : t("components.importConsentsResetMany", { n: consents }),
+    );
+  }
+  const journal = summary.droppedJournalEntries;
+  if (journal > 0) {
+    notes.push(
+      journal === 1 ? t("components.importJournalDroppedOne") : t("components.importJournalDroppedMany", { n: journal }),
+    );
+  }
+  return notes;
+}
+
 // ImportCampaignButton — "Import" on the Campaigns page: a menu of the two
 // things a campaign can be imported from.
 //
@@ -118,6 +139,7 @@ export function ImportCampaignButton({
       if (result.droppedParticipantRefs > 0) {
         toast.warning(droppedRefsNote(t, result.droppedParticipantRefs));
       }
+      for (const note of standInNotes(t, result)) toast.warning(note);
     } catch (err) {
       // The pod reads one bundle at a time (import or export): that refusal is
       // "try again in a moment", in the GM's language, not the server's.
@@ -247,6 +269,11 @@ export function ImportCampaignButton({
                   {droppedRefsNote(t, summary.droppedParticipantRefs)}
                 </span>
               )}
+              {standInNotes(t, summary).map((note) => (
+                <span key={note} className="gx-import-campaign__warning" role="status">
+                  {note}
+                </span>
+              ))}
             </span>
           ) : undefined
         }

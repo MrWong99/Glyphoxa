@@ -128,6 +128,10 @@ type npcSpec struct {
 	// — so there is no defaulting duplicated here. Read once per session start
 	// (like keys and grants); a change applies on the NEXT Voice Session.
 	model string
+	// speakerID is set on a Stand-in only (ADR-0066): the Discord id of the
+	// Character's player. matcherAgent makes it the one speaker who can never
+	// address this entry, and the Replier recalls that speaker's exchanges.
+	speakerID string
 }
 
 // hardcodedNPC is the original in-code "Bart" definition. It is the seed source
@@ -330,6 +334,31 @@ type Config struct {
 	// invalidates the cached prompt. nil (voice/bench standalone) leaves the clause
 	// off and the prompt byte-identical to the pre-marker behaviour.
 	Location agent.LocationRecaller
+
+	// StandIns is the live view of the session's active Stand-ins (ADR-0066): the
+	// session Manager satisfies it. Each cycle reconciles its roster to it at the
+	// start and on every StandInChanged ([wireStandIns]), so a Stand-in survives a
+	// mid-session reconnect. nil (voice/bench standalone) wires no Stand-ins.
+	StandIns StandInView
+	// StandInMemory returns the memory recaller of the Stand-in for the Character
+	// played by discordUserID: exchanges that player took part in, and nothing
+	// campaign-wide. A nil func, or a nil result (a Character bound to nobody),
+	// leaves the Stand-in without recalled memory.
+	StandInMemory func(discordUserID string) agent.MemoryRecaller
+	// StandInFacts is the facts recaller of every Stand-in: its own Character's
+	// profile and Session Journal, keyed by the Character id it is asked for. It
+	// replaces — never joins — Facts in a Stand-in's prompt. nil leaves a Stand-in
+	// with its persona alone.
+	StandInFacts agent.FactsRecaller
+	// OnRosterLoaded, when non-nil, is called once per session — before the first
+	// connect cycle — with every routing name (name and aliases) of the Agents
+	// this session's Matcher holds. The roster is a session-start snapshot: an
+	// Agent renamed or created mid-session reaches the Matcher only on the next
+	// session, so the database stops being the truth about the live names the
+	// moment the loop starts. The session Manager keeps the list for the Stand-in
+	// name rail (ADR-0066), which must refuse a name the LIVE Matcher already
+	// routes elsewhere.
+	OnRosterLoaded func(routingNames []string)
 
 	// SpeakerName resolves a route's SpeakerID (ADR-0050) to the human speaker's
 	// display name for the agent-facing transcript: every NPC's Agent loop

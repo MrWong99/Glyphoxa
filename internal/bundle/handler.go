@@ -165,6 +165,14 @@ type importResponse struct {
 	Chunks                 int `json:"chunks"`
 	Appearances            int `json:"appearances"`
 	DroppedParticipantRefs int `json:"dropped_participant_refs"`
+	// The v4 additions (ADR-0066). standin_consents_reset is the loud half of
+	// "a bundle never carries consent": the GM is told how many Characters need
+	// their player's consent again, not left to find a Stand-in that will not
+	// start.
+	CharacterNodes        int `json:"character_nodes"`
+	StandInConsentsReset  int `json:"standin_consents_reset"`
+	JournalEntries        int `json:"journal_entries"`
+	DroppedJournalEntries int `json:"dropped_journal_entries"`
 }
 
 // ServeImport ingests an uploaded campaign bundle: POST /api/v1/campaigns/import,
@@ -299,6 +307,10 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 		Lines:                  res.Lines,
 		Chunks:                 res.Chunks,
 		DroppedParticipantRefs: res.DroppedParticipantRefs,
+		CharacterNodes:         res.CharacterNodes,
+		StandInConsentsReset:   res.StandInConsentsReset,
+		JournalEntries:         res.JournalEntries,
+		DroppedJournalEntries:  res.DroppedJournalEntries,
 	}, true
 }
 

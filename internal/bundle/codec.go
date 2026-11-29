@@ -22,7 +22,12 @@ import (
 // v3 (#592, ADR-0062) added the planning_threads section — the Butler planning
 // chat's conversations, prose only. Same omitempty discipline: a v1 or v2
 // bundle is a valid v3 bundle with the section absent.
-const FormatVersion = 3
+//
+// v4 (#527, ADR-0066) added a Character's entry reference, Stand-in voice and
+// (informational) Stand-in Consent, and the per-session Journal. All omitempty
+// again; a pre-v4 Character simply names no entry and gets one by the create
+// rule (see [Import]).
+const FormatVersion = 4
 
 // MinSupportedVersion is the oldest format this build can import.
 const MinSupportedVersion = 1

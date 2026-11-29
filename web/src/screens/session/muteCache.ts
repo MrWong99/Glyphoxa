@@ -1,9 +1,22 @@
 import { useCallback, useMemo } from "react";
 import { createConnectQueryKey, useTransport } from "@connectrpc/connect-query";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { GetSessionResponse } from "@gen/glyphoxa/management/v1/management_pb";
+
+// The Stand-ins whose leaving the live set is already accounted for: the GM
+// switched it off here, or an SSE frame said why. The Voice panel tells the GM
+// about every OTHER Stand-in that disappears between two session reads (split
+// mode has no frame), so the patchers below note what needs no such toast.
+// Per QueryClient, because that is the cache the note describes.
+const explainedStandIns = new WeakMap<QueryClient, Set<string>>();
+
+function explained(queryClient: QueryClient): Set<string> {
+  let set = explainedStandIns.get(queryClient);
+  if (!set) explainedStandIns.set(queryClient, (set = new Set()));
+  return set;
+}
 
 // useMuteCache patches the muted-Agent set on the SHARED getSession connect-query
 // cache — the single source of truth the Voice control panel reads (ADR-0018: no
@@ -62,5 +75,43 @@ export function useMuteCache() {
     [queryClient, key],
   );
 
-  return { replace, patchOne, patchSpendCap };
+  // The live Stand-in set (ADR-0066) lives on the same getSession entry and
+  // converges the same way: replaceStandIns takes a SetStandIn response's
+  // authoritative set, patchStandIn flips ONE Character from an SSE "standin"
+  // frame, and the interval refetch reconciles. `changed` is the Character the
+  // GM just switched — if it left the set, that needs no explaining.
+  const replaceStandIns = useCallback(
+    (standinCharacterIds: string[], changed: string) => {
+      const notes = explained(queryClient);
+      if (standinCharacterIds.includes(changed)) notes.delete(changed);
+      else notes.add(changed);
+      queryClient.setQueryData<GetSessionResponse>(key, (prev) => (prev ? { ...prev, standinCharacterIds } : prev));
+    },
+    [queryClient, key],
+  );
+
+  const patchStandIn = useCallback(
+    (characterId: string, active: boolean) => {
+      const notes = explained(queryClient);
+      if (active) notes.delete(characterId);
+      else notes.add(characterId);
+      queryClient.setQueryData<GetSessionResponse>(key, (prev) => {
+        if (!prev) return prev;
+        const set = new Set(prev.standinCharacterIds);
+        if (active) set.add(characterId);
+        else set.delete(characterId);
+        return { ...prev, standinCharacterIds: [...set] };
+      });
+    },
+    [queryClient, key],
+  );
+
+  // takeStandInExplained reports — once — whether a Stand-in that has left the
+  // set was accounted for by one of the two patchers above.
+  const takeStandInExplained = useCallback(
+    (characterId: string) => explained(queryClient).delete(characterId),
+    [queryClient],
+  );
+
+  return { replace, patchOne, patchSpendCap, replaceStandIns, patchStandIn, takeStandInExplained };
 }

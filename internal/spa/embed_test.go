@@ -14,7 +14,7 @@ import (
 // pattern, silently retiring the check below. A regexp rather than an HTML
 // parser is deliberate: the input is machine-generated Vite output, and two
 // tags do not need golang.org/x/net/html (in go.mod since the Foundry import,
-// ADR-0066, where hostile HTML does need a real parser).
+// ADR-0067, where hostile HTML does need a real parser).
 //
 // Accepted residual: the unquoted alternative lets a match start inside another
 // attribute's value, so prose containing a literal "src=" (say in a <meta

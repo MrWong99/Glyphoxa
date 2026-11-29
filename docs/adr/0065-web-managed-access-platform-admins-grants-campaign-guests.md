@@ -313,3 +313,16 @@ model above; each makes a sentence in it true.
    or resets the rights their GM last set, and counts no use. (The original
    build merged the link's rights in, which let a narrowed guest restore
    themselves.)
+
+## Amendment 2026-11-28 — the own-character slice (ADR-0066, #527)
+
+"Binding a guest to their Character is not built" (above, and in the glossary) is now built, narrowly. It did not become the `linked_user_id` design: a Campaign Guest's Character is the one whose `discord_user_id` equals the guest's own Discord User ID, in the Campaign the request acts in. `character.linked_user_id` stays unused.
+
+- **Four guest-reachable procedures, reachable with any set of Guest Rights, including none**: `GetMyCharacter`, `UpdateMyCharacter`, `SetMyStandInConsent`, `DeleteMyJournalEntry` (`GuestAny()` in the gate table). They take **no Character id**; the handler resolves the Character from the caller, so there is no wire id to trust. A guest can change their Character's name, aliases and Player Profile, switch Stand-in Consent, and delete their own Journal Entries — nothing else. Not a Guest Right: there is nothing for the GM to tick.
+- **The GM procedures stay GM-only.** All six (`SetCharacterStandIn`, `SetCharacterProfile`, `SetCharacterNode`, `ListCharacterJournal`, `DeleteCharacterJournalEntry`, `SessionService.SetStandIn`) are in `gmOnlyProcedures`; the five on `CampaignService` also refuse a guest in the handler.
+- **A guest-written name is untrusted input.** On the own path a new name or alias must be a single line of letters, digits, spaces, apostrophes, hyphens and periods, and must not collide with an Agent, another Character or another wiki entry. Names the GM wrote are left alone by an unrelated save.
+- **Removing a guest withdraws their Stand-in Consent** and any live Stand-in, in the same transaction as the removal.
+- **"Has an account" means a `users` row exists**, which a guest added by Discord ID has before ever signing in. From that moment GM-given consent for that person stops counting and only they can give it.
+- **The web**: `GuestWorkspace.has_character` puts a "My character" destination last in the guest's Campaign navigation, so a guest who was shared the wiki still lands on the wiki and a guest with only a bound Character lands on their Character.
+
+`wiki.edit` does not reach another player's Profile: the whole-Node save leaves the body of a Character's entry untouched in storage (ADR-0008 sixth amendment), and for a guest also its name and visibility; a guest cannot delete such an entry.

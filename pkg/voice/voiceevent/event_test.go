@@ -114,6 +114,56 @@ func TestMuteChanged_EventName(t *testing.T) {
 	}
 }
 
+// TestStandInChanged_WireContract pins the Stand-in event's wire name and the
+// constant strings other packages key on (ADR-0066): the role a Stand-in's
+// address target carries and the reasons a change is published with.
+func TestStandInChanged_WireContract(t *testing.T) {
+	t.Parallel()
+
+	if got := (StandInChanged{}).EventName(); got != "standin.changed" {
+		t.Errorf("EventName = %q, want %q", got, "standin.changed")
+	}
+	for got, want := range map[string]string{
+		AgentRoleStandIn:         "standin",
+		StandInReasonGM:          "gm",
+		StandInReasonPlayerSpoke: "player_spoke",
+		StandInReasonWithdrawn:   "withdrawn",
+	} {
+		if got != want {
+			t.Errorf("constant = %q, want %q", got, want)
+		}
+	}
+	// A Stand-in is not an Agent Role: the role string must not collide with one.
+	if AgentRoleStandIn == AgentRoleButler || AgentRoleStandIn == AgentRoleCharacter {
+		t.Errorf("AgentRoleStandIn %q collides with an Agent Role", AgentRoleStandIn)
+	}
+}
+
+// TestStandInChanged_SurvivesForwardStamping pins that the event crosses the
+// session → process bridge with its payload intact and the session stamped —
+// both switches in session.go know it.
+func TestStandInChanged_SurvivesForwardStamping(t *testing.T) {
+	t.Parallel()
+
+	src, dst := NewBus(), NewBus()
+	var got []StandInChanged
+	On(dst, func(e StandInChanged) { got = append(got, e) })
+	stop := Forward(src, dst, "sess-1")
+	defer stop()
+
+	src.Publish(StandInChanged{CharacterID: "c-1", Name: "Aravel", Active: true, Reason: StandInReasonGM})
+	if len(got) != 1 {
+		t.Fatalf("process bus got %d StandInChanged, want 1", len(got))
+	}
+	e := got[0]
+	if e.SessionID != "sess-1" || SessionIDOf(e) != "sess-1" {
+		t.Errorf("SessionID = %q (SessionIDOf %q), want sess-1", e.SessionID, SessionIDOf(e))
+	}
+	if e.CharacterID != "c-1" || e.Name != "Aravel" || !e.Active || e.Reason != StandInReasonGM {
+		t.Errorf("payload changed across Forward: %+v", e)
+	}
+}
+
 func TestTapeConsentChanged_EventName(t *testing.T) {
 	t.Parallel()
 

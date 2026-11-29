@@ -161,6 +161,12 @@ type conversationDeps struct {
 	directives agent.DirectiveRecaller
 	location   agent.LocationRecaller
 
+	// standInMemory / standInFacts are what a Stand-in's loop gets in place of
+	// memory / facts (ADR-0066): its own player's exchanges and its own
+	// Character's profile and journal. See [Config.StandInMemory].
+	standInMemory func(discordUserID string) agent.MemoryRecaller
+	standInFacts  agent.FactsRecaller
+
 	// speakerName resolves a route's SpeakerID to the human speaker's display
 	// name for the agent-facing transcript (the transcript-names seam); it is
 	// set as [agent.Config.SpeakerName] on every NPC's loop. Must be cache-only
@@ -591,6 +597,8 @@ func cycleConversationDeps(bus *voiceevent.Bus, log *slog.Logger, cfg Config, sy
 		facts:            cfg.Facts,
 		directives:       cfg.Directives,
 		location:         cfg.Location,
+		standInMemory:    cfg.StandInMemory,
+		standInFacts:     cfg.StandInFacts,
 		speakerName:      cfg.SpeakerName,
 		playerCharacters: cfg.playerCharacters,
 		mutes:            cfg.Mutes,

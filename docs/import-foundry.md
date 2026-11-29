@@ -4,7 +4,7 @@ Glyphoxa can turn a Foundry VTT export into a new Campaign: journals and actors
 become wiki entries in the Knowledge Graph, scenes become Maps, and map notes
 become Pins. Nothing is written back to Foundry, and an import never changes an
 existing Campaign. The design is recorded in
-[ADR-0066](adr/0066-foundry-file-import-converter-to-campaign-bundle.md).
+[ADR-0067](adr/0067-foundry-file-import-converter-to-campaign-bundle.md).
 
 ## What to upload
 

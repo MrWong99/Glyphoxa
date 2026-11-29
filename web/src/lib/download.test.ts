@@ -217,6 +217,8 @@ describe("importCampaignBundle", () => {
       lines: 0,
       chunks: 0,
       droppedParticipantRefs: 0,
+      standInConsentsReset: 0,
+      droppedJournalEntries: 0,
     });
     vi.unstubAllGlobals();
   });
@@ -235,6 +237,8 @@ describe("importCampaignBundle", () => {
           lines: 10,
           chunks: 5,
           dropped_participant_refs: 2,
+          standin_consents_reset: 3,
+          dropped_journal_entries: 1,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       ),
@@ -244,6 +248,8 @@ describe("importCampaignBundle", () => {
     const summary = await importCampaignBundle(bundleFile());
 
     expect(summary.droppedParticipantRefs).toBe(2);
+    expect(summary.standInConsentsReset).toBe(3);
+    expect(summary.droppedJournalEntries).toBe(1);
     vi.unstubAllGlobals();
   });
 
@@ -271,6 +277,8 @@ describe("importCampaignBundle", () => {
     const summary = await importCampaignBundle(bundleFile());
 
     expect(summary.droppedParticipantRefs).toBe(0);
+    expect(summary.standInConsentsReset).toBe(0);
+    expect(summary.droppedJournalEntries).toBe(0);
     vi.unstubAllGlobals();
   });
 

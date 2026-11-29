@@ -158,3 +158,104 @@
     flex-basis: 60%;
   }
 }
+
+/* ── Stand-in fieldset (ADR-0066) ────────────────────────────────────────────
+ * Under the bind form in a Character's editor: voice, consent, profile, entry.
+ * A fieldset, so it is one named group to a screen reader; the browser's own
+ * fieldset frame is replaced by a rule above it. */
+.gx-players-panel .gx-standin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+  margin: 0;
+  padding: var(--spacing-md) 0 0;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-players-panel .gx-standin__legend {
+  padding: 0 var(--spacing-sm) 0 0;
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: var(--overline-tracking);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.gx-players-panel .gx-standin__chips,
+.gx-players-panel .gx-standin__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.gx-players-panel .gx-standin__consent,
+.gx-players-panel .gx-standin__entry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+.gx-players-panel .gx-standin__entry {
+  gap: var(--spacing-sm);
+}
+
+.gx-players-panel .gx-standin__warning {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--status-warning);
+  border-radius: var(--radius-sm);
+  background: var(--status-warning-bg);
+  font-size: var(--body-sm);
+}
+
+/* The player's own words, shown to the GM as text: line breaks kept. */
+.gx-players-panel .gx-standin__profile {
+  margin: 0;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+  font-size: var(--body-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The link picker lives in a dialog, outside the panel root. */
+.gx-standin__candidates {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gx-standin__candidate {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-default);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gx-standin__candidate:hover,
+.gx-standin__candidate:focus-visible {
+  background: var(--surface-inset);
+  border-color: var(--border-strong);
+}
+
+/* The pointer to Sharing under the consent switch: a sentence and its jump. */
+.gx-players-panel .gx-standin__sharing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}

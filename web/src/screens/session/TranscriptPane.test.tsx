@@ -246,3 +246,35 @@ describe("TranscriptPane follow (the pane is the scroller)", () => {
     expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument();
   });
 });
+
+describe("TranscriptPane: a Stand-in's lines (ADR-0066)", () => {
+  const standin = (id: string, text: string): TranscriptLine => ({
+    id,
+    who: "Kira",
+    kind: "standin",
+    tag: "Stand-in",
+    ts: at(20, 15),
+    text,
+  });
+
+  it("carries the Character's name, the Stand-in pill and the player's colour", () => {
+    renderPane([standin("a:t1", "I stay with the horses."), line("u:1", "Kira", "player", "I am back.")]);
+    const rows = screen.getAllByRole("listitem");
+    // The same name, but a different kind: the player's return starts a new run.
+    expect(rows[1]).toHaveClass("gx-line--first");
+    expect(within(rows[0]).getByText("Kira")).toHaveAttribute("data-kind", "standin");
+    expect(within(rows[0]).getByText("Stand-in")).toHaveAttribute("data-kind", "standin");
+    expect(within(rows[1]).queryByText("Stand-in")).toBeNull();
+    const color = rows[0].style.getPropertyValue("--gx-speaker");
+    expect(color).toMatch(/^var\(--speaker-[1-6]\)$/);
+    expect(rows[1].style.getPropertyValue("--gx-speaker")).toBe(color);
+  });
+
+  it("renders its text as model output: inline markdown and audio tags", () => {
+    renderPane([standin("a:t1", "[quietly]I **really** would not.")]);
+    const row = screen.getByRole("listitem");
+    expect(within(row).getByTestId("audio-tag")).toHaveTextContent("quietly");
+    expect(within(row).getByText("really").tagName).toBe("STRONG");
+    expect(row).not.toHaveTextContent("**");
+  });
+});

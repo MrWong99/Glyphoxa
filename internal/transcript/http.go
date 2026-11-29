@@ -122,10 +122,26 @@ func (r *Relay) ServeEvents(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	s, replay := r.attach(id, lastEventID(req))
+	last := lastEventID(req)
+	s, replay := r.attach(id, last)
 	defer r.detach(s)
 
 	for _, f := range replay {
+		// A "standin" frame is an announcement the client toasts ("Kira's player
+		// is here"). An attach that names a cursor missed it and gets it
+		// replayed. An attach with NO cursor is taken for a page that was never
+		// open: to it the frame is history — the current set comes from
+		// GetSession.standin_character_ids — and replaying it would toast things
+		// that happened before the page was opened.
+		//
+		// "No cursor" is only that when the client keeps its side of this: the
+		// browser sends Last-Event-ID on its own reconnect, but an EventSource
+		// the page re-creates sends none, so the client must name the last id it
+		// saw as ?last_event_id= ([lastEventID]). One that does not is treated
+		// as fresh and loses the announcements it missed.
+		if last == 0 && f.Event == "standin" {
+			continue
+		}
 		if err := fw.write(f); err != nil {
 			return
 		}
@@ -308,8 +324,9 @@ func (fw *frameWriter) arm(t time.Time) error {
 
 // lastEventID reads the browser's resume cursor from the Last-Event-ID header
 // (sent automatically on EventSource reconnect), falling back to the
-// last_event_id query param for manual replay. 0 (or unparseable) replays the
-// whole buffer.
+// last_event_id query param — what a client sends when it re-creates its
+// EventSource, which carries no such header. 0 (or unparseable) replays the
+// whole buffer as a fresh attach (see ServeEvents on "standin" frames).
 func lastEventID(req *http.Request) uint64 {
 	v := req.Header.Get("Last-Event-ID")
 	if v == "" {

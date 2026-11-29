@@ -72,6 +72,12 @@ func (s *Store) searchNodes(ctx context.Context, campaignID uuid.UUID, query str
 	// return "Bart" for a query about the bribe he secretly took — leaking the
 	// secret through the HIT itself even though the returned aspects correctly
 	// withhold it.
+	//
+	// The same goes for a Player Profile (ADR-0066): fts_public leaves out the
+	// body of a Node linked to a Character (migration 00065), so a public search
+	// can find the entry by its name and public Aspects but never by what the
+	// player wrote. blankPlayerProfile below then keeps the text out of the
+	// payload.
 	privacy, vector := "", "fts"
 	if publicOnly {
 		privacy, vector = " AND NOT gm_private", "fts_public"
@@ -92,6 +98,11 @@ func (s *Store) searchNodes(ctx context.Context, campaignID uuid.UUID, query str
 		n, err := scanKGNodeAspects(rows)
 		if err != nil {
 			return nil, fmt.Errorf("storage: scan kg node search row: %w", err)
+		}
+		if publicOnly {
+			// The public search never returns a Player Profile (ADR-0066); the
+			// GM's wiki search does.
+			n.blankPlayerProfile()
 		}
 		out = append(out, n)
 	}

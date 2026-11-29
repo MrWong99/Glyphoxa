@@ -223,6 +223,9 @@ func TestLastSpokenByAgent(t *testing.T) {
 		{"Bart", "npc", base.Add(-1 * time.Hour)}, // the most recent Bart line
 		{"Glyphoxa", "butler", base.Add(-2 * time.Hour)},
 		{"Lukas", "player", base}, // a human turn — a different question
+		// A Stand-in's line (ADR-0066): a Stand-in is not an Agent and has no
+		// row on the prep dashboard, so it never counts as one speaking.
+		{"Aravel", "standin", base.Add(-30 * time.Minute)},
 	}
 	for i, l := range lines {
 		if err := st.UpsertTranscriptLine(ctx, storage.TranscriptLine{
@@ -247,6 +250,9 @@ func TestLastSpokenByAgent(t *testing.T) {
 	}
 	if _, ok := byWho["Lukas"]; ok {
 		t.Error("a player turn was reported as an Agent speaking")
+	}
+	if _, ok := byWho["Aravel"]; ok {
+		t.Error("a Stand-in's line was reported as an Agent speaking")
 	}
 	if !byWho["Bart"].Equal(base.Add(-1 * time.Hour)) {
 		t.Errorf("Bart's last line = %v, want the most recent one", byWho["Bart"])

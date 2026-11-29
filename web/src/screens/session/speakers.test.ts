@@ -45,6 +45,12 @@ describe("speakerName / tagLabel", () => {
     expect(tagLabel(undefined, "player", tEn)).toBe("");
     expect(tagLabel("", "gm", tEn)).toBe("");
   });
+
+  it("marks a Stand-in's line with its own pill and leaves the Character's name alone", () => {
+    expect(tagLabel("Stand-in", "standin", tEn)).toBe("Stand-in");
+    expect(tagLabel("Stand-in", "standin", tDe)).toBe("Vertretung");
+    expect(speakerName("Kira", "standin", tDe)).toBe("Kira");
+  });
 });
 
 describe("typingLabel", () => {
@@ -107,6 +113,11 @@ describe("speaker colours", () => {
     expect(speakerColor("anna ", "player", agents)).toBe(anna);
     expect(hashSlot("Anna")).toBe(hashSlot("ANNA"));
     expect(speakerColor("Player / DM", "player", agents)).toBeUndefined();
+  });
+
+  it("draws a Stand-in in the colour its player's own lines have", () => {
+    expect(speakerColor("Kira", "standin", agents)).toBe(speakerColor("Kira", "player", agents));
+    expect(speakerColor("Kira", "standin", agents)).toMatch(/^var\(--speaker-[1-6]\)$/);
   });
 
   it("keeps the GM and the Butler on their own colours", () => {

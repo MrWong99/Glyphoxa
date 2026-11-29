@@ -403,6 +403,16 @@ func (c *IntentControl) DirectAs(ctx context.Context, tenantID uuid.UUID, agentI
 	return err
 }
 
+// SetStandIn relays a Stand-in activation or deactivation to the hosting worker
+// (ADR-0066) and returns the resulting active Character ids. The row carries the
+// Character id in AgentID and the wanted state in Muted. A worker that predates
+// the verb fails it as an unknown control kind — an honest failure.
+func (c *IntentControl) SetStandIn(ctx context.Context, tenantID uuid.UUID, characterID string, active bool) ([]string, error) {
+	return c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
+		Kind: storage.VoiceControlStandIn, AgentID: characterID, Muted: active,
+	})
+}
+
 // relayControl runs one control through the claim plane: find the Tenant's LIVE
 // intent (anything else is ErrNoActiveSession — a control never targets a
 // pending/claimed row whose session does not exist yet), write the pending row,

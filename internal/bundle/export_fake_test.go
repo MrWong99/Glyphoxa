@@ -216,13 +216,18 @@ func TestExportFake_RefsAreSourceUUIDs(t *testing.T) {
 		}
 	}
 
-	// Nodes: node_type is a Postgres ENUM ordered by declaration, so 'npc'
-	// sorts BEFORE 'location'; the NPC node references Bart, and both refs
-	// are the fake's row UUIDs.
-	if len(b.Campaign.Nodes) != 2 || b.Campaign.Nodes[0].Type != "npc" || b.Campaign.Nodes[1].Type != "location" {
-		t.Fatalf("nodes = %+v, want [npc, location] in enum order", b.Campaign.Nodes)
+	// Nodes: node_type is a Postgres ENUM ordered by declaration, so
+	// 'character' (Frodo's entry, created with the Character — ADR-0066) sorts
+	// first and 'npc' BEFORE 'location'; the NPC node references Bart, and
+	// the refs are the fake's row UUIDs.
+	if len(b.Campaign.Nodes) != 3 || b.Campaign.Nodes[0].Type != "character" ||
+		b.Campaign.Nodes[1].Type != "npc" || b.Campaign.Nodes[2].Type != "location" {
+		t.Fatalf("nodes = %+v, want [character, npc, location] in enum order", b.Campaign.Nodes)
 	}
-	npcNode, locNode := b.Campaign.Nodes[0], b.Campaign.Nodes[1]
+	pcNode, npcNode, locNode := b.Campaign.Nodes[0], b.Campaign.Nodes[1], b.Campaign.Nodes[2]
+	if got := b.Campaign.Characters[0].NodeID; got != pcNode.ID || pcNode.Name != "Frodo" {
+		t.Errorf("Frodo's entry ref = %q, want his Character Node %q (%q)", got, pcNode.ID, pcNode.Name)
+	}
 	if npcNode.ID != nodeNamed(t, f, campaignID, "Bart").ID.String() ||
 		locNode.ID != nodeNamed(t, f, campaignID, "The Prancing Pony").ID.String() {
 		t.Errorf("node refs = %q/%q, want the source row uuids", npcNode.ID, locNode.ID)
@@ -384,6 +389,12 @@ func normalizeRefs(t *testing.T, b *bundle.Bundle) {
 		e := &b.Campaign.Edges[i]
 		e.From = mustKey(t, key, e.From)
 		e.To = mustKey(t, key, e.To)
+	}
+	for i := range b.Campaign.Characters {
+		c := &b.Campaign.Characters[i]
+		if c.NodeID != "" {
+			c.NodeID = mustKey(t, key, c.NodeID)
+		}
 	}
 	for i := range b.Campaign.Maps {
 		m := &b.Campaign.Maps[i]

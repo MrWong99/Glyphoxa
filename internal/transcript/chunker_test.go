@@ -1134,3 +1134,73 @@ func TestChunker_SayTurnsAreAttributed(t *testing.T) {
 		}
 	}
 }
+
+// TestChunker_StandInLineIsMarkedAndNotAParticipant pins the Stand-in chunk line
+// (ADR-0066): it reads "Name (stand-in): …" so retrieval can tell it from the
+// player's own speech, and its id — a Character id, not an Agent id — never
+// enters participated_agent_ids, which stays Agents-only.
+func TestChunker_StandInLineIsMarkedAndNotAParticipant(t *testing.T) {
+	store := &fakeChunkStore{}
+	bus, fs, c := newChunker(t, store, nil, ChunkerConfig{})
+	bart := uuid.New()
+
+	bus.Publish(voiceevent.STTFinal{At: at(1), Text: "Kira, what do you do?", TurnID: "t1"})
+	bus.Publish(voiceevent.AddressRouted{
+		At: at(2), TurnID: "t1",
+		Target: voiceevent.AddressTarget{AgentID: uuid.New().String(), AgentRole: voiceevent.AgentRoleStandIn, Name: "Kira"},
+	})
+	agentReply(bus, "t1", "I check the door.", at(3))
+	agentReply(bus, "t1", "Quietly.", at(4))
+	bus.Publish(voiceevent.AddressRouted{
+		At: at(5), TurnID: "t2",
+		Target: voiceevent.AddressTarget{AgentID: bart.String(), AgentRole: voiceevent.AgentRoleCharacter, Name: "Bart"},
+	})
+	agentReply(bus, "t2", "It is locked.", at(6))
+
+	if err := c.FlushSession(context.Background(), fs.id); err != nil {
+		t.Fatalf("FlushSession: %v", err)
+	}
+	got := store.all()
+	if len(got) != 1 {
+		t.Fatalf("inserts = %d, want 1", len(got))
+	}
+	want := "Player / DM: Kira, what do you do?\nKira (stand-in): I check the door. Quietly.\nBart: It is locked."
+	if got[0].Content != want {
+		t.Errorf("content = %q,\nwant %q", got[0].Content, want)
+	}
+	if ids := got[0].ParticipatedAgentIDs; len(ids) != 1 || ids[0] != bart {
+		t.Errorf("participated agent ids = %v, want only Bart %v (a Stand-in is not an Agent)", ids, bart)
+	}
+}
+
+// TestChunker_StandInFailedOpenerRemovesLine pins the #436 opener retract for a
+// Stand-in (ADR-0066): the opener-equality check must use the SAME label the
+// line was opened with, or a failed opening sentence leaves a "Kira (stand-in):"
+// line and its count behind. With the count restored, the two human utterances
+// and the retry are exactly the three that close ONE chunk.
+func TestChunker_StandInFailedOpenerRemovesLine(t *testing.T) {
+	store := &fakeChunkStore{}
+	bus, fs, c := newChunker(t, store, nil, ChunkerConfig{MaxUtterances: 3})
+
+	bus.Publish(voiceevent.STTFinal{At: at(1), Text: "Kira?", TurnID: "t1"})
+	bus.Publish(voiceevent.AddressRouted{
+		At: at(2), TurnID: "t1",
+		Target: voiceevent.AddressTarget{AgentID: uuid.New().String(), AgentRole: voiceevent.AgentRoleStandIn, Name: "Kira"},
+	})
+	agentReply(bus, "t1", "This whole sentence dies mid-air.", at(3))
+	bus.Publish(voiceevent.TTSStreamFailed{At: at(4), TurnID: "t1"})
+	bus.Publish(voiceevent.STTFinal{At: at(5), Text: "Hello?", TurnID: "t1"})
+	agentReply(bus, "t1", "Second try lands.", at(6))
+
+	if err := c.FlushSession(context.Background(), fs.id); err != nil {
+		t.Fatalf("FlushSession: %v", err)
+	}
+	got := store.all()
+	if len(got) != 1 {
+		t.Fatalf("inserts = %d, want 1 (the retracted opener must give its count back): %+v", len(got), got)
+	}
+	want := "Player / DM: Kira?\nPlayer / DM: Hello?\nKira (stand-in): Second try lands."
+	if got[0].Content != want {
+		t.Errorf("content = %q,\nwant %q (no leftover stand-in line)", got[0].Content, want)
+	}
+}

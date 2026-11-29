@@ -29,7 +29,7 @@ import { rosterRetry, useCampaignScreen } from "./campaignContext";
 import { resolveProposals, type ResolvedProposal } from "./graph/proposalGhosts";
 import { invalidateProposalReview } from "./knowledgeCache";
 import { edgeLabel } from "./knowledgeVocab";
-import { KindBadge, ProposalWrite, SimilarHint, fmtWhen } from "./proposalParts";
+import { JournalBadge, KindBadge, ProposalWrite, SimilarHint, fmtWhen, proposalAuthor } from "./proposalParts";
 
 import "./inbox.css";
 
@@ -812,7 +812,8 @@ function SuggestionRow({
           aria-label={t("inbox.selectOne", { author: item.author, summary: item.summary })}
           onChange={(e) => onSelect(e.target.checked)}
         />
-        <span className="gx-proposal-card__author">{proposal.authoringAgentName}</span>
+        <span className="gx-proposal-card__author">{item.author}</span>
+        <JournalBadge proposal={proposal} />
         <span className="gx-proposal-card__when">{fmtWhen(proposal, lang)}</span>
         <KindBadge proposal={proposal} />
       </div>
@@ -949,7 +950,7 @@ function describe(
 
   return proposals.map((proposal): Item => {
     const r = resolved?.get(proposal.id);
-    const base = { proposal, resolved: r, author: proposal.authoringAgentName };
+    const base = { proposal, resolved: r, author: proposalAuthor(proposal, t) };
     const w = proposal.write;
     switch (w.case) {
       case "fact": {

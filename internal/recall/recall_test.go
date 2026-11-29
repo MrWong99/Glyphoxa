@@ -60,6 +60,14 @@ type fakeRetriever struct {
 	agentErr      error
 	campErr       error
 	campFailFirst bool // fail only the FIRST ByCampaign call (a failed speculation prefetch)
+
+	// Stand-in memory (ADR-0066): the speaker-scoped search and what it was asked.
+	bySpeakerCalls  int
+	speakerChunks   []storage.ChunkMatch
+	speakerErr      error
+	speakerCampaign uuid.UUID
+	speakerID       string
+	speakerVec      []float32
 }
 
 func (f *fakeRetriever) SearchChunksByAgent(_ context.Context, _, _ uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
@@ -85,6 +93,19 @@ func (f *fakeRetriever) SearchChunksByCampaign(_ context.Context, _ uuid.UUID, _
 	}
 	return f.campChunks, nil
 }
+
+func (f *fakeRetriever) SearchChunksBySpeaker(_ context.Context, campaignID uuid.UUID, discordUserID string, query []float32, _ int) ([]storage.ChunkMatch, error) {
+	f.mu.Lock()
+	f.bySpeakerCalls++
+	f.speakerCampaign, f.speakerID, f.speakerVec = campaignID, discordUserID, query
+	f.mu.Unlock()
+	if f.speakerErr != nil {
+		return nil, f.speakerErr
+	}
+	return f.speakerChunks, nil
+}
+
+func (f *fakeRetriever) speakerN() int { f.mu.Lock(); defer f.mu.Unlock(); return f.bySpeakerCalls }
 
 func (f *fakeRetriever) agentN() int { f.mu.Lock(); defer f.mu.Unlock(); return f.byAgentCalls }
 func (f *fakeRetriever) campN() int  { f.mu.Lock(); defer f.mu.Unlock(); return f.byCampCalls }

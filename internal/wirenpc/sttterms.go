@@ -79,9 +79,12 @@ func sttLanguageCode(language string) string {
 //
 //  1. the NAMES that route an utterance: every Cast NPC's, then the Butler's. A
 //     big Cast must not lose an NPC's name to another NPC's third spelling;
-//  2. those NPCs' aliases, in the same order — the names Address Detection
+//  2. the names that route once the GM switches a Stand-in on (ADR-0066): every
+//     player character whose player allowed one and that has a Stand-in voice.
+//     The list is fixed at session start, before anyone knows who is absent;
+//  3. the NPCs' aliases, in the order of 1 — the names Address Detection
 //     matches, not the truncation aliases derived from them;
-//  3. the player characters' names, then their aliases. They route nothing; they
+//  4. the player characters' names, then their aliases. They route nothing; they
 //     are there so the Transcript and the NPCs read them right.
 //
 // A term that is an everyday word of the Campaign Language is left out
@@ -114,6 +117,11 @@ func sessionSTTTerms(npcs []npcSpec, players []storage.Character, language strin
 		}
 	}
 	castThenButler(func(spec npcSpec) { add(spec.name) })
+	for _, c := range players {
+		if standInReady(c) {
+			add(c.Name)
+		}
+	}
 	castThenButler(func(spec npcSpec) { add(spec.aliases...) })
 	for _, c := range players {
 		add(c.Name)
@@ -122,4 +130,14 @@ func sessionSTTTerms(npcs []npcSpec, players []storage.Character, language strin
 		add(c.Aliases...)
 	}
 	return terms
+}
+
+// standInReady reports whether the GM could switch a Stand-in on for c as far as
+// the Character row tells: the consent rule holds and a Stand-in voice is set.
+func standInReady(c storage.Character) bool {
+	if !c.StandInAllowed() {
+		return false
+	}
+	voice, err := storage.VoiceFromJSON(c.StandInVoice)
+	return err == nil && voice.VoiceID != ""
 }

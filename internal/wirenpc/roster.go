@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/address"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
@@ -166,6 +167,7 @@ func matcherAgent(spec npcSpec) address.Agent {
 			Name:      spec.name,
 		},
 		AddressOnly:       spec.addressOnly,
+		ExcludeSpeakerID:  spec.speakerID,
 		Aliases:           spec.aliases,
 		TruncationAliases: address.DeriveTruncationAliases(append([]string{spec.name}, spec.aliases...)...),
 	}
@@ -180,6 +182,11 @@ func matcherAgent(spec npcSpec) address.Agent {
 func (r *Roster) AddNPC(spec npcSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.addLocked(spec)
+}
+
+// addLocked is [Roster.AddNPC] for a caller that holds r.mu.
+func (r *Roster) addLocked(spec npcSpec) {
 	if r.matcher == nil {
 		// First NPC: build the Matcher around it. Single-target by default
 		// (Config.MaxTargets unset ⇒ 1): naming two NPCs fires one turn on the
@@ -203,12 +210,20 @@ func (r *Roster) AddNPC(spec npcSpec) {
 // NPC leaves the Matcher routing to nobody — the voice loop simply stays quiet.
 func (r *Roster) RemoveNPC(agentID string) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.removeLocked(agentID)
+}
+
+// removeLocked is [Roster.RemoveNPC] for a caller that holds r.mu. The Cast is
+// independently concurrency-safe, but it leaves under the same lock it joined
+// under ([Roster.addLocked]) so a concurrent add of the same id cannot be undone
+// by a removal that started before it.
+func (r *Roster) removeLocked(agentID string) {
 	if r.matcher != nil {
 		r.matcher.Remove(agentID) // also clears the Matcher's mute flag for this NPC (#225)
 	}
 	delete(r.specs, agentID)
-	r.mu.Unlock()
-	r.cast.Remove(agentID) // Cast is independently concurrency-safe; outside r.mu
+	r.cast.Remove(agentID)
 }
 
 // Voice returns the TTS Voice of the held NPC with agentID, reporting ok=false when
@@ -298,6 +313,18 @@ func siblingNames(npcs []npcSpec, agentID string) []string {
 	return names
 }
 
+// withoutName returns names without name: a Stand-in's own Character is not one
+// of the humans at the table it is told about.
+func withoutName(names []string, name string) []string {
+	var out []string
+	for _, n := range names {
+		if n != name {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // rosterDepsForLive builds the production rosterDeps: every NPC's Replier is
 // constructed from a per-NPC engine (engineFor), so each NPC carries its own
 // hydrated GrantSet (#113) while still sharing one Groq client and Registry under
@@ -323,6 +350,9 @@ func siblingNames(npcs []npcSpec, agentID string) []string {
 // d.textPoster is the Butler's text-delivery channel (#297 decision 2): it is set
 // as the [agent.Config.TextSink] on butler-role specs ONLY, so a long Butler
 // answer posts to the channel chat while Character NPCs keep the pure-TTS path.
+// A Stand-in spec (ADR-0066) takes the branch inside: d.standInMemory /
+// d.standInFacts in place of d.memory / d.facts, the understudy persona, and the
+// primary NPC's model.
 // Both are nil on the env-only / standalone paths, reproducing the pre-#299
 // behavior. synth is passed beside d because the Roster's Repliers drive the RAW
 // TTS client, not the tee'd d.synth the TTS stage owns.
@@ -339,6 +369,28 @@ func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine,
 			if spec.role == voiceevent.AgentRoleButler {
 				textSink = d.textPoster
 			}
+			memory, facts, players := d.memory, d.facts, d.playerCharacters
+			if spec.role == voiceevent.AgentRoleStandIn {
+				// A Stand-in (ADR-0066) is no Agent row: it has no persona and no
+				// model of its own. It runs on the primary Character NPC's model —
+				// an empty model would be metered at the conservative fallback
+				// rate (see defaultEmptyModels) — under the understudy persona.
+				if len(d.npcs) > 0 {
+					spec.model = d.npcs[0].model
+				}
+				spec.persona = standin.Persona(spec.name, spec.aliases, d.language)
+				// Its recall is its own, never the Campaign's: exchanges its player
+				// took part in, and its Character's profile and journal as facts in
+				// the volatile tail (ADR-0008: never in the persona).
+				memory = nil
+				if d.standInMemory != nil {
+					if m := d.standInMemory(spec.speakerID); m != nil {
+						memory = m
+					}
+				}
+				facts = d.standInFacts
+				players = withoutName(players, spec.name)
+			}
 			return agent.NewReplier(agent.Config{
 				Persona: agent.Persona{
 					AgentID: spec.agentID,
@@ -353,12 +405,12 @@ func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine,
 				Engine:           engineFor(spec),
 				Synthesizer:      synth,
 				HistoryTurns:     historyTurns,
-				Memory:           d.memory,
-				Facts:            d.facts,
+				Memory:           memory,
+				Facts:            facts,
 				Directive:        d.directives,
 				Location:         d.location,
 				SpeakerName:      d.speakerName,
-				PlayerCharacters: d.playerCharacters,
+				PlayerCharacters: players,
 				FellowNPCs:       siblingNames(d.npcs, spec.agentID),
 				TextSink:         textSink,
 				// The canned stall for a terminal engine failure, in the Campaign

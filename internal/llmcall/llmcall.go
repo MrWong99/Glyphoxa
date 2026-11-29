@@ -40,6 +40,24 @@ type Caller struct {
 	TotalOut int
 }
 
+// StreamError is a provider stream failure ([llm.EventError]) with the
+// provider's classification kept, so a caller can tell a refusal — which a retry
+// will not change — from a transient fault. Its text is the provider's message,
+// unchanged.
+type StreamError struct {
+	Msg   string
+	Class llm.ErrClass
+}
+
+func (e *StreamError) Error() string { return e.Msg }
+
+// IsRefusal reports whether err is (or wraps) a provider-side decline
+// ([llm.ErrClassRefusal]).
+func IsRefusal(err error) bool {
+	var se *StreamError
+	return errors.As(err, &se) && se.Class == llm.ErrClassRefusal
+}
+
 // Call runs one completion (system + user), drains it to close, and returns the
 // accumulated text. Usage is metered from the provider-reported [llm.EventUsage]
 // or, when none arrives on a COMPLETED call, a documented ceil(chars/4)
@@ -75,7 +93,7 @@ func (c *Caller) Call(system, user string, maxTokens int) (string, error) {
 		case llm.EventDone:
 			done = true
 		case llm.EventError:
-			streamErr = errors.New(ev.Err)
+			streamErr = &StreamError{Msg: ev.Err, Class: ev.ErrClass}
 		}
 	}
 	if streamErr != nil {

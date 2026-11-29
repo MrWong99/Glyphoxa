@@ -7,6 +7,13 @@
 // embedding_model, or provider FK ids. Never add one — the exporter builds a
 // bundle by populating these fields explicitly, never by reflecting over tables.
 //
+// Stand-in Consent (ADR-0066) is the one field here that is carried and NOT
+// applied: Character.StandInConsent is written by the exporter as information
+// and the importer forces every Character's consent off, reporting how many it
+// reset. Consent is a person's decision about a Campaign they are in; a bundle
+// can be imported by anyone into anything. Its provenance (who gave it, when)
+// has no field at all.
+//
 // All entity IDs are opaque string ref keys (§4: the exporter writes the source
 // UUID strings; a hand-written bundle may use "n1"). There is no uuid.UUID here.
 package bundle
@@ -155,10 +162,19 @@ type PlanningMessage struct {
 }
 
 // Character is a player character. DiscordUserID is kept verbatim (ADR-0053 §6).
+//
+// The v4 fields (ADR-0066) are all omitempty. NodeID is the Character's wiki
+// entry — the Character Node, whose body is the Player Profile — as a Node ref
+// key; a Character without one (every pre-v4 bundle) gets an entry by the
+// create rule on import. StandInVoice is opaque voice JSON like an Agent's.
+// StandInConsent is INFORMATIONAL: see the package comment.
 type Character struct {
-	Name          string   `json:"name"`
-	Aliases       []string `json:"aliases,omitempty"`
-	DiscordUserID string   `json:"discord_user_id"`
+	Name           string          `json:"name"`
+	Aliases        []string        `json:"aliases,omitempty"`
+	DiscordUserID  string          `json:"discord_user_id"`
+	NodeID         string          `json:"node_id,omitempty"`
+	StandInVoice   json.RawMessage `json:"standin_voice,omitempty"`
+	StandInConsent bool            `json:"standin_consent,omitempty"`
 }
 
 // History is the flag-gated transcript payload (ADR-0053 §1, default off).
@@ -181,6 +197,33 @@ type Session struct {
 	// appearance is a record of what was said, not part of the campaign's setup —
 	// and it is derived, so a destination that re-indexes gets them back anyway.
 	Appearances []Appearance `json:"appearances,omitempty"`
+	// Journal is the Session Journal (ADR-0066): what each Player's Character
+	// was doing when this session ended. It rides the HISTORY flag for the
+	// reason Lines do — it is a record of play, written from what was said.
+	Journal []JournalEntry `json:"journal,omitempty"`
+}
+
+// JournalEntry is one Character's Journal Entry for the session it is nested
+// under (ADR-0066). It carries TWO Discord Users, because the stored row does:
+//
+//   - CharacterDiscordUserID names the Character the entry belongs to, by the
+//     bundle's Character key — the Discord User who plays that Character at
+//     export time ([Character.DiscordUserID]).
+//   - DiscordUserID is the speaker snapshot: the player whose speech the entry
+//     was written from. It travels verbatim, and it is what keeps a rebound
+//     Character's earlier entries from being shown to its new player.
+//
+// They differ exactly when the Character was rebound after the entry was
+// written. Attaching by the speaker alone would then hand the entry to
+// whatever Character that player plays NOW. An entry without
+// CharacterDiscordUserID (a hand-written bundle) falls back to the speaker.
+type JournalEntry struct {
+	CharacterDiscordUserID string    `json:"character_discord_user_id,omitempty"`
+	DiscordUserID          string    `json:"discord_user_id"`
+	WasAt                  string    `json:"was_at,omitempty"`
+	Wanted                 string    `json:"wanted,omitempty"`
+	LastDid                string    `json:"last_did,omitempty"`
+	CreatedAt              time.Time `json:"created_at"`
 }
 
 // Appearance is one recorded mention, referencing a Node ref key and a Line's

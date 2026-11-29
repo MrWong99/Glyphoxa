@@ -13,7 +13,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
-// Shared pieces of the live-control commands (/glyphoxa mute, /say, /direct):
+// Shared pieces of the live-control commands (/glyphoxa mute, /say, /direct, /standin):
 // the NPC autocomplete, the roster-target resolution with its replies, and the
 // answer to a failed local control. One copy each, so the three commands word
 // and behave alike.
@@ -94,10 +94,14 @@ func targetNPC(ctx context.Context, ic *Interaction, agents AgentLister, campaig
 
 // replyLocalControlError answers a live control the LOCAL Manager refused. The
 // session ending between the snapshot and the write reads as the no-session
-// guard, and an NPC that left the campaign meanwhile says so; anything else is
-// an unexpected failure the GM must not mistake for "no session", so it is
-// logged and gets its own reply (S4).
+// guard, an NPC that left the campaign meanwhile says so, and a refused
+// Stand-in names its remedy (standInRefusalReply); anything else is an
+// unexpected failure the GM must not mistake for "no session", so it is logged
+// and gets its own reply (S4).
 func replyLocalControlError(ic *Interaction, command string, err error) error {
+	if reply, ok := standInRefusalReply(err); ok {
+		return ic.ReplyEphemeral(reply)
+	}
 	switch {
 	case errors.Is(err, session.ErrNoActiveSession):
 		return ic.ReplyEphemeral(noSessionReply)
