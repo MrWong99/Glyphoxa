@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // limits is the set of caps one Read runs under. Production uses
@@ -326,9 +327,25 @@ func (r *reader) finish() (*World, error) {
 	// reader's poll is not theirs to call then (its pacer and its counters
 	// belong to the Read, and a lookup may come from another goroutine); the
 	// context still is, so an asset asked for after it ended is not there.
+	//
+	// A pacer of their own goes with it: a deflate stream can make the
+	// inflater allocate far more than it produces, and with nothing asking
+	// for a collection that garbage piles up beside whatever else the
+	// process holds.
 	ctx := r.ctx
+	var mu sync.Mutex
+	pacer := newGCPacer()
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		pacer.tick()
+		mu.Unlock()
+		return nil
+	}
 	for _, m := range r.meters {
-		m.check = ctx.Err
+		m.check = check
 	}
 	return w, nil
 }

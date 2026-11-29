@@ -285,6 +285,18 @@ func (r *reader) readZip(data []byte) error {
 	// path its NeDB predecessor would have ("<world>/data/journal.db"): v11's
 	// migration leaves the old file behind, stale.
 	converted := map[string]bool{}
+	// A collection's folder that holds any LevelDB file is that collection's
+	// database, even when CURRENT was lost on the way and it cannot be
+	// opened: the file beside it is still the pre-migration state, and
+	// Foundry would never go back to it.
+	for _, e := range entries {
+		if _, ok := levelCollections[path.Base(e.dir())]; !ok || underPacks(e.dir()+"/") {
+			continue
+		}
+		if b := e.base(); isLevelFile(b) || b == "lock" || b == "log" || b == "log.old" {
+			converted[e.dir()+".db"] = true
+		}
+	}
 	dirs := make([]string, 0, len(databases))
 	for d := range databases {
 		dirs = append(dirs, d)

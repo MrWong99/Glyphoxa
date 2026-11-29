@@ -255,8 +255,23 @@ func TestCorruptLevelDBDoesNotFallBackToNeDB(t *testing.T) {
 			{"w/data/Journal/CURRENT", []byte("MANIFEST-000001\n")},
 			{"w/data/Journal/MANIFEST-000001", []byte("not a manifest at all")},
 		},
+		// CURRENT was lost on the way: the folder cannot be a database any
+		// more, and the file beside it is still not the collection.
+		"tables without CURRENT": {
+			{"w/data/journal/000005.ldb", []byte("not a table")},
+		},
+		"only the lock and the log": {
+			{"w/data/journal/LOCK", nil},
+			{"w/data/journal/LOG", []byte("x")},
+		},
 	} {
 		w := readZip(t, append([]entry{stale, scene}, dir...)...)
+		if strings.Contains(name, "CURRENT") || strings.Contains(name, "lock") {
+			if len(w.Journals) != 0 || len(w.Scenes) != 1 {
+				t.Errorf("%s: journals = %+v, %d scenes, want no journal and the scene", name, w.Journals, len(w.Scenes))
+			}
+			continue
+		}
 		if len(w.Journals) != 0 {
 			t.Errorf("%s: journals = %+v, want none: the stale file was read", name, w.Journals)
 		}
