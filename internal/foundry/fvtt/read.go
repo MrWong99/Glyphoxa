@@ -162,6 +162,11 @@ type reader struct {
 	adventureName string
 	systemVotes   map[string]int
 	bestCore      string
+
+	// migrated records the collections some upload of this request shows in
+	// LevelDB form (noteMigrated, before any upload is read): a NeDB file of
+	// such a collection is the state before the migration and is never read.
+	migrated map[kind]bool
 }
 
 func newReader(lim limits) *reader {
@@ -271,11 +276,44 @@ func (r *reader) readAll(files []File) error {
 	if err := r.poll(); err != nil {
 		return err
 	}
-	for _, f := range files {
+	// Which collections are migrated is known before the first document is
+	// read, so a stale NeDB file is refused whichever upload carries it:
+	// every zip is opened (once) and its names are looked at first.
+	opened := make([]*openedZip, len(files))
+	for i, f := range files {
+		if !isZip(f.Data) {
+			continue
+		}
+		oz, err := r.openZip(f.Data)
+		if err != nil {
+			return err
+		}
+		if oz == nil {
+			continue
+		}
+		opened[i] = oz
+		for n, zf := range oz.zr.File {
+			if n%1024 == 0 {
+				if err := r.poll(); err != nil {
+					return err
+				}
+			}
+			lower := strings.ToLower(cleanPath(zf.Name))
+			if zf.FileInfo().IsDir() || strings.HasSuffix(zf.Name, "/") {
+				lower += "/"
+			}
+			r.noteMigrated(lower)
+		}
+	}
+	for i, f := range files {
 		var err error
-		if isZip(f.Data) {
-			err = r.readZip(f.Data)
-		} else {
+		switch {
+		case opened[i] != nil:
+			err = r.readOpenedZip(opened[i])
+			opened[i] = nil
+		case isZip(f.Data):
+			// Opened above and found unreadable: already counted.
+		default:
 			err = r.readLoose(f)
 		}
 		if err != nil {
@@ -286,6 +324,50 @@ func (r *reader) readAll(files []File) error {
 		}
 	}
 	return nil
+}
+
+// staleNeDB reports a NeDB collection file that must not be read: its
+// collection is migrated somewhere in the request, or the world.json read so
+// far names core 11 or later, which keeps every collection in LevelDB.
+func (r *reader) staleNeDB(k kind) bool {
+	return r.migrated[k] || coreMajor(r.coreVersion) >= 11
+}
+
+// coreMajor is the major version of a Foundry core version ("13.351" → 13),
+// 0 when it has none.
+func coreMajor(v string) int {
+	n := 0
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		if n > 1000 {
+			return 0
+		}
+	}
+	return n
+}
+
+// noteMigrated records that an archive path lies inside a world's LevelDB
+// collection folder ("<world>/data/journal/…", at any depth, a folder entry
+// alone included): the collection was migrated, whatever the folder holds.
+func (r *reader) noteMigrated(lower string) {
+	if underPacks(lower) {
+		return
+	}
+	parts := strings.Split(strings.TrimSuffix(lower, "/"), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] != "data" {
+			continue
+		}
+		if c, ok := levelCollections[parts[i+1]]; ok && (i+2 < len(parts) || strings.HasSuffix(lower, "/")) {
+			if r.migrated == nil {
+				r.migrated = map[kind]bool{}
+			}
+			r.migrated[c.kind] = true
+		}
+	}
 }
 
 func (r *reader) finish() (*World, error) {
@@ -385,6 +467,10 @@ func (r *reader) readLoose(f File) error {
 		return nil
 	}
 	if k, ok := nedbCollections[base]; ok {
+		if r.staleNeDB(k) {
+			r.world.IgnoredFiles++
+			return nil
+		}
 		if !r.take(int64(len(f.Data))) {
 			return ErrTooLarge
 		}

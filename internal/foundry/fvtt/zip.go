@@ -158,9 +158,18 @@ func (r *reader) admitArchive(data []byte) bool {
 // readZip walks one archive: the world manifest, then the world's databases,
 // then loose document files, in that order so that the world's own copy of a
 // document wins over a stray export of it. Everything else becomes an asset.
-func (r *reader) readZip(data []byte) error {
+// openedZip is an upload opened as a zip and not yet read.
+type openedZip struct {
+	data  []byte
+	meter *meteredSource
+	zr    *zip.Reader
+}
+
+// openZip opens one upload as a zip: nil and no error when it opens like one
+// and is none that can be read (counted as ignored).
+func (r *reader) openZip(data []byte) (*openedZip, error) {
 	if !r.admitArchive(data) {
-		return ErrTooLarge
+		return nil, ErrTooLarge
 	}
 	// With GODEBUG=zipinsecurepath=0 NewReader reports traversal names as an
 	// error but still returns the reader; the names are cleaned below either
@@ -174,14 +183,21 @@ func (r *reader) readZip(data []byte) error {
 	r.meters = append(r.meters, meter)
 	zr, _ := zip.NewReader(meter, int64(len(data)))
 	if err := r.sourceErr(); err != nil {
-		return err
+		return nil, err
 	}
 	if zr == nil {
 		// It opens like a zip and is none that can be read: whatever it
 		// holds is left out.
 		r.world.IgnoredFiles++
-		return nil
+		return nil, nil
 	}
+	return &openedZip{data: data, meter: meter, zr: zr}, nil
+}
+
+// readOpenedZip reads a zip openZip opened.
+func (r *reader) readOpenedZip(oz *openedZip) error {
+	data, zr := oz.data, oz.zr
+	r.meter = oz.meter
 	// Entries that share bytes are refused before one is inflated.
 	bomb := overlapping(zr.File)
 	if err := r.sourceErr(); err != nil {
@@ -348,6 +364,10 @@ func (r *reader) readZip(data []byte) error {
 			// did not put on the table, like the LevelDB packs skipped above.
 			k, ok := nedbCollections[e.base()]
 			if !ok || converted[e.lower] || underPacks(e.lower) {
+				continue
+			}
+			if r.staleNeDB(k) {
+				r.world.IgnoredFiles++
 				continue
 			}
 			found, blank, err := r.readNeDB(r.stream(e.file), k)

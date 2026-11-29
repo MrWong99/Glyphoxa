@@ -286,6 +286,68 @@ func TestCorruptLevelDBDoesNotFallBackToNeDB(t *testing.T) {
 	}
 }
 
+// TestStaleNeDBRefusedWhereverTheMigrationShows: any sign anywhere in the
+// request that a collection was migrated to LevelDB keeps its NeDB file
+// unread — an empty folder, files the reader does not count as a database,
+// files one level down, a world.json at core 11 or later, or the database in
+// another upload of the same request.
+func TestStaleNeDBRefusedWhereverTheMigrationShows(t *testing.T) {
+	t.Parallel()
+	stale := entry{"w/data/journal.db", []byte(`{"_id":"j1","name":"Stale","content":"<p>old</p>","permission":{"default":2}}` + "\n")}
+	scene := entry{"w/data/scenes.db", []byte(`{"_id":"s1","name":"S","width":10,"height":10}` + "\n")}
+	for name, extra := range map[string][]entry{
+		"an empty folder":      {{"w/data/journal/", nil}},
+		"unknown files":        {{"w/data/journal/000007.dbtmp", []byte("x")}, {"w/data/journal/MANIFEST-000004.bak", []byte("x")}},
+		"files one level down": {{"w/data/journal/old/000005.ldb", []byte("not a table")}},
+	} {
+		w := readZip(t, append([]entry{stale, scene}, extra...)...)
+		if len(w.Journals) != 0 {
+			t.Errorf("%s: journals = %+v, want none: the stale file was read", name, w.Journals)
+		}
+		if len(w.Scenes) != 1 {
+			t.Errorf("%s: %d scenes, want the scene of a collection never migrated", name, len(w.Scenes))
+		}
+	}
+
+	w := readZip(t, entry{"w/world.json", mustJSON(t, obj{"title": "W", "coreVersion": "13.351"})}, stale,
+		entry{"w/j.json", mustJSON(t, journalWithID("j2", "Loose"))})
+	if len(w.Journals) != 1 || w.Journals[0].Name != "Loose" {
+		t.Errorf("core 13 world.json: journals = %+v, want only the loose document", w.Journals)
+	}
+	w = readZip(t, entry{"w/world.json", mustJSON(t, obj{"title": "W", "coreVersion": "10.291"})}, stale)
+	if len(w.Journals) != 1 || w.Journals[0].Name != "Stale" {
+		t.Errorf("core 10 world.json: journals = %+v, want the NeDB journal read", w.Journals)
+	}
+
+	intact := levelDB(t, "w/data/journal", true, map[string]any{
+		"!journal!j9": obj{"_id": "j9", "name": "Hidden", "pages": []any{}, "ownership": obj{"default": 0}},
+	})
+	for _, second := range []File{
+		{Name: "old.zip", Data: zipOf(t, stale)},
+		{Name: "journal.db", Data: stale.data},
+	} {
+		w, err := Read([]File{{Name: "world.zip", Data: zipOf(t, intact...)}, second})
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		for _, j := range w.Journals {
+			if j.Name == "Stale" {
+				t.Errorf("%s beside a LevelDB journal in another upload: the stale file was read", second.Name)
+			}
+		}
+		// And in the other order.
+		w, err = Read([]File{second, {Name: "world.zip", Data: zipOf(t, intact...)}})
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		for _, j := range w.Journals {
+			if j.Name == "Stale" {
+				t.Errorf("%s before a LevelDB journal in another upload: the stale file was read", second.Name)
+			}
+		}
+	}
+}
+
 func TestShallowestWorldManifestWins(t *testing.T) {
 	t.Parallel()
 	w := readZip(t,

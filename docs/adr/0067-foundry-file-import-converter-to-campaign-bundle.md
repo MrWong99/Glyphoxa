@@ -12,7 +12,7 @@ module, the MCP server and the Roll20 questions are follow-up issues #729–#732
 
 ### The converter emits a Campaign Bundle; the existing import ingests it
 
-`internal/foundry` turns an upload into a `*bundle.Bundle` (ADR-0053, format v3)
+`internal/foundry` turns an upload into a `*bundle.Bundle` (ADR-0053, the current format: v4 since ADR-0066)
 and hands it to the same `bundle.Import` every bundle goes through. It has no
 database access and never fetches anything from the network. An import therefore
 always creates a NEW Campaign, runs under the process-wide import slot, and

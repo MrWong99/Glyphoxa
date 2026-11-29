@@ -380,7 +380,7 @@ func (c *converter) actorPrivate(a *fvtt.Actor, typ string) bool {
 	// explicitly below it, is Foundry hiding the character from that one
 	// player. Two holders do not outweigh that: Glyphoxa has no flag for
 	// "everybody but one", so the character is the GM's.
-	if a.Ownership.Default >= fvtt.OwnershipLimited && userBelow(a.Ownership, fvtt.OwnershipLimited) {
+	if a.Ownership.Default >= fvtt.OwnershipLimited { // private above: so some user is below it
 		return true
 	}
 	holders := 0
