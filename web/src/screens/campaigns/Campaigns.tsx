@@ -28,8 +28,8 @@ import "./campaigns.css";
 // of campaign management. One card per campaign — the ones in use, and the
 // archived ones in a section of their own — with everything that can be done
 // with a campaign on the card: Open, and a menu with Settings, Export,
-// Duplicate, Archive / Unarchive and Delete. New campaign and Import bundle are
-// the page's own actions.
+// Duplicate, Archive / Unarchive and Delete. New campaign and Import (a bundle,
+// or a Foundry VTT export) are the page's own actions.
 //
 // Until now all of this lived in the topbar switcher's 300px popover, half of
 // it behind a "Show archived" toggle.

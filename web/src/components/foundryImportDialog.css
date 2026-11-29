@@ -1,0 +1,125 @@
+/* Foundry VTT import (#289): the dialog behind "Foundry VTT export…" in the
+ * Campaigns page's Import menu (FoundryImportDialog.tsx). The surface, header
+ * and footer are the shared Dialog; this is the body of its two views — the
+ * form (files, visibility) and the result (counts, notices).
+ */
+
+.gx-foundry-import {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+/* What to upload, and the rights line under the form: quieter than the fields
+ * they frame. */
+.gx-foundry-import__help,
+.gx-foundry-import__rights {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-muted);
+}
+
+/* ── File picker ─────────────────────────────────────────────────────────── */
+.gx-foundry-import__files {
+  /* The off-screen <input type="file"> is positioned against this box. */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+.gx-foundry-import__file-list {
+  align-self: stretch;
+  margin: 0;
+  padding: var(--spacing-sm) var(--spacing-md);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+  font-size: var(--body-sm);
+  color: var(--text-default);
+}
+/* An exported file name has no spaces to break at. */
+.gx-foundry-import__file-list li {
+  overflow-wrap: anywhere;
+}
+.gx-foundry-import__file-more {
+  color: var(--text-muted);
+}
+
+/* ── Visibility ──────────────────────────────────────────────────────────────
+ * The two choices are short sentences, not one-word view names: a segment may
+ * wrap its label, and on a phone-width sheet the two stack instead of
+ * overflowing each other (.gx-seg__item is nowrap by default). The doubled
+ * class outranks the shared .gx-seg rules whatever order the sheets load in. */
+.gx-foundry-import__visibility.gx-seg .gx-seg__item {
+  white-space: normal;
+  text-align: center;
+}
+@media (max-width: 520px) {
+  .gx-foundry-import__visibility.gx-seg {
+    flex-direction: column;
+  }
+}
+
+/* ── Result ──────────────────────────────────────────────────────────────── */
+.gx-foundry-import__counts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--spacing-sm);
+}
+.gx-foundry-import__count {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+  min-width: 0;
+}
+.gx-foundry-import__count-value {
+  font-size: 1.25rem;
+  line-height: 1.2;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-default);
+}
+.gx-foundry-import__count-label {
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .gx-foundry-import__counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.gx-foundry-import__notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+.gx-foundry-import__notices-title {
+  margin: 0;
+  font-size: var(--body-sm);
+  font-weight: 600;
+  color: var(--text-default);
+}
+.gx-foundry-import__notice-list {
+  margin: 0;
+  padding-left: 1.25em;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  font-size: var(--body-sm);
+  color: var(--text-muted);
+}

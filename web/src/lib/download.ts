@@ -38,12 +38,18 @@ export type ImportSummary = {
 //        direction); the answer is "try again in a moment", not an error card;
 //   413  the bundle is over the upload cap — a duplicate can retry without the
 //        map images, which are almost always what made it that big.
+//
+// `code` is the stable machine-readable key a JSON error body may carry beside
+// its message ({"error": …, "code": "foundry_empty"}); the caller maps a code it
+// knows to localized copy and falls back to the message for one it does not.
 export class BundleRequestError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "BundleRequestError";
     this.status = status;
+    if (code) this.code = code;
   }
 }
 
@@ -165,37 +171,53 @@ export async function importCampaignBundle(bundle: Blob, filename?: string): Pro
     body: form,
     headers: token ? { "X-CSRF-Token": token } : {},
   });
-  if (!res.ok) {
-    // The importer's JSON errors carry {"error": …} (400 bad bundle, 500), but the
-    // MaxBytesReader 413 is plain text ("bundle exceeds maximum upload size"). Read
-    // the body ONCE as text and prefer its JSON error field when it parses, else
-    // fall back to the raw text — so BOTH shapes surface cleanly (AC: oversized).
-    const text = (await res.text()).trim();
-    let message = text || bodylessFailure(res.status);
-    try {
-      const body = JSON.parse(text) as { error?: string };
-      if (body?.error) message = body.error;
-    } catch {
-      // Non-JSON body (the plain-text 413) — keep the raw text.
-    }
-    throw new BundleRequestError(message, res.status);
+  if (!res.ok) throw await importFailure(res);
+  return importSummary((await res.json()) as ImportResponseBody);
+}
+
+// The importer's answer on the wire. Both import endpoints send the same counts;
+// the Foundry one adds `notices`.
+type ImportResponseBody = {
+  campaign_id: string;
+  name: string;
+  agents: number;
+  nodes: number;
+  edges: number;
+  characters: number;
+  sessions: number;
+  lines: number;
+  chunks: number;
+  maps?: number;
+  pins?: number;
+  // Optional: a pre-#386 server omits it; default to 0 (zero absent-safe).
+  dropped_participant_refs?: number;
+  // Optional: a pre-ADR-0066 server omits both.
+  standin_consents_reset?: number;
+  dropped_journal_entries?: number;
+  notices?: unknown;
+};
+
+// importFailure turns a non-OK import answer into the error to throw. The
+// importer's JSON errors carry {"error": …} (400 bad bundle, 500) and, from the
+// Foundry converter, a "code" beside it; but the MaxBytesReader 413 is plain
+// text ("bundle exceeds maximum upload size"). Read the body ONCE as text and
+// prefer its JSON error field when it parses, else fall back to the raw text —
+// so BOTH shapes surface cleanly (AC: oversized).
+async function importFailure(res: Response): Promise<BundleRequestError> {
+  const text = (await res.text()).trim();
+  let message = text || bodylessFailure(res.status);
+  let code: string | undefined;
+  try {
+    const body = JSON.parse(text) as { error?: unknown; code?: unknown } | null;
+    if (typeof body?.error === "string" && body.error) message = body.error;
+    if (typeof body?.code === "string" && body.code) code = body.code;
+  } catch {
+    // Non-JSON body (the plain-text 413) — keep the raw text.
   }
-  const body = (await res.json()) as {
-    campaign_id: string;
-    name: string;
-    agents: number;
-    nodes: number;
-    edges: number;
-    characters: number;
-    sessions: number;
-    lines: number;
-    chunks: number;
-    // Optional: a pre-#386 server omits it; default to 0 (zero absent-safe).
-    dropped_participant_refs?: number;
-    // Optional: a pre-ADR-0066 server omits both.
-    standin_consents_reset?: number;
-    dropped_journal_entries?: number;
-  };
+  return new BundleRequestError(message, res.status, code);
+}
+
+function importSummary(body: ImportResponseBody): ImportSummary {
   return {
     campaignId: body.campaign_id,
     name: body.name,
@@ -209,5 +231,87 @@ export async function importCampaignBundle(bundle: Blob, filename?: string): Pro
     droppedParticipantRefs: body.dropped_participant_refs ?? 0,
     standInConsentsReset: body.standin_consents_reset ?? 0,
     droppedJournalEntries: body.dropped_journal_entries ?? 0,
+  };
+}
+
+// ── Foundry VTT import (#289) ────────────────────────────────────────────────
+// POST /api/v1/campaigns/import/foundry takes a Foundry VTT export — a zip of
+// the world folder, or the JSON files of right-click → Export Data — converts
+// it to a bundle on the server and imports that as a NEW campaign. Same guard,
+// same single slot (503) and the same answer as the bundle import, plus the
+// converter's notices.
+
+// The server's cap on one Foundry upload (internal/foundry MaxUploadBytes). It
+// is a cap on the WHOLE multipart body, not on the files in it, and it is the
+// number the copy names ("64 MB").
+export const FOUNDRY_MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+
+// What the picked files may add up to. The body is the files plus a boundary
+// and headers for every part plus the visibility field; a megabyte is far more
+// than 64 parts need (a few hundred bytes each, even with long names), and it
+// keeps a pick the dialog accepts from being answered with a 413. The dialog
+// refuses a larger pick before it uploads; the server enforces its cap anyway.
+export const FOUNDRY_MAX_PICK_BYTES = FOUNDRY_MAX_UPLOAD_BYTES - 1024 * 1024;
+
+// How many files one upload takes (internal/bundle maxConvertUploads): the
+// server refuses when a 65th file part arrives. A world of loose files beyond
+// that goes up as a zip of its folder, which is one part.
+export const FOUNDRY_MAX_FILES = 64;
+
+// How Foundry's ownership becomes GM-only: "foundry" keeps what players could
+// not read there private; "open" makes everything but secret blocks and GM
+// notes public (so NPCs can draw on it).
+export type FoundryVisibility = "foundry" | "open";
+
+// One thing the converter wants the GM to know about a SUCCESSFUL import:
+// content it skipped, cut or could not place. `code` is a stable key the UI
+// maps to a localized sentence; `count` is absent when it is not countable.
+export type FoundryNotice = { code: string; count?: number };
+
+export type FoundryImportSummary = ImportSummary & {
+  maps: number;
+  pins: number;
+  notices: FoundryNotice[];
+};
+
+// A notice that is not {code: string, count?: number} is dropped rather than
+// trusted: the list is rendered, and a malformed entry must not break the
+// success view of an import that went through.
+function foundryNotices(raw: unknown): FoundryNotice[] {
+  if (!Array.isArray(raw)) return [];
+  const notices: FoundryNotice[] = [];
+  for (const entry of raw as unknown[]) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { code, count } = entry as { code?: unknown; count?: unknown };
+    if (typeof code !== "string" || code === "") continue;
+    notices.push(typeof count === "number" && Number.isFinite(count) ? { code, count } : { code });
+  }
+  return notices;
+}
+
+// importFoundryExport uploads the picked files — one multipart file part named
+// "export" per file — with the visibility choice as a plain field. Errors throw
+// a BundleRequestError exactly like importCampaignBundle, with the converter's
+// `code` when the body carries one.
+export async function importFoundryExport(
+  files: File[],
+  opts: { visibility: FoundryVisibility },
+): Promise<FoundryImportSummary> {
+  const form = new FormData();
+  for (const file of files) form.append("export", file, file.name);
+  form.append("visibility", opts.visibility);
+  const token = readCookie("glyphoxa_csrf");
+  const res = await fetch("/api/v1/campaigns/import/foundry", {
+    method: "POST",
+    body: form,
+    headers: token ? { "X-CSRF-Token": token } : {},
+  });
+  if (!res.ok) throw await importFailure(res);
+  const body = (await res.json()) as ImportResponseBody;
+  return {
+    ...importSummary(body),
+    maps: body.maps ?? 0,
+    pins: body.pins ?? 0,
+    notices: foundryNotices(body.notices),
   };
 }

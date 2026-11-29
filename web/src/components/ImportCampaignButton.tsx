@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Upload } from "lucide-react";
+import { ChevronDown, FileArchive, Package, Upload } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import { useScreenNav } from "@/app/screenNav";
@@ -9,6 +9,8 @@ import { importCampaignBundle, isBundleBusy, type ImportSummary } from "@/lib/do
 import { errorMessage } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { Menu, MenuItem } from "@/components/ui/Menu";
+import { FoundryImportDialog } from "@/components/FoundryImportDialog";
 import { WorkingButton } from "@/components/WorkingButton";
 import { afterEditorsSettle, useCampaignSwitch } from "@/components/useCampaignSwitch";
 import { useI18n, type TFunc } from "@/i18n";
@@ -47,13 +49,18 @@ function standInNotes(t: TFunc, summary: ImportSummary): string[] {
   return notes;
 }
 
-// ImportCampaignButton — "Import bundle" on the Campaigns page (#294). It
-// uploads a Campaign Bundle (the export's counterpart) over the plain-net/http
-// importer, which mints a NEW campaign and does NOT auto-activate it (ADR-0053
-// d7). So the flow is: pick a file → confirm (nothing is overwritten, but an
-// upload is deliberate) → pending upload → a success prompt that reports the
-// imported name and offers an EXPLICIT switch. Declining leaves the imported
-// campaign in the list, unselected.
+// ImportCampaignButton — "Import" on the Campaigns page: a menu of the two
+// things a campaign can be imported from.
+//
+//   Campaign Bundle…     (#294) the export's counterpart, handled here;
+//   Foundry VTT export…  (#289) opens FoundryImportDialog, which owns that flow.
+//
+// The bundle flow uploads a Campaign Bundle over the plain-net/http importer,
+// which mints a NEW campaign and does NOT auto-activate it (ADR-0053 d7). So it
+// is: pick a file → confirm (nothing is overwritten, but an upload is
+// deliberate) → pending upload → a success prompt that reports the imported
+// name and offers an EXPLICIT switch. Declining leaves the imported campaign in
+// the list, unselected.
 //
 // listCampaigns is campaign-INVARIANT — the Active-Campaign sweep deliberately
 // skips it (campaignCache.ts), so a fresh import would be invisible in the lists
@@ -84,6 +91,8 @@ export function ImportCampaignButton({
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [foundryOpen, setFoundryOpen] = useState(false);
 
   const campaignSwitch = useCampaignSwitch();
 
@@ -171,10 +180,38 @@ export function ImportCampaignButton({
         aria-hidden="true"
         onChange={onFileChosen}
       />
-      {/* Busy, not disabled, while the upload runs (WorkingButton). */}
-      <WorkingButton type="button" variant={variant} iconStart={<Upload />} working={busy} onClick={openPicker}>
-        {busy ? t("components.importing") : t("components.importCampaign")}
-      </WorkingButton>
+      <Menu
+        open={menuOpen}
+        // WorkingButton swallows a click while it is busy, but a Radix trigger
+        // opens on pointer-down and on the keyboard: hold the menu shut here, so
+        // a second import cannot be started beside the one that is uploading.
+        onOpenChange={(next) => setMenuOpen(next && !busy)}
+        trigger={
+          // Busy, not disabled, while a bundle uploads (WorkingButton).
+          <WorkingButton
+            type="button"
+            variant={variant}
+            iconStart={<Upload />}
+            iconEnd={<ChevronDown />}
+            working={busy}
+          >
+            {busy ? t("components.importing") : t("components.importMenu")}
+          </WorkingButton>
+        }
+      >
+        <MenuItem icon={<Package />} onSelect={openPicker}>
+          {t("components.importMenuBundle")}
+        </MenuItem>
+        <MenuItem
+          icon={<FileArchive />}
+          onSelect={() => {
+            setError(null);
+            setFoundryOpen(true);
+          }}
+        >
+          {t("components.importMenuFoundry")}
+        </MenuItem>
+      </Menu>
 
       {/* fetch exposes no upload progress, so a failure shows here as a persistent
           alert rather than a progress bar; it clears on the next pick/open. */}
@@ -251,6 +288,10 @@ export function ImportCampaignButton({
       {/* Outside both dialogs: the "Discard unsaved changes?" question has to
           outlive the success prompt that closes underneath it. */}
       {campaignSwitch.dialog}
+
+      {/* The Foundry flow is its own dialog with its own guarded switch; it
+          stays mounted so that switch can finish after the dialog has closed. */}
+      <FoundryImportDialog open={foundryOpen} onClose={() => setFoundryOpen(false)} onSwitched={onSwitched} />
     </span>
   );
 }

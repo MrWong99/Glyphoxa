@@ -8,6 +8,7 @@ require (
 	github.com/disgoorg/disgo v0.20.0 // pinned: pkg/voice depends on the voice.Conn/OpusFrame* API and on the exact lifecycle of disgo's voice conn. pkg/voice/udpconn.go REIMPLEMENTS voice/udp_conn.go (keepalive transport, ADR-0064/#633) and pkg/voice/connguard.go hooks the conn's state-update and remove funcs (in-place recovery, ADR-0064 amendment/#659): on every bump re-diff voice/udp_conn.go AND re-read voice/conn.go handleGatewayClose/Close and voice/audio_sender.go Close — the guard assumes removeConnFunc is called only from conn.Close. Bump deliberately, soak live.
 	github.com/disgoorg/godave v0.3.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
+	github.com/golang/snappy v0.0.4 // Foundry import (ADR-0067): internal/foundry/fvtt decodes LevelDB table blocks itself to bound them before goleveldb opens the database
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/hraban/opus v0.0.0-20260708213942-bde8e4304501 // libopus outbound encoder (CGO, -tags opus); pair with -tags nolibopusfile
@@ -16,10 +17,12 @@ require (
 	github.com/pion/opus v0.1.1-0.20260714154015-8399d676d1e2 // pinned past v0.1.0: the public Encoder only exists on main; bump deliberately
 	github.com/pressly/goose/v3 v3.30.1
 	github.com/prometheus/client_golang v1.25.0
+	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d // Foundry import (ADR-0067): Foundry v11+ worlds are LevelDB; pure Go, read-only over an in-memory store
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
 	github.com/thomas-vilte/dave-go v0.5.1 // DAVE/MLS pure Go, used only under -tags dave
 	go.uber.org/goleak v1.3.0
+	golang.org/x/net v0.62.0 // Foundry import (ADR-0067): html tokenizer and tree builder for internal/foundry/htmlmd, the secrecy boundary
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/Regis24GmbH/go-phonetics.v3 v3.0.2
 	gopkg.in/yaml.v3 v3.0.1

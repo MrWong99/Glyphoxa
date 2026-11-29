@@ -19,6 +19,8 @@ Start here — these describe the system as it ships today.
   the Operator allowlist, and the build order.
 - **[quickstart-gm.md](quickstart-gm.md)** — GM quickstart: from a fresh clone
   to a talking Character NPC in a Discord voice channel.
+- **[import-foundry.md](import-foundry.md)** — importing a Foundry VTT world
+  as a new Campaign: what to upload, what it becomes, who can see what.
 
 ### [deploy/](deploy/) — hosted-deployment runbooks (ADR-0054)
 
@@ -129,3 +131,4 @@ decisions are recorded as dated amendments inside the original ADR.
 | [0064](adr/0064-voice-media-path-liveness.md) | Voice media-path liveness: UDP keepalive, receive watchdog, honest close reason |
 | [0065](adr/0065-web-managed-access-platform-admins-grants-campaign-guests.md) | Web-managed access: Platform Admins in the environment, Access Grants and Campaign Guests in the database |
 | [0066](adr/0066-player-profiles-stand-ins-session-journal.md) | Player Characters get a wiki entry, a player-owned Profile, a Session Journal, and a consented Stand-in (`/standin`; not an Agent Role) |
+| [0067](adr/0067-foundry-file-import-converter-to-campaign-bundle.md) | Foundry VTT file import: a converter that emits a Campaign Bundle |

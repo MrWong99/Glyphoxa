@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { createRouterTransport } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
 import { useQuery } from "@connectrpc/connect-query";
@@ -96,7 +96,7 @@ function renderButton(calls?: Record<string, number>, onSwitched?: () => void) {
 
 // pickFile fires a change on the hidden file input with a bundle File.
 function pickFile(name = "bundle.glyphoxa.json.gz") {
-  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]:not([multiple])')!;
   const file = new File(["{}"], name, { type: "application/gzip" });
   Object.defineProperty(input, "files", { value: [file], configurable: true });
   fireEvent.change(input);
@@ -110,6 +110,87 @@ beforeEach(() => {
 });
 
 describe("ImportCampaignButton", () => {
+  // Radix opens a dropdown menu from the keyboard on Enter, Space or ArrowDown.
+  function openMenu() {
+    const trigger = screen.getByRole("button", { name: "Import" });
+    act(() => trigger.focus());
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    return trigger;
+  }
+
+  it("is a menu offering a Campaign Bundle or a Foundry VTT export", () => {
+    renderButton();
+    const trigger = screen.getByRole("button", { name: "Import" });
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    openMenu();
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Campaign Bundle…",
+      "Foundry VTT export…",
+    ]);
+  });
+
+  it("opens the bundle file picker from the menu, and the bundle flow runs as before", async () => {
+    mockImport.mockResolvedValue(summaryFixture);
+    renderButton();
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    // The bundle picker still takes exactly one bundle file.
+    expect(input.multiple).toBe(false);
+    expect(input.accept).toBe(".gz,.json,application/gzip,application/json");
+    const opened = vi.spyOn(input, "click");
+
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Campaign Bundle…" }));
+    expect(opened).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    // Choosing the item uploads nothing by itself.
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    pickFile();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Import$/ }));
+    await waitFor(() => expect(mockImport).toHaveBeenCalledOnce());
+    expect(
+      within(await screen.findByRole("alertdialog")).getByRole("heading", { name: /Imported.*The Prancing Pony/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the Foundry import dialog from the menu, and closes it again", async () => {
+    renderButton();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Foundry VTT export…" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Import from Foundry VTT" });
+    // Its picker is its own: several files, Foundry's formats.
+    expect(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')).not.toBeNull();
+    // Opening it sent nothing down the bundle path.
+    expect(mockImport).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("does not open the menu while a bundle is uploading", async () => {
+    let finish: (s: ImportSummary) => void = () => {};
+    mockImport.mockReturnValue(new Promise<ImportSummary>((resolve) => (finish = resolve)));
+    renderButton();
+
+    pickFile();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Import$/ }));
+    const busy = await screen.findByRole("button", { name: "Importing…" });
+    expect(busy).toHaveAttribute("aria-busy", "true");
+
+    act(() => busy.focus());
+    fireEvent.keyDown(busy, { key: "Enter" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    // The upload answers: the success prompt opens as it always did.
+    await act(async () => finish(summaryFixture));
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+  });
+
   it("confirms, uploads, then offers to switch to the imported campaign", async () => {
     mockImport.mockResolvedValue(summaryFixture);
     renderButton();

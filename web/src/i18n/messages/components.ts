@@ -67,7 +67,6 @@ export const en = {
     "Tuning only acts while highlight recording is on, and applies from the next session.",
 
   // — ImportCampaignButton (bundle restore, #294) —
-  "components.importCampaign": "Import bundle",
   "components.importing": "Importing…",
   "components.importConfirmTitle": "Import this bundle?",
   "components.importConfirmBefore": "Create a new campaign from ",
@@ -84,6 +83,118 @@ export const en = {
     "1 participant reference could not be mapped and was dropped.",
   "components.importDroppedRefMany":
     "{n} participant references could not be mapped and were dropped.",
+
+  // — Import menu + FoundryImportDialog (Foundry VTT import, #289) —
+  // The header action is a menu: a Campaign Bundle, or a Foundry VTT export.
+  // Vocabulary as in knowledge.ts: Knowledge Graph nodes are "entries", edges
+  // "connections", gm_private is "GM-only".
+  "components.importMenu": "Import",
+  "components.importMenuBundle": "Campaign Bundle…",
+  "components.importMenuFoundry": "Foundry VTT export…",
+  "components.foundryTitle": "Import from Foundry VTT",
+  "components.foundryDesc":
+    "Creates a new campaign from a Foundry VTT world. Nothing existing is overwritten.",
+  "components.foundryWhatComes":
+    "Journal entries and actors become wiki entries, scenes become maps with their pins.",
+  "components.foundryUploadHelp":
+    "Upload a zip of your world folder, or the JSON files you get from right-click → Export Data. Scene images come along only when they are inside the zip.",
+  "components.foundryRights":
+    "Only import content you have the right to use. Purchased adventures and modules stay under their own licence.",
+  "components.foundryFilesLabel": "Files",
+  "components.foundryChooseFiles": "Choose files…",
+  "components.foundryChooseOtherFiles": "Choose other files…",
+  "components.foundryNoFiles": "Nothing chosen yet. Zip and JSON files are accepted.",
+  "components.foundryChosenFiles": "Chosen files",
+  "components.foundryFilesTotalOne": "1 file, {size}",
+  "components.foundryFilesTotalMany": "{n} files, {size} in total",
+  "components.foundryMoreFiles": "…and {n} more",
+  "components.foundrySizeMB": "{n} MB",
+  "components.foundrySizeKB": "{n} KB",
+  "components.foundryOverLimit":
+    "These files are {size} together. One import takes at most {max}, and the upload itself needs a little of that. Leave out large images or videos, or import the world in parts.",
+  "components.foundryTooManyFiles":
+    "One import takes at most {max} files. Zip your world folder and upload the zip, or import the files in batches.",
+  "components.foundryVisibilityLabel": "Visibility",
+  "components.foundryVisibilityFoundry": "Keep Foundry's visibility",
+  "components.foundryVisibilityOpen": "Let NPCs know everything",
+  "components.foundryVisibilityFoundryHint":
+    "Entries your players could not read in Foundry become GM-only and stay hidden from your NPCs.",
+  "components.foundryVisibilityOpenHint":
+    "Every entry is public, so your NPCs can draw on it. Only secret blocks and GM notes stay GM-only.",
+  "components.foundryImportAction": "Import",
+  "components.foundryFailedTitle": "Couldn't import the Foundry export",
+  "components.foundryTooLarge":
+    "This upload is too large, or unpacks to more than one import can take. Leave out large images or videos, or import the world in parts.",
+  "components.foundryErrorEmpty":
+    "No journal entries, actors or scenes were found in these files. Upload a zip of the world folder, or JSON files from Export Data.",
+  // The Foundry CLI's `fvtt package unpack --yaml`; without the option it
+  // writes JSON.
+  "components.foundryErrorOnlyYaml":
+    "These files hold no journal entries, actors or scenes that could be read, only YAML files, which are not read. Unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and upload those files.",
+  "components.foundryErrorTooManyEntries":
+    "This export holds more entries than one import can take (2,000). Import it in parts, for example folder by folder.",
+  "components.foundryErrorTooMuchText":
+    "This export holds more text than one import can take. Import it in parts, for example folder by folder.",
+  "components.foundryErrorTooSlow":
+    "Converting this export took too long and was stopped. Import it in parts, for example folder by folder.",
+  "components.foundryErrorBadOption":
+    "The visibility choice was not understood. Reload the page and try again.",
+  "components.foundryCountsLabel": "What was imported",
+  "components.foundryCountEntries": "Entries",
+  "components.foundryCountConnections": "Connections",
+  "components.foundryCountMaps": "Maps",
+  "components.foundryCountPins": "Pins",
+  "components.foundryNoticesTitle": "Worth knowing",
+  // One sentence per converter notice code; each ends in its count so one
+  // wording holds for 1 and for many.
+  "components.foundryNoticePagesSkipped":
+    "Journal pages without text (images, PDFs, videos) that were left out: {count}",
+  "components.foundryNoticeJournalsEmpty": "Journal entries without any text that were left out: {count}",
+  "components.foundryNoticeActorsSkipped":
+    "Actors that are neither characters nor NPCs (vehicles, groups, loot) and were left out: {count}",
+  "components.foundryNoticeActorsNoBio": "Actors without a biography that were left out: {count}",
+  "components.foundryNoticeScenesSkipped":
+    "Scenes with neither a usable image nor pins that were left out: {count}",
+  "components.foundryNoticeImagesMissing":
+    "Map images that were not in the upload: {count}. These maps came in without a picture.",
+  "components.foundryNoticeImagesUnsupported":
+    "Map images in a format that can't be shown (video, SVG): {count}. These maps came in without a picture.",
+  "components.foundryNoticeImagesOverBudget":
+    "Map images left out because the import already carried as many as it can: {count}",
+  "components.foundryNoticePinsDropped": "Map notes that could not be placed as pins: {count}",
+  "components.foundryNoticePinsApproximate":
+    "Maps whose pins may sit slightly off (hex grid, or a scaled or rotated background): {count}",
+  "components.foundryNoticeTextTruncated": "Texts that were too long and were shortened: {count}",
+  "components.foundryNoticeModuleContent":
+    "Entries that come from a compendium or module: {count}. Make sure you have the right to use them.",
+  // The second sentence, here and in the two notices below: an entry can be
+  // stored twice in an upload (a NeDB database keeps older versions, a zip a
+  // backup). The import follows the copy it could read, which may be shared
+  // more widely than the one it could not.
+  "components.foundryNoticeFilesIgnored":
+    "Files that were not recognised and were ignored: {count}. An entry that is also in one of these files was imported from the copy that could be read, so check how it is shared.",
+  // The limits are the converter's (1000 link targets per entry, 20,000
+  // connections per import).
+  "components.foundryNoticeLinksDropped":
+    "Links between entries left out because the import had more than it keeps (1,000 targets per entry, 20,000 connections per import): {count}. The text of the entries is unaffected.",
+  // Names the visibility choice by its label (foundryVisibilityOpen).
+  "components.foundryNoticeOwnershipMissing":
+    "Documents with no sharing information (Foundry's single-document exports leave it out) that therefore came in GM-only: {count}. Choose “Let NPCs know everything” to import them as public.",
+  // See foundryErrorOnlyYaml. (A map note that points at a journal entry
+  // missing from the import is GM-only whether or not a file was skipped:
+  // internal/foundry, place.)
+  "components.foundryNoticeYamlSkipped":
+    "YAML files are not read: {count}. Unpack the compendium again without the --yaml option (JSON is the Foundry CLI's default) and import those files. An entry that is also in a file that was read came from that copy alone, so check how it is shared.",
+  // Lines of a NeDB file or values of a LevelDB that are no JSON object or
+  // are over the size one document may have (fvtt.World.DroppedDocuments).
+  // "Could not be read as stored", not "left out": the count includes
+  // records whose document was imported all the same, from another record.
+  "components.foundryNoticeDocumentsDropped":
+    "Records in a database that were damaged or too large and could not be read: {count}. An entry that is also stored elsewhere in the upload was imported from the copy that could be read, which may be an older version, so check its text and how it is shared.",
+  // Pins on maps players can see whose note names a journal entry, or a page
+  // of one, that is not in the import (internal/foundry, place).
+  "components.foundryNoticeNotesPrivate":
+    "Map notes that came in GM-only because the journal entry or page they point to is not in the import: {count}. Share those pins yourself if your players should see them.",
 
   // — PlayerBindForm (Character bind, #279) —
   "components.characterNameLabel": "Character name",
@@ -193,7 +304,6 @@ export const de: Record<keyof typeof en, string> = {
     "Die Feineinstellung wirkt nur bei aktiver Highlight-Aufnahme und gilt ab der nächsten Session.",
 
   // — ImportCampaignButton —
-  "components.importCampaign": "Bundle importieren",
   "components.importing": "Wird importiert…",
   "components.importConfirmTitle": "Dieses Bundle importieren?",
   "components.importConfirmBefore": "Erstellt eine neue Kampagne aus ",
@@ -211,6 +321,97 @@ export const de: Record<keyof typeof en, string> = {
     "1 Teilnehmer-Verknüpfung konnte nicht zugeordnet werden und wurde entfernt.",
   "components.importDroppedRefMany":
     "{n} Teilnehmer-Verknüpfungen konnten nicht zugeordnet werden und wurden entfernt.",
+
+  // — Import-Menü + FoundryImportDialog (#289) —
+  // gm_private heißt wie überall „nur für GM“ (knowledge.gmOnlyBadge), ohne Artikel.
+  "components.importMenu": "Importieren",
+  "components.importMenuBundle": "Kampagnen-Bundle…",
+  "components.importMenuFoundry": "Foundry-VTT-Export…",
+  "components.foundryTitle": "Aus Foundry VTT importieren",
+  "components.foundryDesc":
+    "Erstellt eine neue Kampagne aus einer Foundry-VTT-Welt. Bestehendes wird nicht überschrieben.",
+  "components.foundryWhatComes":
+    "Aus Journaleinträgen und Akteuren werden Wiki-Einträge, aus Szenen Karten mit ihren Pins.",
+  "components.foundryUploadHelp":
+    "Lade ein Zip deines Weltordners hoch oder die JSON-Dateien, die du per Rechtsklick → „Daten exportieren“ bekommst. Szenenbilder kommen nur mit, wenn sie im Zip liegen.",
+  "components.foundryRights":
+    "Importiere nur Inhalte, die du verwenden darfst. Gekaufte Abenteuer und Module bleiben unter ihrer eigenen Lizenz.",
+  "components.foundryFilesLabel": "Dateien",
+  "components.foundryChooseFiles": "Dateien auswählen…",
+  "components.foundryChooseOtherFiles": "Andere Dateien auswählen…",
+  "components.foundryNoFiles": "Noch nichts ausgewählt. Möglich sind Zip- und JSON-Dateien.",
+  "components.foundryChosenFiles": "Ausgewählte Dateien",
+  "components.foundryFilesTotalOne": "1 Datei, {size}",
+  "components.foundryFilesTotalMany": "{n} Dateien, insgesamt {size}",
+  "components.foundryMoreFiles": "…und {n} weitere",
+  "components.foundrySizeMB": "{n} MB",
+  "components.foundrySizeKB": "{n} KB",
+  "components.foundryOverLimit":
+    "Diese Dateien sind zusammen {size} groß. Ein Import fasst höchstens {max}, und ein wenig davon braucht der Upload selbst. Lass große Bilder oder Videos weg oder importiere die Welt in Teilen.",
+  "components.foundryTooManyFiles":
+    "Ein Import fasst höchstens {max} Dateien. Packe deinen Weltordner in ein Zip und lade es hoch, oder importiere die Dateien in mehreren Durchgängen.",
+  "components.foundryVisibilityLabel": "Sichtbarkeit",
+  "components.foundryVisibilityFoundry": "Wie in Foundry belassen",
+  "components.foundryVisibilityOpen": "NPCs alles wissen lassen",
+  "components.foundryVisibilityFoundryHint":
+    "Einträge, die deine Spieler in Foundry nicht lesen konnten, werden zu Einträgen nur für GM und bleiben deinen NPCs verborgen.",
+  "components.foundryVisibilityOpenHint":
+    "Alle Einträge sind öffentlich, deine NPCs können also darauf zurückgreifen. Lediglich geheime Abschnitte und GM-Notizen bleiben nur für GM.",
+  "components.foundryImportAction": "Importieren",
+  "components.foundryFailedTitle": "Der Foundry-Export konnte nicht importiert werden",
+  "components.foundryTooLarge":
+    "Dieser Upload ist zu groß oder wird entpackt größer, als ein Import fasst. Lass große Bilder oder Videos weg oder importiere die Welt in Teilen.",
+  "components.foundryErrorEmpty":
+    "In diesen Dateien wurden keine Journaleinträge, Akteure oder Szenen gefunden. Lade ein Zip des Weltordners hoch oder JSON-Dateien aus „Daten exportieren“.",
+  "components.foundryErrorOnlyYaml":
+    "Diese Dateien enthalten keine lesbaren Journaleinträge, Akteure oder Szenen, nur YAML-Dateien, und die werden nicht gelesen. Entpacke das Kompendium noch einmal ohne die Option --yaml (JSON ist der Standard der Foundry-CLI) und lade diese Dateien hoch.",
+  "components.foundryErrorTooManyEntries":
+    "Dieser Export enthält mehr Einträge, als ein Import fasst (2.000). Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
+  "components.foundryErrorTooMuchText":
+    "Dieser Export enthält mehr Text, als ein Import fasst. Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
+  "components.foundryErrorTooSlow":
+    "Die Umwandlung dieses Exports hat zu lange gedauert und wurde abgebrochen. Importiere ihn in Teilen, zum Beispiel Ordner für Ordner.",
+  "components.foundryErrorBadOption":
+    "Die gewählte Sichtbarkeit konnte nicht verarbeitet werden. Lade die Seite neu und versuche es noch einmal.",
+  "components.foundryCountsLabel": "Was importiert wurde",
+  "components.foundryCountEntries": "Einträge",
+  "components.foundryCountConnections": "Verbindungen",
+  "components.foundryCountMaps": "Karten",
+  "components.foundryCountPins": "Pins",
+  "components.foundryNoticesTitle": "Gut zu wissen",
+  "components.foundryNoticePagesSkipped":
+    "Ausgelassene Journalseiten ohne Text (Bilder, PDFs, Videos): {count}",
+  "components.foundryNoticeJournalsEmpty": "Ausgelassene Journaleinträge ganz ohne Text: {count}",
+  "components.foundryNoticeActorsSkipped":
+    "Ausgelassene Akteure, die weder Charaktere noch NPCs sind (Fahrzeuge, Gruppen, Beute): {count}",
+  "components.foundryNoticeActorsNoBio": "Ausgelassene Akteure ohne Biografie: {count}",
+  "components.foundryNoticeScenesSkipped":
+    "Ausgelassene Szenen ohne brauchbares Bild und ohne Pins: {count}",
+  "components.foundryNoticeImagesMissing":
+    "Kartenbilder, die im Upload fehlten: {count}. Diese Karten wurden ohne Bild importiert.",
+  "components.foundryNoticeImagesUnsupported":
+    "Kartenbilder in einem Format, das sich nicht anzeigen lässt (Video, SVG): {count}. Diese Karten wurden ohne Bild importiert.",
+  "components.foundryNoticeImagesOverBudget":
+    "Kartenbilder, die ausgelassen wurden, weil das Bildkontingent des Imports ausgeschöpft war: {count}",
+  "components.foundryNoticePinsDropped":
+    "Kartennotizen, die sich nicht als Pins platzieren ließen: {count}",
+  "components.foundryNoticePinsApproximate":
+    "Karten, deren Pins leicht versetzt sitzen können (Hexfeld-Raster oder skalierter bzw. gedrehter Hintergrund): {count}",
+  "components.foundryNoticeTextTruncated": "Zu lange Texte, die gekürzt wurden: {count}",
+  "components.foundryNoticeModuleContent":
+    "Einträge, die aus einem Kompendium oder Modul stammen: {count}. Stell sicher, dass du sie verwenden darfst.",
+  "components.foundryNoticeFilesIgnored":
+    "Dateien, die nicht erkannt und deshalb übergangen wurden: {count}. Ein Eintrag, der auch in einer dieser Dateien steht, wurde aus der lesbaren Kopie importiert. Prüfe deshalb, wie er freigegeben ist.",
+  "components.foundryNoticeLinksDropped":
+    "Verknüpfungen zwischen Einträgen, die ausgelassen wurden, weil der Import mehr enthielt, als er behält (1.000 Ziele pro Eintrag, 20.000 Verbindungen pro Import): {count}. Der Text der Einträge ist davon nicht betroffen.",
+  "components.foundryNoticeOwnershipMissing":
+    "Dokumente ohne Freigabe-Informationen (Einzelexporte aus Foundry lassen sie weg), die deshalb nur für GM importiert wurden: {count}. Wähle „NPCs alles wissen lassen“, um sie als öffentlich zu importieren.",
+  "components.foundryNoticeYamlSkipped":
+    "YAML-Dateien werden nicht gelesen: {count}. Entpacke das Kompendium noch einmal ohne die Option --yaml (JSON ist der Standard der Foundry-CLI) und importiere diese Dateien. Ein Eintrag, der auch in einer gelesenen Datei steht, stammt allein aus dieser Kopie. Prüfe deshalb, wie er freigegeben ist.",
+  "components.foundryNoticeDocumentsDropped":
+    "Datensätze in einer Datenbank, die beschädigt oder zu groß waren und nicht gelesen werden konnten: {count}. Ein Eintrag, der an anderer Stelle im Upload noch einmal gespeichert ist, wurde aus der lesbaren Kopie importiert, die eine ältere Fassung sein kann. Prüfe deshalb seinen Text und wie er freigegeben ist.",
+  "components.foundryNoticeNotesPrivate":
+    "Kartennotizen, die nur für GM importiert wurden, weil der Journaleintrag oder die Seite, auf die sie zeigen, nicht im Import enthalten ist: {count}. Gib diese Pins selbst frei, wenn deine Spieler sie sehen sollen.",
 
   // — PlayerBindForm —
   "components.characterNameLabel": "Charaktername",
