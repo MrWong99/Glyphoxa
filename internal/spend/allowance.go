@@ -56,9 +56,29 @@ type AllowanceState struct {
 	PlatformMonthUSD float64
 }
 
-// RemainingUSD is the allowance still spendable this month: nil when no
-// allowance is configured, floored at zero otherwise.
+// RemainingUSD is what may still be spent this month: the smaller of the
+// allowance's and the Platform Spend Ceiling's remainders, each floored at
+// zero; nil when neither applies.
 func (s AllowanceState) RemainingUSD() *float64 {
+	a, c := s.allowanceRemaining(), s.ceilingRemaining()
+	switch {
+	case a == nil:
+		return c
+	case c == nil || *a <= *c:
+		return a
+	default:
+		return c
+	}
+}
+
+// CeilingTighter reports whether the Platform Spend Ceiling, not the plan
+// allowance, is the bound [AllowanceState.RemainingUSD] returns.
+func (s AllowanceState) CeilingTighter() bool {
+	a, c := s.allowanceRemaining(), s.ceilingRemaining()
+	return c != nil && (a == nil || *c < *a)
+}
+
+func (s AllowanceState) allowanceRemaining() *float64 {
 	if s.IncludedUSD == nil {
 		return nil
 	}
@@ -66,9 +86,24 @@ func (s AllowanceState) RemainingUSD() *float64 {
 	return &r
 }
 
-// Exhausted reports a configured allowance fully spent.
+func (s AllowanceState) ceilingRemaining() *float64 {
+	if s.CeilingUSD == nil {
+		return nil
+	}
+	r := max(*s.CeilingUSD-s.PlatformMonthUSD, 0)
+	return &r
+}
+
+// CeilingReached reports the deployment's Platform Spend Ceiling, where it
+// binds this Tenant, fully spent.
+func (s AllowanceState) CeilingReached() bool {
+	return s.CeilingUSD != nil && s.PlatformMonthUSD >= *s.CeilingUSD
+}
+
+// Exhausted reports a configured allowance fully spent, or the Platform Spend
+// Ceiling reached.
 func (s AllowanceState) Exhausted() bool {
-	return s.IncludedUSD != nil && s.MonthUSD >= *s.IncludedUSD
+	return (s.IncludedUSD != nil && s.MonthUSD >= *s.IncludedUSD) || s.CeilingReached()
 }
 
 // PlanAllowance reads a tenant's [AllowanceState] over the current UTC
@@ -76,31 +111,62 @@ func (s AllowanceState) Exhausted() bool {
 // window convention. Ledger days are UTC (internal/billing).
 type PlanAllowance struct {
 	Reader AllowanceReader
+	// Ceiling is the deployment's Platform Spend Ceiling (#685); nil = off.
+	// Build ONE per process and share it, so its cached month sum is shared.
+	Ceiling *Ceiling
 	// Now is the clock; nil = time.Now. Injected for tests.
 	Now func() time.Time
 }
 
-// AllowanceState loads the plan allowance and the month-to-date ledger sum.
-// A tenant with no allowance skips the ledger read entirely — the common
-// (BYOK / self-host) case costs one query.
+// AllowanceState loads the plan allowance and the month-to-date ledger sum,
+// and the Platform Spend Ceiling where it binds the Tenant. A tenant with no
+// allowance skips its own ledger read — the common (BYOK / self-host) case
+// costs one query, plus the key-source read when a ceiling is configured.
 func (p PlanAllowance) AllowanceState(ctx context.Context, tenantID uuid.UUID) (AllowanceState, error) {
 	included, err := p.Reader.TenantIncludedUsageUSD(ctx, tenantID)
 	if err != nil {
 		return AllowanceState{}, fmt.Errorf("spend: plan allowance for tenant %s: %w", tenantID, err)
 	}
-	if included == nil {
-		return AllowanceState{}, nil
+	var state AllowanceState
+	if included != nil {
+		from, to := monthWindow(p.Now)
+		mtd, err := p.Reader.TenantMonthUsageUSD(ctx, tenantID, from, to)
+		if err != nil {
+			return AllowanceState{}, fmt.Errorf("spend: month-to-date usage for tenant %s: %w", tenantID, err)
+		}
+		state = AllowanceState{IncludedUSD: included, MonthUSD: mtd}
 	}
-	now := time.Now
-	if p.Now != nil {
-		now = p.Now
+	if p.Ceiling == nil {
+		return state, nil
+	}
+	// The ceiling binds every Tenant spending the operator's keys: one with an
+	// allowance, or one on a platform-key Plan without one. BYOK never.
+	binds := included != nil
+	if !binds {
+		if binds, err = p.Ceiling.Reader.TenantHasPlatformKeySource(ctx, tenantID); err != nil {
+			return AllowanceState{}, fmt.Errorf("spend: platform key source for tenant %s: %w", tenantID, err)
+		}
+	}
+	if !binds {
+		return state, nil
+	}
+	month, err := p.Ceiling.MonthUSD(ctx)
+	if err != nil {
+		return AllowanceState{}, err // fails CLOSED: the caller refuses
+	}
+	ceiling := p.Ceiling.USD
+	state.CeilingUSD = &ceiling
+	state.PlatformMonthUSD = month
+	return state, nil
+}
+
+// monthWindow is the current UTC calendar month under the clock now (nil =
+// time.Now).
+func monthWindow(now func() time.Time) (from, to time.Time) {
+	if now == nil {
+		now = time.Now
 	}
 	t := now().UTC()
-	from := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
-	to := from.AddDate(0, 1, 0)
-	mtd, err := p.Reader.TenantMonthUsageUSD(ctx, tenantID, from, to)
-	if err != nil {
-		return AllowanceState{}, fmt.Errorf("spend: month-to-date usage for tenant %s: %w", tenantID, err)
-	}
-	return AllowanceState{IncludedUSD: included, MonthUSD: mtd}, nil
+	from = time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	return from, from.AddDate(0, 1, 0)
 }
