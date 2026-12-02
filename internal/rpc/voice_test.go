@@ -1227,3 +1227,25 @@ func TestPreviewVoice_AllowanceGate(t *testing.T) {
 		t.Errorf("ledger characters = %d, want 5", row.TTSCharacters)
 	}
 }
+
+// TestPreviewVoice_FailureLeavesNothingInFlight (#685): a preview that fails
+// after its metered call opened (the synthesis never started) closes that
+// call, so it does not hold one of the Tenant's paid slots and a reservation
+// until it goes stale.
+func TestPreviewVoice_FailureLeavesNothingInFlight(t *testing.T) {
+	t.Parallel()
+	seam := billingtest.Gated(&billingtest.Usage{})
+	srv := NewVoiceServer(&fakeVoiceStore{}, voiceTestCipher(t), nil)
+	srv.SetOffSessionMetering(seam)
+	srv.newSynth = func(string) tts.Synthesizer { return &fakeSynth{err: errors.New("connect refused")} }
+	tenantID := uuid.New()
+	ctx := auth.WithTenant(context.Background(), tenantID)
+
+	_, err := srv.PreviewVoice(ctx, connect.NewRequest(&managementv1.PreviewVoiceRequest{VoiceId: "v", Text: "Hello"}))
+	if connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("err = %v, want Unavailable", err)
+	}
+	if n := seam.InFlight(tenantID); n != 0 {
+		t.Fatalf("open paid calls after a failed preview = %d, want 0", n)
+	}
+}
