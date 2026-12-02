@@ -326,3 +326,5 @@ model above; each makes a sentence in it true.
 - **The web**: `GuestWorkspace.has_character` puts a "My character" destination last in the guest's Campaign navigation, so a guest who was shared the wiki still lands on the wiki and a guest with only a bound Character lands on their Character.
 
 `wiki.edit` does not reach another player's Profile: the whole-Node save leaves the body of a Character's entry untouched in storage (ADR-0008 sixth amendment), and for a guest also its name and visibility; a guest cannot delete such an entry.
+
+*Amended by ADR-0069 (2026-12-02, #685): all Campaign Guests of one host Tenant share one rate bucket, and the Plan Limit `max_guests` bounds guests (and, separately, live campaign invitations), enforced in the redeem transaction. **Flagged, not changed:** in `allowlist` mode a grant-founded Tenant on Platform Keys has no Plan, so it has no Plan Limits, no allowance gate and no Platform Spend Ceiling. That is safe only while `allowlist` admits people a Platform Admin vetted; it needs its own amendment if that changes.*

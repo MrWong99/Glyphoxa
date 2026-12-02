@@ -92,3 +92,5 @@ trail and its retention under Art. 6(1)(f) GDPR.
 - Voice-pipeline actions that no request triggers (an NPC's tool writing a
   wiki fact mid-session) are not in the trail: their actor is an Agent, and
   the Voice Session row and transcript already record them.
+
+*Amended by ADR-0069 (2026-12-02, #685): "every authenticated refusal" is recorded only up to a per-actor budget (1 per minute, burst 10); rate-limit refusals are never recorded. A per-actor (and per-guest-set) daily mutation bucket of 5000 bounds the rows one actor can add per day.*
