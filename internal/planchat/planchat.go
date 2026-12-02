@@ -251,7 +251,9 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	// (ADR-0062: flush per exchange).
 	call, err := e.metering.Begin(ctx, tenantID, e.metrics)
 	if err != nil {
-		if errors.Is(err, ErrAllowanceExhausted) {
+		// Exhausted (ceiling included) and busy (#685) pass through as the
+		// seam returned them: the RPC tier maps each to its own refusal.
+		if errors.Is(err, ErrAllowanceExhausted) || errors.Is(err, billing.ErrPaidCallsBusy) {
 			return Result{}, err
 		}
 		return Result{}, fmt.Errorf("planchat: allowance check: %w", err)
