@@ -266,3 +266,63 @@ func TestEnrichSoundHandler_InFlightCapAndCeiling(t *testing.T) {
 		}
 	})
 }
+
+// Every exit after the metered call opened closes it (#685), the clean
+// no-ops included: an open call would hold a reservation against the
+// Tenant's allowance until it went stale, and a run of them would refuse the
+// Tenant's next paid call with nothing in flight.
+func TestEnrichImageHandler_EveryExitLeavesNothingInFlight(t *testing.T) {
+	cases := []struct {
+		name    string
+		factory GeneratorFactory
+		wantErr bool
+	}{
+		{"not configured", factoryReturning(nil, "", ErrImageNotConfigured), false},
+		{"build failed", factoryReturning(nil, "", errors.New("bad config")), true},
+		{"no image", factoryReturning(&fakeGen{err: imagegen.ErrNoImage}, "m", nil), false},
+		{"provider error", factoryReturning(&fakeGen{err: errors.New("provider 503")}, "m", nil), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenantID := uuid.New()
+			store := newFakeEnrichStore()
+			h := seedRow(store, tenantID)
+			seam := billingtest.Gated(&billingtest.Usage{})
+			payload, _ := MarshalEnrichImage(h.ID, tenantID)
+			err := EnrichImageHandler(store, newFakeBlobs(), tc.factory, seam, nil, nil)(context.Background(), payload)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("handler = %v, want error %v", err, tc.wantErr)
+			}
+			if n := seam.InFlight(tenantID); n != 0 {
+				t.Fatalf("open paid calls after the job = %d, want 0", n)
+			}
+		})
+	}
+}
+
+func TestEnrichSoundHandler_EveryExitLeavesNothingInFlight(t *testing.T) {
+	cases := []struct {
+		name    string
+		factory SoundGeneratorFactory
+		wantErr bool
+	}{
+		{"not configured", soundFactoryOf(nil, ErrSoundNotConfigured), false},
+		{"build failed", soundFactoryOf(nil, errors.New("bad config")), true},
+		{"provider error", soundFactoryOf(&fakeSoundGen{err: errors.New("provider 503")}, nil), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenantID, id := uuid.New(), uuid.New()
+			store := newFakeSoundEnrichStore()
+			store.rows[id] = soundRow(tenantID, id, storage.SoundKindSting)
+			seam := billingtest.Gated(&billingtest.Usage{})
+			err := EnrichSoundHandler(store, newFakeBlobs(), tc.factory, seam, nil)(context.Background(), soundPayload(t, id, tenantID, storage.SoundKindSting))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("handler = %v, want error %v", err, tc.wantErr)
+			}
+			if n := seam.InFlight(tenantID); n != 0 {
+				t.Fatalf("open paid calls after the job = %d, want 0", n)
+			}
+		})
+	}
+}

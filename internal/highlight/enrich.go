@@ -163,6 +163,11 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 		if err != nil {
 			return fmt.Errorf("highlight enrich: open metered call: %w", err)
 		}
+		// Closed on every exit (#685), the clean no-ops included: an open call
+		// holds a reservation against the Tenant's allowance until it goes
+		// stale. The explicit Close after the generation flushes first; this
+		// one is then a no-op.
+		defer call.Close(ctx)
 
 		// Race-proof claim (#406): a conditional state transition so two concurrent
 		// enrich jobs for the SAME Highlight run Generate AT MOST once. A false-no-error
