@@ -1249,3 +1249,38 @@ func TestPreviewVoice_FailureLeavesNothingInFlight(t *testing.T) {
 		t.Fatalf("open paid calls after a failed preview = %d, want 0", n)
 	}
 }
+
+// PreviewVoice runs the seam itself: the ceiling and a full set of held
+// slots each refuse with their own reason.
+func TestPreviewVoice_CeilingAndBusyRefusals(t *testing.T) {
+	t.Parallel()
+	preview := func(t *testing.T, seam *billing.OffSession, tenantID uuid.UUID) error {
+		srv := NewVoiceServer(&fakeVoiceStore{}, voiceTestCipher(t), nil)
+		srv.SetOffSessionMetering(seam)
+		_, err := srv.PreviewVoice(auth.WithTenant(context.Background(), tenantID),
+			connect.NewRequest(&managementv1.PreviewVoiceRequest{VoiceId: "v", Text: "Hello"}))
+		return err
+	}
+	t.Run("ceiling", func(t *testing.T) {
+		t.Parallel()
+		requireReason(t, preview(t, billingtest.CeilingReached(&billingtest.Usage{}), uuid.New()), "platform_budget_exhausted")
+	})
+	t.Run("busy", func(t *testing.T) {
+		t.Parallel()
+		seam, tenantID := billingtest.Gated(&billingtest.Usage{}), uuid.New()
+		billingtest.HoldSlots(t, seam, tenantID, 3)
+		requireReason(t, preview(t, seam, tenantID), "paid_calls_busy")
+	})
+}
+
+// requireReason asserts a ResourceExhausted refusal carrying reason.
+func requireReason(t *testing.T, err error, reason string) {
+	t.Helper()
+	var ce *connect.Error
+	if connect.CodeOf(err) != connect.CodeResourceExhausted || !errors.As(err, &ce) {
+		t.Fatalf("err = %v, want a ResourceExhausted refusal", err)
+	}
+	if got := ce.Meta().Get(errorReasonHeader); got != reason {
+		t.Errorf("error reason metadata = %q, want %q", got, reason)
+	}
+}
