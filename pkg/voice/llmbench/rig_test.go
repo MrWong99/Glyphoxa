@@ -24,6 +24,9 @@ type fakeLLM struct {
 	reply string
 	// preamble, when set, is streamed as text in front of a remember call.
 	preamble string
+	// mark, when set, is the raw JSON value of the remember call's
+	// reply_complete argument (#687).
+	mark string
 }
 
 func (f *fakeLLM) Complete(_ context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
@@ -61,8 +64,12 @@ func (f *fakeLLM) Complete(_ context.Context, req llm.Request) (<-chan llm.Strea
 		if f.preamble != "" {
 			events = append(events, llm.StreamEvent{Type: llm.EventText, Text: f.preamble})
 		}
+		input := `{"kind":"fact","fact":"Mira schuldet zwei Silber."`
+		if f.mark != "" {
+			input += `,"reply_complete":` + f.mark
+		}
 		events = append(events, []llm.StreamEvent{
-			{Type: llm.EventToolCall, ToolCall: llm.ToolCall{ID: "call_2", Name: "remember_knowledge", Input: json.RawMessage(`{"kind":"fact","fact":"Mira schuldet zwei Silber."}`)}},
+			{Type: llm.EventToolCall, ToolCall: llm.ToolCall{ID: "call_2", Name: "remember_knowledge", Input: json.RawMessage(input + `}`)}},
 			{Type: llm.EventUsage, Usage: llm.Usage{InputTokens: 1000, OutputTokens: 20}},
 			{Type: llm.EventDone, StopReason: "tool_use"},
 		}...)
@@ -112,11 +119,16 @@ func fakeCandidate(f *fakeLLM) Candidate {
 // runOne runs a single-script corpus against the fake and returns its turns.
 func runOne(t *testing.T, f *fakeLLM, turns ...Turn) []TurnResult {
 	t.Helper()
-	reports := Runner{
-		Candidates: []Candidate{fakeCandidate(f)},
-		Scripts:    []Script{{Name: "s", Turns: turns}},
-		Sleep:      func(context.Context, time.Duration) {},
-	}.Run(t.Context())
+	return runWith(t, Runner{}, f, turns...)
+}
+
+// runWith is runOne over a Runner carrying r's settings.
+func runWith(t *testing.T, r Runner, f *fakeLLM, turns ...Turn) []TurnResult {
+	t.Helper()
+	r.Candidates = []Candidate{fakeCandidate(f)}
+	r.Scripts = []Script{{Name: "s", Turns: turns}}
+	r.Sleep = func(context.Context, time.Duration) {}
+	reports := r.Run(t.Context())
 	if len(reports) != 1 {
 		t.Fatalf("reports = %d, want 1", len(reports))
 	}
@@ -391,5 +403,65 @@ func TestRunner_CountsUnmarkedFollowUp(t *testing.T) {
 	clean := runOne(t, &fakeLLM{}, remember)[0]
 	if clean.ReplyMarks != (ReplyMarks{}) {
 		t.Errorf("ReplyMarks = %+v for a call without prose, want zero", clean.ReplyMarks)
+	}
+}
+
+func rememberSchema(t *testing.T, req llm.Request) string {
+	t.Helper()
+	for _, d := range req.Tools {
+		if d.Name == toolRemember {
+			return string(d.InputSchema)
+		}
+	}
+	t.Fatalf("request declares no %s", toolRemember)
+	return ""
+}
+
+var rememberTurnLine = mira("Flo, merk dir bitte: Ich schulde dir zwei Silber.", TagRememberAccept).expect(toolRemember)
+
+// TestRunner_MarkedReplyEndsInOneRound pins the after arm (#687): the bench
+// runs the Engine with the mark, so a marked answer round is the whole turn.
+func TestRunner_MarkedReplyEndsInOneRound(t *testing.T) {
+	f := &fakeLLM{preamble: "Gemerkt, meine Liebe. ", mark: "true"}
+	turn := runOne(t, f, rememberTurnLine)[0]
+
+	if turn.Rounds != 1 {
+		t.Errorf("Rounds = %d, want 1", turn.Rounds)
+	}
+	if want := (ReplyMarks{AnswerRounds: 1, True: 1}); turn.ReplyMarks != want {
+		t.Errorf("ReplyMarks = %+v, want %+v", turn.ReplyMarks, want)
+	}
+	if len(turn.ToolCalls) != 1 || turn.ToolCalls[0].ReplyComplete != "true" || !turn.ToolCalls[0].SchemaValid {
+		t.Errorf("ToolCalls = %+v, want one schema-valid call marked true", turn.ToolCalls)
+	}
+	if !strings.Contains(rememberSchema(t, f.request(t, 0)), tool.ReplyCompleteArg) {
+		t.Error("the bench Engine did not declare the mark")
+	}
+}
+
+// TestRunner_NoReplyMarkRunsBaseline pins the before arm: NoReplyMark runs
+// the Engine without the mark, as production ran before #687.
+func TestRunner_NoReplyMarkRunsBaseline(t *testing.T) {
+	f := &fakeLLM{preamble: "Gemerkt, meine Liebe. "}
+	turn := runWith(t, Runner{NoReplyMark: true}, f, rememberTurnLine)[0]
+
+	if strings.Contains(rememberSchema(t, f.request(t, 0)), tool.ReplyCompleteArg) {
+		t.Error("NoReplyMark run declared the mark")
+	}
+	if turn.Rounds != 2 || turn.ReplyMarks.UnmarkedFollowUps != 1 {
+		t.Errorf("Rounds = %d, ReplyMarks = %+v; want 2 rounds, one unmarked follow-up", turn.Rounds, turn.ReplyMarks)
+	}
+}
+
+// TestRunner_WrongTypedMarkIsFlaggedAndKeepsFollowUp: a mark that is neither
+// boolean nor "true" breaks the declared schema and never ends the turn.
+func TestRunner_WrongTypedMarkIsFlaggedAndKeepsFollowUp(t *testing.T) {
+	turn := runOne(t, &fakeLLM{preamble: "Gemerkt, meine Liebe. ", mark: `"yes"`}, rememberTurnLine)[0]
+
+	if len(turn.ToolCalls) != 1 || turn.ToolCalls[0].SchemaValid {
+		t.Errorf("ToolCalls = %+v, want the call flagged schema-invalid", turn.ToolCalls)
+	}
+	if turn.Rounds != 2 {
+		t.Errorf("Rounds = %d, want 2", turn.Rounds)
 	}
 }

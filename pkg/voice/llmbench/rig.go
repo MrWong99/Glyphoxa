@@ -253,7 +253,7 @@ type session struct {
 // gate, invented-roll guard and scrubber of [agenttool.Engine], and the real
 // provider adapter — everything a live voice turn runs between the transcribed
 // utterance and the sentence handed to TTS, and nothing after it.
-func newSession(cand Candidate, script string, turnTimeout time.Duration) *session {
+func newSession(cand Candidate, script string, turnTimeout time.Duration, replyMark bool) *session {
 	s := &session{cand: cand, script: script, tap: &tap{inner: cand.New()}}
 
 	w := &world{}
@@ -265,10 +265,14 @@ func newSession(cand Candidate, script string, turnTimeout time.Duration) *sessi
 		tool.Grant{ToolName: toolKG, Config: ownNode},
 		tool.Grant{ToolName: toolRemember, Config: ownNode},
 	)
-	engine := agenttool.NewEngine(s.tap, grants, agentID, cand.Model, 0, 0,
+	opts := []agenttool.EngineOption{
 		agenttool.WithMetrics(malformedRecorder{tap: s.tap}, cand.Provider),
 		agenttool.WithLanguage(language),
-	)
+	}
+	if replyMark {
+		opts = append(opts, agenttool.WithReplyCompleteMark())
+	}
+	engine := agenttool.NewEngine(s.tap, grants, agentID, cand.Model, 0, 0, opts...)
 
 	// The voice only shapes the prompt (the spoken-output rule and the TTS
 	// markup instruction); nothing is ever synthesized.
@@ -382,6 +386,9 @@ type Runner struct {
 	TurnTimeout time.Duration
 	// Logf, when set, receives one progress line per turn.
 	Logf func(format string, args ...any)
+	// NoReplyMark runs the Engine without the reply_complete mark (#687): the
+	// baseline arm. The zero value is the production default, mark on.
+	NoReplyMark bool
 }
 
 // Run plays every script against every candidate and returns one report per
@@ -413,7 +420,7 @@ func (r Runner) Run(ctx context.Context) []CandidateReport {
 	for _, script := range r.Scripts {
 		sessions := make([]*session, n)
 		for i, c := range r.Candidates {
-			sessions[i] = newSession(c, script.Name, r.TurnTimeout)
+			sessions[i] = newSession(c, script.Name, r.TurnTimeout, !r.NoReplyMark)
 		}
 		for ti, turn := range script.Turns {
 			for k := 0; k < n; k++ {
