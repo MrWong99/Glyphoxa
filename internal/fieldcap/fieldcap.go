@@ -17,6 +17,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 )
@@ -185,4 +186,26 @@ func validateScalar(fd protoreflect.FieldDescriptor, v protoreflect.Value, c fie
 		return validateMessage(v.Message(), path)
 	}
 	return nil
+}
+
+// MustCap returns the declared Field Cap of the named request field (e.g.
+// "glyphoxa.management.v1.UpdateNodeRequest.body"): max_len and max_items as
+// declared, 0 where the option leaves one unset. It panics when the name is
+// not a field or the field declares no cap, so a caller that reads a cap at
+// init (the Campaign Bundle and Foundry imports, ADR-0069) fails at boot and
+// in every test rather than running with a number nobody declared.
+func MustCap(field protoreflect.FullName) (maxLen, maxItems int) {
+	d, err := protoregistry.GlobalFiles.FindDescriptorByName(field)
+	if err != nil {
+		panic(fmt.Sprintf("fieldcap: %s: %v", field, err))
+	}
+	fd, ok := d.(protoreflect.FieldDescriptor)
+	if !ok {
+		panic(fmt.Sprintf("fieldcap: %s is not a field", field))
+	}
+	l, ok := declared(fd)
+	if !ok {
+		panic(fmt.Sprintf("fieldcap: %s declares no (limit) option", field))
+	}
+	return int(l.GetMaxLen()), int(l.GetMaxItems())
 }

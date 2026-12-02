@@ -8,6 +8,7 @@ import (
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
@@ -116,5 +117,29 @@ func TestValidate_UnannotatedFallsBackToDefault(t *testing.T) {
 	// bytes default to 0: any unannotated bytes value is refused.
 	if err := fieldcap.Validate(&descriptorpb.UninterpretedOption{StringValue: []byte{1}}); err == nil {
 		t.Fatal("unannotated bytes accepted")
+	}
+}
+
+func TestMustCap_KnownAndPanicsOnUnknown(t *testing.T) {
+	if l, items := fieldcap.MustCap("glyphoxa.management.v1.UpdateNodeRequest.body"); l != 100000 || items != 0 {
+		t.Fatalf("body = (%d, %d), want (100000, 0)", l, items)
+	}
+	if l, items := fieldcap.MustCap("glyphoxa.management.v1.CreateAgentRequest.aliases"); l != 64 || items != 16 {
+		t.Fatalf("aliases = (%d, %d), want (64, 16)", l, items)
+	}
+	for _, name := range []string{
+		"glyphoxa.management.v1.UpdateNodeRequest.nope",       // no such field
+		"glyphoxa.management.v1.UpdateNodeRequest",            // a message, not a field
+		"glyphoxa.management.v1.UpdateNodeRequest.gm_private", // a field without a cap
+		"google.protobuf.FieldDescriptorProto.name",           // unannotated
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("MustCap(%q) did not panic", name)
+				}
+			}()
+			fieldcap.MustCap(protoreflect.FullName(name))
+		}()
 	}
 }
