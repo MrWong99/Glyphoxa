@@ -144,6 +144,12 @@ func NewOffSession(usage UsageWriter, allowance AllowanceChecker, log *slog.Logg
 	return o
 }
 
+// Allowance is the allowance gate this seam was built with (nil = no gate),
+// so the process's other readers of the monthly allowance — the session
+// start, the usage card — share the one instance and its Platform Spend
+// Ceiling cache (#685).
+func (o *OffSession) Allowance() AllowanceChecker { return o.allowance }
+
 // Check reports whether the Tenant may start a paid off-session call now:
 // nil, or [ErrAllowanceExhausted] (wrapping [spend.ErrPlatformCeiling] when the
 // deployment's Platform Spend Ceiling is the bound that is reached). It counts

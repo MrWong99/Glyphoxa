@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -339,31 +340,80 @@ func entitlementForMode(admission auth.AdmissionMode, store keyEntitlementStore)
 
 // allowanceForMode picks the monthly plan-allowance gate for the posture
 // (ADR-0055 gate (b)): nil in allowlist mode (a no-op for self-hosts),
-// store-backed in open mode.
-func allowanceForMode(admission auth.AdmissionMode, reader spend.AllowanceReader) session.AllowanceChecker {
+// store-backed in open mode, carrying the deployment's Platform Spend Ceiling
+// (#685; nil = off).
+func allowanceForMode(admission auth.AdmissionMode, reader spend.AllowanceReader, ceiling *spend.Ceiling) session.AllowanceChecker {
 	if admission == auth.AdmissionOpen {
-		return spend.PlanAllowance{Reader: reader}
+		return spend.PlanAllowance{Reader: reader, Ceiling: ceiling}
 	}
 	return nil
 }
 
+// defaultPlatformSpendCeilingUSD is the Platform Spend Ceiling (#685) of an
+// `open` deployment that does not set GLYPHOXA_PLATFORM_SPEND_CEILING_USD: the
+// operator's monthly Platform Key spend across every Tenant together.
+const defaultPlatformSpendCeilingUSD = 50.0
+
+// platformSpendCeiling reads GLYPHOXA_PLATFORM_SPEND_CEILING_USD (#685). In
+// `open` mode: unset (or unparsable, or negative) = the $50 default, an
+// explicit 0 = no ceiling (logged at WARN: nothing bounds the operator's
+// total Platform Key spend then). In `allowlist` mode there is no allowance
+// gate at all, so no ceiling either (nil). Parsed HERE in the composition
+// root; build it ONCE per process so its cached month sum is shared.
+func platformSpendCeiling(admission auth.AdmissionMode, getenv func(string) string, reader spend.CeilingReader, log *slog.Logger) *spend.Ceiling {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	if admission != auth.AdmissionOpen {
+		return nil
+	}
+	usd := defaultPlatformSpendCeilingUSD
+	if v := strings.TrimSpace(getenv("GLYPHOXA_PLATFORM_SPEND_CEILING_USD")); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		switch {
+		case err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0):
+			log.Warn("GLYPHOXA_PLATFORM_SPEND_CEILING_USD is not a non-negative number; using the default",
+				"value", v, "default_usd", defaultPlatformSpendCeilingUSD)
+		case f == 0:
+			log.Warn("Platform Spend Ceiling is OFF (GLYPHOXA_PLATFORM_SPEND_CEILING_USD=0): " +
+				"nothing bounds the deployment's total monthly Platform Key spend")
+			return nil
+		default:
+			usd = f
+		}
+	}
+	log.Info("Platform Spend Ceiling", "monthly_usd", usd)
+	return &spend.Ceiling{USD: usd, Reader: reader}
+}
+
 // offSessionStore is what the off-session metering seam needs from storage:
-// the Usage Ledger write and the two allowance reads. *storage.Store satisfies
-// it.
+// the Usage Ledger write, the two allowance reads and the two Platform Spend
+// Ceiling reads. *storage.Store satisfies it.
 type offSessionStore interface {
 	billing.UsageWriter
 	spend.AllowanceReader
+	spend.CeilingReader
 }
 
 // newOffSessionMetering builds the ONE seam every off-session paid provider
 // call runs through (#658, ADR-0054 amendment 2026-11-20): usage always
 // reaches the Usage Ledger, and in `open` Admission Mode the monthly
 // plan-allowance gate ([allowanceForMode]) refuses a Tenant whose allowance is
-// spent before the provider is reached. In `allowlist` mode there is no gate —
-// the same posture the live session start has.
+// spent, or once the deployment's Platform Spend Ceiling is reached (#685),
+// before the provider is reached. In `allowlist` mode there is no gate — the
+// same posture the live session start has.
+//
+// The seam owns the process's ONE gate: the session Manager and the usage
+// card read it back through [billing.OffSession.Allowance], so the ceiling's
+// cache is shared.
 func newOffSessionMetering(admission auth.AdmissionMode, store offSessionStore, log *slog.Logger) *billing.OffSession {
+	return newOffSessionMeteringEnv(admission, store, os.Getenv, log)
+}
+
+// newOffSessionMeteringEnv is [newOffSessionMetering] over an injected env.
+func newOffSessionMeteringEnv(admission auth.AdmissionMode, store offSessionStore, getenv func(string) string, log *slog.Logger) *billing.OffSession {
 	var gate billing.AllowanceChecker
-	if a := allowanceForMode(admission, store); a != nil {
+	if a := allowanceForMode(admission, store, platformSpendCeiling(admission, getenv, store, log)); a != nil {
 		gate = a
 	}
 	return billing.NewOffSession(store, gate, log)
