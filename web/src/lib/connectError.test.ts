@@ -1,7 +1,7 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { describe, expect, it } from "vitest";
 
-import { apiErrorMessage, errorMessage, isAllowanceExhausted } from "./connectError";
+import { apiErrorMessage, errorMessage, isAllowanceExhausted, isPaidCallsBusy } from "./connectError";
 import type { MessageKey, TFunc } from "@/i18n";
 
 // The allowance refusal as the server sends it (internal/rpc/allowance_error.go):
@@ -49,5 +49,25 @@ describe("apiErrorMessage", () => {
     expect(apiErrorMessage(err, t)).toBe("the image provider is having trouble right now");
     expect(apiErrorMessage(err, t)).toBe(errorMessage(err));
     expect(apiErrorMessage(err, t)).not.toContain("[unavailable]");
+  });
+});
+
+// The two other paid-call refusals (#685), told apart by their reason.
+function refusal(reason: string, message: string): ConnectError {
+  return new ConnectError(message, Code.ResourceExhausted, { "Glyphoxa-Error-Reason": reason });
+}
+
+describe("apiErrorMessage — Platform Spend Ceiling and busy", () => {
+  it("shows the translated deployment-budget sentence for the ceiling", () => {
+    const err = refusal("platform_budget_exhausted", "this deployment's AI budget for the month is used up");
+    expect(apiErrorMessage(err, t)).toBe("«common.errPlatformBudget»");
+    expect(isAllowanceExhausted(err)).toBe(false);
+  });
+
+  it("shows the translated try-again sentence when other AI requests are still running", () => {
+    const err = refusal("paid_calls_busy", "another AI request is still running, try again in a moment");
+    expect(apiErrorMessage(err, t)).toBe("«common.errPaidCallsBusy»");
+    expect(isPaidCallsBusy(err)).toBe(true);
+    expect(isPaidCallsBusy(allowanceRefusal())).toBe(false);
   });
 });

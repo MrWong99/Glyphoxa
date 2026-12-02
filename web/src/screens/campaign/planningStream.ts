@@ -4,7 +4,7 @@ import { createQueryOptions } from "@connectrpc/connect-query";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { ChatService, type PlanningMessage } from "@gen/glyphoxa/management/v1/management_pb";
-import { errorMessage, isAllowanceExhausted } from "@/lib/connectError";
+import { errorMessage, isAllowanceExhausted, isPaidCallsBusy, isPlatformBudgetExhausted } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 
 // The Planning chat's in-flight exchanges (ADR-0062 amendment 2026-11-26).
@@ -176,6 +176,9 @@ export function classifyExchangeError(err: unknown): { kind: ExchangeErrorKind; 
   const ce = ConnectError.from(err);
   const message = errorMessage(ce);
   if (isAllowanceExhausted(ce)) return { kind: "allowance", message };
+  // The server's own paid-call refusals (#685) share ResourceExhausted with a
+  // provider's 429 but are no provider fault: shown as the server says them.
+  if (isPaidCallsBusy(ce) || isPlatformBudgetExhausted(ce)) return { kind: "generic", message };
   switch (ce.code) {
     case Code.FailedPrecondition:
       return { kind: "noKey", message };

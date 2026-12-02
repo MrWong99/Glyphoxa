@@ -66,7 +66,25 @@ export function isAllowanceExhausted(error: unknown): boolean {
 // rendered, so every one of them says the same thing in the GM's language.
 export function apiErrorMessage(err: unknown, t: TFunc): string {
   if (isAllowanceExhausted(err)) return t("common.errAllowance");
+  if (isPlatformBudgetExhausted(err)) return t("common.errPlatformBudget");
+  if (isPaidCallsBusy(err)) return t("common.errPaidCallsBusy");
   return errorMessage(err);
+}
+
+// isPlatformBudgetExhausted reports the deployment's Platform Spend Ceiling
+// refusal (#685): the operator's monthly budget for its own provider keys is
+// spent for every Tenant on them, not just this one. Matched on the reason.
+export function isPlatformBudgetExhausted(error: unknown): boolean {
+  const ce = ConnectError.from(error);
+  return ce.code === Code.ResourceExhausted && errorReason(ce) === "platform_budget_exhausted";
+}
+
+// isPaidCallsBusy reports the "too many AI requests of this Tenant are still
+// running" refusal (#685). Unlike the two budget refusals it is retryable in a
+// moment. Matched on the reason.
+export function isPaidCallsBusy(error: unknown): boolean {
+  const ce = ConnectError.from(error);
+  return ce.code === Code.ResourceExhausted && errorReason(ce) === "paid_calls_busy";
 }
 
 // isNotFound reports the server's CodeNotFound. The campaign surfaces use it as

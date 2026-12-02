@@ -59,6 +59,17 @@ describe("classifyExchangeError", () => {
     expect(classifyExchangeError(new Error("network")).kind).toBe("generic");
   });
 
+  it("does not blame the provider for the server's own paid-call refusals (#685)", () => {
+    const busy = new ConnectError("another AI request is still running", Code.ResourceExhausted, {
+      "Glyphoxa-Error-Reason": "paid_calls_busy",
+    });
+    expect(classifyExchangeError(busy)).toEqual({ kind: "generic", message: "another AI request is still running" });
+    const ceiling = new ConnectError("budget used up", Code.ResourceExhausted, {
+      "Glyphoxa-Error-Reason": "platform_budget_exhausted",
+    });
+    expect(classifyExchangeError(ceiling)).toEqual({ kind: "generic", message: "budget used up" });
+  });
+
   it("does not send the GM to Setup for a failure the server could not name", () => {
     const unnamed = new ConnectError("the planning chat is unavailable right now", Code.Unavailable, {
       "Glyphoxa-Error-Reason": "unclassified",

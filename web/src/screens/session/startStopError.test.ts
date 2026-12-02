@@ -59,6 +59,15 @@ describe("sessionActionErrorMessage", () => {
     expect(sessionActionErrorMessage(err, tEn)).toBe(en["common.errAllowance"]);
   });
 
+  it("shows the Platform Spend Ceiling refusal as its own shared sentence (#685)", () => {
+    const err = refusal(
+      "this deployment's AI budget for the month is used up — AI features are paused until next month",
+      Code.ResourceExhausted,
+      "platform_budget_exhausted",
+    );
+    expect(sessionActionErrorMessage(err, tEn)).toBe(en["common.errPlatformBudget"]);
+  });
+
   it("keeps the server's message for a reason it does not know", () => {
     const err = refusal("a newer server's refusal", Code.FailedPrecondition, "something_new");
     expect(sessionActionErrorMessage(err, tDe)).toBe("a newer server's refusal");
