@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -698,10 +699,40 @@ func TestRecapAllowanceExhaustedIsAPlainReply(t *testing.T) {
 		t.Fatalf("want one ephemeral Followup, got %+v", resp.followups)
 	}
 	got := strings.ToLower(resp.followups[0].content)
-	if !strings.Contains(got, "included usage") || !strings.Contains(got, "next month") {
+	if !strings.Contains(got, "usage budget") || !strings.Contains(got, "next month") {
 		t.Errorf("allowance reply = %q, want a sentence naming the spent allowance and when it resets", resp.followups[0].content)
 	}
 	if strings.Contains(got, "billing:") || strings.Contains(got, "went wrong") {
 		t.Errorf("allowance reply leaks the raw error or the generic failure: %q", resp.followups[0].content)
+	}
+}
+
+// A Tenant with its maximum of paid calls in flight (#685) is told to retry in
+// a moment: busy is not an exhausted budget and not a failure.
+func TestRecap_BusyRepliesRetry(t *testing.T) {
+	c := campaign("Lost Mine")
+	live := runningSession(c.ID, time.Now())
+	store := recapStore(c, live)
+	eng := &fakeRecapEngine{err: fmt.Errorf("recap: %w", billing.ErrPaidCallsBusy)}
+	resp := dispatchRecap(t, store, &fakeVoice{}, eng, nil, map[string]string{"session": live.ID.String()})
+
+	if len(resp.followups) != 1 || !resp.followups[0].ephemeral {
+		t.Fatalf("want one ephemeral Followup, got %+v", resp.followups)
+	}
+	if got := resp.followups[0].content; got != "Another AI request is still running. Try again in a moment." {
+		t.Errorf("busy reply = %q", got)
+	}
+}
+
+// The deployment's Platform Spend Ceiling reads as a spent usage budget too.
+func TestRecap_CeilingRepliesBudget(t *testing.T) {
+	c := campaign("Lost Mine")
+	live := runningSession(c.ID, time.Now())
+	store := recapStore(c, live)
+	eng := &fakeRecapEngine{err: fmt.Errorf("%w: %w", billing.ErrAllowanceExhausted, spend.ErrPlatformCeiling)}
+	resp := dispatchRecap(t, store, &fakeVoice{}, eng, nil, map[string]string{"session": live.ID.String()})
+
+	if len(resp.followups) != 1 || !strings.Contains(resp.followups[0].content, "usage budget is used up") {
+		t.Fatalf("ceiling reply = %+v, want the usage-budget sentence", resp.followups)
 	}
 }
