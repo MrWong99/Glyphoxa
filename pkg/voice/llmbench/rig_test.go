@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
+	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 )
 
@@ -299,5 +300,96 @@ func TestRunner_RecordsProseSpokenBeforeAToolCall(t *testing.T) {
 	clean := runOne(t, &fakeLLM{}, mira("Flo, merk dir bitte: Ich schulde dir zwei Silber.", TagRememberAccept).expect(toolRemember))[0]
 	if clean.PreToolText != "" {
 		t.Errorf("PreToolText = %q for a round that only called the tool", clean.PreToolText)
+	}
+}
+
+func rememberWith(mark string) llm.ToolCall {
+	in := `{"kind":"fact","fact":"Mira schuldet zwei Silber."`
+	if mark != "" {
+		in += `,"reply_complete":` + mark
+	}
+	return llm.ToolCall{Name: toolRemember, Input: json.RawMessage(in + `}`)}
+}
+
+// TestClassifyReplyMarks pins the #687 measurement over a turn's rounds: an
+// answer round is prose plus only proposal calls; its mark is true, false or
+// absent; a non-true answer round followed by a round that spoke again is the
+// double-answer shape.
+func TestClassifyReplyMarks(t *testing.T) {
+	isProposal := func(name string) bool { return name == toolRemember }
+	dice := llm.ToolCall{Name: toolDice, Input: json.RawMessage(`{}`)}
+	tests := []struct {
+		name   string
+		rounds []roundRec
+		want   ReplyMarks
+	}{
+		{"unmarked, then spoke again", []roundRec{{"Gemerkt.", []llm.ToolCall{rememberWith("")}}, {"Gemerkt, wirklich.", nil}},
+			ReplyMarks{AnswerRounds: 1, Absent: 1, UnmarkedFollowUps: 1}},
+		{"marked true, nothing after", []roundRec{{"Gemerkt.", []llm.ToolCall{rememberWith("true")}}},
+			ReplyMarks{AnswerRounds: 1, True: 1}},
+		{"marked false, then spoke", []roundRec{{"Moment.", []llm.ToolCall{rememberWith("false")}}, {"Gemerkt.", nil}},
+			ReplyMarks{AnswerRounds: 1, False: 1, UnmarkedFollowUps: 1}},
+		{"no prose", []roundRec{{"", []llm.ToolCall{rememberWith("true")}}, {"Gemerkt.", nil}}, ReplyMarks{}},
+		{"with a read-only call", []roundRec{{"Gemerkt.", []llm.ToolCall{dice, rememberWith("true")}}, {"Eine 4.", nil}}, ReplyMarks{}},
+		{"unmarked, then silent", []roundRec{{"Gemerkt.", []llm.ToolCall{rememberWith("")}}, {"", nil}},
+			ReplyMarks{AnswerRounds: 1, Absent: 1}},
+		{"two answer rounds sum", []roundRec{
+			{"Erstens.", []llm.ToolCall{rememberWith("")}},
+			{"Zweitens.", []llm.ToolCall{rememberWith("true")}},
+		}, ReplyMarks{AnswerRounds: 2, True: 1, Absent: 1, UnmarkedFollowUps: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := classifyReplyMarks(tt.rounds, isProposal); got != tt.want {
+				t.Errorf("classifyReplyMarks = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestValidateCall_UsesDeclaredSchema pins that a call is validated against
+// the schema the model was actually shown (#687): the declared reply_complete
+// boolean rejects a mistyped mark the registry schema knows nothing about.
+func TestValidateCall_UsesDeclaredSchema(t *testing.T) {
+	reg := tool.BuiltinRegistry((&world{}).deps())
+	declared := map[string]json.RawMessage{
+		toolRemember: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"fact":{"type":"string"},"reply_complete":{"type":"boolean"}},"required":["kind"]}`),
+	}
+	call := func(in string) llm.ToolCall {
+		return llm.ToolCall{Name: toolRemember, Input: json.RawMessage(in)}
+	}
+
+	bad := validateCall(declared, reg, call(`{"kind":"fact","fact":"x","reply_complete":"yes"}`))
+	if bad.SchemaValid || !strings.Contains(bad.SchemaError, "reply_complete") {
+		t.Errorf("mistyped mark: valid=%v err=%q, want invalid naming reply_complete", bad.SchemaValid, bad.SchemaError)
+	}
+	good := validateCall(declared, reg, call(`{"kind":"fact","fact":"x","reply_complete":true}`))
+	if !good.SchemaValid || good.ReplyComplete != "true" {
+		t.Errorf("marked call: valid=%v ReplyComplete=%q err=%q, want valid, \"true\"", good.SchemaValid, good.ReplyComplete, good.SchemaError)
+	}
+	fallback := validateCall(nil, reg, call(`{"kind":"fact","fact":"x"}`))
+	if !fallback.SchemaValid {
+		t.Errorf("no declared schema: err=%q, want the registry schema to accept the call", fallback.SchemaError)
+	}
+	if unknown := validateCall(declared, reg, llm.ToolCall{Name: "nope", Input: json.RawMessage(`{}`)}); unknown.SchemaError != "no such tool" {
+		t.Errorf("unknown tool: err=%q, want \"no such tool\"", unknown.SchemaError)
+	}
+}
+
+// TestRunner_CountsUnmarkedFollowUp pins the baseline measurement (#687): a
+// round that speaks and files the proposal without a mark, followed by a
+// round that speaks again, is one unmarked follow-up. A call without prose is
+// no answer round.
+func TestRunner_CountsUnmarkedFollowUp(t *testing.T) {
+	remember := mira("Flo, merk dir bitte: Ich schulde dir zwei Silber.", TagRememberAccept).expect(toolRemember)
+
+	turn := runOne(t, &fakeLLM{preamble: "Ich muss das jetzt aufschreiben. "}, remember)[0]
+	if want := (ReplyMarks{AnswerRounds: 1, Absent: 1, UnmarkedFollowUps: 1}); turn.ReplyMarks != want {
+		t.Errorf("ReplyMarks = %+v, want %+v", turn.ReplyMarks, want)
+	}
+
+	clean := runOne(t, &fakeLLM{}, remember)[0]
+	if clean.ReplyMarks != (ReplyMarks{}) {
+		t.Errorf("ReplyMarks = %+v for a call without prose, want zero", clean.ReplyMarks)
 	}
 }

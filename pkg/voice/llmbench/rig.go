@@ -3,6 +3,7 @@ package llmbench
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,10 @@ type ToolCall struct {
 	// SchemaError says why not.
 	SchemaValid bool   `json:"schema_valid"`
 	SchemaError string `json:"schema_error,omitempty"`
+	// ReplyComplete is the call's reply_complete mark (#687), "true" or
+	// "false", when the key is present on a proposal-mediated Tool's call;
+	// empty otherwise.
+	ReplyComplete string `json:"reply_complete,omitempty"`
 }
 
 // TurnResult is everything recorded about one turn of one candidate.
@@ -83,9 +88,12 @@ type TurnResult struct {
 	Rounds    int        `json:"rounds"`
 	ToolCalls []ToolCall `json:"tool_calls"`
 	// ToolErrors counts tool results fed back to the model as errors.
-	ToolErrors int      `json:"tool_errors"`
-	Expect     []string `json:"expect_tools"`
-	Allow      []string `json:"allow_tools"`
+	ToolErrors int `json:"tool_errors"`
+	// ReplyMarks counts the turn's proposal-answer rounds by their
+	// reply_complete mark (#687).
+	ReplyMarks ReplyMarks `json:"reply_marks"`
+	Expect     []string   `json:"expect_tools"`
+	Allow      []string   `json:"allow_tools"`
 	// ToolsOK: every expected Tool was called and no unexpected one.
 	ToolsOK bool `json:"tools_ok"`
 
@@ -119,6 +127,10 @@ type capture struct {
 	in, out    int
 	malformed  map[string]int
 	preTool    []string // prose of the rounds that also called a Tool
+	// declared maps each Tool name to the InputSchema the turn's last request
+	// declared; roundLog is every completed stream of the turn, in order.
+	declared map[string]json.RawMessage
+	roundLog []roundRec
 }
 
 // tap wraps the candidate's provider and records each completion of the turn
@@ -150,6 +162,10 @@ func (t *tap) Complete(ctx context.Context, req llm.Request) (<-chan llm.StreamE
 	if c != nil {
 		c.mu.Lock()
 		c.rounds++
+		c.declared = make(map[string]json.RawMessage, len(req.Tools))
+		for _, d := range req.Tools {
+			c.declared[d.Name] = d.InputSchema
+		}
 		// The tool results of the previous round ride this request.
 		if last := req.Messages[len(req.Messages)-1]; last.Role == llm.RoleTool {
 			for _, r := range last.ToolResults {
@@ -169,13 +185,15 @@ func (t *tap) Complete(ctx context.Context, req llm.Request) (<-chan llm.StreamE
 	go func() {
 		defer close(out)
 		var roundText strings.Builder
-		roundCalled := false
+		var roundCalls []llm.ToolCall
 		defer func() {
-			if text := strings.TrimSpace(roundText.String()); roundCalled && text != "" {
-				c.mu.Lock()
+			text := strings.TrimSpace(roundText.String())
+			c.mu.Lock()
+			if len(roundCalls) > 0 && text != "" {
 				c.preTool = append(c.preTool, text)
-				c.mu.Unlock()
 			}
+			c.roundLog = append(c.roundLog, roundRec{text: text, calls: roundCalls})
+			c.mu.Unlock()
 		}()
 		for ev := range in {
 			c.mu.Lock()
@@ -187,7 +205,7 @@ func (t *tap) Complete(ctx context.Context, req llm.Request) (<-chan llm.StreamE
 				c.raw.WriteString(ev.Text)
 				roundText.WriteString(ev.Text)
 			case llm.EventToolCall:
-				roundCalled = true
+				roundCalls = append(roundCalls, ev.ToolCall)
 				c.calls = append(c.calls, ev.ToolCall)
 			case llm.EventUsage:
 				c.in += ev.Usage.InputTokens
@@ -326,18 +344,14 @@ func (s *session) run(ctx context.Context, index int, turn Turn) TurnResult {
 
 	var called []string
 	for _, call := range c.calls {
-		tc := ToolCall{Name: call.Name, Input: call.Input}
-		if t, ok := s.reg.Get(call.Name); !ok {
-			tc.SchemaError = "no such tool"
-		} else if verr := ValidateInput(t.InputSchema(), call.Input); verr != nil {
-			tc.SchemaError = verr.Error()
-		} else {
-			tc.SchemaValid = true
-		}
-		res.ToolCalls = append(res.ToolCalls, tc)
+		res.ToolCalls = append(res.ToolCalls, validateCall(c.declared, s.reg, call))
 		called = append(called, call.Name)
 	}
 	res.ToolsOK = turn.ToolsOK(called)
+	res.ReplyMarks = classifyReplyMarks(c.roundLog, func(name string) bool {
+		t, ok := s.reg.Get(name)
+		return ok && isProposalTool(t)
+	})
 
 	s.mu.Lock()
 	turnErr := s.lastErr
@@ -431,4 +445,37 @@ func toolNames(calls []ToolCall) []string {
 		out[i] = c.Name
 	}
 	return out
+}
+
+// validateCall records one tool call, validated against the schema the model
+// was shown: the declared one from the turn's last request when present (it
+// carries the reply_complete mark, #687), else the registry Tool's own.
+func validateCall(declared map[string]json.RawMessage, reg *tool.Registry, call llm.ToolCall) ToolCall {
+	tc := ToolCall{Name: call.Name, Input: call.Input}
+	t, ok := reg.Get(call.Name)
+	if !ok {
+		tc.SchemaError = "no such tool"
+		return tc
+	}
+	schema, has := declared[call.Name]
+	if !has {
+		schema = t.InputSchema()
+	}
+	if verr := ValidateInput(schema, call.Input); verr != nil {
+		tc.SchemaError = verr.Error()
+	} else {
+		tc.SchemaValid = true
+	}
+	if isProposalTool(t) {
+		if present, complete := tool.ReadReplyComplete(call.Input); present {
+			tc.ReplyComplete = strconv.FormatBool(complete)
+		}
+	}
+	return tc
+}
+
+// isProposalTool reports whether t is a proposal-mediated Tool (ADR-0052).
+func isProposalTool(t tool.Tool) bool {
+	pm, ok := t.(tool.ProposalMediated)
+	return ok && pm.ProposalMediated()
 }
