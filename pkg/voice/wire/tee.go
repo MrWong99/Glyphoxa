@@ -122,6 +122,7 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 		defer close(out)
 		defer close(play) // ADR-0012: close marks the sentence delivered/committable.
 		first := true
+		sawErr := false
 		for chunk := range src {
 			// Forward to the orchestrator's drain. If the orchestrator stops
 			// reading (only on its own teardown), honour ctx so we don't leak.
@@ -137,6 +138,7 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 			// counts as the sentence's FirstAudio — a stream that dies before its
 			// first real chunk must not read as "this turn produced audio".
 			if chunk.Err != nil {
+				sawErr = true
 				continue
 			}
 			// First chunk crossing to the sink is the headline SLO boundary
@@ -158,6 +160,19 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 			case <-ctx.Done():
 				go drain(src) // src is not yet exhausted; release its producer
 				return
+			}
+		}
+		// #690: the wrapped stream ended cleanly under a live ctx without one
+		// chunk. That is a failure, not a silent success — hand the orchestrator a
+		// terminal tts.ErrNoAudio so Dispatch signals TTSStreamFailed and the
+		// sentence is NOT committed (ADR-0012). Judged by chunk COUNT, not PCM
+		// bytes; applies to ordinary and look-ahead sentences alike. The signal
+		// goes to the orchestrator only (never the pump) and is never FirstAudio.
+		// A ctx-cancelled stream (barge-in) stays silent: the cut was deliberate.
+		if first && !sawErr && ctx.Err() == nil {
+			select {
+			case out <- tts.AudioChunk{Err: tts.ErrNoAudio}:
+			case <-ctx.Done():
 			}
 		}
 	}()
