@@ -19,6 +19,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/llmcall"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -397,6 +398,7 @@ func TestHandler_NoSpendAllowedEndsTheJobQuietly(t *testing.T) {
 	for name, refusal := range map[string]error{
 		"allowance exhausted": fmt.Errorf("assist: %w", billing.ErrAllowanceExhausted),
 		"no key entitlement":  fmt.Errorf("assist: %w", llmbuild.ErrNoPlatformKeyEntitlement),
+		"platform ceiling":    fmt.Errorf("assist: %w", fmt.Errorf("%w: %w", billing.ErrAllowanceExhausted, spend.ErrPlatformCeiling)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture("")
@@ -933,5 +935,71 @@ func TestHandler_ProposalWithoutAFilingTimeIsNotEchoed(t *testing.T) {
 	}
 	if user := f.llm.calls[0].user; strings.Contains(user, "Owes the harbourmaster a favour") {
 		t.Errorf("a proposal with a zero created_at was echoed as the player's own:\n%s", user)
+	}
+}
+
+// seamLLM opens and settles one real off-session call per model call, as
+// assist.CallText does, before answering goodReply.
+type seamLLM struct {
+	seam   *billing.OffSession
+	tenant uuid.UUID
+	calls  int
+}
+
+func (s *seamLLM) CallText(ctx context.Context, _ storage.Campaign, _, _, _ string, _ int) (string, error) {
+	s.calls++
+	call, err := s.seam.Begin(ctx, s.tenant, nil)
+	if err != nil {
+		return "", err
+	}
+	defer call.Close(ctx)
+	return goodReply, nil
+}
+
+type roomyAllowance struct{}
+
+func (roomyAllowance) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
+	included := 100.0
+	return spend.AllowanceState{IncludedUSD: &included}, nil
+}
+
+type nopUsage struct{}
+
+func (nopUsage) AddUsage(context.Context, []storage.UsageRow) error { return nil }
+
+// The job runs under billing.Background (set where job handlers are
+// registered, #685): three interactive paid calls in flight do not block it.
+func TestHandler_BackgroundJobProceedsPastTheInFlightCap(t *testing.T) {
+	f := newFixture(goodReply)
+	seam := billing.NewOffSession(nopUsage{}, roomyAllowance{}, nil)
+	for range 3 {
+		if _, err := seam.Begin(context.Background(), f.store.campaign.TenantID, nil); err != nil {
+			t.Fatalf("holding a slot: %v", err)
+		}
+	}
+	llmFake := &seamLLM{seam: seam, tenant: f.store.campaign.TenantID}
+	payload, err := journal.Marshal(f.session)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	h := journal.Handler(f.store, llmFake, slog.New(slog.DiscardHandler))
+	if err := h(billing.Background(context.Background()), payload); err != nil {
+		t.Fatalf("handler: %v", err)
+	}
+	if _, ok := f.store.entries[f.kira.ID]; !ok {
+		t.Fatal("no Journal Entry recorded: the background job was refused")
+	}
+}
+
+// Busy is not an exhausted allowance: the job returns it so the runner retries,
+// instead of dropping the session's journal for good.
+func TestHandler_BusyIsRetried(t *testing.T) {
+	f := newFixture("")
+	f.llm.reply = func(int, string) (string, error) { return "", fmt.Errorf("assist: %w", billing.ErrPaidCallsBusy) }
+	if err := f.run(t); !errors.Is(err, billing.ErrPaidCallsBusy) {
+		t.Fatalf("handler returned %v, want the busy error so the runner retries", err)
+	}
+	if len(f.store.entries) != 0 {
+		t.Errorf("entries = %v, want none", f.store.entries)
 	}
 }

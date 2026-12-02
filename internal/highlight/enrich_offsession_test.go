@@ -199,3 +199,70 @@ func TestEnrichSoundHandler_BYOKTenantIsNotGatedAndIsLedgered(t *testing.T) {
 		t.Errorf("ledger character cost = %d, want 100", row.TTSCharacters)
 	}
 }
+
+// Enrichment runs under billing.Background (#685): three interactive paid
+// calls in flight do not block it; without the marker the seam's busy refusal
+// is an ordinary retryable error, never the quiet exhausted skip; and the
+// Platform Spend Ceiling skips quietly like an exhausted allowance.
+func TestEnrichImageHandler_InFlightCapAndCeiling(t *testing.T) {
+	run := func(t *testing.T, ctx context.Context, seam func(*billingtest.Usage) *billing.OffSession, hold int) (*fakeGen, *fakeEnrichStore, storage.Highlight, error) {
+		tenantID := uuid.New()
+		store := newFakeEnrichStore()
+		h := seedRow(store, tenantID)
+		gen := okImageGen()
+		s := seam(&billingtest.Usage{})
+		billingtest.HoldSlots(t, s, tenantID, hold)
+		handler := EnrichImageHandler(store, newFakeBlobs(), factoryReturning(gen, "m", nil), s, nil, nil)
+		payload, _ := MarshalEnrichImage(h.ID, tenantID)
+		return gen, store, h, handler(ctx, payload)
+	}
+	t.Run("background job proceeds past the cap", func(t *testing.T) {
+		gen, store, h, err := run(t, billing.Background(context.Background()), billingtest.Gated, 3)
+		if err != nil || gen.calls != 1 || store.rows[h.ID].ImageKey == "" {
+			t.Fatalf("err = %v, generator calls = %d; want an enriched highlight", err, gen.calls)
+		}
+	})
+	t.Run("busy is retried", func(t *testing.T) {
+		gen, _, _, err := run(t, context.Background(), billingtest.Gated, 3)
+		if !errors.Is(err, billing.ErrPaidCallsBusy) || gen.calls != 0 {
+			t.Fatalf("err = %v, generator calls = %d; want the busy error and no spend", err, gen.calls)
+		}
+	})
+	t.Run("ceiling skips quietly", func(t *testing.T) {
+		gen, _, _, err := run(t, billing.Background(context.Background()), billingtest.CeilingReached, 0)
+		if err != nil || gen.calls != 0 {
+			t.Fatalf("err = %v, generator calls = %d; want a clean skip", err, gen.calls)
+		}
+	})
+}
+
+func TestEnrichSoundHandler_InFlightCapAndCeiling(t *testing.T) {
+	run := func(t *testing.T, ctx context.Context, seam func(*billingtest.Usage) *billing.OffSession, hold int) (*fakeSoundGen, *fakeSoundEnrichStore, uuid.UUID, error) {
+		tenantID, id := uuid.New(), uuid.New()
+		store := newFakeSoundEnrichStore()
+		store.rows[id] = soundRow(tenantID, id, storage.SoundKindSting)
+		gen := okSoundGen()
+		s := seam(&billingtest.Usage{})
+		billingtest.HoldSlots(t, s, tenantID, hold)
+		h := EnrichSoundHandler(store, newFakeBlobs(), soundFactoryOf(gen, nil), s, nil)
+		return gen, store, id, h(ctx, soundPayload(t, id, tenantID, storage.SoundKindSting))
+	}
+	t.Run("background job proceeds past the cap", func(t *testing.T) {
+		gen, store, id, err := run(t, billing.Background(context.Background()), billingtest.Gated, 3)
+		if err != nil || gen.genCalls != 1 || store.rows[id].SoundKey == "" {
+			t.Fatalf("err = %v, generator calls = %d; want a landed sound", err, gen.genCalls)
+		}
+	})
+	t.Run("busy is retried", func(t *testing.T) {
+		gen, _, _, err := run(t, context.Background(), billingtest.Gated, 3)
+		if !errors.Is(err, billing.ErrPaidCallsBusy) || gen.genCalls != 0 {
+			t.Fatalf("err = %v, generator calls = %d; want the busy error and no spend", err, gen.genCalls)
+		}
+	})
+	t.Run("ceiling skips quietly", func(t *testing.T) {
+		gen, _, _, err := run(t, billing.Background(context.Background()), billingtest.CeilingReached, 0)
+		if err != nil || gen.genCalls != 0 {
+			t.Fatalf("err = %v, generator calls = %d; want a clean skip", err, gen.genCalls)
+		}
+	})
+}
