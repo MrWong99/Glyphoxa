@@ -159,3 +159,50 @@ func TestTenantCapBelowAllowance_KeepsSpendCapReason(t *testing.T) {
 	}
 	mgr.Shutdown()
 }
+
+// TestStart_RefusedAtCeilingReturnsErrPlatformBudgetExhausted (#685): the
+// deployment's Platform Spend Ceiling refuses the start with the pre-wrapped
+// value that is ALSO an exhausted allowance.
+func TestStart_RefusedAtCeilingReturnsErrPlatformBudgetExhausted(t *testing.T) {
+	store := newFakeStore()
+	chk := &fakeAllowance{state: spend.AllowanceState{IncludedUSD: fp(5), MonthUSD: 1, CeilingUSD: fp(50), PlatformMonthUSD: 50}}
+	mgr := allowanceManager(t, store, newReRunner().run, voiceevent.NewBus(), chk)
+
+	_, err := mgr.Start(context.Background(), uuid.New(), uuid.New(), "")
+	if !errors.Is(err, session.ErrPlatformBudgetExhausted) {
+		t.Fatalf("Start = %v, want ErrPlatformBudgetExhausted", err)
+	}
+	if !errors.Is(err, session.ErrAllowanceExhausted) || !errors.Is(err, spend.ErrPlatformCeiling) {
+		t.Fatalf("Start = %v, want it to satisfy both ErrAllowanceExhausted and spend.ErrPlatformCeiling", err)
+	}
+	if n := store.runningCount(); n != 0 {
+		t.Fatalf("running rows after refused Start = %d, want 0", n)
+	}
+	mgr.Shutdown()
+}
+
+// TestStart_HardCapIsDeploymentRemainder (#685): when the ceiling's remainder
+// is the tighter bound it becomes the hard cap, and the end reason names it.
+func TestStart_HardCapIsDeploymentRemainder(t *testing.T) {
+	store := newFakeStore()
+	// $15 allowance untouched, but the deployment has $0.80 left under its
+	// ceiling; one bigGroqLLM call (~$1.38) crosses it.
+	chk := &fakeAllowance{state: spend.AllowanceState{IncludedUSD: fp(15), MonthUSD: 0, CeilingUSD: fp(50), PlatformMonthUSD: 49.2}}
+	runner := newReRunner()
+	mgr := allowanceManager(t, store, runner.run, voiceevent.NewBus(), chk)
+
+	vs, err := mgr.Start(context.Background(), uuid.New(), uuid.New(), "")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-runner.started
+	bigGroqLLM(runner.cfg().StageMetrics)
+	waitInactive(t, mgr, store, vs.ID)
+
+	closed := store.session(vs.ID)
+	want := "platform_budget_exhausted: estimated spend crossed the deployment's monthly platform ceiling"
+	if closed.EndReason == nil || *closed.EndReason != want {
+		t.Fatalf("end_reason = %v, want %q", closed.EndReason, want)
+	}
+	mgr.Shutdown()
+}
