@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
@@ -541,87 +542,51 @@ func TestMediaWatchdogCounterResetRestartsTheGrace(t *testing.T) {
 	}
 }
 
+// The run tests execute in a synctest bubble: run's own time.Now and ticker
+// are the bubble's fake clock, so no assertion waits on wall time and a
+// starved scheduler cannot fail them (#689).
 func TestMediaWatchdogRunLifecycle(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testMediaWatchdogRunLifecycle)
+}
+
+func testMediaWatchdogRunLifecycle(t *testing.T) {
 	// The cycle the watchdog ends. run is handed a DIFFERENT context, one that
 	// outlives the verdict: run returning below is then run's own "fired, nothing
 	// left to watch" exit, not the cancellation it has just caused.
 	cycle, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	runCtx, stopRun := context.WithCancel(context.Background())
-	defer stopRun()
+	// A failed assertion must still unwind the bubble: stopRun ends run, and
+	// waiting on done keeps the goroutine from outliving the bubble.
+	done := make(chan struct{})
+	defer func() { stopRun(); <-done }()
 
-	ticks := make(chan time.Time)
-	var mu sync.Mutex
-	now := watchBase
-	reads := 0                        // clock reads the watchdog has made
-	readSig := make(chan struct{}, 1) // wakes awaitReads; one token is enough
 	w := newMediaWatchdog(func() (gxvoice.MediaLiveness, bool) {
 		return gxvoice.MediaLiveness{Packets: 1, Echoes: 5, DaveReady: true}, true
 	}, cancel, nil, nil, slog.New(slog.DiscardHandler), "g1", 45*time.Second)
-	w.now = func() time.Time {
-		mu.Lock()
-		at := now
-		reads++
-		mu.Unlock()
-		select {
-		case readSig <- struct{}{}:
-		default:
-		}
-		return at
-	}
-	w.ticks = ticks
-
-	done := make(chan struct{})
 	go func() { w.run(runCtx); close(done) }()
 
-	// awaitReads blocks until the watchdog has read the clock n times. The clock
-	// may only move once the watchdog has taken the reading it is owed: run reads
-	// it on its own goroutine AFTER receiving a tick, so a test that advanced the
-	// clock for the next tick straight after delivering this one could hand this
-	// tick's check the next tick's time — and the stall would never be observed.
-	awaitReads := func(n int) {
-		t.Helper()
-		timeout := time.After(5 * time.Second)
-		for {
-			mu.Lock()
-			got := reads
-			mu.Unlock()
-			if got >= n {
-				return
-			}
-			select {
-			case <-readSig:
-			case <-timeout:
-				t.Fatalf("the watchdog read the clock %d times, want %d", got, n)
-			}
-		}
-	}
-	// tick advances the clock, delivers one tick and waits for the watchdog to
-	// read the clock for it.
-	tick := func(d time.Duration) {
-		t.Helper()
-		mu.Lock()
-		now = now.Add(d)
-		at, before := now, reads
-		mu.Unlock()
-		select {
-		case ticks <- at:
-		case <-time.After(5 * time.Second):
-			t.Fatal("run did not take the tick")
-		}
-		awaitReads(before + 1)
-	}
-
-	// Healthy tick, then everything freezes past the window: run must fire on
-	// its injected ticks and exit after firing (it fires at most once).
-	awaitReads(1)          // run's start stamp is base, not a later reading
-	tick(10 * time.Second) // base+10s: counters seen moving, the stall clock starts
-	tick(50 * time.Second) // base+60s: 50s with nothing inbound >= the 45s window
-
+	// Ticks at +10s..+50s: +10s sees the counters move and starts the stall
+	// clock; at +50s nothing has arrived for 40s, still inside the 45s window.
+	time.Sleep(59 * time.Second)
+	synctest.Wait()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+		t.Fatal("run exited before the stall window elapsed")
+	default:
+	}
+	if cause := context.Cause(cycle); cause != nil {
+		t.Fatalf("cause = %v before the window elapsed, want nil", cause)
+	}
+
+	// +60s: 50s with nothing inbound >= the 45s window. run must fire on its
+	// own ticker and exit after firing (it fires at most once).
+	time.Sleep(time.Second)
+	synctest.Wait()
+	select {
+	case <-done:
+	default:
 		t.Fatal("run did not exit after firing")
 	}
 	if cause := context.Cause(cycle); !errors.Is(cause, errMediaStall) {
@@ -631,17 +596,23 @@ func TestMediaWatchdogRunLifecycle(t *testing.T) {
 
 func TestMediaWatchdogRunExitsOnCycleEnd(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testMediaWatchdogRunExitsOnCycleEnd)
+}
+
+func testMediaWatchdogRunExitsOnCycleEnd(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	w := newMediaWatchdog(func() (gxvoice.MediaLiveness, bool) { return gxvoice.MediaLiveness{DaveReady: true}, true },
 		cancel, nil, nil, slog.New(slog.DiscardHandler), "g1", 45*time.Second)
-	w.ticks = make(chan time.Time) // never fired
 
 	done := make(chan struct{})
 	go func() { w.run(ctx); close(done) }()
+	synctest.Wait() // run is parked on its ticker and the cycle
 	cancel(nil)
+	synctest.Wait()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	default:
 		t.Fatal("run leaked past its cycle's cancellation")
 	}
 }
