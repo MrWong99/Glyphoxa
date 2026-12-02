@@ -29,3 +29,17 @@ the Agent's history, so a superseded turn's delivered prefix that commits after
 the superseding turn recorded its user line cannot leave the history reading
 user, user, assistant. A commit whose user message has meanwhile been trimmed
 out of the window is dropped.
+
+**Amendment (2026-12-02, #690): a zero-chunk sentence is not delivered.** A
+sentence whose synthesis ends cleanly under a live turn ctx without producing a
+single audio chunk was previously indistinguishable from a delivered one and
+committed text the room never heard. The wire tee (`wire.TeeSynthesizer`) now
+reports it to the TTS stage as a terminal `tts.ErrNoAudio`, which takes the
+existing #436 failure path: `TTSStreamFailed`, the sentence is NOT delivered and
+NOT committed to Agent history, and the turn ends `tts_error`. No retry. A
+ctx-cancelled (barged) stream stays a cut, not a failure. The judgement is by
+chunk count and lives at the tee, not in the TTS stage (ADR-0021). Remaining
+hole, stated explicitly: a sentence whose chunks the pump consumed but never put
+on the wire (playback/codec failure) still commits; that pump-side signal is a
+follow-up. Billing of the unheard sentence: see ADR-0045's amendment of the same
+date.
