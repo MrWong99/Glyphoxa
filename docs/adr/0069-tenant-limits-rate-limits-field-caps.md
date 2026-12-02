@@ -48,7 +48,10 @@ extend google.protobuf.FieldOptions { FieldLimit limit = 50685; }
   policy interceptor, so a refusal is audited like any other handler error
   (`invalid_argument`). The error is `InvalidArgument` with the metadata
   `Glyphoxa-Error-Reason: field_too_long | too_many_items` and
-  `Glyphoxa-Error-Field: <path>`; the web keys its sentence on the reason.
+  `Glyphoxa-Error-Field: <path>`. The surfaces in front of a paid AI call
+  (`apiErrorMessage`) key a translated sentence on the reason; every other
+  surface shows the server's English message as is, which names the field
+  and the cap.
 - **Every request field must be annotated**, and a test walking all seven
   services' input messages fails CI for any field without a cap or with a cap
   above the global bounds (100 000 runes, 32 MiB). A field a future change
@@ -169,7 +172,7 @@ negative or fractional known key.
   summing Lines on every Node write is the expensive part. The 4096 weight
   bounds Chunk rows, vectors and embedding work with one number.
 - **Exact at the edge.** A per-Tenant in-process keyed lock wraps check +
-  handler for unary procedures that carry a quota, so concurrent creates
+  handler for unary procedures that check a Plan Limit, so concurrent creates
   cannot each pass the check. Rejected: check-then-insert, whose overshoot
   under a text budget is write burst × request size, more than the cap.
   Rejected: enforcement inside every storage Create, which has many
@@ -300,9 +303,9 @@ VM has under ~80 GiB free for Postgres and backups, halve `max_blob_bytes`.
 - **ADR-0068** (Audit Trail): "every authenticated refusal" becomes "up to a
   per-actor budget"; rate-limit refusals are not recorded; the daily mutation
   bucket bounds rows per actor. Amended.
-- **ADR-0048** (blob seam): per-Tenant byte quota inside `Put`. Amended.
+- **ADR-0048** (blob seam): the `max_blob_bytes` Plan Limit inside `Put`. Amended.
 - **ADR-0053 / ADR-0067** (bundle, Foundry import): imports apply the Field
-  Caps, History structural caps and Plan Limits before writing (S3).
+  Caps, History structural caps and Plan Limits before writing (S3). Amended.
 - **ADR-0065** (web-managed access): guests share one rate bucket per host
   Tenant; `max_guests` is enforced at redemption. **Flagged:** in `allowlist`
   mode a grant-founded Tenant on Platform Keys has no Plan, so no Plan Limits,

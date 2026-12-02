@@ -546,12 +546,13 @@ the cap (`persona is too long (max 8000 characters)`) and the metadata
 `Glyphoxa-Error-Field: <path>`. The refusal is recorded in the Audit Trail
 like any other failed mutation.
 
-Some of the numbers, for orientation: a wiki entry's name 200 and body 100 000
-characters, an Aspect 64-character label and 2048-character value, 64 Aspects
-per entry; an Agent persona 8000; a planning chat message 4096; a map image or
-portrait 32 MiB; every id 64. Where a handler already had a tighter check (an
-edge note's 280 characters, a Character's 8 aliases) that check and its message
-still apply: the Field Cap is the outer bound that holds for every procedure.
+Where the Field Cap is the limit a GM actually meets: a wiki entry's name 200
+and body 100 000 characters, an Agent persona 8000, a map image or portrait
+32 MiB, every id 64. Many fields also have a tighter check in their handler,
+which still applies with its own message, so the Field Cap is only the outer
+bound there: for instance an Aspect's label 60 and value 2000 characters with
+50 Aspects per entry (Field Caps 64, 2048, 64), a planning chat message 4000
+(Field Cap 4096), an edge note 280, a Character's 8 aliases, a Tenant name 200.
 
 **Before upgrading a deployment with existing data**, check that nothing stored
 is already longer than a cap a GM will save it through, for instance
