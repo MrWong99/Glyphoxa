@@ -532,6 +532,33 @@ What an operator needs to know:
   session-start notice in the channel already mentions the notes; the policy
   text is yours to write before you offer the feature to players.
 
+## Request limits: Field Caps
+
+Every text, bytes and list field of every management API request has a
+**Field Cap** ([ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)):
+the most characters (runes) a string may hold, the most bytes an upload may
+carry, the most entries a list may have. The caps are declared on the fields in
+`proto/glyphoxa/management/v1/management.proto` (the `(limit)` option) and are
+not configurable: they are part of the API. A request over a cap is refused
+before any handler runs, with `InvalidArgument`, a message naming the field and
+the cap (`persona is too long (max 8000 characters)`) and the metadata
+`Glyphoxa-Error-Reason: field_too_long` or `too_many_items` plus
+`Glyphoxa-Error-Field: <path>`. The refusal is recorded in the Audit Trail
+like any other failed mutation.
+
+Some of the numbers, for orientation: a wiki entry's name 200 and body 100 000
+characters, an Aspect 64-character label and 2048-character value, 64 Aspects
+per entry; an Agent persona 8000; a planning chat message 4096; a map image or
+portrait 32 MiB; every id 64. Where a handler already had a tighter check (an
+edge note's 280 characters, a Character's 8 aliases) that check and its message
+still apply: the Field Cap is the outer bound that holds for every procedure.
+
+**Before upgrading a deployment with existing data**, check that nothing stored
+is already longer than a cap a GM will save it through, for instance
+`SELECT max(char_length(name)) FROM kg_node;` (cap 200) and
+`SELECT max(char_length(persona)) FROM agents;` (cap 8000). An entry over a
+cap still reads fine, but saving it unchanged is refused until it is shortened.
+
 ## Environment variable reference
 
 Every variable the shipped binary reads. See `.env.example` for a copy-paste

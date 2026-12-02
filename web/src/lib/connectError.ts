@@ -59,6 +59,25 @@ export function isAllowanceExhausted(error: unknown): boolean {
   return ce.code === Code.ResourceExhausted && errorReason(ce) === "allowance_exhausted";
 }
 
+// FieldCapRefusal is a request refused at the RPC edge because one field broke
+// its Field Cap (ADR-0069, internal/fieldcap): a value too long, or a list with
+// too many entries. field is the dotted path ("aspects[3].value").
+export type FieldCapRefusal = {
+  reason: "field_too_long" | "too_many_items";
+  field: string;
+};
+
+// fieldCapRefusal returns the Field Cap refusal's reason and field, or null for
+// any other error. The server's message already names the field and the cap;
+// this lets a form mark the offending input.
+export function fieldCapRefusal(error: unknown): FieldCapRefusal | null {
+  const ce = ConnectError.from(error);
+  if (ce.code !== Code.InvalidArgument) return null;
+  const reason = errorReason(ce);
+  if (reason !== "field_too_long" && reason !== "too_many_items") return null;
+  return { reason, field: ce.metadata.get("Glyphoxa-Error-Field") ?? "" };
+}
+
 // apiErrorMessage is errorMessage for the surfaces in front of a paid AI call:
 // a refusal the server marks with a known reason is shown as OUR translated
 // sentence (the server's message is English only), anything else as the

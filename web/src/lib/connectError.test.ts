@@ -1,7 +1,7 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { describe, expect, it } from "vitest";
 
-import { apiErrorMessage, errorMessage, isAllowanceExhausted } from "./connectError";
+import { apiErrorMessage, errorMessage, fieldCapRefusal, isAllowanceExhausted } from "./connectError";
 import type { MessageKey, TFunc } from "@/i18n";
 
 // The allowance refusal as the server sends it (internal/rpc/allowance_error.go):
@@ -49,5 +49,39 @@ describe("apiErrorMessage", () => {
     expect(apiErrorMessage(err, t)).toBe("the image provider is having trouble right now");
     expect(apiErrorMessage(err, t)).toBe(errorMessage(err));
     expect(apiErrorMessage(err, t)).not.toContain("[unavailable]");
+  });
+});
+
+describe("fieldCapRefusal", () => {
+  // The Field Cap refusal as internal/fieldcap sends it (ADR-0069).
+  function capRefusal(reason: string, field: string): ConnectError {
+    return new ConnectError(`${field} is too long (max 8000 characters)`, Code.InvalidArgument, {
+      "Glyphoxa-Error-Reason": reason,
+      "Glyphoxa-Error-Field": field,
+    });
+  }
+
+  it("returns the reason and the field path of a Field Cap refusal", () => {
+    expect(fieldCapRefusal(capRefusal("field_too_long", "persona"))).toEqual({
+      reason: "field_too_long",
+      field: "persona",
+    });
+    expect(fieldCapRefusal(capRefusal("too_many_items", "aliases"))).toEqual({
+      reason: "too_many_items",
+      field: "aliases",
+    });
+  });
+
+  it("is null for other InvalidArgument errors, other reasons and plain errors", () => {
+    expect(fieldCapRefusal(new ConnectError("name is required", Code.InvalidArgument))).toBeNull();
+    expect(fieldCapRefusal(capRefusal("allowance_exhausted", "persona"))).toBeNull();
+    expect(fieldCapRefusal(new Error("boom"))).toBeNull();
+  });
+
+  it("is null for the reason under a different code", () => {
+    const wrongCode = new ConnectError("x", Code.ResourceExhausted, {
+      "Glyphoxa-Error-Reason": "field_too_long",
+    });
+    expect(fieldCapRefusal(wrongCode)).toBeNull();
   });
 });
