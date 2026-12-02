@@ -100,6 +100,49 @@ type Loop struct {
 	// invented-roll guard can verify a regenerated narration against what was
 	// really rolled (#438).
 	OnToolResult func(ctx context.Context, name, content string, isErr bool)
+
+	// EndOnReplyComplete makes the loop declare the optional [ReplyCompleteArg]
+	// on every granted [ProposalMediated] Tool and end the turn, without a
+	// follow-up generation, on a round the model marked complete (#687): the
+	// round has prose, every call is a marked proposal Tool, at least one call
+	// says true, and no result is an error. Set at construction only. false (the
+	// default) is the pre-#687 behaviour with byte-identical declarations — the
+	// planning chat never sets it (its follow-up round is the persisted answer,
+	// ADR-0062).
+	EndOnReplyComplete bool
+}
+
+// declarations returns the Decls the loop advertises and the names whose Decl
+// carries [ReplyCompleteArg]. With [Loop.EndOnReplyComplete] off, or no granted
+// proposal-mediated Tool, it is grants.Declarations() untouched and a nil map.
+// A Tool whose schema cannot take the arg is declared unchanged and left out of
+// the map: declared iff honored.
+func (l *Loop) declarations() ([]Decl, map[string]bool) {
+	decls := l.grants.Declarations()
+	if !l.EndOnReplyComplete {
+		return decls, nil
+	}
+	var marked map[string]bool
+	for i, d := range decls {
+		t, _, ok := l.grants.resolve(d.Name)
+		if !ok {
+			continue
+		}
+		if pm, is := t.(ProposalMediated); !is || !pm.ProposalMediated() {
+			continue
+		}
+		schema, ok := withReplyCompleteArg(d.InputSchema)
+		if !ok {
+			continue
+		}
+		decls[i].InputSchema = schema
+		decls[i].Description += replyCompleteToolHint
+		if marked == nil {
+			marked = make(map[string]bool)
+		}
+		marked[d.Name] = true
+	}
+	return decls, marked
 }
 
 // NewLoop builds a Loop over provider and the Agent's grants. Both must be
@@ -148,6 +191,12 @@ type StreamingProvider interface {
 // residual. If the provider does not implement [StreamingProvider], RunStream
 // falls back to [Loop.Run] and forwards the whole final text once.
 //
+// With [Loop.EndOnReplyComplete] set, a round whose prose is the complete
+// reply and whose proposal calls marked it so ([ReplyCompleteArg]) ends the
+// turn right after its calls ran: its text is the return value and no
+// follow-up round is generated, so the answer is not spoken twice (#687).
+// The decision is made before any follow-up speech exists (ADR-0012).
+//
 // ctx governs generation and tool execution exactly as [Loop.Run]; cancelling it
 // (barge-in) aborts the in-flight generation and the loop.
 func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(delta string) error) (string, error) {
@@ -174,9 +223,10 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 	convo := make([]Message, len(messages), len(messages)+2*maxRounds)
 	copy(convo, messages)
 
-	decls := l.grants.Declarations()
+	decls, marked := l.declarations()
 
 	failedRounds := 0 // consecutive all-error rounds (no-progress tracker)
+	prevMark := markNone
 	for round := 0; ; round++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -206,6 +256,12 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 		l.recoverPseudoCalls(ctx, round, maxRounds, &asst)
 
 		if len(asst.ToolCalls) == 0 {
+			if (prevMark == markAbsent || prevMark == markDeclined) && strings.TrimSpace(asst.Text) != "" {
+				// The #687 residual: an answer round whose proposal calls did not
+				// mark it complete, followed by a round that spoke again.
+				slog.Info("tool: follow-up round spoke after a prose round whose proposal calls did not mark the reply complete",
+					"round", round, "mark", prevMark.String())
+			}
 			return asst.Text, nil
 		}
 
@@ -230,15 +286,12 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 			ToolCalls: asst.ToolCalls,
 		})
 
-		results := make([]ToolResult, len(asst.ToolCalls))
-		allErrors := true
-		for i, call := range asst.ToolCalls {
-			results[i] = l.execute(ctx, call)
-			l.fireToolResult(ctx, call.Name, results[i])
-			if !results[i].IsError {
-				allErrors = false
-			}
+		results, allErrors, mark := l.executeRound(ctx, asst, marked)
+		if mark == markComplete {
+			logReplyComplete(round, asst)
+			return asst.Text, nil
 		}
+		prevMark = mark
 		convo = append(convo, Message{Role: RoleTool, ToolResults: results})
 
 		if !allErrors {
@@ -260,7 +313,9 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 // On each round Run declares only the granted Tools (grant-stripping), calls
 // [Provider.Generate], and if the model emitted tool_calls, executes each and
 // feeds the results back as one tool-role [Message] before the next Generate.
-// When Generate returns no tool_calls, its Text is the answer.
+// When Generate returns no tool_calls, its Text is the answer. With
+// [Loop.EndOnReplyComplete] set, so is the Text of a round the model marked
+// complete ([ReplyCompleteArg]) once its proposal calls ran.
 //
 // ctx governs Generate and every [Tool.Execute]; cancelling it (barge-in) tears
 // down an in-flight call. A Provider error aborts the loop. A tool execution
@@ -283,7 +338,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
 	convo := make([]Message, len(messages), len(messages)+2*maxRounds)
 	copy(convo, messages)
 
-	decls := l.grants.Declarations()
+	decls, marked := l.declarations()
 
 	failedRounds := 0 // consecutive all-error rounds (no-progress tracker)
 	for round := 0; ; round++ {
@@ -317,14 +372,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
 			ToolCalls: asst.ToolCalls,
 		})
 
-		results := make([]ToolResult, len(asst.ToolCalls))
-		allErrors := true
-		for i, call := range asst.ToolCalls {
-			results[i] = l.execute(ctx, call)
-			l.fireToolResult(ctx, call.Name, results[i])
-			if !results[i].IsError {
-				allErrors = false
-			}
+		results, allErrors, mark := l.executeRound(ctx, asst, marked)
+		if mark == markComplete {
+			logReplyComplete(round, asst)
+			return asst.Text, nil
 		}
 		convo = append(convo, Message{Role: RoleTool, ToolResults: results})
 
