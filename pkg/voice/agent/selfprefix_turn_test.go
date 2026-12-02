@@ -119,13 +119,13 @@ func TestReplyStream_KeepsAnotherSpeakersLine(t *testing.T) {
 	}
 }
 
-// TestReply_StripsSelfNamePrefix covers the batch path (a non-streaming Engine):
-// the same label, removed before the single dispatch and before the commit.
-func TestReply_StripsSelfNamePrefix(t *testing.T) {
+// TestReplyStream_BatchOnlyEngine_StripsSelfNamePrefix covers a non-streaming
+// Engine: the same label, removed before the single dispatch and before the commit.
+func TestReplyStream_BatchOnlyEngine_StripsSelfNamePrefix(t *testing.T) {
 	r := namedReplier(t, batchEngine{reply: "Bart: Aye."})
 
-	replies := r.Reply()(context.Background(), routed("bart", "rooms?"))
+	replies := speak(t, r, routed("bart", "rooms?"))
 	if len(replies) != 1 || replies[0].Sentence != "Aye." {
-		t.Fatalf("batch reply = %+v, want one sentence %q", replies, "Aye.")
+		t.Fatalf("batch-only reply = %+v, want one sentence %q", replies, "Aye.")
 	}
 }

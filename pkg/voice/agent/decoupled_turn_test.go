@@ -515,12 +515,12 @@ func TestReplyStream_HotContextRecallersRunConcurrently(t *testing.T) {
 	}
 }
 
-// TestReply_HistoryTrim_BlocksStartingOnUserMessage pins O6 over a long
+// TestReplyStream_HistoryTrim_BlocksStartingOnUserMessage pins O6 over a long
 // conversation: the recent-Transcript window always opens on a user message,
 // stays within twice HistoryTurns, and its first message — where the request's
 // cacheable prefix ends when it changes (ADR-0059) — moves once per block rather
 // than on every turn.
-func TestReply_HistoryTrim_BlocksStartingOnUserMessage(t *testing.T) {
+func TestReplyStream_HistoryTrim_BlocksStartingOnUserMessage(t *testing.T) {
 	const keep, exchanges = 4, 24
 	prov := &fakeProvider{reply: "ok"}
 	r := agent.NewReplier(agent.Config{
@@ -529,11 +529,9 @@ func TestReply_HistoryTrim_BlocksStartingOnUserMessage(t *testing.T) {
 		Synthesizer:  stubSynth{},
 		HistoryTurns: keep,
 	})
-	reply := r.Reply()
-
 	var firsts []string
 	for i := range exchanges {
-		deliver(reply(t.Context(), routed("bart", fmt.Sprintf("utterance-%02d", i))))
+		speak(t, r, routed("bart", fmt.Sprintf("utterance-%02d", i)))
 		window := prov.lastRequest(t).Messages[1:] // behind the system prompt
 		if window[0].Role != llm.RoleUser {
 			t.Fatalf("exchange %d: window opens on a %s message %q, want user", i, window[0].Role, window[0].Text)
@@ -574,7 +572,7 @@ func systemPromptFor(t *testing.T, cfg agent.Config) string {
 	if cfg.Synthesizer == nil {
 		cfg.Synthesizer = stubSynth{}
 	}
-	agent.NewReplier(cfg).Reply()(t.Context(), routed("bart", "Hail."))
+	speak(t, agent.NewReplier(cfg), routed("bart", "Hail."))
 	return prov.lastRequest(t).Messages[0].Text
 }
 

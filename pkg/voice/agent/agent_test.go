@@ -180,6 +180,31 @@ func deliver(replies []orchestrator.Reply) []orchestrator.Reply {
 	return replies
 }
 
+// speak runs one routed turn through [agent.Replier.ReplyStream] — the only
+// reply entry production wires — and DELIVERS every dispatched sentence (the
+// dispatch returns nil, so the deliver-then-commit history lands exactly as a
+// clean spoken turn would). It returns the dispatched Replies in order.
+//
+// It calls t.Fatalf on a ReplyStream error, so it must only run on the test
+// goroutine; inside a `go func()` call ReplyStream inline instead.
+func speak(t *testing.T, r *agent.Replier, e voiceevent.AddressRouted) []orchestrator.Reply {
+	t.Helper()
+	return speakCtx(t, t.Context(), r, e)
+}
+
+// speakCtx is [speak] under a caller-chosen turn ctx.
+func speakCtx(t *testing.T, ctx context.Context, r *agent.Replier, e voiceevent.AddressRouted) []orchestrator.Reply {
+	t.Helper()
+	var got []orchestrator.Reply
+	if err := r.ReplyStream()(ctx, e, func(rep orchestrator.Reply) error {
+		got = append(got, rep)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReplyStream: %v", err)
+	}
+	return got
+}
+
 // lastUserMessage returns the text of the LAST user-role message in msgs — the
 // current utterance. Since ADR-0059 the volatile Hot Context tail (facts,
 // memory, GM directive) trails the conversation as a

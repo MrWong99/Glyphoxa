@@ -36,7 +36,7 @@ func TestDirective_NilRecaller_ByteIdentical(t *testing.T) {
 		// Directive deliberately nil.
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Hello, innkeeper."))
+	speak(t, r, routed("bart", "Hello, innkeeper."))
 
 	msgs := prov.lastRequest(t).Messages
 	if len(msgs) != 2 {
@@ -62,7 +62,7 @@ func TestDirective_InjectedAsTailAndConsumed(t *testing.T) {
 		Directive:   dir,
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Where is the key?"))
+	speak(t, r, routed("bart", "Where is the key?"))
 
 	msgs := prov.lastRequest(t).Messages
 	tail := volatileTail(t, msgs)
@@ -129,7 +129,7 @@ func TestVolatileTail_StablePrefixAcrossTurns(t *testing.T) {
 		Directive:   dir,
 	})
 
-	deliver(r.Reply()(t.Context(), routed("bart", "First question?")))
+	speak(t, r, routed("bart", "First question?"))
 	first := prov.lastRequest(t).Messages
 
 	// Everything volatile changes for turn two.
@@ -137,7 +137,7 @@ func TestVolatileTail_StablePrefixAcrossTurns(t *testing.T) {
 	mem.mem = agent.Memory{World: []string{"turn two rumor"}}
 	dir.text = "Directive two."
 
-	deliver(r.Reply()(t.Context(), routed("bart", "Second question?")))
+	speak(t, r, routed("bart", "Second question?"))
 	second := prov.lastRequest(t).Messages
 
 	// The prefix up to (and including) turn one's committed history must be
