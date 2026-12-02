@@ -42,6 +42,10 @@ export const en = {
   // refusal; keep the two saying the same things (i18n.test.tsx checks).
   "common.errAllowance":
     "This month's included usage is used up. AI generation is paused until it resets at the start of next month.",
+  // A Field Cap refusal (ADR-0069): one request field is longer, or one list
+  // longer, than the server accepts.
+  "common.errFieldTooLong": "One of these texts is too long. Shorten it and try again.",
+  "common.errTooManyItems": "One of these lists has too many entries. Remove some and try again.",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -72,4 +76,6 @@ export const de: Record<keyof typeof en, string> = {
   "common.saved": "Gespeichert",
   "common.errAllowance":
     "Das inklusive Kontingent für diesen Monat ist aufgebraucht. KI-Generierung pausiert, bis es zu Anfang des nächsten Monats zurückgesetzt wird.",
+  "common.errFieldTooLong": "Einer dieser Texte ist zu lang. Kürze ihn und versuche es erneut.",
+  "common.errTooManyItems": "Eine dieser Listen hat zu viele Einträge. Entferne einige und versuche es erneut.",
 };

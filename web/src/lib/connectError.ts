@@ -79,12 +79,14 @@ export function fieldCapRefusal(error: unknown): FieldCapRefusal | null {
 }
 
 // apiErrorMessage is errorMessage for the surfaces in front of a paid AI call:
-// a refusal the server marks with a known reason is shown as OUR translated
-// sentence (the server's message is English only), anything else as the
-// server's own reason. Use it wherever a generate / recap / preview failure is
+// a refusal the server marks with a known reason (the allowance, a Field Cap)
+// is shown as OUR translated sentence (the server's message is English only),
+// anything else as the server's own reason. Use it wherever a generate / recap / preview failure is
 // rendered, so every one of them says the same thing in the GM's language.
 export function apiErrorMessage(err: unknown, t: TFunc): string {
   if (isAllowanceExhausted(err)) return t("common.errAllowance");
+  const cap = fieldCapRefusal(err);
+  if (cap) return t(cap.reason === "field_too_long" ? "common.errFieldTooLong" : "common.errTooManyItems");
   return errorMessage(err);
 }
 

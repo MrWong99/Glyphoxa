@@ -44,6 +44,19 @@ describe("apiErrorMessage", () => {
     expect(apiErrorMessage(allowanceRefusal(), t)).toBe("«common.errAllowance»");
   });
 
+  it("shows a translated sentence for a Field Cap refusal, keyed on the reason", () => {
+    const tooLong = new ConnectError("prompt is too long (max 4096 characters)", Code.InvalidArgument, {
+      "Glyphoxa-Error-Reason": "field_too_long",
+      "Glyphoxa-Error-Field": "prompt",
+    });
+    const tooMany = new ConnectError("session_ids has too many entries (max 32)", Code.InvalidArgument, {
+      "Glyphoxa-Error-Reason": "too_many_items",
+      "Glyphoxa-Error-Field": "session_ids",
+    });
+    expect(apiErrorMessage(tooLong, t)).toBe("«common.errFieldTooLong»");
+    expect(apiErrorMessage(tooMany, t)).toBe("«common.errTooManyItems»");
+  });
+
   it("falls back to the server's reason, without the wire code prefix", () => {
     const err = new ConnectError("the image provider is having trouble right now", Code.Unavailable);
     expect(apiErrorMessage(err, t)).toBe("the image provider is having trouble right now");
