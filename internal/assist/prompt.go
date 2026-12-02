@@ -91,7 +91,7 @@ func knowledgeSystemPrompt(c storage.Campaign, existing []storage.KGNode) string
 	fmt.Fprintf(&b, knowledgeInstruction,
 		strings.Join(kgvocab.NodeTypes(), ", "),
 		strings.Join(kgvocab.Relations(), ", "),
-		maxDraftNodes)
+		MaxDraftNodes)
 	b.WriteString(campaignContextLines(c))
 
 	names := make([]string, 0, min(len(existing), maxContextNames))

@@ -93,12 +93,12 @@ func TestParseDraftDropsInvalidEdges(t *testing.T) {
 	}
 }
 
-// TestParseDraftCapsNodes: an over-long node list is truncated at maxDraftNodes
+// TestParseDraftCapsNodes: an over-long node list is truncated at MaxDraftNodes
 // and edges referencing the truncated tail are dropped.
 func TestParseDraftCapsNodes(t *testing.T) {
 	var sb strings.Builder
 	sb.WriteString(`{"nodes":[`)
-	for i := 0; i < maxDraftNodes+3; i++ {
+	for i := 0; i < MaxDraftNodes+3; i++ {
 		if i > 0 {
 			sb.WriteString(",")
 		}
@@ -109,8 +109,8 @@ func TestParseDraftCapsNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseDraft: %v", err)
 	}
-	if len(d.Nodes) != maxDraftNodes {
-		t.Errorf("nodes = %d, want cap %d", len(d.Nodes), maxDraftNodes)
+	if len(d.Nodes) != MaxDraftNodes {
+		t.Errorf("nodes = %d, want cap %d", len(d.Nodes), MaxDraftNodes)
 	}
 	if len(d.Edges) != 0 {
 		t.Errorf("edges = %+v, want the tail-referencing edge dropped", d.Edges)

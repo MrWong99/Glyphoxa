@@ -61,7 +61,7 @@ func parseDraft(raw string) (Draft, error) {
 		if name == "" || !kgvocab.ValidNodeType(typ) {
 			continue
 		}
-		if len(nodes) == maxDraftNodes {
+		if len(nodes) == MaxDraftNodes {
 			break
 		}
 		remap[i] = len(nodes)
@@ -83,7 +83,7 @@ func parseDraft(raw string) (Draft, error) {
 	seen := make(map[edgeKey]struct{}, len(w.Edges))
 	edges := make([]DraftEdge, 0, len(w.Edges))
 	for _, e := range w.Edges {
-		if len(edges) == maxDraftEdges {
+		if len(edges) == MaxDraftEdges {
 			break
 		}
 		typ := strings.ToLower(strings.TrimSpace(e.Type))
