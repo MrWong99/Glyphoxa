@@ -819,9 +819,16 @@ func TestEngine_AsAgentEngine_DrivesReplier(t *testing.T) {
 		Engine:      eng,
 		Synthesizer: stubSynth{},
 	})
-	got := r.Reply()(t.Context(), addressed("bart", "Any rooms free?"))
-	if len(got) != 1 || strings.TrimSpace(got[0].Sentence) != "Aye, two rooms upstairs." {
-		t.Fatalf("reply = %+v, want one spoken sentence from the tool engine", got)
+	var spoken []string
+	err := r.ReplyStream()(t.Context(), addressed("bart", "Any rooms free?"), func(rep orchestrator.Reply) error {
+		spoken = append(spoken, rep.Sentence)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ReplyStream: %v", err)
+	}
+	if got := strings.TrimSpace(strings.Join(spoken, " ")); got != "Aye, two rooms upstairs." {
+		t.Fatalf("spoken = %q, want the tool engine's reply", spoken)
 	}
 	// The Replier assembled Hot Context (system prompt) before the engine ran.
 	reqs := prov.requests()

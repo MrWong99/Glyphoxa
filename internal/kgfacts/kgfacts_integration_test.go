@@ -214,7 +214,7 @@ func TestKGFacts_EndToEnd_Integration(t *testing.T) {
 			Synthesizer: nullSynth{},
 			Facts:       facts,
 		})
-		r.Reply()(ctx, routedTo(agentID, "What do you know?"))
+		_ = r.ReplyStream()(ctx, routedTo(agentID, "What do you know?"), func(orchestrator.Reply) error { return nil })
 		if len(eng.captured) == 0 {
 			t.Fatal("engine captured no messages")
 		}
