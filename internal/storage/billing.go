@@ -355,6 +355,32 @@ func (s *Store) TenantMonthUsageUSD(ctx context.Context, tenantID uuid.UUID, fro
 	return sum, nil
 }
 
+// PlatformMonthUsageUSD sums the Usage Ledger's estimated USD over days in
+// [from, to) for every Tenant that held a key_source='platform' subscription
+// at any point in that window — the deployment-wide figure the Platform Spend
+// Ceiling (#685) compares against. Overlap, not "active now": trial spend
+// stays counted after the Tenant moves to BYOK or cancels; counting a BYOK
+// day of such a Tenant too is the safe side. A month-wide scan, cached by the
+// caller (spend.Ceiling).
+func (s *Store) PlatformMonthUsageUSD(ctx context.Context, from, to time.Time) (float64, error) {
+	var sum float64
+	err := s.db.QueryRow(ctx,
+		`SELECT COALESCE(SUM(ul.estimated_usd), 0) FROM usage_ledger ul
+		  WHERE ul.day >= $1::date AND ul.day < $2::date
+		    AND EXISTS (
+		        SELECT 1 FROM tenant_subscription ts
+		          JOIN plan p ON p.id = ts.plan_id
+		         WHERE ts.tenant_id = ul.tenant_id
+		           AND p.key_source = 'platform'
+		           AND ts.started_at < $2
+		           AND COALESCE(ts.ended_at, 'infinity') >= $1)`,
+		from, to).Scan(&sum)
+	if err != nil {
+		return 0, fmt.Errorf("storage: platform month usage: %w", err)
+	}
+	return sum, nil
+}
+
 // AddUsage upsert-accumulates ledger rows: an existing (tenant, day, component,
 // provider, model) bucket has the quantities and estimate ADDED, a new bucket is
 // inserted. Idempotence is NOT promised — the flush path must not double-send —

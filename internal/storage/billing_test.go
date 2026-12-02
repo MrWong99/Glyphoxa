@@ -312,3 +312,69 @@ func TestTenantHasPlatformKeySource(t *testing.T) {
 		t.Fatalf("ended platform plan = (%v, %v), want (false, nil)", ok, err)
 	}
 }
+
+// usageNow writes one ledger row for tenant on day with usd.
+func usageNow(t *testing.T, st *storage.Store, tenant uuid.UUID, day time.Time, usd float64) {
+	t.Helper()
+	if err := st.AddUsage(context.Background(), []storage.UsageRow{{
+		TenantID: tenant, Day: day, Component: storage.ComponentLLM, Provider: "groq",
+		Model: "openai/gpt-oss-120b", LLMInputTokens: 10, LLMOutputTokens: 10, EstimatedUSD: usd,
+	}}); err != nil {
+		t.Fatalf("add usage: %v", err)
+	}
+}
+
+// The Platform Spend Ceiling (#685) keeps counting a Tenant's trial spend
+// after it moved to BYOK this month: the subscription overlapped the month.
+func TestPlatformMonthUsageUSD_CountsTenantMovedToBYOKMidMonth(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	if _, err := st.SyncPlans(ctx, billingSpecs(), false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "all-inclusive"); err != nil {
+		t.Fatalf("subscribe platform: %v", err)
+	}
+	now := time.Now().UTC()
+	from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	to := from.AddDate(0, 1, 0)
+	usageNow(t, st, tenantID, from, 1.25)
+	usageNow(t, st, tenantID, from.AddDate(0, -1, 0), 99) // last month: outside
+	if _, err := st.SetTenantPlan(ctx, tenantID, "byok-free"); err != nil {
+		t.Fatalf("move to byok: %v", err)
+	}
+
+	got, err := st.PlatformMonthUsageUSD(ctx, from, to)
+	if err != nil {
+		t.Fatalf("PlatformMonthUsageUSD: %v", err)
+	}
+	if got != 1.25 {
+		t.Fatalf("PlatformMonthUsageUSD = %v, want 1.25 (trial spend stays counted)", got)
+	}
+}
+
+// A Tenant that only ever had a BYOK Plan pays its own provider: not counted.
+func TestPlatformMonthUsageUSD_IgnoresPureBYOKTenant(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	if _, err := st.SyncPlans(ctx, billingSpecs(), false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "byok-free"); err != nil {
+		t.Fatalf("subscribe byok: %v", err)
+	}
+	now := time.Now().UTC()
+	from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	usageNow(t, st, tenantID, from, 3)
+	got, err := st.PlatformMonthUsageUSD(ctx, from, from.AddDate(0, 1, 0))
+	if err != nil {
+		t.Fatalf("PlatformMonthUsageUSD: %v", err)
+	}
+	if got != 0 {
+		t.Fatalf("PlatformMonthUsageUSD = %v, want 0", got)
+	}
+}
