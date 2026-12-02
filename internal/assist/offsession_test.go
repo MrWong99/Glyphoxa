@@ -111,3 +111,30 @@ func TestAssistCallsAllowanceGate(t *testing.T) {
 		})
 	}
 }
+
+// A call refused AFTER its metered call opened (here: the platform-key
+// fallback is not entitled) closes that call (#685) on every assist entry
+// point: it must not hold one of the Tenant's in-flight slots and a
+// reservation until it goes stale.
+func TestAssistCallsRefusedAfterBeginLeaveNothingInFlight(t *testing.T) {
+	for _, tc := range assistCalls {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFakeStore()
+			c := seedCampaign(st, "")
+			seam := billingtest.Gated(&billingtest.Usage{})
+			eng := NewEngine(st, nil, seam, nil, nil,
+				WithProviderFactory(func(_, _ string) (llm.Provider, error) {
+					t.Fatal("provider must not be built when the key resolution is refused")
+					return nil, nil
+				}),
+				WithKeyEntitlement(refuseEntitlement{}),
+			)
+			if err := tc.run(eng, c); !errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement) {
+				t.Fatalf("err = %v, want ErrNoPlatformKeyEntitlement", err)
+			}
+			if n := seam.InFlight(c.TenantID); n != 0 {
+				t.Fatalf("open paid calls after a refused call = %d, want 0", n)
+			}
+		})
+	}
+}
