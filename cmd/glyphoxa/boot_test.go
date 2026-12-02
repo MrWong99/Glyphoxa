@@ -21,6 +21,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/billing/billingtest"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
@@ -1836,6 +1837,43 @@ func TestBackgroundJobs_MarksHandlerContext(t *testing.T) {
 		return call.Close(ctx)
 	})
 	if err := got["k"](context.Background(), nil); err != nil {
+		t.Fatalf("job handler = %v, want it exempt from the in-flight cap", err)
+	}
+}
+
+// beginOnDelete is a blob store whose Delete opens a paid call on the ctx the
+// handler hands it: a probe for what a real job handler's paid call meets.
+type beginOnDelete struct {
+	blob.Store
+	seam   *billing.OffSession
+	tenant uuid.UUID
+}
+
+func (b beginOnDelete) Delete(ctx context.Context, _ string) error {
+	call, err := b.seam.Begin(ctx, b.tenant, nil)
+	if err != nil {
+		return err
+	}
+	return call.Close(ctx)
+}
+
+// The production registration marks every handler Background, not just the
+// wrapper type: a job registered by registerWebJobHandlers still gets a paid
+// call while the Tenant's interactive slots are all held.
+func TestWebJobHandlers_RunUnderBackground(t *testing.T) {
+	t.Parallel()
+	seam := billingtest.Gated(&billingtest.Usage{})
+	tenant := uuid.New()
+	billingtest.HoldSlots(t, seam, tenant, 3)
+	store := storage.New(nil)
+	log := slog.New(slog.DiscardHandler)
+	metrics := observe.NewPrometheusRecorder()
+	assistEngine := newAssistEngine(store, nil, seam, metrics, log, nil, llmbuild.DeploymentDefault{})
+
+	got := recordingRegistrar{}
+	registerWebJobHandlers(got, store, beginOnDelete{seam: seam, tenant: tenant}, nil, nil, seam, metrics, assistEngine, log)
+	payload, _ := json.Marshal(map[string][]string{"clip_keys": {"k"}})
+	if err := got[highlight.JobKindSweepCampaignClips](context.Background(), payload); err != nil {
 		t.Fatalf("job handler = %v, want it exempt from the in-flight cap", err)
 	}
 }
