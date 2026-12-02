@@ -1896,7 +1896,7 @@ message GetAdmissionModeResponse {
 // RenameTenantRequest carries the new Tenant display name. The Tenant itself is
 // resolved server-side from the session (ADR-0039 — never from the client).
 message RenameTenantRequest {
-  string name = 1 [(limit) = {max_len: 128}];
+  string name = 1 [(limit) = {max_len: 256}];
 }
 
 // RenameTenantResponse returns the renamed Tenant.
