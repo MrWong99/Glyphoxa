@@ -2,6 +2,7 @@ package spend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -18,6 +19,13 @@ import (
 // every off-session paid call opens (refuse before the provider is reached;
 // #658, ADR-0054 amendment 2026-11-20). Off-session usage is ledgered by that
 // same seam, so the month-to-date sum the gate reads covers it.
+
+// ErrPlatformCeiling marks a refusal because the deployment's monthly Platform
+// Spend Ceiling is reached (#685): the bound is the operator's total Platform
+// Key spend, not this Tenant's allowance. It always travels wrapped together
+// with the caller's exhausted-allowance sentinel, so every consumer that
+// handles an exhausted allowance handles the ceiling too.
+var ErrPlatformCeiling = errors.New("spend: the deployment's monthly platform spend ceiling is reached")
 
 // AllowanceReader is the two storage reads behind the gate. *storage.Store
 // satisfies it.
@@ -40,6 +48,12 @@ type AllowanceState struct {
 	// running session is never in the ledger (it flushes at loop exit), which
 	// is exactly right: MTD-at-start + the session meter covers the month.
 	MonthUSD float64
+	// CeilingUSD is the deployment's monthly Platform Spend Ceiling when it
+	// binds this Tenant; nil = no ceiling applies.
+	CeilingUSD *float64
+	// PlatformMonthUSD is the deployment-wide month-to-date Platform Key spend
+	// the ceiling is compared against.
+	PlatformMonthUSD float64
 }
 
 // RemainingUSD is the allowance still spendable this month: nil when no

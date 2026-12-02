@@ -1,0 +1,213 @@
+package billing
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/MrWong99/Glyphoxa/internal/observe"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
+)
+
+// allowanceAt is a fixed allowance: included USD with mtd already spent.
+func allowanceAt(included, mtd float64) *fixedAllowance {
+	return &fixedAllowance{state: spend.AllowanceState{IncludedUSD: &included, MonthUSD: mtd}}
+}
+
+// Reserve-then-settle (#685 S4): five concurrent calls against an allowance
+// with room for only one in-flight reservation — exactly one passes.
+func TestBegin_ConcurrentCallsNearLimitOnlyOnePasses(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, allowanceAt(1.00, 0.96), nil, WithInFlight(10, 1, 0.05))
+	tenant := uuid.New()
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	passed, exhaustedN := 0, 0
+	for range 5 {
+		wg.Go(func() {
+			_, err := seam.Begin(context.Background(), tenant, nil)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				passed++
+			case errors.Is(err, ErrAllowanceExhausted):
+				exhaustedN++
+			default:
+				t.Errorf("Begin = %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if passed != 1 || exhaustedN != 4 {
+		t.Fatalf("passed = %d, exhausted = %d; want 1 and 4", passed, exhaustedN)
+	}
+}
+
+// roomy is an allowance with plenty left: only the slot rule can refuse.
+func roomy() *fixedAllowance { return allowanceAt(100, 0) }
+
+func mustBegin(t *testing.T, seam *OffSession, ctx context.Context, tenant uuid.UUID) *Call {
+	t.Helper()
+	call, err := seam.Begin(ctx, tenant, nil)
+	if err != nil {
+		t.Fatalf("Begin = %v, want a call", err)
+	}
+	return call
+}
+
+// The fourth concurrent paid call of one Tenant is busy, and busy is NOT an
+// exhausted allowance: it is retryable.
+func TestBegin_InFlightCapReturnsBusy(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, roomy(), nil)
+	tenant := uuid.New()
+	for range 3 {
+		mustBegin(t, seam, context.Background(), tenant)
+	}
+	_, err := seam.Begin(context.Background(), tenant, nil)
+	if !errors.Is(err, ErrPaidCallsBusy) {
+		t.Fatalf("4th Begin = %v, want ErrPaidCallsBusy", err)
+	}
+	if errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatal("busy must not read as an exhausted allowance")
+	}
+	// Another Tenant is not affected.
+	mustBegin(t, seam, context.Background(), uuid.New())
+}
+
+// Campaign Guests together hold at most one slot, so the GM keeps two.
+func TestBegin_GuestHoldsAtMostOneSlot(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, roomy(), nil)
+	tenant := uuid.New()
+	guest := AsGuest(context.Background())
+
+	mustBegin(t, seam, guest, tenant) // a guest's planning stream
+	if _, err := seam.Begin(guest, tenant, nil); !errors.Is(err, ErrPaidCallsBusy) {
+		t.Fatalf("2nd guest Begin = %v, want ErrPaidCallsBusy", err)
+	}
+	mustBegin(t, seam, context.Background(), tenant)
+	mustBegin(t, seam, context.Background(), tenant)
+}
+
+// A background job never counts toward, nor is refused by, the slot cap, but
+// its reservation still counts against the allowance.
+func TestBegin_BackgroundExemptFromSlotsButReserves(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, allowanceAt(1.00, 0.80), nil, WithInFlight(3, 1, 0.05))
+	tenant := uuid.New()
+	for range 3 {
+		mustBegin(t, seam, context.Background(), tenant)
+	}
+	bg := Background(context.Background())
+	mustBegin(t, seam, bg, tenant) // 0.80 + 3*0.05 = 0.95 < 1.00
+	_, err := seam.Begin(bg, tenant, nil)
+	if !errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatalf("background Begin past the reservations = %v, want ErrAllowanceExhausted", err)
+	}
+}
+
+// Close lands the usage BEFORE it releases the slot and the reservation.
+func TestClose_ReleasesAfterFlush(t *testing.T) {
+	tenant := uuid.New()
+	var seam *OffSession
+	var openAtFlush int
+	usage := usageFunc(func(rows []storage.UsageRow) error {
+		seam.mu.Lock()
+		openAtFlush = len(seam.open[tenant])
+		seam.mu.Unlock()
+		return nil
+	})
+	seam = NewOffSession(usage, roomy(), nil, WithInFlight(1, 1, 0.05))
+	call := mustBegin(t, seam, context.Background(), tenant)
+	call.Recorder().LLMTokens(observe.ProviderGroq, "llama-3.3-70b-versatile", 10, 10)
+	if _, err := seam.Begin(context.Background(), tenant, nil); !errors.Is(err, ErrPaidCallsBusy) {
+		t.Fatalf("Begin while one is open = %v, want ErrPaidCallsBusy", err)
+	}
+	if err := call.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if openAtFlush != 1 {
+		t.Errorf("open calls during the flush = %d, want 1 (released only after it)", openAtFlush)
+	}
+	mustBegin(t, seam, context.Background(), tenant)
+	_ = call.Close(context.Background()) // a second Close must not release another call's slot
+	if _, err := seam.Begin(context.Background(), tenant, nil); !errors.Is(err, ErrPaidCallsBusy) {
+		t.Fatalf("Begin after a double Close = %v, want ErrPaidCallsBusy", err)
+	}
+}
+
+type usageFunc func([]storage.UsageRow) error
+
+func (f usageFunc) AddUsage(_ context.Context, rows []storage.UsageRow) error { return f(rows) }
+
+// A call never closed stops holding its slot after ten minutes.
+func TestBegin_StaleReservationExpires(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	seam := NewOffSession(&usageRecorder{}, roomy(), nil, WithInFlight(1, 1, 0.05))
+	seam.now = func() time.Time { return now }
+	tenant := uuid.New()
+	mustBegin(t, seam, context.Background(), tenant) // never closed
+	if _, err := seam.Begin(context.Background(), tenant, nil); !errors.Is(err, ErrPaidCallsBusy) {
+		t.Fatalf("Begin = %v, want ErrPaidCallsBusy", err)
+	}
+	now = now.Add(10*time.Minute + time.Second)
+	mustBegin(t, seam, context.Background(), tenant)
+}
+
+// A BYOK Tenant (no allowance, no ceiling) is never capped.
+func TestBegin_BYOKTenantNeverCapped(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, &fixedAllowance{state: spend.AllowanceState{MonthUSD: 1000}}, nil)
+	tenant := uuid.New()
+	for range 10 {
+		mustBegin(t, seam, context.Background(), tenant)
+	}
+}
+
+// Without a gate (allowlist mode) nothing is reserved or capped.
+func TestBegin_NoGateUnchanged(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, nil, nil)
+	tenant := uuid.New()
+	for range 10 {
+		mustBegin(t, seam, context.Background(), tenant)
+	}
+	if len(seam.open) != 0 {
+		t.Errorf("ungated seam holds %d reservations, want none", len(seam.open))
+	}
+}
+
+// Check counts the open calls' reservations, without taking one itself.
+func TestCheck_CountsPendingReservations(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, allowanceAt(1.00, 0.90), nil, WithInFlight(3, 1, 0.05))
+	tenant := uuid.New()
+	if err := seam.Check(context.Background(), tenant); err != nil {
+		t.Fatalf("Check with nothing open = %v", err)
+	}
+	if err := seam.Check(context.Background(), tenant); err != nil {
+		t.Fatalf("second Check = %v: Check must not reserve", err)
+	}
+	mustBegin(t, seam, context.Background(), tenant)
+	mustBegin(t, seam, context.Background(), tenant) // 0.90 + 0.05 < 1.00
+	if err := seam.Check(context.Background(), tenant); !errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatalf("Check with two open = %v, want ErrAllowanceExhausted", err)
+	}
+}
+
+// The Platform Spend Ceiling refuses with BOTH sentinels: consumers that skip
+// on an exhausted allowance skip on the ceiling too.
+func TestBegin_CeilingWrapsBothSentinels(t *testing.T) {
+	ceiling := 50.0
+	seam := NewOffSession(&usageRecorder{}, &fixedAllowance{state: spend.AllowanceState{
+		CeilingUSD: &ceiling, PlatformMonthUSD: 50,
+	}}, nil)
+	_, err := seam.Begin(context.Background(), uuid.New(), nil)
+	if !errors.Is(err, ErrAllowanceExhausted) || !errors.Is(err, spend.ErrPlatformCeiling) {
+		t.Fatalf("Begin at the ceiling = %v, want both ErrAllowanceExhausted and spend.ErrPlatformCeiling", err)
+	}
+	if errors.Is(err, ErrPaidCallsBusy) {
+		t.Fatal("ceiling must not read as busy")
+	}
+}
