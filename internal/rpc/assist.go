@@ -12,7 +12,6 @@ import (
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/internal/assist"
-	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -80,9 +79,10 @@ const assistSubject = "content generation"
 // with 429 and a key it accepted — and it is now reserved for the 401/403 that
 // actually means it, where the wording is kept verbatim.
 func assistEngineErr(op string, err error) *connect.Error {
+	if ce, ok := paidRefusal(err); ok {
+		return ce
+	}
 	switch {
-	case errors.Is(err, billing.ErrAllowanceExhausted):
-		return allowanceExhaustedErr()
 	case errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement):
 		return connect.NewError(connect.CodeFailedPrecondition, llmbuild.ErrNoPlatformKeyEntitlement)
 	case errors.Is(err, assist.ErrUnusableResponse):

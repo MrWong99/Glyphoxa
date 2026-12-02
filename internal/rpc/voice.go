@@ -490,8 +490,8 @@ func (s *VoiceServer) PreviewVoice(
 
 	call, err := s.metering.Begin(ctx, tenantID, nil)
 	if err != nil {
-		if errors.Is(err, billing.ErrAllowanceExhausted) {
-			return nil, allowanceExhaustedErr()
+		if ce, ok := paidRefusal(err); ok {
+			return nil, ce
 		}
 		s.log.Error("PreviewVoice: allowance check failed", "tenant_id", tenantID, "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))

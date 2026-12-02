@@ -334,8 +334,10 @@ func (s *SessionServer) startError(err error) error {
 		return reasonErr(connect.CodeFailedPrecondition, reasonVoiceUnavailable, "voice is not available in this mode")
 	case errors.Is(err, session.ErrAllowanceExhausted):
 		// ADR-0055 gate (b): a deliberate policy refusal — the same one, with the
-		// same reason, every off-session paid surface returns (#658).
-		return allowanceExhaustedErr()
+		// same reason, every off-session paid surface returns (#658); the
+		// Platform Spend Ceiling (#685) keeps its own reason.
+		ce, _ := paidRefusal(err)
+		return ce
 	case errors.Is(err, session.ErrSessionLimit):
 		// #488: the process is at its concurrent-session cap
 		// (GLYPHOXA_MAX_VOICE_SESSIONS). Distinct, user-visible, and retryable once a
@@ -679,9 +681,9 @@ func (s *SessionServer) GenerateRecap(
 	}
 
 	res, err := s.recapper.Recap(ctx, sessionIDs)
-	if errors.Is(err, billing.ErrAllowanceExhausted) {
-		// A recap is an off-session paid call (#658): the plan allowance is spent.
-		return nil, allowanceExhaustedErr()
+	if ce, ok := paidRefusal(err); ok {
+		// A recap is an off-session paid call (#658): refused by the seam.
+		return nil, ce
 	}
 	if errors.Is(err, recap.ErrNoTranscript) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no transcript to summarize"))

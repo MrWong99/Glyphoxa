@@ -1,9 +1,15 @@
 package rpc
 
 import (
+	"context"
 	"errors"
 
 	"connectrpc.com/connect"
+
+	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/session"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
 )
 
 // The plan-allowance refusal, said once.
@@ -32,6 +38,15 @@ const (
 	// reasonAllowanceExhausted is the [errorReasonHeader] value for a spent
 	// monthly plan allowance. The web matches on it: do not reword.
 	reasonAllowanceExhausted = "allowance_exhausted"
+	// reasonPlatformBudgetExhausted is the [errorReasonHeader] value for the
+	// deployment's monthly Platform Spend Ceiling (#685). Do not reword.
+	reasonPlatformBudgetExhausted = "platform_budget_exhausted"
+	// reasonPaidCallsBusy is the [errorReasonHeader] value for a Tenant that
+	// already has its maximum of paid calls in flight (#685): retryable.
+	// Do not reword.
+	reasonPaidCallsBusy = "paid_calls_busy"
+	// paidCallsBusyRetryAfter is the Retry-After (seconds) on a busy refusal.
+	paidCallsBusyRetryAfter = "5"
 
 	// The StartSession / StopSession refusals (session.go, #695). Their
 	// messages are English sentences, so the Session screen translates on
@@ -65,6 +80,38 @@ func reasonErr(code connect.Code, reason, msg string) *connect.Error {
 	err := connect.NewError(code, errors.New(msg))
 	err.Meta().Set(errorReasonHeader, reason)
 	return err
+}
+
+// paidRefusal maps the paid-call refusals every off-session seam and the
+// session start can return onto their one wire shape (#685), all
+// ResourceExhausted with a reason: the Platform Spend Ceiling first (it ALSO
+// matches the exhausted sentinels), then busy, then an exhausted allowance.
+// ok is false for any other error, which the caller maps as before.
+func paidRefusal(err error) (*connect.Error, bool) {
+	switch {
+	case errors.Is(err, spend.ErrPlatformCeiling):
+		return reasonErr(connect.CodeResourceExhausted, reasonPlatformBudgetExhausted,
+			"this deployment's AI budget for the month is used up — AI features are paused until next month"), true
+	case errors.Is(err, billing.ErrPaidCallsBusy):
+		ce := reasonErr(connect.CodeResourceExhausted, reasonPaidCallsBusy,
+			"another AI request is still running, try again in a moment")
+		ce.Meta().Set("Retry-After", paidCallsBusyRetryAfter)
+		return ce, true
+	case errors.Is(err, billing.ErrAllowanceExhausted), errors.Is(err, session.ErrAllowanceExhausted):
+		return allowanceExhaustedErr(), true
+	}
+	return nil, false
+}
+
+// paidCtx marks a Campaign Guest's request for the off-session seam
+// ([billing.AsGuest]), so all guests of a Tenant together hold at most the
+// guest share of its in-flight paid calls (#685). billing never imports
+// auth; this is where the two meet.
+func paidCtx(ctx context.Context) context.Context {
+	if _, guest := auth.Guest(ctx); guest {
+		return billing.AsGuest(ctx)
+	}
+	return ctx
 }
 
 // allowanceExhaustedErr is the refusal for billing.ErrAllowanceExhausted.
