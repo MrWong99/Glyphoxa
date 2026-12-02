@@ -165,13 +165,16 @@ func (o *OffSession) Check(ctx context.Context, tenantID uuid.UUID) error {
 	if o.allowance == nil {
 		return nil
 	}
+	// Snapshot BEFORE the read, like Begin: a call that settles in between is
+	// then in the snapshot (and maybe the read too: counted twice is the
+	// fail-closed side), never in neither.
+	o.mu.Lock()
+	others := o.snapshotLocked(tenantID)
+	o.mu.Unlock()
 	state, err := o.allowance.AllowanceState(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("billing: allowance check: %w", err)
 	}
-	o.mu.Lock()
-	others := o.snapshotLocked(tenantID)
-	o.mu.Unlock()
 	return o.gate(state, o.pending(others))
 }
 
@@ -265,6 +268,16 @@ func (o *OffSession) snapshotLocked(tenantID uuid.UUID) map[*Call]reservation {
 		out[c] = r
 	}
 	return out
+}
+
+// InFlight is how many paid calls the Tenant has open right now (background
+// ones included; stale ones are not). A call site that returns without
+// closing its call shows up here: the leak that would hold the Tenant's slot
+// and reservation until it goes stale.
+func (o *OffSession) InFlight(tenantID uuid.UUID) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.snapshotLocked(tenantID))
 }
 
 func (o *OffSession) unregister(tenantID uuid.UUID, call *Call) {

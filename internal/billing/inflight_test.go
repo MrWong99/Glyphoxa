@@ -211,3 +211,82 @@ func TestBegin_CeilingWrapsBothSentinels(t *testing.T) {
 		t.Fatal("ceiling must not read as busy")
 	}
 }
+
+// InFlight reports the Tenant's open calls: a call that closed holds nothing.
+func TestInFlight_CountsOpenCallsUntilClose(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, roomy(), nil)
+	tenant := uuid.New()
+	if n := seam.InFlight(tenant); n != 0 {
+		t.Fatalf("InFlight with nothing open = %d, want 0", n)
+	}
+	a := mustBegin(t, seam, context.Background(), tenant)
+	mustBegin(t, seam, Background(context.Background()), tenant)
+	if n := seam.InFlight(tenant); n != 2 {
+		t.Fatalf("InFlight with two open = %d, want 2", n)
+	}
+	_ = a.Close(context.Background())
+	if n := seam.InFlight(tenant); n != 1 {
+		t.Fatalf("InFlight after one Close = %d, want 1", n)
+	}
+}
+
+// An open background call takes no slot: three interactive calls still pass
+// next to it.
+func TestBegin_BackgroundDoesNotCountTowardSlots(t *testing.T) {
+	seam := NewOffSession(&usageRecorder{}, roomy(), nil)
+	tenant := uuid.New()
+	mustBegin(t, seam, Background(context.Background()), tenant)
+	for range 3 {
+		mustBegin(t, seam, context.Background(), tenant)
+	}
+}
+
+// readThenSettle is an allowance read that a concurrent call's flush-and-close
+// lands right AFTER: it returns the month as it was when read, then runs
+// settle (the other call closing) before the reader continues.
+type readThenSettle struct {
+	state  spend.AllowanceState
+	settle func()
+}
+
+func (r *readThenSettle) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
+	state := r.state
+	if r.settle != nil {
+		settle := r.settle
+		r.settle = nil
+		settle()
+	}
+	return state, nil
+}
+
+// settleDuringRead opens a call X and arranges for it to flush and close
+// right after the next allowance read: the window the ordering in Begin and
+// Check exists for.
+func settleDuringRead(t *testing.T) (*OffSession, uuid.UUID) {
+	t.Helper()
+	included := 1.00
+	gate := &readThenSettle{state: spend.AllowanceState{IncludedUSD: &included, MonthUSD: 0.96}}
+	seam := NewOffSession(&usageRecorder{}, gate, nil, WithInFlight(10, 1, 0.05))
+	tenant := uuid.New()
+	x := mustBegin(t, seam, context.Background(), tenant)
+	gate.settle = func() { _ = x.Close(context.Background()) }
+	return seam, tenant
+}
+
+// A call that settles while Begin reads the allowance is still counted: the
+// read predates its ledger row, so its reservation must be in the snapshot.
+func TestBegin_CallSettlingDuringTheReadIsCounted(t *testing.T) {
+	seam, tenant := settleDuringRead(t)
+	// 0.96 read before X's row + X's 0.05 reservation >= 1.00.
+	if _, err := seam.Begin(context.Background(), tenant, nil); !errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatalf("Begin = %v, want ErrAllowanceExhausted (the settling call counted)", err)
+	}
+}
+
+// Check takes the same snapshot-before-read order as Begin.
+func TestCheck_CallSettlingDuringTheReadIsCounted(t *testing.T) {
+	seam, tenant := settleDuringRead(t)
+	if err := seam.Check(context.Background(), tenant); !errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatalf("Check = %v, want ErrAllowanceExhausted (the settling call counted)", err)
+	}
+}
