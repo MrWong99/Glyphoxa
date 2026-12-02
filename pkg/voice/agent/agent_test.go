@@ -166,20 +166,6 @@ func testVoice() tts.Voice {
 	return tts.Voice{ProviderID: "elevenlabs", VoiceID: "v1", Name: "Bart"}
 }
 
-// deliver simulates the dispatch site delivering every returned Reply (#362): it
-// invokes each non-nil OnDelivered hook, committing the batch turn's assistant
-// message to history exactly as a clean spoken turn would. Tests that build
-// multi-turn history call it so the batch commit-on-delivery change (assistant no
-// longer committed eagerly) does not silently drop the prior turn's reply.
-func deliver(replies []orchestrator.Reply) []orchestrator.Reply {
-	for _, rep := range replies {
-		if rep.OnDelivered != nil {
-			rep.OnDelivered()
-		}
-	}
-	return replies
-}
-
 // speak runs one routed turn through [agent.Replier.ReplyStream] — the only
 // reply entry production wires — and DELIVERS every dispatched sentence (the
 // dispatch returns nil, so the deliver-then-commit history lands exactly as a
