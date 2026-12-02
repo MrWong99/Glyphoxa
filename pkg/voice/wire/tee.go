@@ -93,6 +93,10 @@ func NewTeeSynthesizer(inner tts.Synthesizer, sink PlaybackSink, bus *voiceevent
 // stream may still be mid-send, so it is drained on a goroutine to release its
 // producer — the tee never wedges an inner Synthesizer goroutine, even one that
 // does not itself select on ctx when sending.
+//
+// A wrapped stream that ends cleanly under a live ctx without producing one
+// chunk is reported to the orchestrator as a terminal [tts.ErrNoAudio] chunk
+// (#690), so the silent sentence is not committed as spoken (ADR-0012).
 func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
 	src, err := t.inner.Synthesize(ctx, req)
 	if err != nil {

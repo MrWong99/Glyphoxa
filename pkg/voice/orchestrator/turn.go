@@ -328,10 +328,16 @@ func (p *pipelinedTurn) dispatch(rep Reply) error {
 		}
 		return prev.err
 	case SentenceNotDelivered:
-		// The previous sentence never reached the lane (a TTS start-error), so the
-		// release issued for it LATCHED in the pump. Clear that latch by its key
-		// before releasing this one — a stale latch would let a later sentence
-		// bypass the lane and leapfrog the sentence being played.
+		// The previous sentence was not delivered. Two shapes:
+		//   (a) it never reached the lane (a TTS start-error), so the release issued
+		//       for it LATCHED in the pump — clear that latch by its key before
+		//       releasing this one, or a stale latch would let a later sentence
+		//       bypass the lane and leapfrog the sentence being played;
+		//   (b) it failed AFTER priming (zero chunks, tts.ErrNoAudio #690, or a
+		//       mid-stream failure #436) — its release already found the primed
+		//       job, which played as an empty/partial sentence, so the discard
+		//       below is a no-op.
+		// Either way the failure is announced before this sentence is released.
 		if prev.key != "" {
 			p.lane.DiscardLookahead(prev.key)
 			p.announceFailed()
