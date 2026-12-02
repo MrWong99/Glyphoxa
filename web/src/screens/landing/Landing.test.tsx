@@ -93,6 +93,28 @@ describe("root landing surface", () => {
     expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/NPCs a voice/i);
   });
 
+  it("offers the alpha contact (a mailto to the operator) under both calls to action while signup is closed, and not on an open deployment", () => {
+    const { unmount } = render(
+      <I18nProvider>
+        <Landing />
+      </I18nProvider>,
+    );
+    const links = screen.getAllByRole("link", { name: en["auth.alphaContactCta"] });
+    expect(links).toHaveLength(2);
+    for (const a of links) {
+      expect(a.getAttribute("href")).toMatch(/^mailto:[^?]+@[^?]+\?subject=Glyphoxa%20alpha$/);
+    }
+    expect(screen.getAllByText(en["auth.alphaContactLead"])).toHaveLength(2);
+    unmount();
+
+    render(
+      <I18nProvider>
+        <Landing open />
+      </I18nProvider>,
+    );
+    expect(screen.queryByRole("link", { name: en["auth.alphaContactCta"] })).toBeNull();
+  });
+
   it("sends both calls to action — the hero's and the closing one — into the unchanged auth flow", async () => {
     renderRoot();
     await screen.findByRole("heading", { level: 1 });

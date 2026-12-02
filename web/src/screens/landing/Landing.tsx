@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, Check, Dices, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, Check, Dices, Mail, ShieldCheck, X } from "lucide-react";
 
 import { LegalFooter } from "@/components/LegalFooter";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
@@ -8,6 +8,7 @@ import { useI18n, type MessageKey } from "@/i18n";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useScrollToHash } from "@/lib/useScrollToHash";
 
+import { OPERATOR, isPlaceholder } from "@/screens/legal/operator";
 import "./landing.css";
 
 // The public landing surface (#521): what the root serves a visitor with no
@@ -135,6 +136,25 @@ const STEPS: Step[] = [
 
 const SOURCE_URL = "https://github.com/MrWong99/Glyphoxa";
 
+// The alpha contact: while signup is closed, a visitor who wants in has no door
+// on this page, so it offers the operator's own address (the one the Imprint
+// already publishes). An open deployment has its sign-up CTA instead, and a
+// stock install whose operator identity is still a placeholder shows nothing.
+function AlphaContact({ open }: { open: boolean }) {
+  const { t } = useI18n();
+  if (open || !OPERATOR.email || isPlaceholder(OPERATOR.email)) return null;
+  const href = `mailto:${OPERATOR.email}?subject=${encodeURIComponent(t("auth.alphaContactSubject"))}`;
+  return (
+    <p className="gx-landing__alpha">
+      <span>{t("auth.alphaContactLead")}</span>
+      <a className="gx-btn gx-btn--secondary gx-btn--sm" href={href}>
+        <Mail size={14} aria-hidden="true" />
+        {t("auth.alphaContactCta")}
+      </a>
+    </p>
+  );
+}
+
 export function Landing({ open = false }: { open?: boolean }) {
   const { t } = useI18n();
   useDocumentTitle(t("auth.landingDocTitle"));
@@ -194,6 +214,7 @@ export function Landing({ open = false }: { open?: boolean }) {
                 </a>
               </div>
               <p className="gx-landing__cta-note">{ctaNote}</p>
+              <AlphaContact open={open} />
             </div>
             {/* The product itself, on the first screen: the real live-session
                 capture, not an illustration. */}
@@ -333,6 +354,7 @@ export function Landing({ open = false }: { open?: boolean }) {
                 {cta}
               </a>
               <span className="gx-landing__cta-note">{ctaNote}</span>
+              <AlphaContact open={open} />
             </div>
           </div>
         </section>
