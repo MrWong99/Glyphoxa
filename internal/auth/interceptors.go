@@ -9,6 +9,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
+	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -233,8 +234,18 @@ type Stack struct {
 // Stack assembles the Connect interceptor stack over this policy — the same
 // policy instance the plain-mount table ([MustGuardMounts]) enforces, so the
 // two transports cannot gate differently.
+//
+// Inside the policy interceptor sits the Field Cap check (ADR-0069,
+// [fieldcap.NewInterceptor]): every request message of every service is held
+// to the caps declared in the proto before a handler sees it. The policy is
+// outermost, so an unauthenticated caller is refused before its message is
+// walked, and an over-cap refusal is audited like any other handler outcome
+// (invalid_argument).
 func (p *Policy) Stack(public ...string) *Stack {
-	return &Stack{policy: p, interceptors: []connect.Interceptor{NewPolicyInterceptor(p, public...)}}
+	return &Stack{policy: p, interceptors: []connect.Interceptor{
+		NewPolicyInterceptor(p, public...),
+		fieldcap.NewInterceptor(),
+	}}
 }
 
 // MaxRequestBytes bounds one Connect request message on every service the

@@ -143,3 +143,29 @@ func TestMustCap_KnownAndPanicsOnUnknown(t *testing.T) {
 		}()
 	}
 }
+
+// The largest non-upload CampaignService request at its Field Caps must fit
+// the 2 MiB read limit ADR-0069 gives that service's ordinary procedures:
+// UpdateNode with a full body and a full set of full aspects, every rune
+// four bytes wide.
+func TestWorstCaseUpdateNodeFitsTwoMiB(t *testing.T) {
+	wide := func(field string) string {
+		n, _ := fieldcap.MustCap(protoreflect.FullName("glyphoxa.management.v1." + field))
+		return strings.Repeat("😀", n)
+	}
+	_, nAspects := fieldcap.MustCap("glyphoxa.management.v1.UpdateNodeRequest.aspects")
+	_, nKnown := fieldcap.MustCap("glyphoxa.management.v1.UpdateNodeRequest.known_aspect_ids")
+	req := &managementv1.UpdateNodeRequest{Id: wide("UpdateNodeRequest.id"), Name: wide("UpdateNodeRequest.name"), Body: wide("UpdateNodeRequest.body")}
+	for range nAspects {
+		req.Aspects = append(req.Aspects, &managementv1.NodeAspect{Id: wide("NodeAspect.id"), Key: wide("NodeAspect.key"), Value: wide("NodeAspect.value")})
+	}
+	for range nKnown {
+		req.KnownAspectIds = append(req.KnownAspectIds, wide("UpdateNodeRequest.known_aspect_ids"))
+	}
+	if err := fieldcap.Validate(req); err != nil {
+		t.Fatalf("worst case is not within the caps: %v", err)
+	}
+	if size := proto.Size(req); size > 2<<20 {
+		t.Fatalf("worst-case UpdateNodeRequest = %d bytes, above 2 MiB", size)
+	}
+}
