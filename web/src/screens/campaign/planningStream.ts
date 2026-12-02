@@ -37,7 +37,7 @@ export type ToolChip = { toolName: string; isError: boolean };
  *   gone       the conversation no longer exists
  *   generic    anything else (a dropped connection, an unexpected server error)
  */
-export type ExchangeErrorKind = "allowance" | "noKey" | "provider" | "gone" | "generic";
+export type ExchangeErrorKind = "allowance" | "platformBudget" | "busy" | "noKey" | "provider" | "gone" | "generic";
 
 export type ExchangeStatus = "streaming" | "done" | "stopped" | "failed";
 
@@ -177,8 +177,10 @@ export function classifyExchangeError(err: unknown): { kind: ExchangeErrorKind; 
   const message = errorMessage(ce);
   if (isAllowanceExhausted(ce)) return { kind: "allowance", message };
   // The server's own paid-call refusals (#685) share ResourceExhausted with a
-  // provider's 429 but are no provider fault: shown as the server says them.
-  if (isPaidCallsBusy(ce) || isPlatformBudgetExhausted(ce)) return { kind: "generic", message };
+  // provider's 429 but are no provider fault; each has its own kind, so the
+  // panel says it in the GM's language (the server's sentence is English).
+  if (isPlatformBudgetExhausted(ce)) return { kind: "platformBudget", message };
+  if (isPaidCallsBusy(ce)) return { kind: "busy", message };
   switch (ce.code) {
     case Code.FailedPrecondition:
       return { kind: "noKey", message };

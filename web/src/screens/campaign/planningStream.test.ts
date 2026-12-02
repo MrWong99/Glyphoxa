@@ -63,11 +63,11 @@ describe("classifyExchangeError", () => {
     const busy = new ConnectError("another AI request is still running", Code.ResourceExhausted, {
       "Glyphoxa-Error-Reason": "paid_calls_busy",
     });
-    expect(classifyExchangeError(busy)).toEqual({ kind: "generic", message: "another AI request is still running" });
+    expect(classifyExchangeError(busy)).toEqual({ kind: "busy", message: "another AI request is still running" });
     const ceiling = new ConnectError("budget used up", Code.ResourceExhausted, {
       "Glyphoxa-Error-Reason": "platform_budget_exhausted",
     });
-    expect(classifyExchangeError(ceiling)).toEqual({ kind: "generic", message: "budget used up" });
+    expect(classifyExchangeError(ceiling)).toEqual({ kind: "platformBudget", message: "budget used up" });
   });
 
   it("does not send the GM to Setup for a failure the server could not name", () => {
