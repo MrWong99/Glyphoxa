@@ -10,6 +10,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 )
 
@@ -463,5 +464,44 @@ func TestRunner_WrongTypedMarkIsFlaggedAndKeepsFollowUp(t *testing.T) {
 	}
 	if turn.Rounds != 2 {
 		t.Errorf("Rounds = %d, want 2", turn.Rounds)
+	}
+}
+
+// lastSystem returns the text of req's last system message.
+func lastSystem(req llm.Request) string {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role == llm.RoleSystem {
+			return req.Messages[i].Text
+		}
+	}
+	return ""
+}
+
+// TestSession_HeardLinesReachPrompt pins the Table Talk wiring (#696): a
+// turn's Heard lines reach the production prompt's Table Talk block, and a
+// turn with nothing heard has no block — the 34 older turns keep their prompt.
+func TestSession_HeardLinesReachPrompt(t *testing.T) {
+	f := &fakeLLM{}
+	turns := runOne(t, f,
+		mira("Hallo Flo!", TagSmallTalk),
+		mira("Flo, wo war noch mal der Schlüssel?", TagTableTalk).
+			heard(npcSaid(greta, "Der Kellerschlüssel liegt unter dem blauen Fass."), player(SpeakerBrak, "Ich traue dem Händler nicht.")),
+	)
+
+	if got := lastSystem(f.request(t, 0)); strings.Contains(got, agent.TableTalkHeading) {
+		t.Errorf("turn with nothing heard has a Table Talk block:\n%s", got)
+	}
+	if turns[0].HeardLines != 0 {
+		t.Errorf("turn 0 HeardLines = %d, want 0", turns[0].HeardLines)
+	}
+
+	tail := lastSystem(f.request(t, 1))
+	for _, want := range []string{agent.TableTalkHeading, "> NPC Greta: Der Kellerschlüssel liegt unter dem blauen Fass.", "> Player Brak: Ich traue dem Händler nicht."} {
+		if !strings.Contains(tail, want) {
+			t.Errorf("turn 1 tail lacks %q:\n%s", want, tail)
+		}
+	}
+	if turns[1].HeardLines != 2 {
+		t.Errorf("turn 1 HeardLines = %d, want 2", turns[1].HeardLines)
 	}
 }
