@@ -146,7 +146,7 @@ func (f *fakeSessionManager) Stop(_ context.Context, tenantID uuid.UUID) (storag
 	if f.stopErr != nil {
 		return storage.VoiceSession{}, f.stopErr
 	}
-	if !(f.active || f.hasBound) || !f.matchesTenant(tenantID) {
+	if (!f.active && !f.hasBound) || !f.matchesTenant(tenantID) {
 		return storage.VoiceSession{}, session.ErrNoActiveSession
 	}
 	end := time.Date(2026, 6, 27, 19, 0, 0, 0, time.UTC)
