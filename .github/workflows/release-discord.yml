@@ -1,0 +1,84 @@
+name: release-discord
+
+# Mirrors a published GitHub Release into the community Discord's #changelog
+# channel through a channel webhook.
+#
+# Setup (once): in Discord, #changelog -> Edit Channel -> Integrations ->
+# Webhooks -> New Webhook, copy its URL, and store it as the repository secret
+# DISCORD_CHANGELOG_WEBHOOK. Without the secret the job is a no-op, so a fork
+# or a fresh clone never fails on it.
+#
+# Prereleases are skipped: the channel is for what testers can actually use.
+#
+# workflow_dispatch re-posts an existing release by tag (a missed post, or the
+# first test after adding the secret).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to post (for example v0.22.0)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    env:
+      WEBHOOK: ${{ secrets.DISCORD_CHANGELOG_WEBHOOK }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Post the release notes to Discord
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK}" ]; then
+            echo "DISCORD_CHANGELOG_WEBHOOK is not set; nothing to post."
+            exit 0
+          fi
+
+          # Read the release through the API rather than the event payload, so
+          # the manual run and the release event share one code path and the
+          # body never passes through shell interpolation.
+          gh api "repos/${REPO}/releases/tags/${TAG}" > release.json
+
+          # One embed: title links to the release, description is the notes.
+          # Discord caps an embed description at 4096 characters; longer notes
+          # are cut at a line break and point to the full text.
+          jq '
+            def cut($n):
+              if length <= $n then .
+              else (.[0:$n] | sub("\n[^\n]*$"; "")) + "\n\n…"
+              end;
+            (.body // "" | gsub("\r"; "")) as $body
+            | {
+                username: "Glyphoxa releases",
+                allowed_mentions: { parse: [] },
+                embeds: [{
+                  title: ("Glyphoxa " + (.name // .tag_name)),
+                  url: .html_url,
+                  description: (
+                    ($body | cut(3800))
+                    + (if ($body | length) > 3800
+                       then "\n[Read the full release notes](" + .html_url + ")"
+                       else "" end)
+                  ),
+                  color: 8141549,
+                  timestamp: .published_at
+                }]
+              }' release.json > payload.json
+
+          # --fail-with-body: a rejected post fails the job and shows why.
+          # The webhook URL is passed by env, never echoed.
+          curl --silent --show-error --fail-with-body \
+            -H "Content-Type: application/json" \
+            --data @payload.json \
+            "${WEBHOOK}?wait=true" > /dev/null
+          echo "Posted ${TAG} to Discord."
