@@ -9,6 +9,7 @@ import {
   AdmissionMode,
   GetAdmissionModeResponseSchema,
   GetCurrentUserResponseSchema,
+  GuestWorkspaceSchema,
   UserSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
@@ -52,7 +53,9 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function backend(opts: { signedIn?: boolean; mode?: AdmissionMode; down?: boolean } = {}) {
+type Opts = { signedIn?: boolean; mode?: AdmissionMode; down?: boolean; guestOf?: string };
+
+function backend(opts: Opts = {}) {
   return createRouterTransport(({ service }) => {
     service(AuthService, {
       getCurrentUser: () => {
@@ -62,6 +65,10 @@ function backend(opts: { signedIn?: boolean; mode?: AdmissionMode; down?: boolea
           user: create(UserSchema, { name: "Rin", role: "operator", avatar: "" }),
           tenantId: "5b3f7c1e-0000-0000-0000-000000000000",
           tenantName: "Rin's Table",
+          // A session acting as a Campaign Guest (ADR-0065).
+          guest: opts.guestOf
+            ? create(GuestWorkspaceSchema, { campaignId: opts.guestOf, campaignName: "Saltmarsh", tenantName: "Mira's" })
+            : undefined,
         });
       },
       getAdmissionMode: () => {
@@ -74,17 +81,20 @@ function backend(opts: { signedIn?: boolean; mode?: AdmissionMode; down?: boolea
   });
 }
 
-function renderRoot(opts: { signedIn?: boolean; mode?: AdmissionMode; down?: boolean } = {}) {
+function renderRoot(opts: Opts = {}) {
   const router = createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
+  // Every location a navigation set out for, redirects included.
+  const visited: string[] = [];
+  router.subscribe("onBeforeNavigate", (e) => visited.push(e.toLocation.pathname));
   render(
     <Providers transport={backend(opts)} queryClient={makeQueryClient()}>
       <RouterProvider router={router} />
     </Providers>,
   );
-  return router;
+  return Object.assign(router, { visited });
 }
 
 describe("root landing surface", () => {
@@ -136,6 +146,13 @@ describe("root landing surface", () => {
       expect(router.state.location.pathname).toBe("/t/default/campaign/overview"),
     );
     expect(screen.queryByText(/NPCs a voice/i)).not.toBeInTheDocument();
+  });
+
+  it("takes a signed-in guest straight to the campaign they are a guest of, at its /c/ URL (#692)", async () => {
+    const router = renderRoot({ signedIn: true, guestOf: "camp-salt" });
+    await waitFor(() => expect(router.state.location.pathname.startsWith("/c/camp-salt")).toBe(true));
+    // No hop through the /t/ entry tree.
+    expect(router.visited.filter((p) => p.startsWith("/t/"))).toEqual([]);
   });
 
   it("serves the landing page when the backend is down, not a spinner", async () => {

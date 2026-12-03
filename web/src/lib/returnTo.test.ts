@@ -12,6 +12,12 @@ describe("safeReturnPath", () => {
     );
   });
 
+  it("keeps a campaign's path (#692)", () => {
+    expect(safeReturnPath("/c/5b3f7c1e-0000-0000-0000-000000000001/session?session=s1")).toBe(
+      "/c/5b3f7c1e-0000-0000-0000-000000000001/session?session=s1",
+    );
+  });
+
   it.each([
     ["an absolute URL", "https://evil.example/t/default/session"],
     ["a protocol-relative URL", "//evil.example/t/default/session"],
@@ -20,6 +26,9 @@ describe("safeReturnPath", () => {
     ["a path outside the app shell", "/login"],
     ["the root", "/"],
     ["a dot-segment escape out of the shell", "/t/../login"],
+    ["a dot-segment escape out of a campaign", "/c/../login"],
+    ["a look-alike prefix", "/cx/abc"],
+    ["an absolute URL to a campaign", "https://evil.example/c/abc/session"],
     ["a non-string", 42],
     ["nothing", undefined],
   ])("rejects %s", (_name, raw) => {
