@@ -88,6 +88,7 @@ func TestParseCatalog_RejectsBadKnownLimit(t *testing.T) {
 		`{"max_nodes": -1}`,
 		`{"max_nodes": 2.5}`,
 		`{"max_blob_bytes": "big"}`,
+		`{"max_guests": null}`,
 	} {
 		raw := `{"plans":[{"slug":"beta","display_name":"Beta","limits":` + limits + `}]}`
 		_, err := ParseCatalog([]byte(raw))

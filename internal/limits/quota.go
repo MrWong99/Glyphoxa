@@ -144,8 +144,8 @@ func BetaDefaults() Limits {
 }
 
 // ParseLimits reads a Plan's limits bag. An absent key takes def's value, 0
-// is unlimited, a negative or fractional known key is an error naming the
-// key, and unknown keys are ignored (ADR-0054).
+// is unlimited, a null, negative or fractional known key is an error naming
+// the key, and unknown keys are ignored (ADR-0054).
 func ParseLimits(raw json.RawMessage, def Limits) (Limits, error) {
 	out := def
 	raw = bytes.TrimSpace(raw)
@@ -162,6 +162,11 @@ func ParseLimits(raw json.RawMessage, def Limits) (Limits, error) {
 			continue
 		}
 		var f float64
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			// null would decode as 0 = unlimited: an empty catalog value must not
+			// silently lift a limit.
+			return Limits{}, fmt.Errorf("plan limits: %s must be a number, got null (omit the key for the default, 0 for unlimited)", r)
+		}
 		if err := json.Unmarshal(v, &f); err != nil {
 			return Limits{}, fmt.Errorf("plan limits: %s must be a number", r)
 		}

@@ -49,6 +49,7 @@ func TestParseLimits_RejectsNegativeAndFraction(t *testing.T) {
 		`{"max_nodes": -1}`,
 		`{"max_nodes": 1.5}`,
 		`{"max_nodes": "10"}`,
+		`{"max_nodes": null}`, // an empty YAML value: not silently unlimited
 		`[1]`,
 	} {
 		if _, err := limits.ParseLimits(json.RawMessage(raw), limits.BetaDefaults()); err == nil {
