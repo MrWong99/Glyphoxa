@@ -105,10 +105,9 @@ var wantByClass = map[limits.Class][]string{
 	},
 	// Import is for the two import mounts only, never a Connect procedure.
 	limits.ClassImport: nil,
-	// GetActiveCampaign is an unmarked read (audit.go unmarkedReads).
-	limits.ClassRead: {
-		"/glyphoxa.management.v1.CampaignService/GetActiveCampaign",
-	},
+	// No row is a plain read: a read is NO_SIDE_EFFECTS and LimitFor classes
+	// it read without a row (GetActiveCampaign, #752).
+	limits.ClassRead: nil,
 }
 
 func TestLimitTable_Pinned(t *testing.T) {
@@ -143,6 +142,9 @@ func TestLimitFor_UnlistedFallsClosed(t *testing.T) {
 	}
 	if got := auth.LimitFor("/x.Y/Unknown", connect.IdempotencyNoSideEffects).Class; got != limits.ClassRead {
 		t.Errorf("unlisted read: class %s, want read", got)
+	}
+	if got := auth.LimitFor("/glyphoxa.management.v1.CampaignService/GetActiveCampaign", connect.IdempotencyNoSideEffects).Class; got != limits.ClassRead {
+		t.Errorf("GetActiveCampaign: class %s, want read", got)
 	}
 	if got := auth.LimitFor("/glyphoxa.management.v1.CampaignService/SearchNodes", connect.IdempotencyNoSideEffects).Class; got != limits.ClassSearch {
 		t.Errorf("listed read: class %s, want search", got)

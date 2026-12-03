@@ -169,18 +169,16 @@ func TestEvaluate_DailyBucketOnlyOnMutations(t *testing.T) {
 			t.Fatalf("read %d denied: %v", i+1, v.Deny)
 		}
 	}
-	// An unmarked read (CSRF-checked but class read) is not a mutation.
-	unmarked := writeCheck
-	unmarked.Class = limits.ClassRead
-	for i := range 10 {
-		if v := w.policy.Evaluate(ctx, write(tokOp), unmarked); v.Deny != auth.DenyNone {
-			t.Fatalf("unmarked read %d denied: %v", i+1, v.Deny)
-		}
+	// Every CSRF-checked call is a mutation whatever its class: it is what the
+	// Audit Trail records, and the daily bucket bounds those rows (#752 retired
+	// the last unmarked read).
+	readClassed := writeCheck
+	readClassed.Class = limits.ClassRead
+	if v := w.policy.Evaluate(ctx, write(tokOp), readClassed); v.Deny != auth.DenyNone {
+		t.Fatalf("read-classed mutation denied: %v", v.Deny)
 	}
-	for i := range 2 {
-		if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyNone {
-			t.Fatalf("write %d denied: %v", i+1, v.Deny)
-		}
+	if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyNone {
+		t.Fatalf("write denied: %v", v.Deny)
 	}
 	if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyRateLimited {
 		t.Fatalf("write past the daily budget: %v, want DenyRateLimited", v.Deny)

@@ -55,9 +55,6 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.SessionServiceSearchTranscriptsProcedure:     {Class: limits.ClassSearch},
 	managementv1connect.SessionServiceSearchHighlightsProcedure:      {Class: limits.ClassSearch},
 
-	// ── read: an unmarked read (audit.go unmarkedReads) ────────────────────
-	managementv1connect.CampaignServiceGetActiveCampaignProcedure: {Class: limits.ClassRead},
-
 	// ── write: every other mutation ────────────────────────────────────────
 	managementv1connect.CampaignServiceCreateCampaignProcedure:              {Class: limits.ClassWrite, Quota: []limits.Resource{limits.MaxCampaigns}},
 	managementv1connect.CampaignServiceUpdateCampaignProcedure:              {Class: limits.ClassWrite},

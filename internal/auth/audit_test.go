@@ -239,9 +239,9 @@ func TestAudit_OAuthSignIns(t *testing.T) {
 	})
 }
 
-// GetActiveCampaign is a read the proto does not mark NO_SIDE_EFFECTS; it is
-// fetched on nearly every screen and must not flood the trail.
-func TestAudit_UnmarkedReadIsNotRecorded(t *testing.T) {
+// GetActiveCampaign is fetched on nearly every screen and must not flood the
+// trail; it is not recorded because the proto marks it NO_SIDE_EFFECTS (#752).
+func TestAudit_ReadIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	u := storage.User{ID: uuid.New(), DiscordUserID: "777", Name: "Ilse Brandt", Role: "operator"}
 	sink := &recordingSink{}
