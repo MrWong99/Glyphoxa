@@ -25,14 +25,31 @@ export function failedPreconditionMessage(error: unknown): string | null {
   return ce.code === Code.FailedPrecondition ? ce.rawMessage : null;
 }
 
-// errorMessage renders any thrown value as a display string: a ConnectError's
+// planLimitT is the active language's translator, kept current by the
+// I18nProvider, so a Plan Limit refusal reads in the GM's language on EVERY
+// surface that renders errorMessage — the creates, uploads, guest and
+// invitation surfaces that actually hit a limit — not only those in front of
+// a paid call. null (no provider mounted) shows the server's sentence.
+let planLimitT: TFunc | null = null;
+
+// setPlanLimitTranslator is called by the I18nProvider on every language
+// change; nothing else should call it.
+export function setPlanLimitTranslator(t: TFunc | null): void {
+  planLimitT = t;
+}
+
+// errorMessage renders any thrown value as a display string: a Plan Limit
+// refusal as its translated sentence (ADR-0069), any other ConnectError as its
 // rawMessage (the server's reason WITHOUT the "[failed_precondition] " wire
 // prefix — gRPC code slugs are internal vocabulary, not user copy), a plain
 // Error's message, anything else via String(). The one home for the
 // `instanceof Error` narrowing the mutation error handlers used to each
 // hand-roll.
 export function errorMessage(err: unknown): string {
-  if (err instanceof ConnectError) return err.rawMessage;
+  if (err instanceof ConnectError) {
+    const limit = planLimitT ? planLimitMessage(err, planLimitT) : null;
+    return limit ?? err.rawMessage;
+  }
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -56,7 +73,10 @@ export function errorReason(error: unknown): string {
 // message, so the server can reword without breaking this.
 export function isAllowanceExhausted(error: unknown): boolean {
   const ce = ConnectError.from(error);
-  return ce.code === Code.ResourceExhausted && errorReason(ce) === "allowance_exhausted";
+  return (
+    ce.code === Code.ResourceExhausted &&
+    errorReason(ce) === "allowance_exhausted"
+  );
 }
 
 // isRateLimited reports a Rate Limit refusal (ADR-0069): the caller sent too
@@ -64,7 +84,9 @@ export function isAllowanceExhausted(error: unknown): boolean {
 // says how long). Retrying at once only spends the bucket again.
 export function isRateLimited(error: unknown): boolean {
   const ce = ConnectError.from(error);
-  return ce.code === Code.ResourceExhausted && errorReason(ce) === "rate_limited";
+  return (
+    ce.code === Code.ResourceExhausted && errorReason(ce) === "rate_limited"
+  );
 }
 
 // FieldCapRefusal is a request refused at the RPC edge because one field broke
@@ -109,7 +131,11 @@ const PLAN_LIMIT_SUFFIX = {
 // refusal (ADR-0069): the Tenant already holds what its Plan allows.
 export function limitReached(error: unknown): string | null {
   const ce = ConnectError.from(error);
-  if (ce.code !== Code.ResourceExhausted || errorReason(ce) !== "plan_limit_reached") return null;
+  if (
+    ce.code !== Code.ResourceExhausted ||
+    errorReason(ce) !== "plan_limit_reached"
+  )
+    return null;
   return ce.metadata.get("Glyphoxa-Limit") ?? "";
 }
 
@@ -120,7 +146,9 @@ export function planLimitMessage(error: unknown, t: TFunc): string | null {
   const limit = limitReached(error);
   if (limit === null) return null;
   const suffix = PLAN_LIMIT_SUFFIX[limit as keyof typeof PLAN_LIMIT_SUFFIX];
-  return suffix ? t(`common.errPlanLimit.${suffix}`) : ConnectError.from(error).rawMessage;
+  return suffix
+    ? t(`common.errPlanLimit.${suffix}`)
+    : ConnectError.from(error).rawMessage;
 }
 
 // apiErrorMessage is errorMessage for the surfaces in front of a paid AI call:
@@ -136,7 +164,12 @@ export function apiErrorMessage(err: unknown, t: TFunc): string {
   const limit = planLimitMessage(err, t);
   if (limit !== null) return limit;
   const cap = fieldCapRefusal(err);
-  if (cap) return t(cap.reason === "field_too_long" ? "common.errFieldTooLong" : "common.errTooManyItems");
+  if (cap)
+    return t(
+      cap.reason === "field_too_long"
+        ? "common.errFieldTooLong"
+        : "common.errTooManyItems",
+    );
   return errorMessage(err);
 }
 
@@ -145,7 +178,10 @@ export function apiErrorMessage(err: unknown, t: TFunc): string {
 // spent for every Tenant on them, not just this one. Matched on the reason.
 export function isPlatformBudgetExhausted(error: unknown): boolean {
   const ce = ConnectError.from(error);
-  return ce.code === Code.ResourceExhausted && errorReason(ce) === "platform_budget_exhausted";
+  return (
+    ce.code === Code.ResourceExhausted &&
+    errorReason(ce) === "platform_budget_exhausted"
+  );
 }
 
 // isPaidCallsBusy reports the "too many AI requests of this Tenant are still
@@ -153,7 +189,9 @@ export function isPlatformBudgetExhausted(error: unknown): boolean {
 // moment. Matched on the reason.
 export function isPaidCallsBusy(error: unknown): boolean {
   const ce = ConnectError.from(error);
-  return ce.code === Code.ResourceExhausted && errorReason(ce) === "paid_calls_busy";
+  return (
+    ce.code === Code.ResourceExhausted && errorReason(ce) === "paid_calls_busy"
+  );
 }
 
 // isNotFound reports the server's CodeNotFound. The campaign surfaces use it as

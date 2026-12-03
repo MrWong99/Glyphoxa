@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { createRouterTransport, ConnectError, Code } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
 
@@ -13,6 +19,7 @@ import {
   type SetNodePortraitRequest,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
+import { loadCatalog } from "@/i18n";
 import { makeQueryClient } from "@/lib/queryClient";
 import { NodePortrait } from "./NodePortrait";
 
@@ -33,7 +40,9 @@ function bart(overrides: { hasPortrait?: boolean; gmPrivate?: boolean } = {}) {
   });
 }
 
-function mockTransport(opts: { failGenerate?: boolean } = {}) {
+function mockTransport(
+  opts: { failGenerate?: boolean; blobLimitReached?: boolean } = {},
+) {
   const setCalls: SetNodePortraitRequest[] = [];
   let generateCalls = 0;
   let clearCalls = 0;
@@ -56,6 +65,16 @@ function mockTransport(opts: { failGenerate?: boolean } = {}) {
         });
       },
       setNodePortrait: (req) => {
+        if (opts.blobLimitReached) {
+          throw new ConnectError(
+            "your plan allows 256 MiB of images and audio",
+            Code.ResourceExhausted,
+            {
+              "Glyphoxa-Error-Reason": "plan_limit_reached",
+              "Glyphoxa-Limit": "max_blob_bytes",
+            },
+          );
+        }
         setCalls.push(req);
         return create(SetNodePortraitResponseSchema, {
           node: bart({ hasPortrait: true }),
@@ -104,11 +123,15 @@ describe("NodePortrait", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use portrait" }));
     await waitFor(() => expect(t.setCalls).toHaveLength(1));
     expect(t.setCalls[0].nodeId).toBe("n1");
-    expect(Array.from(t.setCalls[0].imageBytes)).toEqual(Array.from(DRAFT_BYTES));
+    expect(Array.from(t.setCalls[0].imageBytes)).toEqual(
+      Array.from(DRAFT_BYTES),
+    );
     expect(t.setCalls[0].contentType).toBe("image/png");
     // The preview is gone once applied.
     await waitFor(() =>
-      expect(screen.queryByAltText("Generated portrait draft")).not.toBeInTheDocument(),
+      expect(
+        screen.queryByAltText("Generated portrait draft"),
+      ).not.toBeInTheDocument(),
     );
   });
 
@@ -119,7 +142,9 @@ describe("NodePortrait", () => {
     await screen.findByAltText("Generated portrait draft");
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
 
-    expect(screen.queryByAltText("Generated portrait draft")).not.toBeInTheDocument();
+    expect(
+      screen.queryByAltText("Generated portrait draft"),
+    ).not.toBeInTheDocument();
     expect(t.setCalls).toHaveLength(0);
     expect(t.generateCalls()).toBe(1);
   });
@@ -145,8 +170,33 @@ describe("NodePortrait", () => {
     });
 
     await waitFor(() => expect(t.setCalls).toHaveLength(1));
-    expect(Array.from(t.setCalls[0].imageBytes)).toEqual(Array.from(DRAFT_BYTES));
+    expect(Array.from(t.setCalls[0].imageBytes)).toEqual(
+      Array.from(DRAFT_BYTES),
+    );
     expect(t.setCalls[0].contentType).toBe("image/png");
+  });
+
+  it("names the refused Plan Limit in the GM's language (ADR-0069)", async () => {
+    localStorage.setItem("gx-lang", "de");
+    await loadCatalog("de");
+    try {
+      renderPortrait(bart(), mockTransport({ blobLimitReached: true }));
+      const file = new File([DRAFT_BYTES], "bart.png", { type: "image/png" });
+      Object.defineProperty(file, "arrayBuffer", {
+        value: async () => DRAFT_BYTES.buffer,
+      });
+      fireEvent.change(document.querySelector('input[type="file"]')!, {
+        target: { files: [file] },
+      });
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toContain(
+        "Der Speicher deines Plans für Bilder und Audio ist voll.",
+      );
+      expect(alert.textContent).not.toContain("your plan allows");
+    } finally {
+      localStorage.removeItem("gx-lang");
+    }
   });
 
   it("says so when the picked file cannot be read, and writes nothing", async () => {
@@ -170,7 +220,9 @@ describe("NodePortrait", () => {
     const t = renderPortrait(bart({ hasPortrait: true }));
 
     const img = screen.getByAltText("Portrait of Bart");
-    expect(img.getAttribute("src")).toContain("/api/v1/knowledge/nodes/n1/portrait");
+    expect(img.getAttribute("src")).toContain(
+      "/api/v1/knowledge/nodes/n1/portrait",
+    );
 
     // Removing asks first: a generated portrait cannot be brought back.
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
@@ -178,7 +230,9 @@ describe("NodePortrait", () => {
     expect(question).toHaveTextContent("Remove the portrait of “Bart”?");
     expect(t.clearCalls()).toBe(0);
 
-    fireEvent.click(within(question).getByRole("button", { name: "Remove portrait" }));
+    fireEvent.click(
+      within(question).getByRole("button", { name: "Remove portrait" }),
+    );
     await waitFor(() => expect(t.clearCalls()).toBe(1));
   });
 
@@ -187,7 +241,9 @@ describe("NodePortrait", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     const question = await screen.findByRole("alertdialog");
     fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+    );
     expect(t.clearCalls()).toBe(0);
     expect(screen.getByAltText("Portrait of Bart")).toBeInTheDocument();
   });
@@ -195,10 +251,14 @@ describe("NodePortrait", () => {
   it("offers a GM-only entry upload but not generation", () => {
     renderPortrait(bart({ gmPrivate: true }));
 
-    expect(screen.queryByRole("button", { name: "Generate portrait" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Generate portrait" }),
+    ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Upload" })).toBeInTheDocument();
     expect(
-      screen.getByText("GM-only entries can't seed a generated portrait — upload a picture instead."),
+      screen.getByText(
+        "GM-only entries can't seed a generated portrait — upload a picture instead.",
+      ),
     ).toBeInTheDocument();
   });
 });

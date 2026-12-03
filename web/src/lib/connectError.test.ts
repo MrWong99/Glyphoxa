@@ -10,6 +10,7 @@ import {
   isRateLimited,
   limitReached,
   planLimitMessage,
+  setPlanLimitTranslator,
 } from "./connectError";
 import type { MessageKey, TFunc } from "@/i18n";
 
@@ -191,5 +192,16 @@ describe("planLimitMessage", () => {
 
   it("is what apiErrorMessage shows", () => {
     expect(apiErrorMessage(planLimitRefusal("max_maps"), t)).toBe("«common.errPlanLimit.maps»");
+  });
+
+  it("is what errorMessage shows once the provider set a translator", () => {
+    expect(errorMessage(planLimitRefusal("max_maps"))).toBe("your plan allows 40 maps");
+    setPlanLimitTranslator(t);
+    try {
+      expect(errorMessage(planLimitRefusal("max_maps"))).toBe("«common.errPlanLimit.maps»");
+      expect(errorMessage(new ConnectError("other", Code.Internal))).toBe("other");
+    } finally {
+      setPlanLimitTranslator(null);
+    }
   });
 });
