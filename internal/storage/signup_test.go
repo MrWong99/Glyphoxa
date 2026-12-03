@@ -526,3 +526,42 @@ func TestProvisionSignup_YoungGetsFallbackPlan(t *testing.T) {
 	}
 	wantPlan(t, st, res, "all-inclusive", false)
 }
+
+func TestProvisionSignup_TrialBudgetDowngradesToFallback(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	g := youngGuards(false)
+	g.MaxTrialGrantsPerDay = 2
+	for i := range 2 {
+		res, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(i), g))
+		if err != nil {
+			t.Fatalf("founding %d: %v", i, err)
+		}
+		wantPlan(t, st, res, "all-inclusive", false)
+	}
+	res, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(9), g))
+	if err != nil {
+		t.Fatalf("founding past the trial budget: %v", err)
+	}
+	wantPlan(t, st, res, "byok-free", true)
+}
+
+// Without a fallback Plan, a founding that may not have a trial is refused
+// rather than granted one. A BYOK signup Plan is no trial at all, so it needs
+// no fallback.
+func TestProvisionSignup_NoFallbackMeansPaused(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	p := throttled(youngSnowflake(1), youngGuards(true))
+	p.Guards.FallbackPlanSlug = ""
+	_, err := st.ProvisionSignup(ctx, p)
+	wantPaused(t, err, "no_fallback")
+	assertNothingWritten(t, st, p)
+
+	p.PlanSlug = "byok-free"
+	res, err := st.ProvisionSignup(ctx, p)
+	if err != nil {
+		t.Fatalf("young founding on a BYOK signup Plan: %v", err)
+	}
+	wantPlan(t, st, res, "byok-free", false)
+}
