@@ -136,6 +136,9 @@ func TestGetSession_ArchivedScopeIsIdleNotInternal(t *testing.T) {
 	t.Parallel()
 	w := newSessionScopeWorld()
 	w.archiveB()
+	// B has a last Voice Session: serving the archived scope would leak it.
+	w.store.latestErr = nil
+	w.store.latest = storage.VoiceSession{ID: uuid.New(), CampaignID: w.b.ID, Status: storage.VoiceSessionEnded}
 	resp, err := w.client(t, &fakeSessionManager{}).GetSession(context.Background(), connect.NewRequest(&managementv1.GetSessionRequest{
 		CampaignId: w.b.ID.String(),
 	}))
