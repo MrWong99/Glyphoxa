@@ -356,12 +356,15 @@ func (s *Store) TenantMonthUsageUSD(ctx context.Context, tenantID uuid.UUID, fro
 }
 
 // PlatformMonthUsageUSD sums the Usage Ledger's estimated USD over days in
-// [from, to) for every Tenant that held a key_source='platform' subscription
-// at any point in that window — the deployment-wide figure the Platform Spend
-// Ceiling (#685) compares against. Overlap, not "active now": trial spend
-// stays counted after the Tenant moves to BYOK or cancels; counting a BYOK
-// day of such a Tenant too is the safe side. A month-wide scan, cached by the
-// caller (spend.Ceiling).
+// [from, to) that lie inside a key_source='platform' subscription of the row's
+// Tenant — the deployment-wide figure the Platform Spend Ceiling (#685)
+// compares against. A row counts by its own day, not by "the Tenant was on a
+// platform Plan sometime this month": trial spend stays counted after the
+// Tenant moves to BYOK or cancels, while its own-key days before joining or
+// after leaving are not. The ledger does not record the key source, so the
+// whole switch day counts (UTC days, both ends inclusive): the one over-count
+// left, on the safe side. A month-wide scan, cached by the caller
+// (spend.Ceiling).
 func (s *Store) PlatformMonthUsageUSD(ctx context.Context, from, to time.Time) (float64, error) {
 	var sum float64
 	err := s.db.QueryRow(ctx,
@@ -372,8 +375,8 @@ func (s *Store) PlatformMonthUsageUSD(ctx context.Context, from, to time.Time) (
 		          JOIN plan p ON p.id = ts.plan_id
 		         WHERE ts.tenant_id = ul.tenant_id
 		           AND p.key_source = 'platform'
-		           AND ts.started_at < $2
-		           AND COALESCE(ts.ended_at, 'infinity') >= $1)`,
+		           AND ul.day >= (ts.started_at AT TIME ZONE 'UTC')::date
+		           AND ul.day <= (COALESCE(ts.ended_at, 'infinity') AT TIME ZONE 'UTC')::date)`,
 		from, to).Scan(&sum)
 	if err != nil {
 		return 0, fmt.Errorf("storage: platform month usage: %w", err)
