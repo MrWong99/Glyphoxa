@@ -350,7 +350,7 @@ func buildConversation(d conversationDeps) (*orchestrator.Conversation, *Roster,
 		return nil, nil, nil, fmt.Errorf("wirenpc: build LLM provider: %w", err)
 	}
 	reg := tool.BuiltinRegistry(d.toolDeps)
-	engineFor := engineFactory(provider, reg, d.language, stageMetrics, llmProviderLabel(d.llmProviderID), retryPolicy)
+	engineFor := cycleEngineFactory(d, provider, reg, stageMetrics, retryPolicy)
 
 	// Assemble the initial roster: each AddNPC registers the NPC's routing Agent
 	// in the Matcher and its Replier (over a per-NPC engine carrying that NPC's
@@ -477,9 +477,11 @@ func buildSTT(d conversationDeps, stageMetrics observe.StageRecorder, retryPolic
 // the adapter). language selects the dice gate's keyword set (#226). provName is
 // the ACTUAL LLM provider (#272): it labels the per-round LLM spans (A3) AND keys
 // the spend price lookup, so a non-Groq adapter is not mispriced as groq.
-func engineFactory(provider llm.Provider, reg *tool.Registry, language string, stageMetrics observe.StageRecorder, provName observe.Provider, retryPolicy retry.Policy) func(npcSpec) agent.Engine {
+// extra are appended after the defaults: the live cycle passes
+// [agenttool.WithReplyCompleteMark] when [Config.ReplyCompleteMark] is on (#687).
+func engineFactory(provider llm.Provider, reg *tool.Registry, language string, stageMetrics observe.StageRecorder, provName observe.Provider, retryPolicy retry.Policy, extra ...agenttool.EngineOption) func(npcSpec) agent.Engine {
 	return func(spec npcSpec) agent.Engine {
-		return agenttool.NewEngine(provider, tool.NewGrantSet(reg, spec.grants...), spec.agentID, spec.model, 0, 0,
+		opts := []agenttool.EngineOption{
 			// The per-round LLM spans (A3) and the spend price lookup are labelled with
 			// the actual provider (#272). The no-op recorder keeps the keyless path
 			// silent; the live binary / benchmark inject a real one.
@@ -491,8 +493,24 @@ func engineFactory(provider llm.Provider, reg *tool.Registry, language string, s
 			// Bounded transient-error retry around the LLM start call (#124, ADR-0044):
 			// the same shared policy the STT/TTS stages carry, so one 429/5xx rides
 			// through inside the per-turn deadline.
-			agenttool.WithRetry(retryPolicy))
+			agenttool.WithRetry(retryPolicy),
+		}
+		return agenttool.NewEngine(provider, tool.NewGrantSet(reg, spec.grants...), spec.agentID, spec.model, 0, 0,
+			append(opts, extra...)...)
 	}
+}
+
+// cycleEngineFactory is [engineFactory] as one live cycle configures it from its
+// conversation deps: the Campaign Language, the session's provider label, and the
+// reply_complete mark (#687, ADR-0028 amendment 2026-12-03) when
+// d.replyCompleteMark is on — a proposal round that spoke the whole answer then
+// ends the Turn instead of generating a second one.
+func cycleEngineFactory(d conversationDeps, provider llm.Provider, reg *tool.Registry, stageMetrics observe.StageRecorder, retryPolicy retry.Policy) func(npcSpec) agent.Engine {
+	var extra []agenttool.EngineOption
+	if d.replyCompleteMark {
+		extra = append(extra, agenttool.WithReplyCompleteMark())
+	}
+	return engineFactory(provider, reg, d.language, stageMetrics, llmProviderLabel(d.llmProviderID), retryPolicy, extra...)
 }
 
 // buildStreamManager returns the streaming-STT manager when streaming is enabled
