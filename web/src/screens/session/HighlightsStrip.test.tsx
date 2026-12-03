@@ -32,6 +32,7 @@ type HighlightInit = MessageInitShape<typeof HighlightSchema>;
 function candidate(over: HighlightInit = {}): Highlight {
   return create(HighlightSchema, {
     id: "h1",
+    campaignId: "camp-1",
     voiceSessionId: "vs1",
     status: "candidate",
     startsAt: timestampFromDate(new Date("2026-07-11T20:15:30Z")),
@@ -141,7 +142,8 @@ describe("HighlightsStrip (#309)", () => {
     expect(screen.getByText(/Dramatic reveal/i)).toBeInTheDocument();
     const audio = document.querySelector("audio");
     expect(audio).not.toBeNull();
-    expect(audio).toHaveAttribute("src", "/api/v1/highlights/h1/clip");
+    // It names the highlight's campaign: the byte route resolves it there (#692).
+    expect(audio).toHaveAttribute("src", "/api/v1/highlights/h1/clip?campaign=camp-1");
     expect(audio).toHaveAttribute("controls");
     expect(audio).toHaveAttribute("preload", "none");
   });
@@ -228,8 +230,17 @@ describe("HighlightsStrip (#309)", () => {
     await screen.findByText(/^Kept$/);
     const images = document.querySelectorAll("img");
     expect(images).toHaveLength(1);
-    expect(images[0]).toHaveAttribute("src", "/api/v1/highlights/h2/image");
+    expect(images[0]).toHaveAttribute("src", "/api/v1/highlights/h2/image?campaign=camp-1");
     expect(images[0]).toHaveAttribute("alt", "Dramatic reveal — party fell silent.");
+  });
+
+  it("serves a generated sound through its campaign's blob path (#692)", async () => {
+    renderStrip([promoted({ id: "h2", soundKind: "ambience", soundContentType: "audio/mpeg" })]);
+    await screen.findByText(/^Kept$/);
+    expect(document.querySelector("audio.gx-highlight__sound")).toHaveAttribute(
+      "src",
+      "/api/v1/highlights/h2/sound?campaign=camp-1",
+    );
   });
 
   it("recording ON and nothing kept: the empty state says nothing reached the bar", async () => {
