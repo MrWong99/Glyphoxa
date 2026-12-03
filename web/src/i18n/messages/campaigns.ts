@@ -105,6 +105,8 @@ export const en = {
   "campaigns.archiveTitle": "Archive “{name}”?",
   "campaigns.archiveActiveDesc":
     "This is the campaign you are working in. Archiving hides it from the campaign switcher and from Discord; nothing is deleted, and you can unarchive it at any time.",
+  "campaigns.archiveDefaultDesc":
+    "This is your active campaign — the one Discord and the web start page open. Archiving hides it from the campaign switcher and from Discord; nothing is deleted, and you can unarchive it at any time.",
   "campaigns.nextActive": "“{name}” becomes the active campaign.",
   "campaigns.nextActiveNone":
     "It is your only campaign that is not archived, so no campaign will be active afterwards.",
@@ -229,6 +231,8 @@ export const de: Record<keyof typeof en, string> = {
   "campaigns.archiveTitle": "„{name}“ archivieren?",
   "campaigns.archiveActiveDesc":
     "Das ist die Kampagne, in der du gerade arbeitest. Archivieren blendet sie in der Kampagnen-Auswahl und in Discord aus; nichts wird gelöscht, und du kannst sie jederzeit wiederherstellen.",
+  "campaigns.archiveDefaultDesc":
+    "Das ist deine aktive Kampagne — die, die Discord und die Startseite öffnen. Archivieren blendet sie in der Kampagnen-Auswahl und in Discord aus; nichts wird gelöscht, und du kannst sie jederzeit wiederherstellen.",
   "campaigns.nextActive": "„{name}“ wird zur aktiven Kampagne.",
   "campaigns.nextActiveNone":
     "Sie ist deine einzige nicht archivierte Kampagne — danach ist keine Kampagne aktiv.",

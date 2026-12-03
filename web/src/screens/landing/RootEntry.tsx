@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 
 import { AuthService, AdmissionMode } from "@gen/glyphoxa/management/v1/management_pb";
 import { useI18n } from "@/i18n";
-import { workspaceSlug } from "@/app/workspace";
+import { OWN_WORKSPACE_SLUG } from "@/app/workspace";
 import { consumeReturnTo } from "@/lib/returnTo";
 import { Landing } from "./Landing";
 
@@ -43,10 +43,10 @@ export function RootEntry() {
   const { data, status } = useQuery(AuthService.method.getCurrentUser, {}, { retry: false });
   const admission = useQuery(AuthService.method.getAdmissionMode, {}, { retry: false });
   const signedIn = status === "success" && Boolean(data?.user);
-  // The slug of the Workspace the session acts as (ADR-0065): the user's own,
-  // or the Campaign they are a guest of. Landing on the other one would read
-  // as a request to switch.
-  const landingSlug = workspaceSlug(data);
+  // A session acting as a Campaign Guest (ADR-0065) lands in that Campaign,
+  // at its own URL (#692); landing anywhere else would read as a request to
+  // switch.
+  const guestCampaign = data?.guest?.campaignId;
   const open = admission.data?.admissionMode === AdmissionMode.OPEN;
 
   const [graceOver, setGraceOver] = useState(false);
@@ -58,21 +58,26 @@ export function RootEntry() {
   useEffect(() => {
     if (signedIn) {
       // A sign-in that follows a lapsed session goes back to where the
-      // operator was (parked by the AuthGate; same-origin /t/… paths only).
+      // operator was (parked by the AuthGate; same-origin in-app paths only).
       const back = consumeReturnTo();
       if (back) {
         void navigate({ href: back, replace: true });
         return;
       }
-      // The tenant index decides where the app opens (the campaign's Overview,
-      // ADR-0063 amendment) — one place owns that, not this component.
+      if (guestCampaign) {
+        void navigate({ to: "/c/$campaignId", params: { campaignId: guestCampaign }, replace: true });
+        return;
+      }
+      // The own Workspace's entry decides where the app opens (the Active
+      // Campaign's Overview, ADR-0063 amendment) — one place owns that, not
+      // this component.
       void navigate({
         to: "/t/$tenantSlug",
-        params: { tenantSlug: landingSlug },
+        params: { tenantSlug: OWN_WORKSPACE_SLUG },
         replace: true,
       });
     }
-  }, [signedIn, landingSlug, navigate]);
+  }, [signedIn, guestCampaign, navigate]);
 
   if ((status === "pending" && !graceOver) || signedIn) {
     return <div className="gx-auth-boot" aria-busy="true" aria-label={t("common.loading")} />;

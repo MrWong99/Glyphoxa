@@ -162,6 +162,13 @@ a.gx-campaign-switcher__item {
   opacity: 0.6;
   cursor: progress;
 }
+/* The campaign the Tenant's Voice Session runs in (#692): the dot sits
+   before the check, pushed right with it. */
+.gx-campaign-switcher__row-live {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+}
 .gx-campaign-switcher__item-meta {
   display: flex;
   flex-direction: column;

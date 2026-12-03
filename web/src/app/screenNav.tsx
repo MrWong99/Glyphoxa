@@ -17,9 +17,10 @@ import { DEFAULT_CAMPAIGN_VIEW, type CampaignView } from "@/screens/campaign/vie
 //   - a screen test needs no router and no router mock — outside a provider
 //     the hook answers with an inert default (empty search, no-op moves), and
 //     a test that wants to observe navigation mounts MemoryScreenNav;
-//   - the URL shape stays one file's business. The Active Campaign is ambient
-//     today (ADR-0039); if the campaign id ever moves onto the path (#692),
-//     the screens do not change.
+//   - the URL shape stays one file's business. The campaign moved onto the
+//     path (/c/:campaignId, #692) without a screen changing: a screen that
+//     needs the campaign reads `campaignId`, and opening another one is
+//     goCampaign — a navigation like any other.
 //
 // This module is deliberately router-free. The router-bound provider lives in
 // ./RouterScreenNav.tsx.
@@ -56,7 +57,7 @@ export const SCREEN_SEARCH_KEYS = [
 ] as const satisfies readonly (keyof ScreenSearch)[];
 
 /**
- * The top-level screens under /t/:tenantSlug/. `admin` exists only for a
+ * The top-level screens under /c/:campaignId/ (#692). `admin` exists only for a
  * Platform Admin (ADR-0065): app/destinations.ts marks it, and the route
  * renders the not-found page for everyone else.
  */
@@ -64,6 +65,8 @@ export const SCREENS = ["campaign", "session", "campaigns", "configuration", "ad
 export type ScreenName = (typeof SCREENS)[number];
 
 export type ScreenNav = {
+  /** The campaign the URL is about (/c/:campaignId); undefined on the entry tree. */
+  campaignId?: string;
   /** The screen the URL is on, when it is one of ours. */
   screen?: ScreenName;
   /** The Campaign sub-view the URL is on (only under the campaign screen). */
@@ -83,9 +86,17 @@ export type ScreenNav = {
   /** Goes to a Campaign sub-view. */
   goCampaignView: (view: CampaignView, search?: ScreenSearch) => void;
   /**
+   * Opens another campaign (#692). Without a screen it keeps the current
+   * screen and view; with one it opens that screen's default (`campaign`: its
+   * Overview). The search is always dropped: a selection names a row of ONE
+   * campaign (ADR-0063). `discarded`: the GM already agreed to drop unsaved
+   * edits (useCampaignSwitch asked), so the route guard does not ask again.
+   */
+  goCampaign: (campaignId: string, screen?: ScreenName, opts?: { discarded?: boolean }) => void;
+  /**
    * Opens another Workspace (ADR-0065): a Campaign the user is a Campaign Guest
    * of, by its id, or — with null — their own. It is a navigation like the
-   * others (the Workspace is named by the path, app/workspace.ts), so unsaved
+   * others (the Workspace follows the campaign the path names), so unsaved
    * edits are asked about first; the WorkspaceGate then switches the session
    * and drops everything cached for the Workspace being left.
    */
@@ -97,6 +108,7 @@ const NOOP_NAV: ScreenNav = {
   setSearch: () => {},
   goScreen: () => {},
   goCampaignView: () => {},
+  goCampaign: () => {},
   goWorkspace: () => {},
 };
 
@@ -141,7 +153,12 @@ export function compactSearch(search: ScreenSearch): ScreenSearch {
   return out;
 }
 
-export type ScreenLocation = { screen?: ScreenName; view?: CampaignView; search: ScreenSearch };
+export type ScreenLocation = {
+  campaignId?: string;
+  screen?: ScreenName;
+  view?: CampaignView;
+  search: ScreenSearch;
+};
 
 /**
  * An in-memory ScreenNav: the stand-in for the route layer in tests (and
@@ -168,6 +185,7 @@ export function MemoryScreenNav({
   children: ReactNode | ((location: ScreenLocation) => ReactNode);
 }) {
   const [location, setLocation] = useState<ScreenLocation>(() => ({
+    campaignId: initial?.campaignId,
     screen: initial?.screen,
     view: initial?.view,
     search: compactSearch(initial?.search ?? {}),
@@ -183,6 +201,7 @@ export function MemoryScreenNav({
 
   const nav = useMemo<ScreenNav>(
     () => ({
+      campaignId: location.campaignId,
       screen: location.screen,
       view: location.view,
       search: location.search,
@@ -194,6 +213,7 @@ export function MemoryScreenNav({
       goScreen: (screen, search) =>
         move(
           {
+            campaignId: location.campaignId,
             screen,
             // The router lands a bare /campaign on its default view.
             view: screen === "campaign" ? DEFAULT_CAMPAIGN_VIEW : undefined,
@@ -202,7 +222,13 @@ export function MemoryScreenNav({
           false,
         ),
       goCampaignView: (view, search) =>
-        move({ screen: "campaign", view, search: compactSearch(search ?? {}) }, false),
+        move({ campaignId: location.campaignId, screen: "campaign", view, search: compactSearch(search ?? {}) }, false),
+      goCampaign: (campaignId, screen) => {
+        const next = screen ?? location.screen ?? "campaign";
+        const view =
+          next !== "campaign" ? undefined : screen === undefined ? (location.view ?? DEFAULT_CAMPAIGN_VIEW) : DEFAULT_CAMPAIGN_VIEW;
+        move({ campaignId, screen: next, view, search: {} }, false);
+      },
       goWorkspace: (guestCampaignId) => onWorkspace?.(guestCampaignId),
     }),
     [location, move, onWorkspace],

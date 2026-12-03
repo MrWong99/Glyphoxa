@@ -67,12 +67,15 @@ func TestDeepLinkFallsBackToIndex(t *testing.T) {
 	base, stop := newServer(t)
 	defer stop()
 
-	status, body := get(t, base+"/t/foo/configuration")
-	if status != http.StatusOK {
-		t.Fatalf("deep link: status = %d, want 200", status)
-	}
-	if !strings.Contains(body, `<div id="root">`) {
-		t.Errorf("deep link did not fall back to index.html; got:\n%s", body)
+	// The /t/ entry tree and a campaign's /c/ screens (#692) alike.
+	for _, path := range []string{"/t/foo/configuration", "/c/5b3f7c1e-0000-4000-8000-000000000001/campaign/overview"} {
+		status, body := get(t, base+path)
+		if status != http.StatusOK {
+			t.Fatalf("deep link %s: status = %d, want 200", path, status)
+		}
+		if !strings.Contains(body, `<div id="root">`) {
+			t.Errorf("deep link %s did not fall back to index.html; got:\n%s", path, body)
+		}
 	}
 }
 

@@ -1,3 +1,4 @@
+import type { Transport } from "@connectrpc/connect";
 import { createConnectQueryKey } from "@connectrpc/connect-query";
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -19,9 +20,11 @@ import { invalidateMethodQueries } from "@/lib/queryClient";
  * "not in this campaign". The mutation's own response closes the gap; the
  * refetch then confirms it.
  */
-export function writeNodeToList(queryClient: QueryClient, node: Node): void {
+export function writeNodeToList(queryClient: QueryClient, node: Node, transport?: Transport): void {
   queryClient.setQueriesData<ListNodesResponse>(
-    { queryKey: createConnectQueryKey({ schema: CampaignService.method.listNodes, cardinality: "finite" }) },
+    // The transport names the Campaign Scope the entry was saved in (#692):
+    // every campaign's list has its own entry, and only that one gets the row.
+    { queryKey: createConnectQueryKey({ schema: CampaignService.method.listNodes, cardinality: "finite", transport }) },
     (cached) => {
       if (!cached) return cached;
       const at = cached.nodes.findIndex((n) => n.id === node.id);

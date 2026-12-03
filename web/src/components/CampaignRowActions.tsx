@@ -29,7 +29,7 @@ export function CampaignRowActions({
 }: {
   campaign: Campaign;
   lifecycle: CampaignLifecycle;
-  /** This is the Active Campaign: archiving it asks first. */
+  /** Archiving it asks first (the Active Campaign, or the campaign this tab is on). */
   isActive?: boolean;
 }) {
   const { t } = useI18n();

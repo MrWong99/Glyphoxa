@@ -49,6 +49,8 @@ type Opts = {
   empty?: boolean;
   transcriptsFail?: boolean;
   live?: boolean;
+  /** A Voice Session runs in another campaign of the Tenant (#692). */
+  liveElsewhere?: string;
   noCampaign?: boolean;
   /** Mount the palette for a Platform Admin (ADR-0065). */
   platformAdmin?: boolean;
@@ -117,6 +119,7 @@ function backend(opts: Opts = {}) {
       getSession: () =>
         create(GetSessionResponseSchema, {
           active: opts.live ?? false,
+          liveCampaignId: opts.live ? "c1" : (opts.liveElsewhere ?? ""),
           session: opts.live ? create(VoiceSessionSchema, { id: "s1" }) : undefined,
         }),
       searchTranscripts: (req) => {
@@ -383,8 +386,8 @@ describe("CommandPalette navigation layer", () => {
     expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
     await waitFor(() => expect(state.calls).toContain("setActive:c2"));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Now working in Tides over Saltmarsh"));
-    // The GM stays on the page they were on; the screen follows the campaign.
-    expect(moves).toEqual([]);
+    // The GM stays on the page they were on, now in that campaign (#692).
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "c2", screen: "configuration", search: {} }]));
   });
 
   it("asks before a campaign switch discards unsaved edits", async () => {
@@ -422,7 +425,14 @@ describe("CommandPalette navigation layer", () => {
     const { moves } = renderPalette({ live: true });
     openPalette();
     fireEvent.click(await palette().findByRole("option", { name: "Go to live session" }));
-    expect(moves).toEqual([{ screen: "session", view: undefined, search: {} }]);
+    expect(moves).toEqual([{ campaignId: "c1", screen: "session", view: undefined, search: {} }]);
+  });
+
+  it("goes to a session live in another campaign: its own Session screen (#692)", async () => {
+    const { moves } = renderPalette({ liveElsewhere: "c2" });
+    openPalette();
+    fireEvent.click(await palette().findByRole("option", { name: "Go to live session" }));
+    expect(moves).toEqual([{ campaignId: "c2", screen: "session", view: undefined, search: {} }]);
   });
 
   it("creates a campaign from the 'New campaign' action and lands on its Overview", async () => {
@@ -441,26 +451,25 @@ describe("CommandPalette navigation layer", () => {
     await waitFor(() => expect(state.created).toEqual(["Curse of the Crimson Throne"]));
     await waitFor(() => expect(state.calls).toContain("setActive:c-new"));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "New campaign" })).not.toBeInTheDocument());
-    expect(toast.success).toHaveBeenCalledWith("Now working in Curse of the Crimson Throne");
-    expect(moves).toEqual([{ screen: "campaign", view: "overview", search: {} }]);
+    expect(toast.success).toHaveBeenCalledWith("Created Curse of the Crimson Throne — your Butler is ready");
+    expect(moves).toEqual([{ campaignId: "c-new", screen: "campaign", view: "overview", search: {} }]);
   });
 
-  it("does not pretend a campaign created mid-session is active: it says the switch is pending and stays", async () => {
+  it("opens a campaign created mid-session like any other: no deferred copy (#692)", async () => {
     const { state, moves, queryClient } = renderPalette({ live: true });
     openPalette();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     fireEvent.click(palette().getByRole("option", { name: "New campaign" }));
 
     const dialog = await screen.findByRole("dialog", { name: "New campaign" });
-    // The dialog already says so before anything is created.
-    await waitFor(() => expect(dialog).toHaveTextContent(/a voice session is live/i));
+    expect(dialog).not.toHaveTextContent(/a voice session is live/i);
     fireEvent.change(within(dialog).getByRole("textbox", { name: /name/i }), { target: { value: "One-shot" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create campaign" }));
 
     await waitFor(() => expect(state.created).toEqual(["One-shot"]));
-    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("One-shot")));
-    expect(toast.success).not.toHaveBeenCalled();
-    expect(moves).toEqual([]);
+    await waitFor(() => expect(moves.map((m) => m.campaignId)).toEqual(["c-new"]));
+    expect(toast.success).toHaveBeenCalledWith("Created One-shot — your Butler is ready");
+    expect(toast.info).not.toHaveBeenCalled();
   });
 
   it("asks before 'New campaign' would discard unsaved edits, and cancelling changes nothing", async () => {

@@ -19,6 +19,7 @@ import { formatClock } from "./useSessionEvents";
 import { formatDay } from "./sessionFormat";
 import { HighlightSoundMenu } from "./HighlightSoundMenu";
 import { useHighlights } from "./useHighlights";
+import { highlightMediaURL } from "./highlightMedia";
 import { errorMessage } from "@/lib/connectError";
 
 // clipClock renders a Highlight bound (starts_at/ends_at) as an "HH:MM:SS" clock,
@@ -239,12 +240,12 @@ export function HighlightsStrip({
               controls
               preload="none"
               aria-label={clipLabel}
-              src={`/api/v1/highlights/${h.id}/clip`}
+              src={highlightMediaURL(h, "clip")}
             />
             {h.imageContentType !== "" && (
               <img
                 className="gx-highlight__image"
-                src={`/api/v1/highlights/${h.id}/image`}
+                src={highlightMediaURL(h, "image")}
                 alt={reason}
                 loading="lazy"
               />
@@ -259,7 +260,7 @@ export function HighlightsStrip({
                 controls
                 preload="none"
                 aria-label={t("session.soundClipLabel")}
-                src={`/api/v1/highlights/${h.id}/sound`}
+                src={highlightMediaURL(h, "sound")}
               />
             )}
             {h.soundKind !== "" && h.soundContentType === "" && (

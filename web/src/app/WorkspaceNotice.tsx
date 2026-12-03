@@ -7,7 +7,6 @@ import { LogOut } from "lucide-react";
 
 import { AuthService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { CurrentUser } from "@/app/currentUser";
-import { OWN_WORKSPACE_SLUG, guestWorkspaceSlug } from "@/app/workspace";
 import { SET_UP_OWN_TABLE_HREF, canSetUpOwnTable } from "@/components/GuestWorkspaceSwitcher";
 import { Button } from "@/components/ui/Button";
 import { Card, CardBody } from "@/components/ui/Card";
@@ -68,7 +67,8 @@ export function WorkspaceExits({
 }: {
   user: CurrentUser;
   except: string;
-  onOpen: (tenantSlug: string) => void;
+  /** Opens a guest Campaign by its id, or — with null — the own Workspace. */
+  onOpen: (guestCampaignId: string | null) => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -88,7 +88,7 @@ export function WorkspaceExits({
         <ul className="gx-workspace-notice__list" aria-label={t("access.exitsLabel")}>
           {user.hasOwnTenant && except !== "" && (
             <li>
-              <Button variant="secondary" size="sm" onClick={() => onOpen(OWN_WORKSPACE_SLUG)}>
+              <Button variant="secondary" size="sm" onClick={() => onOpen(null)}>
                 {t("access.myWorkspace")}
               </Button>
             </li>
@@ -103,7 +103,7 @@ export function WorkspaceExits({
           )}
           {shared.map((w) => (
             <li key={w.campaignId}>
-              <Button variant="secondary" size="sm" onClick={() => onOpen(guestWorkspaceSlug(w.campaignId))}>
+              <Button variant="secondary" size="sm" onClick={() => onOpen(w.campaignId)}>
                 {t("access.sharedCampaign", { campaign: w.campaignName, tenant: w.tenantName })}
               </Button>
             </li>

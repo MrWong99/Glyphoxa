@@ -7,7 +7,7 @@
 //
 // The value is treated as hostile on the way OUT of storage (anything on the
 // origin can write sessionStorage): only a same-origin path inside the app
-// shell (/t/…) is ever returned, so this cannot be turned into an open
+// shell (/c/… or the /t/… entry, #692) is ever returned, so this cannot be turned into an open
 // redirect, and a stale entry expires instead of teleporting a later visit.
 
 const KEY = "gx-return-to";
@@ -15,7 +15,7 @@ const MAX_AGE_MS = 15 * 60 * 1000;
 
 /**
  * safeReturnPath reduces an arbitrary string to a same-origin, in-app path
- * ("/t/…", with its query and hash), or null when it is anything else — an
+ * ("/c/…" or "/t/…", with its query and hash), or null when it is anything else — an
  * absolute or protocol-relative URL, a backslash trick, a path outside the
  * shell.
  */
@@ -29,7 +29,8 @@ export function safeReturnPath(raw: unknown): string | null {
   } catch {
     return null;
   }
-  if (url.origin !== window.location.origin || !url.pathname.startsWith("/t/")) return null;
+  const inShell = url.pathname.startsWith("/c/") || url.pathname.startsWith("/t/");
+  if (url.origin !== window.location.origin || !inShell) return null;
   return url.pathname + url.search + url.hash;
 }
 

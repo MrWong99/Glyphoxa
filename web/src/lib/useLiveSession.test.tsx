@@ -61,7 +61,42 @@ function Probe() {
   );
 }
 
+function ScopeProbe() {
+  const { live, liveAnywhere, liveCampaignId, session } = useLiveSession();
+  return <p data-testid="scope">{`${live}|${liveAnywhere}|${liveCampaignId || "-"}|${session?.id ?? "-"}`}</p>;
+}
+
+function scopedBackend(answer: { active: boolean; liveCampaignId: string }) {
+  return createRouterTransport(({ service }) => {
+    service(SessionService, {
+      getSession: () =>
+        create(GetSessionResponseSchema, {
+          ...answer,
+          session: create(VoiceSessionSchema, { id: "s1", startedAt: timestampFromDate(new Date()) }),
+        }),
+    });
+  });
+}
+
 describe("useLiveSession", () => {
+  it("live here: live and liveAnywhere", async () => {
+    render(
+      <Providers transport={scopedBackend({ active: true, liveCampaignId: "camp-a" })} queryClient={makeQueryClient()}>
+        <ScopeProbe />
+      </Providers>,
+    );
+    await waitFor(() => expect(screen.getByTestId("scope")).toHaveTextContent("true|true|camp-a|s1"));
+  });
+
+  it("live in another campaign of the Tenant (#692): not live here, but live anywhere, and no session row", async () => {
+    render(
+      <Providers transport={scopedBackend({ active: false, liveCampaignId: "camp-a" })} queryClient={makeQueryClient()}>
+        <ScopeProbe />
+      </Providers>,
+    );
+    await waitFor(() => expect(screen.getByTestId("scope")).toHaveTextContent("false|true|camp-a|-"));
+  });
+
   it("reports a running Voice Session with its start instant", async () => {
     const h = backend(true);
     render(
@@ -89,6 +124,11 @@ describe("useLiveSession", () => {
   it("polls briskly while live and slowly while idle", () => {
     expect(liveSessionRefetchInterval({ state: { data: { active: true } } })).toBe(LIVE_SESSION_REFETCH_MS);
     expect(liveSessionRefetchInterval({ state: { data: { active: false } } })).toBe(IDLE_SESSION_REFETCH_MS);
+    // Live in ANOTHER campaign of the Tenant (#692): the Tenant-wide cues must
+    // drop just as fast when it ends.
+    expect(
+      liveSessionRefetchInterval({ state: { data: { active: false, liveCampaignId: "camp-a" } } }),
+    ).toBe(LIVE_SESSION_REFETCH_MS);
     // Before the first answer it is the idle cadence — never "off".
     expect(liveSessionRefetchInterval({ state: {} })).toBe(IDLE_SESSION_REFETCH_MS);
     expect(LIVE_SESSION_REFETCH_MS).toBe(5_000);

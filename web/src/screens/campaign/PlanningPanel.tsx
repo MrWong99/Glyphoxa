@@ -122,11 +122,12 @@ function toolLabel(t: TFunc, toolName: string): string {
 
 // setupChatModelHref is the Setup screen's Planning chat model card, for the
 // footer's "Change" link: a real link (it can open in a new tab), built from
-// the tenant prefix of the current URL — every app route lives under
-// /t/<slug>/. The screen-nav seam has no anchors.
+// the prefix of the current URL — every app route lives under /c/<campaign>/
+// (#692), or /t/<slug>/ on the campaign-less entry tree. The screen-nav seam
+// has no anchors.
 function setupChatModelHref(): string {
-  const tenantPrefix = /^\/t\/[^/]+/.exec(window.location.pathname)?.[0] ?? "";
-  return `${tenantPrefix}/configuration#${CHAT_MODEL_ANCHOR}`;
+  const prefix = /^\/[ct]\/[^/]+/.exec(window.location.pathname)?.[0] ?? "";
+  return `${prefix}/configuration#${CHAT_MODEL_ANCHOR}`;
 }
 
 // ── Starters ────────────────────────────────────────────────────────────────

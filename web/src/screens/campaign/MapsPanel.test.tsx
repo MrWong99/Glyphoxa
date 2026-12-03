@@ -7,11 +7,13 @@ import { toast, Toaster } from "sonner";
 
 import {
   CampaignService,
+  CampaignSchema,
   CreateMapResponseSchema,
   CreatePinResponseSchema,
   DeleteMapResponseSchema,
   DeletePinResponseSchema,
   GenerateMapImageResponseSchema,
+  GetActiveCampaignResponseSchema,
   GetMapViewResponseSchema,
   ListMapsResponseSchema,
   ListNodesResponseSchema,
@@ -21,6 +23,7 @@ import {
   UpdateMapResponseSchema,
   UpdatePinResponseSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignScope } from "@/app/CampaignScope";
 import { Providers } from "@/app/Providers";
 import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
 import { makeQueryClient } from "@/lib/queryClient";
@@ -130,6 +133,9 @@ function world(init: { maps?: MapRow[]; pins?: PinRow[]; nodes?: NodeRow[] } = {
 
   const transport = createRouterTransport(({ service }) => {
     service(CampaignService, {
+      // The Campaign Scope's probe: any named campaign exists.
+      getActiveCampaign: (req) =>
+        create(GetActiveCampaignResponseSchema, { campaign: create(CampaignSchema, { id: req.campaignId }) }),
       listMaps: () => create(ListMapsResponseSchema, { maps }),
       listNodes: () => create(ListNodesResponseSchema, { nodes }),
       getMapView: (req) => {
@@ -1294,6 +1300,20 @@ describe("MapsPanel map settings", () => {
     fireEvent.change(screen.getByLabelText("New image file"), { target: { files: [huge] } });
     expect(await screen.findByRole("alert")).toHaveTextContent("That image is larger than 32 MB");
     expect(w.calls.replaceMapImage).not.toHaveBeenCalled();
+  });
+
+  it("names the tab's campaign on the image URL: the map message carries none (#692)", async () => {
+    const w = world();
+    render(
+      <Providers transport={w.transport} queryClient={makeQueryClient()}>
+        <CampaignScope campaignId="camp-1">
+          <MapsPanel />
+        </CampaignScope>
+      </Providers>,
+    );
+    const surface = await theSurface();
+    await waitFor(() => expect(surface.querySelector("img")).not.toBeNull());
+    expect(surface.querySelector("img")?.getAttribute("src")).toMatch(/&campaign=camp-1$/);
   });
 
   it("an imported map without an image offers the upload as its primary action (#695)", async () => {

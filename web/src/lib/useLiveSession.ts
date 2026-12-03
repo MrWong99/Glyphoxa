@@ -33,16 +33,30 @@ export const LIVE_SESSION_REFETCH_MS = 5_000;
 export const IDLE_SESSION_REFETCH_MS = 30_000;
 
 /** The refetchInterval policy, exported so the cadence is pinned by a test. */
-export function liveSessionRefetchInterval(query: { state: { data?: { active?: boolean } } }): number {
-  return query.state.data?.active ? LIVE_SESSION_REFETCH_MS : IDLE_SESSION_REFETCH_MS;
+export function liveSessionRefetchInterval(query: {
+  state: { data?: { active?: boolean; liveCampaignId?: string } };
+}): number {
+  const data = query.state.data;
+  return data?.active || data?.liveCampaignId ? LIVE_SESSION_REFETCH_MS : IDLE_SESSION_REFETCH_MS;
 }
 
+// Two scopes of "live" (#692). Under a Campaign Scope the server answers
+// `active` for THIS tab's campaign only — the Session screen of campaign B
+// must never render campaign A's controls — while `live_campaign_id` names the
+// Tenant's live session wherever it runs. Cues about this campaign (the
+// sidebar's Session marker, the Overview) read `live`; cues about the Tenant
+// (the logout confirmation, the topbar pill, the Campaigns list) read
+// `liveAnywhere` / `liveCampaignId`.
 export type LiveSession = {
-  /** True exactly while a Voice Session is running. */
+  /** True exactly while a Voice Session runs in this tab's Campaign Scope. */
   live: boolean;
-  /** The running session while live; undefined otherwise. */
+  /** The campaign of the Tenant's live Voice Session; "" when none is live. */
+  liveCampaignId: string;
+  /** True while a Voice Session runs in any campaign of the Tenant. */
+  liveAnywhere: boolean;
+  /** The running session while `live`; undefined otherwise. */
   session: VoiceSession | undefined;
-  /** When the live session started, in epoch milliseconds; null when idle. */
+  /** When the live session started, in epoch milliseconds; null unless `live`. */
   startedMs: number | null;
 };
 
@@ -59,9 +73,10 @@ export function useLiveSession(): LiveSession {
   // Rendered from retained data: a failed background refetch keeps the last
   // known answer instead of flickering the marker off.
   const live = data?.active ?? false;
+  const liveCampaignId = data?.liveCampaignId ?? "";
   const session = live ? data?.session : undefined;
   const startedMs = session?.startedAt ? Number(timestampMs(session.startedAt)) : null;
-  return { live, session, startedMs };
+  return { live, liveCampaignId, liveAnywhere: live || liveCampaignId !== "", session, startedMs };
 }
 
 // useElapsedSeconds ticks once a second from a start instant (epoch ms) and

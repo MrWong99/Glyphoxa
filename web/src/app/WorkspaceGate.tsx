@@ -5,13 +5,14 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 
 import { AuthService } from "@gen/glyphoxa/management/v1/management_pb";
 import { hasNoWorkspace, type CurrentUser } from "@/app/currentUser";
-import { guestWorkspaceSlug, slugGuestCampaign } from "@/app/workspace";
+import { OWN_WORKSPACE_SLUG } from "@/app/workspace";
 import { WorkspaceExits, WorkspaceNotice } from "@/app/WorkspaceNotice";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 
 // WorkspaceGate keeps three things in step (ADR-0065): the Workspace the URL
-// names (app/workspace.ts), the Workspace the server-side session acts as
+// names (`wanted`: the guest Campaign a /c/:campaignId URL opens, or null for
+// the own Workspace — see wantedWorkspace), the Workspace the server-side session acts as
 // (GetCurrentUser's `guest`), and the query cache — which must never hold one
 // Workspace's answers while another is on screen. Requests carry no Workspace:
 // the server resolves it from the session, so two Workspaces' reads share the
@@ -58,12 +59,24 @@ function Boot() {
   return <div className="gx-auth-boot" aria-busy="true" aria-label={t("common.loading")} />;
 }
 
+/**
+ * The Workspace a /c/:campaignId URL opens (#692): that Campaign as its guest
+ * when the user is a guest of it — or has no table of their own to open it in
+ * — else the own Workspace (null). A Tenant operator is never a guest of an own
+ * Campaign (ErrGuestIsOperator), so this never shadows the own Workspace; a
+ * campaign of neither is the CampaignScope's to refuse.
+ */
+export function wantedWorkspace(user: CurrentUser, campaignId: string): string | null {
+  return user.guestWorkspaces.some((w) => w.campaignId === campaignId) || !user.hasOwnTenant ? campaignId : null;
+}
+
 export function WorkspaceGate({
-  tenantSlug,
+  wanted,
   user,
   children,
 }: {
-  tenantSlug: string;
+  /** The guest Campaign the URL opens, or null for the own Workspace. */
+  wanted: string | null;
   user: CurrentUser;
   children: (user: CurrentUser) => ReactNode;
 }) {
@@ -73,9 +86,8 @@ export function WorkspaceGate({
   const location = useRouterState({ select: (s) => s.location });
   const { mutateAsync: doSwitch } = useMutation(AuthService.method.switchWorkspace);
 
-  const wanted = slugGuestCampaign(tenantSlug);
   const actual = user.guest?.campaignId ?? null;
-  // One key per Workspace a URL can name: every non-guest slug is the own one.
+  // One key per Workspace a URL can name: "" is the own one.
   const key = wanted ?? "";
   const wantedIsShared = wanted !== null && user.guestWorkspaces.some((w) => w.campaignId === wanted);
 
@@ -125,8 +137,8 @@ export function WorkspaceGate({
       attempt.current += 1;
       return;
     }
-    if (startedFor.current === tenantSlug) return;
-    startedFor.current = tenantSlug;
+    if (startedFor.current === key) return;
+    startedFor.current = key;
     const mine = ++attempt.current;
     void (async () => {
       try {
@@ -137,34 +149,39 @@ export function WorkspaceGate({
         setOutcome({ attempt: mine, error });
       }
     })();
-  }, [plan, tenantSlug, wanted, doSwitch, queryClient, retries]);
+  }, [plan, key, wanted, doSwitch, queryClient, retries]);
 
-  // A guest-only account on an own-Workspace URL: same page, right slug.
+  // A guest-only account on an own-Workspace URL: same page, in the campaign
+  // the session does act as.
   useEffect(() => {
     if (plan !== "rewrite" || actual === null) return;
-    const rest = location.pathname.replace(/^\/t\/[^/]+/, "");
-    void navigate({ href: `/t/${guestWorkspaceSlug(actual)}${rest}${location.searchStr}`, replace: true });
+    const rest = location.pathname.replace(/^\/[tc]\/[^/]+/, "");
+    void navigate({ href: `/c/${actual}${rest}${location.searchStr}`, replace: true });
   }, [plan, actual, location.pathname, location.searchStr, navigate]);
 
   // "Not a guest of this Campaign" is only said on a fresh answer: the cached
   // user may predate an invitation redeemed in another tab.
   const [verified, setVerified] = useState<string | null>(null);
   useEffect(() => {
-    if (plan !== "gone" || verified === tenantSlug) return;
+    if (plan !== "gone" || verified === key) return;
     let live = true;
     void queryClient.refetchQueries({ queryKey: currentUserKey }).then(() => {
-      if (live) setVerified(tenantSlug);
+      if (live) setVerified(key);
     });
     return () => {
       live = false;
     };
-  }, [plan, verified, tenantSlug, queryClient]);
+  }, [plan, verified, key, queryClient]);
 
   const exits = (
     <WorkspaceExits
       user={user}
       except={key}
-      onOpen={(slug) => void navigate({ to: "/t/$tenantSlug", params: { tenantSlug: slug } })}
+      onOpen={(campaignId) =>
+        void (campaignId
+          ? navigate({ to: "/c/$campaignId", params: { campaignId } })
+          : navigate({ to: "/t/$tenantSlug", params: { tenantSlug: OWN_WORKSPACE_SLUG } }))
+      }
     />
   );
 
@@ -177,7 +194,7 @@ export function WorkspaceGate({
   }
 
   if (plan === "gone") {
-    if (verified !== tenantSlug) return <Boot />;
+    if (verified !== key) return <Boot />;
     const was = lastShown.current?.key === key ? lastShown.current.campaign : undefined;
     return (
       <WorkspaceNotice
