@@ -25,6 +25,9 @@ type ProcedureLimit struct {
 
 // procedureLimits classifies every state-changing procedure, plus the reads
 // that are not plain reads (search). Anything else is a read.
+// ApproveKnowledgeProposal lists no quota: its request names only the
+// proposal, so the handler counts what the proposal's kind writes
+// (rpc.CampaignServer.SetQuota).
 var procedureLimits = map[string]ProcedureLimit{
 	// ── paid: every call can spend provider money ──────────────────────────
 	managementv1connect.CampaignServiceGeneratePersonaProcedure:      {Class: limits.ClassPaid},
@@ -81,7 +84,7 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.CampaignServiceDeletePinProcedure:                   {Class: limits.ClassWrite},
 	managementv1connect.CampaignServiceClearNodePortraitProcedure:           {Class: limits.ClassWrite},
 	managementv1connect.CampaignServiceApplyGeneratedKnowledgeProcedure:     {Class: limits.ClassWrite, Quota: []limits.Resource{limits.MaxNodes, limits.MaxEdges, limits.MaxTextBytes}, Count: countGeneratedKnowledge},
-	managementv1connect.CampaignServiceApproveKnowledgeProposalProcedure:    {Class: limits.ClassWrite, Quota: []limits.Resource{limits.MaxNodes}},
+	managementv1connect.CampaignServiceApproveKnowledgeProposalProcedure:    {Class: limits.ClassWrite},
 	managementv1connect.CampaignServiceRejectKnowledgeProposalProcedure:     {Class: limits.ClassWrite},
 	managementv1connect.CampaignServiceUpdateToolGrantProcedure:             {Class: limits.ClassWrite},
 	managementv1connect.CampaignServiceArchiveCampaignProcedure:             {Class: limits.ClassWrite},

@@ -23,7 +23,7 @@ import { QueryBoundary } from "@/components/ui/QueryBoundary";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { toastUndo } from "@/components/ui/toast";
 import { useI18n, type TFunc } from "@/i18n";
-import { errorMessage, failedPreconditionMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage, failedPreconditionMessage } from "@/lib/connectError";
 import { registerPendingWrites } from "@/lib/pendingWrites";
 import { rosterRetry, useCampaignScreen } from "./campaignContext";
 import { resolveProposals, type ResolvedProposal } from "./graph/proposalGhosts";
@@ -320,7 +320,7 @@ function Inbox({ proposals, undoWindowMs }: { proposals: KnowledgeProposal[]; un
       if (!mounted.current) return;
       // A refusal carries the server's actionable reason; anything else is a
       // plain failure. Either way the suggestion stays, with the line under it.
-      setError(id, failedPreconditionMessage(err) ?? t("knowledge.addToWikiError", { message: errorMessage(err) }));
+      setError(id, failedPreconditionMessage(err) ?? t("knowledge.addToWikiError", { message: apiErrorMessage(err, t) }));
       // The button was disabled while busy, which drops keyboard focus to the
       // page; put it back on the row the reason is shown in.
       if (document.activeElement === document.body) rows.current.get(id)?.focus();
@@ -403,7 +403,7 @@ function Inbox({ proposals, undoWindowMs }: { proposals: KnowledgeProposal[]; un
         else await client.rejectKnowledgeProposal({ id });
         landed.push(id);
       } catch (err) {
-        failed.push({ id, name: item.name, reason: failedPreconditionMessage(err) ?? errorMessage(err) });
+        failed.push({ id, name: item.name, reason: failedPreconditionMessage(err) ?? apiErrorMessage(err, t) });
       }
       if (mounted.current) setBatch({ action, done: index + 1, total: queue.length });
     }

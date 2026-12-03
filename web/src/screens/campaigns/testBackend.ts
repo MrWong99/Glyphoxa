@@ -151,11 +151,13 @@ export function campaignBackend(
           campaigns: state.campaigns.filter((c) => req.includeArchived || !c.archivedAt).map(proto),
         });
       },
-      getActiveCampaign: () => {
+      getActiveCampaign: (req) => {
         if (state.failActive > 0) {
           state.failActive--;
           throw new ConnectError("campaign store offline", Code.Unavailable);
         }
+        // A Campaign Scope names the campaign outright (#692).
+        if (req.campaignId !== "") return create(GetActiveCampaignResponseSchema, { campaign: proto(find(req.campaignId)) });
         return create(GetActiveCampaignResponseSchema, { campaign: proto(requireResolved()) });
       },
       getCampaignRoster: () =>
@@ -226,9 +228,15 @@ export function campaignBackend(
       listSupportedLanguages: () => create(ListSupportedLanguagesResponseSchema, { languages: ["de", "en"] }),
     });
     service(SessionService, {
-      getSession: () => {
+      getSession: (req) => {
         if (opts.failSession) throw new ConnectError("session store offline", Code.Unavailable);
-        return create(GetSessionResponseSchema, { active: state.liveOn !== undefined });
+        // Under a Campaign Scope `active` is that campaign's (#692); the
+        // Tenant's live campaign rides along whatever the scope.
+        const here = req.campaignId === "" || req.campaignId === state.liveOn;
+        return create(GetSessionResponseSchema, {
+          active: state.liveOn !== undefined && here,
+          liveCampaignId: state.liveOn ?? "",
+        });
       },
     });
   });

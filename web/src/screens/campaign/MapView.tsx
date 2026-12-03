@@ -31,6 +31,7 @@ import { useI18n } from "@/i18n";
 import { MapSettingsDialog } from "./MapDialogs";
 import { PinGlyph, type PinChange } from "./MapPin";
 import { MapTray } from "./MapTray";
+import { useCampaignId } from "@/app/CampaignScope";
 import { MAP_IMAGE_ACCEPT, MAP_IMAGE_MAX_MB, imageFileProblem, mapImageURL, readImageFile } from "./mapImage";
 
 // MapView draws one Map: breadcrumb, toolbar, the image with its pins, the maps
@@ -120,6 +121,8 @@ export function MapView({
   const can = useCan();
   const viewQuery = useQuery(CampaignService.method.getMapView, { id: mapID });
   const transport = useTransport();
+  // The image mount takes the tab's Campaign Scope as ?campaign= (#692).
+  const campaignId = useCampaignId();
   const hintID = useId();
 
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -180,7 +183,7 @@ export function MapView({
 
   // Every success clears the error line: an error from three actions ago,
   // still on screen after things work again, reads as a fault that is not there.
-  const fail = (e: unknown) => setError(errorMessage(e));
+  const fail = (e: unknown) => setError(apiErrorMessage(e, t));
   const settled = () => {
     setError(null);
     return onChanged();
@@ -455,7 +458,7 @@ export function MapView({
                 gmPrivate: pin.gmPrivate,
               })
               .then(() => onChanged())
-              .catch((e: unknown) => toast.error(t("maps.pinRestoreError", { message: errorMessage(e) })));
+              .catch((e: unknown) => toast.error(t("maps.pinRestoreError", { message: apiErrorMessage(e, t) })));
           });
         },
         onError: fail,
@@ -793,7 +796,7 @@ export function MapView({
               {map.hasImage ? (
                 <img
                   className="gx-maps__image"
-                  src={mapImageURL(map)}
+                  src={mapImageURL(map, campaignId)}
                   alt={t("campaign.mapSurfaceAria", { name: map.name })}
                   draggable={false}
                 />

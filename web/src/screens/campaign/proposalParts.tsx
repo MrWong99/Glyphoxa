@@ -10,7 +10,7 @@ import { useI18n, type Lang, type TFunc } from "@/i18n";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { errorMessage, failedPreconditionMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage, failedPreconditionMessage } from "@/lib/connectError";
 import type { ResolvedWrite } from "./graph/proposalGhosts";
 import { DISPOSITION_LABEL, edgeLabel, metaOf } from "./knowledgeVocab";
 
@@ -296,7 +296,7 @@ export function ProposalActions({
   const inlineError = blockedReason
     ? blockedReason
     : approve.isError
-      ? t("knowledge.addToWikiError", { message: errorMessage(approve.error) })
+      ? t("knowledge.addToWikiError", { message: apiErrorMessage(approve.error, t) })
       : reject.isError
         ? t("knowledge.dismissError", { message: errorMessage(reject.error) })
         : null;

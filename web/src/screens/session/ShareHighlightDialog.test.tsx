@@ -27,6 +27,7 @@ type HighlightInit = MessageInitShape<typeof HighlightSchema>;
 function promoted(over: HighlightInit = {}): Highlight {
   return create(HighlightSchema, {
     id: "h2",
+    campaignId: "camp-1",
     voiceSessionId: "vs1",
     status: "promoted",
     excerpt: "And then the dragon spoke my true name.",
@@ -132,7 +133,8 @@ describe("ShareHighlightDialog (#310)", () => {
     renderDialog({ sessionLive: false }, { last: "200" });
     fireEvent.click(screen.getByRole("button", { name: /share/i }));
     const link = await screen.findByRole("link", { name: /download/i });
-    expect(link).toHaveAttribute("href", "/api/v1/highlights/h2/clip");
+    // It names the highlight's campaign: the byte route resolves it there (#692).
+    expect(link).toHaveAttribute("href", "/api/v1/highlights/h2/clip?campaign=camp-1");
     // Named by its moment (start timestamp), falling back to the highlight id
     // when the fixture carries no timestamp — never a colliding "highlight.wav".
     expect(link).toHaveAttribute("download", "highlight-h2.wav");

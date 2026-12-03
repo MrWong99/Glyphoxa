@@ -340,12 +340,35 @@ func TestCampaignName(t *testing.T) {
 		{"  The \x00Sunless\tCitadel\n ", "upload", "The Sunless Citadel"},
 		{"", " my world ", "my world"},
 		{"\x01\x02", "", "Foundry import"},
-		{strings.Repeat("é", 300), "", strings.Repeat("é", 200)},
+		{strings.Repeat("é", 300), "", strings.Repeat("é", 128)},
 	} {
 		w := &fvtt.World{Title: tc.title, Journals: []fvtt.Journal{textJournal("j", "J", "<p>x</p>")}}
 		b, _ := mustConvert(t, w, foundry.Options{FallbackName: tc.fallback})
 		if b.Campaign.Name != tc.want {
 			t.Errorf("title %q fallback %q: name = %q, want %q", tc.title, tc.fallback, b.Campaign.Name, tc.want)
+		}
+	}
+}
+
+// TestConvertOutputPassesImportCaps pins the converter to the import's Field
+// Caps: whatever it clamps, the import must accept, so a long world title,
+// system or upload name never turns into a refused import.
+func TestConvertOutputPassesImportCaps(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", 300)
+	for name, tc := range map[string]struct{ title, system, fallback string }{
+		"title":    {title: long, system: "dnd5e"},
+		"system":   {title: "World", system: long},
+		"fallback": {fallback: long},
+	} {
+		w := &fvtt.World{
+			Title: tc.title, System: tc.system,
+			Journals: []fvtt.Journal{textJournal("j", long, "<p>x</p>")},
+			Scenes:   []fvtt.Scene{sceneOf("s", fvtt.Note{ID: "n", Text: long, X: 10, Y: 10})},
+		}
+		b, _ := mustConvert(t, w, foundry.Options{FallbackName: tc.fallback})
+		if err := bundle.ValidateCaps(b); err != nil {
+			t.Errorf("%s: converted bundle refused by the import: %v", name, err)
 		}
 	}
 }

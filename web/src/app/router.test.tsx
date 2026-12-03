@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { RouterProvider, createBrowserHistory, createRouter, createMemoryHistory } from "@tanstack/react-router";
-import { createRouterTransport } from "@connectrpc/connect";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
 
 import {
@@ -28,6 +28,7 @@ import {
   ListVoicesResponseSchema,
   NodeSchema,
   NodeType,
+  SetActiveCampaignResponseSchema,
   UserSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
@@ -55,10 +56,48 @@ import { routeTree } from "./router";
 // NPC's wiki entry — so a deep link has something real to land on.
 // `access` tunes the ADR-0065 answers: whether the signed-in user is a Platform
 // Admin, and which AdminService calls were made (none may be, for a non-admin).
-type Access = { platformAdmin?: boolean; adminCalls?: string[]; invitationTokens?: string[] };
+// `scopes` records the campaign_id every ListNodes call named (#692), and
+// `noCampaign` answers the ambient Active Campaign with NotFound (a Tenant with
+// no campaign yet). Two campaigns exist: c1 (the Active Campaign) and c2; a
+// scope naming "c-archived" is refused as archived, any other as not found.
+type Access = {
+  platformAdmin?: boolean;
+  adminCalls?: string[];
+  invitationTokens?: string[];
+  scopes?: string[];
+  noCampaign?: boolean;
+  /** The GM's default (the unscoped answer); c1 when unset. Read per call, so a test can move it. */
+  defaultCampaign?: "c1" | "c2";
+  /** Campaigns archived since the test began (read per call). */
+  archived?: Set<string>;
+};
+
+const campaigns = {
+  c1: create(CampaignSchema, { id: "c1", name: "The Sunless Citadel", system: "5e", language: "en" }),
+  c2: create(CampaignSchema, { id: "c2", name: "Tides over Saltmarsh", system: "5e", language: "en" }),
+};
+
+function scoped(campaignId: string, access: Access = {}) {
+  if (campaignId === "") {
+    if (access.noCampaign) throw new ConnectError("no active campaign", Code.NotFound);
+    return campaigns[access.defaultCampaign ?? "c1"];
+  }
+  if (campaignId === "c-archived" || access.archived?.has(campaignId)) {
+    throw new ConnectError(
+      "campaign is archived",
+      Code.FailedPrecondition,
+      new Headers({ "Glyphoxa-Error-Reason": "campaign_archived" }),
+    );
+  }
+  // The server parses the id as a UUID first (internal/rpc campaign scope).
+  if (campaignId === "not a uuid") throw new ConnectError("invalid campaign_id", Code.InvalidArgument);
+  const c = campaigns[campaignId as keyof typeof campaigns];
+  if (!c) throw new ConnectError("campaign not found", Code.NotFound);
+  return c;
+}
 
 function testTransport(access: Access = {}) {
-  const campaign = create(CampaignSchema, { id: "c1", name: "The Sunless Citadel", system: "5e", language: "en" });
+  const campaign = campaigns.c1;
   return createRouterTransport(({ service }) => {
     service(AuthService, {
       getAdmissionMode: () =>
@@ -68,6 +107,7 @@ function testTransport(access: Access = {}) {
           user: create(UserSchema, { name: "Rin", role: "operator", avatar: "" }),
           tenantId: "5b3f7c1e-0000-0000-0000-000000000000",
           tenantName: "Rin's Table",
+          hasOwnTenant: true,
           isPlatformAdmin: access.platformAdmin ?? false,
         }),
       // Any token previews as a live access invitation, except "dead".
@@ -89,33 +129,45 @@ function testTransport(access: Access = {}) {
     service(VoiceService, { listVoices: () => create(ListVoicesResponseSchema, { voices: [] }) });
     service(SessionService, { getSession: () => create(GetSessionResponseSchema, { active: false }) });
     service(CampaignService, {
-      getActiveCampaign: () => create(GetActiveCampaignResponseSchema, { campaign }),
-      listCampaigns: () => create(ListCampaignsResponseSchema, { campaigns: [campaign] }),
+      getActiveCampaign: (req) =>
+        create(GetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId, access) }),
+      listCampaigns: () =>
+        create(ListCampaignsResponseSchema, { campaigns: access.noCampaign ? [] : [campaign, campaigns.c2] }),
       listKnowledgeProposals: () => create(ListKnowledgeProposalsResponseSchema, { proposals: [] }),
-      getCampaignRoster: () =>
+      getCampaignRoster: (req) =>
         create(GetCampaignRosterResponseSchema, {
-          campaign,
+          campaign: scoped(req.campaignId, access),
           roster: [
             create(AgentSchema, { id: "butler-1", campaignId: "c1", role: "butler", name: "Glyphoxa", addressOnly: true }),
             create(AgentSchema, { id: "npc-1", campaignId: "c1", role: "character", name: "Bart", persona: "Grumbles." }),
           ],
         }),
-      listNodes: () =>
-        create(ListNodesResponseSchema, {
+      listNodes: (req) => {
+        access.scopes?.push(req.campaignId);
+        return create(ListNodesResponseSchema, {
           nodes: [create(NodeSchema, { id: "n-bart", nodeType: NodeType.NPC, name: "Bart of the Tankard", body: "" })],
-        }),
+        });
+      },
       getCampaignTags: () => create(GetCampaignTagsResponseSchema, { entries: [] }),
+      setActiveCampaign: (req) => {
+        access.defaultCampaign = req.campaignId as "c1" | "c2";
+        return create(SetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId, access) });
+      },
     });
   });
 }
+
+// The query client of the last renderAt, for a test that refetches.
+let lastQueryClient = makeQueryClient();
 
 function renderAt(path: string, access: Access = {}) {
   const router = createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: [path] }),
   });
+  lastQueryClient = makeQueryClient();
   render(
-    <Providers transport={testTransport(access)} queryClient={makeQueryClient()}>
+    <Providers transport={testTransport(access)} queryClient={lastQueryClient}>
       <RouterProvider router={router} />
     </Providers>,
   );
@@ -214,7 +266,7 @@ describe("joinRoute /join/$token contract", () => {
 describe("admin route (ADR-0065)", () => {
   it("renders the Admin screen for a Platform Admin", async () => {
     const adminCalls: string[] = [];
-    renderAt("/t/acme/admin", { platformAdmin: true, adminCalls });
+    renderAt("/c/c1/admin", { platformAdmin: true, adminCalls });
     expect(await screen.findByRole("heading", { level: 1, name: "Admin" })).toBeInTheDocument();
     expect(await screen.findByRole("heading", { level: 2, name: "People" })).toBeInTheDocument();
     expect(adminCalls).toEqual(["getAccessOverview"]);
@@ -224,7 +276,7 @@ describe("admin route (ADR-0065)", () => {
 
   it("gives a non-admin who types the URL the not-found page, and never calls AdminService", async () => {
     const adminCalls: string[] = [];
-    renderAt("/t/acme/admin", { adminCalls });
+    renderAt("/c/c1/admin", { adminCalls });
     expect(await screen.findByRole("heading", { level: 1, name: "Not found" })).toBeInTheDocument();
     // The not-found page lists where one CAN go — and Admin is not among it.
     const nav = screen.getByRole("navigation", { name: "Go somewhere that exists" });
@@ -243,10 +295,10 @@ describe("admin route (ADR-0065)", () => {
 // Where the app opens (ADR-0063 amendment): a signed-in GM lands on the home of
 // their campaign, not on API keys.
 describe("campaign-first landing", () => {
-  it("opens the tenant index on the campaign's Overview", async () => {
-    const router = renderAt("/t/acme/");
+  it("opens the campaign index on the campaign's Overview", async () => {
+    const router = renderAt("/c/c1/");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/overview"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"),
     );
     // The Overview itself renders — campaign header and a tile per view.
     expect(await screen.findByRole("heading", { level: 1, name: "The Sunless Citadel" })).toBeInTheDocument();
@@ -254,9 +306,9 @@ describe("campaign-first landing", () => {
   });
 
   it("the redirect replaces the index entry, so Back does not bounce", async () => {
-    const router = renderAt("/t/acme");
+    const router = renderAt("/c/c1");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/overview"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"),
     );
     expect(router.history.length).toBe(1);
   });
@@ -267,16 +319,16 @@ describe("campaign-first landing", () => {
 // redirect onto the path so old bookmarks and palette links keep working.
 describe("campaign view path (ADR-0063)", () => {
   it("redirects a bare /campaign to the Overview", async () => {
-    const router = renderAt("/t/acme/campaign");
+    const router = renderAt("/c/c1/campaign");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/overview"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"),
     );
   });
 
   it("redirects an unknown view to the Overview instead of a dead end", async () => {
-    const router = renderAt("/t/acme/campaign/npcs");
+    const router = renderAt("/c/c1/campaign/npcs");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/overview"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"),
     );
     expect(screen.queryByRole("heading", { name: "Not found" })).not.toBeInTheDocument();
   });
@@ -284,24 +336,24 @@ describe("campaign view path (ADR-0063)", () => {
   it.each(["overview", "cast", "knowledge", "maps", "players", "proposals", "planning", "settings"])(
     "serves /campaign/%s as itself",
     async (view) => {
-      const router = renderAt(`/t/acme/campaign/${view}`);
+      const router = renderAt(`/c/c1/campaign/${view}`);
       expect(await screen.findByRole("heading", { level: 1, name: "The Sunless Citadel" })).toBeInTheDocument();
-      expect(router.state.location.pathname).toBe(`/t/acme/campaign/${view}`);
+      expect(router.state.location.pathname).toBe(`/c/c1/campaign/${view}`);
     },
   );
 
   it("maps a legacy ?view= deep link onto the path", async () => {
-    const router = renderAt("/t/acme/campaign?view=players");
+    const router = renderAt("/c/c1/campaign?view=players");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/players"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/players"),
     );
     expect(router.state.location.search).toEqual({});
   });
 
   it("an unknown ?view= value falls back to the Overview", async () => {
-    const router = renderAt("/t/acme/campaign?view=nonsense");
+    const router = renderAt("/c/c1/campaign?view=nonsense");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/overview"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"),
     );
   });
 
@@ -309,17 +361,17 @@ describe("campaign view path (ADR-0063)", () => {
     // ?node= only means something on the knowledge view; subviewRoute's
     // beforeLoad owns the correction. The param rides along: on the wiki it IS
     // the open entry (the panel's controlled selection), so it stays.
-    const router = renderAt("/t/acme/campaign/cast?node=n-bart");
+    const router = renderAt("/c/c1/campaign/cast?node=n-bart");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/knowledge"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/knowledge"),
     );
     expect(router.state.location.search).toEqual({ node: "n-bart" });
   });
 
   it("a legacy ?node= link lands on knowledge and opens that entry's page, keeping the param", async () => {
-    const router = renderAt("/t/acme/campaign?node=n-bart");
+    const router = renderAt("/c/c1/campaign?node=n-bart");
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/knowledge"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/knowledge"),
     );
     // The redirect carries ?node= along and the wiki opens that entry's read
     // page from it. The URL keeps naming the entry, so the link is shareable
@@ -336,7 +388,7 @@ describe("campaign view path (ADR-0063)", () => {
   // real popstate here (browser history): TanStack's memory history consults
   // blockers only on push/replace, so it cannot stand in for the Back button.
   it("browser Back away from an entry with unsaved edits asks first", async () => {
-    window.history.replaceState(null, "", "/t/acme/campaign/knowledge");
+    window.history.replaceState(null, "", "/c/c1/campaign/knowledge");
     const router = createRouter({ routeTree, history: createBrowserHistory() });
     try {
       render(
@@ -363,8 +415,8 @@ describe("campaign view path (ADR-0063)", () => {
   });
 
   it("?agent= belongs on Cast: any other view redirects there, and Cast consumes it", async () => {
-    const router = renderAt("/t/acme/campaign/overview?agent=npc-1");
-    await waitFor(() => expect(router.state.location.pathname).toBe("/t/acme/campaign/cast"));
+    const router = renderAt("/c/c1/campaign/overview?agent=npc-1");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/cast"));
     // Cast opens on that NPC (not the Butler, the default selection)…
     await waitFor(() =>
       expect((screen.getByLabelText("Personality & backstory") as HTMLTextAreaElement).value).toBe("Grumbles."),
@@ -377,25 +429,25 @@ describe("campaign view path (ADR-0063)", () => {
     // ?node= wins the view. Were ?agent= left in the URL, it would resurface
     // the moment the GM closes the entry (which clears ?node=): beforeLoad
     // would then see only ?agent= and bounce them off the wiki, onto Cast.
-    const router = renderAt("/t/acme/campaign/knowledge?node=n-bart&agent=npc-1");
+    const router = renderAt("/c/c1/campaign/knowledge?node=n-bart&agent=npc-1");
     const page = await screen.findByTestId("entry-view");
     expect(within(page).getByRole("heading", { level: 2, name: "Bart of the Tankard" })).toBeInTheDocument();
     await waitFor(() => expect(router.state.location.search).toEqual({ node: "n-bart" }));
 
     fireEvent.click(within(page).getByRole("button", { name: "Close entry" }));
     await waitFor(() => expect(router.state.location.search).toEqual({}));
-    expect(router.state.location.pathname).toBe("/t/acme/campaign/knowledge");
+    expect(router.state.location.pathname).toBe("/c/c1/campaign/knowledge");
   });
 
   it("a bare /campaign?agent= link goes straight to Cast", async () => {
-    const router = renderAt("/t/acme/campaign?agent=npc-1");
-    await waitFor(() => expect(router.state.location.pathname).toBe("/t/acme/campaign/cast"));
+    const router = renderAt("/c/c1/campaign?agent=npc-1");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/cast"));
   });
 });
 
 describe("campaigns screen", () => {
-  it("serves the list of campaigns at /t/:slug/campaigns", async () => {
-    renderAt("/t/acme/campaigns");
+  it("serves the list of campaigns at /c/:campaignId/campaigns", async () => {
+    renderAt("/c/c1/campaigns");
     expect(await screen.findByRole("heading", { level: 1, name: "Campaigns" })).toBeInTheDocument();
     const list = await screen.findByRole("list", { name: "Your campaigns" });
     expect(list).toHaveTextContent("The Sunless Citadel");
@@ -403,7 +455,7 @@ describe("campaigns screen", () => {
   });
 
   it("still answers an unknown screen with the in-shell not-found page", async () => {
-    renderAt("/t/acme/nonsense");
+    renderAt("/c/c1/nonsense");
     expect(await screen.findByRole("heading", { name: "Not found" })).toBeInTheDocument();
     // …which lists the real destinations.
     expect(screen.getByRole("navigation", { name: "Go somewhere that exists" })).toBeInTheDocument();
@@ -417,20 +469,159 @@ describe("campaigns screen", () => {
 // inert default would do nothing at all.
 describe("navigation seam wiring", () => {
   it("a router-free screen navigates: Open on the Campaigns screen lands on the Overview", async () => {
-    const router = renderAt("/t/acme/campaigns");
+    const router = renderAt("/c/c1/campaigns");
     fireEvent.click(await screen.findByRole("button", { name: "Open The Sunless Citadel" }));
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/overview"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"),
     );
   });
 
   it("a panel's cross-view jump navigates: an Overview tile opens its view", async () => {
-    const router = renderAt("/t/acme/campaign/overview");
+    const router = renderAt("/c/c1/campaign/overview");
     const tiles = await screen.findByRole("list", { name: "Sections of this campaign" });
     fireEvent.click(within(tiles).getByRole("button", { name: /^World wiki/ }));
     await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/t/acme/campaign/knowledge"),
+      expect(router.state.location.pathname).toBe("/c/c1/campaign/knowledge"),
     );
     expect(await screen.findByRole("button", { name: "Edit Bart of the Tankard" })).toBeInTheDocument();
+  });
+});
+
+// The Campaign Scope in the URL (#692): /c/<id>/… is about that campaign, every
+// request says so, and every link the app ever handed out under /t/… still
+// lands on the same screen — now in the campaign it means.
+describe("campaign scope routes (#692)", () => {
+  it("serves /c/<id>/campaign/overview as that campaign, and its requests name it", async () => {
+    const scopes: string[] = [];
+    renderAt("/c/c2/campaign/knowledge", { scopes });
+    expect(await screen.findByRole("heading", { level: 1, name: "Tides over Saltmarsh" })).toBeInTheDocument();
+    await waitFor(() => expect(scopes.length).toBeGreaterThan(0));
+    expect(new Set(scopes)).toEqual(new Set(["c2"]));
+  });
+
+  it("forwards an old /t/default/ deep link to the Active Campaign's /c/ URL, keeping view and search", async () => {
+    const router = renderAt("/t/default/campaign/cast?agent=npc-1");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/cast"));
+    // Cast consumes ?agent= — it arrived.
+    await waitFor(() =>
+      expect((screen.getByLabelText("Personality & backstory") as HTMLTextAreaElement).value).toBe("Grumbles."),
+    );
+    expect(router.history.length).toBe(1);
+  });
+
+  it("forwards on the CURRENT default, not the one cached at sign-in (the default moved since)", async () => {
+    const access: Access = {};
+    const router = renderAt("/t/default", access);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"));
+    await screen.findByRole("navigation", { name: "Main navigation" });
+    // Another tab, or Discord, makes c2 the default; this tab then follows an
+    // in-app link back to the entry ("Open my table", the not-found home).
+    access.defaultCampaign = "c2";
+    await act(() => router.navigate({ to: "/t/default" } as never));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/campaign/overview"));
+  });
+
+  it("keeps the hash on the forward", async () => {
+    const router = renderAt("/t/default/campaign/overview#recent");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"));
+    expect(router.state.location.hash).toBe("recent");
+  });
+
+  it("forwards any old tenant slug and screen (/t/acme/session)", async () => {
+    const router = renderAt("/t/acme/session");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/session"));
+  });
+
+  it("forwards the old tenant index to the campaign's Overview", async () => {
+    const router = renderAt("/t/default");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"));
+    expect(router.history.length).toBe(1);
+  });
+
+  it("forwards a /t/guest-<id>/ link to /c/<id>/", async () => {
+    const router = renderAt("/t/guest-c2/session?session=s9");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/session"));
+    expect(router.state.location.search).toEqual({ session: "s9" });
+  });
+
+  it("keeps a Tenant with no campaign yet on the entry shell, with the first-campaign card", async () => {
+    const router = renderAt("/t/default/campaign/overview", { noCampaign: true });
+    expect(await screen.findByRole("heading", { name: /create your first campaign/i })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe("/t/default/campaign/overview");
+  });
+
+  it("canonicalises any other slug to /t/default/ when there is no campaign", async () => {
+    const router = renderAt("/t/anything/configuration", { noCampaign: true });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/t/default/configuration"));
+  });
+
+  it("says a campaign this Workspace does not have is unavailable, and mounts no shell", async () => {
+    renderAt("/c/nope/campaign/overview");
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open my table" })).toHaveAttribute("href", "/t/default");
+  });
+
+  it("says an archived campaign is archived", async () => {
+    renderAt("/c/c-archived/session");
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/archived/i);
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+  });
+
+  it("says a malformed campaign id is unavailable", async () => {
+    renderAt("/c/not a uuid/campaign/overview");
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+  });
+
+  it("takes the shell down when the open campaign is archived elsewhere (another tab, another device)", async () => {
+    const access: Access = { archived: new Set() };
+    renderAt("/c/c2/campaign/knowledge", access);
+    await screen.findByRole("navigation", { name: "Main navigation" });
+
+    access.archived?.add("c2");
+    await act(() => lastQueryClient.invalidateQueries());
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/archived/i);
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+  });
+
+  it("remounts the shell on another campaign: nothing a tab holds crosses over, even with that campaign cached", async () => {
+    const router = renderAt("/c/c2/campaigns");
+    await screen.findByRole("heading", { level: 1, name: "Campaigns" });
+    await act(() => router.navigate({ to: "/c/c1/campaigns" } as never));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaigns"));
+    fireEvent.click(await screen.findByRole("button", { name: /search or jump to/i }));
+    fireEvent.change(await screen.findByPlaceholderText("Search or jump to…"), { target: { value: "Bart" } });
+
+    // c2's probe is cached, so the scope check passes at once: only the key
+    // on the shell stands between c1's open palette and c2's page.
+    await act(() => router.navigate({ to: "/c/c2/campaigns" } as never));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/campaigns"));
+    await screen.findByRole("heading", { level: 1, name: "Campaigns" });
+    expect(screen.queryByPlaceholderText("Search or jump to…")).not.toBeInTheDocument();
+  });
+
+  it("a switch over unsaved edits asks once, then moves the tab without the route guard asking again", async () => {
+    const router = renderAt("/c/c1/campaign/cast?agent=npc-1");
+    const persona = await screen.findByLabelText("Personality & backstory");
+    await waitFor(() => expect((persona as HTMLTextAreaElement).value).toBe("Grumbles."));
+    fireEvent.change(persona, { target: { value: "Grumbles louder." } });
+
+    fireEvent.click(screen.getByTestId("campaign-switcher-trigger"));
+    fireEvent.click(await screen.findByRole("button", { name: /Tides over Saltmarsh/ }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Discard changes" }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/campaign/cast"));
+    // The GM said yes once; the navigation must not ask a second time.
+    expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
+  });
+
+  it("links the sidebar within the campaign", async () => {
+    renderAt("/c/c2/session");
+    const nav = await screen.findByRole("navigation", { name: "Main navigation" });
+    expect(within(nav).getByRole("link", { name: "World wiki" })).toHaveAttribute("href", "/c/c2/campaign/knowledge");
+    expect(within(nav).getByRole("link", { name: "Setup" })).toHaveAttribute("href", "/c/c2/configuration");
   });
 });

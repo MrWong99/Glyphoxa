@@ -25,13 +25,11 @@ const (
 	maxUserMessageRunes  = 4096
 	maxAssistantMsgRunes = 32000
 	maxVoiceJSONBytes    = 4096
-	// Stored verbatim without a request field that writes them: a Discord
-	// snowflake is at most 20 digits, a relay line id or kind is a short key.
-	maxDiscordIDRunes     = 32
+	// Stored verbatim without a request field that writes them: a relay line
+	// id or kind is a short key.
 	maxKeyRunes           = 64
 	maxEndReasonRunes     = 512
 	maxGrantsPerAgent     = 64
-	maxGrantConfigBytes   = 4096
 	maxChunkRefs          = 64
 	managementPackageName = "glyphoxa.management.v1."
 )
@@ -68,6 +66,11 @@ var (
 	capCharacterName    = capOf("CreateCharacterRequest.name")
 	capCharacterAliases = capOf("CreateCharacterRequest.aliases")
 	capThreadTitle      = capOf("CreatePlanningThreadRequest.title")
+	capGrantToolName    = capOf("UpdateToolGrantRequest.tool_name")
+	capGrantConfig      = capOf("UpdateToolGrantRequest.config")
+	// Every Discord id in a bundle names a Character's player, so each is held
+	// to the cap the Character's id is written with.
+	capDiscordID = capOf("CreateCharacterRequest.discord_user_id")
 )
 
 // capCheck collects the first violation.
@@ -119,8 +122,8 @@ func ValidateCaps(b *Bundle) error {
 		c.count(p+".grants", len(a.Grants), maxGrantsPerAgent)
 		for j, g := range a.Grants {
 			gp := fmt.Sprintf("%s.grants[%d]", p, j)
-			c.text(gp+".tool_name", g.ToolName, maxKeyRunes)
-			c.bytes(gp+".config", len(g.Config), maxGrantConfigBytes)
+			c.text(gp+".tool_name", g.ToolName, capGrantToolName.runes)
+			c.text(gp+".config", string(g.Config), capGrantConfig.runes)
 		}
 	}
 	for i, n := range cp.Nodes {
@@ -154,7 +157,7 @@ func ValidateCaps(b *Bundle) error {
 		p := fmt.Sprintf("characters[%d]", i)
 		c.text(p+".name", ch.Name, capCharacterName.runes)
 		c.list(p+".aliases", ch.Aliases, capCharacterAliases)
-		c.text(p+".discord_user_id", ch.DiscordUserID, maxDiscordIDRunes)
+		c.text(p+".discord_user_id", ch.DiscordUserID, capDiscordID.runes)
 		c.bytes(p+".standin_voice", len(ch.StandInVoice), maxVoiceJSONBytes)
 	}
 	for i, th := range cp.PlanningThreads {
@@ -182,12 +185,12 @@ func ValidateCaps(b *Bundle) error {
 				c.text(lp+".text", l.Text, maxLineRunes)
 				c.text(lp+".who", l.Who, maxLineWhoRunes)
 				c.text(lp+".tag", l.Tag, maxLineWhoRunes)
-				c.text(lp+".speaker_discord_user_id", l.SpeakerDiscordUserID, maxDiscordIDRunes)
+				c.text(lp+".speaker_discord_user_id", l.SpeakerDiscordUserID, capDiscordID.runes)
 			}
 			for j, ch := range s.Chunks {
 				cp := fmt.Sprintf("%s.chunks[%d]", p, j)
 				c.text(cp+".content", ch.Content, maxChunkRunes)
-				c.list(cp+".speaker_discord_user_ids", ch.SpeakerDiscordUserIDs, textCap{runes: maxDiscordIDRunes, items: maxChunkRefs})
+				c.list(cp+".speaker_discord_user_ids", ch.SpeakerDiscordUserIDs, textCap{runes: capDiscordID.runes, items: maxChunkRefs})
 				c.count(cp+".participated_agent_ids", len(ch.ParticipatedAgentIDs), maxChunkRefs)
 			}
 			for j, a := range s.Appearances {
@@ -195,8 +198,8 @@ func ValidateCaps(b *Bundle) error {
 			}
 			for j, je := range s.Journal {
 				jp := fmt.Sprintf("%s.journal[%d]", p, j)
-				c.text(jp+".character_discord_user_id", je.CharacterDiscordUserID, maxDiscordIDRunes)
-				c.text(jp+".discord_user_id", je.DiscordUserID, maxDiscordIDRunes)
+				c.text(jp+".character_discord_user_id", je.CharacterDiscordUserID, capDiscordID.runes)
+				c.text(jp+".discord_user_id", je.DiscordUserID, capDiscordID.runes)
 				c.text(jp+".was_at", je.WasAt, maxJournalRunes)
 				c.text(jp+".wanted", je.Wanted, maxJournalRunes)
 				c.text(jp+".last_did", je.LastDid, maxJournalRunes)

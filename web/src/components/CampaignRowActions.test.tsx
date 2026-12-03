@@ -25,6 +25,7 @@ function campaign(opts: { archived?: boolean } = {}) {
 function lifecycle(busy: string[] = [], ready = true): CampaignLifecycle {
   return {
     openSettings: vi.fn(),
+    archiveAsks: vi.fn(() => false),
     exportBundle: vi.fn(),
     duplicate: vi.fn(),
     archive: vi.fn(),

@@ -1,6 +1,6 @@
 // The Campaign screen's sub-views, shared by the router (path segment), the
 // AppShell (sidebar navigation) and the screen itself. The view lives in the
-// PATH (/t/:tenantSlug/campaign/:view) rather than screen state so the sidebar
+// PATH (/c/:campaignId/campaign/:view, #692) rather than screen state so the sidebar
 // can link to and highlight it, and a bookmarked URL restores the view
 // (ADR-0063 — the in-page tab bar moved into the sidebar).
 //

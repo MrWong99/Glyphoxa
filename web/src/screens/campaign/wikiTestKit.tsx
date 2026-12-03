@@ -69,7 +69,8 @@ export function WikiNav({
       },
       goScreen: () => {},
       goCampaignView: () => {},
-      goWorkspace: () => {},
+      goCampaign: () => {},
+    goWorkspace: () => {},
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [search, history],

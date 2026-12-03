@@ -25,7 +25,9 @@ import { invalidateKnowledgeReads } from "./knowledgeCache";
  * let two applies inside one second share a URL — the browser then revalidates
  * against an unchanged same-second Last-Modified and keeps the stale image. */
 export const portraitURL = (node: Node) =>
-  `/api/v1/knowledge/nodes/${node.id}/portrait?v=${node.updatedAt ? Number(timestampMs(node.updatedAt)) : 0}`;
+  `/api/v1/knowledge/nodes/${node.id}/portrait?v=${node.updatedAt ? Number(timestampMs(node.updatedAt)) : 0}` +
+  // The node's own campaign is the Campaign Scope (#692).
+  (node.campaignId ? `&campaign=${encodeURIComponent(node.campaignId)}` : "");
 
 export function NodePortrait({ node }: { node: Node }) {
   const { t } = useI18n();
@@ -88,7 +90,7 @@ export function NodePortrait({ node }: { node: Node }) {
       setPrompt("");
       invalidate();
     } catch (e) {
-      setError(t("knowledge.portraitError", { message: errorMessage(e) }));
+      setError(t("knowledge.portraitError", { message: apiErrorMessage(e, t) }));
     }
   };
 

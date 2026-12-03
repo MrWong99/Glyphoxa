@@ -106,7 +106,9 @@ export function CampaignSwitcher() {
   // Live and "what comes next", on the trigger. useLiveSession observes the
   // cache entry the shell already polls on every screen, so this costs no
   // request of its own.
-  const { live } = useLiveSession();
+  // `live`: in the campaign the trigger names (this tab's, #692). The Tenant's
+  // live campaign gets its own dot in the list, wherever this tab is.
+  const { live, liveCampaignId } = useLiveSession();
   const pending = usePendingCampaignSwitch();
   // Whether that answer could be had at all: the same cache entry, observed
   // without fetching (useLiveSession polls it). A failed check means "live"
@@ -348,6 +350,12 @@ export function CampaignSwitcher() {
                       <span className="gx-campaign-switcher__item-name">{c.name}</span>
                       {c.system && <span className="gx-campaign-switcher__item-system">{c.system}</span>}
                     </span>
+                    {c.id === liveCampaignId && (
+                      <span className="gx-campaign-switcher__row-live" data-testid="switcher-row-live">
+                        <span className="gx-live-dot" aria-hidden />
+                        <span className="gx-visually-hidden">{t("shell.live")}</span>
+                      </span>
+                    )}
                     {isNext && (
                       <Badge variant="info" size="sm">
                         {t("campaigns.nextBadge")}

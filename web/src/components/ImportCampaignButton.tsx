@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import { ChevronDown, FileArchive, Package, Upload } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
-import { useScreenNav } from "@/app/screenNav";
 import { importCampaignBundle, isBundleBusy, type ImportSummary } from "@/lib/download";
 import { errorMessage } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
@@ -12,7 +11,7 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Menu, MenuItem } from "@/components/ui/Menu";
 import { FoundryImportDialog } from "@/components/FoundryImportDialog";
 import { WorkingButton } from "@/components/WorkingButton";
-import { afterEditorsSettle, useCampaignSwitch } from "@/components/useCampaignSwitch";
+import { useCampaignSwitch } from "@/components/useCampaignSwitch";
 import { useI18n, type TFunc } from "@/i18n";
 
 import "./importCampaignButton.css";
@@ -81,7 +80,6 @@ export function ImportCampaignButton({
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const nav = useScreenNav();
   const inputRef = useRef<HTMLInputElement>(null);
 
   // pendingFile drives the confirm dialog; summary drives the success/switch
@@ -155,12 +153,9 @@ export function ImportCampaignButton({
     campaignSwitch.switchTo(
       { id: imported.campaignId, name: imported.name },
       {
-        onSwitched: ({ deferred }) => {
-          onSwitched?.();
-          // A switch deferred by a live Voice Session has not happened yet: the
-          // Overview would still be the session's campaign.
-          if (!deferred) afterEditorsSettle(() => nav.goCampaignView("overview"));
-        },
+        // Ends on the imported campaign's Overview, at its own URL (#692).
+        screen: "campaign",
+        onSwitched: () => onSwitched?.(),
         onError: (err) =>
           toast.error(t("components.importedCouldntSwitch", { message: errorMessage(err) })),
       },

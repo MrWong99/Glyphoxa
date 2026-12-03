@@ -46,10 +46,11 @@ func TestRobotsTxtIsServedAsText(t *testing.T) {
 	if strings.Contains(got, "<div id=\"root\">") {
 		t.Fatal("GET /robots.txt answered with the SPA shell")
 	}
-	// The paths a crawler must stay out of: the app, the OAuth carve-out, the
+	// The paths a crawler must stay out of: the app (its campaign screens
+	// under /c/, #692, and the /t/ entry tree), the OAuth carve-out, the
 	// onboarding step and the API namespace (internal/web mounts Connect, the
 	// SSE stream and the media endpoints under /api/).
-	for _, rule := range []string{"User-agent: *", "Disallow: /t/", "Disallow: /auth/", "Disallow: /onboarding/", "Disallow: /api/"} {
+	for _, rule := range []string{"User-agent: *", "Disallow: /c/", "Disallow: /t/", "Disallow: /auth/", "Disallow: /onboarding/", "Disallow: /api/"} {
 		if !strings.Contains(got, rule) {
 			t.Errorf("robots.txt lacks %q", rule)
 		}

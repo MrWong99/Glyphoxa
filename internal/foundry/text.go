@@ -8,7 +8,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
+	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
+)
+
+// The campaign name and system are clamped to the Field Cap the import holds
+// them to (bundle.ValidateCaps reads the same declaration), so a long world
+// title never turns into a refused import.
+var (
+	maxCampaignNameRunes, _   = fieldcap.MustCap("glyphoxa.management.v1.CreateCampaignRequest.name")
+	maxCampaignSystemRunes, _ = fieldcap.MustCap("glyphoxa.management.v1.CreateCampaignRequest.system")
 )
 
 // Caps the converter enforces itself. The bundle importer writes through the
@@ -16,7 +25,7 @@ import (
 // bounds); the rest live in the RPC layer the editor goes through, so an
 // import that ignored them would create entries the GM could not save again.
 const (
-	// maxNameRunes bounds a campaign, entry or map name (the RPC layer's cap
+	// maxNameRunes bounds an entry or map name (the RPC layer's cap
 	// for maps, and the prompt renderer's for names).
 	maxNameRunes = 200
 	// maxBodyRunes bounds one entry's body. Storage has no cap; a journal is
