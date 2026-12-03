@@ -370,7 +370,11 @@ else
   if [ "$GX_ADMISSION_MODE" = "open" ]; then
     ADMISSION_BLOCK="
   admissionMode: open
-  signupPlanSlug: \"$(yesc "$GX_SIGNUP_PLAN_SLUG")\""
+  signupPlanSlug: \"$(yesc "$GX_SIGNUP_PLAN_SLUG")\"
+  # Signup Throttle fallback (ADR-0069): the BYOK tier below. Point
+  # signupPlanSlug at a platform-keyed trial later and this is where Young
+  # Accounts and signups past the daily trial budget land.
+  signupFallbackPlanSlug: \"$(yesc "$GX_SIGNUP_PLAN_SLUG")\""
     PLANS_BLOCK="
 # Signup tier catalog (ADR-0054/0055): the slug open-mode signups bind to.
 # Add real tiers here and re-run install.sh (or a 'helm upgrade' with

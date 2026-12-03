@@ -102,6 +102,16 @@ if command -v helm >/dev/null 2>&1; then
     --set-string image.tag=v9.9.9-selftest >"$workdir/render-open.yaml" \
     || fail "the chart does not render with the open-admission values"
   grep -q 'byok-free' "$workdir/render-open.yaml" || fail "open-admission render lacks the signup plan slug"
+  # The Signup Throttle's fallback (ADR-0069) is the BYOK tier install.sh syncs,
+  # whatever slug the operator chose, so the open-mode boot preflight passes.
+  d3="$workdir/open-slug"; mkdir -p "$d3"
+  run_dry "$d3" GX_ADMISSION_MODE=open GX_SIGNUP_PLAN_SLUG=table-free GX_OPERATOR_IDS= \
+    >/dev/null 2>&1 || fail "open-admission dry-run with a custom slug failed"
+  helm template gx-selftest "$CHART" --values "$d3/values.yaml" \
+    --set-string image.tag=v9.9.9-selftest >"$workdir/render-open-slug.yaml" \
+    || fail "the chart does not render with a custom signup slug"
+  grep -A1 'GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG' "$workdir/render-open-slug.yaml" | grep -q 'table-free' \
+    || fail "the fallback Plan is not the BYOK tier install.sh syncs"
   pass "open-admission values (plans catalog + signup slug) render against the local chart"
 
   # Cloudflare-Tunnel variant: the trusted client-IP header must reach the web

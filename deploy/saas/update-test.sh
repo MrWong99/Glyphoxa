@@ -128,4 +128,27 @@ out="$(run_update "$d" --dry-run --version v1.3.0 2>&1)" \
   || fail "a nested/commented postgres: next to one top-level block was refused: $out"
 pass "a repeated top-level values key is refused with both line numbers; nested keys and comments are not"
 
+# --- 9. an open-mode values file from before the Signup Throttle ------------
+# (ADR-0069) has no fallback Plan. The chart's default (`byok-free`) may name
+# no synced plan there and would refuse the boot, so the update passes an
+# empty fallback and says how to opt in; a values file that sets one is left
+# alone.
+d="$workdir/no-fallback"; make_state "$d" v1.2.3
+cat >"$d/values.yaml" <<'EOF'
+web:
+  admissionMode: open
+  signupPlanSlug: "table-free"
+EOF
+out="$(run_update "$d" --dry-run --version v1.3.0 2>&1)" || fail "open-mode dry-run failed: $out"
+grep -q 'signupFallbackPlanSlug' <<<"$out" \
+  || fail "an open-mode values file without a fallback Plan is not called out: $out"
+cat >>"$d/values.yaml" <<'EOF'
+  signupFallbackPlanSlug: "table-free"
+EOF
+out="$(run_update "$d" --dry-run --version v1.3.0 2>&1)" || fail "open-mode dry-run failed: $out"
+if grep -q 'signupFallbackPlanSlug' <<<"$out"; then
+  fail "a values file that sets the fallback Plan is still called out: $out"
+fi
+pass "an open-mode values file without a Signup Throttle fallback updates with an empty one, and says so"
+
 echo "update-test: OK"
