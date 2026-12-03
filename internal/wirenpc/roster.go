@@ -354,7 +354,8 @@ func withoutName(names []string, name string) []string {
 // d.standInFacts in place of d.memory / d.facts, the understudy persona, and the
 // primary NPC's model.
 // Both are nil on the env-only / standalone paths, reproducing the pre-#299
-// behavior. synth is passed beside d because the Roster's Repliers drive the RAW
+// behavior. d.tableTalk is the Voice Session's Table Talk ring (#696): every
+// Character NPC and Stand-in reads it, the Butler never does (ADR-0024). synth is passed beside d because the Roster's Repliers drive the RAW
 // TTS client, not the tee'd d.synth the TTS stage owns.
 func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine, synth tts.Synthesizer, historyTurns int) rosterDeps {
 	return rosterDeps{
@@ -368,6 +369,14 @@ func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine,
 			var textSink func(ctx context.Context, text string) error
 			if spec.role == voiceevent.AgentRoleButler {
 				textSink = d.textPoster
+			}
+			// Table Talk (#696) for Character NPCs and Stand-ins; never the Butler
+			// (ADR-0024: non-GM speech must not reach it through its context). The
+			// interface is assigned only inside the branch — never a nil
+			// *orchestrator.TableTalk, which would read as "on".
+			var talk agent.TableTalkRecaller
+			if d.tableTalk != nil && spec.role != voiceevent.AgentRoleButler {
+				talk = d.tableTalk
 			}
 			memory, facts, players := d.memory, d.facts, d.playerCharacters
 			if spec.role == voiceevent.AgentRoleStandIn {
@@ -413,6 +422,7 @@ func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine,
 				PlayerCharacters: players,
 				FellowNPCs:       siblingNames(d.npcs, spec.agentID),
 				TextSink:         textSink,
+				TableTalk:        talk,
 				// The canned stall for a terminal engine failure, in the Campaign
 				// Language — an NPC in a German campaign must not stall in English.
 				FallbackLine: agent.FallbackLineFor(d.language),

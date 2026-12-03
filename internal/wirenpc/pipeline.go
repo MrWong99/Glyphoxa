@@ -208,6 +208,11 @@ type conversationDeps struct {
 	// TTS TTFB to pacing overhead. nil is the feature-off default (bench / voice
 	// standalone), which keeps every dispatch synchronous.
 	lookahead orchestrator.LookaheadPump
+
+	// tableTalk is the Voice Session's Table Talk ring (#696): bound as this
+	// cycle's first reactor and read by every Character NPC and Stand-in loop —
+	// never the Butler's (ADR-0024). nil is the feature-off default.
+	tableTalk *orchestrator.TableTalk
 }
 
 // bargeGroup builds the barge-in group (ADR-0027) and everything that rides its
@@ -401,6 +406,10 @@ func buildConversation(d conversationDeps) (*orchestrator.Conversation, *Roster,
 		// is the feature-off default — the sink is always the live pump, so this is safe
 		// to wire unconditionally; Register only binds the reactor when the loader is set.
 		orchestrator.WithClipReplay(d.clipReplayLoad, d.clipReplaySink),
+		// Table Talk (#696, ADR-0059): the Voice Session's ring, bound first on this
+		// cycle's bus so it folds every final and delivered sentence the room
+		// heard. nil (GLYPHOXA_TABLE_TALK=0, tests, bench) binds nothing.
+		orchestrator.WithTableTalk(d.tableTalk),
 		// Handles failures the reactors fire off the audio loop: the replier's TTS
 		// dispatch and the segmenter's off-loop STT call (#24). The wrapped error
 		// names its stage (orchestrator.TTS.Dispatch / orchestrator.STT.Transcribe).
@@ -612,6 +621,7 @@ func cycleConversationDeps(bus *voiceevent.Bus, log *slog.Logger, cfg Config, sy
 		// there while the current one plays, so that sentence's TTS startup burns
 		// during playback instead of opening an audible gap (#626).
 		lookahead: pump,
+		tableTalk: cfg.tableTalk,
 	}
 }
 
