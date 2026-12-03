@@ -20,6 +20,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 )
@@ -180,6 +181,14 @@ func (s *CampaignServer) SetBlobs(blobs blob.Store) {
 	s.campaignMaps.blobs = blobs
 	s.nodePortraits.blobs = blobs
 	s.kgNodes.blobs = blobs
+}
+
+// SetQuota wires the Plan Limits an approval is held to (ADR-0069 S3). The
+// limit table cannot count a Knowledge Proposal approval, whose request names
+// only the proposal, so the handler counts what the proposal's kind writes.
+// Nil leaves approvals unlimited.
+func (s *CampaignServer) SetQuota(q *limits.Quota) {
+	s.knowledgeProposals.quota = q
 }
 
 // SetLogger injects the CampaignService's logger: every feature module logs

@@ -1987,6 +1987,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// Map images ride the blob seam (#538, ADR-0048): wired post-construction, like
 	// the other composition-root seams.
 	campaignSrv.SetBlobs(blobStore)
+	// A Knowledge Proposal approval counts what its kind writes against the
+	// same Plan Limits and Tenant lock as the Connect edge (ADR-0069 S3).
+	campaignSrv.SetQuota(quota)
 	// While a session is live, the roster/mute panel scopes to that session's
 	// campaign so the GM mutes the NPCs actually in the channel, not a durable
 	// selection changed mid-session (#222).
