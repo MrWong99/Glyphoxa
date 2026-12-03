@@ -514,6 +514,16 @@ describe("the URL names the Workspace", () => {
     expect(world.denied).toEqual([]);
   });
 
+  it("keeps the search on that rewrite: a link to one wiki entry still opens that entry (#692)", async () => {
+    const { router, path } = renderAt("/t/default/campaign/knowledge?node=n-1", {
+      acting: CITADEL,
+      hasOwnTenant: false,
+      shared: [shared([R.WIKI_READ])],
+    });
+    await waitFor(() => expect(path()).toBe("/c/c9/campaign/knowledge"));
+    expect(router.state.location.search).toEqual({ node: "n-1" });
+  });
+
   it("makes the session follow a bookmark into a shared Campaign", async () => {
     const { world, path } = renderAt("/c/c9/campaign/knowledge", { shared: [shared([R.WIKI_READ])] });
     expect(await screen.findByText("The Citadel Gate")).toBeInTheDocument();
