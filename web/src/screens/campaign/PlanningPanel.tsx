@@ -30,7 +30,7 @@ import type { PlanningMessage, PlanningThread } from "@gen/glyphoxa/management/v
 import { useCan } from "@/app/capabilities";
 import { useScreenNav } from "@/app/screenNav";
 import { invalidateMethodQueries } from "@/lib/queryClient";
-import { errorMessage, isNotFound } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage, isNotFound } from "@/lib/connectError";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -278,7 +278,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
 
   const createThread = useMutation(ChatService.method.createPlanningThread, {
     onSuccess: () => void invalidateThreads(),
-    onError: (err) => toast.error(t("chat.createError", { message: errorMessage(err) })),
+    onError: (err) => toast.error(t("chat.createError", { message: apiErrorMessage(err, t) })),
   });
   const renameThread = useMutation(ChatService.method.renamePlanningThread, {
     onSuccess: () => {

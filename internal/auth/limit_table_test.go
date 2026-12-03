@@ -160,7 +160,6 @@ var wantQuota = map[string][]limits.Resource{
 	"/glyphoxa.management.v1.CampaignService/CreateNode":               {limits.MaxNodes, limits.MaxTextBytes},
 	"/glyphoxa.management.v1.CampaignService/UpdateNode":               {limits.MaxTextBytes},
 	"/glyphoxa.management.v1.CampaignService/ApplyGeneratedKnowledge":  {limits.MaxNodes, limits.MaxEdges, limits.MaxTextBytes},
-	"/glyphoxa.management.v1.CampaignService/ApproveKnowledgeProposal": {limits.MaxNodes},
 	"/glyphoxa.management.v1.CampaignService/CreateCharacter":          {limits.MaxCharacters, limits.MaxNodes},
 	"/glyphoxa.management.v1.CampaignService/CreateEdge":               {limits.MaxEdges},
 	"/glyphoxa.management.v1.CampaignService/CreatePin":                {limits.MaxPins},

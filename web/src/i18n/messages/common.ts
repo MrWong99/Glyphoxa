@@ -65,7 +65,7 @@ export const en = {
   "common.errPlanLimit.characters": "Your plan's character limit is reached. Delete a character to make room.",
   "common.errPlanLimit.guests": "Your plan's guest limit is reached. Remove a guest or revoke an invitation to make room.",
   "common.errPlanLimit.blobBytes": "Your plan's storage for images and audio is full. Delete a map, portrait or highlight to make room.",
-  "common.errPlanLimit.textBytes": "Your plan's space for written text is full. Shorten or delete entries to make room.",
+  "common.errPlanLimit.textBytes": "Your plan's space for written text is full. Delete entries or planning chats to make room; until then even an edit that makes text shorter is refused.",
   "common.errPlanLimit.historyBytes": "Your plan's space for imported session history is full.",
 } as const;
 
@@ -113,6 +113,6 @@ export const de: Record<keyof typeof en, string> = {
   "common.errPlanLimit.characters": "Das Charakter-Limit deines Plans ist erreicht. Lösche einen Charakter, um Platz zu schaffen.",
   "common.errPlanLimit.guests": "Das Gäste-Limit deines Plans ist erreicht. Entferne einen Gast oder widerrufe eine Einladung, um Platz zu schaffen.",
   "common.errPlanLimit.blobBytes": "Der Speicher deines Plans für Bilder und Audio ist voll. Lösche eine Karte, ein Porträt oder ein Highlight, um Platz zu schaffen.",
-  "common.errPlanLimit.textBytes": "Der Platz deines Plans für geschriebenen Text ist voll. Kürze oder lösche Einträge, um Platz zu schaffen.",
+  "common.errPlanLimit.textBytes": "Der Platz deines Plans für geschriebenen Text ist voll. Lösche Einträge oder Planungs-Chats, um Platz zu schaffen; bis dahin wird auch eine Bearbeitung abgelehnt, die Text verkürzt.",
   "common.errPlanLimit.historyBytes": "Der Platz deines Plans für importierten Sitzungsverlauf ist voll.",
 };

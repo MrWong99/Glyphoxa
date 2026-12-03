@@ -260,9 +260,9 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 		return nil, nil, c.stats, emptyError()
 	}
 
-	name := cleanLine(w.Title, maxNameRunes)
+	name := cleanLine(w.Title, maxCampaignNameRunes)
 	if name == "" {
-		name = cleanLine(fallbackName, maxNameRunes)
+		name = cleanLine(fallbackName, maxCampaignNameRunes)
 	}
 	if name == "" {
 		name = defaultCampaignName
@@ -280,7 +280,7 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 		FormatVersion: bundle.FormatVersion,
 		Campaign: bundle.Campaign{
 			Name:     name,
-			System:   cleanLine(w.System, maxNameRunes),
+			System:   cleanLine(w.System, maxCampaignSystemRunes),
 			Language: campaignLanguage,
 			Nodes:    nodes,
 			Edges:    edges,

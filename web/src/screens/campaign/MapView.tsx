@@ -183,7 +183,7 @@ export function MapView({
 
   // Every success clears the error line: an error from three actions ago,
   // still on screen after things work again, reads as a fault that is not there.
-  const fail = (e: unknown) => setError(errorMessage(e));
+  const fail = (e: unknown) => setError(apiErrorMessage(e, t));
   const settled = () => {
     setError(null);
     return onChanged();
@@ -458,7 +458,7 @@ export function MapView({
                 gmPrivate: pin.gmPrivate,
               })
               .then(() => onChanged())
-              .catch((e: unknown) => toast.error(t("maps.pinRestoreError", { message: errorMessage(e) })));
+              .catch((e: unknown) => toast.error(t("maps.pinRestoreError", { message: apiErrorMessage(e, t) })));
           });
         },
         onError: fail,

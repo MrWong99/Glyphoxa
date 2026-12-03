@@ -25,7 +25,7 @@ import {
   metaOf,
 } from "./knowledgeVocab";
 import { invalidateKnowledgeReads } from "./knowledgeCache";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 
 // NodeRelations (#132) is the editor's "Connections · N" section on the live
 // CampaignService edge RPCs (ADR-0008 v1.0 + 2026-07-04 amendment). Edges are
@@ -298,7 +298,7 @@ export function NodeRelations({
               </Button>
               {createEdge.isError && (
                 <span className="gx-editor__status gx-editor__status--error" role="alert">
-                  {t("knowledge.addConnectionError", { message: errorMessage(createEdge.error) })}
+                  {t("knowledge.addConnectionError", { message: apiErrorMessage(createEdge.error, t) })}
                 </span>
               )}
             </div>

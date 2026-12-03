@@ -79,25 +79,25 @@ func TestValidateCaps_EveryCappedField(t *testing.T) {
 		{"history.sessions[0].journal[0].was_at", func(c *Campaign) { c.History.Sessions[0].Journal[0].WasAt = long(4097) }},
 		{"history.sessions[0].journal[0].wanted", func(c *Campaign) { c.History.Sessions[0].Journal[0].Wanted = long(4097) }},
 		{"history.sessions[0].journal[0].last_did", func(c *Campaign) { c.History.Sessions[0].Journal[0].LastDid = long(4097) }},
+		{"agents[0].grants[0].tool_name", func(c *Campaign) { c.Agents[0].Grants[0].ToolName = long(129) }},
+		{"agents[0].grants[0].config", func(c *Campaign) {
+			c.Agents[0].Grants[0].Config = json.RawMessage(`"` + strings.Repeat("v", 8191) + `"`)
+		}},
 		// Stored verbatim, so capped too, though no request field writes them.
 		{"agents[0].grants", func(c *Campaign) { c.Agents[0].Grants = make([]Grant, 65) }},
-		{"agents[0].grants[0].tool_name", func(c *Campaign) { c.Agents[0].Grants[0].ToolName = long(65) }},
-		{"agents[0].grants[0].config", func(c *Campaign) {
-			c.Agents[0].Grants[0].Config = json.RawMessage(`"` + strings.Repeat("v", 5000) + `"`)
-		}},
 		{"boards[0].node_ids", func(c *Campaign) { c.Boards[0].NodeIDs = many(1001) }},
-		{"characters[0].discord_user_id", func(c *Campaign) { c.Characters[0].DiscordUserID = long(33) }},
+		{"characters[0].discord_user_id", func(c *Campaign) { c.Characters[0].DiscordUserID = long(65) }},
 		{"history.sessions[0].end_reason", func(c *Campaign) { r := long(513); c.History.Sessions[0].EndReason = &r }},
 		{"history.sessions[0].lines[0].line_id", func(c *Campaign) { c.History.Sessions[0].Lines[0].LineID = long(65) }},
 		{"history.sessions[0].lines[0].kind", func(c *Campaign) { c.History.Sessions[0].Lines[0].Kind = long(65) }},
 		{"history.sessions[0].lines[0].speaker_discord_user_id", func(c *Campaign) {
-			c.History.Sessions[0].Lines[0].SpeakerDiscordUserID = long(33)
+			c.History.Sessions[0].Lines[0].SpeakerDiscordUserID = long(65)
 		}},
 		{"history.sessions[0].chunks[0].speaker_discord_user_ids", func(c *Campaign) {
 			c.History.Sessions[0].Chunks[0].SpeakerDiscordUserIDs = many(65)
 		}},
 		{"history.sessions[0].chunks[0].speaker_discord_user_ids[0]", func(c *Campaign) {
-			c.History.Sessions[0].Chunks[0].SpeakerDiscordUserIDs[0] = long(33)
+			c.History.Sessions[0].Chunks[0].SpeakerDiscordUserIDs[0] = long(65)
 		}},
 		{"history.sessions[0].chunks[0].participated_agent_ids", func(c *Campaign) {
 			c.History.Sessions[0].Chunks[0].ParticipatedAgentIDs = many(65)
@@ -106,10 +106,10 @@ func TestValidateCaps_EveryCappedField(t *testing.T) {
 			c.History.Sessions[0].Appearances[0].LineID = long(65)
 		}},
 		{"history.sessions[0].journal[0].discord_user_id", func(c *Campaign) {
-			c.History.Sessions[0].Journal[0].DiscordUserID = long(33)
+			c.History.Sessions[0].Journal[0].DiscordUserID = long(65)
 		}},
 		{"history.sessions[0].journal[0].character_discord_user_id", func(c *Campaign) {
-			c.History.Sessions[0].Journal[0].CharacterDiscordUserID = long(33)
+			c.History.Sessions[0].Journal[0].CharacterDiscordUserID = long(65)
 		}},
 	}
 	for _, tc := range cases {
@@ -129,6 +129,16 @@ func TestValidateCaps_EveryCappedField(t *testing.T) {
 	b.Campaign.Nodes[0].Name = long(200)
 	if err := ValidateCaps(b); err != nil {
 		t.Fatalf("at cap: %v", err)
+	}
+	// What the RPC accepts, an export carries and the import takes back: a
+	// grant and a Discord id at their request Field Caps.
+	b = capsBundle()
+	b.Campaign.Agents[0].Grants[0].ToolName = long(128)
+	b.Campaign.Agents[0].Grants[0].Config = json.RawMessage(`"` + strings.Repeat("é", 8190) + `"`)
+	b.Campaign.Characters[0].DiscordUserID = long(64)
+	b.Campaign.History.Sessions[0].Journal[0].CharacterDiscordUserID = long(64)
+	if err := ValidateCaps(b); err != nil {
+		t.Fatalf("at the RPC caps: %v", err)
 	}
 }
 

@@ -13,6 +13,7 @@ import {
   setPlanLimitTranslator,
 } from "./connectError";
 import type { MessageKey, TFunc } from "@/i18n";
+import { de as commonDe, en as commonEn } from "@/i18n/messages/common";
 
 // The allowance refusal as the server sends it (internal/rpc/allowance_error.go):
 // ResourceExhausted plus a machine-readable reason in the error metadata.
@@ -203,5 +204,17 @@ describe("planLimitMessage", () => {
     } finally {
       setPlanLimitTranslator(null);
     }
+  });
+});
+
+describe("the max_text_bytes sentence", () => {
+  // At the text cap an edit is refused even when it shortens an entry (the
+  // check adds the request's size, docs/configuration.md): the sentence must
+  // send the GM to delete, never to shorten.
+  it("tells the GM to delete, not to shorten", () => {
+    expect(commonEn["common.errPlanLimit.textBytes"]).not.toMatch(/shorten/i);
+    expect(commonEn["common.errPlanLimit.textBytes"]).toMatch(/delete/i);
+    expect(commonDe["common.errPlanLimit.textBytes"]).not.toMatch(/kürze/i);
+    expect(commonDe["common.errPlanLimit.textBytes"]).toMatch(/lösche/i);
   });
 });
