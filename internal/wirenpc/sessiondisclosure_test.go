@@ -255,3 +255,16 @@ func TestTranscriptionDisclosure_NamesTheSessionJournal(t *testing.T) {
 		t.Errorf("combined disclosure = %q, want the Session Journal sentence", got)
 	}
 }
+
+// TestTranscriptionDisclosure_NamesAIProcessing: before Table Talk (#696)
+// passes what the table says to the LLM on every turn, the notice players see
+// at session start says that their speech goes to AI services.
+func TestTranscriptionDisclosure_NamesAIProcessing(t *testing.T) {
+	const sentence = "It is also passed to the AI services that voice this campaign's characters, so they can follow the conversation."
+	if !strings.Contains(transcriptionDisclosureContent, sentence) {
+		t.Errorf("disclosure = %q, want the AI-processing sentence", transcriptionDisclosureContent)
+	}
+	if got := sessionDisclosureContent("https://glyphoxa.example/privacy", true); !strings.Contains(got, sentence) {
+		t.Errorf("combined disclosure = %q, want the AI-processing sentence", got)
+	}
+}
