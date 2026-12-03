@@ -186,7 +186,7 @@ export function AddMapDialog({
       if (res.map) onCreated(res.map.id);
       onClose();
     } catch (err) {
-      setError(errorMessage(err));
+      setError(apiErrorMessage(err, t));
     }
   };
 

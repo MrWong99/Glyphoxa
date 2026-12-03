@@ -88,7 +88,7 @@ export function NodePortrait({ node }: { node: Node }) {
       setPrompt("");
       invalidate();
     } catch (e) {
-      setError(t("knowledge.portraitError", { message: errorMessage(e) }));
+      setError(t("knowledge.portraitError", { message: apiErrorMessage(e, t) }));
     }
   };
 

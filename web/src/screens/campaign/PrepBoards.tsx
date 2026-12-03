@@ -19,7 +19,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useI18n } from "@/i18n";
 import { metaOf } from "./knowledgeVocab";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 
 import "./boards.css";
 
@@ -83,7 +83,7 @@ export function NodeBoards({ nodeID }: { nodeID: string }) {
   const remove = useMutation(CampaignService.method.deleteBoard);
   const busy = update.isPending || create.isPending;
 
-  const fail = (err: unknown) => setError(t("campaign.boardUpdateError", { message: errorMessage(err) }));
+  const fail = (err: unknown) => setError(t("campaign.boardUpdateError", { message: apiErrorMessage(err, t) }));
 
   const toggle = (b: Board, on: boolean) => {
     setError(null);
@@ -232,7 +232,7 @@ export function PrepBoards({ onOpenNode }: { onOpenNode?: (nodeID: string) => vo
   // Every board write surfaces its failure (ADR-0017: sonner) — a rejected
   // create/reorder/delete otherwise reads as success with nothing changed.
   const fail = (err: unknown) =>
-    toast.error(t("campaign.boardUpdateError", { message: errorMessage(err) }));
+    toast.error(t("campaign.boardUpdateError", { message: apiErrorMessage(err, t) }));
   const createBoard = useMutation(CampaignService.method.createBoard);
   const updateBoard = useMutation(CampaignService.method.updateBoard);
   const deleteBoard = useMutation(CampaignService.method.deleteBoard);

@@ -16,7 +16,7 @@ import { afterEditorsSettle, useCampaignSwitch, type SwitchResult } from "@/comp
 import { WorkingButton } from "@/components/WorkingButton";
 
 import "./createCampaignForm.css";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 
 // The campaign create form + its create-then-activate flow (#267), shared by
 // the "New campaign" dialog (Campaigns page, topbar switcher) and the
@@ -145,7 +145,7 @@ export function useCreateCampaign(onCreated?: (result: SwitchResult) => void): {
       flow.current = "idle"; // retryable — nothing was created
       setPhase("idle");
       setError({ phase: "create", error: err });
-      toast.error(t("components.couldntCreateCampaignToast", { message: errorMessage(err) }));
+      toast.error(t("components.couldntCreateCampaignToast", { message: apiErrorMessage(err, t) }));
     },
   });
 
@@ -270,7 +270,7 @@ export function CreateCampaignForm({
           <span className="gx-campaign-create__error" role="alert">
             {activateFailed
               ? t("components.createdCouldntSwitchInline", { message: errorMessage(error.error) })
-              : t("components.couldntCreateInline", { message: errorMessage(error.error) })}
+              : t("components.couldntCreateInline", { message: apiErrorMessage(error.error, t) })}
           </span>
         )}
       </div>

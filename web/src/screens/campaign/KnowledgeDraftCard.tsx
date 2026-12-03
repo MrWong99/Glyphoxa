@@ -5,7 +5,7 @@ import { EyeOff, Plus, Sparkles, X } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { DraftEdge, DraftNode } from "@gen/glyphoxa/management/v1/management_pb";
-import { apiErrorMessage, errorMessage } from "@/lib/connectError";
+import { apiErrorMessage } from "@/lib/connectError";
 import { useI18n } from "@/i18n";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -102,7 +102,7 @@ export function KnowledgeDraftCard({
             : ""),
       );
     } catch (err) {
-      setError(errorMessage(err));
+      setError(apiErrorMessage(err, t));
     }
   };
 

@@ -27,7 +27,7 @@ import { CampaignService, NodeType } from "@gen/glyphoxa/management/v1/managemen
 import type { Node } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 import { useGuardedSearchKeys, useScreenNav } from "@/app/screenNav";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { useI18n } from "@/i18n";
 import { Badge } from "@/components/ui/Badge";
@@ -585,7 +585,7 @@ export function KnowledgePanel({
         node={null}
         createType={creating}
         pending={createNode.isPending}
-        error={createNode.isError ? t("common.couldntSave", { message: errorMessage(createNode.error) }) : null}
+        error={createNode.isError ? t("common.couldntSave", { message: apiErrorMessage(createNode.error, t) }) : null}
         onSubmit={submitCreate}
         onCancel={() => {
           // Cancel IS the explicit discard: no second question.
@@ -605,7 +605,7 @@ export function KnowledgePanel({
         key={selected.id}
         node={selected}
         pending={updateNode.isPending}
-        error={updateNode.isError ? t("common.couldntSave", { message: errorMessage(updateNode.error) }) : null}
+        error={updateNode.isError ? t("common.couldntSave", { message: apiErrorMessage(updateNode.error, t) }) : null}
         saved={saved?.id === selected.id ? saved : null}
         onSubmit={(fields) => submitUpdate(selected.id, fields)}
         onCancel={() => {
