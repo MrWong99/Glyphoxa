@@ -72,6 +72,19 @@ func TestBlobStores_BothRootsCarryTheQuota(t *testing.T) {
 	if n := len(wrapped.FindAllString(s, -1)); n != 2 {
 		t.Fatalf("main.go wraps %d blob stores with the quota, want 2", n)
 	}
+	// Each root wraps BEFORE it hands the store to the voice deps (the
+	// Highlight Saver), or the Saver would hold the unlimited store.
+	rest := s
+	for root := range 2 {
+		at := strings.Index(rest, "blob.NewPostgres(pool)")
+		rest = rest[at:]
+		wrap := wrapped.FindStringIndex(rest)
+		deps := strings.Index(rest, "vd := buildVoiceDeps(")
+		if wrap == nil || deps < 0 || wrap[0] > deps {
+			t.Fatalf("root %d hands its blob store to buildVoiceDeps before wrapping it with the quota", root)
+		}
+		rest = rest[deps:]
+	}
 }
 
 type stubCampaigns struct{ tenant uuid.UUID }
