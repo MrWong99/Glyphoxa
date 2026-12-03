@@ -3,6 +3,7 @@ package billing_test
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -125,5 +126,31 @@ func TestChartCatalogCarriesPlanLimits(t *testing.T) {
 		if got != limits.BetaDefaults() {
 			t.Errorf("plan %s limits = %+v, want the beta defaults %+v", p.Slug, got, limits.BetaDefaults())
 		}
+	}
+}
+
+// TestCatalogEmptyYAMLLimitIsRefused pins the plans-sync path for an empty
+// YAML value: `max_nodes:` renders to JSON null, which must fail the sync
+// rather than read as 0 = unlimited (ADR-0069 S3).
+func TestCatalogEmptyYAMLLimitIsRefused(t *testing.T) {
+	t.Parallel()
+	src := `
+plans:
+  - slug: beta
+    display_name: Beta
+    key_source: byok
+    limits:
+      max_nodes:
+`
+	var catalog map[string]any
+	if err := yaml.Unmarshal([]byte(src), &catalog); err != nil {
+		t.Fatalf("yaml: %v", err)
+	}
+	catalogJSON, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	if _, err := billing.ParseCatalog(catalogJSON); err == nil || !strings.Contains(err.Error(), "max_nodes") {
+		t.Fatalf("ParseCatalog(%s) err = %v, want a refusal naming max_nodes", catalogJSON, err)
 	}
 }
