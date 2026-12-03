@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
+import { highlightMediaURL } from "./highlightMedia";
 
 // clipFileSlug names a downloaded clip by its moment ("2026-08-23-22-56-36"),
 // falling back to the highlight id when the timestamp is unset — filesystem-safe
@@ -137,7 +138,7 @@ export function ShareHighlightDialog({
 
       <a
         className="gx-highlight-share__download"
-        href={`/api/v1/highlights/${highlight.id}/clip`}
+        href={highlightMediaURL(highlight, "clip")}
         // Named by its moment — a downloads folder of identical
         // "highlight.wav"s silently overwrites or numbers itself.
         download={`highlight-${clipFileSlug(highlight)}.wav`}
