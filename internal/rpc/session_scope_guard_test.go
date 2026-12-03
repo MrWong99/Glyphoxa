@@ -27,6 +27,24 @@ func TestStopSession_ScopedStopsPendingStart(t *testing.T) {
 	}
 }
 
+// A scoped Stop of B while the Tenant's pending or claimed start is bound to A
+// (Active reports nothing yet) is refused: the bound Campaign, not Active,
+// decides (#692).
+func TestStopSession_ScopedRefusesPendingStartOfOtherCampaign(t *testing.T) {
+	t.Parallel()
+	w := newSessionScopeWorld()
+	mgr := &fakeSessionManager{hasBound: true, bound: w.a.ID}
+	_, err := w.client(t, mgr).StopSession(context.Background(), connect.NewRequest(&managementv1.StopSessionRequest{
+		CampaignId: w.b.ID.String(),
+	}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || errorReason(err) != "no_active_session" {
+		t.Fatalf("err = %v (reason %q), want FailedPrecondition no_active_session", err, errorReason(err))
+	}
+	if mgr.stopCalls != 0 {
+		t.Fatalf("manager Stop called %d times, want 0", mgr.stopCalls)
+	}
+}
+
 // A control call scoped to campaign B never acts on the Tenant's session of
 // campaign A: Stop, both mutes and the Stand-in are refused as "no active
 // voice session" for B, and the manager is never asked (#692).

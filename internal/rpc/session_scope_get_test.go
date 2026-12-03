@@ -90,10 +90,12 @@ func TestGetSession_ScopedArchivedWhileOtherLive(t *testing.T) {
 	now := time.Now()
 	w.b.ArchivedAt = &now
 	w.store.byID[w.b.ID] = w.b
+	// B has a last session on record: an archived scope must not read it.
+	w.store.latest, w.store.latestErr = storage.VoiceSession{ID: uuid.New(), CampaignID: w.b.ID, Status: storage.VoiceSessionEnded}, nil
 	mgr := w.liveAWithControls()
 	got := w.getSession(t, mgr, w.b.ID.String())
-	if got.GetActive() || got.GetSession() != nil || got.GetLiveCampaignId() != w.a.ID.String() {
-		t.Fatalf("response = %+v, want idle, no session, live_campaign_id A", got)
+	if got.GetActive() || got.GetSession() != nil || got.GetLiveCampaignId() != w.a.ID.String() || w.store.latestCampaign != uuid.Nil {
+		t.Fatalf("response = %+v (latest read for %s), want idle, no session, no session read, live_campaign_id A", got, w.store.latestCampaign)
 	}
 }
 
