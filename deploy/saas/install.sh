@@ -257,7 +257,7 @@ else
 
   ask GX_OLLAMA_URL "Ollama URL for embeddings (serving nomic-embed-text; empty disables semantic memory L2 with a WARN loop — docs/configuration.md)" ""
 
-  ask GX_TRUSTED_CLIENT_IP_HEADER "Trusted client-IP header for the login audit record: 'CF-Connecting-IP' if this instance is reachable ONLY through Cloudflare (e.g. a Cloudflare Tunnel); empty otherwise — docs/configuration.md" ""
+  ask GX_TRUSTED_CLIENT_IP_HEADER "Trusted client-IP header (audit records and the per-address rate limit key): 'CF-Connecting-IP' if this instance is reachable ONLY through Cloudflare (e.g. a Cloudflare Tunnel); empty otherwise — docs/configuration.md" ""
   case "$GX_TRUSTED_CLIENT_IP_HEADER" in
     *[!A-Za-z0-9-]*) die "GX_TRUSTED_CLIENT_IP_HEADER must be an HTTP header name (letters, digits, hyphens), got '$GX_TRUSTED_CLIENT_IP_HEADER'" ;;
   esac

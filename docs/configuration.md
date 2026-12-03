@@ -579,9 +579,12 @@ minute / burst:
 | deny | signed-in user: refusals written to the Audit Trail | 1/10 |
 | slash | Discord user: slash commands | 20/10 |
 
-A refused Connect call is `ResourceExhausted` with the metadata
-`Glyphoxa-Error-Reason: rate_limited` and `Retry-After: <seconds>`; a plain
-mount answers `429` with `Retry-After`. Rate-limit refusals are never written
+A call refused by an actor, guest or daily bucket is, on a Connect mount,
+`ResourceExhausted` with the metadata `Glyphoxa-Error-Reason: rate_limited`
+and `Retry-After: <seconds>`; a plain mount answers `429` with `Retry-After`.
+The per-address guard (`ip`, `auth`) runs before Connect sees the request, so
+it answers a plain-text `429` with `Retry-After` on **every** mount, Connect
+ones included (a Connect client reads that as `Unavailable`). Rate-limit refusals are never written
 to the Audit Trail, and other refusals only up to the `deny` budget
 (`glyphoxa_audit_denials_suppressed_total` counts the rest).
 `glyphoxa_rate_limited_total{class,scope}` counts refusals.
@@ -633,7 +636,7 @@ CPU-starved pod cannot meet, degrading recall to no-memory on timeout.
 | `GLYPHOXA_DEV_MODE` | never in prod | Non-empty (except `0`/`false`/`no`/`off`) ⇒ OAuth-less local dev on `127.0.0.1` with auto-auth. |
 | `GLYPHOXA_LOG_FORMAT` | optional | `json`, or `text` (the default for any other value). |
 | `GLYPHOXA_GATEWAY_IDENTIFY_WARN_THRESHOLD` | optional | Per-application 24h Discord gateway IDENTIFY count above which a structured warning fires (token-reset early-warning, #486). Positive integer; blank/non-numeric/≤0 ⇒ default `500` (below Discord's 1000/token/24h limit). See [deploy/saas-operations.md §7](deploy/saas-operations.md). |
-| `GLYPHOXA_TRUSTED_CLIENT_IP_HEADER` | optional (`web`/`all`) | The one request header your reverse proxy sets to the real client address, **overwriting anything the client sent** — used only for the IP stored on the login session's audit record and on Audit Trail rows ([ADR-0068](adr/0068-audit-trail.md)). Set `CF-Connecting-IP` when the instance is reachable *only* through Cloudflare (e.g. a Cloudflare Tunnel); `deploy/saas/install.sh` asks for it (`GX_TRUSTED_CLIENT_IP_HEADER`) and writes it as `web.extraEnv`. Unset ⇒ no header is trusted: the last `X-Forwarded-For` hop (the one the nearest proxy appended), else the socket peer. Never name a header your proxy merely passes through — a client could then choose its own audit address. |
+| `GLYPHOXA_TRUSTED_CLIENT_IP_HEADER` | optional (`web`/`all`) | The one request header your reverse proxy sets to the real client address, **overwriting anything the client sent** — used for the IP stored on the login session's audit record and on Audit Trail rows ([ADR-0068](adr/0068-audit-trail.md)), and as the key of the per-address Rate Limits (`ip`, `auth`; [ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)) when the socket peer is the deployment's own proxy. Set `CF-Connecting-IP` when the instance is reachable *only* through Cloudflare (e.g. a Cloudflare Tunnel); `deploy/saas/install.sh` asks for it (`GX_TRUSTED_CLIENT_IP_HEADER`) and writes it as `web.extraEnv`. Unset ⇒ no header is trusted: the last `X-Forwarded-For` hop (the one the nearest proxy appended), else the socket peer. Never name a header your proxy merely passes through — a client could then choose its own audit address and its own Rate Limit bucket. |
 | `GLYPHOXA_RATE_LIMIT` | optional (`web`/`all`, `voice`) | `on` (default) or `off`: the Rate Limits of [ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md) (see *Request limits: Rate Limits*). Always off under `GLYPHOXA_DEV_MODE`. Any other value logs a WARN and leaves limiting on. Turn it off for load tests and e2e suites that are not in dev mode. |
 | `GLYPHOXA_RATE_LIMIT_SCALE` | optional | A number > 0 multiplying every rate and burst (`2` doubles them all, `0.5` halves them; a burst never drops below 1). Default `1`. Not a number, or ≤ 0 ⇒ WARN and `1`. |
 | `GLYPHOXA_AUDIT_RETENTION` | optional (`web`/`all`) | How long Audit Trail rows ([ADR-0068](adr/0068-audit-trail.md)) are kept before the daily housekeeping pass deletes them. A Go duration (`2160h` = 90 days); blank, unparsable or non-positive ⇒ the default `4320h` (180 days). The rows carry client IP addresses, so keep it no longer than your privacy policy states. |
