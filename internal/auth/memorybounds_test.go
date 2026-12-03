@@ -279,6 +279,41 @@ func TestUploadHandler_ThirdConcurrentUploadSameActorRefusedBeforeBody(t *testin
 	}
 }
 
+// TestUploadHandler_CompletedUploadFreesItsSlot: a finished upload gives its
+// Gate slot back. Were the slot leaked, an actor would get two uploads and the
+// process four, and every upload after that would answer uploads_busy until
+// restart.
+func TestUploadHandler_CompletedUploadFreesItsSlot(t *testing.T) {
+	t.Parallel()
+	users := map[string]storage.User{}
+	tokens := []string{"tok-a", "tok-b", "tok-c", "tok-d", "tok-e"}
+	for _, tok := range tokens {
+		users[tok] = operator()
+	}
+	stack := auth.NewPolicy(fakeAuthN{users: users}, fakeTenant{id: uuid.New()}).Stack()
+	var reached atomic.Int64
+	_, h := stack.UploadHandler(twoProcHandler(&reached), uploadProc)
+
+	upload := func(token string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, uploadRequest(token, &readSpy{Reader: strings.NewReader("{}")}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d reason=%q body=%s, want 200 (a leaked Gate slot?)",
+				token, rec.Code, rec.Header().Get("Glyphoxa-Error-Reason"), rec.Body.String())
+		}
+	}
+	for range auth.UploadsPerActor + 1 {
+		upload("tok-a")
+	}
+	for _, tok := range tokens {
+		upload(tok)
+	}
+	if want := int64(auth.UploadsPerActor + 1 + len(tokens)); reached.Load() != want {
+		t.Errorf("handler reached %d times, want %d", reached.Load(), want)
+	}
+}
+
 // TestUploadHandler_RateLimitedBeforeBody: an upload draws the actor's Rate
 // Limit on its headers, before a body byte is read, and the policy
 // interceptor behind it does not draw the same bucket a second time.
