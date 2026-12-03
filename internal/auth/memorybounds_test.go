@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -314,5 +315,93 @@ func TestUploadHandler_RateLimitedBeforeBody(t *testing.T) {
 	}
 	if reached.Load() != 1 {
 		t.Errorf("handler reached %d times, want 1", reached.Load())
+	}
+}
+
+// TestGuard_MaxStreamsPerActor: a guarded mount with MaxStreamsPerActor holds
+// a slot per open request of one actor; past the bound the next is 429 before
+// the handler runs, and closing a stream frees its slot. Other actors keep
+// their own slots.
+func TestGuard_MaxStreamsPerActor(t *testing.T) {
+	t.Parallel()
+	users := map[string]storage.User{"tok-a": operator(), "tok-b": operator()}
+	metrics := &gateMetrics{}
+	policy := auth.NewPolicy(fakeAuthN{users: users}, fakeTenant{id: uuid.New()}).WithGateMetrics(metrics)
+	entered := make(chan struct{}, 16)
+	releases := make(chan chan struct{}, 16)
+	guarded := auth.MustGuardMounts(policy, []auth.GuardedMount{{
+		Pattern:            "GET /events",
+		Tenant:             auth.TenantRequired,
+		MaxStreamsPerActor: 2,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			done := make(chan struct{})
+			releases <- done
+			entered <- struct{}{}
+			<-done
+			w.WriteHeader(http.StatusOK)
+		}),
+	}})
+	if guarded[0].MaxStreamsPerActor != 2 {
+		t.Errorf("MustGuardMounts dropped MaxStreamsPerActor: %d", guarded[0].MaxStreamsPerActor)
+	}
+	h := guarded[0].Handler
+	get := func(token string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/events", nil)
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+token)
+		return req
+	}
+	var wg sync.WaitGroup
+	open := func(token string) chan struct{} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.ServeHTTP(httptest.NewRecorder(), get(token))
+		}()
+		<-entered
+		return <-releases
+	}
+	var held []chan struct{}
+	t.Cleanup(func() {
+		for _, c := range held {
+			close(c)
+		}
+		wg.Wait()
+	})
+	first := open("tok-a")
+	held = append(held, open("tok-a"))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, get("tok-a"))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("third stream of one actor: status %d, want 429", rec.Code)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("no Retry-After on the refused stream")
+	}
+	if got := metrics.got(); len(got) != 1 || got[0] != "sse" {
+		t.Errorf("concurrency refusals = %v, want [sse]", got)
+	}
+	held = append(held, open("tok-b")) // another actor is not affected
+
+	close(first) // closing a stream frees its slot
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer close(done)
+			h.ServeHTTP(rec, get("tok-a"))
+		}()
+		select {
+		case <-entered:
+			held = append(held, <-releases)
+			return
+		case <-done:
+			if time.Now().After(deadline) {
+				t.Fatalf("a closed stream's slot was never freed: status %d", rec.Code)
+			}
+		}
 	}
 }

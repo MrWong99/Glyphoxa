@@ -46,6 +46,12 @@ type GuardedMount struct {
 	// Class is the mount's Rate Limit Class (ADR-0069). Zero derives it from
 	// the method: write for a state-changing request, read otherwise.
 	Class limits.Class
+
+	// MaxStreamsPerActor, when set, bounds how many requests of one signed-in
+	// user the mount serves at once (ADR-0069 S2b): for a long-lived stream
+	// (the SSE relay), which a token bucket counts only when it opens. Over
+	// the bound the request is 429 before the handler runs. Zero is no bound.
+	MaxStreamsPerActor int
 }
 
 // guardedMethods are the method verbs a guarded pattern must lead with. The
@@ -111,12 +117,13 @@ func MustGuardMounts(p *Policy, rows []GuardedMount) []GuardedMount {
 		}
 		seen[row.Pattern] = struct{}{}
 		guarded = append(guarded, GuardedMount{
-			Pattern:         row.Pattern,
-			Tenant:          row.Tenant,
-			Guest:           row.Guest,
-			Handler:         p.guard(row),
-			BodyReadTimeout: row.BodyReadTimeout,
-			Class:           row.Class,
+			Pattern:            row.Pattern,
+			Tenant:             row.Tenant,
+			Guest:              row.Guest,
+			Handler:            p.guard(row),
+			BodyReadTimeout:    row.BodyReadTimeout,
+			Class:              row.Class,
+			MaxStreamsPerActor: row.MaxStreamsPerActor,
 		})
 	}
 	return guarded
@@ -124,6 +131,10 @@ func MustGuardMounts(p *Policy, rows []GuardedMount) []GuardedMount {
 
 // guard wraps one row's handler in the policy gate.
 func (p *Policy) guard(row GuardedMount) http.Handler {
+	var streams *limits.Gate // nil admits everything
+	if row.MaxStreamsPerActor > 0 {
+		streams = limits.NewGate(row.MaxStreamsPerActor, 0)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := p.Evaluate(r.Context(), InputFromHeader(r.Header), Check{
 			CSRF:   !safeMethod(r.Method),
@@ -142,6 +153,13 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			WriteVerdictDenial(w, v)
 			return
 		}
+		release, ok := streams.Acquire(gateKey(v))
+		if !ok {
+			p.gateRefused(gateKindSSE)
+			refuseBusyStream(w, r)
+			return
+		}
+		defer release()
 		extendBodyDeadline(w, row.BodyReadTimeout)
 		if !audited {
 			row.Handler.ServeHTTP(w, r.WithContext(v.Context(r.Context())))
