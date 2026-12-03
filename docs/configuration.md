@@ -646,6 +646,69 @@ History is checked on import only.
 At `max_text_bytes` an edit that shortens an entry is still refused (the check
 adds the request's size); delete an entry first, or lift the limit.
 
+A key left out of a Plan's `limits` bag takes the beta default, so a Plan with
+no `limits` at all is limited exactly like a Plan-less Tenant. An unlimited
+Plan names all thirteen keys with `0`. How to read a Tenant's usage against
+its limits and how to lift one is in
+[deploy/saas-operations.md](deploy/saas-operations.md#the-plan-limits-adr-0069).
+
+## Request limits: memory bounds
+
+Bounds on how much one request, or one actor, can make the web process hold in
+memory ([ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)). Not
+configurable; they apply in every Admission Mode and whether or not Rate
+Limits are on.
+
+| Bound | Value | Where |
+|---|---|---|
+| Connect request read limit | 1 MiB on every service; 2 MiB on CampaignService; 48 MiB only for `CreateMap`, `ReplaceMapImage` and `SetNodePortrait` | `internal/auth/interceptors.go`, `cmd/glyphoxa/memorybounds.go` |
+| Uploads in flight | 2 per signed-in user, 4 per process (worst case 4 × 48 MiB = 192 MiB buffered) | `internal/auth/memorybounds.go` |
+| Live event streams (SSE) | 8 open at once per signed-in user | `cmd/glyphoxa/memorybounds.go` |
+| Campaign Bundle import or export | one at a time per process; 192 MiB compressed, 256 MiB decoded | `internal/bundle/codec.go` |
+| Foundry import upload | 64 MiB | `internal/foundry/foundry.go` |
+
+An upload over its Gate is `ResourceExhausted` with
+`Glyphoxa-Error-Reason: uploads_busy` and `Retry-After: 5`; a stream over its
+Gate is a plain `429` with `Glyphoxa-Error-Reason: streams_busy` and
+`Retry-After: 5`. `glyphoxa_concurrency_refused_total{kind="upload"|"sse"}`
+counts both.
+
+## Paid calls: in-flight cap and the Platform Spend Ceiling
+
+In `open` Admission Mode every AI call outside a live session (content
+drafting, generated maps and portraits, pin suggestions, recaps, voice
+previews, Highlight sound, the planning chat) registers before it reads the
+allowance, and each open call counts at least $0.05 against the allowance
+until its real usage reaches the Usage Ledger (`internal/billing/offsession.go`).
+A Tenant that a plan allowance or the Platform Spend Ceiling binds has at most
+**3** such calls in flight; its Campaign Guests together hold at most **1** of
+them. Background jobs (every job kind the web process runs, Highlight images
+among them) are not counted against the 3, because the job runner bounds its
+own concurrency, but still reserve against the allowance. BYOK Tenants and
+`allowlist` mode are not capped.
+
+The **Platform Spend Ceiling** (`GLYPHOXA_PLATFORM_SPEND_CEILING_USD`, default
+`50` in `open` mode) is the most every Tenant together may spend on the
+deployment's Platform Keys in one UTC calendar month. The month's sum counts
+a Usage Ledger row when its day lies inside one of its Tenant's platform-key
+subscriptions, so a trial's spend stays counted after the Tenant moves to
+BYOK; it is re-read at most every 10 seconds (`internal/spend/ceiling.go`).
+It is checked at every session start and every paid call above, and binds
+every Tenant on a platform-key Plan, with or without an included allowance.
+
+| Refusal | `Glyphoxa-Error-Reason` | Meaning |
+|---|---|---|
+| Plan allowance spent | `allowance_exhausted` | this Tenant's `included_usage_usd` is used up this month |
+| Ceiling reached | `platform_budget_exhausted` | the deployment-wide month is used up; every platform-key Tenant is refused until the month turns |
+| In-flight cap | `paid_calls_busy` (`Retry-After: 5`) | retry; nothing is spent |
+
+All three are `ResourceExhausted` (`internal/rpc/allowance_error.go`). A session
+start refused by the ceiling ends with the start-failure code
+`platform_budget_exhausted` (`internal/session/failcode.go`). A background job
+skips on a spent allowance or ceiling (a Highlight stays without its image).
+A failed read of the month's sum refuses the call. There is no metric for the ceiling: read the month's sum
+with the SQL in [deploy/saas-operations.md](deploy/saas-operations.md#the-platform-spend-ceiling-adr-0069).
+
 ## Environment variable reference
 
 Every variable the shipped binary reads. See `.env.example` for a copy-paste

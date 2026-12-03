@@ -383,8 +383,11 @@ plans:
   # subscription includes provider usage on the DEPLOYMENT's keys (the
   # elevenLabsApiKey/groqApiKey/geminiApiKey values above — ADR-0054), 'byok'
   # (the default) a tier where Tenants bring their own. included_usage_usd is
-  # the monthly estimated-USD allowance a platform tier includes; limits is a
-  # free-form knob bag consumers read known keys from. Example:
+  # the monthly estimated-USD allowance a platform tier includes; limits holds
+  # the tier's Plan Limits (ADR-0069): thirteen known keys, 0 = unlimited, a
+  # key left out = the beta default below (so an unlimited tier names all
+  # thirteen with 0); unknown keys are ignored. Example (max_campaigns 10, the
+  # other twelve at their beta defaults):
   #   catalog:
   #     plans:
   #       - slug: byok-free
@@ -426,7 +429,9 @@ plans:
         included_usage_usd: 5
         # Plan Limits (ADR-0069): per-Tenant maximums, 0 = unlimited. These are
         # the beta defaults; a Plan-less Tenant in open Admission Mode gets
-        # them too.
+        # them too, Platform Admin Tenants included: bind those to a tier
+        # whose thirteen keys are all 0 before flipping to open
+        # (docs/deploy/saas-operations.md §9).
         limits: &betaLimits
           max_campaigns: 5
           max_agents: 40
