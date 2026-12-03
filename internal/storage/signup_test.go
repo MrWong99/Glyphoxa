@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -564,4 +565,73 @@ func TestProvisionSignup_NoFallbackMeansPaused(t *testing.T) {
 		t.Fatalf("young founding on a BYOK signup Plan: %v", err)
 	}
 	wantPlan(t, st, res, "byok-free", false)
+}
+
+func TestProvisionSignup_ReturningUserIgnoresGuards(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	id := youngSnowflake(1)
+	if _, err := st.ProvisionSignup(ctx, throttled(id, youngGuards(true))); err != nil {
+		t.Fatalf("first founding: %v", err)
+	}
+	full := storage.SignupGuards{MaxTenants: 1, MaxFoundingsPerDay: 1, MaxYoungFoundingsPerDay: 1,
+		YoungerThan: 720 * time.Hour, Young: true}
+	p := throttled(id, full)
+	p.Session.Token = "tok-again"
+	res, err := st.ProvisionSignup(ctx, p)
+	if err != nil || res.Created || res.TrialDenied {
+		t.Fatalf("returning signup = %+v, %v; want admitted, nothing founded", res, err)
+	}
+	if _, err := st.AuthenticateSession(ctx, "tok-again"); err != nil {
+		t.Fatalf("returning signup minted no session: %v", err)
+	}
+}
+
+// A Platform Admin or Access Grant route passes nil Guards and founds
+// unthrottled, whatever the counts are.
+func TestProvisionSignup_NilGuardsUnchanged(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	if _, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(1), storage.SignupGuards{})); err != nil {
+		t.Fatalf("first founding: %v", err)
+	}
+	p := signupParams(youngSnowflake(2), "tok-nil")
+	p.PlanSlug = "all-inclusive"
+	res, err := st.ProvisionSignup(ctx, p)
+	if err != nil || !res.Created {
+		t.Fatalf("unguarded founding = %+v, %v; want founded", res, err)
+	}
+	wantPlan(t, st, res, "all-inclusive", false)
+}
+
+// Concurrent foundings serialise on the throttle's advisory lock, so a cap is
+// exact: no two signups pass the same count.
+func TestProvisionSignup_ConcurrentFoundingsRespectCap(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	g := storage.SignupGuards{MaxTenants: 3}
+	errs := make(chan error, 10)
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Go(func() {
+			_, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(i), g))
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	var ok, paused int
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, storage.ErrSignupsPaused):
+			paused++
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 3 || paused != 7 {
+		t.Fatalf("founded %d, paused %d; want 3 and 7", ok, paused)
+	}
 }
