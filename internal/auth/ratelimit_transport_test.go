@@ -203,7 +203,6 @@ func ipPolicy(cfg limits.Config, edge auth.EdgeConfig) *auth.Policy {
 	return auth.NewPolicy(nil, nil).WithLimits(limits.New(cfg, newRLClock().Now), cfg, edge)
 }
 
-
 func serveFrom(h http.Handler, remote, xff string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader("body"))
 	req.RemoteAddr = remote

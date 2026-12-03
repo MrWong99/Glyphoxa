@@ -41,6 +41,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
@@ -521,6 +522,9 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	reg.SetActive(false)
 	// Audit Trail (ADR-0068): every slash command this Instance dispatches.
 	reg.SetAudit(audit.NewRecorder(store, log))
+	// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
+	slashLimiter, slashLimits := newRateLimiter(log, metrics)
+	reg.SetLimiter(slashLimiter, slashLimits.Slash)
 	reg.Register(presence.RollCommand(tool.NewDice()))
 	reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
 	clients := presence.NewClients(store, cipher, reg, cfg.Token, log)
@@ -1163,6 +1167,9 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		gate := presence.NewGate(gmID, presence.NewStorageTenantResolver(store))
 		reg = presence.NewRegistry(gate, log)
 		reg.SetAudit(auditRec)
+		// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
+		slashLimiter, slashLimits := newRateLimiter(log, metrics)
+		reg.SetLimiter(slashLimiter, slashLimits.Slash)
 		reg.Register(presence.RollCommand(tool.NewDice()))
 		// Rollover-tape consent buttons (#306, ADR-0051): the disclosure message's
 		// Consent/Revoke buttons write the presser's consent row and publish
@@ -1873,7 +1880,17 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// policy resolves a workspace per request and, for a guest, runs the guest
 	// gate — default-deny on both transports. The Connect half of the gate is
 	// auth's procedure table; the plain-mount half is plainMountGuestPolicy.
-	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge)
+	//
+	// WithLimits adds the Rate Limits (ADR-0069): the actor and guest bucket
+	// sets inside the same evaluation, the per-actor audited-denial budget,
+	// and the per-address guard put in front of every mount below.
+	limitMetrics, _ := metrics.(limits.Metrics)
+	limiter, limitCfg := newRateLimiter(log, limitMetrics)
+	if limiter != nil && admission == auth.AdmissionOpen && edge.ClientIPHeader == "" {
+		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
+	}
+	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge).
+		WithLimits(limiter, limitCfg, edge)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack
@@ -2141,6 +2158,8 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 			Handler: plainHandlers[pattern],
 			// Zero (the listener default) for all but the upload mounts.
 			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
+			// The Rate Limit Class (ADR-0069); zero derives it from the method.
+			Class: plainMountClass(pattern),
 		}
 		rows = append(rows, row)
 	}
@@ -2158,12 +2177,14 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	for _, g := range guarded {
 		mounts = append(mounts, web.Mount{Path: g.Pattern, Handler: g.Handler})
 	}
-	return append(mounts,
+	mounts = append(mounts,
 		// The OAuth redirects are the login carve-out (ADR-0015): public by
 		// design, no session to require yet.
-		web.Mount{Path: "/auth/discord/login", Handler: http.HandlerFunc(oauth.Login)},
-		web.Mount{Path: "/auth/discord/callback", Handler: http.HandlerFunc(oauth.Callback)},
+		web.Mount{Path: oauthLoginPath, Handler: http.HandlerFunc(oauth.Login)},
+		web.Mount{Path: oauthCallbackPath, Handler: http.HandlerFunc(oauth.Callback)},
 	)
+	// Every mount, before its body is read: the per-address Rate Limit.
+	return guardMountsByAddress(policy, limitCfg, mounts)
 }
 
 // publicProcedures is the interceptor stack's public set: the ONLY Connect
