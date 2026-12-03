@@ -502,3 +502,24 @@ func TestCheck_CallAdmittedAndSettledDuringTheReadIsCounted(t *testing.T) {
 		t.Fatalf("B Check = %v, want ErrAllowanceExhausted (A's spend is in neither B's read nor its pending)", err)
 	}
 }
+
+// Two attempts that both registered before either was admitted cannot both
+// pass near the limit: the one deciding second counts the first as admitted
+// now (the original allowance race, pinned deterministically).
+func TestBegin_TwoAttemptsRegisteredBeforeEitherAdmittedOnlyOnePasses(t *testing.T) {
+	gate := newNamedParking(allowanceAt(1.00, 0.96).state, "A", "B")
+	seam := NewOffSession(&usageRecorder{}, gate, nil, WithInFlight(10, 1, 0.05))
+	tenant := uuid.New()
+	a := beginAsync(seam, gate, tenant, "A")
+	b := beginAsync(seam, gate, tenant, "B")
+	close(gate.release["A"])
+	ra := <-a
+	close(gate.release["B"])
+	rb := <-b
+	if ra.err != nil {
+		t.Fatalf("A Begin = %v, want a call", ra.err)
+	}
+	if !errors.Is(rb.err, ErrAllowanceExhausted) {
+		t.Fatalf("B Begin = %v, want ErrAllowanceExhausted", rb.err)
+	}
+}
