@@ -96,6 +96,10 @@ type Admission struct {
 	Signup         SignupProvisioner
 	Access         AccessStore
 	Guests         GuestAdmissionStore
+	// GuestLimit, when set, returns the max_guests Plan Limit of the Tenant
+	// owning a Campaign (ADR-0069 S3); a campaign join hands it to the
+	// redemption, which refuses past it. 0 is unlimited; nil checks nothing.
+	GuestLimit func(ctx context.Context, campaignID uuid.UUID) (int, error)
 	// Signups is the Signup Throttle an open-mode founding passes (ADR-0069).
 	// It never applies to a Platform Admin, an Access Grant holder or a guest.
 	Signups SignupPolicy

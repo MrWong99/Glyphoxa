@@ -52,6 +52,21 @@ export const en = {
   // longer, than the server accepts.
   "common.errFieldTooLong": "One of these texts is too long. Shorten it and try again.",
   "common.errTooManyItems": "One of these lists has too many entries. Remove some and try again.",
+  // A Plan Limit refusal (ADR-0069): the workspace already holds what its
+  // plan allows of one thing. One sentence per limit (Glyphoxa-Limit).
+  "common.errPlanLimit.campaigns": "Your plan's campaign limit is reached. Archive and delete a campaign to make room.",
+  "common.errPlanLimit.agents": "Your plan's NPC limit is reached. Delete an NPC to make room.",
+  "common.errPlanLimit.nodes": "Your plan's limit of wiki entries is reached. Delete an entry to make room.",
+  "common.errPlanLimit.maps": "Your plan's map limit is reached. Delete a map to make room.",
+  "common.errPlanLimit.edges": "Your plan's limit of connections between entries is reached. Remove a connection to make room.",
+  "common.errPlanLimit.pins": "Your plan's map pin limit is reached. Remove a pin to make room.",
+  "common.errPlanLimit.boards": "Your plan's board limit is reached. Delete a board to make room.",
+  "common.errPlanLimit.planningThreads": "Your plan's limit of planning chats is reached. Delete a chat to make room.",
+  "common.errPlanLimit.characters": "Your plan's character limit is reached. Delete a character to make room.",
+  "common.errPlanLimit.guests": "Your plan's guest limit is reached. Remove a guest or revoke an invitation to make room.",
+  "common.errPlanLimit.blobBytes": "Your plan's storage for images and audio is full. Delete a map, portrait or highlight to make room.",
+  "common.errPlanLimit.textBytes": "Your plan's space for written text is full. Shorten or delete entries to make room.",
+  "common.errPlanLimit.historyBytes": "Your plan's space for imported session history is full.",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -87,4 +102,17 @@ export const de: Record<keyof typeof en, string> = {
   "common.errPaidCallsBusy": "Eine andere KI-Anfrage läuft noch. Versuch es gleich noch einmal.",
   "common.errFieldTooLong": "Einer dieser Texte ist zu lang. Kürze ihn und versuche es erneut.",
   "common.errTooManyItems": "Eine dieser Listen hat zu viele Einträge. Entferne einige und versuche es erneut.",
+  "common.errPlanLimit.campaigns": "Das Kampagnen-Limit deines Plans ist erreicht. Archiviere und lösche eine Kampagne, um Platz zu schaffen.",
+  "common.errPlanLimit.agents": "Das NSC-Limit deines Plans ist erreicht. Lösche einen NSC, um Platz zu schaffen.",
+  "common.errPlanLimit.nodes": "Das Limit an Wiki-Einträgen deines Plans ist erreicht. Lösche einen Eintrag, um Platz zu schaffen.",
+  "common.errPlanLimit.maps": "Das Karten-Limit deines Plans ist erreicht. Lösche eine Karte, um Platz zu schaffen.",
+  "common.errPlanLimit.edges": "Das Limit an Verbindungen zwischen Einträgen ist erreicht. Entferne eine Verbindung, um Platz zu schaffen.",
+  "common.errPlanLimit.pins": "Das Limit an Kartenmarkierungen deines Plans ist erreicht. Entferne eine Markierung, um Platz zu schaffen.",
+  "common.errPlanLimit.boards": "Das Board-Limit deines Plans ist erreicht. Lösche ein Board, um Platz zu schaffen.",
+  "common.errPlanLimit.planningThreads": "Das Limit an Planungs-Chats deines Plans ist erreicht. Lösche einen Chat, um Platz zu schaffen.",
+  "common.errPlanLimit.characters": "Das Charakter-Limit deines Plans ist erreicht. Lösche einen Charakter, um Platz zu schaffen.",
+  "common.errPlanLimit.guests": "Das Gäste-Limit deines Plans ist erreicht. Entferne einen Gast oder widerrufe eine Einladung, um Platz zu schaffen.",
+  "common.errPlanLimit.blobBytes": "Der Speicher deines Plans für Bilder und Audio ist voll. Lösche eine Karte, ein Porträt oder ein Highlight, um Platz zu schaffen.",
+  "common.errPlanLimit.textBytes": "Der Platz deines Plans für geschriebenen Text ist voll. Kürze oder lösche Einträge, um Platz zu schaffen.",
+  "common.errPlanLimit.historyBytes": "Der Platz deines Plans für importierten Sitzungsverlauf ist voll.",
 };

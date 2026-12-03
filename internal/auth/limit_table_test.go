@@ -5,7 +5,9 @@ package auth_test
 // and an unclassified one is treated as paid (the tightest class) at runtime.
 
 import (
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -147,5 +149,83 @@ func TestLimitFor_UnlistedFallsClosed(t *testing.T) {
 	}
 	if got := auth.LimitFor("/glyphoxa.management.v1.CampaignService/UpdateNode", connect.IdempotencyUnknown).Class; got != limits.ClassWrite {
 		t.Errorf("UpdateNode: class %s, want write", got)
+	}
+}
+
+// wantQuota pins the Plan Limit half of the table (ADR-0069 S3): moving a
+// procedure into or out of a quota must change this test too.
+var wantQuota = map[string][]limits.Resource{
+	"/glyphoxa.management.v1.CampaignService/CreateCampaign":           {limits.MaxCampaigns},
+	"/glyphoxa.management.v1.CampaignService/CreateAgent":              {limits.MaxAgents, limits.MaxNodes},
+	"/glyphoxa.management.v1.CampaignService/CreateNode":               {limits.MaxNodes, limits.MaxTextBytes},
+	"/glyphoxa.management.v1.CampaignService/UpdateNode":               {limits.MaxTextBytes},
+	"/glyphoxa.management.v1.CampaignService/ApplyGeneratedKnowledge":  {limits.MaxNodes, limits.MaxEdges, limits.MaxTextBytes},
+	"/glyphoxa.management.v1.CampaignService/ApproveKnowledgeProposal": {limits.MaxNodes},
+	"/glyphoxa.management.v1.CampaignService/CreateCharacter":          {limits.MaxCharacters, limits.MaxNodes},
+	"/glyphoxa.management.v1.CampaignService/CreateEdge":               {limits.MaxEdges},
+	"/glyphoxa.management.v1.CampaignService/CreatePin":                {limits.MaxPins},
+	"/glyphoxa.management.v1.CampaignService/CreateBoard":              {limits.MaxBoards},
+	"/glyphoxa.management.v1.CampaignService/CreateMap":                {limits.MaxMaps, limits.MaxBlobBytes},
+	"/glyphoxa.management.v1.CampaignService/ReplaceMapImage":          {limits.MaxBlobBytes},
+	"/glyphoxa.management.v1.CampaignService/SetNodePortrait":          {limits.MaxBlobBytes},
+	"/glyphoxa.management.v1.CampaignService/GenerateNodePortrait":     {limits.MaxBlobBytes},
+	"/glyphoxa.management.v1.CampaignService/GenerateMapImage":         {limits.MaxBlobBytes},
+	"/glyphoxa.management.v1.ChatService/CreatePlanningThread":         {limits.MaxPlanningThreads},
+	"/glyphoxa.management.v1.ChatService/PlanningExchange":             {limits.MaxTextBytes},
+	"/glyphoxa.management.v1.CampaignService/AddCampaignGuest":         {limits.MaxGuests},
+	"/glyphoxa.management.v1.CampaignService/CreateCampaignInvitation": {limits.MaxGuests},
+}
+
+// quotaExempt lists the creating procedures that count against no Plan
+// Limit, each with its reason.
+var quotaExempt = map[string]string{
+	"/glyphoxa.management.v1.AdminService/CreateAccessInvitation": "Platform Admin only; founds Tenants, bounded by the Signup Throttle",
+}
+
+func TestQuotaTable_Pinned(t *testing.T) {
+	t.Parallel()
+	table := auth.ProcedureLimits()
+	for proc, want := range wantQuota {
+		got := table[proc].Quota
+		if !slices.Equal(got, want) {
+			t.Errorf("%s quota = %v, want %v", proc, got, want)
+		}
+	}
+	for proc, pl := range table {
+		if _, ok := wantQuota[proc]; !ok && len(pl.Quota) > 0 {
+			t.Errorf("%s has quota %v not pinned here", proc, pl.Quota)
+		}
+	}
+}
+
+func TestQuotaTable_EveryCreateIsQuotaListedOrExempt(t *testing.T) {
+	t.Parallel()
+	table := auth.ProcedureLimits()
+	for proc := range managementIdempotency(t) {
+		name := proc[strings.LastIndex(proc, "/")+1:]
+		if !strings.HasPrefix(name, "Create") && !strings.HasPrefix(name, "Add") {
+			continue
+		}
+		if len(table[proc].Quota) == 0 && quotaExempt[proc] == "" {
+			t.Errorf("%s creates rows but counts against no Plan Limit: add a Quota to its row "+
+				"(internal/auth/limit_table.go) or list it in quotaExempt with a reason", proc)
+		}
+	}
+}
+
+func TestQuotaTable_CountsDraftsAndInvitations(t *testing.T) {
+	t.Parallel()
+	table := auth.ProcedureLimits()
+	apply := table["/glyphoxa.management.v1.CampaignService/ApplyGeneratedKnowledge"].Count(
+		&managementv1.ApplyGeneratedKnowledgeRequest{
+			Nodes: []*managementv1.DraftNode{{}, {}, {}},
+			Edges: []*managementv1.DraftEdge{{}, {}},
+		})
+	if apply.Nodes != 3 || apply.Edges != 2 {
+		t.Errorf("ApplyGeneratedKnowledge counts %+v, want 3 nodes, 2 edges", apply)
+	}
+	inv := table["/glyphoxa.management.v1.CampaignService/CreateCampaignInvitation"].Count(&managementv1.CreateCampaignInvitationRequest{})
+	if inv != (limits.Usage{Invitations: 1}) {
+		t.Errorf("CreateCampaignInvitation counts %+v, want one invitation", inv)
 	}
 }

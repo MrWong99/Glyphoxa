@@ -494,6 +494,8 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	} else {
 		admission = res.Effective
 	}
+	// Highlight clips count toward max_blob_bytes (ADR-0069 S3).
+	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission))
 
 	// GM identity (ADR-0055): the per-Tenant Butler voice-address gate + transcript
 	// GM labels. A failed load degrades to the env allowlist alone, never a boot
@@ -994,6 +996,8 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	} else if envAdmissionSet {
 		log.Info("GLYPHOXA_DEV_MODE preempts Admission Mode: the admission switch is ignored on a dev instance (ADR-0055)")
 	}
+	// The Plan Limits on blob bytes (ADR-0069 S3), once the mode is known.
+	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission))
 	if admission == auth.AdmissionOpen && allow.Len() == 0 {
 		log.Warn("open admission with an EMPTY allowlist: this deployment has NO platform admins — " +
 			"billing CLI parity and lock-down still work, but no web identity is platform-privileged (ADR-0055)")
@@ -1915,6 +1919,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// otherwise denied a session before any Tenant write. In `open` mode a
 	// stranger is instead admitted through the create-only signup transaction
 	// (the boot preflighted the plan slug). Both of those run through Signup.
+	// The Plan Limits (ADR-0069 S3): one Quota, so the Connect edge and the
+	// imports share the per-Tenant lock.
+	quota := newPlanQuota(store, admission)
 	oauth := auth.NewOAuth(store, discord, "/", auth.Admission{
 		Mode:           admission,
 		Allowlist:      admins.Allowlist,
@@ -1924,6 +1931,8 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		Access:         store,
 		// Campaign Guests are admitted in both modes (ADR-0065 lane 2).
 		Guests: store,
+		// max_guests at redemption (ADR-0069 S3).
+		GuestLimit: guestLimitFor(store, quota),
 	}, edge, log)
 	// Audit Trail (ADR-0068): sign-ins here, Connect mutations and plain
 	// mounts through the policy below. The recorder is stateless, so this is
@@ -1964,7 +1973,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
 	}
 	policy := limitedPolicy(auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge),
-		limiter, limitCfg, edge, limitMetrics)
+		limiter, limitCfg, edge, limitMetrics).WithQuota(quota)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack
@@ -2168,7 +2177,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// download does not fit Connect's message model. Operator-only via the
 	// guarded mount table, the same gate the relay reads (ADR-0041). The GET
 	// export (#290) and the POST import (#291) share this handler.
-	bundleHandler := &bundle.Handler{Store: store, Blobs: blobStore, Log: log}
+	bundleHandler := &bundle.Handler{Store: store, Blobs: blobStore, Log: log, Quota: quota}
 
 	// The plain (non-Connect) mounts bind their handlers here; their auth
 	// posture is declared separately in [plainMountPolicy] (#446), and the two

@@ -7,8 +7,11 @@ import (
 	"io"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 )
 
 // Postgres is the v1 blob backend: bytea rows in the shared Postgres (ADR-0048).
@@ -18,6 +21,9 @@ import (
 // honest.
 type Postgres struct {
 	pool *pgxpool.Pool
+	// quota, when set ([Postgres.WithTenantQuota]), returns a Tenant's
+	// max_blob_bytes Plan Limit (ADR-0069); 0 is unlimited.
+	quota func(ctx context.Context, tenantID uuid.UUID) (int64, error)
 }
 
 // NewPostgres builds a Postgres-backed Store over an existing pool. A nil pool
@@ -28,6 +34,15 @@ func NewPostgres(pool *pgxpool.Pool) *Postgres {
 }
 
 var _ Store = (*Postgres)(nil)
+
+// WithTenantQuota returns a copy of the store whose Put holds each Tenant to
+// the max_blob_bytes Plan Limit fn returns (ADR-0069): exact, inside one
+// transaction that locks the Tenant row, sums the Tenant's other blobs and
+// upserts. A limit of 0 is unlimited; an error from fn fails the Put closed.
+// The operator CLI paths (seed, export) use a store without it.
+func (p *Postgres) WithTenantQuota(fn func(ctx context.Context, tenantID uuid.UUID) (maxBytes int64, err error)) *Postgres {
+	return &Postgres{pool: p.pool, quota: fn}
+}
 
 // Put stores the blob, upserting on key conflict (ADR-0048 semantics). It
 // validates size and key BEFORE reading r or touching the DB, then reads
@@ -62,20 +77,61 @@ func (p *Postgres) Put(ctx context.Context, key, contentType string, r io.Reader
 		return fmt.Errorf("blob: probe payload for %s: %w", key, perr)
 	}
 
-	_, err = p.pool.Exec(ctx,
-		`INSERT INTO blob (key, tenant_id, content_type, size, bytes)
-		 VALUES ($1, $2, $3, $4, $5)
-		 ON CONFLICT (key) DO UPDATE SET
-		     tenant_id    = EXCLUDED.tenant_id,
-		     content_type = EXCLUDED.content_type,
-		     size         = EXCLUDED.size,
-		     bytes        = EXCLUDED.bytes`,
-		key, tenantID, contentType, size, buf)
+	if p.quota != nil {
+		maxBytes, err := p.quota(ctx, tenantID)
+		if err != nil {
+			return fmt.Errorf("blob: quota for %s: %w", key, err)
+		}
+		if maxBytes > 0 {
+			return p.putWithinQuota(ctx, key, contentType, tenantID, size, buf, maxBytes)
+		}
+	}
+	_, err = p.pool.Exec(ctx, upsertSQL, key, tenantID, contentType, size, buf)
 	if err != nil {
 		return fmt.Errorf("blob: put %s: %w", key, err)
 	}
 	return nil
 }
+
+// putWithinQuota is Put's exact quota path: the Tenant row lock serialises
+// concurrent Puts of one Tenant (across processes, unlike the web tier's
+// in-process lock), and the sum leaves out the key being replaced, so a
+// replacement is charged its new size only.
+func (p *Postgres) putWithinQuota(ctx context.Context, key, contentType string, tenantID uuid.UUID, size int64, buf []byte, maxBytes int64) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("blob: put %s: begin: %w", key, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM tenant WHERE id = $1 FOR NO KEY UPDATE`, tenantID); err != nil {
+		return fmt.Errorf("blob: put %s: lock tenant: %w", key, err)
+	}
+	var used int64
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(size), 0) FROM blob WHERE tenant_id = $1 AND key <> $2`,
+		tenantID, key).Scan(&used); err != nil {
+		return fmt.Errorf("blob: put %s: sum: %w", key, err)
+	}
+	if used+size > maxBytes {
+		return &limits.ExceededError{Resource: limits.MaxBlobBytes, Limit: maxBytes, Used: used}
+	}
+	if _, err := tx.Exec(ctx, upsertSQL, key, tenantID, contentType, size, buf); err != nil {
+		return fmt.Errorf("blob: put %s: %w", key, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("blob: put %s: commit: %w", key, err)
+	}
+	return nil
+}
+
+// upsertSQL writes one blob row, keeping the original created_at.
+const upsertSQL = `INSERT INTO blob (key, tenant_id, content_type, size, bytes)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (key) DO UPDATE SET
+		     tenant_id    = EXCLUDED.tenant_id,
+		     content_type = EXCLUDED.content_type,
+		     size         = EXCLUDED.size,
+		     bytes        = EXCLUDED.bytes`
 
 // Get returns the blob's bytes and Meta, or ErrNotFound. bytea arrives as one
 // []byte, so the body is a [Reader] over exactly that slice — seekable, which
