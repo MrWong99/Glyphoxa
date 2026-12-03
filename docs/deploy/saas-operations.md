@@ -85,7 +85,8 @@ Field notes:
   on a spent allowance the job skips the image and the Highlight stays without
   one (it is not generated later). In `allowlist` mode the allowance stays
   reporting information and nothing is refused.
-- `limits` — the tier's **Plan Limits** (ADR-0069): thirteen known keys, each a
+- `limits` — the tier's **Plan Limits** (ADR-0069), enforced in both Admission
+  Modes: thirteen known keys, each a
   per-Tenant maximum, `0` = unlimited, an absent key = the beta default
   (see [The Plan Limits](#the-plan-limits-adr-0069) below). `plans-sync`
   refuses a known key that is negative, fractional or `null`. Unknown keys are
@@ -192,10 +193,11 @@ never freed: raising `maxTenants` is the lever. `GLYPHOXA_MAX_TENANTS` counts
 
 ### The Plan Limits (ADR-0069)
 
-In `open` mode every Tenant is held to its Plan's `limits` bag
-(`internal/limits/quota.go`); a Tenant with **no active Plan** (never
-subscribed, or ended by `billing cancel`) gets the beta defaults. In
-`allowlist` mode a Plan-less Tenant is unlimited. The keys and the beta
+A Tenant **with an active Plan** is held to that Plan's `limits` bag in
+**both** Admission Modes (`internal/limits/quota.go`, `cmd/glyphoxa/quota.go`);
+a key the bag leaves out takes the beta default. Only a Tenant with **no
+active Plan** (never subscribed, or ended by `billing cancel`) depends on the
+mode: beta defaults in `open`, unlimited in `allowlist`. The keys and the beta
 defaults:
 
 | Key | Beta default | Counted |
@@ -220,6 +222,19 @@ The chart's `beta-trial` and `byok-free` carry these values explicitly
 default**, so a Plan without `limits` is not unlimited: an unlimited Plan
 names all thirteen keys with `0`.
 
+> **Upgrading to the release that enforces Plan Limits, in `allowlist`
+> mode:** the limits apply on that upgrade, not at the open flip, to every
+> Tenant you bound with `billing subscribe`. A Tenant on a Plan with no
+> `limits` (the `byok-free` and `all-inclusive` examples above) gets the beta
+> defaults for all thirteen keys; one on `limits: {max_campaigns: 10}` gets 10
+> Campaigns and the beta defaults for the other twelve. Before deploying it,
+> run `glyphoxa billing tenants` and the usage SQL below for every Tenant with
+> a Plan. A Tenant over a limit keeps everything it holds but cannot create
+> more of it; one over `max_blob_bytes` cannot upload, and its Highlight clips
+> are silently not stored. Give such a Tenant a Plan whose `limits` lift the
+> key (or name all thirteen with `0`), sync it, and `billing subscribe` the
+> Tenant to it first. Plan-less Tenants stay unlimited until the open flip.
+
 A refused write is `ResourceExhausted` with `Glyphoxa-Error-Reason:
 plan_limit_reached` and `Glyphoxa-Limit: <key>`; the GM sees "your plan allows
 N …". It is a handler error, so a refused mutation is an Audit Trail row with
@@ -236,7 +251,7 @@ Postgres pod (see §8 for why the SQL goes over stdin):
 ```sh
 kubectl -n glyphoxa exec -i glyphoxa-postgres-0 -- \
   sh -c 'psql -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-glyphoxa}' <<'SQL'
-SELECT t.name, t.id, COALESCE(s.plan_slug, '(none: beta defaults)') AS plan,
+SELECT t.name, t.id, COALESCE(s.plan_slug, '(none)') AS plan,
        (SELECT count(*) FROM campaign c WHERE c.tenant_id = t.id)                       AS campaigns,
        (SELECT count(*) FROM kg_node n JOIN campaign c ON c.id = n.campaign_id
          WHERE c.tenant_id = t.id)                                                     AS nodes,
@@ -256,7 +271,8 @@ from `glyphoxa billing tenants` in the first line:
 
 ```sql
 \set tenant '<tenant uuid>'
--- The active Plan's limits bag (no row: no Plan, so the beta defaults in open mode)
+-- The active Plan's limits bag, in both modes (no row: no Plan, so the beta
+-- defaults in open mode and unlimited in allowlist mode)
 SELECT s.plan_slug, p.limits
   FROM tenant_subscription s JOIN plan p ON p.id = s.plan_id
  WHERE s.tenant_id = :'tenant' AND s.ended_at IS NULL;
@@ -304,7 +320,8 @@ UNION ALL SELECT 'max_history_bytes',
   makes the Tenant bring its own keys.
 
 `billing cancel` does **not** lift anything in `open` mode: a Plan-less Tenant
-gets the beta defaults.
+gets the beta defaults. In `allowlist` mode it does: a Plan-less Tenant is
+unlimited there.
 
 ## 2. Platform keys ("usage included")
 
@@ -339,8 +356,10 @@ always wins over the env fallback.
 > ADR-0055):** with `GLYPHOXA_ADMISSION_MODE=open`, a Tenant without an active
 > `key_source: "platform"` subscription is refused the env-fallback keys at
 > resolution — a BYOK-plan signup must save its own keys and can never silently
-> spend your platform pool. In the default `allowlist` mode there are no Plans;
-> the gate is the per-Tenant **Platform Keys switch** instead (ADR-0065): on
+> spend your platform pool. In the default `allowlist` mode the subscription
+> does not decide the keys (a Plan you bind there still carries its Plan
+> Limits, §1); the gate is the per-Tenant **Platform Keys switch** instead
+> (ADR-0065): on
 > for every Tenant that predates it, off by default for everyone you admit from
 > the Admin screen, and yours to flip there per Tenant. A Tenant with the
 > switch off is refused the env-fallback keys exactly like a BYOK-plan signup.
@@ -400,7 +419,7 @@ The sum reads only what has reached the ledger (a live session flushes every
 60 seconds), and each process caches it for 10 seconds
 (`internal/spend/ceiling.go`), so the month can end a little over the ceiling. Raise the ceiling with `platformSpendCeilingUsd` and `helm upgrade`.
 Your own Tenants count against it when they run on a platform-key Plan (see
-the pre-flip checklist in §9).
+§9, step 2).
 
 ## 3. Cost: the Usage Ledger
 
@@ -578,8 +597,9 @@ remain.
 What changes when `allowlist` becomes `open`, beyond "anyone can sign up"
 (ADR-0055, ADR-0069):
 
-- Every Tenant is held to Plan Limits; a Tenant without an active Plan gets
-  the beta defaults (§1, *The Plan Limits*).
+- Plan-less Tenants go from unlimited to the beta defaults; Tenants with an
+  active Plan are limited by it already, in `allowlist` too (§1, *The Plan
+  Limits*).
 - The env-fallback provider keys follow the **subscription**, not the
   Platform Keys switch: a Tenant without an active `key_source: "platform"`
   Plan loses them (§2).
@@ -590,15 +610,127 @@ What changes when `allowlist` becomes `open`, beyond "anyone can sign up"
 Field Caps, Rate Limits and the memory bounds apply in both modes
 ([configuration.md, *Request limits*](../configuration.md#request-limits-field-caps)).
 
+### Steps
+
+Two upgrades, not one: `billing subscribe` needs the Plan row, and the
+plans-sync hook writes it only when a `helm upgrade` runs
+(`deploy/charts/glyphoxa/templates/plans-sync-job.yaml`, pre-install and
+pre-upgrade). A single upgrade that also sets `open` boots the pod open while
+your own Tenants are still Plan-less: beta limits, no env-fallback keys (their
+sessions fail to start), Highlight clips over 256 MiB of blobs dropped. Binding
+in `allowlist` first is harmless: the allowance gate and the Platform Spend
+Ceiling are off there, and the keys still follow the Platform Keys switch.
+Work through the *Pre-flip checklist* below before step 3.
+
+1. **Sync the catalog, still in `allowlist`.** In the values file set
+   `plans.enabled: true` and `plans.catalog` to the **full** catalog below,
+   leave `web.admissionMode` at `allowlist`, and `helm upgrade` (or
+   `update.sh`). Helm **replaces** a list, it does not merge it: a values file
+   whose `plans.catalog.plans` holds only the operator tier drops the chart's
+   `beta-trial` and `byok-free`, the hook syncs `operator` alone, and the open
+   boot in step 3 is fatal (`GLYPHOXA_SIGNUP_PLAN_SLUG "beta-trial" matches
+   no synced plan`). The chart's own list uses a YAML anchor (`&betaLimits`)
+   your values file cannot reference, so the thirteen limits are spelled out
+   twice. Adjust `included_usage_usd` to your budget; the operator tier names
+   **all thirteen** keys with `0` (a key left out takes the beta default) and
+   leaves `included_usage_usd` out (no allowance gate):
+
+   <!-- runbook-catalog: pinned by internal/billing/catalog_runbook_test.go -->
+   ```yaml
+   plans:
+     enabled: true
+     catalog:
+       plans:
+         - slug: beta-trial
+           display_name: Beta Trial
+           description: >-
+             Try Glyphoxa on the platform's provider keys, up to a small monthly
+             usage allowance. No card, no charge — when the allowance is spent,
+             ask the operator to move you to the free bring-your-own-keys plan.
+           monthly_price_usd: 0
+           key_source: platform
+           included_usage_usd: 5
+           limits:
+             max_campaigns: 5
+             max_agents: 40
+             max_nodes: 3000
+             max_maps: 40
+             max_edges: 20000
+             max_pins: 2000
+             max_boards: 200
+             max_planning_threads: 200
+             max_characters: 100
+             max_guests: 25
+             max_blob_bytes: 268435456    # 256 MiB
+             max_text_bytes: 33554432     # 32 MiB
+             max_history_bytes: 67108864  # 64 MiB
+         - slug: byok-free
+           display_name: BYOK Free
+           description: >-
+             Bring your own provider keys (ElevenLabs, Groq, Gemini …). Unlimited
+             by us, billed to you by the providers you configure.
+           monthly_price_usd: 0
+           key_source: byok
+           limits:
+             max_campaigns: 5
+             max_agents: 40
+             max_nodes: 3000
+             max_maps: 40
+             max_edges: 20000
+             max_pins: 2000
+             max_boards: 200
+             max_planning_threads: 200
+             max_characters: 100
+             max_guests: 25
+             max_blob_bytes: 268435456
+             max_text_bytes: 33554432
+             max_history_bytes: 67108864
+         - slug: operator
+           display_name: Operator
+           monthly_price_usd: 0
+           key_source: platform     # keeps the Platform Keys; byok drops them
+           limits:
+             max_campaigns: 0
+             max_agents: 0
+             max_nodes: 0
+             max_maps: 0
+             max_edges: 0
+             max_pins: 0
+             max_boards: 0
+             max_planning_threads: 0
+             max_characters: 0
+             max_guests: 0
+             max_blob_bytes: 0
+             max_text_bytes: 0
+             max_history_bytes: 0
+   ```
+
+   Keep any tier you already sell in the same list: a slug missing from it is
+   left alone (archived only with `plans.archiveMissing`), but it is no longer
+   edited by the catalog.
+2. **Check the catalog and bind your own Tenants.**
+   `glyphoxa billing plans-list` must show `beta-trial`, `byok-free` and
+   `operator`, none archived. Then `glyphoxa billing tenants` (Plan `-` =
+   none) and `glyphoxa billing subscribe -tenant <uuid> -plan operator` for
+   every Platform Admin's Tenant, the Tenant that holds the showcase Campaign,
+   and any Tenant you admitted with an Access Grant that should keep working
+   as before. Re-run `billing tenants` and the usage SQL in §1: no Tenant you
+   care about may show `(none)`.
+3. **Flip.** Second values edit: `web.admissionMode: open`,
+   `web.signupPlanSlug: beta-trial`, the rest of the table below, then
+   `helm upgrade` again.
+4. **Watch** (*What to watch* below).
+
 ### What to set
 
-In the values file (`deploy/saas/update.sh` or `helm upgrade` applies it):
+In the values file (`deploy/saas/update.sh` or `helm upgrade` applies it);
+everything not marked step 1 belongs to step 3:
 
 | Value | Env | Set to |
 |---|---|---|
-| `web.admissionMode` | `GLYPHOXA_ADMISSION_MODE` | `open` |
-| `plans.enabled` | (the plans-sync hook) | `true` |
-| `plans.catalog` | (synced by the hook) | the chart's `beta-trial` + `byok-free`, plus the operator Plan from the checklist below |
+| `plans.enabled` | (the plans-sync hook) | `true` (step 1) |
+| `plans.catalog` | (synced by the hook) | the full catalog from step 1 (step 1; a list replaces the chart default) |
+| `web.admissionMode` | `GLYPHOXA_ADMISSION_MODE` | `open` (step 3) |
 | `web.signupPlanSlug` | `GLYPHOXA_SIGNUP_PLAN_SLUG` | `beta-trial` |
 | `web.signupFallbackPlanSlug` | `GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG` | `byok-free` (chart default) |
 | `web.signupThrottle.*` | `GLYPHOXA_MAX_TENANTS`, `_SIGNUPS_PER_DAY`, `_YOUNG_SIGNUPS_PER_DAY`, `_TRIAL_GRANTS_PER_DAY`, `_TRIAL_MIN_ACCOUNT_AGE` | defaults 150 / 25 / 5 / 10 / `720h` |
@@ -613,7 +745,12 @@ the defaults prove too tight.
 
 The posture is recorded in the database only **after** these checks pass, so a
 refused flip leaves the deployment in `allowlist`: revert the values and the
-pod boots as before (`cmd/glyphoxa/main.go`).
+pod boots as before (`cmd/glyphoxa/main.go`). Until you do, the deployment may
+be **down**: with `web.mode: all` (what `install.sh` writes) the web
+Deployment uses the `Recreate` strategy, so the old pod is already gone when
+the new one dies at boot, and web and voice stay down until the revert. Only
+`web.mode: web` (`RollingUpdate`) keeps the old pod serving
+(`deploy/charts/glyphoxa/templates/web-deployment.yaml`).
 
 - **The chart render fails** when `web.admissionMode` is neither `allowlist`
   nor `open`, or when it is `open` and `web.signupPlanSlug` is empty
@@ -683,33 +820,13 @@ Beside them:
 Every number below is read from the code as merged; check each against
 **your** production before flipping.
 
-- [ ] **Bind your own Tenants to a Plan.** In `open` mode a Tenant with no
-      Plan gets the beta limits (5 Campaigns, 3000 entries, 256 MiB of images
-      and audio, …) and, without a `platform` Plan, loses the Platform Keys.
-      That includes every Platform Admin's Tenant and the Tenant that holds the
-      showcase Campaign. Run `glyphoxa billing tenants` (Plan `-` = none) and
-      the usage SQL in §1, then add an operator tier to `plans.catalog` that
-      names **all thirteen** keys with `0` (a key left out takes the beta
-      default):
-
-      ```yaml
-      - slug: operator
-        display_name: Operator
-        monthly_price_usd: 0
-        key_source: platform     # keeps the Platform Keys; byok drops them
-        limits: {max_campaigns: 0, max_agents: 0, max_nodes: 0, max_maps: 0,
-                 max_edges: 0, max_pins: 0, max_boards: 0, max_planning_threads: 0,
-                 max_characters: 0, max_guests: 0, max_blob_bytes: 0,
-                 max_text_bytes: 0, max_history_bytes: 0}
-      ```
-
-      and run `glyphoxa billing subscribe -tenant <uuid> -plan operator` for
-      each. Leave `included_usage_usd` out: no allowance gate. A `platform`
-      Plan still counts against, and is stopped by, the Platform Spend
-      Ceiling, and keeps the cap of 3 paid calls in flight, so size
-      `platformSpendCeilingUsd` for your own use plus the trials. Do the same
-      for any Tenant you admitted with an Access Grant that should keep
-      working as before.
+- [ ] **Your own Tenants bound to a Plan** (steps 1 and 2). In `open` mode a
+      Tenant with no Plan gets the beta limits (5 Campaigns, 3000 entries,
+      256 MiB of images and audio, …) and, without a `platform` Plan, loses
+      the Platform Keys. The `operator` tier still counts against, and is
+      stopped by, the Platform Spend Ceiling, and keeps the cap of 3 paid
+      calls in flight, so size `platformSpendCeilingUsd` for your own use plus
+      the trials.
 - [ ] **Longest stored text vs the Field Caps.** `SELECT max(char_length(name))
       FROM kg_node;` (cap 200) and `SELECT max(char_length(persona)) FROM
       agents;` (cap 8000). An entry over a cap still reads but cannot be saved

@@ -625,11 +625,16 @@ or fractional known key.
 | `max_text_bytes` | 32 MiB | Node bodies + Aspect values + planning messages (+256 bytes each) |
 | `max_history_bytes` | 64 MiB | imported Transcript Lines (+256 each), Chunks (+4096 each), Node Appearances (256 each) and Journal Entries (+256 each) |
 
-**Who is limited.** In `open` Admission Mode a Tenant with an active Plan gets
-its Plan's limits and a Tenant **without** one (no subscription, or one ended
-by `billing cancel`) gets the beta defaults. That includes Platform Admin
-Tenants: bind them to a Plan whose limits are all `0` before flipping to
-`open`. In `allowlist` mode a Plan-less Tenant is unlimited.
+**Who is limited.** A Tenant with an active Plan gets its Plan's limits in
+**both** Admission Modes, `allowlist` included. Only a Tenant **without** one
+(no subscription, or one ended by `billing cancel`) depends on the mode: the
+beta defaults in `open`, unlimited in `allowlist`. So upgrading an
+`allowlist` deployment to the release that enforces Plan Limits already
+limits every Tenant you bound with `billing subscribe`; check their usage
+first
+([deploy/saas-operations.md](deploy/saas-operations.md#the-plan-limits-adr-0069)).
+Flipping to `open` then limits the Plan-less ones too, Platform Admin Tenants
+included: bind them to a Plan whose limits are all `0` before the flip.
 
 **Where it is enforced.** Creates and text writes on the Connect API check
 the Tenant's usage plus what the call adds under a per-Tenant lock (the
@@ -647,7 +652,8 @@ At `max_text_bytes` an edit that shortens an entry is still refused (the check
 adds the request's size); delete an entry first, or lift the limit.
 
 A key left out of a Plan's `limits` bag takes the beta default, so a Plan with
-no `limits` at all is limited exactly like a Plan-less Tenant. An unlimited
+no `limits` at all is limited exactly like a Plan-less Tenant in `open` mode,
+in either mode. An unlimited
 Plan names all thirteen keys with `0`. How to read a Tenant's usage against
 its limits and how to lift one is in
 [deploy/saas-operations.md](deploy/saas-operations.md#the-plan-limits-adr-0069).
