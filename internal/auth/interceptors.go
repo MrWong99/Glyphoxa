@@ -84,7 +84,7 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 		spec := req.Spec()
 		v := i.evaluate(ctx, spec.Procedure, req.Header(), spec.IdempotencyLevel)
-		audited := i.p.audit != nil && auditedProcedure(spec.Procedure, spec.IdempotencyLevel)
+		audited := i.p.audit != nil && auditedProcedure(spec.IdempotencyLevel)
 		if v.Deny != DenyNone {
 			if audited {
 				i.p.audit.recordDenial(ctx, storage.AuditSourceWeb, spec.Procedure, v, req.Header(), req.Peer().Addr, audit.Targets(req.Any()))
@@ -145,7 +145,7 @@ func (i policyInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFun
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
 		spec := conn.Spec()
 		v := i.evaluate(ctx, spec.Procedure, conn.RequestHeader(), spec.IdempotencyLevel)
-		audited := i.p.audit != nil && auditedProcedure(spec.Procedure, spec.IdempotencyLevel)
+		audited := i.p.audit != nil && auditedProcedure(spec.IdempotencyLevel)
 		if v.Deny != DenyNone {
 			if audited {
 				i.p.audit.recordDenial(ctx, storage.AuditSourceWeb, spec.Procedure, v, conn.RequestHeader(), conn.Peer().Addr, nil)
