@@ -2,6 +2,7 @@ package main
 
 import (
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -136,6 +137,39 @@ func TestPlainMountUploadDeadline(t *testing.T) {
 		}
 		if want != 0 && !strings.HasPrefix(pattern, "POST ") {
 			t.Errorf("%s: an upload deadline on a mount that takes no body", pattern)
+		}
+	}
+}
+
+// TestPlainMountCampaignScoped pins which plain mounts read ?campaign= into
+// the request's Campaign Scope (#692): exactly the five byte streams whose
+// handler resolves a Campaign. Every row built from the table carries the
+// flag; an import or the SSE relay never reads the parameter, so a stray
+// value cannot 400 them.
+func TestPlainMountCampaignScoped(t *testing.T) {
+	t.Parallel()
+	want := map[string]bool{
+		"GET /api/v1/maps/{id}/image":               true,
+		"GET /api/v1/knowledge/nodes/{id}/portrait": true,
+		"GET /api/v1/highlights/{id}/clip":          true,
+		"GET /api/v1/highlights/{id}/image":         true,
+		"GET /api/v1/highlights/{id}/sound":         true,
+	}
+	if !maps.Equal(plainMountCampaignScoped, want) {
+		t.Fatalf("plainMountCampaignScoped = %v, want %v", plainMountCampaignScoped, want)
+	}
+	handlers := make(map[string]http.Handler, len(plainMountPolicy))
+	for pattern := range plainMountPolicy {
+		handlers[pattern] = http.NotFoundHandler()
+	}
+	for pattern := range want {
+		if _, ok := plainMountPolicy[pattern]; !ok {
+			t.Errorf("%s is not a plain mount", pattern)
+		}
+	}
+	for _, row := range plainMountRows(handlers) {
+		if row.CampaignScope != want[row.Pattern] {
+			t.Errorf("%s: CampaignScope = %v, want %v", row.Pattern, row.CampaignScope, want[row.Pattern])
 		}
 	}
 }
