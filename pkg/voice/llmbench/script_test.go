@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 )
 
 // TestScripts_CoverTheRequiredGround pins the corpus contract of #702: at least
@@ -39,7 +41,7 @@ func TestScripts_CoverTheRequiredGround(t *testing.T) {
 	for _, tag := range []string{
 		TagSmallTalk, TagDiceSingle, TagDiceMulti, TagDiceSum, TagRecap,
 		TagRememberAccept, TagRememberRefuse, TagKGLookup, TagTranscriptLookup,
-		TagNoToolFits, TagReasoningBait, TagMustNotCall, TagFemalePC,
+		TagNoToolFits, TagReasoningBait, TagMustNotCall, TagFemalePC, TagTableTalk,
 	} {
 		if tags[tag] == 0 {
 			t.Errorf("no turn covers %q", tag)
@@ -138,5 +140,37 @@ func TestTurn_TableTalkOK(t *testing.T) {
 		if got := turn.TableTalkOK(tc.reply); got != tc.want {
 			t.Errorf("%s: TableTalkOK(%q) = %v, want %v", tc.name, tc.reply, got, tc.want)
 		}
+	}
+}
+
+// TestScripts_HeardLinesAreWellFormed pins the Table Talk corpus (#696): every
+// Heard line names its kind and carries text, an Agent line names its speaker,
+// and the table-talk script exists with a check on every turn.
+func TestScripts_HeardLinesAreWellFormed(t *testing.T) {
+	total, tableTalk := 0, 0
+	for _, s := range Scripts() {
+		total += len(s.Turns)
+		for i, turn := range s.Turns {
+			for j, l := range turn.Heard {
+				if l.Kind == 0 || strings.TrimSpace(l.Text) == "" {
+					t.Errorf("%s[%d] heard[%d]: kind %d, text %q; want both set", s.Name, i, j, l.Kind, l.Text)
+				}
+				if l.Kind == orchestrator.TableLineAgent && l.Speaker.AgentID == "" {
+					t.Errorf("%s[%d] heard[%d]: an Agent line without its Agent", s.Name, i, j)
+				}
+			}
+			if slices.Contains(turn.Tags, TagTableTalk) {
+				tableTalk++
+				if len(turn.Heard) == 0 || len(turn.Mention)+len(turn.Avoid) == 0 {
+					t.Errorf("%s[%d]: a table-talk turn needs Heard lines and a Mention or Avoid check", s.Name, i)
+				}
+			}
+		}
+	}
+	if total != 38 {
+		t.Errorf("corpus has %d turns, want 38 (34 + the 4 of %s)", total, "stimmen-am-tisch")
+	}
+	if tableTalk != 4 {
+		t.Errorf("%d table-talk turns, want 4", tableTalk)
 	}
 }
