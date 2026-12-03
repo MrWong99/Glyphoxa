@@ -629,8 +629,8 @@ Work through the *Pre-flip checklist* below before step 3.
 1. **Sync the catalog, still in `allowlist`.** In the values file set
    `plans.enabled: true` and `plans.catalog` to the **full** catalog below,
    leave `web.admissionMode` at `allowlist`, and upgrade (`update.sh`, or
-   *Applying a values-only change* below when the version stays). Helm **replaces** a list, it does not merge it: a values file
-   whose `plans.catalog.plans` holds only the operator tier drops the chart's
+   *Applying a values-only change* below when the version stays). Helm
+   **replaces** a list, it does not merge it: a values file whose `plans.catalog.plans` holds only the operator tier drops the chart's
    `beta-trial` and `byok-free`, the hook syncs `operator` alone, and the open
    boot in step 3 is fatal (`GLYPHOXA_SIGNUP_PLAN_SLUG "beta-trial" matches
    no synced plan`). The chart's own list uses a YAML anchor (`&betaLimits`)
