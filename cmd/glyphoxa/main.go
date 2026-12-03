@@ -1762,6 +1762,19 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.GuestWith(auth.RightWikiRead),
 }
 
+// plainMountCampaignScoped are the plain mounts whose handler resolves a
+// Campaign (#692): their guard reads ?campaign= into the request's Campaign
+// Scope, so a byte stream serves the Campaign the SPA names. Opt-in: the
+// imports and the SSE relay never read a Campaign and must not fail on a
+// stray parameter. TestPlainMountCampaignScoped pins the set.
+var plainMountCampaignScoped = map[string]bool{
+	"GET /api/v1/maps/{id}/image":               true,
+	"GET /api/v1/knowledge/nodes/{id}/portrait": true,
+	"GET /api/v1/highlights/{id}/clip":          true,
+	"GET /api/v1/highlights/{id}/image":         true,
+	"GET /api/v1/highlights/{id}/sound":         true,
+}
+
 // importMountPattern is the campaign bundle import route — named because two
 // tables key on it: its auth posture above and its post-auth upload body
 // deadline in managementMounts.
@@ -1793,6 +1806,8 @@ func plainMountRows(plainHandlers map[string]http.Handler) []auth.GuardedMount {
 			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
 			// The Rate Limit Class (ADR-0069); zero derives it from the method.
 			Class: plainMountClass(pattern),
+			// The Campaign Scope query parameter (#692), opt-in per mount.
+			CampaignScope: plainMountCampaignScoped[pattern],
 		})
 	}
 	return rows
@@ -1839,6 +1854,9 @@ type sessionControl interface {
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.
 	ActiveVoiceChannelID(tenantID uuid.UUID) (string, bool)
+	// BoundCampaign reports the Campaign of the Tenant's non-terminal session,
+	// the one Stop acts on: the Campaign Scope guard's read (#692).
+	BoundCampaign(ctx context.Context, tenantID uuid.UUID) (campaignID uuid.UUID, ok bool, err error)
 }
 
 // newAssistEngine builds the campaign-creation assist Engine runWeb serves. It

@@ -71,9 +71,13 @@ func connectOutcome(err error) string {
 	return connect.CodeOf(err).String()
 }
 
-// event builds the common part of an audit row from a verdict and the
-// request's transport evidence.
-func (a *auditor) event(source, action string, v Verdict, header http.Header, remoteAddr string) storage.AuditEvent {
+// event builds the common part of an audit row from a verdict, the request's
+// Campaign Scope and its transport evidence. The row's Campaign is the guest
+// Campaign for a Campaign Guest, else the Campaign the handler resolved
+// (#692), else none. A request that named its scope never falls back to the
+// actor's Active Campaign: it acted on the Campaign it named or on none. A nil
+// scope (a refusal, a stream, a mount without one) keeps the fallback.
+func (a *auditor) event(source, action string, v Verdict, scope *CampaignScope, header http.Header, remoteAddr string) storage.AuditEvent {
 	e := storage.AuditEvent{
 		Source: source,
 		Action: action,
@@ -89,6 +93,12 @@ func (a *auditor) event(source, action string, v Verdict, header http.Header, re
 	if v.HasTenant {
 		t := v.Tenant
 		e.TenantID = &t
+	}
+	if scope != nil {
+		if c, ok := scope.Resolved(); ok {
+			e.CampaignID = &c
+		}
+		e.NoCampaignFallback = scope.Explicit()
 	}
 	if v.IsGuest {
 		c := v.Guest.CampaignID
@@ -112,18 +122,21 @@ func (a *auditor) recordDenial(ctx context.Context, source, action string, v Ver
 	if a.budget != nil && !a.budget(v) {
 		return
 	}
-	e := a.event(source, action, v, header, remoteAddr)
+	// Denied before the Campaign Scope exists: no scope (#737 owns these rows).
+	e := a.event(source, action, v, nil, header, remoteAddr)
 	e.Outcome = denialOutcome(v.Deny)
 	e.Targets = targets
 	a.sink.Record(ctx, e)
 }
 
-// recordDone records a state-changing request that reached its handler.
-func (a *auditor) recordDone(ctx context.Context, source, action, outcome string, v Verdict, header http.Header, remoteAddr string, targets map[string]string, took time.Duration) {
+// recordDone records a state-changing request that reached its handler (or
+// was refused for a malformed Campaign Scope). scope is the request's Campaign
+// Scope holder, nil when it has none.
+func (a *auditor) recordDone(ctx context.Context, source, action, outcome string, v Verdict, scope *CampaignScope, header http.Header, remoteAddr string, targets map[string]string, took time.Duration) {
 	if a == nil {
 		return
 	}
-	e := a.event(source, action, v, header, remoteAddr)
+	e := a.event(source, action, v, scope, header, remoteAddr)
 	e.Outcome = outcome
 	e.Targets = targets
 	e.Duration = took

@@ -317,6 +317,21 @@ func (c *IntentControl) Stop(ctx context.Context, tenantID uuid.UUID) (storage.V
 	}
 }
 
+// BoundCampaign reports the Campaign of the Tenant's non-terminal intent — the
+// SAME row Stop acts on (pending, claimed or live), not Active's live-only
+// view — so the web's Campaign Scope guard (#692) never refuses a scoped Stop
+// of a queued start. ok is false when the Tenant has none.
+func (c *IntentControl) BoundCampaign(ctx context.Context, tenantID uuid.UUID) (uuid.UUID, bool, error) {
+	live, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	return live.CampaignID, true, nil
+}
+
 // Active reports the Tenant's LIVE Voice Session (the split-mode read backing
 // GetSession / searchCampaign): a live intent with its voice_sessions row loaded.
 // A pending/claimed intent (not yet live) reports no active session — the screen

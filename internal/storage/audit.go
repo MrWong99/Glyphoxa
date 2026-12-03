@@ -35,10 +35,17 @@ type AuditEvent struct {
 	ActorDiscordID string
 	ActorName      string
 	TenantID       *uuid.UUID
-	// CampaignID is the guest Campaign for a Campaign Guest. Left nil for an
-	// operator, the insert fills in the actor's Active Campaign at the time.
+	// CampaignID is the guest Campaign for a Campaign Guest, else the Campaign
+	// the handler resolved (the request's Campaign Scope or the ambient Active
+	// Campaign walk, #692). Left nil, the insert fills in the actor's Active
+	// Campaign at the time unless NoCampaignFallback is set.
 	CampaignID *uuid.UUID
-	Guest      bool
+	// NoCampaignFallback: CampaignID is final as given (nil stays NULL); the
+	// insert must not fill in the actor's Active Campaign. Set for a request
+	// that named its Campaign Scope (#692): it acted on that Campaign or on
+	// none, never on the actor's durable selection.
+	NoCampaignFallback bool
+	Guest              bool
 	// Targets are the identifier fields of the request ("id", "node.id", …);
 	// never payload values.
 	Targets  map[string]string
@@ -50,7 +57,8 @@ type AuditEvent struct {
 // AppendAuditEvent writes one Audit Trail row. What the caller left unset is
 // resolved in the same statement when the actor is known: the users row from
 // the Discord id, the display name, and — when e.CampaignID is nil — the
-// actor's Active Campaign, since most mutations act on it without naming it.
+// actor's Active Campaign, since most mutations act on it without naming it
+// (unless e.NoCampaignFallback says the request named its own, #692).
 func (s *Store) AppendAuditEvent(ctx context.Context, e AuditEvent) error {
 	var targets []byte
 	if len(e.Targets) > 0 {
@@ -83,11 +91,11 @@ func (s *Store) AppendAuditEvent(ctx context.Context, e AuditEvent) error {
 		      tenant_id, campaign_id, guest, targets, ip, ua, duration_ms)
 		 SELECT COALESCE($1, now()), $2, $3, $4, COALESCE($5::uuid, actor.id), NULLIF($6, ''),
 		        COALESCE(NULLIF($7, ''), actor.name),
-		        $8, COALESCE($9::uuid, actor.active_campaign_id),
+		        $8, CASE WHEN $15 THEN $9::uuid ELSE COALESCE($9::uuid, actor.active_campaign_id) END,
 		        $10, $11, NULLIF($12, ''), NULLIF($13, ''), $14
 		   FROM actor`,
 		at, e.Source, e.Action, e.Outcome, e.ActorUserID, e.ActorDiscordID, e.ActorName,
-		e.TenantID, e.CampaignID, e.Guest, targets, e.IP, e.UA, duration)
+		e.TenantID, e.CampaignID, e.Guest, targets, e.IP, e.UA, duration, e.NoCampaignFallback)
 	if err != nil {
 		return fmt.Errorf("storage: append audit event: %w", err)
 	}

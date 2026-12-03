@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -46,6 +48,13 @@ type GuardedMount struct {
 	// Class is the mount's Rate Limit Class (ADR-0069). Zero derives it from
 	// the method: write for a state-changing request, read otherwise.
 	Class limits.Class
+
+	// CampaignScope marks a mount whose handler resolves a Campaign (#692):
+	// the guard reads ?campaign= into the request's Campaign Scope, so the
+	// resolver serves the named Campaign instead of the ambient one. An
+	// unparsable value is 400. Opt-in on purpose: a mount that resolves no
+	// Campaign (an import, the SSE relay) must not fail on a stray parameter.
+	CampaignScope bool
 }
 
 // guardedMethods are the method verbs a guarded pattern must lead with. The
@@ -117,6 +126,7 @@ func MustGuardMounts(p *Policy, rows []GuardedMount) []GuardedMount {
 			Handler:         p.guard(row),
 			BodyReadTimeout: row.BodyReadTimeout,
 			Class:           row.Class,
+			CampaignScope:   row.CampaignScope,
 		})
 	}
 	return guarded
@@ -142,17 +152,49 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			WriteVerdictDenial(w, v)
 			return
 		}
+		ctx := v.Context(r.Context())
+		var scope *CampaignScope
+		if row.CampaignScope {
+			var ok bool
+			if scope, ok = mountCampaignScope(r); !ok {
+				if audited {
+					p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(http.StatusBadRequest), v, scope,
+						r.Header, r.RemoteAddr, mountTargets(row.Pattern, r), 0)
+				}
+				abandonBody(w, r)
+				http.Error(w, "invalid campaign", http.StatusBadRequest)
+				return
+			}
+			ctx = WithCampaignScope(ctx, scope)
+		}
 		extendBodyDeadline(w, row.BodyReadTimeout)
 		if !audited {
-			row.Handler.ServeHTTP(w, r.WithContext(v.Context(r.Context())))
+			row.Handler.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		sw := &statusWriter{ResponseWriter: w}
 		start := time.Now()
-		row.Handler.ServeHTTP(sw, r.WithContext(v.Context(r.Context())))
-		p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(sw.status), v,
+		row.Handler.ServeHTTP(sw, r.WithContext(ctx))
+		p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(sw.status), v, scope,
 			r.Header, r.RemoteAddr, mountTargets(row.Pattern, r), time.Since(start))
 	})
+}
+
+// mountCampaignScope reads a scoped mount's ?campaign= (#692): absent or empty
+// is the ambient scope; anything but a non-nil UUID is refused (ok=false, with
+// an explicit unresolved holder for the Audit Trail), exactly like an
+// unparsable campaign_id on the Connect side.
+func mountCampaignScope(r *http.Request) (*CampaignScope, bool) {
+	raw := r.URL.Query().Get("campaign")
+	if raw == "" {
+		return NewCampaignScope(uuid.Nil), true
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || id == uuid.Nil {
+		// Named but unusable: an explicit holder that never resolves.
+		return &CampaignScope{explicit: true}, false
+	}
+	return NewCampaignScope(id), true
 }
 
 // safeMethod reports whether the request method is read-only in the ADR-0016
