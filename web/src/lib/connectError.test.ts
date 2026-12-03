@@ -1,7 +1,7 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { describe, expect, it } from "vitest";
 
-import { apiErrorMessage, errorMessage, fieldCapRefusal, isAllowanceExhausted } from "./connectError";
+import { apiErrorMessage, errorMessage, fieldCapRefusal, isAllowanceExhausted, isRateLimited } from "./connectError";
 import type { MessageKey, TFunc } from "@/i18n";
 
 // The allowance refusal as the server sends it (internal/rpc/allowance_error.go):
@@ -96,5 +96,24 @@ describe("fieldCapRefusal", () => {
       "Glyphoxa-Error-Reason": "field_too_long",
     });
     expect(fieldCapRefusal(wrongCode)).toBeNull();
+  });
+});
+
+describe("isRateLimited", () => {
+  it("recognises the server's Rate Limit refusal by its reason (ADR-0069)", () => {
+    const limited = new ConnectError("too many requests, slow down", Code.ResourceExhausted, {
+      "Glyphoxa-Error-Reason": "rate_limited",
+      "Retry-After": "2",
+    });
+    expect(isRateLimited(limited)).toBe(true);
+  });
+
+  it("does not fire on other ResourceExhausted errors, other codes or plain errors", () => {
+    expect(isRateLimited(allowanceRefusal())).toBe(false);
+    expect(isRateLimited(new ConnectError("quota", Code.ResourceExhausted))).toBe(false);
+    expect(
+      isRateLimited(new ConnectError("x", Code.Unavailable, { "Glyphoxa-Error-Reason": "rate_limited" })),
+    ).toBe(false);
+    expect(isRateLimited(new Error("boom"))).toBe(false);
   });
 });
