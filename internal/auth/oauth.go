@@ -92,6 +92,11 @@ const notAuthorizedRedirect = "/login?error=not_authorized"
 // was written. The value is a Go↔SPA contract with web/src/app/router.tsx.
 const signupsPausedRedirect = "/login?error=signups_paused"
 
+// guestLimitRedirect bounces a campaign join refused because the host Tenant
+// holds its max_guests Plan Limit of guests (ADR-0069). The web matches on
+// the error value: do not reword.
+const guestLimitRedirect = "/login?error=guest_limit"
+
 // Join-page error codes ([joinRedirect]). Like onboardingRedirect below, the
 // `/join/<token>` path and these codes are a Go↔SPA contract.
 const (
@@ -386,8 +391,20 @@ func (o *OAuth) joinCampaign(w http.ResponseWriter, r *http.Request, du DiscordU
 	if aupAccepted {
 		p.AUPAcceptedAt = o.now()
 	}
+	maxGuests, err := o.guestLimit(r.Context(), joinToken)
+	if err != nil {
+		o.log.Error("oauth campaign join: guest limit", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	p.MaxGuests = maxGuests
 	red, err := o.adm.Guests.RedeemCampaignInvitation(r.Context(), joinToken, p)
 	switch {
+	case errors.Is(err, storage.ErrGuestLimit):
+		o.audit.login(r.Context(), r, "rejected", "denied_guest_limit", du.ID, du.DisplayName(), nil, nil)
+		o.log.Warn("oauth campaign join: host tenant at its guest limit", "discord_user_id", du.ID)
+		http.Redirect(w, r, guestLimitRedirect, http.StatusFound)
+		return
 	case errors.Is(err, storage.ErrUserSuspended):
 		o.reject(w, r, du, joinToken, rejectSuspended)
 		return
@@ -400,6 +417,23 @@ func (o *OAuth) joinCampaign(w http.ResponseWriter, r *http.Request, du DiscordU
 		return
 	}
 	o.issueSession(w, r, "oauth campaign join", du, red.User.ID, &red.CampaignID)
+}
+
+// guestLimit is the max_guests Plan Limit of the Tenant owning the join
+// token's Campaign, 0 (unlimited) when no limit is wired or the token names
+// no Campaign (the redemption then refuses it on its own terms).
+func (o *OAuth) guestLimit(ctx context.Context, joinToken string) (int, error) {
+	if o.adm.GuestLimit == nil {
+		return 0, nil
+	}
+	inv, err := o.adm.Guests.GetInvitationByToken(ctx, joinToken)
+	if errors.Is(err, storage.ErrNotFound) || (err == nil && inv.CampaignID == nil) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return o.adm.GuestLimit(ctx, *inv.CampaignID)
 }
 
 // loginGuest signs in a Discord User who already is a Campaign Guest and

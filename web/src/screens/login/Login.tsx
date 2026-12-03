@@ -48,12 +48,15 @@ export function Login({
   notAuthorized = false,
   aupRequired = false,
   signupsPaused = false,
+  guestLimit = false,
 }: {
   notAuthorized?: boolean;
   /** The server-side #518 gate bounced an unacknowledged open-mode OAuth start here. */
   aupRequired?: boolean;
   /** The Signup Throttle (ADR-0069) refused founding a new Tenant; nothing was created. */
   signupsPaused?: boolean;
+  /** A campaign join was refused: the host workspace holds its plan's max_guests (ADR-0069). */
+  guestLimit?: boolean;
 }) {
   const { t } = useI18n();
   useDocumentTitle(t("auth.loginDocTitle"));
@@ -109,6 +112,12 @@ export function Login({
         {signupsPaused && (
           <p className="gx-login__error" role="alert">
             {t("auth.signupsPaused")}
+          </p>
+        )}
+
+        {guestLimit && (
+          <p className="gx-login__error" role="alert">
+            {t("auth.guestLimit")}
           </p>
         )}
 

@@ -5,18 +5,17 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
-import { useScreenNav } from "@/app/screenNav";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { invalidateActiveCampaignScopedQueries } from "@/lib/campaignCache";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useI18n } from "@/i18n";
 import { SpokenLanguageSelect, SYSTEM_SUGGESTIONS, useSupportedLanguages } from "@/components/SpokenLanguageSelect";
-import { afterEditorsSettle, useCampaignSwitch, type SwitchResult } from "@/components/useCampaignSwitch";
+import { useCampaignSwitch, type SwitchResult } from "@/components/useCampaignSwitch";
 import { WorkingButton } from "@/components/WorkingButton";
 
 import "./createCampaignForm.css";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 
 // The campaign create form + its create-then-activate flow (#267), shared by
 // the "New campaign" dialog (Campaigns page, topbar switcher) and the
@@ -58,11 +57,11 @@ type CreateCampaignError = { phase: "create" | "activate"; error: unknown };
 //   3. the guarded switch (useCampaignSwitch) makes it the Active Campaign and
 //      runs the Active-Campaign cache sweep;
 //   4. it says so — "Created {name} — your Butler is ready" — and lands on the
-//      new campaign's Overview. While a Voice Session is live the switch is
-//      deferred: the toast says that instead, and nothing navigates (the
-//      Overview would still be the session's campaign).
+//      new campaign's Overview, at its own URL (#692): a Voice Session live
+//      elsewhere defers nothing.
 //
-// `onCreated` fires once the selection is written (the dialog closes itself).
+// `onCreated` fires once the selection is written, with the created campaign
+// (the dialog closes itself).
 //
 // Both legs also toast their failures: the form can be dismissed while an RPC
 // is in flight, which unmounts the inline alert — without the toast a late
@@ -78,7 +77,6 @@ export function useCreateCampaign(onCreated?: (result: SwitchResult) => void): {
 } {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const nav = useScreenNav();
   const campaignSwitch = useCampaignSwitch();
 
   // The flow's imperative spine (#267 review). A double-click lands both clicks
@@ -100,15 +98,14 @@ export function useCreateCampaign(onCreated?: (result: SwitchResult) => void): {
 
   const activate = (campaign: { id: string; name: string }) => {
     campaignSwitch.activate(campaign, {
-      announce: ({ deferred }) => {
-        if (deferred) toast.info(t("campaigns.createdDeferred", { name: campaign.name }));
-        else toast.success(t("campaigns.created", { name: campaign.name }));
-      },
+      // The switch ends on the new campaign's Overview; the toast goes first,
+      // the shell remounts on the navigation.
+      screen: "campaign",
+      announce: () => toast.success(t("campaigns.created", { name: campaign.name })),
       onSwitched: (result) => {
         flow.current = "done";
         setPhase("done");
         onCreated?.(result);
-        if (!result.deferred) afterEditorsSettle(() => nav.goCampaignView("overview"));
       },
       onError: (err) => {
         flow.current = "idle"; // retryable — as a pure activation, via `created`
@@ -145,7 +142,7 @@ export function useCreateCampaign(onCreated?: (result: SwitchResult) => void): {
       flow.current = "idle"; // retryable — nothing was created
       setPhase("idle");
       setError({ phase: "create", error: err });
-      toast.error(t("components.couldntCreateCampaignToast", { message: errorMessage(err) }));
+      toast.error(t("components.couldntCreateCampaignToast", { message: apiErrorMessage(err, t) }));
     },
   });
 
@@ -270,7 +267,7 @@ export function CreateCampaignForm({
           <span className="gx-campaign-create__error" role="alert">
             {activateFailed
               ? t("components.createdCouldntSwitchInline", { message: errorMessage(error.error) })
-              : t("components.couldntCreateInline", { message: errorMessage(error.error) })}
+              : t("components.couldntCreateInline", { message: apiErrorMessage(error.error, t) })}
           </span>
         )}
       </div>

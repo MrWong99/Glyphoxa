@@ -4,14 +4,13 @@ import { toast } from "sonner";
 import { FolderOpen, Upload } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
-import { useScreenNav } from "@/app/screenNav";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog, DialogClose } from "@/components/ui/Dialog";
 import { Field } from "@/components/ui/Field";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { WorkingButton } from "@/components/WorkingButton";
-import { afterEditorsSettle, useCampaignSwitch } from "@/components/useCampaignSwitch";
+import { useCampaignSwitch } from "@/components/useCampaignSwitch";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 import {
@@ -127,7 +126,6 @@ type Props = {
 // is mounted only while open, which is what resets it for the next import.
 export function FoundryImportDialog({ open, onClose, onSwitched }: Props) {
   const { t } = useI18n();
-  const nav = useScreenNav();
   const campaignSwitch = useCampaignSwitch();
 
   const switchToImported = (imported: FoundryImportSummary) => {
@@ -135,12 +133,9 @@ export function FoundryImportDialog({ open, onClose, onSwitched }: Props) {
     campaignSwitch.switchTo(
       { id: imported.campaignId, name: imported.name },
       {
-        onSwitched: ({ deferred }) => {
-          onSwitched?.();
-          // A switch deferred by a live Voice Session has not happened yet: the
-          // Overview would still be the session's campaign.
-          if (!deferred) afterEditorsSettle(() => nav.goCampaignView("overview"));
-        },
+        // Ends on the imported campaign's Overview, at its own URL (#692).
+        screen: "campaign",
+        onSwitched: () => onSwitched?.(),
         onError: (err) =>
           toast.error(t("components.importedCouldntSwitch", { message: errorMessage(err) })),
       },

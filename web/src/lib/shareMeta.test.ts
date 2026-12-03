@@ -129,7 +129,7 @@ describe("web/public/robots.txt", () => {
   it("applies to every crawler and keeps them out of the app, auth, onboarding and the API", () => {
     expect(rules[0]).toBe("User-agent: *");
     expect(rules.slice(1).sort()).toEqual(
-      ["Disallow: /api/", "Disallow: /auth/", "Disallow: /onboarding/", "Disallow: /t/"].sort(),
+      ["Disallow: /api/", "Disallow: /auth/", "Disallow: /c/", "Disallow: /onboarding/", "Disallow: /t/"].sort(),
     );
   });
 

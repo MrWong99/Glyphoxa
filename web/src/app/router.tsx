@@ -1,18 +1,15 @@
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
-import {
-  createRootRoute,
-  createRoute,
-  createRouter,
-  redirect,
-  Navigate,
-  Outlet,
-} from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, redirect, Outlet } from "@tanstack/react-router";
 
 import { AppShell } from "@/components/AppShell";
 import { AuthGate } from "@/app/AuthGate";
-import { useCurrentUser } from "@/app/currentUser";
+import { CampaignScope } from "@/app/CampaignScope";
+import { useCurrentUser, type CurrentUser } from "@/app/currentUser";
+import { EntryGate, restOf } from "@/app/EntryGate";
 import { campaignDestinationsFor, landingFor, screenDestination } from "@/app/destinations";
-import { WorkspaceGate } from "@/app/WorkspaceGate";
+import { WorkspaceGate, wantedWorkspace } from "@/app/WorkspaceGate";
+import { ENTRY_SCOPE, ScreenRedirect, type ShellScope } from "@/app/shellPaths";
+import { slugGuestCampaign } from "@/app/workspace";
 import { RouterScreenNav } from "@/app/RouterScreenNav";
 import type { ScreenSearch as NavSearch } from "@/app/screenNav";
 import { DEFAULT_CAMPAIGN_VIEW, isCampaignView, type CampaignView } from "@/screens/campaign/views";
@@ -67,16 +64,14 @@ function loaded(screen: ReactNode) {
   return <Suspense fallback={<RoutePending />}>{screen}</Suspense>;
 }
 
-// Code-based route tree (ADR-0018). The Tenant lives in the path
-// (/t/:tenantSlug/...) so URLs are bookmarkable; for the single-operator MVP
-// (ADR-0039) the slug is a thin pass-through. The shell is wrapped in the
-// AuthGate (ADR-0016): it probes GetCurrentUser at boot and redirects to /login
-// on a 401, then hands the real operator identity to the shell.
-//
-// Since ADR-0065 the slug also says which WORKSPACE the page belongs to: the
-// user's own Tenant (`default`, as ever) or a Campaign they are a guest of
-// (`guest-<campaignId>`) — see app/workspace.ts. It still authorizes nothing;
-// the WorkspaceGate under the AuthGate makes the server-side session follow it.
+// Code-based route tree (ADR-0018). The campaign lives in the path
+// (/c/:campaignId/..., #692) so URLs are bookmarkable and a tab is about ONE
+// campaign; the old /t/:tenantSlug/... tree is the entry that forwards there.
+// The shell is wrapped in the AuthGate (ADR-0016): it probes GetCurrentUser at
+// boot and redirects to /login on a 401, then hands the real operator identity
+// to the shell. The path authorizes nothing: the WorkspaceGate under the
+// AuthGate makes the server-side session follow it (ADR-0065), and the server
+// checks the campaign every request names.
 
 const rootRoute = createRootRoute({
   component: () => <Outlet />,
@@ -87,7 +82,8 @@ const rootRoute = createRootRoute({
 // bounces an operator-allowlist rejection here with ?error=not_authorized
 // (ADR-0041), and the server-side AUP gate (#518) bounces an unacknowledged
 // open-mode OAuth start/round-trip with ?error=aup_required, and the Signup
-// Throttle (ADR-0069) a refused founding with ?error=signups_paused;
+// Throttle (ADR-0069) a refused founding with ?error=signups_paused, and a
+// campaign join past the host's max_guests Plan Limit with ?error=guest_limit;
 // validateSearch surfaces them as a typed search param so the screen can render
 // the matching banner.
 const loginRoute = createRoute({
@@ -103,6 +99,7 @@ const loginRoute = createRoute({
         notAuthorized={error === "not_authorized"}
         aupRequired={error === "aup_required"}
         signupsPaused={error === "signups_paused"}
+        guestLimit={error === "guest_limit"}
       />
     );
   },
@@ -180,45 +177,113 @@ const indexRoute = createRoute({
   component: RootEntry,
 });
 
-// /t/:tenantSlug — the persistent shell hosting the screen Outlet, gated by the
-// AuthGate so an unauthenticated visit redirects to /login and an authenticated
-// one renders the shell with the real operator identity.
-const tenantRoute = createRoute({
+// The shell's layout, shared by both trees: the navigation seam (ADR-0063
+// amendment) sits ABOVE the shell, so the sidebar, the campaign switcher and
+// the screen in the Outlet all move through the same useScreenNav() and none
+// of them imports the router.
+function ShellLayout({ scope, children }: { scope: ShellScope; children: (user: CurrentUser) => ReactNode }) {
+  // Warm the other screens' chunks shortly after the shell paints. Skipped
+  // under test, where a stray late import only produces act() noise.
+  useEffect(() => {
+    if (import.meta.env.MODE === "test") return;
+    const timer = setTimeout(preloadScreens, 1500);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <RouterScreenNav scope={scope}>
+      <AuthGate>{children}</AuthGate>
+      {/* Holds a navigation away while an editor has unsaved edits (W10). */}
+      <NavigationGuard />
+    </RouterScreenNav>
+  );
+}
+
+// /c/:campaignId — the shell of ONE campaign (#692). The campaign is in the
+// path, so a tab, a bookmark and a shared link each say which campaign they
+// are about, and every request below names it (the CampaignScope's transport).
+// The AuthGate (ADR-0016) redirects an unauthenticated visit to /login; the
+// WorkspaceGate makes the session act as the Workspace this campaign belongs
+// to (ADR-0065: a guest Campaign, or the own Tenant); the CampaignScope checks
+// the campaign exists there and keys the shell by it.
+const campaignRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "t/$tenantSlug",
-  component: function TenantLayout() {
-    const { tenantSlug } = tenantRoute.useParams();
-    // Warm the other screens' chunks shortly after the shell paints. Skipped
-    // under test, where a stray late import only produces act() noise.
-    useEffect(() => {
-      if (import.meta.env.MODE === "test") return;
-      const timer = setTimeout(preloadScreens, 1500);
-      return () => clearTimeout(timer);
-    }, []);
+  path: "c/$campaignId",
+  component: function CampaignLayout() {
+    const { campaignId } = campaignRoute.useParams();
+    const scope: ShellScope = { kind: "campaign", campaignId };
     return (
-      // The navigation seam (ADR-0063 amendment) sits ABOVE the shell, so the
-      // sidebar, the campaign switcher and the screen in the Outlet all move
-      // through the same useScreenNav() and none of them imports the router.
-      <RouterScreenNav tenantSlug={tenantSlug}>
-        <AuthGate>
-          {(user) => (
-            <WorkspaceGate tenantSlug={tenantSlug} user={user}>
-              {(shown) => <AppShell tenantSlug={tenantSlug} user={shown} />}
-            </WorkspaceGate>
-          )}
-        </AuthGate>
-        {/* Holds a navigation away while an editor has unsaved edits (W10). */}
-        <NavigationGuard />
-      </RouterScreenNav>
+      <ShellLayout scope={scope}>
+        {(user) => (
+          <WorkspaceGate wanted={wantedWorkspace(user, campaignId)} user={user}>
+            {(shown) => (
+              <CampaignScope campaignId={campaignId}>
+                <AppShell scope={scope} user={shown} />
+              </CampaignScope>
+            )}
+          </WorkspaceGate>
+        )}
+      </ShellLayout>
     );
   },
 });
 
-// /t/:tenantSlug/ → the campaign's Overview (ADR-0063 amendment): a returning
-// GM lands on the home of their campaign, not on API keys. A Tenant with no
-// campaign yet lands there too — the Campaign screen shows the create-first-
-// campaign card on CodeNotFound — and a FRESH signup still goes to Setup,
-// because CreateTenant navigates there itself.
+// /c/:campaignId/ → the campaign's Overview (ADR-0063 amendment): a returning
+// GM lands on the home of their campaign, not on API keys.
+const campaignIndexRoute = createRoute({
+  getParentRoute: () => campaignRoute,
+  path: "/",
+  beforeLoad: ({ params }) => {
+    throw redirect({
+      to: "/c/$campaignId/$screen/$view",
+      params: { campaignId: params.campaignId, screen: "campaign", view: DEFAULT_CAMPAIGN_VIEW },
+      replace: true,
+    });
+  },
+});
+
+// /t/:tenantSlug — the ENTRY tree (#692). Every link the app ever handed out
+// starts here (/t/default/…, a guest's /t/guest-<id>/…, the sign-in landing,
+// Setup after a fresh signup), and it forwards each to the /c/ URL of the same
+// screen, view, search and hash:
+//
+//   - /t/guest-<id>/… is that guest Campaign: straight to /c/<id>/…;
+//   - anything else is the own Workspace (the WorkspaceGate makes the session
+//     follow), forwarded to the Active Campaign — the GM's default, the one
+//     Discord acts on — or, for a guest-only account, to the Campaign the
+//     session acts as;
+//   - a Tenant with no campaign yet stays here, on a campaign-less shell (the
+//     first-campaign card, Setup) under the canonical /t/default/ prefix.
+const tenantRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "t/$tenantSlug",
+  beforeLoad: ({ params, location }) => {
+    const guestCampaign = slugGuestCampaign(params.tenantSlug);
+    if (guestCampaign === null) return;
+    throw redirect({ href: `/c/${guestCampaign}${restOf(location)}`, replace: true });
+  },
+  component: function TenantLayout() {
+    const { tenantSlug } = tenantRoute.useParams();
+    const scope: ShellScope = { kind: "entry", tenantSlug };
+    return (
+      <ShellLayout scope={scope}>
+        {(user) => (
+          <WorkspaceGate wanted={null} user={user}>
+            {(shown) => (
+              <EntryGate tenantSlug={tenantSlug} user={shown}>
+                <AppShell scope={ENTRY_SCOPE} user={shown} />
+              </EntryGate>
+            )}
+          </WorkspaceGate>
+        )}
+      </ShellLayout>
+    );
+  },
+});
+
+// /t/:tenantSlug/ → the Overview, which the entry gate then forwards to the
+// campaign's own /c/ URL. A Tenant with no campaign yet lands there too — the
+// Campaign screen shows the create-first-campaign card on CodeNotFound — and a
+// FRESH signup still goes to Setup, because CreateTenant navigates there itself.
 const tenantIndexRoute = createRoute({
   getParentRoute: () => tenantRoute,
   path: "/",
@@ -253,7 +318,7 @@ const tenantIndexRoute = createRoute({
 // is which; the screen that owns a key decides when to strip it.
 //
 // `view` is legacy vocabulary only: the Campaign sub-view moved into the path
-// (ADR-0063), and screenRoute's beforeLoad rewrites an old ?view= link onto it.
+// (ADR-0063), and the screen routes' beforeLoad rewrites an old ?view= link onto it.
 type ScreenSearch = NavSearch & { view?: string };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
@@ -289,6 +354,38 @@ function carried(search: ScreenSearch): NavSearch {
   return {};
 }
 
+type ViewFix = { view: string; search: ScreenSearch };
+
+// bareCampaignFix: the Campaign screen has no view-less URL. A bare /campaign
+// visit redirects to a sub-view — the one its search params belong on (a
+// legacy ?node= link, #591, or ?agent=), else a legacy ?view= value, else the
+// Overview. Undefined for every other screen.
+function bareCampaignFix(screen: string, search: ScreenSearch): ViewFix | undefined {
+  if (screen !== "campaign") return undefined;
+  const view = campaignViewFor(search) ?? (isCampaignView(search.view) ? search.view : DEFAULT_CAMPAIGN_VIEW);
+  return { view, search: carried(search) };
+}
+
+// subviewFix corrects a /campaign/:view URL, or answers undefined when it
+// stands as it is.
+function subviewFix(screen: string, view: string, search: ScreenSearch): ViewFix | undefined {
+  if (screen !== "campaign") return undefined;
+  const wanted = campaignViewFor(search);
+  // An unknown view (a typo, a view that was renamed away) lands on the
+  // Overview rather than a dead end — unless its search params say where the
+  // link meant to go.
+  if (!isCampaignView(view)) return { view: wanted ?? DEFAULT_CAMPAIGN_VIEW, search: carried(search) };
+  // A hand-edited URL pairing ?node= / ?agent= with another view goes to the
+  // view the param belongs on (see campaignViewFor).
+  if (wanted && view !== wanted) return { view: wanted, search: carried(search) };
+  // Both at once: ?node= decides the view, so ?agent= is dropped here, on
+  // the first pass. Left in the URL it would resurface the moment the wiki
+  // strips ?node= — this hook would then see only ?agent= and bounce the GM
+  // from the entry they just opened onto Cast.
+  if (search.node && search.agent) return { view, search: { ...search, agent: undefined } };
+  return undefined;
+}
+
 // AdminScreen is the /admin screen's gate (ADR-0065). Only a Platform Admin
 // has an Admin screen; for everyone else the URL is one that does not exist —
 // the same not-found page a typo gets, and the screen is never mounted, so no
@@ -307,7 +404,7 @@ function AdminScreen() {
 // so a screen whose every call would be refused is never mounted:
 //
 //   - a destination that is shared renders;
-//   - the Workspace's front door (the Overview, where the tenant index and
+//   - the Workspace's front door (the Overview, where the campaign index and
 //     every "unknown view" redirect land) forwards to the first destination
 //     that is shared;
 //   - anything else is the not-found page, worded for a guest and listing
@@ -316,12 +413,12 @@ function AdminScreen() {
 //
 // For the GM it is a pass-through.
 function GuestGuard({
-  tenantSlug,
+  scope,
   screen,
   view,
   children,
 }: {
-  tenantSlug: string;
+  scope: ShellScope;
   screen: string;
   view?: CampaignView;
   children: ReactNode;
@@ -347,139 +444,153 @@ function GuestGuard({
   }
   if (screen === "campaign" && view === DEFAULT_CAMPAIGN_VIEW) {
     return landing.screen === "campaign" ? (
-      <Navigate
-        to="/t/$tenantSlug/$screen/$view"
-        params={{ tenantSlug, screen: "campaign", view: landing.view }}
-        replace
-      />
+      <ScreenRedirect scope={scope} screen="campaign" view={landing.view} />
     ) : (
-      <Navigate to="/t/$tenantSlug/$screen" params={{ tenantSlug, screen: landing.screen }} replace />
+      <ScreenRedirect scope={scope} screen={landing.screen} />
     );
   }
   return <Placeholder title={t("access.notSharedTitle")} lede={t("access.notSharedBody")} />;
 }
 
-// /t/:tenantSlug/:screen — selects the active screen: Setup (configuration),
-// Session, the Campaigns list and — for a Platform Admin — Admin. The Campaign
-// screen never renders here: its sub-view is a path segment (ADR-0063), so a
-// bare /campaign visit redirects to a sub-view — the one its search params
-// belong on (a legacy ?node= link, #591, or ?agent=), else a legacy ?view=
-// value, else the Overview.
+// The screen a /:screen URL selects: Setup (configuration), Session, the
+// Campaigns list and — for a Platform Admin — Admin. The Campaign screen never
+// renders here: its sub-view is a path segment (ADR-0063), and the route's
+// beforeLoad redirects a bare /campaign (bareCampaignFix).
+function ScreenContent({ scope, screen }: { scope: ShellScope; screen: string }) {
+  // useI18n is called unconditionally (hook rules) even though only the
+  // notFound branch renders localized copy of its own.
+  const { t } = useI18n();
+  const guest = useCurrentUser()?.guest !== undefined;
+  const content = () => {
+    switch (screen) {
+      case "configuration":
+        return loaded(<Configuration />);
+      case "session":
+        // The Session screen owns its search keys through useScreenNav(), like
+        // the Campaign screen: ?session= is the session on screen (sticky),
+        // ?line= and ?highlight= are applied once and stripped by the screen.
+        // A Campaign Guest gets the archive instead: past sessions, read-only.
+        return guest ? loaded(<SessionArchive />) : loaded(<Session />);
+      case "campaigns":
+        return loaded(<Campaigns />);
+      case "admin":
+        return <AdminScreen />;
+      default:
+        return <Placeholder title={t("auth.notFoundTitle")} />;
+    }
+  };
+  return (
+    <GuestGuard scope={scope} screen={screen}>
+      {content()}
+    </GuestGuard>
+  );
+}
+
+// The Campaign screen with its sub-view in the path (ADR-0063), so the sidebar
+// can link to and highlight it and a bookmark restores it. Declared as a
+// generic $screen/$view sibling of the screen route (only Campaign defines
+// sub-views today; any other screen with a second segment is a notFound).
+// Sub-view changes are param-only navigations within this one route, so the
+// screen stays mounted across a sidebar switch.
+function SubviewContent({ scope, screen, view }: { scope: ShellScope; screen: string; view: string }) {
+  const { t } = useI18n();
+  if (screen === "campaign" && isCampaignView(view)) {
+    // The screen is told only WHICH view the path names. Everything it used
+    // to be handed as callbacks — view changes, the ?node= focus, the jump to
+    // a Transcript Line on the Session screen — it now reaches through
+    // useScreenNav(), provided by the layout above (ADR-0063 amendment), so
+    // the screens stay router-free (and router-mock-free in tests).
+    return (
+      <GuestGuard scope={scope} screen={screen} view={view}>
+        {loaded(<Campaign view={view} />)}
+      </GuestGuard>
+    );
+  }
+  return <Placeholder title={t("auth.notFoundTitle")} />;
+}
+
+// /c/:campaignId/:screen and /c/:campaignId/:screen/:view — the screens of
+// one campaign.
+const campaignScreenRoute = createRoute({
+  getParentRoute: () => campaignRoute,
+  path: "$screen",
+  validateSearch: validateScreenSearch,
+  beforeLoad: ({ params, search }) => {
+    const fix = bareCampaignFix(params.screen, search);
+    if (!fix) return;
+    throw redirect({
+      to: "/c/$campaignId/$screen/$view",
+      params: { campaignId: params.campaignId, screen: "campaign", view: fix.view },
+      search: fix.search,
+      replace: true,
+    });
+  },
+  component: function Screen() {
+    const { campaignId, screen } = campaignScreenRoute.useParams();
+    return <ScreenContent scope={{ kind: "campaign", campaignId }} screen={screen} />;
+  },
+});
+
+const campaignSubviewRoute = createRoute({
+  getParentRoute: () => campaignRoute,
+  path: "$screen/$view",
+  validateSearch: validateScreenSearch,
+  beforeLoad: ({ params, search }) => {
+    const fix = subviewFix(params.screen, params.view, search);
+    if (!fix) return;
+    throw redirect({
+      to: "/c/$campaignId/$screen/$view",
+      params: { campaignId: params.campaignId, screen: "campaign", view: fix.view },
+      search: fix.search,
+      replace: true,
+    });
+  },
+  component: function SubviewScreen() {
+    const { campaignId, screen, view } = campaignSubviewRoute.useParams();
+    return <SubviewContent scope={{ kind: "campaign", campaignId }} screen={screen} view={view} />;
+  },
+});
+
+// /t/:tenantSlug/:screen and /t/:tenantSlug/:screen/:view — the same screens
+// on the entry tree: what a Tenant with no campaign yet sees, and what every
+// old link is corrected on before the entry gate forwards it.
 const screenRoute = createRoute({
   getParentRoute: () => tenantRoute,
   path: "$screen",
   validateSearch: validateScreenSearch,
   beforeLoad: ({ params, search }) => {
-    if (params.screen !== "campaign") return;
-    const view =
-      campaignViewFor(search) ?? (isCampaignView(search.view) ? search.view : DEFAULT_CAMPAIGN_VIEW);
+    const fix = bareCampaignFix(params.screen, search);
+    if (!fix) return;
     throw redirect({
       to: "/t/$tenantSlug/$screen/$view",
-      params: { tenantSlug: params.tenantSlug, screen: "campaign", view },
-      search: carried(search),
+      params: { tenantSlug: params.tenantSlug, screen: "campaign", view: fix.view },
+      search: fix.search,
       replace: true,
     });
   },
   component: function Screen() {
-    const { tenantSlug, screen } = screenRoute.useParams();
-    // useI18n is called unconditionally (hook rules) even though only the
-    // notFound branch renders localized copy of its own.
-    const { t } = useI18n();
-    const guest = useCurrentUser()?.guest !== undefined;
-    const content = () => {
-      switch (screen) {
-        case "configuration":
-          return loaded(<Configuration />);
-        case "session":
-          // The Session screen owns its search keys through useScreenNav(), like
-          // the Campaign screen: ?session= is the session on screen (sticky),
-          // ?line= and ?highlight= are applied once and stripped by the screen.
-          // A Campaign Guest gets the archive instead: past sessions, read-only.
-          return guest ? loaded(<SessionArchive />) : loaded(<Session />);
-        case "campaigns":
-          return loaded(<Campaigns />);
-        case "admin":
-          return <AdminScreen />;
-        default:
-          return <Placeholder title={t("auth.notFoundTitle")} />;
-      }
-    };
-    return (
-      <GuestGuard tenantSlug={tenantSlug} screen={screen}>
-        {content()}
-      </GuestGuard>
-    );
+    const { screen } = screenRoute.useParams();
+    return <ScreenContent scope={ENTRY_SCOPE} screen={screen} />;
   },
 });
 
-// /t/:tenantSlug/campaign/:view — the Campaign screen with its sub-view in the
-// path (ADR-0063), so the sidebar can link to and highlight it and a bookmark
-// restores it. Declared as a generic $screen/$view sibling of screenRoute (only
-// Campaign defines sub-views today; any other screen with a second segment is a
-// notFound). Sub-view changes are param-only navigations within this one route,
-// so the screen stays mounted across a sidebar switch.
 const subviewRoute = createRoute({
   getParentRoute: () => tenantRoute,
   path: "$screen/$view",
   validateSearch: validateScreenSearch,
   beforeLoad: ({ params, search }) => {
-    if (params.screen !== "campaign") return;
-    const wanted = campaignViewFor(search);
-    // An unknown view (a typo, a view that was renamed away) lands on the
-    // Overview rather than a dead end — unless its search params say where the
-    // link meant to go.
-    if (!isCampaignView(params.view)) {
-      throw redirect({
-        to: "/t/$tenantSlug/$screen/$view",
-        params: {
-          tenantSlug: params.tenantSlug,
-          screen: "campaign",
-          view: wanted ?? DEFAULT_CAMPAIGN_VIEW,
-        },
-        search: carried(search),
-        replace: true,
-      });
-    }
-    // A hand-edited URL pairing ?node= / ?agent= with another view goes to the
-    // view the param belongs on (see campaignViewFor).
-    if (wanted && params.view !== wanted) {
-      throw redirect({
-        to: "/t/$tenantSlug/$screen/$view",
-        params: { tenantSlug: params.tenantSlug, screen: "campaign", view: wanted },
-        search: carried(search),
-        replace: true,
-      });
-    }
-    // Both at once: ?node= decides the view, so ?agent= is dropped here, on
-    // the first pass. Left in the URL it would resurface the moment the wiki
-    // strips ?node= — this hook would then see only ?agent= and bounce the GM
-    // from the entry they just opened onto Cast.
-    if (search.node && search.agent) {
-      throw redirect({
-        to: "/t/$tenantSlug/$screen/$view",
-        params: { tenantSlug: params.tenantSlug, screen: "campaign", view: params.view },
-        search: { ...search, agent: undefined },
-        replace: true,
-      });
-    }
+    const fix = subviewFix(params.screen, params.view, search);
+    if (!fix) return;
+    throw redirect({
+      to: "/t/$tenantSlug/$screen/$view",
+      params: { tenantSlug: params.tenantSlug, screen: "campaign", view: fix.view },
+      search: fix.search,
+      replace: true,
+    });
   },
   component: function SubviewScreen() {
-    const { tenantSlug, screen, view } = subviewRoute.useParams();
-    const { t } = useI18n();
-    if (screen === "campaign" && isCampaignView(view)) {
-      // The screen is told only WHICH view the path names. Everything it used
-      // to be handed as callbacks — view changes, the ?node= focus, the jump to
-      // a Transcript Line on the Session screen — it now reaches through
-      // useScreenNav(), provided by the tenant layout above (ADR-0063
-      // amendment), so the screens stay router-free (and router-mock-free in
-      // tests).
-      return (
-        <GuestGuard tenantSlug={tenantSlug} screen={screen} view={view}>
-          {loaded(<Campaign view={view} />)}
-        </GuestGuard>
-      );
-    }
-    return <Placeholder title={t("auth.notFoundTitle")} />;
+    const { screen, view } = subviewRoute.useParams();
+    return <SubviewContent scope={ENTRY_SCOPE} screen={screen} view={view} />;
   },
 });
 
@@ -497,6 +608,7 @@ export const routeTree = rootRoute.addChildren([
   termsRoute,
   nutzungsbedingungenRoute,
   tenantRoute.addChildren([tenantIndexRoute, screenRoute, subviewRoute]),
+  campaignRoute.addChildren([campaignIndexRoute, campaignScreenRoute, campaignSubviewRoute]),
 ]);
 
 // The fallbacks every route inherits (ADR-0018): a thrown render/loader error

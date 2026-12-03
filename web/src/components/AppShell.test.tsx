@@ -57,6 +57,9 @@ vi.mock("@tanstack/react-router", () => ({
 import { ProposalsPanel } from "@/screens/campaign/ProposalsPanel";
 import { AppShell } from "./AppShell";
 
+// The shell of campaign c1 (#692): every link it draws stays under /c/c1/.
+const SCOPE = { kind: "campaign", campaignId: "c1" } as const;
+
 // The signed-in GM as the AuthGate hands them on; `platformAdmin` is the same
 // person on the deployment's Platform Admin list (ADR-0065).
 const user = toCurrentUser(
@@ -79,9 +82,12 @@ const campaign = create(CampaignSchema, {
 // so a test can change the server's answer under a mounted shell;
 // `failProposalReads` makes the next N proposal reads fail the way a network
 // blip does, and `proposalReads` counts them.
-function shellBackend(opts: { live?: boolean; pending?: number; noCampaign?: boolean } = {}) {
+function shellBackend(
+  opts: { live?: boolean; liveElsewhere?: string; pending?: number; noCampaign?: boolean } = {},
+) {
   const state = {
     live: opts.live ?? false,
+    liveElsewhere: opts.liveElsewhere ?? "",
     pending: opts.pending ?? 0,
     startedAt: new Date(Date.now() - (3600 + 12 * 60 + 40) * 1000), // 01:12:40 ago
     proposalReads: 0,
@@ -112,6 +118,7 @@ function shellBackend(opts: { live?: boolean; pending?: number; noCampaign?: boo
       getSession: () =>
         create(GetSessionResponseSchema, {
           active: state.live,
+          liveCampaignId: state.live ? "c1" : state.liveElsewhere,
           session: state.live
             ? create(VoiceSessionSchema, { id: "s1", startedAt: timestampFromDate(state.startedAt) })
             : undefined,
@@ -121,12 +128,16 @@ function shellBackend(opts: { live?: boolean; pending?: number; noCampaign?: boo
   return { transport, state };
 }
 
-function renderShell(opts: Parameters<typeof shellBackend>[0] = {}, as: CurrentUser = user) {
+function renderShell(
+  opts: Parameters<typeof shellBackend>[0] = {},
+  as: CurrentUser = user,
+  scope: Parameters<typeof AppShell>[0]["scope"] = SCOPE,
+) {
   const h = shellBackend(opts);
   const queryClient = makeQueryClient();
   const view = render(
     <Providers transport={h.transport} queryClient={queryClient}>
-      <AppShell tenantSlug="acme" user={as} />
+      <AppShell scope={scope} user={as} />
     </Providers>,
   );
   return { ...h, queryClient, container: view.container, unmount: view.unmount };
@@ -216,7 +227,7 @@ describe("AppShell chrome", () => {
     // non-blocking fallback label instead of wedging the topbar.
     const { container } = render(
       <Providers transport={createRouterTransport(() => {})} queryClient={makeQueryClient()}>
-        <AppShell tenantSlug="acme" user={user} />
+        <AppShell scope={SCOPE} user={user} />
       </Providers>,
     );
 
@@ -291,7 +302,7 @@ describe("AppShell chrome", () => {
   it("links the brand to the tenant index — the way home", async () => {
     const { container } = renderShell();
     await settled(container);
-    expect(screen.getByRole("link", { name: /glyphoxa — campaign overview/i })).toHaveAttribute("href", "/t/acme");
+    expect(screen.getByRole("link", { name: /glyphoxa — campaign overview/i })).toHaveAttribute("href", "/c/c1");
   });
 
   it("shows no presence dot on the signed-in user (it used to be a hardcoded 'live')", async () => {
@@ -307,7 +318,7 @@ describe("AppShell chrome", () => {
     // the shell actually re-renders.
     const tree = () => (
       <Providers transport={h.transport} queryClient={queryClient}>
-        <AppShell tenantSlug="acme" user={user} />
+        <AppShell scope={SCOPE} user={user} />
       </Providers>
     );
     const { container, rerender } = render(tree());
@@ -623,15 +634,15 @@ describe("AppShell chrome around the screen", () => {
 
 describe("AppShell sidebar (ADR-0063 amendment)", () => {
   const VIEWS: [string, string][] = [
-    ["Overview", "/t/acme/campaign/overview"],
-    ["Cast", "/t/acme/campaign/cast"],
-    ["World wiki", "/t/acme/campaign/knowledge"],
-    ["Maps", "/t/acme/campaign/maps"],
-    ["Players", "/t/acme/campaign/players"],
-    ["Suggestions", "/t/acme/campaign/proposals"],
-    ["Planning", "/t/acme/campaign/planning"],
-    ["Sharing", "/t/acme/campaign/sharing"],
-    ["Settings", "/t/acme/campaign/settings"],
+    ["Overview", "/c/c1/campaign/overview"],
+    ["Cast", "/c/c1/campaign/cast"],
+    ["World wiki", "/c/c1/campaign/knowledge"],
+    ["Maps", "/c/c1/campaign/maps"],
+    ["Players", "/c/c1/campaign/players"],
+    ["Suggestions", "/c/c1/campaign/proposals"],
+    ["Planning", "/c/c1/campaign/planning"],
+    ["Sharing", "/c/c1/campaign/sharing"],
+    ["Settings", "/c/c1/campaign/settings"],
   ];
 
   it("labels the campaign section with the Active Campaign and lists its nine views", async () => {
@@ -667,7 +678,7 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
     // A direct link to the wiki — not to Cast first, not through a parent item.
     expect(within(section).getByRole("link", { name: "World wiki" })).toHaveAttribute(
       "href",
-      "/t/acme/campaign/knowledge",
+      "/c/c1/campaign/knowledge",
     );
     // None of the campaign's views is the current page; this screen's item is.
     for (const a of within(section).getAllByRole("link")) expect(a).not.toHaveAttribute("aria-current");
@@ -685,12 +696,12 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
     // The scrolling list: the nine views, then Session.
     expect(within(main).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
       ...VIEWS.map(([, href]) => href),
-      "/t/acme/session",
+      "/c/c1/session",
     ]);
     // The pinned foot: the two Tenant-wide destinations.
     expect(within(foot).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
-      ["Campaigns", "/t/acme/campaigns"],
-      ["Setup", "/t/acme/configuration"],
+      ["Campaigns", "/c/c1/campaigns"],
+      ["Setup", "/c/c1/configuration"],
     ]);
   });
 
@@ -703,9 +714,9 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
       .getByRole("navigation", { name: "Main navigation" })
       .querySelector(".gx-nav__foot") as HTMLElement;
     expect(within(foot).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
-      ["Campaigns", "/t/acme/campaigns"],
-      ["Setup", "/t/acme/configuration"],
-      ["Admin", "/t/acme/admin"],
+      ["Campaigns", "/c/c1/campaigns"],
+      ["Setup", "/c/c1/configuration"],
+      ["Admin", "/c/c1/admin"],
     ]);
   });
 
@@ -714,7 +725,7 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
     await settled(container);
     const nav = screen.getByRole("navigation", { name: "Main navigation" });
     expect(within(nav).queryByRole("link", { name: "Admin" })).not.toBeInTheDocument();
-    expect(nav.querySelector('a[href="/t/acme/admin"]')).toBeNull();
+    expect(nav.querySelector('a[href="/c/c1/admin"]')).toBeNull();
   });
 
   it("marks Admin as the current page and titles the tab for a Platform Admin on it", async () => {
@@ -786,7 +797,7 @@ describe("AppShell topbar", () => {
     // The campaign crumb leads to its Overview…
     expect(within(items[0]).getByRole("link", { name: "The Sunless Citadel" })).toHaveAttribute(
       "href",
-      "/t/acme/campaign/overview",
+      "/c/c1/campaign/overview",
     );
     // …and the view is the current page.
     expect(items[1]).toHaveAttribute("aria-current", "page");
@@ -867,12 +878,12 @@ describe("AppShell live-session signals", () => {
     // Sidebar: the Session item carries the marker — "Live" for screen readers,
     // the running clock for everyone.
     const session = await screen.findByRole("link", { name: /^Session\s*Live\s*01:12:4\d$/ });
-    expect(session).toHaveAttribute("href", "/t/acme/session");
+    expect(session).toHaveAttribute("href", "/c/c1/session");
     expect(within(session).getByTestId("nav-live")).toBeInTheDocument();
 
     // Topbar: "Live 01:12:40 · Open session", linking to the Session screen.
     const pill = within(topbar(container)).getByRole("link", { name: /Live\s*01:12:4\d.*Open session/ });
-    expect(pill).toHaveAttribute("href", "/t/acme/session");
+    expect(pill).toHaveAttribute("href", "/c/c1/session");
   });
 
   it("drops the topbar pill on the Session screen itself (the screen's own controls are right there)", async () => {
@@ -890,6 +901,27 @@ describe("AppShell live-session signals", () => {
     expect(screen.queryByTestId("nav-live")).not.toBeInTheDocument();
     expect(within(topbar(container)).queryByRole("link", { name: /open session/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Session" })).toBeInTheDocument();
+  });
+
+  it("offers the pill for a session live in ANOTHER campaign, linking to that campaign's Session screen (#692)", async () => {
+    route.screen = "session";
+    route.view = undefined;
+    const { container } = renderShell({ liveElsewhere: "c2" });
+    await settled(container);
+    const pill = await within(topbar(container)).findByRole("link", { name: /Live.*Open session/ });
+    expect(pill).toHaveAttribute("href", "/c/c2/session");
+    // No clock: this tab's scoped read carries no session row for c2.
+    expect(pill.querySelector(".gx-live-pill__time")).toBeNull();
+    // This campaign's own Session item is not live.
+    expect(screen.queryByTestId("nav-live")).not.toBeInTheDocument();
+  });
+
+  it("links under /t/default/ on the campaign-less entry shell", async () => {
+    renderShell({ noCampaign: true }, user, { kind: "entry", tenantSlug: "default" });
+    await screen.findByText("No campaign yet");
+    expect(screen.getByRole("link", { name: "Session" })).toHaveAttribute("href", "/t/default/session");
+    expect(screen.getByRole("link", { name: "Setup" })).toHaveAttribute("href", "/t/default/configuration");
+    expect(screen.getByRole("link", { name: /glyphoxa — campaign overview/i })).toHaveAttribute("href", "/t/default");
   });
 
   it("clears the signals when the session ends", async () => {
@@ -911,7 +943,7 @@ describe("AppShell pending-suggestions count", () => {
     const { container } = renderShell({ pending: 3 });
     await settled(container);
     const link = await screen.findByRole("link", { name: "Suggestions, 3 pending" });
-    expect(link).toHaveAttribute("href", "/t/acme/campaign/proposals");
+    expect(link).toHaveAttribute("href", "/c/c1/campaign/proposals");
     // The pill is the visual twin of the name — hidden from assistive tech so
     // the count is not read twice.
     const pill = link.querySelector(".gx-nav__count") as HTMLElement;
@@ -958,7 +990,7 @@ describe("AppShell pending-suggestions count", () => {
     const queryClient = makeQueryClient();
     const ui = (withPanel: boolean) => (
       <Providers transport={h.transport} queryClient={queryClient}>
-        <AppShell tenantSlug="acme" user={user} />
+        <AppShell scope={SCOPE} user={user} />
         {withPanel && <ProposalsPanel />}
       </Providers>
     );

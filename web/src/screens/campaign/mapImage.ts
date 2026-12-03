@@ -9,8 +9,13 @@ import type { Map as PbMap } from "@gen/glyphoxa/management/v1/management_pb";
 //
 // The version carries the nanos too: two replacements inside one second would
 // otherwise share a URL, and the browser could keep showing the first image.
-export const mapImageURL = (map: PbMap) =>
-  `/api/v1/maps/${map.id}/image?v=${map.updatedAt ? `${map.updatedAt.seconds}.${map.updatedAt.nanos}` : 0}`;
+//
+// The map message carries no campaign, so the caller names the one it is shown
+// in (useCampaignId) as the Campaign Scope (#692); outside a scope it is left
+// to the server's ambient resolution.
+export const mapImageURL = (map: PbMap, campaignId?: string) =>
+  `/api/v1/maps/${map.id}/image?v=${map.updatedAt ? `${map.updatedAt.seconds}.${map.updatedAt.nanos}` : 0}` +
+  (campaignId ? `&campaign=${encodeURIComponent(campaignId)}` : "");
 
 /** The blob seam's cap (ADR-0048, internal/blob.MaxSize). Stated in the UI BEFORE submit. */
 export const MAP_IMAGE_MAX_MB = 32;

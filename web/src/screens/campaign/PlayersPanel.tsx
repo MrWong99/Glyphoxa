@@ -19,7 +19,7 @@ import { useDirtyGuard } from "@/components/ui/useDirtyGuard";
 import { PlayerBindForm } from "@/components/PlayerBindForm";
 import type { PlayerBindFields } from "@/components/PlayerBindForm";
 import { useI18n } from "@/i18n";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import { invalidateCharacterWrites } from "./knowledgeCache";
 import { PlayerStandIn, StandInChip } from "./PlayerStandIn";
 
@@ -226,7 +226,7 @@ export function PlayersPanel() {
         pending={createCharacter.isPending}
         error={
           createCharacter.isError
-            ? t("campaign.couldntCreate", { message: errorMessage(createCharacter.error) })
+            ? t("campaign.couldntCreate", { message: apiErrorMessage(createCharacter.error, t) })
             : null
         }
         onSubmit={submitCreate}

@@ -62,7 +62,7 @@ func TestManagementMounts_DeploymentDefaultReachesTheRPCs(t *testing.T) {
 	// instance: Dev makes that operator a Platform Admin, which is what lets
 	// their own Tenant resolve as a workspace on an allowlist deployment
 	// (ADR-0065).
-	mounts := managementMounts(store, nil, nil, nil, log,
+	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{Dev: true}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), wiringDefault(t))
 	mux := http.NewServeMux()

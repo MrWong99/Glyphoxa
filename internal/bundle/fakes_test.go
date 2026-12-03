@@ -59,6 +59,9 @@ type fakeStore struct {
 	appearances []storage.NodeAppearance
 	images      map[string][]byte
 	imageTypes  map[string]string
+	// writeImageErr, when set, fails every WriteMapImage (a blob Plan Limit
+	// refusal mid-import, say).
+	writeImageErr error
 
 	// The Butler planning chat #592 added.
 	threads      []storage.PlanningThread
@@ -388,6 +391,9 @@ func (f *fakeStore) ReadMapImage(_ context.Context, key string) ([]byte, string,
 }
 
 func (f *fakeStore) WriteMapImage(_ context.Context, key, contentType string, data []byte) error {
+	if f.writeImageErr != nil {
+		return f.writeImageErr
+	}
 	f.images[key] = append([]byte(nil), data...)
 	f.imageTypes[key] = contentType
 	return nil

@@ -27,7 +27,7 @@ function Probe() {
   nav = useScreenNav();
   return (
     <p data-testid="where">
-      {`${nav.screen ?? "-"}/${nav.view ?? "-"}?${new URLSearchParams(nav.search as Record<string, string>).toString()}`}
+      {`${nav.campaignId ? `[${nav.campaignId}]` : ""}${nav.screen ?? "-"}/${nav.view ?? "-"}?${new URLSearchParams(nav.search as Record<string, string>).toString()}`}
     </p>
   );
 }
@@ -41,6 +41,7 @@ describe("useScreenNav outside a provider", () => {
       nav.setSearch({ node: "n1" });
       nav.goScreen("session");
       nav.goCampaignView("cast");
+      nav.goCampaign("camp-b");
     }).not.toThrow();
     expect(where()).toBe("-/-?");
   });
@@ -90,6 +91,17 @@ describe("MemoryScreenNav", () => {
     act(() => nav.goScreen("campaign"));
     expect(where()).toBe("campaign/overview?");
   });
+
+  it("goCampaign keeps the screen and view, drops the search; with a screen it opens that screen's default", () => {
+    mount({ campaignId: "camp-a", screen: "campaign", view: "knowledge", search: { node: "n1" } });
+    expect(where()).toBe("[camp-a]campaign/knowledge?node=n1");
+    act(() => nav.goCampaign("camp-b"));
+    expect(where()).toBe("[camp-b]campaign/knowledge?");
+    act(() => nav.goCampaign("camp-c", "session"));
+    expect(where()).toBe("[camp-c]session/-?");
+    act(() => nav.goCampaign("camp-d", "campaign"));
+    expect(where()).toBe("[camp-d]campaign/overview?");
+  });
 });
 
 // The route layer's half, on a real router whose paths mirror the app's
@@ -111,27 +123,44 @@ function renderRouted(path: string) {
     getParentRoute: () => root,
     path: "t/$tenantSlug",
     component: () => (
-      <RouterScreenNav tenantSlug="acme">
+      <RouterScreenNav scope={{ kind: "entry", tenantSlug: "acme" }}>
         {/* A shell-level consumer, OUTSIDE the Outlet — the sidebar's seat. */}
         <Probe />
         <Outlet />
       </RouterScreenNav>
     ),
   });
-  const screenRoute = createRoute({
-    getParentRoute: () => tenant,
-    path: "$screen",
-    validateSearch,
-    component: () => <p>a screen</p>,
+  // The Campaign Scope tree (#692): the same screens under /c/$campaignId.
+  const scoped = createRoute({
+    getParentRoute: () => root,
+    path: "c/$campaignId",
+    component: function Scoped() {
+      const { campaignId } = scoped.useParams();
+      return (
+        <RouterScreenNav scope={{ kind: "campaign", campaignId }}>
+          <Probe />
+          <Outlet />
+        </RouterScreenNav>
+      );
+    },
   });
-  const viewRoute = createRoute({
-    getParentRoute: () => tenant,
-    path: "$screen/$view",
-    validateSearch,
-    component: () => <p>a view</p>,
-  });
+  const children = (parent: typeof tenant | typeof scoped) => [
+    createRoute({ getParentRoute: () => parent, path: "/", component: () => <p>index</p> }),
+    createRoute({
+      getParentRoute: () => parent,
+      path: "$screen",
+      validateSearch,
+      component: () => <p>a screen</p>,
+    }),
+    createRoute({
+      getParentRoute: () => parent,
+      path: "$screen/$view",
+      validateSearch,
+      component: () => <p>a view</p>,
+    }),
+  ];
   const router = createRouter({
-    routeTree: root.addChildren([tenant.addChildren([screenRoute, viewRoute])]),
+    routeTree: root.addChildren([tenant.addChildren(children(tenant)), scoped.addChildren(children(scoped))]),
     history: createMemoryHistory({ initialEntries: [path] }),
   } as never);
   render(<RouterProvider router={router as never} />);
@@ -211,6 +240,50 @@ describe("RouterScreenNav", () => {
     // The Campaign screen goes straight to its default view.
     await act(async () => nav.goScreen("campaign"));
     await waitFor(() => expect(router.state.location.pathname).toBe("/t/acme/campaign/overview"));
+  });
+
+  it("under /c/ every move stays in the campaign's tree, and the seam names the campaign", async () => {
+    const router = renderRouted("/c/camp-a/campaign/knowledge?node=n1");
+    await waitFor(() => expect(where()).toBe("[camp-a]campaign/knowledge?node=n1"));
+
+    await act(async () => nav.goCampaignView("cast", { agent: "a1" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/camp-a/campaign/cast"));
+    await act(async () => nav.setSearch({ agent: undefined }, { replace: true }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    expect(router.state.location.pathname).toBe("/c/camp-a/campaign/cast");
+
+    await act(async () => nav.goScreen("session", { session: "s1" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/camp-a/session"));
+    await act(async () => nav.setSearch({ line: "u:1" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ session: "s1", line: "u:1" }));
+  });
+
+  it("goCampaign keeps the screen and view and drops the search; with a screen it opens that screen", async () => {
+    const router = renderRouted("/c/camp-a/campaign/knowledge?node=n1");
+    await waitFor(() => expect(where()).toBe("[camp-a]campaign/knowledge?node=n1"));
+
+    // A selection names a row of ONE campaign (ADR-0063): it never crosses.
+    await act(async () => nav.goCampaign("camp-b"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/camp-b/campaign/knowledge"));
+    expect(router.state.location.search).toEqual({});
+
+    await act(async () => nav.goCampaign("camp-c", "session"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/camp-c/session"));
+
+    // From the campaign-less entry shell a campaign opens on its Overview.
+    await act(async () => router.navigate({ to: "/t/acme/configuration" } as never));
+    await waitFor(() => expect(where()).toBe("configuration/-?"));
+    await act(async () => nav.goCampaign("camp-d"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/camp-d/configuration"));
+  });
+
+  it("goWorkspace opens a campaign by id, or the own Workspace's entry", async () => {
+    const router = renderRouted("/c/camp-a/session");
+    await waitFor(() => expect(where()).toBe("[camp-a]session/-?"));
+    await act(async () => nav.goWorkspace("camp-guest"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/camp-guest"));
+    await act(async () => nav.goWorkspace(null));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/t/default"));
   });
 });
 

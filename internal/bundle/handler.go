@@ -12,6 +12,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -31,6 +32,10 @@ type Handler struct {
 	// what a composition with no blob backend can honestly offer.
 	Blobs blob.Store
 	Log   *slog.Logger
+	// Quota, when set, holds an import to the Tenant's Plan Limits (ADR-0069
+	// S3): the whole bundle is checked, and imported, under the Tenant's lock.
+	// Nil imports unlimited.
+	Quota *limits.Quota
 
 	// importStore, when set, replaces the Postgres adapter as the seam an upload
 	// is imported through. Only tests set it: it lets the upload mounts be driven
@@ -273,7 +278,31 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 		}
 	}
 
-	res, err := Import(r.Context(), h.importRunner(), tenantID, b)
+	// Every text field is held to its Field Cap and the History to its
+	// structural caps before anything is written (ADR-0069).
+	if err := ValidateCaps(b); err != nil {
+		writeImportError(w, http.StatusBadRequest, importErrorMessage(err))
+		return importResponse{}, false
+	}
+	add := usageOf(b)
+	var res ImportResult
+	ran := false
+	err := h.Quota.Guard(r.Context(), tenantID, add, func() error {
+		ran = true
+		var ierr error
+		res, ierr = Import(r.Context(), h.importRunner(), tenantID, b)
+		return ierr
+	})
+	if !ran && err != nil {
+		if msg, ok := importLimitMessage(err, add); ok {
+			writeImportError(w, http.StatusConflict, msg)
+			return importResponse{}, false
+		}
+		h.logError("plan limits for import", err)
+		w.Header().Set("Retry-After", "30")
+		writeImportError(w, http.StatusServiceUnavailable, "plan limit check temporarily unavailable, retry")
+		return importResponse{}, false
+	}
 	if err != nil {
 		if errors.Is(err, ErrNewerFormat) || errors.Is(err, ErrUnsupportedFormat) || errors.Is(err, ErrInvalidBundle) {
 			writeImportError(w, http.StatusBadRequest, importErrorMessage(err))
@@ -281,6 +310,12 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 		}
 		if errors.Is(err, blob.ErrTooLarge) {
 			writeImportError(w, http.StatusBadRequest, fmt.Sprintf("a map image is too large (max %d MiB)", blob.MaxSize>>20))
+			return importResponse{}, false
+		}
+		// The blob seam's Put holds the Tenant to max_blob_bytes on its own; a
+		// concurrent upload can eat the headroom the check above saw.
+		if msg, ok := importLimitMessage(err, add); ok {
+			writeImportError(w, http.StatusConflict, msg)
 			return importResponse{}, false
 		}
 		h.logError("import bundle", err)

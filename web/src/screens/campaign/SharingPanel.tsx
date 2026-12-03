@@ -33,7 +33,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { QueryBoundary } from "@/components/ui/QueryBoundary";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useI18n, type TFunc } from "@/i18n";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import {
   GUEST_RIGHT_PRESETS,
   describeGuestRights,
@@ -369,7 +369,7 @@ function AddGuestCard({ guests }: { guests: CampaignGuest[] }) {
           {rights.length === 0 && <span className="gx-admin__hint">{t("access.pickAtLeastOne")}</span>}
           {add.isError && (
             <Alert tone="danger" title={t("access.couldntAddGuest")}>
-              {errorMessage(add.error)}
+              {apiErrorMessage(add.error, t)}
             </Alert>
           )}
           <div className="gx-admin__submit">
@@ -502,7 +502,7 @@ function CreateCampaignLinkDialog({ onClose }: { onClose: () => void }) {
         <LinkPinField limits={limits} />
         {create.isError && (
           <Alert tone="danger" title={t("access.couldntCreateLink")}>
-            {errorMessage(create.error)}
+            {apiErrorMessage(create.error, t)}
           </Alert>
         )}
       </form>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useQuery, useMutation } from "@connectrpc/connect-query";
+import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -27,7 +27,7 @@ import { CampaignService, NodeType } from "@gen/glyphoxa/management/v1/managemen
 import type { Node } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 import { useGuardedSearchKeys, useScreenNav } from "@/app/screenNav";
-import { errorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { useI18n } from "@/i18n";
 import { Badge } from "@/components/ui/Badge";
@@ -109,6 +109,9 @@ export function KnowledgePanel({
 } = {}) {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
+  // The Campaign Scope's transport (#692): a saved row goes into THIS
+  // campaign's cached list only.
+  const transport = useTransport();
   const nav = useScreenNav();
   const { openAgent, campaign } = useCampaignScreen();
   // What this principal may do here (ADR-0065). The GM: everything, as ever. A
@@ -542,7 +545,7 @@ export function KnowledgePanel({
           // selection effect above then takes it down): clearing it here, a
           // beat before an asynchronous navigation lands, left a frame with
           // no pane at all, which replayed the sheet's opening animation.
-          writeNodeToList(queryClient, node);
+          writeNodeToList(queryClient, node, transport);
           edits.markDirty(false);
           setEditFor(node.id);
           nav.setSearch({ node: node.id });
@@ -564,7 +567,7 @@ export function KnowledgePanel({
       {
         onSuccess: (res) => {
           if (res.node) {
-            writeNodeToList(queryClient, res.node);
+            writeNodeToList(queryClient, res.node, transport);
             setSaved({ id, seq: ++saveSeq.current, node: res.node });
           }
           toast.success(t("knowledge.entrySaved", { name: fields.name }));
@@ -585,7 +588,7 @@ export function KnowledgePanel({
         node={null}
         createType={creating}
         pending={createNode.isPending}
-        error={createNode.isError ? t("common.couldntSave", { message: errorMessage(createNode.error) }) : null}
+        error={createNode.isError ? t("common.couldntSave", { message: apiErrorMessage(createNode.error, t) }) : null}
         onSubmit={submitCreate}
         onCancel={() => {
           // Cancel IS the explicit discard: no second question.
@@ -605,7 +608,7 @@ export function KnowledgePanel({
         key={selected.id}
         node={selected}
         pending={updateNode.isPending}
-        error={updateNode.isError ? t("common.couldntSave", { message: errorMessage(updateNode.error) }) : null}
+        error={updateNode.isError ? t("common.couldntSave", { message: apiErrorMessage(updateNode.error, t) }) : null}
         saved={saved?.id === selected.id ? saved : null}
         onSubmit={(fields) => submitUpdate(selected.id, fields)}
         onCancel={() => {

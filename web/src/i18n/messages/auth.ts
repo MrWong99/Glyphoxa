@@ -24,6 +24,9 @@ export const en = {
   // The Signup Throttle refused a new Tenant (ADR-0069). Nothing was created;
   // a returning account is never refused, so this only reaches newcomers.
   "auth.signupsPaused": "New signups are paused for today. Please try again later.",
+  // A campaign join refused because the host workspace already has as many
+  // guests as its plan allows (ADR-0069 max_guests). Nothing was created.
+  "auth.guestLimit": "This campaign's workspace already has as many guests as its plan allows. Ask the GM to make room.",
   // The AUP consent sentence, split around the two document links (the JSX
   // anchors live in the component; the document names stay verbatim).
   "auth.consentPre": "I agree to the ",
@@ -224,6 +227,7 @@ export const de: Record<keyof typeof en, string> = {
     "Dieser Discord-Account ist hier nicht freigeschaltet. Diese Instanz ist nur auf Einladung zugänglich — bitte ihren Admin um einen Einladungslink.",
   "auth.aupRequired": "Bitte akzeptiere unten die Nutzungsbedingungen, bevor du dich anmeldest.",
   "auth.signupsPaused": "Neue Anmeldungen sind für heute pausiert. Bitte versuche es später noch einmal.",
+  "auth.guestLimit": "Der Arbeitsbereich dieser Kampagne hat bereits so viele Gäste, wie sein Plan erlaubt. Bitte die Spielleitung, Platz zu schaffen.",
   // "Ich akzeptiere die <Nutzungsbedingungen> und habe die
   // <Datenschutzerklärung> gelesen." — the verb lands in the Post segment.
   "auth.consentPre": "Ich akzeptiere die ",

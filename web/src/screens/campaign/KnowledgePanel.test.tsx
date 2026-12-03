@@ -6,7 +6,10 @@ import { timestampFromDate, type Timestamp } from "@bufbuild/protobuf/wkt";
 import { toast } from "sonner";
 
 import {
+  CampaignSchema,
   CampaignService,
+  GetActiveCampaignResponseSchema,
+  type ListNodesResponse,
   NodeSchema,
   NodeType,
   EdgeSchema,
@@ -32,7 +35,10 @@ import {
   type DeleteNodeRequest,
   type RenameTagRequest,
 } from "@gen/glyphoxa/management/v1/management_pb";
+import { createConnectQueryKey } from "@connectrpc/connect-query";
+import { CampaignScope } from "@/app/CampaignScope";
 import { Providers } from "@/app/Providers";
+import { campaignTransport } from "@/lib/campaignTransport";
 import type { ScreenSearch } from "@/app/screenNav";
 import { makeQueryClient } from "@/lib/queryClient";
 import { KnowledgePanel } from "./KnowledgePanel";
@@ -89,6 +95,9 @@ function mockTransport(seed?: Seed, opts: Opts = {}) {
 
   const transport = createRouterTransport(({ service }) => {
     service(CampaignService, {
+      // The Campaign Scope's probe: any named campaign exists.
+      getActiveCampaign: (req) =>
+        create(GetActiveCampaignResponseSchema, { campaign: create(CampaignSchema, { id: req.campaignId }) }),
       listNodes: () => create(ListNodesResponseSchema, { nodes }),
       // The graph payload mirrors the list, minus prose (#534).
       getKnowledgeGraph: () =>
@@ -766,6 +775,45 @@ describe("KnowledgePanel entry page", () => {
 });
 
 describe("KnowledgePanel create", () => {
+  it("writes a created and a saved entry only into its own campaign's cached list (#692)", async () => {
+    const ctx = mockTransport();
+    const queryClient = makeQueryClient();
+    // Another tab's campaign, with its wiki list in the shared cache.
+    const otherKey = createConnectQueryKey({
+      schema: CampaignService.method.listNodes,
+      cardinality: "finite",
+      input: {},
+      transport: campaignTransport(ctx.transport, "c2"),
+    });
+    queryClient.setQueryData(otherKey, create(ListNodesResponseSchema, { nodes: [] }));
+    const otherNames = () => queryClient.getQueryData<ListNodesResponse>(otherKey)?.nodes.map((n) => n.name);
+    render(
+      <Providers transport={ctx.transport} queryClient={queryClient}>
+        <CampaignScope campaignId="c1">
+          <WikiNav history={makeWikiHistory()}>
+            <KnowledgePanel />
+          </WikiNav>
+        </CampaignScope>
+      </Providers>,
+    );
+    await screen.findByRole("button", { name: "The sealed vault" });
+
+    pickNewEntry("Location");
+    const form = await screen.findByTestId("entry-editor");
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "The old harbor" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Create entry" }));
+    await waitFor(() => expect(ctx.createCalls).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: "The old harbor" })).toBeInTheDocument();
+    expect(otherNames()).toEqual([]);
+
+    const editor = await screen.findByTestId("entry-editor");
+    fireEvent.change(within(editor).getByLabelText("Name"), { target: { value: "The new harbor" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Save entry" }));
+    await waitFor(() => expect(ctx.updateCalls).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: "The new harbor" })).toBeInTheDocument();
+    expect(otherNames()).toEqual([]);
+  });
+
   it("New entry > Location creates, selects the new entry and makes tags and connections available", async () => {
     const { nodes, createCalls, history } = renderPanel();
     await screen.findByRole("button", { name: "The sealed vault" });

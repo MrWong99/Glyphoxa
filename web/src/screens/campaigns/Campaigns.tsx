@@ -24,7 +24,7 @@ import { useLiveSession } from "@/lib/useLiveSession";
 
 import "./campaigns.css";
 
-// The Campaigns screen (/t/:tenantSlug/campaigns, ADR-0063 amendment): the home
+// The Campaigns screen (/c/:campaignId/campaigns, ADR-0063 amendment): the home
 // of campaign management. One card per campaign — the ones in use, and the
 // archived ones in a section of their own — with everything that can be done
 // with a campaign on the card: Open, and a menu with Settings, Export,
@@ -75,9 +75,9 @@ export function Campaigns() {
   // retry:false like every other observer of this shared entry.
   const activeQ = useQuery(CampaignService.method.getActiveCampaign, {}, { retry: false });
   const activeId = activeQ.data?.campaign?.id;
-  // Resolution is live-first (#222): while a Voice Session runs, the Active
-  // Campaign IS the session's campaign — so "live" belongs on that card.
-  const { live } = useLiveSession();
+  // `activeId` is the campaign this tab is on (its Campaign Scope, #692); the
+  // live badge goes on the card of the Tenant's live session, wherever it runs.
+  const { liveCampaignId } = useLiveSession();
 
   const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
@@ -103,14 +103,8 @@ export function Campaigns() {
       nav.goCampaignView("overview");
       return;
     }
-    campaignSwitch.switchTo(campaign, {
-      // A switch deferred by a live Voice Session has not happened yet: the
-      // Overview would still show the session's campaign, so stay here and let
-      // the toast explain.
-      onSwitched: ({ deferred }) => {
-        if (!deferred) nav.goCampaignView("overview");
-      },
-    });
+    // The switch ends on that campaign's Overview, at its own URL (#692).
+    campaignSwitch.switchTo(campaign, { screen: "campaign" });
   };
 
   const all = useMemo(() => listQ.data?.campaigns ?? [], [listQ.data]);
@@ -118,7 +112,7 @@ export function Campaigns() {
   const archived = useMemo(() => all.filter((c) => c.archivedAt !== undefined), [all]);
 
   const lifecycle = useCampaignLifecycle({
-    activeId,
+    tabCampaignId: activeId,
     activeSettled: !activeQ.isPending,
     campaigns: listQ.data ? inUse : undefined,
     onOpen: open,
@@ -160,7 +154,7 @@ export function Campaigns() {
       key={c.id}
       campaign={c}
       isActive={c.id === activeId}
-      isLive={live && c.id === activeId}
+      isLive={c.id === liveCampaignId}
       lifecycle={lifecycle}
       lang={lang}
       switching={campaignSwitch.pending}
@@ -369,7 +363,7 @@ function CampaignCard({
               </div>
             )}
           </div>
-          <CampaignRowActions campaign={campaign} lifecycle={lifecycle} isActive={isActive} />
+          <CampaignRowActions campaign={campaign} lifecycle={lifecycle} isActive={lifecycle.archiveAsks(campaign)} />
         </div>
 
         <dl className="gx-campaign-card__meta">

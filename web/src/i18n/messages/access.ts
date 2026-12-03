@@ -267,6 +267,11 @@ export const en = {
   "access.goneTitle": "This campaign isn't shared with you",
   "access.goneTitleNamed": "{campaign} is no longer shared with you",
   "access.goneBody": "Its GM may have removed your access, or the link belongs to a different account.",
+  "access.campaignUnavailableTitle": "This campaign isn't available",
+  "access.campaignUnavailableBody":
+    "It may have been deleted, or the link belongs to a different account.",
+  "access.campaignArchivedBody": "It has been archived. Restore it from the Campaigns page to work in it again.",
+  "access.openMyTable": "Open my table",
   "access.nowhereTitle": "There is nothing here for you right now",
   "access.nowhereBody":
     "This account has no table of its own, and no campaign is shared with it at the moment. Ask the GM who invited you for a new invitation link.",
@@ -581,6 +586,12 @@ export const de: Record<keyof typeof en, string> = {
   "access.goneTitleNamed": "{campaign} ist nicht mehr mit dir geteilt",
   "access.goneBody":
     "Der GM hat dir vielleicht den Zugang entzogen, oder der Link gehört zu einem anderen Account.",
+  "access.campaignUnavailableTitle": "Diese Kampagne ist nicht verfügbar",
+  "access.campaignUnavailableBody":
+    "Vielleicht wurde sie gelöscht, oder der Link gehört zu einem anderen Account.",
+  "access.campaignArchivedBody":
+    "Sie wurde archiviert. Stelle sie auf der Kampagnenseite wieder her, um wieder darin zu arbeiten.",
+  "access.openMyTable": "Meinen Tisch öffnen",
   "access.nowhereTitle": "Hier gibt es gerade nichts für dich",
   "access.nowhereBody":
     "Dieser Account hat keinen eigenen Tisch, und im Moment ist keine Kampagne mit ihm geteilt. Bitte den GM, der dich eingeladen hat, um einen neuen Einladungslink.",

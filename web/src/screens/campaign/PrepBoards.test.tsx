@@ -32,7 +32,9 @@ const NODES = [
   { id: "n4", nodeType: NodeType.FACTION, name: "The Hucrele Trading House" },
 ];
 
-function store(init: { boards?: BoardRow[]; failUpdate?: { on: boolean }; nodes?: typeof NODES } = {}) {
+function store(
+  init: { boards?: BoardRow[]; failUpdate?: { on: boolean }; failCreate?: ConnectError; nodes?: typeof NODES } = {},
+) {
   // Mutable: a test can add an entry "in another tab" after the first read.
   const nodes = [...(init.nodes ?? NODES)];
   const boards: BoardRow[] = (init.boards ?? [{ id: "b1", name: "Tonight", nodeIds: ["n1", "n2", "n3"] }]).map(
@@ -50,6 +52,7 @@ function store(init: { boards?: BoardRow[]; failUpdate?: { on: boolean }; nodes?
       listNodes: () => create(ListNodesResponseSchema, { nodes: nodes.map((n) => create(NodeSchema, n)) }),
       createBoard: (req) => {
         creates.push(req.name);
+        if (init.failCreate) throw init.failCreate;
         const b = { id: `b${nextID++}`, name: req.name, nodeIds: [] };
         boards.push(b);
         return create(CreateBoardResponseSchema, { board: create(BoardSchema, b) });
@@ -414,6 +417,31 @@ describe("PrepBoards boards", () => {
     await waitFor(() => expect(s.creates).toEqual(["Next week"]));
     expect(await screen.findByRole("heading", { name: "Next week" })).toBeInTheDocument();
     expect(field).toHaveValue("");
+  });
+
+  // A create the server refuses at a Plan Limit or a Field Cap says so in the
+  // GM's language, not in the server's English (ADR-0069).
+  it.each([
+    [
+      new ConnectError("your plan allows 200 boards", Code.ResourceExhausted, {
+        "Glyphoxa-Error-Reason": "plan_limit_reached",
+        "Glyphoxa-Limit": "max_boards",
+      }),
+      "Your plan's board limit is reached.",
+    ],
+    [
+      new ConnectError("name is longer than 128 characters", Code.InvalidArgument, {
+        "Glyphoxa-Error-Reason": "field_too_long",
+        "Glyphoxa-Error-Field": "name",
+      }),
+      "One of these texts is too long.",
+    ],
+  ])("a refused create says why in the GM's language (%#)", async (refusal, sentence) => {
+    mount(store({ boards: [], failCreate: refusal }));
+    const field = await screen.findByRole("textbox", { name: "New board name" });
+    fireEvent.change(field, { target: { value: "Next week" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(await screen.findByText(new RegExp(sentence.replace(/[.']/g, "\\$&")))).toBeInTheDocument();
   });
 
   it("deletes a board behind a confirm gate", async () => {

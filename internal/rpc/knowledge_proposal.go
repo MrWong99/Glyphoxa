@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -35,6 +36,9 @@ type knowledgeProposals struct {
 	// deployment) makes the hint degrade silently to fulltext SearchNodes. Set once
 	// at boot before serving, so no lock is needed.
 	embedder Embedder
+	// quota holds an approval to the owning Tenant's Plan Limits (ADR-0069 S3);
+	// nil is unlimited.
+	quota *limits.Quota
 }
 
 // knowledgeProposalStore is the narrow review-queue surface the module needs
@@ -108,7 +112,16 @@ func (s *knowledgeProposals) ApproveKnowledgeProposal(
 		return nil, err
 	}
 
-	switch err := s.store.ApproveKnowledgeProposal(ctx, c.ID, id); {
+	approve := func() error { return s.store.ApproveKnowledgeProposal(ctx, c.ID, id) }
+	if s.quota != nil {
+		add, err := s.approvalAdds(ctx, c.ID, id)
+		if err != nil {
+			return nil, err
+		}
+		inner := approve
+		approve = func() error { return s.quota.Guard(ctx, c.TenantID, add, inner) }
+	}
+	switch err := approve(); {
 	case err == nil:
 		return connect.NewResponse(&managementv1.ApproveKnowledgeProposalResponse{}), nil
 	case errors.Is(err, storage.ErrNotFound):
@@ -118,8 +131,40 @@ func (s *knowledgeProposals) ApproveKnowledgeProposal(
 		if errors.As(err, &blocked) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New(blocked.Reason))
 		}
+		if ce := limitReachedErr(err); ce != nil {
+			return nil, ce
+		}
 		s.active.logger().Error("ApproveKnowledgeProposal: store approve failed", "proposal_id", id, "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+	}
+}
+
+// approvalAdds is what approving the proposal writes, by its kind: a node
+// proposal one Node and its body, an edge proposal one edge, a fact one Aspect
+// value. A proposal that cannot be read adds nothing here; the approval then
+// refuses it as unreadable.
+func (s *knowledgeProposals) approvalAdds(ctx context.Context, campaignID, id uuid.UUID) (limits.Usage, error) {
+	p, err := s.store.GetPendingKnowledgeProposal(ctx, campaignID, id)
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return limits.Usage{}, connect.NewError(connect.CodeNotFound, errors.New("proposal already reviewed or gone"))
+	case err != nil:
+		s.active.logger().Error("ApproveKnowledgeProposal: store get failed", "proposal_id", id, "err", err)
+		return limits.Usage{}, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+	}
+	var w tool.ProposedWrite
+	if json.Unmarshal(p.ProposedWrite, &w) != nil {
+		return limits.Usage{}, nil
+	}
+	switch w.Kind {
+	case kgvocab.KindNode:
+		return limits.Usage{Nodes: 1, TextBytes: int64(len(w.Body))}, nil
+	case kgvocab.KindEdge:
+		return limits.Usage{Edges: 1}, nil
+	case kgvocab.KindFact:
+		return limits.Usage{TextBytes: int64(len(w.Fact))}, nil
+	default:
+		return limits.Usage{}, nil
 	}
 }
 

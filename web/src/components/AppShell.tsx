@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Link, Outlet, useParams } from "@tanstack/react-router";
+import { Outlet, useParams } from "@tanstack/react-router";
 import { useQuery } from "@connectrpc/connect-query";
 import { Toaster } from "sonner";
 import { Dices, PanelLeft, Search } from "lucide-react";
@@ -15,6 +15,7 @@ import { GuestWorkspaceSwitcher } from "./GuestWorkspaceSwitcher";
 import { CommandPalette, PaletteShortcut, isApplePlatform, paletteShortcut } from "./CommandPalette";
 import { ConnectionBanner } from "./ConnectionBanner";
 import type { CurrentUser } from "@/app/currentUser";
+import { ScreenLink, type ShellScope } from "@/app/shellPaths";
 import { capabilitiesFor } from "@/app/capabilities";
 import {
   campaignDestination,
@@ -35,8 +36,10 @@ import "./appShell.css";
 // ui_kits/glyphoxa-web/shell.jsx (its inline styles lifted onto .gx-shell* /
 // .gx-topbar* in styles/components.css; what the shell has grown since lives in
 // ./appShell.css) and driven by TanStack Router's active route rather than page
-// state (ADR-0018). The Tenant lives in the path (/t/:tenantSlug/...); for the
-// single-operator MVP (ADR-0039) it is a thin pass-through slug. The sidebar
+// state (ADR-0018). The campaign lives in the path (/c/:campaignId/..., #692;
+// `scope`), and every link the shell draws stays in it — except on the
+// campaign-less entry tree (/t/default/...) a Tenant with no campaign yet is
+// on. The sidebar
 // user footer shows the real signed-in operator (ADR-0016), passed in by the
 // AuthGate that wraps the shell.
 //
@@ -107,7 +110,7 @@ const PROPOSALS_REFETCH_MS = 60_000;
 // just delay the empty state.
 const proposalsRetry = (count: number, err: unknown) => !isNotFound(err) && count < 3;
 
-export function AppShell(props: { tenantSlug: string; user: CurrentUser }) {
+export function AppShell(props: { scope: ShellScope; user: CurrentUser }) {
   return (
     // One tooltip provider for the chrome: moving between neighbouring topbar
     // icons shows each tooltip at once after the first.
@@ -117,7 +120,7 @@ export function AppShell(props: { tenantSlug: string; user: CurrentUser }) {
   );
 }
 
-function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) {
+function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   const { t } = useI18n();
   // Derived by hand rather than via Link activeProps so the mocked-router unit
   // test can observe it, and because the topbar needs the values anyway.
@@ -150,8 +153,10 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
   const campaignName = guest ? guest.campaignName : activeQ.data?.campaign?.name;
   const noCampaign = !guest && !activeQ.data && activeQ.isError && isNotFound(activeQ.error);
 
-  // Live and attention signals, on every screen.
-  const { live, startedMs } = useLiveSession();
+  // Live and attention signals, on every screen. `live` is THIS campaign's
+  // (the Session item's marker, the suggestions poll); the topbar pill is the
+  // Tenant's: a session running in another campaign is shown too (#692).
+  const { live, liveAnywhere, liveCampaignId, startedMs } = useLiveSession();
   // The same cache entry the Suggestions view reads, so approving or dismissing
   // one there moves this count without a second source of truth. A count that
   // cannot be read is simply not shown; a count already shown survives a failed
@@ -309,10 +314,9 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
       <aside className="gx-sidebar" id={sidebarId} ref={sidebarRef} onKeyDown={trapDrawerTab}>
         {/* The brand is the way home: the tenant index, which opens the
             campaign's Overview. */}
-        <Link
+        <ScreenLink
           className="gx-sidebar__brand"
-          to="/t/$tenantSlug"
-          params={{ tenantSlug }}
+          scope={scope}
           aria-label={t("shell.home")}
           onClick={closeDrawerOnMobile}
         >
@@ -320,7 +324,7 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
             <Dices size={17} />
           </span>
           <span className="gx-sidebar__wordmark gx-gradient-text">Glyphoxa</span>
-        </Link>
+        </ScreenLink>
 
         <nav className="gx-nav" aria-label={t("shell.navLabel")}>
           <div className="gx-nav__main">
@@ -356,11 +360,12 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
                   const isActive = activeView === d.view;
                   const count = d.view === "proposals" ? pendingSuggestions : 0;
                   return (
-                    <Link
+                    <ScreenLink
                       key={d.view}
                       className="gx-nav__subitem"
-                      to="/t/$tenantSlug/$screen/$view"
-                      params={{ tenantSlug, screen: "campaign", view: d.view }}
+                      scope={scope}
+                      screen="campaign"
+                      view={d.view}
                       data-active={isActive ? "true" : undefined}
                       aria-current={isActive ? "page" : undefined}
                       // The count rides in the accessible name ("Suggestions,
@@ -375,7 +380,7 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
                           {count > 99 ? "99+" : count}
                         </span>
                       )}
-                    </Link>
+                    </ScreenLink>
                   );
                 })}
               </div>
@@ -386,11 +391,11 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
             {screens.filter((d) => d.screen === "session").map((d) => {
               const Icon = d.icon;
               return (
-                <Link
+                <ScreenLink
                   key={d.screen}
                   className="gx-nav__item"
-                  to="/t/$tenantSlug/$screen"
-                  params={{ tenantSlug, screen: d.screen }}
+                  scope={scope}
+                  screen={d.screen}
                   data-active={screen === d.screen ? "true" : undefined}
                   aria-current={screen === d.screen ? "page" : undefined}
                   onClick={closeDrawerOnMobile}
@@ -398,7 +403,7 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
                   <Icon size={18} aria-hidden="true" />
                   <span className="gx-nav__label">{t(d.label)}</span>
                   {live && <NavLiveMarker startedMs={startedMs} />}
-                </Link>
+                </ScreenLink>
               );
             })}
           </div>
@@ -408,18 +413,18 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
             {screens.filter((d) => d.screen !== "session").map((d) => {
               const Icon = d.icon;
               return (
-                <Link
+                <ScreenLink
                   key={d.screen}
                   className="gx-nav__item"
-                  to="/t/$tenantSlug/$screen"
-                  params={{ tenantSlug, screen: d.screen }}
+                  scope={scope}
+                  screen={d.screen}
                   data-active={screen === d.screen ? "true" : undefined}
                   aria-current={screen === d.screen ? "page" : undefined}
                   onClick={closeDrawerOnMobile}
                 >
                   <Icon size={18} aria-hidden="true" />
                   <span className="gx-nav__label">{t(d.label)}</span>
-                </Link>
+                </ScreenLink>
               );
             })}
           </div>
@@ -462,13 +467,9 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
                       // (A guest has no Overview to be led to.)
                       <span title={crumbCampaign}>{crumbCampaign}</span>
                     ) : (
-                      <Link
-                        to="/t/$tenantSlug/$screen/$view"
-                        params={{ tenantSlug, screen: "campaign", view: "overview" }}
-                        title={crumbCampaign}
-                      >
+                      <ScreenLink scope={scope} screen="campaign" view="overview" title={crumbCampaign}>
                         {crumbCampaign}
-                      </Link>
+                      </ScreenLink>
                     )}
                   </li>
                   <li className="gx-crumbs__page" aria-current="page">
@@ -483,10 +484,16 @@ function Shell({ tenantSlug, user }: { tenantSlug: string; user: CurrentUser }) 
               <div className="gx-topbar__title">{pageTitle ?? "Glyphoxa"}</div>
             )}
           </div>
-          {/* A Voice Session is live and the GM is somewhere else: say so, and
-              offer the way back. On the Session screen itself the screen's own
-              controls already do. */}
-          {live && screen !== "session" && <LivePill tenantSlug={tenantSlug} startedMs={startedMs} />}
+          {/* A Voice Session is live and the GM is somewhere else — another
+              screen, or another campaign of the Tenant (#692): say so, and
+              offer the way there. On that session's own Session screen the
+              screen's controls already do. */}
+          {liveAnywhere && !(live && screen === "session") && (
+            <LivePill
+              scope={liveCampaignId ? { kind: "campaign", campaignId: liveCampaignId } : scope}
+              startedMs={startedMs}
+            />
+          )}
           {/* The palette's visible door. On a wide bar it reads as a search
               field with its shortcut on a key cap; below the "stack"
               breakpoint it is down to the icon (the words are clipped, not
@@ -579,19 +586,21 @@ function NavLiveMarker({ startedMs }: { startedMs: number | null }) {
   );
 }
 
-// LivePill is the topbar's "Live 01:12:40 · Open session" link to the Session
-// screen. As the bar narrows it sheds its parts from the right — the words,
+// LivePill is the topbar's "Live 01:12:40 · Open session" link to the live
+// session's Session screen — in its own campaign, which may not be this tab's
+// (then there is no clock: the scoped read carries no session row for it). As
+// the bar narrows it sheds its parts from the right — the words,
 // then the clock, then "Live", down to the pulsing dot — but only VISUALLY
 // (see the width steps in appShell.css): the link keeps its full accessible
 // name at every width, and the title gives a pointer user the same on hover.
-function LivePill({ tenantSlug, startedMs }: { tenantSlug: string; startedMs: number | null }) {
+function LivePill({ scope, startedMs }: { scope: ShellScope; startedMs: number | null }) {
   const { t } = useI18n();
   const elapsed = useElapsedSeconds(startedMs);
   return (
-    <Link
+    <ScreenLink
       className="gx-live-pill"
-      to="/t/$tenantSlug/$screen"
-      params={{ tenantSlug, screen: "session" }}
+      scope={scope}
+      screen="session"
       title={`${t("shell.live")} · ${t("shell.openSession")}`}
     >
       <span className="gx-live-dot" aria-hidden="true" />
@@ -600,6 +609,6 @@ function LivePill({ tenantSlug, startedMs }: { tenantSlug: string; startedMs: nu
       <span className="gx-live-pill__more">
         <span aria-hidden="true">·</span> {t("shell.openSession")}
       </span>
-    </Link>
+    </ScreenLink>
   );
 }

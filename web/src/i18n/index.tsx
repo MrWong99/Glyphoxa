@@ -8,6 +8,8 @@ import {
   type ReactNode,
 } from "react";
 
+import { setPlanLimitTranslator } from "@/lib/connectError";
+
 import * as access from "./messages/access";
 import * as auth from "./messages/auth";
 import * as campaign from "./messages/campaign";
@@ -89,7 +91,10 @@ export const LANGS: readonly Lang[] = ["en", "de"];
 
 // The picker shows each language in ITSELF (never translated), so a user stuck
 // in a language they can't read can still find their own.
-export const LANG_NAMES: Record<Lang, string> = { en: "English", de: "Deutsch" };
+export const LANG_NAMES: Record<Lang, string> = {
+  en: "English",
+  de: "Deutsch",
+};
 
 export type MsgParams = Record<string, string | number>;
 export type TFunc = (key: MessageKey, params?: MsgParams) => string;
@@ -124,7 +129,10 @@ export function detectLang(): Lang {
   } catch {
     // storage unavailable (privacy mode) — fall through to the browser hint
   }
-  if (typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("de")) {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.language?.toLowerCase().startsWith("de")
+  ) {
     return "de";
   }
   return "en";
@@ -135,7 +143,11 @@ type I18n = { lang: Lang; setLang: (lang: Lang) => void; t: TFunc };
 // The default context value is a WORKING English i18n (not null): unit tests
 // that mount a single screen without the provider still render real copy, and
 // production always mounts the provider so setLang is only a no-op in tests.
-const I18nContext = createContext<I18n>({ lang: "en", setLang: () => {}, t: tFor("en") });
+const I18nContext = createContext<I18n>({
+  lang: "en",
+  setLang: () => {},
+  t: tFor("en"),
+});
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(detectLang);
@@ -164,26 +176,32 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, [lang]);
 
   const value = useMemo<I18n>(
-    () => ({
-      lang,
-      setLang: (next: Lang) => {
-        try {
-          localStorage.setItem(STORAGE_KEY, next);
-        } catch {
-          // storage unavailable — the choice still applies for this visit
-        }
-        // Switch once the strings are here, so the screen goes from one
-        // language straight to the other instead of through English. Already
-        // in memory (the common case after the first switch) is synchronous.
-        if (catalogs[next]) {
-          setLangState(next);
-          return;
-        }
-        const apply = () => setLangState(next);
-        void loadCatalog(next).then(apply, apply);
-      },
-      t: tFor(lang),
-    }),
+    () => {
+      const t = tFor(lang);
+      // Plan Limit refusals render through errorMessage on surfaces without a
+      // translator in hand; keep its translator on the active language.
+      setPlanLimitTranslator(t);
+      return {
+        lang,
+        setLang: (next: Lang) => {
+          try {
+            localStorage.setItem(STORAGE_KEY, next);
+          } catch {
+            // storage unavailable — the choice still applies for this visit
+          }
+          // Switch once the strings are here, so the screen goes from one
+          // language straight to the other instead of through English. Already
+          // in memory (the common case after the first switch) is synchronous.
+          if (catalogs[next]) {
+            setLangState(next);
+            return;
+          }
+          const apply = () => setLangState(next);
+          void loadCatalog(next).then(apply, apply);
+        },
+        t,
+      };
+    },
     // catalogEpoch: tFor closes over the catalog that was in memory when it ran.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [lang, catalogEpoch],

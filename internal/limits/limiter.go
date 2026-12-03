@@ -61,12 +61,6 @@ type Rate struct {
 	Burst     int
 }
 
-// Resource names a Plan Limit a procedure counts against (S3 fills it).
-type Resource string
-
-// Usage is what one request adds to its Resources (S3 fills it).
-type Usage map[Resource]int64
-
 // Scope is one independent key space of buckets. Each scope has its own map,
 // so a flood in one (an IP scan) cannot touch the buckets of another.
 type Scope string

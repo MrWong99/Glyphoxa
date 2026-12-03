@@ -82,3 +82,27 @@ func TestParseCatalogEmptyList(t *testing.T) {
 		t.Fatalf("plans = %d, want 0", len(c.Plans))
 	}
 }
+
+func TestParseCatalog_RejectsBadKnownLimit(t *testing.T) {
+	for _, limits := range []string{
+		`{"max_nodes": -1}`,
+		`{"max_nodes": 2.5}`,
+		`{"max_blob_bytes": "big"}`,
+		`{"max_guests": null}`,
+	} {
+		raw := `{"plans":[{"slug":"beta","display_name":"Beta","limits":` + limits + `}]}`
+		_, err := ParseCatalog([]byte(raw))
+		if err == nil {
+			t.Errorf("limits %s accepted", limits)
+			continue
+		}
+		if !strings.Contains(err.Error(), "max_") {
+			t.Errorf("error %q does not name the key", err)
+		}
+	}
+	// Unknown keys and zero stay valid.
+	raw := `{"plans":[{"slug":"beta","display_name":"Beta","limits":{"max_nodes":0,"feature_x":true}}]}`
+	if _, err := ParseCatalog([]byte(raw)); err != nil {
+		t.Fatalf("valid limits rejected: %v", err)
+	}
+}
