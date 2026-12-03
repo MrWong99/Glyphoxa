@@ -413,6 +413,23 @@ plans:
         # map). Operator-adjustable: this is money you spend on behalf of trial
         # Tenants, so size it to your budget.
         included_usage_usd: 5
+        # Plan Limits (ADR-0069): per-Tenant maximums, 0 = unlimited. These are
+        # the beta defaults; a Plan-less Tenant in open Admission Mode gets
+        # them too.
+        limits: &betaLimits
+          max_campaigns: 5
+          max_agents: 40
+          max_nodes: 3000
+          max_maps: 40
+          max_edges: 20000
+          max_pins: 2000
+          max_boards: 200
+          max_planning_threads: 200
+          max_characters: 100
+          max_guests: 25
+          max_blob_bytes: 268435456    # 256 MiB
+          max_text_bytes: 33554432     # 32 MiB of Node bodies, Aspects, planning messages
+          max_history_bytes: 67108864  # 64 MiB of imported Transcript Lines + Chunks
       - slug: byok-free
         display_name: BYOK Free
         description: >-
@@ -420,6 +437,7 @@ plans:
           by us, billed to you by the providers you configure.
         monthly_price_usd: 0
         key_source: byok
+        limits: *betaLimits
 
 # Voice-mode Deployment (#36): the single image run as `glyphoxa -mode voice`,
 # joining one Discord guild+channel and giving the seeded NPC a live voice loop.
