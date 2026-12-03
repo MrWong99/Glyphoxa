@@ -10,6 +10,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -291,6 +292,21 @@ const MaxRequestBytes = 1 << 20
 // front of it.
 const MaxUploadRequestBytes = 48 << 20
 
+// MaxCampaignRequestBytes is the read cap of every CampaignService procedure
+// that is not an upload ([Stack.UploadHandler]). It is above
+// [MaxRequestBytes] because CampaignService carries the longest text fields
+// (a Node body and its aspects): a request at its Field Caps, JSON-encoded
+// with escapes, must still fit, or a valid request would be refused as
+// oversized instead of reaching the Field Cap check that names the field.
+//
+// Sized by TestReadCaps_FitTheFieldCapWorstCase (cmd/glyphoxa), which fills
+// every request to its caps with runes JSON.stringify escapes to six bytes:
+// the largest, ApplyGeneratedKnowledge, is ~1.49 MiB (UpdateNode's body plus
+// aspects alone pass 1 MiB), so 1 MiB is too small and 2 MiB leaves ~25%
+// headroom. A client that escapes every non-ASCII rune as a surrogate pair
+// (12 bytes) can exceed it at the caps; the SPA never does.
+const MaxCampaignRequestBytes = 2 << 20
+
 // UploadBodyReadTimeout is how long an AUTHENTICATED upload may take to send
 // its body — the 48 MiB Connect image upload and the 192 MiB bundle import. It
 // is sized so a slow home uplink still finishes (192 MiB in 30 minutes needs
@@ -340,13 +356,17 @@ func (s *Stack) handlerOptions(readMax int) []connect.HandlerOption {
 
 // UploadHandler builds the handler of the service that accepts image uploads
 // and returns it ALREADY wrapped in the pre-body session check. build is the
-// generated service's Handler method, e.g.
+// generated service's Handler method and uploadProcedures the procedures that
+// carry an image, e.g.
 //
-//	path, handler := stack.UploadHandler(campaignSrv.Handler)
+//	path, handler := stack.UploadHandler(campaignSrv.Handler, createMapProc, ...)
 //
 // It is the only way to obtain the [MaxUploadRequestBytes] read cap: the
 // large-cap options are not exported on their own, so the cap cannot be
-// mounted without the check that makes it safe.
+// mounted without the check that makes it safe. Only the named upload
+// procedures get it; every other procedure of the service reads at most
+// [MaxCampaignRequestBytes] (ADR-0069 S2b). It panics without upload
+// procedures.
 //
 // connect-go buffers the request before any interceptor runs, so the policy
 // interceptor cannot stop an unauthenticated caller from making the server
@@ -356,15 +376,31 @@ func (s *Stack) handlerOptions(readMax int) []connect.HandlerOption {
 // still runs the full gate (CSRF, tenant) on the decoded call — and the
 // principal it resolves rides the request context so the interceptor does not
 // authenticate the same token a second time. Only once the session has passed
-// is the body deadline extended to [UploadBodyReadTimeout].
+// is an upload's body deadline extended to [UploadBodyReadTimeout].
 //
 // It denies EVERY sessionless request, so build must be a service with no
 // public procedures (CampaignService has none; the two public probes live on
 // AuthService). The denial is written in the caller's RPC protocol, with the
 // same code and message the interceptor would have answered.
-func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http.Handler)) (string, http.Handler) {
-	path, next := build(s.handlerOptions(MaxUploadRequestBytes)...)
-	next = http.MaxBytesHandler(next, MaxUploadRequestBytes+bodySlack)
+func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http.Handler), uploadProcedures ...string) (string, http.Handler) {
+	if len(uploadProcedures) == 0 {
+		panic("auth: UploadHandler needs the upload procedures: without them every procedure would read at the upload cap")
+	}
+	uploads := make(map[string]struct{}, len(uploadProcedures))
+	for _, proc := range uploadProcedures {
+		uploads[proc] = struct{}{}
+	}
+	// Built twice (ADR-0069 S2b): connect-go buffers and gzip-inflates up to
+	// its read cap before any interceptor runs, so one build at the upload
+	// cap would let every procedure buffer 48 MiB. The path (already
+	// /api-stripped by web.APIMount) is the generated procedure name.
+	path, small := build(s.handlerOptions(MaxCampaignRequestBytes)...)
+	small = http.MaxBytesHandler(small, MaxCampaignRequestBytes+bodySlack)
+	_, big := build(s.handlerOptions(MaxUploadRequestBytes)...)
+	big = http.MaxBytesHandler(big, MaxUploadRequestBytes+bodySlack)
+	// Uploads in flight hold a slot from the session check to the response:
+	// the bound on what they buffer (ADR-0069 S2b).
+	gate := limits.NewGate(UploadsPerActor, UploadsInFlight)
 	errs := connect.NewErrorWriter()
 	policy := s.policy
 	if policy == nil {
@@ -379,8 +415,32 @@ func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http
 			_ = errs.Write(w, r, denialError(Verdict{Deny: deny}))
 			return
 		}
+		ctx := withVerifiedSession(r.Context(), token, u)
+		// Only a POST is an upload: a cookie-only GET (SameSite=Lax lets a
+		// cross-site navigation carry the session) goes to the small build,
+		// which connect answers 405 without a draw or a Gate slot.
+		if _, upload := uploads[r.URL.Path]; !upload || r.Method != http.MethodPost {
+			small.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		// The actor's Rate Limit, drawn on the headers so a refused upload
+		// is never read; the interceptor then skips the actor buckets.
+		if v, limited := policy.limitActor(u, true, Check{CSRF: true, Class: LimitFor(r.URL.Path, connect.IdempotencyUnknown).Class}); limited {
+			abandonBody(w, r)
+			_ = errs.Write(w, r, denialError(v))
+			return
+		}
+		ctx = withRateChecked(ctx, u)
+		release, ok := gate.Acquire(gateKey(Verdict{User: u}))
+		if !ok {
+			policy.gateRefused(gateKindUpload)
+			abandonBody(w, r)
+			_ = errs.Write(w, r, uploadsBusyError())
+			return
+		}
+		defer release()
 		extendBodyDeadline(w, UploadBodyReadTimeout)
-		next.ServeHTTP(w, r.WithContext(withVerifiedSession(r.Context(), token, u)))
+		big.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

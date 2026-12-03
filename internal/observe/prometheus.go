@@ -206,6 +206,11 @@ type PrometheusRecorder struct {
 	// only; the tenant and user are never labels (ADR-0032).
 	rateLimited            *prometheus.CounterVec // class, scope
 	auditDenialsSuppressed prometheus.Counter
+
+	// #685 (ADR-0069 S2b): work refused because a memory-bound Gate was full
+	// (an upload in flight, an open SSE stream). kind is a closed enum; the
+	// user is never a label (ADR-0032).
+	concurrencyRefused *prometheus.CounterVec // kind
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -591,6 +596,14 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "Authenticated denials not written to the Audit Trail because the actor's deny budget was spent (ADR-0069, #737).",
 	})
 	reg.MustRegister(r.rateLimited, r.auditDenialsSuppressed)
+
+	// #685 (ADR-0069 S2b): Gate refusals.
+	r.concurrencyRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "concurrency_refused_total",
+		Help:      "Requests refused because a memory-bound Gate was full, by kind: upload (uploads in flight) or sse (open event streams per actor) (ADR-0069).",
+	}, []string{"kind"})
+	reg.MustRegister(r.concurrencyRefused)
 	return r
 }
 
@@ -969,4 +982,19 @@ func (r *PrometheusRecorder) RateLimited(class, scope string) {
 // Audit Trail because the actor's deny budget was spent (ADR-0069).
 func (r *PrometheusRecorder) AuditDenialSuppressed() {
 	r.auditDenialsSuppressed.Inc()
+}
+
+// --- #685 memory bounds (limits.GateMetrics) ---
+
+// concurrencyKinds is the closed kind label set; anything else is clamped to
+// "other" (ADR-0032).
+var concurrencyKinds = map[string]bool{"upload": true, "sse": true}
+
+// ConcurrencyRefused counts one request a memory-bound Gate refused
+// (ADR-0069 S2b).
+func (r *PrometheusRecorder) ConcurrencyRefused(kind string) {
+	if !concurrencyKinds[kind] {
+		kind = "other"
+	}
+	r.concurrencyRefused.WithLabelValues(kind).Inc()
 }
