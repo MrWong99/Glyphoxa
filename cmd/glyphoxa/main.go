@@ -41,6 +41,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
@@ -521,6 +522,9 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	reg.SetActive(false)
 	// Audit Trail (ADR-0068): every slash command this Instance dispatches.
 	reg.SetAudit(audit.NewRecorder(store, log))
+	// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
+	slashLimiter, slashLimits := newRateLimiter(log, metrics)
+	reg.SetLimiter(slashLimiter, slashLimits.Slash)
 	reg.Register(presence.RollCommand(tool.NewDice()))
 	reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
 	clients := presence.NewClients(store, cipher, reg, cfg.Token, log)
@@ -1163,6 +1167,9 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		gate := presence.NewGate(gmID, presence.NewStorageTenantResolver(store))
 		reg = presence.NewRegistry(gate, log)
 		reg.SetAudit(auditRec)
+		// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
+		slashLimiter, slashLimits := newRateLimiter(log, metrics)
+		reg.SetLimiter(slashLimiter, slashLimits.Slash)
 		reg.Register(presence.RollCommand(tool.NewDice()))
 		// Rollover-tape consent buttons (#306, ADR-0051): the disclosure message's
 		// Consent/Revoke buttons write the presser's consent row and publish
@@ -1690,7 +1697,7 @@ var plainMountPolicy = map[string]auth.TenantMode{
 	"GET /api/v1/highlights/{id}/sound":         auth.TenantRequired,
 	"GET /api/v1/maps/{id}/image":               auth.TenantRequired,
 	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.TenantRequired,
-	"GET /api/v1/campaigns/{id}/export":         auth.TenantRequired,
+	exportMountPattern:                          auth.TenantRequired,
 	// TenantRequired since ADR-0065 (it was TenantNone: ServeImport resolved
 	// the tenant off the session itself, #291). "The Tenant this user operates"
 	// is no longer the same as "the Tenant this session may act in" — on an
@@ -1736,9 +1743,36 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 // deadline in managementMounts.
 const importMountPattern = "POST /api/v1/campaigns/import"
 
+// exportMountPattern is the campaign bundle export route — named because its
+// auth posture and its Rate Limit Class (plainMountClass) key on it.
+const exportMountPattern = "GET /api/v1/campaigns/{id}/export"
+
 // foundryImportMountPattern is the Foundry VTT import route (#289): a
 // converting sibling of the bundle import, keyed by the same two tables.
 const foundryImportMountPattern = "POST /api/v1/campaigns/import/foundry"
+
+// plainMountRows builds the guarded plain-mount rows from the handlers, the
+// policy tables, the upload deadlines and the Rate Limit Classes.
+func plainMountRows(plainHandlers map[string]http.Handler) []auth.GuardedMount {
+	rows := make([]auth.GuardedMount, 0, len(plainHandlers))
+	for _, pattern := range slices.Sorted(maps.Keys(plainHandlers)) {
+		// A handler missing from plainMountPolicy yields the zero TenantMode,
+		// which MustGuardMounts rejects loudly.
+		rows = append(rows, auth.GuardedMount{
+			Pattern: pattern,
+			Tenant:  plainMountPolicy[pattern],
+			// A pattern missing from plainMountGuestPolicy yields the zero
+			// posture: GM-only.
+			Guest:   plainMountGuestPolicy[pattern],
+			Handler: plainHandlers[pattern],
+			// Zero (the listener default) for all but the upload mounts.
+			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
+			// The Rate Limit Class (ADR-0069); zero derives it from the method.
+			Class: plainMountClass(pattern),
+		})
+	}
+	return rows
+}
 
 // plainMountBodyReadTimeout is the post-auth body read deadline a plain mount
 // gets, zero meaning the listener default. Only the two mounts that receive a
@@ -1873,7 +1907,17 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// policy resolves a workspace per request and, for a guest, runs the guest
 	// gate — default-deny on both transports. The Connect half of the gate is
 	// auth's procedure table; the plain-mount half is plainMountGuestPolicy.
-	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge)
+	//
+	// WithLimits adds the Rate Limits (ADR-0069): the actor and guest bucket
+	// sets inside the same evaluation, the per-actor audited-denial budget,
+	// and the per-address guard put in front of every mount below.
+	limitMetrics, _ := metrics.(limits.Metrics)
+	limiter, limitCfg := newRateLimiter(log, limitMetrics)
+	if limiter != nil && admission == auth.AdmissionOpen && edge.ClientIPHeader == "" {
+		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
+	}
+	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge).
+		WithLimits(limiter, limitCfg, edge)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack
@@ -2112,7 +2156,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		"GET /api/v1/knowledge/nodes/{id}/portrait": http.HandlerFunc(portraits.ServePortrait),
 		// Campaign bundle export (#290): streamed gzip download, operator-gated,
 		// session AND tenant (#439) — a foreign-tenant campaign id is 404.
-		"GET /api/v1/campaigns/{id}/export": http.HandlerFunc(bundleHandler.ServeExport),
+		exportMountPattern: http.HandlerFunc(bundleHandler.ServeExport),
 		// Campaign bundle import (#291): multipart upload, operator-gated; the
 		// POST method makes the guard demand the CSRF double-submit (ADR-0016)
 		// the SPA satisfies with the script-readable glyphoxa_csrf cookie.
@@ -2128,22 +2172,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		panic(fmt.Sprintf("plain mounts and plainMountPolicy disagree: %d handlers, %d policy rows — every plain mount must declare its posture (#446)",
 			len(plainHandlers), len(plainMountPolicy)))
 	}
-	rows := make([]auth.GuardedMount, 0, len(plainHandlers))
-	for _, pattern := range slices.Sorted(maps.Keys(plainHandlers)) {
-		// A handler missing from plainMountPolicy yields the zero TenantMode,
-		// which MustGuardMounts rejects loudly.
-		row := auth.GuardedMount{
-			Pattern: pattern,
-			Tenant:  plainMountPolicy[pattern],
-			// A pattern missing from plainMountGuestPolicy yields the zero
-			// posture: GM-only.
-			Guest:   plainMountGuestPolicy[pattern],
-			Handler: plainHandlers[pattern],
-			// Zero (the listener default) for all but the upload mounts.
-			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
-		}
-		rows = append(rows, row)
-	}
+	rows := plainMountRows(plainHandlers)
 	guarded := auth.MustGuardMounts(policy, rows)
 
 	mounts := []web.Mount{
@@ -2158,12 +2187,14 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	for _, g := range guarded {
 		mounts = append(mounts, web.Mount{Path: g.Pattern, Handler: g.Handler})
 	}
-	return append(mounts,
+	mounts = append(mounts,
 		// The OAuth redirects are the login carve-out (ADR-0015): public by
 		// design, no session to require yet.
-		web.Mount{Path: "/auth/discord/login", Handler: http.HandlerFunc(oauth.Login)},
-		web.Mount{Path: "/auth/discord/callback", Handler: http.HandlerFunc(oauth.Callback)},
+		web.Mount{Path: oauthLoginPath, Handler: http.HandlerFunc(oauth.Login)},
+		web.Mount{Path: oauthCallbackPath, Handler: http.HandlerFunc(oauth.Callback)},
 	)
+	// Every mount, before its body is read: the per-address Rate Limit.
+	return guardMountsByAddress(policy, limitCfg, mounts)
 }
 
 // publicProcedures is the interceptor stack's public set: the ONLY Connect

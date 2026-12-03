@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 )
@@ -97,6 +98,11 @@ type Registry struct {
 	// elected owner dispatched — who ran what in which Guild, and how it ended
 	// (ADR-0068). Autocomplete and component clicks are not recorded.
 	audit audit.Sink
+
+	// limiter, when set ([Registry.SetLimiter]), bounds slash commands per
+	// Discord user (ADR-0069). Nil is unlimited.
+	limiter   *limits.Limiter
+	slashRate limits.Rate
 
 	mu    sync.RWMutex
 	cmds  map[string]Command // dispatch key -> command
@@ -221,6 +227,15 @@ func (r *Registry) Definitions() []discord.ApplicationCommandCreate {
 // before the presence starts dispatching; nil turns recording off.
 func (r *Registry) SetAudit(sink audit.Sink) { r.audit = sink }
 
+// SetLimiter bounds slash commands per Discord user at rate (ADR-0069). Call
+// it before the presence starts dispatching; a nil limiter is unlimited.
+func (r *Registry) SetLimiter(l *limits.Limiter, rate limits.Rate) {
+	r.limiter, r.slashRate = l, rate
+}
+
+// slashSlowDown is the ephemeral answer to a command past the user's budget.
+const slashSlowDown = "You're sending commands too quickly. Wait a moment and try again."
+
 // recordCommand writes one slash command's Audit Trail row.
 func (r *Registry) recordCommand(ctx context.Context, key string, ic *Interaction, tenantID uuid.UUID, outcome string, took time.Duration) {
 	if r.audit == nil {
@@ -281,6 +296,13 @@ func (r *Registry) dispatch(base context.Context, key string, ic *Interaction) {
 	if !ok {
 		_ = ic.ReplyEphemeral("Unknown command.")
 		r.log.Warn("presence: unknown slash command", "command", key)
+		return
+	}
+	// The per-user slash budget comes before the Gate's database read, and a
+	// refusal writes no Audit Trail row (ADR-0069).
+	if ok, _ := r.limiter.Allow(limits.ScopeSlash, "d:"+ic.userID, r.slashRate); !ok {
+		r.limiter.Refused("slash", limits.ScopeSlash)
+		_ = ic.ReplyEphemeral(slashSlowDown)
 		return
 	}
 	// Authorize does a Guild→Tenant DB read (#490); bound it inside the budget (this

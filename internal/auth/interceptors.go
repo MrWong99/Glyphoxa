@@ -71,6 +71,8 @@ func (i policyInterceptor) evaluate(ctx context.Context, procedure string, heade
 		// guest table. Looked up by procedure name, so every service mounted
 		// on the stack is covered without declaring anything at the mount.
 		Guest: GuestProcedurePosture(procedure),
+		// The Rate Limit Class (ADR-0069), from the table that fails closed.
+		Class: LimitFor(procedure, idem).Class,
 	})
 }
 
@@ -85,7 +87,7 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 			if audited {
 				i.p.audit.recordDenial(ctx, storage.AuditSourceWeb, spec.Procedure, v, req.Header(), req.Peer().Addr, audit.Targets(req.Any()))
 			}
-			return nil, denialError(v.Deny)
+			return nil, denialError(v)
 		}
 		// The Campaign Scope (#692), extracted once here and validated once by
 		// the rpc tier's Active Campaign resolver.
@@ -130,7 +132,7 @@ func (i policyInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFun
 			if audited {
 				i.p.audit.recordDenial(ctx, storage.AuditSourceWeb, spec.Procedure, v, conn.RequestHeader(), conn.Peer().Addr, nil)
 			}
-			return denialError(v.Deny)
+			return denialError(v)
 		}
 		if !audited {
 			return next(v.Context(ctx), conn)
@@ -153,13 +155,21 @@ func connectCode(d Denial) connect.Code {
 		return connect.CodePermissionDenied
 	case DenyUnavailable:
 		return connect.CodeUnavailable
+	case DenyRateLimited:
+		return connect.CodeResourceExhausted
 	}
 	return connect.CodeUnauthenticated
 }
 
-// denialError builds the connect error for a policy [Denial].
-func denialError(d Denial) *connect.Error {
-	return connect.NewError(connectCode(d), errors.New(d.Message()))
+// denialError builds the connect error for a denied [Verdict]. A rate-limit
+// refusal carries `Glyphoxa-Error-Reason: rate_limited` and Retry-After.
+func denialError(v Verdict) *connect.Error {
+	err := connect.NewError(connectCode(v.Deny), errors.New(v.Deny.Message()))
+	if v.Deny == DenyRateLimited {
+		err.Meta().Set(fieldcap.ReasonHeader, "rate_limited")
+		err.Meta().Set("Retry-After", retryAfterSeconds(v.RetryAfter))
+	}
+	return err
 }
 
 // The three single-check interceptors below expose ONE policy check each —
@@ -185,7 +195,7 @@ func NewAuthInterceptor(a Authenticator, public ...string) connect.UnaryIntercep
 			_, isPublic := publicSet[req.Spec().Procedure]
 			u, hasUser, deny := p.evaluateSession(ctx, cookieValue(req.Header(), SessionCookieName), isPublic)
 			if deny != DenyNone {
-				return nil, denialError(deny)
+				return nil, denialError(Verdict{Deny: deny})
 			}
 			if hasUser {
 				ctx = WithUser(ctx, u)
@@ -206,7 +216,7 @@ func NewCSRFInterceptor() connect.UnaryInterceptorFunc {
 				req.Spec().IdempotencyLevel != connect.IdempotencyNoSideEffects,
 			)
 			if deny != DenyNone {
-				return nil, denialError(deny)
+				return nil, denialError(Verdict{Deny: deny})
 			}
 			return next(ctx, req)
 		}
@@ -225,7 +235,7 @@ func NewTenantInterceptor(tr TenantResolver) connect.UnaryInterceptorFunc {
 			u, hasUser := CurrentUser(ctx)
 			id, hasTenant, deny := p.evaluateTenant(ctx, u, hasUser, TenantOptional)
 			if deny != DenyNone {
-				return nil, denialError(deny)
+				return nil, denialError(Verdict{Deny: deny})
 			}
 			if hasTenant {
 				ctx = WithTenant(ctx, id)
@@ -366,7 +376,7 @@ func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http
 		u, _, deny := policy.evaluateSession(r.Context(), token, false)
 		if deny != DenyNone {
 			abandonBody(w, r)
-			_ = errs.Write(w, r, denialError(deny))
+			_ = errs.Write(w, r, denialError(Verdict{Deny: deny}))
 			return
 		}
 		extendBodyDeadline(w, UploadBodyReadTimeout)
