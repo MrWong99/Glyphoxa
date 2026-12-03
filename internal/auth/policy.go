@@ -62,6 +62,9 @@ type Policy struct {
 	// limits, when wired ([Policy.WithLimits]), are the Rate Limits
 	// (ADR-0069, ratelimit.go).
 	limits *policyLimits
+	// gateMetrics, when wired ([Policy.WithGateMetrics]), counts refusals of
+	// the memory bounds' Gates (ADR-0069 S2b, memorybounds.go).
+	gateMetrics limits.GateMetrics
 }
 
 // NewPolicy builds the shared policy. tr may be nil only when every evaluation
@@ -258,7 +261,7 @@ func (p *Policy) Evaluate(ctx context.Context, in Input, c Check) Verdict {
 	}
 	// The actor's Rate Limits come before every check that could deny and be
 	// audited, so a refused flood costs no Audit Trail rows (ADR-0069).
-	if v, limited := p.limitActor(u, hasUser, c); limited {
+	if v, limited := p.limitActor(u, hasUser && !rateChecked(ctx, u), c); limited {
 		return v
 	}
 	// CSRF applies regardless of authentication state: a public state-changing

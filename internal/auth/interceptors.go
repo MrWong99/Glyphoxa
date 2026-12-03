@@ -10,6 +10,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -397,6 +398,9 @@ func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http
 	small = http.MaxBytesHandler(small, MaxCampaignRequestBytes+bodySlack)
 	_, big := build(s.handlerOptions(MaxUploadRequestBytes)...)
 	big = http.MaxBytesHandler(big, MaxUploadRequestBytes+bodySlack)
+	// Uploads in flight hold a slot from the session check to the response:
+	// the bound on what they buffer (ADR-0069 S2b).
+	gate := limits.NewGate(UploadsPerActor, UploadsInFlight)
 	errs := connect.NewErrorWriter()
 	policy := s.policy
 	if policy == nil {
@@ -416,6 +420,22 @@ func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http
 			small.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
+		// The actor's Rate Limit, drawn on the headers so a refused upload
+		// is never read; the interceptor then skips the actor buckets.
+		if v, limited := policy.limitActor(u, true, Check{CSRF: true, Class: LimitFor(r.URL.Path, connect.IdempotencyUnknown).Class}); limited {
+			abandonBody(w, r)
+			_ = errs.Write(w, r, denialError(v))
+			return
+		}
+		ctx = withRateChecked(ctx, u)
+		release, ok := gate.Acquire(gateKey(Verdict{User: u}))
+		if !ok {
+			policy.gateRefused(gateKindUpload)
+			abandonBody(w, r)
+			_ = errs.Write(w, r, uploadsBusyError())
+			return
+		}
+		defer release()
 		extendBodyDeadline(w, UploadBodyReadTimeout)
 		big.ServeHTTP(w, r.WithContext(ctx))
 	})
