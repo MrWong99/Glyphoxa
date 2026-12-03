@@ -188,7 +188,7 @@ func (s *CampaignServer) SetBlobs(blobs blob.Store) {
 // only the proposal, so the handler counts what the proposal's kind writes.
 // Nil leaves approvals unlimited.
 func (s *CampaignServer) SetQuota(q *limits.Quota) {
-	s.knowledgeProposals.quota = q
+	s.quota = q
 }
 
 // SetLogger injects the CampaignService's logger: every feature module logs
