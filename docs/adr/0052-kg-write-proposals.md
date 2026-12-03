@@ -23,6 +23,8 @@
 
 ADR-0030 (narrowed; amendment note added there), ADR-0029 (SupportsScope narrowing is the enforcement vehicle), ADR-0028 (Tool registry the handler lives in), ADR-0008 (NPC-Node↔Agent link defining "its own Node"), ADR-0011 (similarity surfacing in review).
 
+A voice Turn may end on the round that filed the proposal (ADR-0028 amendment 2026-12-03, #687): the proposal is still created at execution time, exactly as above; a call marked `reply_complete: true` whose result is not an error ends the Turn whether or not a row was created (a dedup hit saves nothing and still ends it); an error result never does, so the Agent can say the note failed.
+
 ## Amendment: journal proposals are filed under the Butler and marked with their Character (2026-11-28, #527)
 
 ADR-0066 adds a second author of proposals that is not an Agent speaking: the Session Journal job. Two consequences for this ADR.
