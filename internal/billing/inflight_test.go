@@ -376,3 +376,33 @@ func TestBegin_PendingAttemptsReserveNothing(t *testing.T) {
 	mustBegin(t, seam, Background(context.Background()), tenant)
 	finish()
 }
+
+// A refused Begin leaves nothing in flight, whatever refused it: a phantom
+// registration would hold a slot and a reservation for ten minutes.
+func TestBegin_RefusalLeavesNothingInFlight(t *testing.T) {
+	ceiling := 50.0
+	cases := map[string]struct {
+		gate AllowanceChecker
+		open int // calls opened first, still in flight
+	}{
+		"exhausted":  {gate: exhausted()},
+		"ceiling":    {gate: &fixedAllowance{state: spend.AllowanceState{CeilingUSD: &ceiling, PlatformMonthUSD: 50}}},
+		"read error": {gate: &fixedAllowance{err: errors.New("db down")}},
+		"busy":       {gate: roomy(), open: 3},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			seam := NewOffSession(&usageRecorder{}, tc.gate, nil)
+			tenant := uuid.New()
+			for range tc.open {
+				mustBegin(t, seam, context.Background(), tenant)
+			}
+			if _, err := seam.Begin(context.Background(), tenant, nil); err == nil {
+				t.Fatal("Begin passed, want a refusal")
+			}
+			if n := seam.InFlight(tenant); n != tc.open {
+				t.Fatalf("InFlight after the refusal = %d, want %d", n, tc.open)
+			}
+		})
+	}
+}

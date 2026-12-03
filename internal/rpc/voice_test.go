@@ -1250,6 +1250,29 @@ func TestPreviewVoice_FailureLeavesNothingInFlight(t *testing.T) {
 	}
 }
 
+// TestPreviewVoice_KeyFailureLeavesNothingInFlight (#685): a preview whose
+// TTS key cannot be resolved (a saved key, no cipher to open it) closes its
+// metered call too, the other exit between Begin and the synthesis.
+func TestPreviewVoice_KeyFailureLeavesNothingInFlight(t *testing.T) {
+	t.Parallel()
+	seam := billingtest.Gated(&billingtest.Usage{})
+	store := &fakeVoiceStore{configs: map[storage.Component]storage.ProviderConfig{
+		storage.ComponentTTS: {Component: storage.ComponentTTS, Provider: "elevenlabs", CredentialsLast4: "wxyz"},
+	}}
+	srv := NewVoiceServer(store, nil, nil)
+	srv.SetOffSessionMetering(seam)
+	tenantID := uuid.New()
+	ctx := auth.WithTenant(context.Background(), tenantID)
+
+	_, err := srv.PreviewVoice(ctx, connect.NewRequest(&managementv1.PreviewVoiceRequest{VoiceId: "v", Text: "Hello"}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("err = %v, want FailedPrecondition (no cipher for the saved key)", err)
+	}
+	if n := seam.InFlight(tenantID); n != 0 {
+		t.Fatalf("open paid calls after a key failure = %d, want 0", n)
+	}
+}
+
 // PreviewVoice runs the seam itself: the ceiling and a full set of held
 // slots each refuse with their own reason.
 func TestPreviewVoice_CeilingAndBusyRefusals(t *testing.T) {
