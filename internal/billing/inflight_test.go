@@ -406,3 +406,99 @@ func TestBegin_RefusalLeavesNothingInFlight(t *testing.T) {
 		})
 	}
 }
+
+// attemptName tags a test attempt's ctx so namedParking can park its
+// allowance read by name.
+type attemptName struct{}
+
+func named(name string) context.Context {
+	return context.WithValue(context.Background(), attemptName{}, name)
+}
+
+// namedParking parks the allowance read of every named attempt until that
+// name is released, so a test can order registrations, reads and decisions.
+type namedParking struct {
+	state   spend.AllowanceState
+	parked  chan string
+	release map[string]chan struct{}
+}
+
+func newNamedParking(state spend.AllowanceState, names ...string) *namedParking {
+	p := &namedParking{state: state, parked: make(chan string, len(names)), release: map[string]chan struct{}{}}
+	for _, n := range names {
+		p.release[n] = make(chan struct{})
+	}
+	return p
+}
+
+func (p *namedParking) AllowanceState(ctx context.Context, _ uuid.UUID) (spend.AllowanceState, error) {
+	if n, ok := ctx.Value(attemptName{}).(string); ok {
+		p.parked <- n
+		<-p.release[n]
+	}
+	return p.state, nil
+}
+
+// beginAsync starts Begin for a named attempt and waits until it is parked in
+// its allowance read; the returned channel carries the outcome.
+func beginAsync(seam *OffSession, gate *namedParking, tenant uuid.UUID, name string) <-chan beginResult {
+	out := make(chan beginResult, 1)
+	go func() { c, err := seam.Begin(named(name), tenant, nil); out <- beginResult{c, err} }()
+	<-gate.parked
+	return out
+}
+
+type beginResult struct {
+	call *Call
+	err  error
+}
+
+// admitAndSettleDuring runs the window finding 1 of the S4 review found: A
+// registers (unadmitted), then the attempt under test snapshots and reads,
+// then A is admitted, spends and closes before that attempt decides. decide
+// starts the attempt under test (parked as "B") and returns its outcome once
+// released.
+func admitAndSettleDuring(t *testing.T, start func(*OffSession, *namedParking, uuid.UUID) func() error) error {
+	t.Helper()
+	gate := newNamedParking(allowanceAt(1.00, 0.96).state, "A", "B")
+	seam := NewOffSession(&usageRecorder{}, gate, nil, WithInFlight(10, 1, 0.05))
+	tenant := uuid.New()
+
+	a := beginAsync(seam, gate, tenant, "A")
+	finishB := start(seam, gate, tenant)
+	close(gate.release["A"])
+	ra := <-a
+	if ra.err != nil {
+		t.Fatalf("A Begin = %v", ra.err)
+	}
+	if err := ra.call.Close(context.Background()); err != nil {
+		t.Fatalf("A Close: %v", err)
+	}
+	close(gate.release["B"])
+	return finishB()
+}
+
+// A call admitted and settled while Begin was reading is still counted: B's
+// read predates A's ledger row, and A was unadmitted in B's snapshot.
+func TestBegin_CallAdmittedAndSettledDuringTheReadIsCounted(t *testing.T) {
+	err := admitAndSettleDuring(t, func(seam *OffSession, gate *namedParking, tenant uuid.UUID) func() error {
+		b := beginAsync(seam, gate, tenant, "B")
+		return func() error { return (<-b).err }
+	})
+	if !errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatalf("B Begin = %v, want ErrAllowanceExhausted (A's spend is in neither B's read nor its pending)", err)
+	}
+}
+
+// Check counts such a call the same way.
+func TestCheck_CallAdmittedAndSettledDuringTheReadIsCounted(t *testing.T) {
+	err := admitAndSettleDuring(t, func(seam *OffSession, gate *namedParking, tenant uuid.UUID) func() error {
+		b := make(chan error, 1)
+		go func() { b <- seam.Check(named("B"), tenant) }()
+		<-gate.parked
+		return func() error { return <-b }
+	})
+	if !errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatalf("B Check = %v, want ErrAllowanceExhausted (A's spend is in neither B's read nor its pending)", err)
+	}
+}
