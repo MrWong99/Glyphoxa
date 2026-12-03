@@ -386,11 +386,12 @@ func (s *SessionServer) startError(err error) error {
 
 // requireSessionInScope refuses a control call whose Campaign Scope is not the
 // Campaign of the Tenant's Voice Session (#692): the Session screen of
-// campaign B must never stop, mute or stand in on campaign A's session. An
+// campaign B must never stop, mute, stand in on or replay a Highlight into
+// campaign A's session. An
 // unscoped (ambient) call is unchanged and costs no extra read. No bound
 // session lets the manager answer ErrNoActiveSession itself. The bound
 // Campaign is the Tenant's own, so the scope needs no store validation here;
-// all four callers are GM-only (guest gate).
+// all five callers are GM-only (guest gate).
 func (s *SessionServer) requireSessionInScope(ctx context.Context, tenantID uuid.UUID) error {
 	want, ok := auth.RequestedCampaign(ctx)
 	if !ok {
