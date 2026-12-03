@@ -63,11 +63,11 @@ func (c Check) class() limits.Class {
 	return limits.ClassRead
 }
 
-// mutation reports whether the check draws on the daily buckets: a
-// state-changing request that is not an unmarked read. The daily buckets bound
-// the Audit Trail rows one actor can cause (ADR-0068 / ADR-0069).
+// mutation reports whether the check draws on the daily buckets: every
+// state-changing (CSRF-checked) request, the calls the Audit Trail records.
+// The daily buckets bound those rows per actor (ADR-0068 / ADR-0069).
 func (c Check) mutation() bool {
-	return c.CSRF && c.class() != limits.ClassRead
+	return c.CSRF
 }
 
 // limitActor draws the signed-in caller's actor buckets.
