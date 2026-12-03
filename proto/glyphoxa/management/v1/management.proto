@@ -3371,8 +3371,9 @@ message GenerateRecapResponse {
   bool windowed = 3;
 }
 
-// ListSessionsRequest is the (empty) request; the Active Campaign is resolved
-// server-side (single operator, ADR-0039) — the client never supplies a campaign id.
+// ListSessionsRequest optionally names the Campaign Scope (#692): campaign_id,
+// validated against the caller's Workspace; empty lists the caller's Active
+// Campaign.
 message ListSessionsRequest {
   // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
   string campaign_id = 1 [(limit) = {max_len: 64}];
@@ -3407,8 +3408,9 @@ message TranscriptLineMatch {
   string text = 7;
 }
 
-// SearchTranscriptLinesRequest carries the operator's raw search query; the
-// Active Campaign is resolved server-side (single operator, ADR-0039). An
+// SearchTranscriptLinesRequest carries the operator's raw search query and
+// optionally the Campaign Scope (#692): campaign_id, validated against the
+// caller's Workspace; empty searches the caller's Active Campaign. An
 // empty/whitespace query is rejected with CodeInvalidArgument.
 message SearchTranscriptLinesRequest {
   // query is the operator's raw keyword search over the transcript.
@@ -3424,8 +3426,10 @@ message SearchTranscriptLinesResponse {
   repeated TranscriptLineMatch lines = 1;
 }
 
-// SearchTranscriptsRequest carries the raw palette query; the Campaign is
-// resolved server-side (#591). An empty/whitespace query is CodeInvalidArgument.
+// SearchTranscriptsRequest carries the raw palette query (#591) and optionally
+// the Campaign Scope (#692): campaign_id, validated against the caller's
+// Workspace; empty searches the caller's Active Campaign. An empty/whitespace
+// query is CodeInvalidArgument.
 message SearchTranscriptsRequest {
   // query is the raw search text: semantic mode embeds it, the keyword degrade
   // path tsquery-sanitizes it.
