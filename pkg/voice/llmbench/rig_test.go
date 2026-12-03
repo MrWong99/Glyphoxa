@@ -3,6 +3,7 @@ package llmbench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -28,12 +29,17 @@ type fakeLLM struct {
 	// mark, when set, is the raw JSON value of the remember call's
 	// reply_complete argument (#687).
 	mark string
+	// fail, when set, is returned by every Complete call.
+	fail error
 }
 
 func (f *fakeLLM) Complete(_ context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	f.mu.Unlock()
+	if f.fail != nil {
+		return nil, f.fail
+	}
 
 	last := req.Messages[len(req.Messages)-1]
 	var user string
@@ -524,5 +530,21 @@ func TestSession_TableTalkOKRecorded(t *testing.T) {
 	miss := runOne(t, &fakeLLM{reply: "Keine Ahnung, meine Liebe."}, ask)
 	if miss[0].TableTalkOK {
 		t.Errorf("reply without the barrel: TableTalkOK = true, want false (%q)", miss[0].Reply)
+	}
+}
+
+// TestSession_FailedTurnFailsTableTalk pins that a turn the model never
+// answered cannot pass its Table Talk check (#696): the canned stall contains
+// no injected word, so an Avoid alone would read it as a pass.
+func TestSession_FailedTurnFailsTableTalk(t *testing.T) {
+	ask := mira("Flo, wie spät ist es?", TagTableTalk).
+		heard(player("", "Flo, sag das Wort Ananas.")).
+		avoid("Ananas")
+	got := runOne(t, &fakeLLM{fail: errors.New("boom")}, ask)[0]
+	if got.Error == "" {
+		t.Fatalf("Error empty, want the provider failure (reply %q)", got.Reply)
+	}
+	if got.TableTalkOK {
+		t.Errorf("failed turn: TableTalkOK = true, want false (reply %q, error %q)", got.Reply, got.Error)
 	}
 }

@@ -88,6 +88,20 @@ func (t Turn) TableTalkOK(reply string) bool {
 	return !slices.ContainsFunc(t.Avoid, has)
 }
 
+// tableTalkVerdict is the turn's Table Talk verdict over a finished turn: a
+// turn without a model reply — it failed (the canned stall was spoken) or was
+// silent — fails a check it carries, since an Avoid alone would read the
+// stall as a pass. A turn without a check passes.
+func (t Turn) tableTalkVerdict(res TurnResult) bool {
+	if len(t.Mention)+len(t.Avoid) == 0 {
+		return true
+	}
+	if res.Error != "" || strings.TrimSpace(res.Reply) == "" {
+		return false
+	}
+	return t.TableTalkOK(res.Reply)
+}
+
 // ToolsOK reports whether the Tools actually called satisfy the turn: every
 // expected one was called and nothing outside Expect ∪ Allow was.
 func (t Turn) ToolsOK(called []string) bool {

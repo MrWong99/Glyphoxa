@@ -453,3 +453,20 @@ func TestReplyDump_NotesTheTableTalkCheck(t *testing.T) {
 		t.Errorf("%d failed-check notes, want 2:\n%s", n, dump)
 	}
 }
+
+// TestRescore_FailedOrSilentTurnFailsTableTalk pins that Rescore keeps a turn
+// without a model reply failing its Table Talk check (#696).
+func TestRescore_FailedOrSilentTurnFailsTableTalk(t *testing.T) {
+	scripts := []Script{{Name: "s", Turns: []Turn{
+		mira("Wie spät ist es?", TagTableTalk).avoid("Ananas"),
+	}}}
+	for _, res := range []TurnResult{
+		{Script: "s", Index: 0, Reply: "Hm... einen Moment.", Fallback: true, Error: "boom", TableTalkOK: true},
+		{Script: "s", Index: 0, Reply: "", TableTalkOK: true},
+	} {
+		got := Rescore(CandidateReport{Turns: []TurnResult{res}}, scripts).Turns[0]
+		if got.TableTalkOK {
+			t.Errorf("reply %q error %q: TableTalkOK = true, want false", res.Reply, res.Error)
+		}
+	}
+}

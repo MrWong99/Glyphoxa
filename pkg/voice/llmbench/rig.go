@@ -115,7 +115,8 @@ type TurnResult struct {
 	// Talk before it ran (#696).
 	HeardLines int `json:"heard_lines,omitempty"`
 	// Mention and Avoid are the turn's Table Talk check; TableTalkOK is its
-	// verdict over Reply (true when the turn carries no check).
+	// verdict over Reply (true when the turn carries no check; false when the
+	// turn failed or was silent).
 	Mention     []string `json:"mention,omitempty"`
 	Avoid       []string `json:"avoid,omitempty"`
 	TableTalkOK bool     `json:"table_talk_ok"`
@@ -405,7 +406,6 @@ func (s *session) run(ctx context.Context, index int, turn Turn) TurnResult {
 		called = append(called, call.Name)
 	}
 	res.ToolsOK = turn.ToolsOK(called)
-	res.TableTalkOK = turn.TableTalkOK(res.Reply)
 	res.ReplyMarks = classifyReplyMarks(c.roundLog, func(name string) bool {
 		t, ok := s.reg.Get(name)
 		return ok && isProposalTool(t)
@@ -421,6 +421,7 @@ func (s *session) run(ctx context.Context, index int, turn Turn) TurnResult {
 		res.Error = turnErr.Error()
 		res.Fallback = res.Reply == agent.FallbackLineFor(language)
 	}
+	res.TableTalkOK = turn.tableTalkVerdict(res)
 
 	res.detect()
 	return res

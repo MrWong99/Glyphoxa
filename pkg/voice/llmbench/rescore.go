@@ -46,7 +46,7 @@ func Rescore(r CandidateReport, scripts []Script) CandidateReport {
 			res.Expect, res.Allow = turn.Expect, turn.Allow
 			res.ToolsOK = turn.ToolsOK(toolNames(res.ToolCalls))
 			res.Mention, res.Avoid = turn.Mention, turn.Avoid
-			res.TableTalkOK = turn.TableTalkOK(res.Reply)
+			res.TableTalkOK = turn.tableTalkVerdict(*res)
 		}
 	}
 	out.Summary = Summarize(out.Turns)
