@@ -427,3 +427,42 @@ func TestGuardIP_LastForwardedHopIsTheKey(t *testing.T) {
 		t.Fatalf("third two-line call from one client = %d, want 429", c)
 	}
 }
+
+// The audited-denial budget is per actor: one guest spending theirs does not
+// silence another user's denial rows.
+func TestRecordDenial_BudgetIsPerActor(t *testing.T) {
+	t.Parallel()
+	cfg := roomy()
+	cfg.Denial = limits.Rate{PerMinute: 1, Burst: 1}
+	sink := &recordingSink{}
+	a, b := operator(), operator()
+	authn := fakeAuthN{users: map[string]storage.User{validToken: a, "session-b": b}}
+	ws := guestOf(uuid.New(), uuid.New(), auth.RightWikiRead)
+	stack := auth.NewPolicy(authn, nil).WithWorkspaces(ws).WithAudit(sink, auth.EdgeConfig{}).
+		WithLimits(limits.New(cfg, newRLClock().Now), cfg, auth.EdgeConfig{}).Stack(managementv1connect.AuthServiceGetCurrentUserProcedure)
+	server := auth.NewAuthServer(&fakeDeleter{}, fakeNamer{}, &fakeRenamer{}, auth.AdmissionAllowlist, auth.EdgeConfig{}, slog.New(slog.DiscardHandler))
+	mux := http.NewServeMux()
+	mux.Handle(server.Handler(stack.HandlerOptions()...))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := managementv1connect.NewAuthServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
+	probe := func(token string) {
+		req := connect.NewRequest(&managementv1.RenameTenantRequest{Name: "x"})
+		req.Header().Set("Cookie", auth.SessionCookieName+"="+token+"; "+auth.CSRFCookieName+"="+csrfValue)
+		req.Header().Set("X-CSRF-Token", csrfValue)
+		if _, err := client.RenameTenant(context.Background(), req); connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("probe = %v, want permission_denied", err)
+		}
+	}
+	for range 4 {
+		probe(validToken)
+	}
+	probe("session-b")
+	got := sink.all()
+	if len(got) != 2 {
+		t.Fatalf("audited %d denials, want one per actor (2)", len(got))
+	}
+	if id := got[1].ActorUserID; id == nil || *id != b.ID {
+		t.Errorf("second audited denial is by %v, want user B %v", id, b.ID)
+	}
+}
