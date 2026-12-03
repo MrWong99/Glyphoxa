@@ -87,6 +87,19 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 			}
 			return nil, denialError(v.Deny)
 		}
+		// The Campaign Scope (#692), extracted once here and validated once by
+		// the rpc tier's Active Campaign resolver.
+		scope, serr := campaignScopeFor(spec.Procedure, req.Any())
+		if serr != nil {
+			if audited {
+				i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(serr), v,
+					req.Header(), req.Peer().Addr, audit.Targets(req.Any()), 0)
+			}
+			return nil, serr
+		}
+		if scope != nil {
+			ctx = WithCampaignScope(ctx, scope)
+		}
 		if !audited {
 			return next(v.Context(ctx), req)
 		}

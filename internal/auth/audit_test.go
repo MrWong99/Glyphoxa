@@ -261,3 +261,28 @@ func TestAudit_UnmarkedReadIsNotRecorded(t *testing.T) {
 		t.Fatalf("events = %+v, want only DeleteMap with its id", got)
 	}
 }
+
+// A mutation refused for a malformed Campaign Scope (#692) is still a
+// mutation that failed: the trail records it like any other failure.
+func TestAudit_InvalidCampaignScopeIsRecorded(t *testing.T) {
+	t.Parallel()
+	u := storage.User{ID: uuid.New(), DiscordUserID: "777", Name: "Ilse Brandt", Role: "operator"}
+	sink := &recordingSink{}
+	stack := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: u}}, nil).
+		WithWorkspaces(&fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}).
+		WithAudit(sink, auth.EdgeConfig{}).Stack()
+	mux := http.NewServeMux()
+	mux.Handle(managementv1connect.NewCampaignServiceHandler(managementv1connect.UnimplementedCampaignServiceHandler{}, stack.HandlerOptions()...))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := managementv1connect.NewCampaignServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
+
+	_, err := client.DeleteMap(context.Background(), signedIn(&managementv1.DeleteMapRequest{Id: "m-1", CampaignId: "not-a-uuid"}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+	got := sink.all()
+	if len(got) != 1 || got[0].Action != managementv1connect.CampaignServiceDeleteMapProcedure || got[0].Outcome != "invalid_argument" {
+		t.Fatalf("events = %+v, want one DeleteMap invalid_argument", got)
+	}
+}
