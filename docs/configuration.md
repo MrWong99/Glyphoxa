@@ -601,6 +601,51 @@ WARN at boot.
 The buckets reset on every restart of the web pod, which is every release, and
 are exact only because the web tier is one pod (ADR-0039).
 
+## Request limits: Plan Limits
+
+A Tenant's **Plan Limits** are maximums read from its Plan's `limits` bag in
+the plan catalog ([ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md),
+`plans.catalog` in the chart). `0` is unlimited; an absent key takes the beta
+default; unknown keys are ignored, and `billing plans-sync` refuses a negative
+or fractional known key.
+
+| Key | Beta default | Counted |
+|---|---|---|
+| `max_campaigns` | 5 | Campaigns, archived ones included |
+| `max_agents` | 40 | NPCs and Butlers |
+| `max_nodes` | 3000 | wiki entries (Knowledge Graph Nodes) |
+| `max_maps` | 40 | Maps |
+| `max_edges` | 20000 | connections between entries |
+| `max_pins` | 2000 | map pins |
+| `max_boards` | 200 | boards |
+| `max_planning_threads` | 200 | planning chats |
+| `max_characters` | 100 | Characters |
+| `max_guests` | 25 | Campaign Guests; live campaign invitations are compared separately |
+| `max_blob_bytes` | 256 MiB | stored images and audio (maps, portraits, Highlight clips) |
+| `max_text_bytes` | 32 MiB | Node bodies + Aspect values + planning messages (+256 bytes each) |
+| `max_history_bytes` | 64 MiB | imported Transcript Lines (+256 each) and Chunks (+4096 each) |
+
+**Who is limited.** In `open` Admission Mode a Tenant with an active Plan gets
+its Plan's limits and a Tenant **without** one (no subscription, or one ended
+by `billing cancel`) gets the beta defaults. That includes Platform Admin
+Tenants: bind them to a Plan whose limits are all `0` before flipping to
+`open`. In `allowlist` mode a Plan-less Tenant is unlimited.
+
+**Where it is enforced.** Creates and text writes on the Connect API check
+the Tenant's usage plus what the call adds under a per-Tenant lock (the
+procedures are listed in `internal/auth/limit_table.go`). Blob bytes are
+checked exactly inside every blob write, in the web and the voice process. A
+Campaign Bundle or Foundry import checks the whole bundle before writing and
+answers `409` naming the limit ("this import needs N …; your plan allows M").
+Joining through a campaign invitation past `max_guests` bounces to
+`/login?error=guest_limit`. A refused call is `ResourceExhausted` with
+`Glyphoxa-Error-Reason: plan_limit_reached` and `Glyphoxa-Limit: <key>`; a
+failed usage read fails closed (`Unavailable`). Live voice never refuses:
+History is checked on import only.
+
+At `max_text_bytes` an edit that shortens an entry is still refused (the check
+adds the request's size); delete an entry first, or lift the limit.
+
 ## Environment variable reference
 
 Every variable the shipped binary reads. See `.env.example` for a copy-paste
