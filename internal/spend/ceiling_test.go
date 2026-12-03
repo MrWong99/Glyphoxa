@@ -153,3 +153,20 @@ func TestCeiling_CachesFor10s(t *testing.T) {
 		t.Fatalf("after 11 s: MonthUSD = %v, reads = %d; want 9 and 2", got, cr.reads)
 	}
 }
+
+// The cache never carries last month's sum across midnight UTC on the 1st:
+// a new month is a fresh read, even inside the 10 s.
+func TestCeiling_NewMonthReadsAfresh(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 30, 23, 59, 58, 0, time.UTC)
+	cr := &fakeCeilingReader{month: 49}
+	c := &Ceiling{USD: 50, Reader: cr, Now: func() time.Time { return now }}
+	if _, err := c.MonthUSD(context.Background()); err != nil {
+		t.Fatalf("MonthUSD: %v", err)
+	}
+	now = now.Add(4 * time.Second) // 1 December, 00:00:02
+	cr.month = 0
+	if got, _ := c.MonthUSD(context.Background()); got != 0 || cr.reads != 2 {
+		t.Fatalf("in the new month: MonthUSD = %v, reads = %d; want 0 and 2", got, cr.reads)
+	}
+}

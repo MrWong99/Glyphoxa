@@ -17,8 +17,8 @@ const ceilingCacheTTL = 10 * time.Second
 // CeilingReader is the storage behind the Platform Spend Ceiling.
 // *storage.Store satisfies it.
 type CeilingReader interface {
-	// PlatformMonthUsageUSD sums the ledger over [from, to) for every Tenant
-	// that spent the operator's keys at any point in that window.
+	// PlatformMonthUsageUSD sums the ledger over the days in [from, to) that
+	// lie inside a platform-key subscription of the row's Tenant.
 	PlatformMonthUsageUSD(ctx context.Context, from, to time.Time) (float64, error)
 	// TenantHasPlatformKeySource reports an active platform-key Plan.
 	TenantHasPlatformKeySource(ctx context.Context, tenantID uuid.UUID) (bool, error)
