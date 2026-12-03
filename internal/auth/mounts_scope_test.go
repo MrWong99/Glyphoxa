@@ -94,3 +94,44 @@ func TestGuard_NoParamIsAmbient(t *testing.T) {
 		t.Fatalf("holder = %+v explicit %v, want an ambient holder", rec.holder, rec.explicit)
 	}
 }
+
+// An audited (state-changing) scoped mount records the Campaign its handler
+// resolved, and a malformed ?campaign= as a 400 that acted on no Campaign —
+// never the actor's Active Campaign (#692).
+func TestGuard_ScopedMountAuditCarriesTheScope(t *testing.T) {
+	t.Parallel()
+	b := uuid.New()
+	sink := &recordingSink{}
+	resolving := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.NoteResolvedCampaign(r.Context(), b)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	h := auth.MustGuardMounts(testPolicy().WithAudit(sink, auth.EdgeConfig{}), []auth.GuardedMount{
+		{Pattern: "POST /thing/{id}", Tenant: auth.TenantRequired, Handler: resolving, CampaignScope: true},
+	})[0].Handler
+	post := func(query string) int {
+		r := httptest.NewRequest(http.MethodPost, "/thing/x"+query, nil)
+		r.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: validToken})
+		r.AddCookie(&http.Cookie{Name: auth.CSRFCookieName, Value: csrfValue})
+		r.Header.Set("X-CSRF-Token", csrfValue)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := post("?campaign=" + b.String()); code != http.StatusNoContent {
+		t.Fatalf("scoped POST: status %d, want 204", code)
+	}
+	if code := post("?campaign=nope"); code != http.StatusBadRequest {
+		t.Fatalf("malformed POST: status %d, want 400", code)
+	}
+	got := sink.all()
+	if len(got) != 2 {
+		t.Fatalf("events = %+v, want two", got)
+	}
+	if e := got[0]; e.CampaignID == nil || *e.CampaignID != b || !e.NoCampaignFallback {
+		t.Errorf("scoped row campaign %v fallback-off %v, want %s and true", e.CampaignID, e.NoCampaignFallback, b)
+	}
+	if e := got[1]; e.Outcome != "400" || e.CampaignID != nil || !e.NoCampaignFallback {
+		t.Errorf("malformed row outcome %q campaign %v fallback-off %v, want 400, none, true", e.Outcome, e.CampaignID, e.NoCampaignFallback)
+	}
+}

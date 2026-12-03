@@ -153,9 +153,14 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			return
 		}
 		ctx := v.Context(r.Context())
+		var scope *CampaignScope
 		if row.CampaignScope {
-			scope, ok := mountCampaignScope(r)
-			if !ok {
+			var ok bool
+			if scope, ok = mountCampaignScope(r); !ok {
+				if audited {
+					p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(http.StatusBadRequest), v, scope,
+						r.Header, r.RemoteAddr, mountTargets(row.Pattern, r), 0)
+				}
 				abandonBody(w, r)
 				http.Error(w, "invalid campaign", http.StatusBadRequest)
 				return
@@ -170,14 +175,15 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 		sw := &statusWriter{ResponseWriter: w}
 		start := time.Now()
 		row.Handler.ServeHTTP(sw, r.WithContext(ctx))
-		p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(sw.status), v,
+		p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(sw.status), v, scope,
 			r.Header, r.RemoteAddr, mountTargets(row.Pattern, r), time.Since(start))
 	})
 }
 
 // mountCampaignScope reads a scoped mount's ?campaign= (#692): absent or empty
-// is the ambient scope; anything but a non-nil UUID is refused (ok=false),
-// exactly like an unparsable campaign_id on the Connect side.
+// is the ambient scope; anything but a non-nil UUID is refused (ok=false, with
+// an explicit unresolved holder for the Audit Trail), exactly like an
+// unparsable campaign_id on the Connect side.
 func mountCampaignScope(r *http.Request) (*CampaignScope, bool) {
 	raw := r.URL.Query().Get("campaign")
 	if raw == "" {
@@ -185,7 +191,8 @@ func mountCampaignScope(r *http.Request) (*CampaignScope, bool) {
 	}
 	id, err := uuid.Parse(raw)
 	if err != nil || id == uuid.Nil {
-		return nil, false
+		// Named but unusable: an explicit holder that never resolves.
+		return &CampaignScope{explicit: true}, false
 	}
 	return NewCampaignScope(id), true
 }
