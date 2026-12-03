@@ -116,6 +116,17 @@ function makeWorld(init: Partial<World> = {}): World {
 function testTransport(world: World) {
   const mine = create(CampaignSchema, { id: "c1", name: "Rin's Homebrew", system: "5e", language: "en" });
   const acting = () => world.shared.find((w) => w.campaignId === world.acting);
+  // The Campaign Scope check (#692): the own Workspace has c1; a guest session
+  // has exactly the Campaign it is pinned to; anything else is not found.
+  const scoped = (campaignId: string) => {
+    const guest = acting();
+    if (guest) {
+      if (campaignId !== "" && campaignId !== guest.campaignId) throw new ConnectError("campaign not found", Code.NotFound);
+      return create(CampaignSchema, { id: guest.campaignId, name: guest.campaignName });
+    }
+    if (campaignId !== "" && campaignId !== mine.id) throw new ConnectError("campaign not found", Code.NotFound);
+    return mine;
+  };
 
   // The guest gate: default-deny, per procedure, before any handler runs.
   const gate: Interceptor = (next) => async (req) => {
@@ -172,7 +183,7 @@ function testTransport(world: World) {
         listSessions: () => create(ListSessionsResponseSchema, { sessions: [] }),
       });
       service(CampaignService, {
-        getActiveCampaign: () => create(GetActiveCampaignResponseSchema, { campaign: mine }),
+        getActiveCampaign: (req) => create(GetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId) }),
         listCampaigns: () => create(ListCampaignsResponseSchema, { campaigns: [mine] }),
         listKnowledgeProposals: () => create(ListKnowledgeProposalsResponseSchema, { proposals: [] }),
         getCampaignRoster: () => create(GetCampaignRosterResponseSchema, { campaign: mine, roster: [] }),
@@ -248,7 +259,7 @@ describe("switching to a Campaign shared with me", () => {
     fireEvent.click(entry);
 
     await waitFor(() => expect(world.switches).toEqual([CITADEL]));
-    await waitFor(() => expect(path()).toBe("/t/guest-c9/campaign/knowledge"));
+    await waitFor(() => expect(path()).toBe("/c/c9/campaign/knowledge"));
     // The host's wiki — fetched fresh, as the guest.
     expect(await screen.findByText("The Citadel Gate")).toBeInTheDocument();
     expect(screen.queryByText("Rin's Tavern")).not.toBeInTheDocument();
@@ -262,7 +273,7 @@ describe("switching to a Campaign shared with me", () => {
   });
 
   it("shows who the user is a guest of, on every screen", async () => {
-    renderAt("/t/guest-c9/campaign/maps", { acting: CITADEL, shared: [shared([R.MAPS_READ, R.WIKI_READ])] });
+    renderAt("/c/c9/campaign/maps", { acting: CITADEL, shared: [shared([R.MAPS_READ, R.WIKI_READ])] });
     const trigger = await guestTrigger();
     expect(trigger).toHaveAccessibleName(/^Guest of Mira's Table · The Sunless Citadel/);
     expect(within(trigger).getByText("Guest of Mira's Table")).toBeVisible();
@@ -272,7 +283,7 @@ describe("switching to a Campaign shared with me", () => {
   });
 
   it("offers the way back to 'My workspace' and switches the session back to the own Tenant", async () => {
-    const { world, path } = renderAt("/t/guest-c9/campaign/knowledge", {
+    const { world, path } = renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       shared: [shared([R.WIKI_READ])],
     });
@@ -283,13 +294,14 @@ describe("switching to a Campaign shared with me", () => {
 
     // An empty campaign id is "my own Tenant".
     await waitFor(() => expect(world.switches).toEqual([""]));
-    await waitFor(() => expect(path()).toBe("/t/default/campaign/overview"));
+    // Through the entry tree, onto the own Active Campaign (#692).
+    await waitFor(() => expect(path()).toBe("/c/c1/campaign/overview"));
     await waitFor(() => expect(sidebarLinks()).toContain("Cast"));
     expect(screen.queryByTestId("workspace-switcher-trigger")).not.toBeInTheDocument();
   });
 
   it("does not offer 'My workspace' to someone who has no Tenant of their own", async () => {
-    renderAt("/t/guest-c9/campaign/knowledge", {
+    renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       hasOwnTenant: false,
       shared: [shared([R.WIKI_READ]), shared([R.MAPS_READ], { id: "c7", name: "Saltmarsh" })],
@@ -305,7 +317,7 @@ describe("switching to a Campaign shared with me", () => {
   // A Platform Admin who first signed in through a campaign link has a guest
   // session and no table yet; an ordinary sign-in is what founds it.
   it("offers a Platform Admin with no table yet 'Set up my table', a full page load to the sign-in", async () => {
-    const { world } = renderAt("/t/guest-c9/campaign/knowledge", {
+    const { world } = renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       hasOwnTenant: false,
       platformAdmin: true,
@@ -321,7 +333,7 @@ describe("switching to a Campaign shared with me", () => {
   });
 
   it("offers a Platform Admin who has a table 'My workspace', not 'Set up my table'", async () => {
-    renderAt("/t/guest-c9/campaign/knowledge", {
+    renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       platformAdmin: true,
       shared: [shared([R.WIKI_READ])],
@@ -332,7 +344,7 @@ describe("switching to a Campaign shared with me", () => {
   });
 
   it("says so when the switch fails, and tries again on request", async () => {
-    const { world, path } = renderAt("/t/guest-c9/campaign/knowledge", {
+    const { world, path } = renderAt("/c/c9/campaign/knowledge", {
       shared: [shared([R.WIKI_READ])],
       failSwitch: 1,
     });
@@ -344,31 +356,31 @@ describe("switching to a Campaign shared with me", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("The Citadel Gate")).toBeInTheDocument();
     expect(world.switches).toEqual([CITADEL, CITADEL]);
-    expect(path()).toBe("/t/guest-c9/campaign/knowledge");
+    expect(path()).toBe("/c/c9/campaign/knowledge");
   });
 });
 
 describe("the guest shell shows only what the rights allow", () => {
   it.each([
-    ["wiki.read", [R.WIKI_READ], ["World wiki"], "/t/guest-c9/campaign/knowledge"],
-    ["maps.read", [R.MAPS_READ], ["Maps"], "/t/guest-c9/campaign/maps"],
-    ["maps.edit", [R.MAPS_READ, R.MAPS_EDIT], ["Maps"], "/t/guest-c9/campaign/maps"],
-    ["transcripts.read", [R.TRANSCRIPTS_READ], ["Sessions"], "/t/guest-c9/session"],
-    ["highlights.read", [R.HIGHLIGHTS_READ], ["Sessions"], "/t/guest-c9/session"],
+    ["wiki.read", [R.WIKI_READ], ["World wiki"], "/c/c9/campaign/knowledge"],
+    ["maps.read", [R.MAPS_READ], ["Maps"], "/c/c9/campaign/maps"],
+    ["maps.edit", [R.MAPS_READ, R.MAPS_EDIT], ["Maps"], "/c/c9/campaign/maps"],
+    ["transcripts.read", [R.TRANSCRIPTS_READ], ["Sessions"], "/c/c9/session"],
+    ["highlights.read", [R.HIGHLIGHTS_READ], ["Sessions"], "/c/c9/session"],
     [
       "planning.use",
       [R.WIKI_READ, R.WIKI_SECRETS, R.PLANNING_USE],
       ["World wiki", "Planning"],
-      "/t/guest-c9/campaign/knowledge",
+      "/c/c9/campaign/knowledge",
     ],
     [
       "the Reader preset",
       [R.WIKI_READ, R.MAPS_READ, R.TRANSCRIPTS_READ, R.HIGHLIGHTS_READ],
       ["World wiki", "Maps", "Sessions"],
-      "/t/guest-c9/campaign/knowledge",
+      "/c/c9/campaign/knowledge",
     ],
   ] as const)("%s: exactly its destinations, and its front door", async (_name, rights, links, landing) => {
-    const { world, path } = renderAt("/t/guest-c9", { acting: CITADEL, shared: [shared([...rights])] });
+    const { world, path } = renderAt("/c/c9", { acting: CITADEL, shared: [shared([...rights])] });
     await guestTrigger();
     await waitFor(() => expect(path()).toBe(landing));
     expect(sidebarLinks()).toEqual(links);
@@ -377,7 +389,7 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 
   it("offers a guest none of the GM's chrome: no Setup, Campaigns, Admin, session marker or create CTA", async () => {
-    const { world } = renderAt("/t/guest-c9/campaign/knowledge", {
+    const { world } = renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       shared: [shared([R.WIKI_READ, R.WIKI_SECRETS, R.WIKI_EDIT, R.MAPS_READ, R.MAPS_EDIT, R.PLANNING_USE])],
     });
@@ -393,7 +405,7 @@ describe("the guest shell shows only what the rights allow", () => {
   // Admin is the deployment's, not a Workspace's: a Platform Admin whose session
   // is a guest one must not have to sign out to administer the instance.
   it("keeps Admin for a Platform Admin acting as a guest, and the screen opens in the guest shell", async () => {
-    const { world, path } = renderAt("/t/guest-c9/campaign/knowledge", {
+    const { world, path } = renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       platformAdmin: true,
       shared: [shared([R.WIKI_READ])],
@@ -403,7 +415,7 @@ describe("the guest shell shows only what the rights allow", () => {
     for (const gone of ["Campaigns", "Setup", "Session", "Cast"]) expect(sidebarLinks()).not.toContain(gone);
 
     fireEvent.click(within(screen.getByRole("navigation", { name: "Main navigation" })).getByRole("link", { name: "Admin" }));
-    await waitFor(() => expect(path()).toBe("/t/guest-c9/admin"));
+    await waitFor(() => expect(path()).toBe("/c/c9/admin"));
     expect(await screen.findByRole("heading", { name: "Add a person" })).toBeInTheDocument();
     expect(world.calls).toContain("guest:GetAccessOverview");
     // Still the guest shell: the session did not move.
@@ -413,7 +425,7 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 
   it("a Platform Admin acting as a guest still gets the not-found page on Setup and Campaigns", async () => {
-    const { world } = renderAt("/t/guest-c9/configuration", {
+    const { world } = renderAt("/c/c9/configuration", {
       acting: CITADEL,
       platformAdmin: true,
       shared: [shared([R.WIKI_READ])],
@@ -425,7 +437,7 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 
   it("words the campaign header for a guest, not for the GM whose world it is", async () => {
-    renderAt("/t/guest-c9/campaign/knowledge", { acting: CITADEL, shared: [shared([R.WIKI_READ])] });
+    renderAt("/c/c9/campaign/knowledge", { acting: CITADEL, shared: [shared([R.WIKI_READ])] });
     expect(await screen.findByText("The Citadel Gate")).toBeInTheDocument();
     expect(
       screen.getByText("What the world knows — the entries this campaign's GM shares with you."),
@@ -434,7 +446,7 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 
   it("a guest who may only read the wiki never asks for the prep boards", async () => {
-    const { world } = renderAt("/t/guest-c9/campaign/knowledge", { acting: CITADEL, shared: [shared([R.WIKI_READ])] });
+    const { world } = renderAt("/c/c9/campaign/knowledge", { acting: CITADEL, shared: [shared([R.WIKI_READ])] });
     expect(await screen.findByText("The Citadel Gate")).toBeInTheDocument();
     await waitFor(() => expect(world.calls).toContain("guest:GetCampaignTags"));
     expect(world.calls).not.toContain("guest:ListBoards");
@@ -442,7 +454,7 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 
   it("limits the command palette to the same destinations", async () => {
-    const { world } = renderAt("/t/guest-c9/campaign/maps", {
+    const { world } = renderAt("/c/c9/campaign/maps", {
       acting: CITADEL,
       shared: [shared([R.MAPS_READ]), shared([R.WIKI_READ], { id: "c7", name: "Saltmarsh" })],
     });
@@ -463,12 +475,12 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 
   it.each([
-    ["a Campaign view that is not shared", "/t/guest-c9/campaign/cast"],
-    ["the Sharing view", "/t/guest-c9/campaign/sharing"],
-    ["Setup", "/t/guest-c9/configuration"],
-    ["Campaigns", "/t/guest-c9/campaigns"],
-    ["Admin, for someone who is no Platform Admin", "/t/guest-c9/admin"],
-    ["Session, without a session right", "/t/guest-c9/session"],
+    ["a Campaign view that is not shared", "/c/c9/campaign/cast"],
+    ["the Sharing view", "/c/c9/campaign/sharing"],
+    ["Setup", "/c/c9/configuration"],
+    ["Campaigns", "/c/c9/campaigns"],
+    ["Admin, for someone who is no Platform Admin", "/c/c9/admin"],
+    ["Session, without a session right", "/c/c9/session"],
   ])("a deep link to %s is not mounted: it says what IS shared", async (_name, url) => {
     const { world, path } = renderAt(url, { acting: CITADEL, shared: [shared([R.WIKI_READ])] });
     expect(await screen.findByRole("heading", { name: "This isn't shared with you" })).toBeInTheDocument();
@@ -481,7 +493,7 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 
   it("tells a guest with no rights at all exactly that", async () => {
-    const { world } = renderAt("/t/guest-c9", { acting: CITADEL, shared: [shared([])] });
+    const { world } = renderAt("/c/c9", { acting: CITADEL, shared: [shared([])] });
     expect(await screen.findByRole("heading", { name: "Nothing is shared with you yet" })).toBeInTheDocument();
     expect(screen.getByText(/guest of The Sunless Citadel at Mira's Table/)).toBeInTheDocument();
     expect(sidebarLinks()).toEqual([]);
@@ -489,24 +501,24 @@ describe("the guest shell shows only what the rights allow", () => {
   });
 });
 
-describe("the tenant slug names the Workspace", () => {
+describe("the URL names the Workspace", () => {
   it("rewrites an own-Workspace URL for a guest-only account instead of switching", async () => {
     const { world, path } = renderAt("/t/default/campaign/maps", {
       acting: CITADEL,
       hasOwnTenant: false,
       shared: [shared([R.MAPS_READ])],
     });
-    await waitFor(() => expect(path()).toBe("/t/guest-c9/campaign/maps"));
+    await waitFor(() => expect(path()).toBe("/c/c9/campaign/maps"));
     await guestTrigger();
     expect(world.switches).toEqual([]);
     expect(world.denied).toEqual([]);
   });
 
   it("makes the session follow a bookmark into a shared Campaign", async () => {
-    const { world, path } = renderAt("/t/guest-c9/campaign/knowledge", { shared: [shared([R.WIKI_READ])] });
+    const { world, path } = renderAt("/c/c9/campaign/knowledge", { shared: [shared([R.WIKI_READ])] });
     expect(await screen.findByText("The Citadel Gate")).toBeInTheDocument();
     expect(world.switches).toEqual([CITADEL]);
-    expect(path()).toBe("/t/guest-c9/campaign/knowledge");
+    expect(path()).toBe("/c/c9/campaign/knowledge");
     // Not one call was made for the bookmark's Workspace as the previous principal.
     expect(world.calls.filter((c) => c === "own:ListNodes")).toEqual([]);
   });
@@ -518,21 +530,48 @@ describe("the tenant slug names the Workspace", () => {
     expect(world.denied).toEqual([]);
   });
 
-  it("says a Campaign is not shared when the URL names one this user is no guest of", async () => {
-    const { world, path } = renderAt("/t/guest-nope/campaign/knowledge", { shared: [shared([R.WIKI_READ])] });
+  it("opens a guest Campaign from an own-Workspace session: the session switches to it (#692)", async () => {
+    const { world, path } = renderAt("/c/c9/campaign/knowledge", { shared: [shared([R.WIKI_READ])] });
+    expect(await screen.findByText("The Citadel Gate")).toBeInTheDocument();
+    expect(world.switches).toEqual([CITADEL]);
+    expect(path()).toBe("/c/c9/campaign/knowledge");
+  });
+
+  it("opens an own Campaign from a guest session: the session switches back to the own Tenant (#692)", async () => {
+    const { world, path } = renderAt("/c/c1/campaign/knowledge", { acting: CITADEL, shared: [shared([R.WIKI_READ])] });
+    expect(await screen.findByText("Rin's Tavern")).toBeInTheDocument();
+    expect(world.switches).toEqual([""]);
+    expect(path()).toBe("/c/c1/campaign/knowledge");
+    expect(world.denied).toEqual([]);
+  });
+
+  it("says a campaign of neither Workspace is unavailable, for a GM with a table: no switch, no shell", async () => {
+    const { world, path } = renderAt("/c/nope/campaign/knowledge", { shared: [shared([R.WIKI_READ])] });
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
+    expect(world.switches).toEqual([]);
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("link", { name: "Open my table" }));
+    await waitFor(() => expect(path()).toBe("/c/c1/campaign/overview"));
+  });
+
+  it("says a Campaign is not shared when a guest-only account opens one it is no guest of", async () => {
+    const { world, path } = renderAt("/c/nope/campaign/knowledge", {
+      acting: CITADEL,
+      hasOwnTenant: false,
+      shared: [shared([R.WIKI_READ])],
+    });
     expect(await screen.findByRole("heading", { name: "This campaign isn't shared with you" })).toBeInTheDocument();
     expect(world.switches).toEqual([]);
-    // Every way out: the own Workspace, what IS shared, and signing out.
+    // Every way out: what IS shared, and signing out.
     const exits = screen.getByRole("list", { name: "Other workspaces" });
-    expect(within(exits).getByRole("button", { name: "The Sunless Citadel · Mira's Table" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
-
-    fireEvent.click(within(exits).getByRole("button", { name: "My workspace" }));
-    await waitFor(() => expect(path()).toBe("/t/default/campaign/overview"));
+    fireEvent.click(within(exits).getByRole("button", { name: "The Sunless Citadel · Mira's Table" }));
+    await waitFor(() => expect(path()).toBe("/c/c9/campaign/knowledge"));
   });
 
   it("offers a Platform Admin with no table yet 'Set up my table' among the ways out", async () => {
-    renderAt("/t/guest-nope/campaign/knowledge", {
+    renderAt("/c/nope/campaign/knowledge", {
       acting: CITADEL,
       hasOwnTenant: false,
       platformAdmin: true,
@@ -565,7 +604,7 @@ describe("a second tab in another Workspace", () => {
     // This tab is still about the own Workspace: the session follows it back,
     // the URL stays, and the guest shell never appears here.
     await waitFor(() => expect(world.switches).toEqual([""]));
-    expect(path()).toBe("/t/default/campaign/knowledge");
+    expect(path()).toBe("/c/c1/campaign/knowledge");
     expect(await screen.findByText("Rin's Tavern")).toBeInTheDocument();
     // What was answered for the other Workspace is gone with the cache.
     expect(screen.queryByText("The Citadel Gate")).not.toBeInTheDocument();
@@ -576,7 +615,7 @@ describe("a second tab in another Workspace", () => {
 
 describe("the planning chat as a guest", () => {
   it("asks for the guest's own threads and not for the host table's provider configuration", async () => {
-    const { world } = renderAt("/t/guest-c9/campaign/planning", {
+    const { world } = renderAt("/c/c9/campaign/planning", {
       acting: CITADEL,
       shared: [shared([R.WIKI_READ, R.WIKI_SECRETS, R.PLANNING_USE])],
     });
@@ -588,7 +627,7 @@ describe("the planning chat as a guest", () => {
   });
 
   it("words the header for a guest: this campaign's Butler, not 'your Butler'", async () => {
-    renderAt("/t/guest-c9/campaign/planning", {
+    renderAt("/c/c9/campaign/planning", {
       acting: CITADEL,
       shared: [shared([R.WIKI_READ, R.WIKI_SECRETS, R.PLANNING_USE])],
     });
@@ -600,8 +639,8 @@ describe("the planning chat as a guest", () => {
 });
 
 describe("access that changes under a guest", () => {
-  it("removed, with a Tenant of their own to fall back to: says the Campaign is gone and offers the way home", async () => {
-    const { world, reprobe } = renderAt("/t/guest-c9/campaign/knowledge", {
+  it("removed, with a Tenant of their own to fall back to: says the Campaign is unavailable and offers the way home", async () => {
+    const { world, reprobe } = renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       shared: [shared([R.WIKI_READ])],
     });
@@ -612,19 +651,19 @@ describe("access that changes under a guest", () => {
     world.acting = null;
     await reprobe();
 
-    expect(
-      await screen.findByRole("heading", { name: "The Sunless Citadel is no longer shared with you" }),
-    ).toBeInTheDocument();
+    // The URL's Campaign is no longer theirs to open as a guest, so it is
+    // opened in the own Workspace (#692) — where it does not exist.
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
     // Not a shell full of someone else's — or their own — data under a guest banner.
     expect(screen.queryByText("The Citadel Gate")).not.toBeInTheDocument();
     expect(screen.queryByText("Rin's Tavern")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "My workspace" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open my table" })).toBeInTheDocument();
     // Nothing switched the session on its own.
     expect(world.switches).toEqual([]);
   });
 
   it("removed, with nowhere else to be: a refused call re-reads the session and the shell gives way to a clear page", async () => {
-    const { world, queryClient } = renderAt("/t/guest-c9/campaign/knowledge", {
+    const { world, queryClient } = renderAt("/c/c9/campaign/knowledge", {
       acting: CITADEL,
       hasOwnTenant: false,
       shared: [shared([R.WIKI_READ])],
@@ -649,7 +688,7 @@ describe("access that changes under a guest", () => {
   });
 
   it("rights reduced while a view is open: the view gives way and the sidebar follows", async () => {
-    const { world, reprobe } = renderAt("/t/guest-c9/campaign/maps", {
+    const { world, reprobe } = renderAt("/c/c9/campaign/maps", {
       acting: CITADEL,
       shared: [shared([R.WIKI_READ, R.MAPS_READ])],
     });

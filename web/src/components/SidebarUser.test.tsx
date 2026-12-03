@@ -35,7 +35,7 @@ const sora = (role = "operator") => create(UserSchema, { name: "Sora Vance", rol
 
 // What the account menu talks to: Logout, and the Voice Session read that
 // decides whether logging out asks first. `logouts` counts the calls.
-function backend(opts: { live?: boolean; logoutFails?: boolean } = {}) {
+function backend(opts: { live?: boolean; liveElsewhere?: boolean; logoutFails?: boolean } = {}) {
   const state = { logouts: 0 };
   const transport = createRouterTransport(({ service }) => {
     service(AuthService, {
@@ -50,6 +50,7 @@ function backend(opts: { live?: boolean; logoutFails?: boolean } = {}) {
       getSession: () =>
         create(GetSessionResponseSchema, {
           active: opts.live ?? false,
+          liveCampaignId: opts.live || opts.liveElsewhere ? "camp-live" : "",
           session: opts.live ? create(VoiceSessionSchema, { id: "s1" }) : undefined,
         }),
     });
@@ -190,6 +191,16 @@ describe("SidebarUser log out", () => {
     fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Log out" }));
     await waitFor(() => expect(b.state.logouts).toBe(1));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: "/login" }));
+  });
+
+  it("asks first while a Voice Session is live in ANOTHER campaign of the Tenant (#692)", async () => {
+    const b = backend({ liveElsewhere: true });
+    const { queryClient } = renderUser(b);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+    fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Log out" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Log out while a session is live?");
+    expect(b.state.logouts).toBe(0);
   });
 
   it("says so when the logout fails, and stays put (W15)", async () => {

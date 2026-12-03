@@ -60,7 +60,9 @@ export function SidebarUser({ user }: { user: User }) {
   const { t, lang, setLang } = useI18n();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { live } = useLiveSession();
+  // Tenant-wide (#692): a session live in another campaign than this tab's
+  // keeps running without its console just the same.
+  const { liveAnywhere } = useLiveSession();
   const [confirming, setConfirming] = useState(false);
 
   const logout = useMutation(AuthService.method.logout, {
@@ -75,7 +77,7 @@ export function SidebarUser({ user }: { user: User }) {
   });
 
   const askLogout = () => {
-    if (live) setConfirming(true);
+    if (liveAnywhere) setConfirming(true);
     else logout.mutate({});
   };
 
