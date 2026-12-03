@@ -264,7 +264,12 @@ func (s *SessionServer) replayToVoice(
 	}
 	// Replay into the Highlight's OWN Tenant's live session (#488): the Highlight was
 	// already campaign-ownership-checked to the caller's Tenant, so h.TenantID is the
-	// operator's Tenant — the session the clip belongs in.
+	// operator's Tenant — the session the clip belongs in. A scoped replay is a
+	// live-session control like Stop (#692): it never plays into another
+	// Campaign's Voice Session.
+	if err := s.requireSessionInScope(ctx, h.TenantID); err != nil {
+		return nil, err
+	}
 	if err := s.replayer.ReplayHighlight(ctx, h.TenantID, h.ClipKey); err != nil {
 		if errors.Is(err, session.ErrSplitMode) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errSplitMode)
