@@ -1927,8 +1927,8 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	if limiter != nil && admission == auth.AdmissionOpen && edge.ClientIPHeader == "" {
 		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
 	}
-	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge).
-		WithLimits(limiter, limitCfg, edge).WithGateMetrics(limitMetrics)
+	policy := limitedPolicy(auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge),
+		limiter, limitCfg, edge, limitMetrics)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack

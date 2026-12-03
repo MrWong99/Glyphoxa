@@ -133,3 +133,14 @@ func guardMountsByAddress(p *auth.Policy, cfg limits.Config, mounts []web.Mount)
 	}
 	return out
 }
+
+// limitedPolicy wires the Rate Limits and the Gate refusal counter into p in
+// one call (ADR-0069), so the composition root cannot add one and forget the
+// other: either half missing leaves its refusal series at zero with no sign.
+func limitedPolicy(p *auth.Policy, l *limits.Limiter, cfg limits.Config, edge auth.EdgeConfig, m limitRecorder) *auth.Policy {
+	p = p.WithLimits(l, cfg, edge)
+	if m != nil {
+		p = p.WithGateMetrics(m)
+	}
+	return p
+}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -22,6 +23,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/session"
@@ -370,4 +372,59 @@ func goroutineID() string {
 	buf = buf[:runtime.Stack(buf, false)]
 	id, _, _ := strings.Cut(strings.TrimPrefix(string(buf), "goroutine "), " ")
 	return id
+}
+
+// TestLimitedPolicy_GateRefusalsReachTheRecorder pins the Gate half of the
+// limit wiring: the policy the composition root builds counts a Gate refusal
+// in the process recorder's glyphoxa_concurrency_refused_total. Dropping the
+// Gate metrics would leave that series at zero with no other sign.
+func TestLimitedPolicy_GateRefusalsReachTheRecorder(t *testing.T) {
+	t.Parallel()
+	rec := observe.NewPrometheusRecorder()
+	policy := limitedPolicy(auth.NewPolicy(anyTokenAuth{id: uuid.New()}, nil), nil, limits.Config{}, auth.EdgeConfig{},
+		limitMetricsOf(rec, slog.New(slog.DiscardHandler)))
+	entered, release := make(chan struct{}), make(chan struct{})
+	guarded := auth.MustGuardMounts(policy, []auth.GuardedMount{{
+		Pattern:            "GET /events",
+		Tenant:             auth.TenantNone,
+		MaxStreamsPerActor: 1,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			entered <- struct{}{}
+			<-release
+		}),
+	}})
+	get := func() *http.Request {
+		req := httptest.NewRequest(http.MethodGet, "/events", nil)
+		req.Header.Set("Cookie", auth.SessionCookieName+"=tok")
+		return req
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		guarded[0].Handler.ServeHTTP(httptest.NewRecorder(), get())
+	}()
+	<-entered
+	refusedRec := httptest.NewRecorder()
+	guarded[0].Handler.ServeHTTP(refusedRec, get())
+	close(release)
+	<-done
+	if refusedRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("second stream: status %d, want 429", refusedRec.Code)
+	}
+
+	families, err := rec.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused float64
+	for _, f := range families {
+		if f.GetName() == "glyphoxa_concurrency_refused_total" {
+			for _, m := range f.GetMetric() {
+				refused += m.GetCounter().GetValue()
+			}
+		}
+	}
+	if refused != 1 {
+		t.Errorf("glyphoxa_concurrency_refused_total = %v after one Gate refusal, want 1: the Gate is not wired to the recorder", refused)
+	}
 }
