@@ -78,7 +78,7 @@ func TestDeliveredText_ScrubsBeforeStrippingTheSelfLabel(t *testing.T) {
 		"> Mira: So ist es.":       "So ist es.",
 	} {
 		var spoken []string
-		d := &deliveredText{selfName: "Mira", dispatch: func(rep orchestrator.Reply) error {
+		d := &deliveredText{selfLabels: []string{"Mira"}, dispatch: func(rep orchestrator.Reply) error {
 			spoken = append(spoken, rep.Sentence)
 			return nil
 		}}
@@ -112,9 +112,9 @@ func (nopSynth) AudioMarkupPrompt(tts.Voice) string { return "" }
 // question it does not answer.
 func TestCommitSpoken_AnchorTrimmedAway_DropsTheLateCommit(t *testing.T) {
 	r := NewReplier(Config{Engine: nopEngine{}, Synthesizer: nopSynth{}, HistoryTurns: 1})
-	old := r.appendUser("question A")
-	r.appendUser("question B")
-	current := r.appendUser("question C") // 3 > 2*HistoryTurns: the window is cut back to [C]
+	old := r.appendUser("", "question A")
+	r.appendUser("", "question B")
+	current := r.appendUser("", "question C") // 3 > 2*HistoryTurns: the window is cut back to [C]
 
 	r.commitSpoken(old, "late answer to A")
 	if hist := r.HistorySnapshot(); len(hist) != 1 || hist[0].Text != "question C" {

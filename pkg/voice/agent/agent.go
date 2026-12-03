@@ -352,6 +352,15 @@ type Config struct {
 	// a #436 mid-stream TTS failure's fragment), and never for a voiceless
 	// Persona (empty VoiceID must not reach TTS).
 	FallbackLine string
+
+	// TableTalk fills the Table Talk slot of the volatile Hot Context tail
+	// (ADR-0059): what the room heard in the last few minutes that this Agent's
+	// own conversation does not hold, as fenced quoted speech, between the memory
+	// and the directive blocks. With it wired the reply-side label guard also
+	// strips the block's labels for this Agent ([selfLabelsFor]). nil disables
+	// both — the prompt and the output filter are byte-identical to the
+	// pre-Table-Talk path.
+	TableTalk TableTalkRecaller
 }
 
 // DefaultTurnTimeout is the per-turn generation deadline applied when
@@ -437,7 +446,24 @@ type Replier struct {
 	// commit find its own user message — see [Replier.commitSpoken].
 	turnOf   []uint64
 	lastTurn uint64
+	// routes maps a local turn id to the bus TurnID of the utterance that opened
+	// it — how the Table Talk block finds the lines this conversation already
+	// holds (dedup by TurnID). Pruned with the history.
+	routes map[uint64]string
+	// refused holds the bus TurnIDs of turns a provider refused (newest last,
+	// capped at refusedRoutesCap): the Table Talk block never brings their
+	// utterance or reply back once [Replier.forgetRefused] took them out of the
+	// history.
+	refused []string
+
+	// selfLabels are the labels the reply-side guard strips off this Agent's
+	// own output ([selfLabelsFor]): its name, plus the Table Talk labels when a
+	// recaller is wired. Fixed at construction.
+	selfLabels []string
 }
+
+// refusedRoutesCap bounds [Replier.refused]; the oldest id goes first.
+const refusedRoutesCap = 32
 
 // NewReplier constructs a [Replier]. cfg.Synthesizer must be non-nil, and one
 // of cfg.Engine or cfg.Provider must be set (Engine wins; otherwise the default
@@ -455,7 +481,7 @@ func NewReplier(cfg Config) *Replier {
 		}
 		engine = providerEngine{provider: cfg.Provider, model: cfg.Model, maxTokens: cfg.MaxTokens, retry: cfg.Retry}
 	}
-	return &Replier{cfg: cfg, engine: engine}
+	return &Replier{cfg: cfg, engine: engine, selfLabels: selfLabelsFor(cfg.Persona.Name, cfg.TableTalk != nil)}
 }
 
 // unknownSpeakerLabel is the user-line attribution for a speaker the SpeakerName
@@ -561,18 +587,19 @@ type deliveredText struct {
 	mu sync.Mutex
 	wg sync.WaitGroup
 
-	// selfName is the Agent's own display name, non-empty only when the Replier
-	// knows it. Every sentence this emitter sees has a leading "<selfName>:"
-	// speaker label stripped off it before dispatch (2026-07-27): on the streaming
+	// selfLabels are the Agent's own speaker labels ([selfLabelsFor]): its
+	// display name when the Replier knows it, plus the Table Talk labels ("You",
+	// "NPC <name>", …) when a recaller is wired. Every sentence this emitter sees
+	// has a leading "<label>:" stripped off it before dispatch (2026-07-27): on the streaming
 	// path there is no whole-completion string to clean — the model's deltas go
 	// splitter → emit → TTS — so this is the one seam that sits upstream of every
 	// consumer at once (the TTS dispatch, the ADR-0012 history commit that feeds
 	// the next prompt, and the Transcript the Chunker builds from what was
 	// dispatched). Every sentence rather than just the first, because a model that
 	// adopts the transcript grammar tends to label each LINE of a multi-line reply;
-	// the strip needs the Agent's own name plus a colon at a sentence start, which
-	// quoted dialogue ("Greta said: …") never produces.
-	selfName string
+	// the strip needs one of the Agent's own labels plus a colon at a sentence
+	// start, which quoted dialogue ("Greta said: …") never produces.
+	selfLabels []string
 
 	// attempted: some dispatch reached the synthesizer — audio MAY exist even
 	// when nothing committed, because [orchestrator.ErrNotDelivered] covers a
@@ -592,8 +619,8 @@ func (d *deliveredText) emit(sentence string) error {
 	// so a label hidden behind a list or heading marker ("- Mira: Hallo") is at
 	// the start of the sentence by the time the strip looks for it.
 	sentence = scrubSpoken(sentence)
-	if d.selfName != "" {
-		sentence = stripSelfPrefix(d.selfName, sentence)
+	if len(d.selfLabels) > 0 {
+		sentence = stripSelfLabels(d.selfLabels, sentence)
 	}
 	if !hasSpeakable(sentence) {
 		// The whole sentence WAS the label ("Mira:") or markup ("```json"). There
@@ -680,7 +707,7 @@ func (r *Replier) ReplyStream() orchestrator.StreamReplyFunc {
 		}
 		ctx, cancel := r.withTurnTimeout(parent)
 		defer cancel()
-		return r.streamTurn(ctx, parent, e.SpeakerID, e.Text, dispatch)
+		return r.streamTurn(ctx, parent, e.TurnID, e.SpeakerID, e.Text, dispatch)
 	}
 }
 
@@ -725,8 +752,8 @@ func (r *Replier) ReplyStream() orchestrator.StreamReplyFunc {
 // OnError and the turn ends cleanly. parent's liveness, not ctx's, decides barge
 // silence: the turn's own TurnTimeout expiry reports OnError and — when nothing
 // was attempted — speaks the fallback (#473 review).
-func (r *Replier) streamTurn(ctx, parent context.Context, speakerID, text string, dispatch func(orchestrator.Reply) error) error {
-	turn := r.appendUser(r.userLine(speakerID, text))
+func (r *Replier) streamTurn(ctx, parent context.Context, routeID, speakerID, text string, dispatch func(orchestrator.Reply) error) error {
+	turn := r.appendUser(routeID, r.userLine(speakerID, text))
 
 	// The Hot Context recallers run BETWEEN the two lock sections, never under
 	// r.mu: they are network-/DB-adjacent and must not hold the loop's lock
@@ -759,7 +786,7 @@ func (r *Replier) streamTurn(ctx, parent context.Context, speakerID, text string
 	// fully synthesized under a live turn ctx. A dispatch rejected because the
 	// turn was cancelled (mute/barge) never reaches the spoken text: the room
 	// never heard it.
-	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfName: r.cfg.Persona.Name,
+	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfLabels: r.selfLabels,
 		pipelined: orchestrator.PipelinedDispatch(ctx)}
 
 	// Generation: drain the engine into the queue. The queue never blocks the
@@ -884,7 +911,7 @@ func (r *Replier) fallbackTurn(ctx, parent context.Context, turn uint64, message
 		}
 		return err
 	}
-	reply = stripSelfPrefix(r.cfg.Persona.Name, strings.TrimSpace(reply))
+	reply = stripSelfLabels(r.selfLabels, strings.TrimSpace(reply))
 	if reply == "" {
 		return nil
 	}
@@ -895,7 +922,7 @@ func (r *Replier) fallbackTurn(ctx, parent context.Context, turn uint64, message
 	// nothing and is swallowed (returning it would misclassify the turn as
 	// provider_error; the reactor already recorded tts_error); a cut stops the
 	// turn.
-	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfName: r.cfg.Persona.Name,
+	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfLabels: r.selfLabels,
 		pipelined: orchestrator.PipelinedDispatch(ctx)}
 	err = d.emit(reply)
 	d.wait()
@@ -944,7 +971,7 @@ func (r *Replier) textModalityTurn(ctx, parent context.Context, turn uint64, utt
 		}
 		return err
 	}
-	answer = stripSelfPrefix(r.cfg.Persona.Name, strings.TrimSpace(answer))
+	answer = stripSelfLabels(r.selfLabels, strings.TrimSpace(answer))
 	if answer == "" {
 		return nil
 	}
@@ -966,7 +993,7 @@ func (r *Replier) textModalityTurn(ctx, parent context.Context, turn uint64, utt
 	// Spoken delivery: sentence-split the whole answer and dispatch each through
 	// the shared emitter (ADR-0012, #444), committing only what was delivered.
 	var split sentenceSplitter
-	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfName: r.cfg.Persona.Name,
+	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfLabels: r.selfLabels,
 		pipelined: orchestrator.PipelinedDispatch(ctx)}
 	for _, sentence := range split.Push(answer) {
 		if err := d.emit(sentence); err != nil {
@@ -1002,10 +1029,18 @@ func (r *Replier) HistorySnapshot() []llm.Message {
 // anchor [Replier.commitSpoken] places that turn's assistant reply behind. It is
 // the single user-append site shared by the streaming turn's, the
 // non-streaming fallback turn's and the text-modality turn's eager append.
-func (r *Replier) appendUser(text string) uint64 {
+// routeID is the bus TurnID of the utterance ("" registers none): the Table
+// Talk block leaves out the lines of a turn this history holds.
+func (r *Replier) appendUser(routeID, text string) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lastTurn++
+	if routeID != "" {
+		if r.routes == nil {
+			r.routes = map[uint64]string{}
+		}
+		r.routes[r.lastTurn] = routeID
+	}
 	r.history = append(r.history, llm.Message{Role: llm.RoleUser, Text: text})
 	r.turnOf = append(r.turnOf, r.lastTurn)
 	r.trimHistoryLocked()
@@ -1061,13 +1096,18 @@ func (r *Replier) commitSpoken(turn uint64, spoken string) {
 // Any other failure keeps the user line — the question was asked, and the next
 // turn should know. The turn itself still fails the usual way; this only
 // decides what the next request is built from.
+//
+// With Table Talk wired (ADR-0059) the refusal also clears the ring: any line
+// in the block may be what the classifier declined, and the next request would
+// carry it again. The refused turn's own lines stay out of the block for good
+// ([Replier.refused]) — the ring may already hold them again by the time it is
+// read.
 func (r *Replier) forgetRefused(turn uint64, err error) {
 	var refusal *providererr.RefusalError
 	if !errors.As(err, &refusal) {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	history, turnOf := r.history[:0], r.turnOf[:0]
 	for i, id := range r.turnOf {
 		if id != turn {
@@ -1076,6 +1116,18 @@ func (r *Replier) forgetRefused(turn uint64, err error) {
 	}
 	clear(r.history[len(history):])
 	r.history, r.turnOf = history, turnOf
+	if routeID, ok := r.routes[turn]; ok {
+		delete(r.routes, turn)
+		if len(r.refused) >= refusedRoutesCap {
+			r.refused = r.refused[1:]
+		}
+		r.refused = append(r.refused, routeID)
+	}
+	r.mu.Unlock()
+	// Outside r.mu: the ring has its own lock and is never called under ours.
+	if r.cfg.TableTalk != nil {
+		r.cfg.TableTalk.Forget()
+	}
 }
 
 // providerEngine is the default [Engine]: one [llm.Provider] completion per
@@ -1192,6 +1244,7 @@ type hotInputs struct {
 	facts     []string
 	directive string
 	location  string
+	talk      []orchestrator.TableLine
 }
 
 // gather consults the four Hot Context recallers — memory, KG facts, GM
@@ -1207,6 +1260,8 @@ type hotInputs struct {
 // with at most one recaller configured runs it inline, with no goroutine.
 func (r *Replier) gather(ctx context.Context, text string, consume bool) hotInputs {
 	var in hotInputs
+	// Table Talk is an in-memory read that never blocks: inline, no goroutine.
+	in.talk = r.tableTalk()
 	var jobs []func()
 	if r.cfg.Memory != nil {
 		jobs = append(jobs, func() { in.mem = r.recall(ctx, text) })
@@ -1238,8 +1293,8 @@ func (r *Replier) gather(ctx context.Context, text string, consume bool) hotInpu
 // STABLE system prompt (Persona + roster + spoken-output and audio-markup
 // rules), the recent Transcript (the bounded history), and — LAST — the
 // volatile tail message carrying this turn's KG facts, party location, recalled
-// memory, and GM directive (each zero when unconfigured or degraded; an
-// all-empty tail appends no message). Caller holds r.mu.
+// memory, Table Talk, and GM directive (each zero when unconfigured or degraded;
+// an all-empty tail appends no message). Caller holds r.mu.
 //
 // The stable-prefix / volatile-tail split is deliberate (ADR-0059): the default
 // provider's prefix cache (Groq, automatic — no cache_control API) matches
@@ -1253,7 +1308,7 @@ func (r *Replier) hotContextLocked(in hotInputs) []llm.Message {
 	msgs := make([]llm.Message, 0, len(r.history)+2)
 	msgs = append(msgs, llm.Message{Role: llm.RoleSystem, Text: r.systemPrompt()})
 	msgs = append(msgs, r.history...)
-	return appendVolatileTail(msgs, factsBlock(in.facts), locationBlock(in.location), memoryBlock(in.mem), directiveBlock(in.directive))
+	return appendVolatileTail(msgs, factsBlock(in.facts), locationBlock(in.location), memoryBlock(in.mem), r.tableTalkBlockLocked(in.talk), directiveBlock(in.directive))
 }
 
 // appendVolatileTail appends the volatile Hot Context tail — the given blocks
@@ -1493,6 +1548,13 @@ func (r *Replier) trimHistoryLocked() {
 	}
 	r.history = append([]llm.Message(nil), r.history[cut:]...)
 	r.turnOf = append([]uint64(nil), r.turnOf[cut:]...)
+	// The Table Talk TurnID index follows the window: turn ids only grow, so
+	// every id below the window's first is gone from the history for good.
+	for turn := range r.routes {
+		if len(r.turnOf) == 0 || turn < r.turnOf[0] {
+			delete(r.routes, turn)
+		}
+	}
 }
 
 // trimCut returns how many leading messages [Replier.trimHistoryLocked] drops: 0 while the

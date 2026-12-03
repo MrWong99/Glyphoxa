@@ -200,6 +200,12 @@ type PrometheusRecorder struct {
 	// Process-level; reason is a closed set, never the Discord id (ADR-0032).
 	signupsRefused        *prometheus.CounterVec // reason
 	signupTrialDowngrades *prometheus.CounterVec // reason
+
+	// #685 (ADR-0069): Rate Limit refusals by class and scope, and audited
+	// denials skipped because the actor's deny budget was spent. Closed enums
+	// only; the tenant and user are never labels (ADR-0032).
+	rateLimited            *prometheus.CounterVec // class, scope
+	auditDenialsSuppressed prometheus.Counter
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -572,6 +578,19 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "Media watchdog verdicts: participants kept announcing speech while no RTP arrived, so the cycle was torn down to rebuild the voice connection; ref #633.",
 	})
 	reg.MustRegister(r.udpKeepalives, r.udpKeepaliveSendErrs, r.mediaStallRebuilds)
+
+	// #685 (ADR-0069): Rate Limits.
+	r.rateLimited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "rate_limited_total",
+		Help:      "Requests refused by a Rate Limit, by Rate Limit Class (none for the per-address guards) and bucket scope (ADR-0069).",
+	}, []string{"class", "scope"})
+	r.auditDenialsSuppressed = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "audit_denials_suppressed_total",
+		Help:      "Authenticated denials not written to the Audit Trail because the actor's deny budget was spent (ADR-0069, #737).",
+	})
+	reg.MustRegister(r.rateLimited, r.auditDenialsSuppressed)
 	return r
 }
 
@@ -936,4 +955,18 @@ func (r *PrometheusRecorder) SignupTrialDowngraded(reason string) {
 		reason = "other"
 	}
 	r.signupTrialDowngrades.WithLabelValues(reason).Inc()
+}
+
+// --- #685 Rate Limits (limits.Metrics) ---
+
+// RateLimited counts one Rate Limit refusal (ADR-0069). class and scope are
+// closed enums from internal/limits.
+func (r *PrometheusRecorder) RateLimited(class, scope string) {
+	r.rateLimited.WithLabelValues(class, scope).Inc()
+}
+
+// AuditDenialSuppressed counts one authenticated denial not written to the
+// Audit Trail because the actor's deny budget was spent (ADR-0069).
+func (r *PrometheusRecorder) AuditDenialSuppressed() {
+	r.auditDenialsSuppressed.Inc()
 }

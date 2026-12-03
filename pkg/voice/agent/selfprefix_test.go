@@ -1,6 +1,9 @@
 package agent
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestStripSelfPrefix covers the label forms a model actually produces when it
 // imitates Hot Context's "Name: text" grammar in its OWN reply — and, just as
@@ -42,5 +45,54 @@ func TestStripSelfPrefix(t *testing.T) {
 				t.Errorf("stripSelfPrefix(%q, %q) = %q, want %q", tc.self, tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestStripSelfLabels_Table covers the Table Talk label shapes (ADR-0059) a
+// model imitates in its OWN reply once it has seen "> You: …" and
+// "> NPC Bart: …" lines — and the speech that must survive untouched.
+func TestStripSelfLabels_Table(t *testing.T) {
+	labels := selfLabelsFor("Bart", true)
+	for _, tc := range []struct{ in, want string }{
+		{"You: Aye.", "Aye."},
+		{"you: Aye.", "Aye."},
+		{"NPC Bart: Aye.", "Aye."},
+		{"Stand-in Bart: Aye.", "Aye."},
+		{"NPC: Aye.", "Aye."},
+		{"**You**: Aye.", "Aye."},
+		{"You: Bart: Aye.", "Aye."},
+		{"Bart: Aye.", "Aye."},
+		{"[laughs] You: Aye.", "[laughs] Aye."},
+
+		// Must NOT strip.
+		{"Your honor, no.", "Your honor, no."},
+		{"NPC Greta: Aye.", "NPC Greta: Aye."},
+		{"Listen: run.", "Listen: run."},
+		{"You are late.", "You are late."},
+	} {
+		if got := stripSelfLabels(labels, tc.in); got != tc.want {
+			t.Errorf("stripSelfLabels(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestSelfLabelsFor pins the label set per gate: without Table Talk only the
+// Agent's own name (the pre-#696 filter); with it, the role words the block
+// emits, alone and with the own name.
+func TestSelfLabelsFor(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		tableTalk bool
+		want      []string
+	}{
+		{"", false, nil},
+		{"Bart", false, []string{"Bart"}},
+		{"", true, []string{"You", "NPC", "Stand-in"}},
+		{"Bart", true, []string{"You", "NPC", "Stand-in", "NPC Bart", "Stand-in Bart", "Bart"}},
+	} {
+		got := selfLabelsFor(tc.name, tc.tableTalk)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("selfLabelsFor(%q, %v) = %q, want %q", tc.name, tc.tableTalk, got, tc.want)
+		}
 	}
 }

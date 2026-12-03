@@ -38,7 +38,11 @@ service CampaignService {
   // GetActiveCampaign returns the operator's resolved Active Campaign: the live
   // Voice Session's campaign when one is running, else the durable selection
   // written by SetActiveCampaign / `/glyphoxa use`, else the most-recently-created
-  // campaign (#222). It fails with CodeNotFound when no campaign exists.
+  // campaign (#222). It fails with CodeNotFound when no campaign exists. With
+  // campaign_id it is the web's Campaign Scope probe (#692). It writes nothing,
+  // but stays unmarked: adding NO_SIDE_EFFECTS changes idempotency_level and
+  // fails buf breaking (RPC_SAME_IDEMPOTENCY_LEVEL), so the audit edge skips
+  // it by name instead.
   rpc GetActiveCampaign(GetActiveCampaignRequest) returns (GetActiveCampaignResponse);
 
   // ListCampaigns returns the operator's campaigns in name order (#264). It backs
@@ -592,6 +596,9 @@ message ToolGrant {
 message ListToolGrantsRequest {
   // agent_id is the Agent (Butler or Character NPC) to list grant state for.
   string agent_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ListToolGrantsResponse carries one entry per built-in Tool, in Tool-name order,
@@ -612,6 +619,9 @@ message UpdateToolGrantRequest {
   // config is the per-grant scope blob as raw JSON, applied when granted=true and
   // ignored when granted=false. Empty = no narrowing. Non-empty must be valid JSON.
   string config = 4 [(limit) = {max_len: 8192}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 5 [(limit) = {max_len: 64}];
 }
 
 // UpdateToolGrantResponse carries the resulting grant state for the toggled Tool,
@@ -677,6 +687,9 @@ message CreateEdgeRequest {
   string to_node_id = 2 [(limit) = {max_len: 64}];
   // edge_type is the relationship type; UNSPECIFIED is rejected.
   EdgeType edge_type = 3;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // CreateEdgeResponse carries the created Edge (with joined endpoint fields).
@@ -689,6 +702,9 @@ message CreateEdgeResponse {
 message DeleteEdgeRequest {
   // id is the edge to delete.
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteEdgeResponse is the (empty) response for DeleteEdge.
@@ -698,6 +714,9 @@ message DeleteEdgeResponse {}
 message ListNodeEdgesRequest {
   // node_id is the Node whose edges to list.
   string node_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ListNodeEdgesResponse carries the Node's incident Edges split by direction —
@@ -715,6 +734,9 @@ message SetNodeAgentRequest {
   string node_id = 1 [(limit) = {max_len: 64}];
   // agent_id is the Character NPC Agent to link; empty unlinks.
   string agent_id = 2 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SetNodeAgentResponse carries the updated Node (with agent_id set or cleared).
@@ -745,6 +767,9 @@ message UpdateEdgeDetailsRequest {
   string note = 2 [(limit) = {max_len: 320}];
   // disposition is -2..+2; anything outside is rejected.
   int32 disposition = 3;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // UpdateEdgeDetailsResponse carries the updated Edge.
@@ -798,7 +823,10 @@ message GraphEdge {
 
 // GetKnowledgeGraphRequest is the (empty) request; the active campaign is
 // resolved server-side for the single operator (ADR-0039).
-message GetKnowledgeGraphRequest {}
+message GetKnowledgeGraphRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // GetKnowledgeGraphResponse carries the campaign's whole Knowledge Graph: every
 // Node and every Edge, in one call. GM-facing — gm_private rows are INCLUDED, and
@@ -862,7 +890,10 @@ message Pin {
 }
 
 // ListMapsRequest is the (empty) request; the active campaign resolves server-side.
-message ListMapsRequest {}
+message ListMapsRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // ListMapsResponse carries the campaign's Maps in display order.
 message ListMapsResponse {
@@ -873,6 +904,9 @@ message ListMapsResponse {
 message GetMapViewRequest {
   // id is the map to view.
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // GetMapViewResponse is everything the Maps tab draws for one Map, in one call.
@@ -906,6 +940,9 @@ message CreateMapRequest {
   string anchor_node_id = 7 [(limit) = {max_len: 64}];
   // gm_private keeps the map out of every player-tier response.
   bool gm_private = 8;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 9 [(limit) = {max_len: 64}];
 }
 
 // CreateMapResponse carries the created Map.
@@ -920,6 +957,9 @@ message UpdateMapRequest {
   string parent_map_id = 3 [(limit) = {max_len: 64}];
   string anchor_node_id = 4 [(limit) = {max_len: 64}];
   bool gm_private = 5;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 6 [(limit) = {max_len: 64}];
 }
 
 // UpdateMapResponse carries the updated Map.
@@ -931,6 +971,9 @@ message UpdateMapResponse {
 message ListNodeAppearancesRequest {
   // node_id is the entry.
   string node_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // NodeAppearance is one recorded mention, joined to the line that produced it so
@@ -963,6 +1006,9 @@ message GenerateMapImageRequest {
   // prose and the names of what publicly resides in it — so the picture matches
   // the wiki instead of inventing a second world. Empty for a bare prompt.
   string anchor_node_id = 2 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // GenerateMapImageResponse carries DRAFT bytes. They are not stored anywhere: the
@@ -984,6 +1030,9 @@ message GenerateMapImageResponse {
 message SuggestMapPinsRequest {
   // map_id is the Map to suggest for; its anchor Location supplies the prose.
   string map_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // SuggestedPin is one suggestion: an entry that already exists, never a new one
@@ -1010,6 +1059,9 @@ message ReplaceMapImageRequest {
   string content_type = 3 [(limit) = {max_len: 64}];
   int32 width_px = 4;
   int32 height_px = 5;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 6 [(limit) = {max_len: 64}];
 }
 
 // ReplaceMapImageResponse carries the updated Map.
@@ -1020,6 +1072,9 @@ message ReplaceMapImageResponse {
 // DeleteMapRequest names the Map to delete.
 message DeleteMapRequest {
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteMapResponse is empty.
@@ -1034,6 +1089,9 @@ message CreatePinRequest {
   double y = 4;
   string label_override = 5 [(limit) = {max_len: 256}];
   bool gm_private = 6;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 7 [(limit) = {max_len: 64}];
 }
 
 // CreatePinResponse carries the created Pin.
@@ -1048,6 +1106,9 @@ message UpdatePinRequest {
   double y = 3;
   string label_override = 4 [(limit) = {max_len: 256}];
   bool gm_private = 5;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 6 [(limit) = {max_len: 64}];
 }
 
 // UpdatePinResponse carries the updated Pin.
@@ -1058,6 +1119,9 @@ message UpdatePinResponse {
 // DeletePinRequest names the Pin to remove.
 message DeletePinRequest {
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeletePinResponse is empty.
@@ -1070,7 +1134,10 @@ message TaggedEntry {
 }
 
 // GetCampaignTagsRequest is the (empty) request.
-message GetCampaignTagsRequest {}
+message GetCampaignTagsRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // GetCampaignTagsResponse carries every pair, tag-ordered.
 message GetCampaignTagsResponse {
@@ -1086,6 +1153,9 @@ message SetNodeTagsRequest {
     max_items: 32
     max_len: 64
   }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SetNodeTagsResponse carries the saved tags.
@@ -1097,6 +1167,9 @@ message SetNodeTagsResponse {
 message RenameTagRequest {
   string from = 1 [(limit) = {max_len: 64}];
   string to = 2 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // RenameTagResponse is empty.
@@ -1111,7 +1184,10 @@ message Board {
 }
 
 // ListBoardsRequest is the (empty) request.
-message ListBoardsRequest {}
+message ListBoardsRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // ListBoardsResponse carries the campaign's boards.
 message ListBoardsResponse {
@@ -1121,6 +1197,9 @@ message ListBoardsResponse {
 // CreateBoardRequest names a new board.
 message CreateBoardRequest {
   string name = 1 [(limit) = {max_len: 128}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // CreateBoardResponse carries the created board.
@@ -1137,6 +1216,9 @@ message UpdateBoardRequest {
     max_items: 1000
     max_len: 64
   }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // UpdateBoardResponse carries the updated board.
@@ -1147,6 +1229,9 @@ message UpdateBoardResponse {
 // DeleteBoardRequest names the board to remove.
 message DeleteBoardRequest {
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteBoardResponse is empty.
@@ -1154,7 +1239,10 @@ message DeleteBoardResponse {}
 
 // GetRosterReadinessRequest is the (empty) request; the active campaign is
 // resolved server-side.
-message GetRosterReadinessRequest {}
+message GetRosterReadinessRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // AgentReadiness is one cast Agent's prep signals (#544). The fact figures come
 // from the SAME render the voice loop injects (#535), so the dashboard cannot
@@ -1189,7 +1277,10 @@ message GetRosterReadinessResponse {
 
 // FindDuplicateEntriesRequest is the (empty) request; the active campaign is
 // resolved server-side. The threshold and cap are server policy (ADR-0039).
-message FindDuplicateEntriesRequest {}
+message FindDuplicateEntriesRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // DuplicateEntryPair is two entries whose text embeds close together — a hint,
 // never a merge (ADR-0052: similarity is not a semantic judgment).
@@ -1218,6 +1309,9 @@ message FindDuplicateEntriesResponse {
 message GetAgentFactPreviewRequest {
   // agent_id is the Character NPC whose Hot Context facts block to render.
   string agent_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // GetAgentFactPreviewResponse is what the NPC's facts block will actually
@@ -1324,6 +1418,9 @@ message CreateNodeRequest {
   // aspects is the entry's ordered (key, value) facts, each with its own privacy
   // (#542). The server assigns positions from this list's order.
   repeated NodeAspect aspects = 5 [(limit) = {max_items: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 6 [(limit) = {max_len: 64}];
 }
 
 // CreateNodeResponse carries the created Node.
@@ -1334,7 +1431,10 @@ message CreateNodeResponse {
 
 // ListNodesRequest is the (empty) request; the active campaign is resolved
 // server-side for the single operator.
-message ListNodesRequest {}
+message ListNodesRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // ListNodesResponse carries the campaign's Knowledge Graph Nodes in display order.
 message ListNodesResponse {
@@ -1367,6 +1467,9 @@ message UpdateNodeRequest {
     max_items: 64
     max_len: 64
   }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 7 [(limit) = {max_len: 64}];
 }
 
 // UpdateNodeResponse carries the updated Node.
@@ -1379,6 +1482,9 @@ message UpdateNodeResponse {
 message DeleteNodeRequest {
   // id is the node to delete.
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteNodeResponse is the (empty) response for DeleteNode.
@@ -1390,6 +1496,9 @@ message DeleteNodeResponse {}
 message SearchNodesRequest {
   // query is the GM's raw keyword search over Node name + body.
   string query = 1 [(limit) = {max_len: 512}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // SearchNodesResponse carries the matching Nodes in relevance rank order.
@@ -1408,6 +1517,9 @@ message GenerateNodePortraitRequest {
   // prompt is the GM's optional extra direction ("weathered, mid-laugh").
   // Empty is fine: the entry's own prose is the prompt.
   string prompt = 2 [(limit) = {max_len: 2048}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // GenerateNodePortraitResponse carries DRAFT bytes. They are not stored
@@ -1435,6 +1547,9 @@ message SetNodePortraitRequest {
   bytes image_bytes = 2 [(limit) = {max_len: 33554432}];
   // content_type is its media type; must be image/*.
   string content_type = 3 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // SetNodePortraitResponse carries the updated Node (has_portrait now true, and
@@ -1447,6 +1562,9 @@ message SetNodePortraitResponse {
 message ClearNodePortraitRequest {
   // node_id is the entry whose portrait is removed.
   string node_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ClearNodePortraitResponse carries the updated Node (has_portrait now false).
@@ -1470,6 +1588,9 @@ message GeneratePersonaRequest {
   // field; set-but-empty means the GM cleared the field.
   optional string name = 3 [(limit) = {max_len: 128}];
   optional string title = 4 [(limit) = {max_len: 128}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 5 [(limit) = {max_len: 64}];
 }
 
 // GeneratePersonaResponse carries the drafted Persona markdown — a proposal for
@@ -1510,6 +1631,9 @@ message GenerateKnowledgeRequest {
   // prompt is the GM's short description of the entries to draft ("the thieves'
   // guild of Saltmarsh: its leader, hideout and rivals"); empty is rejected.
   string prompt = 1 [(limit) = {max_len: 4096}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // GenerateKnowledgeResponse carries the drafted entries and the edges among
@@ -1528,6 +1652,9 @@ message ApplyGeneratedKnowledgeRequest {
   repeated DraftNode nodes = 1 [(limit) = {max_items: 16}];
   // edges are the relationships to create among the created entries.
   repeated DraftEdge edges = 2 [(limit) = {max_items: 32}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // ApplyGeneratedKnowledgeResponse carries the created Nodes; the client
@@ -1617,7 +1744,10 @@ message KnowledgeProposal {
 // ListKnowledgeProposalsRequest is the (empty) request; the active campaign is
 // resolved server-side (single operator, ADR-0039). There is no pagination — the
 // server returns the whole pending queue oldest-first.
-message ListKnowledgeProposalsRequest {}
+message ListKnowledgeProposalsRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // ListKnowledgeProposalsResponse carries the pending queue oldest-first.
 message ListKnowledgeProposalsResponse {
@@ -1630,6 +1760,9 @@ message ListKnowledgeProposalsResponse {
 message ApproveKnowledgeProposalRequest {
   // id is the proposal to approve.
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ApproveKnowledgeProposalResponse is the (empty) response for a landed write.
@@ -1639,6 +1772,9 @@ message ApproveKnowledgeProposalResponse {}
 message RejectKnowledgeProposalRequest {
   // id is the proposal to reject.
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // RejectKnowledgeProposalResponse is the (empty) response for a dropped proposal.
@@ -1649,6 +1785,9 @@ message RejectKnowledgeProposalResponse {}
 message ListSimilarKnowledgeRequest {
   // proposal_id is the pending proposal to find similar entries for.
   string proposal_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ListSimilarKnowledgeResponse carries up to 5 existing Nodes nearest the
@@ -1695,7 +1834,10 @@ message Campaign {
 
 // GetActiveCampaignRequest is the (empty) request for GetActiveCampaign; the
 // active campaign is resolved server-side for the single operator.
-message GetActiveCampaignRequest {}
+message GetActiveCampaignRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // GetActiveCampaignResponse carries the resolved active campaign.
 message GetActiveCampaignResponse {
@@ -2215,7 +2357,10 @@ message CampaignGuest {
   bool has_signed_in = 7;
 }
 
-message ListCampaignAccessRequest {}
+message ListCampaignAccessRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 message ListCampaignAccessResponse {
   repeated CampaignGuest guests = 1;
@@ -2226,6 +2371,9 @@ message ListCampaignAccessResponse {
 message AddCampaignGuestRequest {
   string discord_user_id = 1 [(limit) = {max_len: 64}];
   repeated GuestRight rights = 2 [(limit) = {max_items: 16}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 message AddCampaignGuestResponse {
@@ -2235,6 +2383,9 @@ message AddCampaignGuestResponse {
 message UpdateCampaignGuestRequest {
   string user_id = 1 [(limit) = {max_len: 64}];
   repeated GuestRight rights = 2 [(limit) = {max_items: 16}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 message UpdateCampaignGuestResponse {
@@ -2243,6 +2394,9 @@ message UpdateCampaignGuestResponse {
 
 message RemoveCampaignGuestRequest {
   string user_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 message RemoveCampaignGuestResponse {}
@@ -2256,6 +2410,9 @@ message CreateCampaignInvitationRequest {
   int32 expires_in_days = 4;
   // discord_user_id optionally pins the link to one Discord User.
   string discord_user_id = 5 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 6 [(limit) = {max_len: 64}];
 }
 
 message CreateCampaignInvitationResponse {
@@ -2266,6 +2423,9 @@ message CreateCampaignInvitationResponse {
 
 message RevokeCampaignInvitationRequest {
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 message RevokeCampaignInvitationResponse {}
@@ -2309,7 +2469,10 @@ message Agent {
 
 // GetCampaignRosterRequest is the (empty) request for GetCampaignRoster; the
 // active campaign is resolved server-side for the single operator.
-message GetCampaignRosterRequest {}
+message GetCampaignRosterRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // GetCampaignRosterResponse carries the active campaign and its ordered roster.
 message GetCampaignRosterResponse {
@@ -2338,6 +2501,9 @@ message CreateAgentRequest {
     max_items: 16
     max_len: 64
   }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 7 [(limit) = {max_len: 64}];
 }
 
 // CreateAgentResponse carries the created Character NPC, including its
@@ -2367,6 +2533,9 @@ message UpdateAgentRequest {
     max_items: 16
     max_len: 64
   }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 8 [(limit) = {max_len: 64}];
 }
 
 // UpdateAgentResponse carries the updated agent.
@@ -2380,6 +2549,9 @@ message UpdateAgentResponse {
 message DeleteAgentRequest {
   // id is the agent to delete.
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteAgentResponse is the (empty) response for DeleteAgent.
@@ -2884,9 +3056,11 @@ service SessionService {
   // whose text matches the query, ranked by relevance (#120, ADR-0011 amendment).
   // It backs the Session screen's transcript search box and shares ONE query path
   // (storage.SearchTranscriptLines) with `/glyphoxa search` (AC4). The Campaign is
-  // resolved server-side — the active Voice Session's campaign when live, else the
-  // Active Campaign — never a client-supplied id, so it never crosses into another
-  // campaign's transcript (AC5). An empty/whitespace query is CodeInvalidArgument.
+  // the caller's Campaign Scope when the request names one (validated server-side
+  // against the Tenant and the guest pin, #692), else the active Voice Session's
+  // campaign when live, else the Active Campaign — so it never crosses into
+  // another Tenant's or a non-pinned campaign's transcript (AC5). An
+  // empty/whitespace query is CodeInvalidArgument.
   // It is a read (NO_SIDE_EFFECTS), so the CSRF check is exempt.
   rpc SearchTranscriptLines(SearchTranscriptLinesRequest) returns (SearchTranscriptLinesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -2898,7 +3072,7 @@ service SessionService {
   // degrading to the keyword Line search (the SearchTranscriptLines query path)
   // when none is, or when the embed fails; semantic=false lets the palette say so
   // honestly instead of silently changing meaning. The Campaign is resolved
-  // server-side exactly like SearchTranscriptLines — never a client-supplied id.
+  // exactly like SearchTranscriptLines — the validated Campaign Scope when named.
   // An empty/whitespace query is CodeInvalidArgument; no Active Campaign yields
   // an empty result (never-run state, not an error). It is a read
   // (NO_SIDE_EFFECTS), so the CSRF check is exempt.
@@ -2919,10 +3093,11 @@ service SessionService {
   // Active Campaign, newest-first (started_at DESC, id DESC), capped at a fixed
   // server limit (#270). It backs the Session screen's past-session picker: the
   // operator picks a prior session to replay its persisted transcript. The
-  // Campaign is resolved server-side exactly like SearchTranscriptLines (the live
-  // Voice Session's campaign when one runs, else the durable /glyphoxa use
-  // selection, else the most-recent fallback) — NEVER a client-supplied id, so it
-  // can never list another campaign's sessions. A never-run state yields an empty
+  // Campaign is resolved exactly like SearchTranscriptLines (the caller's Campaign
+  // Scope when named, validated against the Tenant and the guest pin, #692; else
+  // the live Voice Session's campaign when one runs, else the durable /glyphoxa
+  // use selection, else the most-recent fallback), so it can never list another
+  // Tenant's or a non-pinned campaign's sessions. A never-run state yields an empty
   // list, not an error. It is a read (NO_SIDE_EFFECTS), so the CSRF check is exempt.
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -3047,6 +3222,9 @@ message Highlight {
 message ListHighlightsRequest {
   // voice_session_id is the session to list Highlights for.
   string voice_session_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ListHighlightsResponse carries the session's Highlights, newest moment first.
@@ -3059,6 +3237,9 @@ message ListHighlightsResponse {
 message GetHighlightRequest {
   // id is the Highlight to load.
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // GetHighlightResponse carries the requested Highlight.
@@ -3071,6 +3252,9 @@ message GetHighlightResponse {
 message PromoteHighlightRequest {
   // id is the Highlight to promote (candidate -> promoted).
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // PromoteHighlightResponse carries the promoted Highlight.
@@ -3083,6 +3267,9 @@ message PromoteHighlightResponse {
 message DeleteHighlightRequest {
   // id is the Highlight to delete (row + clip).
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteHighlightResponse is empty; the delete cascades the clip through the seam.
@@ -3096,6 +3283,9 @@ message SetHighlightSoundRequest {
   // kind is "sting" (a short sound-effect sting), "music" (a composed
   // instrumental track), or "" (remove the sound — None).
   string kind = 2 [(limit) = {max_len: 32}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SetHighlightSoundResponse carries the updated Highlight: the recorded choice
@@ -3108,7 +3298,10 @@ message SetHighlightSoundResponse {
 
 // ListShareChannelsRequest is empty: the guild is the deployment's single Discord
 // guild and the Campaign is resolved server-side (ADR-0039).
-message ListShareChannelsRequest {}
+message ListShareChannelsRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // TextChannel is one Discord text channel the GM can post a Highlight file into
 // (#310): its snowflake id and display name.
@@ -3143,6 +3336,9 @@ message ShareHighlightRequest {
     // live Voice Session).
     bool voice_replay = 3;
   }
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // ShareHighlightResponse is empty: success is the delivery itself (a posted file or
@@ -3158,6 +3354,9 @@ message GenerateRecapRequest {
     max_items: 32
     max_len: 64
   }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // GenerateRecapResponse carries the regenerated recap prose, the recapped
@@ -3174,7 +3373,10 @@ message GenerateRecapResponse {
 
 // ListSessionsRequest is the (empty) request; the Active Campaign is resolved
 // server-side (single operator, ADR-0039) — the client never supplies a campaign id.
-message ListSessionsRequest {}
+message ListSessionsRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // ListSessionsResponse carries the campaign's past Voice Sessions newest-first
 // (started_at DESC, id DESC), capped by the server's fixed listSessionsLimit.
@@ -3211,6 +3413,9 @@ message TranscriptLineMatch {
 message SearchTranscriptLinesRequest {
   // query is the operator's raw keyword search over the transcript.
   string query = 1 [(limit) = {max_len: 512}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // SearchTranscriptLinesResponse carries the matching Lines in relevance rank order.
@@ -3225,6 +3430,9 @@ message SearchTranscriptsRequest {
   // query is the raw search text: semantic mode embeds it, the keyword degrade
   // path tsquery-sanitizes it.
   string query = 1 [(limit) = {max_len: 512}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // TranscriptSearchHit is one Campaign transcript search hit (#591): the snippet
@@ -3267,6 +3475,9 @@ message SearchTranscriptsResponse {
 message SearchHighlightsRequest {
   // query is the raw keyword search over promoted Highlights' excerpt + reason.
   string query = 1 [(limit) = {max_len: 512}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // HighlightSearchHit is one promoted-Highlight search hit (#591): enough to
@@ -3315,7 +3526,10 @@ message VoiceSession {
 
 // GetSessionRequest is the (empty) request; the active campaign and the
 // in-process session are resolved server-side for the single operator.
-message GetSessionRequest {}
+message GetSessionRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // GetSessionResponse carries the current session and whether voice is active.
 message GetSessionResponse {
@@ -3350,6 +3564,9 @@ message SetAgentMuteRequest {
   string agent_id = 1 [(limit) = {max_len: 64}];
   // muted turns the mute on (true) or off (false).
   bool muted = 2;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SetAgentMuteResponse carries the muted-Agent id set after the change.
@@ -3362,6 +3579,9 @@ message SetAgentMuteResponse {
 message SetAllMuteRequest {
   // muted turns every Agent's mute on (true) or off (false).
   bool muted = 1;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // SetAllMuteResponse carries the muted-Agent id set after the change.
@@ -3377,6 +3597,9 @@ message SetStandInRequest {
   string character_id = 1 [(limit) = {max_len: 64}];
   // active turns the Stand-in on (true) or off (false).
   bool active = 2;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SetStandInResponse carries the active Stand-in set after the change.
@@ -3394,6 +3617,9 @@ message StartSessionRequest {
   // stored Default Voice Channel; with neither set the start fails
   // CodeFailedPrecondition.
   string voice_channel_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ListSessionVoiceChannelsRequest is empty: the guild is the Tenant's linked
@@ -3418,7 +3644,10 @@ message StartSessionResponse {
 
 // StopSessionRequest is the (empty) request; the active session is resolved from
 // the in-process manager.
-message StopSessionRequest {}
+message StopSessionRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // StopSessionResponse carries the ended session.
 message StopSessionResponse {
@@ -3628,7 +3857,10 @@ message Character {
 
 // ListCharactersRequest is the (empty) request; the campaign is resolved
 // server-side (ADR-0039).
-message ListCharactersRequest {}
+message ListCharactersRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // ListCharactersResponse carries the active campaign's Player Characters.
 message ListCharactersResponse {
@@ -3648,6 +3880,9 @@ message CreateCharacterRequest {
   }];
   // discord_user_id must be a Discord snowflake (decimal digits only).
   string discord_user_id = 3 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // CreateCharacterResponse carries the created Player Character.
@@ -3669,6 +3904,9 @@ message UpdateCharacterRequest {
   }];
   // discord_user_id must be a Discord snowflake (decimal digits only).
   string discord_user_id = 4 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 5 [(limit) = {max_len: 64}];
 }
 
 // UpdateCharacterResponse carries the updated Player Character.
@@ -3679,6 +3917,9 @@ message UpdateCharacterResponse {
 // DeleteCharacterRequest addresses the Player Character to delete.
 message DeleteCharacterRequest {
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteCharacterResponse is empty.
@@ -3728,7 +3969,10 @@ message MyCharacter {
 
 // GetMyCharacterRequest is the (empty) request; the Character is resolved from
 // the caller and the Campaign the request acts in.
-message GetMyCharacterRequest {}
+message GetMyCharacterRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
 
 // GetMyCharacterResponse carries the caller's Character.
 message GetMyCharacterResponse {
@@ -3747,6 +3991,9 @@ message UpdateMyCharacterRequest {
   }];
   // profile replaces the Player Profile ("" clears it).
   string profile = 3 [(limit) = {max_len: 3072}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // UpdateMyCharacterResponse carries the saved Character.
@@ -3757,6 +4004,9 @@ message UpdateMyCharacterResponse {
 // SetMyStandInConsentRequest sets the caller's own Stand-in Consent.
 message SetMyStandInConsentRequest {
   bool consent = 1;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // SetMyStandInConsentResponse carries the Character after the change.
@@ -3767,6 +4017,9 @@ message SetMyStandInConsentResponse {
 // DeleteMyJournalEntryRequest addresses one of the caller's own Journal Entries.
 message DeleteMyJournalEntryRequest {
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteMyJournalEntryResponse is empty.
@@ -3781,6 +4034,9 @@ message SetCharacterStandInRequest {
   optional string voice = 2 [(limit) = {max_len: 128}];
   // consent is the new Stand-in Consent, when present.
   optional bool consent = 3;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
 }
 
 // SetCharacterStandInResponse carries the updated Character.
@@ -3794,6 +4050,9 @@ message SetCharacterProfileRequest {
   string id = 1 [(limit) = {max_len: 64}];
   // profile replaces the Player Profile ("" clears it).
   string profile = 2 [(limit) = {max_len: 3072}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SetCharacterProfileResponse carries the updated Character.
@@ -3807,6 +4066,9 @@ message SetCharacterNodeRequest {
   string id = 1 [(limit) = {max_len: 64}];
   // node_id is the entry to link; "" creates one for the Character.
   string node_id = 2 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SetCharacterNodeResponse carries the updated Character.
@@ -3817,6 +4079,9 @@ message SetCharacterNodeResponse {
 // ListCharacterJournalRequest addresses the Character whose journal to list.
 message ListCharacterJournalRequest {
   string character_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // ListCharacterJournalResponse carries the Character's Journal Entries, newest
@@ -3828,6 +4093,9 @@ message ListCharacterJournalResponse {
 // DeleteCharacterJournalEntryRequest addresses the Journal Entry to delete.
 message DeleteCharacterJournalEntryRequest {
   string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeleteCharacterJournalEntryResponse is empty.

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -57,6 +59,9 @@ type Policy struct {
 	// audit, when wired ([Policy.WithAudit]), records every state-changing
 	// request both adapters gate (ADR-0068).
 	audit *auditor
+	// limits, when wired ([Policy.WithLimits]), are the Rate Limits
+	// (ADR-0069, ratelimit.go).
+	limits *policyLimits
 }
 
 // NewPolicy builds the shared policy. tr may be nil only when every evaluation
@@ -87,7 +92,7 @@ func (p *Policy) WithAudit(sink audit.Sink, edge EdgeConfig) *Policy {
 		p.audit = nil
 		return p
 	}
-	p.audit = &auditor{sink: sink, edge: edge}
+	p.audit = &auditor{sink: sink, edge: edge, budget: p.allowDenialAudit}
 	return p
 }
 
@@ -153,6 +158,9 @@ type Check struct {
 	// Guest is what the mount/procedure requires of a Campaign Guest
 	// (ADR-0065). The zero value is GM-only: a guest is denied.
 	Guest GuestPosture
+	// Class is the Rate Limit Class (ADR-0069) the request draws from. Zero
+	// means write when CSRF is set, read otherwise.
+	Class limits.Class
 }
 
 // Denial classifies why the policy rejected a request. Adapters map it onto
@@ -180,6 +188,9 @@ const (
 	// Right the guest does not hold: CodePermissionDenied / 403. One denial
 	// for both, so the answer does not reveal which rights exist.
 	DenyGuest
+	// DenyRateLimited is a spent Rate Limit (ADR-0069): CodeResourceExhausted
+	// / 429, with [Verdict.RetryAfter]. Never audited.
+	DenyRateLimited
 )
 
 // Message is the user-facing rejection text, identical on both transports.
@@ -191,6 +202,8 @@ func (d Denial) Message() string {
 		return "sign-in check temporarily unavailable, retry"
 	case DenyGuest:
 		return "your access to this campaign does not include this"
+	case DenyRateLimited:
+		return "too many requests, slow down"
 	default:
 		return "please sign in"
 	}
@@ -209,6 +222,11 @@ type Verdict struct {
 	// is then the HOST Tenant.
 	Guest   GuestScope
 	IsGuest bool
+	// RetryAfter is set on [DenyRateLimited]: when a retry can pass.
+	RetryAfter time.Duration
+	// hostTenant is an admitted guest's host Tenant even when the check
+	// injects none ([TenantNone]): the guests' Rate Limit key.
+	hostTenant uuid.UUID
 }
 
 // Context injects the verdict's resolved operator ([WithUser]) and tenant
@@ -227,15 +245,21 @@ func (v Verdict) Context(ctx context.Context) context.Context {
 	return ctx
 }
 
-// Evaluate runs the full gate in the canonical order — session (who) → CSRF
-// (anti-forgery) → workspace (which Tenant, and as whom) → guest gate — and
-// returns the verdict. It is the ONLY decision path: the Connect interceptor
+// Evaluate runs the full gate in the canonical order — session (who) → the
+// actor's Rate Limits (ADR-0069, ratelimit.go) → CSRF (anti-forgery) →
+// workspace (which Tenant, and as whom) → guest gate → an admitted guest's
+// host-Tenant Rate Limits — and returns the verdict. It is the ONLY decision path: the Connect interceptor
 // and the plain-mount guard both call it per request, so a check cannot exist
 // on one transport and not the other (the #408 drift class).
 func (p *Policy) Evaluate(ctx context.Context, in Input, c Check) Verdict {
 	u, hasUser, deny := p.evaluateSession(ctx, in.SessionToken, c.Public)
 	if deny != DenyNone {
 		return Verdict{Deny: deny}
+	}
+	// The actor's Rate Limits come before every check that could deny and be
+	// audited, so a refused flood costs no Audit Trail rows (ADR-0069).
+	if v, limited := p.limitActor(u, hasUser, c); limited {
+		return v
 	}
 	// CSRF applies regardless of authentication state: a public state-changing
 	// procedure still needs the double-submit pair.
@@ -245,7 +269,7 @@ func (p *Policy) Evaluate(ctx context.Context, in Input, c Check) Verdict {
 		return Verdict{Deny: deny, User: u, HasUser: hasUser}
 	}
 	if p.workspaces != nil && hasUser {
-		return p.evaluateWorkspace(ctx, u, in.SessionToken, c)
+		return p.limitGuests(p.evaluateWorkspace(ctx, u, in.SessionToken, c), c)
 	}
 	tenant, hasTenant, deny := p.evaluateTenant(ctx, u, hasUser, c.Tenant)
 	if deny != DenyNone {
@@ -290,7 +314,7 @@ func (p *Policy) evaluateWorkspace(ctx context.Context, u storage.User, token st
 			return Verdict{Deny: DenyGuest, User: u, HasUser: true, Guest: scope, IsGuest: true,
 				Tenant: w.TenantID, HasTenant: true}
 		}
-		v.Guest, v.IsGuest = scope, true
+		v.Guest, v.IsGuest, v.hostTenant = scope, true, w.TenantID
 	}
 	if c.Tenant != TenantNone {
 		v.Tenant, v.HasTenant = w.TenantID, true

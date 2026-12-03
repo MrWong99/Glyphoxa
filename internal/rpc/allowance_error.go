@@ -57,6 +57,11 @@ const (
 	reasonStandInNoEntry       = "standin_no_entry"
 	reasonStandInNameCollision = "standin_name_collision"
 	reasonStandInNoticeFailed  = "standin_notice_failed"
+
+	// reasonCampaignArchived refuses a request whose explicit Campaign Scope
+	// names an archived Campaign (#692, active_campaign.go). The web matches
+	// on it: do not reword.
+	reasonCampaignArchived = "campaign_archived"
 )
 
 // reasonErr builds a refusal that carries reason in [errorReasonHeader] next

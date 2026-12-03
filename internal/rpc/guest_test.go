@@ -735,6 +735,29 @@ func TestGuest_SessionSurfacesArePinned(t *testing.T) {
 	if err != nil || len(resp.Msg.GetLines()) != 0 || store.searchCalls != before {
 		t.Errorf("guest without transcripts.read: %d lines, %d extra store reads, err %v; want none", len(resp.Msg.GetLines()), store.searchCalls-before, err)
 	}
+
+	// A guest naming another Campaign of the host Tenant as the Campaign Scope
+	// (#692) gets the never-run state, and that Campaign is never loaded.
+	foreign := auth.WithCampaignScope(ctx, auth.NewCampaignScope(w.otherCampaign.ID))
+	listBefore, searchBefore := store.listSessionCall, store.searchCalls
+	listed, err := srv.ListSessions(foreign, connect.NewRequest(&managementv1.ListSessionsRequest{}))
+	if err != nil || len(listed.Msg.GetSessions()) != 0 || store.listSessionCall != listBefore {
+		t.Errorf("guest + foreign scope ListSessions: %d sessions, %d store lists, err %v; want empty",
+			len(listed.Msg.GetSessions()), store.listSessionCall-listBefore, err)
+	}
+	searched, err := srv.SearchTranscriptLines(foreign, connect.NewRequest(&managementv1.SearchTranscriptLinesRequest{Query: "dragon"}))
+	if err != nil || len(searched.Msg.GetLines()) != 0 || store.searchCalls != searchBefore {
+		t.Errorf("guest + foreign scope search: %d lines, %d store reads, err %v; want empty",
+			len(searched.Msg.GetLines()), store.searchCalls-searchBefore, err)
+	}
+	if _, ok, err := srv.ResolveActiveCampaign(foreign); ok || err != nil {
+		t.Errorf("guest + foreign scope ResolveActiveCampaign = ok %v, err %v; want not found", ok, err)
+	}
+	for _, asked := range store.asked {
+		if asked == w.otherCampaign.ID {
+			t.Errorf("the resolution loaded the foreign campaign %s for a guest", asked)
+		}
+	}
 }
 
 // TestGuest_HighlightsPromotedOnlyAndCampaignScoped: a guest never sees a
