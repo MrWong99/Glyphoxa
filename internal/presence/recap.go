@@ -200,10 +200,15 @@ func handleRecap(ctx context.Context, ic *Interaction, store RecapStore, voice V
 		// through by a race) — not a failure, so no ERROR log, just a plain reason.
 		return ic.ReplyEphemeral("That session has no transcript to recap.")
 	case errors.Is(err, billing.ErrAllowanceExhausted):
-		// The Tenant's monthly plan allowance is spent (#658): a recap is a paid
-		// call, refused before the provider was reached. A policy refusal, not a
-		// failure — a plain sentence, no ERROR log.
-		return ic.ReplyEphemeral("This month's included usage is used up, so I can't write a recap right now. It resets next month.")
+		// The Tenant's monthly plan allowance, or the deployment's Platform Spend
+		// Ceiling (#685), is spent (#658): a recap is a paid call, refused before
+		// the provider was reached. A policy refusal, not a failure — a plain
+		// sentence, no ERROR log.
+		return ic.ReplyEphemeral("The usage budget is used up, so I can't write a recap right now. It resets next month.")
+	case errors.Is(err, billing.ErrPaidCallsBusy):
+		// The Tenant already has its maximum of paid calls in flight (#685):
+		// retryable in a moment, not a failure.
+		return ic.ReplyEphemeral("Another AI request is still running. Try again in a moment.")
 	case errors.Is(err, context.DeadlineExceeded):
 		// The recapOpTimeout fired: a slow/stuck LLM. Friendly, no raw error, no ERROR
 		// log (an expected slow-path, not a bug).

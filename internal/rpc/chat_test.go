@@ -19,9 +19,12 @@ import (
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/billing/billingtest"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/planchat"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -572,4 +575,87 @@ func TestPlanningExchange_Guards(t *testing.T) {
 			t.Errorf("%s message = %v, want InvalidArgument", name, err)
 		}
 	}
+}
+
+// guestInjector acts as a Campaign Guest of campaignID on every stream.
+type guestInjector struct {
+	tenantInjector
+	campaignID uuid.UUID
+	user       storage.User
+}
+
+func (i guestInjector) as(ctx context.Context) context.Context {
+	return auth.WithGuest(auth.WithTenant(auth.WithUser(ctx, i.user), i.tenantID), auth.GuestScope{
+		CampaignID: i.campaignID, Rights: auth.NewRightSet(auth.RightPlanningUse, auth.RightTranscriptsRead),
+	})
+}
+
+func (i guestInjector) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		return next(i.as(ctx), req)
+	}
+}
+
+func (i guestInjector) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		return next(i.as(ctx), conn)
+	}
+}
+
+// heldSeamEngine opens one paid call per exchange on a real seam and leaves it
+// open, as a long planning stream would.
+type heldSeamEngine struct{ seam *billing.OffSession }
+
+func (e heldSeamEngine) Exchange(ctx context.Context, tenantID uuid.UUID, _ storage.Campaign, _ uuid.UUID, _ string, _ planchat.Events) (planchat.Result, error) {
+	if _, err := e.seam.Begin(ctx, tenantID, nil); err != nil {
+		return planchat.Result{}, err
+	}
+	return planchat.Result{}, nil
+}
+
+// A Campaign Guest's planning exchanges hold at most the guest share of the
+// Tenant's paid slots (#685): the second concurrent one is busy, retryable.
+func TestPlanningExchange_GuestHoldsGuestShare(t *testing.T) {
+	t.Parallel()
+	store := newFakeChatStore(uuid.New())
+	c := store.addCampaign()
+	included := 100.0
+	seam := billing.NewOffSession(&billingtest.Usage{}, fixedState{spend.AllowanceState{IncludedUSD: &included}}, nil)
+	server := rpc.NewChatServer(store, nil)
+	server.SetEngine(heldSeamEngine{seam})
+	mux := http.NewServeMux()
+	mux.Handle(server.Handler(connect.WithInterceptors(guestInjector{tenantInjector{store.tenantID}, c.ID, storage.User{ID: uuid.New(), Name: "Guest"}})))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := managementv1connect.NewChatServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
+
+	thread, err := client.CreatePlanningThread(context.Background(),
+		connect.NewRequest(&managementv1.CreatePlanningThreadRequest{CampaignId: c.ID.String()}))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	exchange := func() error {
+		stream, err := client.PlanningExchange(context.Background(), connect.NewRequest(&managementv1.PlanningExchangeRequest{
+			CampaignId: c.ID.String(), ThreadId: thread.Msg.GetThread().GetId(), Message: "hi",
+		}))
+		if err != nil {
+			return err
+		}
+		_, err = receiveAll(t, stream)
+		return err
+	}
+	if err := exchange(); err != nil {
+		t.Fatalf("first guest exchange: %v", err)
+	}
+	err = exchange()
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Meta().Get("Glyphoxa-Error-Reason") != "paid_calls_busy" {
+		t.Fatalf("second guest exchange = %v, want the paid_calls_busy refusal", err)
+	}
+}
+
+type fixedState struct{ state spend.AllowanceState }
+
+func (f fixedState) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
+	return f.state, nil
 }

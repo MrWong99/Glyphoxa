@@ -42,6 +42,12 @@ export const en = {
   // refusal; keep the two saying the same things (i18n.test.tsx checks).
   "common.errAllowance":
     "This month's included usage is used up. AI generation is paused until it resets at the start of next month.",
+  // The deployment-wide Platform Spend Ceiling (#685): the operator's monthly
+  // budget for the provider keys every included plan rides on is spent.
+  "common.errPlatformBudget":
+    "This server's AI budget for the month is used up. AI generation is paused until it resets at the start of next month.",
+  // Too many AI requests of this account are still running (#685): retryable.
+  "common.errPaidCallsBusy": "Another AI request is still running. Try again in a moment.",
   // A Field Cap refusal (ADR-0069): one request field is longer, or one list
   // longer, than the server accepts.
   "common.errFieldTooLong": "One of these texts is too long. Shorten it and try again.",
@@ -76,6 +82,9 @@ export const de: Record<keyof typeof en, string> = {
   "common.saved": "Gespeichert",
   "common.errAllowance":
     "Das inklusive Kontingent für diesen Monat ist aufgebraucht. KI-Generierung pausiert, bis es zu Anfang des nächsten Monats zurückgesetzt wird.",
+  "common.errPlatformBudget":
+    "Das KI-Budget dieses Servers für diesen Monat ist aufgebraucht. KI-Generierung pausiert, bis es zu Anfang des nächsten Monats zurückgesetzt wird.",
+  "common.errPaidCallsBusy": "Eine andere KI-Anfrage läuft noch. Versuch es gleich noch einmal.",
   "common.errFieldTooLong": "Einer dieser Texte ist zu lang. Kürze ihn und versuche es erneut.",
   "common.errTooManyItems": "Eine dieser Listen hat zu viele Einträge. Entferne einige und versuche es erneut.",
 };

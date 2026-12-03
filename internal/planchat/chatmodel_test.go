@@ -352,3 +352,23 @@ func TestNewEngine_DefaultFactoryBuildsTheChosenProvider(t *testing.T) {
 		t.Errorf("err = %v, want the Anthropic adapter's missing-key refusal", err)
 	}
 }
+
+// An exchange refused AFTER its metered call opened (here: an unpriced chat
+// choice on the Platform Key) closes that call (#685): it must not hold one
+// of the Tenant's in-flight slots and a reservation until it goes stale.
+func TestExchange_RefusedAfterBeginLeavesNothingInFlight(t *testing.T) {
+	st := newFakeStore(uuid.New())
+	st.tenant[storage.ComponentChatLLM] = storage.ProviderConfig{Provider: "anthropic", Model: "claude-not-priced-9", CredentialsLast4: "env"}
+	st.tenant[storage.ComponentLLM] = storage.ProviderConfig{Provider: "anthropic", CredentialsLast4: "env"}
+	eng, _ := chatEngine(st, nil, oneReply(), withAllowance(roomyAllowance{}))
+	tenantID := uuid.New()
+
+	var ev collectEvents
+	_, err := eng.Exchange(context.Background(), tenantID, storage.Campaign{ID: st.butler.CampaignID}, st.thread.ID, "Plan it", &ev)
+	if !errors.Is(err, ErrUnpricedOnPlatformKey) {
+		t.Fatalf("err = %v, want ErrUnpricedOnPlatformKey", err)
+	}
+	if n := eng.metering.InFlight(tenantID); n != 0 {
+		t.Fatalf("open paid calls after a refused exchange = %d, want 0", n)
+	}
+}

@@ -31,7 +31,8 @@ function standard(scripts: Script[] = []) {
   });
 }
 
-const composer = () => screen.getByRole("textbox", { name: /message to the butler/i }) as HTMLTextAreaElement;
+const composer = () =>
+  screen.getByRole("textbox", { name: /message to the butler|nachricht an den butler/i }) as HTMLTextAreaElement;
 
 function type(text: string) {
   fireEvent.change(composer(), { target: { value: text } });
@@ -541,6 +542,38 @@ describe("PlanningPanel exchange", () => {
     expect(within(alert).queryByRole("button", { name: "Open Setup" })).not.toBeInTheDocument();
     await waitFor(() => expect(composer().value).toBe("Where should the session open?"));
     expect(userBubbles("Where should the session open?")).toHaveLength(0);
+  });
+
+  it("says the server's busy and ceiling refusals in the GM's language (#685)", async () => {
+    localStorage.setItem("gx-lang", "de");
+    try {
+      const chat = standard([
+        { refuse: new ConnectError("SERVER ENGLISH", Code.ResourceExhausted, { "Glyphoxa-Error-Reason": "paid_calls_busy" }) },
+        {
+          refuse: new ConnectError("SERVER ENGLISH", Code.ResourceExhausted, {
+            "Glyphoxa-Error-Reason": "platform_budget_exhausted",
+          }),
+        },
+      ]);
+      renderPanel(chat);
+      await screen.findByText(/the keeper is a smuggler/);
+      type("Wo beginnt die Sitzung?");
+      pressEnter();
+      let alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Eine andere KI-Anfrage läuft noch.");
+      expect(alert).not.toHaveTextContent("SERVER ENGLISH");
+      // Busy is retryable: the same words go again.
+      fireEvent.click(within(alert).getByRole("button", { name: "Erneut versuchen" }));
+
+      await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Das KI-Budget dieses Servers"));
+      alert = screen.getByRole("alert");
+      expect(alert).not.toHaveTextContent("SERVER ENGLISH");
+      // The ceiling is the month's: no retry, and the words come back.
+      expect(within(alert).queryByRole("button", { name: "Erneut versuchen" })).not.toBeInTheDocument();
+      await waitFor(() => expect(composer().value).toBe("Wo beginnt die Sitzung?"));
+    } finally {
+      localStorage.clear();
+    }
   });
 
   it("a provider's own rate limit is not reported as a spent allowance", async () => {
