@@ -391,3 +391,39 @@ func TestGuardedMount_ClassReachesTheBucket(t *testing.T) {
 		}
 	}
 }
+
+// Behind an appending proxy the key is the LAST X-Forwarded-For hop (the one
+// the proxy wrote), on the LAST header line: a client rotating a forged first
+// hop, or sending its own earlier header line, stays in one bucket.
+func TestGuardIP_LastForwardedHopIsTheKey(t *testing.T) {
+	t.Parallel()
+	r := limits.Rate{PerMinute: 6, Burst: 2}
+	h := ipPolicy(roomy(), auth.EdgeConfig{}).GuardIP(okHandler(), r, nil)
+	for i, forged := range []string{"198.51.100.1", "198.51.100.2"} {
+		if rec := serveFrom(h, "10.42.0.2:5000", forged+", 203.0.113.9"); rec.Code != http.StatusOK {
+			t.Fatalf("call %d = %d", i+1, rec.Code)
+		}
+	}
+	if rec := serveFrom(h, "10.42.0.2:5000", "198.51.100.3, 203.0.113.9"); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("third call from one client with a rotated first hop = %d, want 429", rec.Code)
+	}
+
+	h = ipPolicy(roomy(), auth.EdgeConfig{}).GuardIP(okHandler(), r, nil)
+	send := func(forged string) int {
+		req := httptest.NewRequest(http.MethodGet, "/x", nil)
+		req.RemoteAddr = "10.42.0.2:5000"
+		req.Header.Add("X-Forwarded-For", forged)
+		req.Header.Add("X-Forwarded-For", "203.0.113.9")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i, forged := range []string{"198.51.100.1", "198.51.100.2"} {
+		if c := send(forged); c != http.StatusOK {
+			t.Fatalf("two-line call %d = %d", i+1, c)
+		}
+	}
+	if c := send("198.51.100.3"); c != http.StatusTooManyRequests {
+		t.Fatalf("third two-line call from one client = %d, want 429", c)
+	}
+}
