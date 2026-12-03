@@ -85,11 +85,15 @@ live tier):
 
 ```sh
 GX_LLMBENCH_SCRIPTS=stimmen-am-tisch GX_LLMBENCH_REPEAT=3 GX_LLMBENCH_CANDIDATES=<prod arm> \
-  go test -tags "bench live" -run TestLLMBench_Live ./pkg/voice/llmbench/
+  GX_LLMBENCH_OUT=/tmp/llmbench-table-talk \
+  go test -tags "bench live" -run '^TestLLMBench_Live$' -count=1 -v ./pkg/voice/llmbench/
 ```
 
-Pass = the **heard** column at 100% over all 12 turns, and
-`summary.spoken_findings.speaker_labels == 0` in the candidate's JSON.
+`-v` prints the table, `GX_LLMBENCH_OUT` keeps the JSON (without it the
+reports land in a temp dir that is deleted), `-count=1` stops a cached pass.
+Pass = the **heard** column at 100% over all 12 turns (a failed or silent turn
+fails its check), and `summary.spoken_findings.speaker_labels == 0` in the
+candidate's JSON.
 
 ## Running it
 
