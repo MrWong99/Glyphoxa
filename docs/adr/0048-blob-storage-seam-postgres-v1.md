@@ -20,3 +20,5 @@ No blob/object storage exists today — Postgres holds text and vectors, and the
 ## Relationship to other ADRs
 
 ADR-0034 (deployment shapes the backend must serve), ADR-0039 (web/voice Mode split that rules filesystem out), ADR-0051 (retention/deletion semantics for Epic 8 blobs), ADR-0011 (deferred audio extracts become a future consumer).
+
+*Amended by ADR-0069 (2026-12-02, #685; decided here, lands with slice S3): `Put` enforces the per-Tenant Plan Limit `max_blob_bytes` in one transaction under the tenant row lock, wired in both the web and the voice-worker process, and can return a limit error. The operator CLI paths (seed, export) stay unlimited.*

@@ -119,7 +119,8 @@ unconditional since 2026-11-20: the unshipped Ensemble Turn implementation, the
 one path that ended a clean turn with none and a barged Reaction with two, was
 removed (ADR-0025). Residual: a sentence synthesized to zero
 audio chunks without an error is never signalled and pairs with the next
-sentence's `FirstAudio`.
+sentence's `FirstAudio`. *(Superseded by the 2026-12-02 note below: the
+zero-chunk case is signalled since #690; a narrower residual remains.)*
 
 **Amendment (2026-11-28, #527, ADR-0066 — a third Line Kind, `standin`).** A
 line spoken by a Stand-in is persisted with kind `standin` beside `user` and
@@ -134,3 +135,16 @@ lines by the Session Journal job, never recorded as an Agent's participation,
 and (at the chunk grain, by the mark in ADR-0011's amendment) never recalled as
 the Character's memory. Search and replay treat it like an Agent line. Bundles
 carry the kind verbatim (ADR-0053, format v4).
+
+**Note (2026-12-02, #690 — zero-chunk sentences are signalled; residual
+narrowed).** A synthesis that ends cleanly under a live turn ctx without
+producing one audio chunk is now a signalled failure: the wire tee hands the
+TTS stage a terminal `tts.ErrNoAudio`, which publishes `TTSStreamFailed` after
+the sentence's `TTSInvoked` and before the next one's, so the Relay and the
+Transcript Chunker retract it instead of pairing it with the next sentence's
+`FirstAudio`; the turn ends `tts_error`. This holds for an ordinary sentence and
+for a held look-ahead sentence (mid or tail). The remaining residual is
+narrower: a held look-ahead sentence whose audio chunks the pump consumed but
+never put on the wire (a playback/codec failure on the `wire/playback.go` drain
+paths) gets neither `FirstAudio` nor `TTSStreamFailed` and still pairs with the
+next sentence's `FirstAudio`. That pump-side failure signal is a follow-up.

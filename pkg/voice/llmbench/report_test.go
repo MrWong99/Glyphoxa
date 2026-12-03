@@ -43,7 +43,8 @@ func sampleTurns() []TurnResult {
 			FirstDeltaMS: -1, FirstSentenceMS: 600, EndMS: 700, Rounds: 1, ToolsOK: false,
 			ToolCalls: []ToolCall{{Name: "kg_query", SchemaValid: false, SchemaError: "x"}}, Expect: []string{"remember_knowledge"},
 			InputTokens: 1000, OutputTokens: 100, CostUSD: 0.003,
-			SpokenFindings: Findings{GenderSlip: 1}, Malformed: map[string]int{"text_leak": 2}},
+			SpokenFindings: Findings{GenderSlip: 1}, Malformed: map[string]int{"text_leak": 2},
+			ReplyMarks: ReplyMarks{AnswerRounds: 2, True: 1, Absent: 1, UnmarkedFollowUps: 1}},
 		{Script: "s", Index: 3, Speaker: "Brak", User: "Hm", Reply: "Hm... einen Moment, ich habe gerade den Faden verloren.", Tags: []string{TagSmallTalk},
 			FirstDeltaMS: -1, FirstSentenceMS: -1, EndMS: 900, ToolsOK: true, Fallback: true, Error: "boom"},
 	}
@@ -82,6 +83,9 @@ func TestSummarize(t *testing.T) {
 	}
 	if s.PreToolTurns != 1 || s.Silent != 1 {
 		t.Errorf("PreToolTurns/Silent = %d/%d, want 1/1", s.PreToolTurns, s.Silent)
+	}
+	if want := (ReplyMarks{AnswerRounds: 2, True: 1, Absent: 1, UnmarkedFollowUps: 1}); s.ReplyMarks != want {
+		t.Errorf("ReplyMarks = %+v, want %+v", s.ReplyMarks, want)
 	}
 	if s.InputTokens != 4000 || s.OutputTokens != 300 || s.Rounds != 5 {
 		t.Errorf("tokens/rounds = %d/%d/%d", s.InputTokens, s.OutputTokens, s.Rounds)
@@ -340,5 +344,34 @@ func TestReplyDump_EachFlagNamesItsOwnCounter(t *testing.T) {
 		if !strings.Contains(dump, want) {
 			t.Errorf("dump lacks %q:\n%s", want, dump)
 		}
+	}
+}
+
+// TestMarkdownTable_ReplyMarksColumn pins the #687 column: appended LAST to
+// the behaviour table, so every existing column keeps its index.
+func TestMarkdownTable_ReplyMarksColumn(t *testing.T) {
+	r := CandidateReport{Candidate: CandidateInfo{Name: "arm"}, Summary: Summary{
+		ReplyMarks: ReplyMarks{AnswerRounds: 3, True: 1, False: 0, Absent: 2, UnmarkedFollowUps: 2},
+	}}
+	behaviour := tables(MarkdownTable([]CandidateReport{r}))[1]
+	header := strings.Split(strings.Trim(behaviour[0], "|"), "|")
+	row := strings.Split(strings.Trim(behaviour[2], "|"), "|")
+	if got := strings.TrimSpace(header[len(header)-1]); got != "reply marks true/false/absent (unmarked follow-ups)" {
+		t.Errorf("last header = %q", got)
+	}
+	if got := strings.TrimSpace(row[len(row)-1]); got != "1/0/2 (2)" {
+		t.Errorf("last cell = %q, want 1/0/2 (2)", got)
+	}
+}
+
+// TestReplyDump_NotesTheReplyMark: a turn with an answer round gets one note
+// with its marks; a turn without gets none.
+func TestReplyDump_NotesTheReplyMark(t *testing.T) {
+	dump := ReplyDump(sampleReport())
+	if want := "reply mark: 1 true, 0 false, 1 absent; 1 unmarked follow-up(s)"; !strings.Contains(dump, want) {
+		t.Errorf("dump lacks %q:\n%s", want, dump)
+	}
+	if n := strings.Count(dump, "reply mark:"); n != 1 {
+		t.Errorf("dump has %d reply-mark notes, want 1 (only the turn with answer rounds)", n)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 )
 
 // fakeRecaller is a scripted [agent.MemoryRecaller]: it records the args it was
@@ -43,7 +44,7 @@ func TestSystemPrompt_NilMemory_ByteIdenticalToToday(t *testing.T) {
 		// Memory deliberately nil: today's behavior exactly.
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Hello, innkeeper."))
+	speak(t, r, routed("bart", "Hello, innkeeper."))
 
 	sys := prov.lastRequest(t).Messages[0]
 	if sys.Role != llm.RoleSystem {
@@ -73,7 +74,7 @@ func TestVolatileTail_Memory_LabeledSections(t *testing.T) {
 		Memory:      rec,
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Do you remember the ruby dagger?"))
+	speak(t, r, routed("bart", "Do you remember the ruby dagger?"))
 
 	if rec.calls != 1 {
 		t.Fatalf("recaller called %d times, want 1", rec.calls)
@@ -127,7 +128,7 @@ func TestSystemPrompt_Memory_OmitsEmptyHalves(t *testing.T) {
 		Memory:      rec,
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Who came in last night?"))
+	speak(t, r, routed("bart", "Who came in last night?"))
 
 	tail := volatileTail(t, prov.lastRequest(t).Messages)
 	if !strings.Contains(tail, "I served him ale last night.") {
@@ -157,7 +158,8 @@ func TestRecall_RunsOutsideHistoryLock(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		r.Reply()(t.Context(), routed("bart", "Hello."))
+		// Inline, not speak: t.Fatalf is illegal off the test goroutine.
+		_ = r.ReplyStream()(t.Context(), routed("bart", "Hello."), func(orchestrator.Reply) error { return nil })
 		close(done)
 	}()
 	select {

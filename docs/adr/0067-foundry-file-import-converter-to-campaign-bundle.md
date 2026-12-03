@@ -180,3 +180,5 @@ checker that polls the context, not `json.Valid`.
   the state at merge.
 - There is no `GOMEMLIMIT` on the web pod; nothing backstops a missed memory
   path except the pod limit.
+
+*Amended by ADR-0069 (2026-12-02, #685; decided here, lands with slice S3): the Campaign Bundle a Foundry file converts to is imported through the same path, so the Field Caps, History structural caps and Plan Limits of ADR-0053 (as amended) apply before anything is written.*

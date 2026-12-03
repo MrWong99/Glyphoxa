@@ -63,8 +63,9 @@ const (
 )
 
 // mediaWatchdog watches one connect-and-serve cycle's inbound media path. Its
-// goroutine is bound to cycleCtx like every other per-cycle worker; now/ticks
-// are the injected test seams (the idleclose discipline).
+// goroutine is bound to cycleCtx like every other per-cycle worker. run reads
+// time.Now and its own ticker directly: the run tests drive it in a synctest
+// bubble, and check takes now as an argument for the by-hand tests.
 type mediaWatchdog struct {
 	// liveness snapshots the Session's transport counters; ok=false (no
 	// transport monitor: fakes, or a client built without TransportOption)
@@ -81,9 +82,6 @@ type mediaWatchdog struct {
 	guild   string
 	// window <= 0 disables the stall verdict; the liveness log still runs.
 	window time.Duration
-
-	now   func() time.Time
-	ticks <-chan time.Time
 
 	lastPackets uint64
 	lastMove    time.Time // when the packet counter last moved (start until then)
@@ -122,7 +120,6 @@ func newMediaWatchdog(liveness func() (gxvoice.MediaLiveness, bool), cancel cont
 		log:      log,
 		guild:    guild,
 		window:   window,
-		now:      time.Now,
 	}
 }
 
@@ -130,22 +127,18 @@ func newMediaWatchdog(liveness func() (gxvoice.MediaLiveness, bool), cancel cont
 // after cancelling the cycle there is nothing left to watch, and the next
 // cycle starts a fresh watchdog.
 func (w *mediaWatchdog) run(ctx context.Context) {
-	start := w.now()
+	start := time.Now()
 	w.lastMove = start
 	w.lastAnyMove = start
 	w.lastLog = start
-	ticks := w.ticks
-	if ticks == nil {
-		t := time.NewTicker(mediaWatchTick)
-		defer t.Stop()
-		ticks = t.C
-	}
+	t := time.NewTicker(mediaWatchTick)
+	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticks:
-			w.check(w.now())
+		case <-t.C:
+			w.check(time.Now())
 			if w.fired {
 				return
 			}

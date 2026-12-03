@@ -38,14 +38,14 @@ const (
 	// personaMaxTokens bounds a persona draft — a Persona is a few hundred words
 	// of markdown, not an essay.
 	personaMaxTokens = 1024
-	// knowledgeMaxTokens bounds a knowledge draft's JSON: up to maxDraftNodes
+	// knowledgeMaxTokens bounds a knowledge draft's JSON: up to MaxDraftNodes
 	// entries with a few sentences of body each.
 	knowledgeMaxTokens = 3072
-	// maxDraftNodes caps how many entries one draft may hold; the LLM is told the
+	// MaxDraftNodes caps how many entries one draft may hold; the LLM is told the
 	// cap and any excess is truncated defensively (with its incident edges).
-	maxDraftNodes = 12
-	// maxDraftEdges caps a draft's edge list after validation.
-	maxDraftEdges = 24
+	MaxDraftNodes = 12
+	// MaxDraftEdges caps a draft's edge list after validation.
+	MaxDraftEdges = 24
 	// maxContextNames caps how many existing entry names season the knowledge
 	// prompt (duplicate avoidance) so a huge wiki never blows the prompt budget.
 	maxContextNames = 80

@@ -308,7 +308,8 @@ type TTSInvoked struct {
 func (TTSInvoked) EventName() string { return "tts.invoked" }
 
 // TTSStreamFailed marks a sentence that failed: its synthesis never started (a
-// start-error) or its stream terminated ABNORMALLY mid-delivery (#436) — its
+// start-error), its stream terminated ABNORMALLY mid-delivery (#436), or it
+// ended without producing any audio chunk (tts.ErrNoAudio, #690) — its
 // [TTSInvoked] fired, possibly its FirstAudio too, but the room heard at most a
 // fragment. It always refers to the turn's most recently announced sentence: it
 // is published after that sentence's TTSInvoked and before the next one's (by

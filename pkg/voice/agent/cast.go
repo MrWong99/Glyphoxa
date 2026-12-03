@@ -89,17 +89,3 @@ func (c *Cast) ReplyStream() orchestrator.StreamReplyFunc {
 		return r.ReplyStream()(ctx, e, dispatch)
 	}
 }
-
-// Reply returns the batch [orchestrator.ReplyFunc] twin of [Cast.ReplyStream]: it
-// delegates the route to the addressed Replier's batch turn, or returns nil for an
-// unknown Agent. Provided for symmetry with [Replier.Reply]; production wires the
-// streaming path.
-func (c *Cast) Reply() orchestrator.ReplyFunc {
-	return func(ctx context.Context, e voiceevent.AddressRouted) []orchestrator.Reply {
-		r := c.lookup(e.Target.AgentID)
-		if r == nil {
-			return nil // no Agent answers for this route
-		}
-		return r.Reply()(ctx, e)
-	}
-}

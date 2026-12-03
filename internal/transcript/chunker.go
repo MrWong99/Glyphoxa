@@ -325,9 +325,11 @@ func (c *Chunker) recordSpeaker(oc *openChunk, speakerID string) {
 // dispatch arrives is NOT presumed lost (#690): it stays queued and its own
 // FirstAudio pops it head-first. A sentence that did fail leaves via
 // TTSStreamFailed, which is always published after that sentence's TTSInvoked and
-// before the next one's (abortSentence). Residual, shared with the relay: a
-// sentence synthesized to ZERO chunks (no audio, no error) is never signalled and
-// would be paired with the next sentence's FirstAudio.
+// before the next one's (abortSentence). Residual, shared with the relay: a held
+// look-ahead sentence whose audio the pump consumed but never put on the wire
+// (playback/codec failure, wire/playback.go drain paths) gets neither FirstAudio
+// nor TTSStreamFailed; it would be paired with the next sentence's FirstAudio. A
+// zero-chunk synthesis is signalled since #690 (tts.ErrNoAudio).
 func (c *Chunker) bufferAgentSentence(sid string, ev voiceevent.TTSInvoked) {
 	t := c.proj.Turn(sid, ev.TurnID)
 	if t.ended {

@@ -36,7 +36,7 @@ func TestSystemPrompt_SpeakerRoster_Section(t *testing.T) {
 		FellowNPCs:       []string{"Mehra", "Gebroner"},
 	})
 
-	r.Reply()(t.Context(), routedFrom("npc-lukas", "111", "wie geht es dir?"))
+	speak(t, r, routedFrom("npc-lukas", "111", "wie geht es dir?"))
 
 	sys := prov.lastRequest(t).Messages[0].Text
 	for _, want := range []string{
@@ -85,7 +85,7 @@ func TestSystemPrompt_NoRoster_OmitsRosterKeepsOutputRule(t *testing.T) {
 		// PlayerCharacters / FellowNPCs deliberately unset.
 	})
 
-	r.Reply()(t.Context(), routedFrom("bart", "111", "Hello, innkeeper."))
+	speak(t, r, routedFrom("bart", "111", "Hello, innkeeper."))
 
 	sys := prov.lastRequest(t).Messages[0].Text
 	if strings.Contains(sys, "## Who is speaking") {
@@ -118,7 +118,7 @@ func TestSystemPrompt_RosterWithoutSpeakerName_Absent(t *testing.T) {
 		// SpeakerName deliberately nil: no prefixes, so no section.
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Hello, innkeeper."))
+	speak(t, r, routed("bart", "Hello, innkeeper."))
 
 	sys := prov.lastRequest(t).Messages[0].Text
 	want := "You are Bart, the innkeeper.\n\n" + agent.SpokenOutputRuleWithMarkup + "\n\n" + sentinelMarkup
@@ -143,7 +143,7 @@ func TestSystemPrompt_SpeakerRoster_NPCNameCollision(t *testing.T) {
 		FellowNPCs:       []string{"Lukas", "Gebroner"},
 	})
 
-	r.Reply()(t.Context(), routedFrom("npc-mehra", "111", "Lukas hat dich gegrüßt."))
+	speak(t, r, routedFrom("npc-mehra", "111", "Lukas hat dich gegrüßt."))
 
 	req := prov.lastRequest(t)
 	sys := req.Messages[0].Text

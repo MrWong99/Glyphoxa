@@ -79,6 +79,9 @@ export const en = {
   "auth.landingCtaSignIn": "Sign in with Discord",
   "auth.landingCtaNoteOpen": "Free while in beta · sign in with the Discord account you play on",
   "auth.landingCtaNote": "Sign in with the Discord account you play on",
+  "auth.alphaContactLead": "Interested in testing the alpha?",
+  "auth.alphaContactCta": "Contact me",
+  "auth.alphaContactSubject": "Glyphoxa alpha",
   "auth.landingCtaHow": "See how it works",
 
   // Screenshots: real captures of a staged demo campaign. The caption is the
@@ -265,6 +268,9 @@ export const de: Record<keyof typeof en, string> = {
   "auth.landingCtaNoteOpen":
     "Kostenlos während der Beta · melde dich mit dem Discord-Account an, mit dem du spielst",
   "auth.landingCtaNote": "Melde dich mit dem Discord-Account an, mit dem du spielst",
+  "auth.alphaContactLead": "Lust, die Alpha zu testen?",
+  "auth.alphaContactCta": "Schreib mir",
+  "auth.alphaContactSubject": "Glyphoxa-Alpha",
   "auth.landingCtaHow": "So funktioniert es",
 
   "auth.shotEnlarge": "Größer ansehen: {caption}",

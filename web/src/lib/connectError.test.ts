@@ -1,7 +1,13 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import { describe, expect, it } from "vitest";
 
-import { apiErrorMessage, errorMessage, isAllowanceExhausted, isPaidCallsBusy } from "./connectError";
+import {
+  apiErrorMessage,
+  errorMessage,
+  fieldCapRefusal,
+  isAllowanceExhausted,
+  isPaidCallsBusy,
+} from "./connectError";
 import type { MessageKey, TFunc } from "@/i18n";
 
 // The allowance refusal as the server sends it (internal/rpc/allowance_error.go):
@@ -44,6 +50,19 @@ describe("apiErrorMessage", () => {
     expect(apiErrorMessage(allowanceRefusal(), t)).toBe("«common.errAllowance»");
   });
 
+  it("shows a translated sentence for a Field Cap refusal, keyed on the reason", () => {
+    const tooLong = new ConnectError("prompt is too long (max 4096 characters)", Code.InvalidArgument, {
+      "Glyphoxa-Error-Reason": "field_too_long",
+      "Glyphoxa-Error-Field": "prompt",
+    });
+    const tooMany = new ConnectError("session_ids has too many entries (max 32)", Code.InvalidArgument, {
+      "Glyphoxa-Error-Reason": "too_many_items",
+      "Glyphoxa-Error-Field": "session_ids",
+    });
+    expect(apiErrorMessage(tooLong, t)).toBe("«common.errFieldTooLong»");
+    expect(apiErrorMessage(tooMany, t)).toBe("«common.errTooManyItems»");
+  });
+
   it("falls back to the server's reason, without the wire code prefix", () => {
     const err = new ConnectError("the image provider is having trouble right now", Code.Unavailable);
     expect(apiErrorMessage(err, t)).toBe("the image provider is having trouble right now");
@@ -69,5 +88,39 @@ describe("apiErrorMessage — Platform Spend Ceiling and busy", () => {
     expect(apiErrorMessage(err, t)).toBe("«common.errPaidCallsBusy»");
     expect(isPaidCallsBusy(err)).toBe(true);
     expect(isPaidCallsBusy(allowanceRefusal())).toBe(false);
+  });
+});
+
+describe("fieldCapRefusal", () => {
+  // The Field Cap refusal as internal/fieldcap sends it (ADR-0069).
+  function capRefusal(reason: string, field: string): ConnectError {
+    return new ConnectError(`${field} is too long (max 8000 characters)`, Code.InvalidArgument, {
+      "Glyphoxa-Error-Reason": reason,
+      "Glyphoxa-Error-Field": field,
+    });
+  }
+
+  it("returns the reason and the field path of a Field Cap refusal", () => {
+    expect(fieldCapRefusal(capRefusal("field_too_long", "persona"))).toEqual({
+      reason: "field_too_long",
+      field: "persona",
+    });
+    expect(fieldCapRefusal(capRefusal("too_many_items", "aliases"))).toEqual({
+      reason: "too_many_items",
+      field: "aliases",
+    });
+  });
+
+  it("is null for other InvalidArgument errors, other reasons and plain errors", () => {
+    expect(fieldCapRefusal(new ConnectError("name is required", Code.InvalidArgument))).toBeNull();
+    expect(fieldCapRefusal(capRefusal("allowance_exhausted", "persona"))).toBeNull();
+    expect(fieldCapRefusal(new Error("boom"))).toBeNull();
+  });
+
+  it("is null for the reason under a different code", () => {
+    const wrongCode = new ConnectError("x", Code.ResourceExhausted, {
+      "Glyphoxa-Error-Reason": "field_too_long",
+    });
+    expect(fieldCapRefusal(wrongCode)).toBeNull();
   });
 });

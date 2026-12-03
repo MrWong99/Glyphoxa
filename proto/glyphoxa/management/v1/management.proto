@@ -5,9 +5,31 @@ syntax = "proto3";
 
 package glyphoxa.management.v1;
 
+import "google/protobuf/descriptor.proto";
 import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1;managementv1";
+
+// FieldLimit is a request field's Field Cap (ADR-0069), enforced once at the
+// RPC edge by internal/fieldcap for every service and read back by the
+// imports through fieldcap.MustCap, so one number serves both. string: max_len
+// counts runes; bytes: max_len counts bytes; repeated and map: max_items counts
+// entries and max_len applies to each string element. Every string, bytes,
+// repeated and map field of a request message MUST carry one: the annotation
+// test fails CI otherwise, and at runtime an unannotated field is capped tight.
+message FieldLimit {
+  // max_len bounds a string (runes) or bytes (bytes) value, or each string
+  // element of a list or map.
+  uint32 max_len = 1;
+  // max_items bounds the entry count of a repeated or map field.
+  uint32 max_items = 2;
+}
+
+extend google.protobuf.FieldOptions {
+  // limit is the field's Field Cap. 50685 is in the 50000-99999 range
+  // reserved for in-house options, after issue #685.
+  FieldLimit limit = 50685;
+}
 
 // CampaignService exposes read access to the operator's campaigns. For the
 // single-operator self-host (ADR-0039) it resolves the sole seeded tenant; the
@@ -569,7 +591,7 @@ message ToolGrant {
 // ListToolGrantsRequest names the Agent whose grant states to list.
 message ListToolGrantsRequest {
   // agent_id is the Agent (Butler or Character NPC) to list grant state for.
-  string agent_id = 1;
+  string agent_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ListToolGrantsResponse carries one entry per built-in Tool, in Tool-name order,
@@ -582,14 +604,14 @@ message ListToolGrantsResponse {
 // UpdateToolGrantRequest toggles one Agent's grant of one Tool (and its scope).
 message UpdateToolGrantRequest {
   // agent_id is the Agent whose grant to change.
-  string agent_id = 1;
+  string agent_id = 1 [(limit) = {max_len: 64}];
   // tool_name is the built-in Tool to grant or revoke; must be registered.
-  string tool_name = 2;
+  string tool_name = 2 [(limit) = {max_len: 128}];
   // granted turns the grant on (upsert) or off (remove).
   bool granted = 3;
   // config is the per-grant scope blob as raw JSON, applied when granted=true and
   // ignored when granted=false. Empty = no narrowing. Non-empty must be valid JSON.
-  string config = 4;
+  string config = 4 [(limit) = {max_len: 8192}];
 }
 
 // UpdateToolGrantResponse carries the resulting grant state for the toggled Tool,
@@ -650,9 +672,9 @@ message Edge {
 // server-side; the endpoints must be same-campaign Nodes.
 message CreateEdgeRequest {
   // from_node_id is the subject Node's UUID.
-  string from_node_id = 1;
+  string from_node_id = 1 [(limit) = {max_len: 64}];
   // to_node_id is the object Node's UUID.
-  string to_node_id = 2;
+  string to_node_id = 2 [(limit) = {max_len: 64}];
   // edge_type is the relationship type; UNSPECIFIED is rejected.
   EdgeType edge_type = 3;
 }
@@ -666,7 +688,7 @@ message CreateEdgeResponse {
 // DeleteEdgeRequest names the Edge to delete; an unknown id is CodeNotFound.
 message DeleteEdgeRequest {
   // id is the edge to delete.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteEdgeResponse is the (empty) response for DeleteEdge.
@@ -675,7 +697,7 @@ message DeleteEdgeResponse {}
 // ListNodeEdgesRequest names the Node whose incident Edges to list.
 message ListNodeEdgesRequest {
   // node_id is the Node whose edges to list.
-  string node_id = 1;
+  string node_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ListNodeEdgesResponse carries the Node's incident Edges split by direction —
@@ -690,9 +712,9 @@ message ListNodeEdgesResponse {
 // SetNodeAgentRequest links (or unlinks) a Node's "voiced by" Agent.
 message SetNodeAgentRequest {
   // node_id is the NPC Node to link.
-  string node_id = 1;
+  string node_id = 1 [(limit) = {max_len: 64}];
   // agent_id is the Character NPC Agent to link; empty unlinks.
-  string agent_id = 2;
+  string agent_id = 2 [(limit) = {max_len: 64}];
 }
 
 // SetNodeAgentResponse carries the updated Node (with agent_id set or cleared).
@@ -718,9 +740,9 @@ enum NodeType {
 // UpdateEdgeDetailsRequest saves a relation's texture.
 message UpdateEdgeDetailsRequest {
   // id is the edge to update.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // note is the free-text texture; empty clears it.
-  string note = 2;
+  string note = 2 [(limit) = {max_len: 320}];
   // disposition is -2..+2; anything outside is rejected.
   int32 disposition = 3;
 }
@@ -850,7 +872,7 @@ message ListMapsResponse {
 // GetMapViewRequest names the Map to open.
 message GetMapViewRequest {
   // id is the map to view.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // GetMapViewResponse is everything the Maps tab draws for one Map, in one call.
@@ -871,17 +893,17 @@ message GetMapViewResponse {
 // CreateMapRequest uploads an image and creates the Map around it.
 message CreateMapRequest {
   // name is the map's display name; empty is rejected.
-  string name = 1;
+  string name = 1 [(limit) = {max_len: 256}];
   // image_bytes is the raw image, capped by the blob seam (32 MiB, ADR-0048).
-  bytes image_bytes = 2;
+  bytes image_bytes = 2 [(limit) = {max_len: 33554432}];
   // content_type is the image's MIME type; only image/* is accepted.
-  string content_type = 3;
+  string content_type = 3 [(limit) = {max_len: 64}];
   // width_px / height_px are the source dimensions, measured client-side.
   int32 width_px = 4;
   int32 height_px = 5;
   // parent_map_id / anchor_node_id set the nesting; both optional.
-  string parent_map_id = 6;
-  string anchor_node_id = 7;
+  string parent_map_id = 6 [(limit) = {max_len: 64}];
+  string anchor_node_id = 7 [(limit) = {max_len: 64}];
   // gm_private keeps the map out of every player-tier response.
   bool gm_private = 8;
 }
@@ -893,10 +915,10 @@ message CreateMapResponse {
 
 // UpdateMapRequest saves a Map's editor fields. The image is replaced separately.
 message UpdateMapRequest {
-  string id = 1;
-  string name = 2;
-  string parent_map_id = 3;
-  string anchor_node_id = 4;
+  string id = 1 [(limit) = {max_len: 64}];
+  string name = 2 [(limit) = {max_len: 256}];
+  string parent_map_id = 3 [(limit) = {max_len: 64}];
+  string anchor_node_id = 4 [(limit) = {max_len: 64}];
   bool gm_private = 5;
 }
 
@@ -908,7 +930,7 @@ message UpdateMapResponse {
 // ListNodeAppearancesRequest names the entry whose mentions to list (#545).
 message ListNodeAppearancesRequest {
   // node_id is the entry.
-  string node_id = 1;
+  string node_id = 1 [(limit) = {max_len: 64}];
 }
 
 // NodeAppearance is one recorded mention, joined to the line that produced it so
@@ -936,11 +958,11 @@ message ListNodeAppearancesResponse {
 // GenerateMapImageRequest asks for a map draft (#541).
 message GenerateMapImageRequest {
   // prompt is the GM's own description of the map they want.
-  string prompt = 1;
+  string prompt = 1 [(limit) = {max_len: 2048}];
   // anchor_node_id optionally seeds the prompt from a Location entry — its public
   // prose and the names of what publicly resides in it — so the picture matches
   // the wiki instead of inventing a second world. Empty for a bare prompt.
-  string anchor_node_id = 2;
+  string anchor_node_id = 2 [(limit) = {max_len: 64}];
 }
 
 // GenerateMapImageResponse carries DRAFT bytes. They are not stored anywhere: the
@@ -961,7 +983,7 @@ message GenerateMapImageResponse {
 // SuggestMapPinsRequest asks which existing entries belong on a Map (#541).
 message SuggestMapPinsRequest {
   // map_id is the Map to suggest for; its anchor Location supplies the prose.
-  string map_id = 1;
+  string map_id = 1 [(limit) = {max_len: 64}];
 }
 
 // SuggestedPin is one suggestion: an entry that already exists, never a new one
@@ -983,9 +1005,9 @@ message SuggestMapPinsResponse {
 
 // ReplaceMapImageRequest repoints a Map at new bytes. Pins are untouched.
 message ReplaceMapImageRequest {
-  string id = 1;
-  bytes image_bytes = 2;
-  string content_type = 3;
+  string id = 1 [(limit) = {max_len: 64}];
+  bytes image_bytes = 2 [(limit) = {max_len: 33554432}];
+  string content_type = 3 [(limit) = {max_len: 64}];
   int32 width_px = 4;
   int32 height_px = 5;
 }
@@ -997,7 +1019,7 @@ message ReplaceMapImageResponse {
 
 // DeleteMapRequest names the Map to delete.
 message DeleteMapRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteMapResponse is empty.
@@ -1005,12 +1027,12 @@ message DeleteMapResponse {}
 
 // CreatePinRequest pins a Node onto a Map.
 message CreatePinRequest {
-  string map_id = 1;
-  string node_id = 2;
+  string map_id = 1 [(limit) = {max_len: 64}];
+  string node_id = 2 [(limit) = {max_len: 64}];
   // x / y are normalized 0..1; outside that range is rejected.
   double x = 3;
   double y = 4;
-  string label_override = 5;
+  string label_override = 5 [(limit) = {max_len: 256}];
   bool gm_private = 6;
 }
 
@@ -1021,10 +1043,10 @@ message CreatePinResponse {
 
 // UpdatePinRequest moves or relabels a Pin.
 message UpdatePinRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   double x = 2;
   double y = 3;
-  string label_override = 4;
+  string label_override = 4 [(limit) = {max_len: 256}];
   bool gm_private = 5;
 }
 
@@ -1035,7 +1057,7 @@ message UpdatePinResponse {
 
 // DeletePinRequest names the Pin to remove.
 message DeletePinRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeletePinResponse is empty.
@@ -1057,10 +1079,13 @@ message GetCampaignTagsResponse {
 
 // SetNodeTagsRequest replaces one entry's tags.
 message SetNodeTagsRequest {
-  string node_id = 1;
+  string node_id = 1 [(limit) = {max_len: 64}];
   // tags is the complete set; an empty list clears them. Blank tags are dropped
   // and case-insensitive duplicates collapse.
-  repeated string tags = 2;
+  repeated string tags = 2 [(limit) = {
+    max_items: 32
+    max_len: 64
+  }];
 }
 
 // SetNodeTagsResponse carries the saved tags.
@@ -1070,8 +1095,8 @@ message SetNodeTagsResponse {
 
 // RenameTagRequest renames a tag campaign-wide.
 message RenameTagRequest {
-  string from = 1;
-  string to = 2;
+  string from = 1 [(limit) = {max_len: 64}];
+  string to = 2 [(limit) = {max_len: 64}];
 }
 
 // RenameTagResponse is empty.
@@ -1095,7 +1120,7 @@ message ListBoardsResponse {
 
 // CreateBoardRequest names a new board.
 message CreateBoardRequest {
-  string name = 1;
+  string name = 1 [(limit) = {max_len: 128}];
 }
 
 // CreateBoardResponse carries the created board.
@@ -1105,10 +1130,13 @@ message CreateBoardResponse {
 
 // UpdateBoardRequest renames a board and replaces its entries in order.
 message UpdateBoardRequest {
-  string id = 1;
-  string name = 2;
+  string id = 1 [(limit) = {max_len: 64}];
+  string name = 2 [(limit) = {max_len: 128}];
   // node_ids REPLACES the board's entries, in this order.
-  repeated string node_ids = 3;
+  repeated string node_ids = 3 [(limit) = {
+    max_items: 1000
+    max_len: 64
+  }];
 }
 
 // UpdateBoardResponse carries the updated board.
@@ -1118,7 +1146,7 @@ message UpdateBoardResponse {
 
 // DeleteBoardRequest names the board to remove.
 message DeleteBoardRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteBoardResponse is empty.
@@ -1189,7 +1217,7 @@ message FindDuplicateEntriesResponse {
 // GetAgentFactPreviewRequest names the Agent to preview.
 message GetAgentFactPreviewRequest {
   // agent_id is the Character NPC whose Hot Context facts block to render.
-  string agent_id = 1;
+  string agent_id = 1 [(limit) = {max_len: 64}];
 }
 
 // GetAgentFactPreviewResponse is what the NPC's facts block will actually
@@ -1235,11 +1263,11 @@ message GetAgentFactPreviewResponse {
 // facts and loses only its secret, instead of the whole entry being hidden.
 message NodeAspect {
   // id is the aspect row's UUID; empty on a row the client has not saved yet.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // key is the short label the fact is filed under ("Role", "Manner", "Secret").
-  string key = 2;
+  string key = 2 [(limit) = {max_len: 64}];
   // value is the fact itself.
-  string value = 3;
+  string value = 3 [(limit) = {max_len: 2048}];
   // gm_private keeps THIS fact out of every NPC's prompt, while the rest of the
   // node stays public.
   bool gm_private = 4;
@@ -1288,14 +1316,14 @@ message CreateNodeRequest {
   // node_type is the entry's type; UNSPECIFIED is rejected.
   NodeType node_type = 1;
   // name is the entry's display name; empty is rejected.
-  string name = 2;
+  string name = 2 [(limit) = {max_len: 200}];
   // body is the entry's prose (optional).
-  string body = 3;
+  string body = 3 [(limit) = {max_len: 100000}];
   // gm_private keeps the entry out of every NPC's prompt (#126).
   bool gm_private = 4;
   // aspects is the entry's ordered (key, value) facts, each with its own privacy
   // (#542). The server assigns positions from this list's order.
-  repeated NodeAspect aspects = 5;
+  repeated NodeAspect aspects = 5 [(limit) = {max_items: 64}];
 }
 
 // CreateNodeResponse carries the created Node.
@@ -1319,23 +1347,26 @@ message ListNodesResponse {
 // rejected; an unknown id fails with CodeNotFound.
 message UpdateNodeRequest {
   // id is the node to update.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // name is the entry's display name; empty is rejected.
-  string name = 2;
+  string name = 2 [(limit) = {max_len: 200}];
   // body is the entry's prose (optional).
-  string body = 3;
+  string body = 3 [(limit) = {max_len: 100000}];
   // gm_private keeps the entry out of every NPC's prompt (#126).
   bool gm_private = 4;
   // aspects REPLACES the entry's aspects with this list, in this order (#542) —
   // one save covers add, edit, reorder and delete. An empty list clears the ones
   // this editor knew about; the body remainder is unaffected.
-  repeated NodeAspect aspects = 5;
+  repeated NodeAspect aspects = 5 [(limit) = {max_items: 64}];
   // known_aspect_ids are the aspect row ids this editor had LOADED. The server
   // replaces exactly these; a row that appeared since — a Knowledge Proposal
   // approval appending a fact while the editor was open — survives the save
   // instead of being silently wiped. A deleted row is named here and absent from
   // `aspects`, which is precisely how the server learns it was deleted.
-  repeated string known_aspect_ids = 6;
+  repeated string known_aspect_ids = 6 [(limit) = {
+    max_items: 64
+    max_len: 64
+  }];
 }
 
 // UpdateNodeResponse carries the updated Node.
@@ -1347,7 +1378,7 @@ message UpdateNodeResponse {
 // DeleteNodeRequest names the Node to delete; an unknown id is CodeNotFound.
 message DeleteNodeRequest {
   // id is the node to delete.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteNodeResponse is the (empty) response for DeleteNode.
@@ -1358,7 +1389,7 @@ message DeleteNodeResponse {}
 // rejected with CodeInvalidArgument.
 message SearchNodesRequest {
   // query is the GM's raw keyword search over Node name + body.
-  string query = 1;
+  string query = 1 [(limit) = {max_len: 512}];
 }
 
 // SearchNodesResponse carries the matching Nodes in relevance rank order.
@@ -1373,10 +1404,10 @@ message GenerateNodePortraitRequest {
   // node_id is the entry to portray; its PUBLIC prose and facts seed the
   // prompt. A gm_private entry is refused (CodeNotFound) — a secret has no
   // public depiction to generate, though the GM may still upload one.
-  string node_id = 1;
+  string node_id = 1 [(limit) = {max_len: 64}];
   // prompt is the GM's optional extra direction ("weathered, mid-laugh").
   // Empty is fine: the entry's own prose is the prompt.
-  string prompt = 2;
+  string prompt = 2 [(limit) = {max_len: 2048}];
 }
 
 // GenerateNodePortraitResponse carries DRAFT bytes. They are not stored
@@ -1399,11 +1430,11 @@ message GenerateNodePortraitResponse {
 // entry. One door for both sources.
 message SetNodePortraitRequest {
   // node_id is the entry the portrait attaches to.
-  string node_id = 1;
+  string node_id = 1 [(limit) = {max_len: 64}];
   // image_bytes is the portrait image; empty is rejected.
-  bytes image_bytes = 2;
+  bytes image_bytes = 2 [(limit) = {max_len: 33554432}];
   // content_type is its media type; must be image/*.
-  string content_type = 3;
+  string content_type = 3 [(limit) = {max_len: 64}];
 }
 
 // SetNodePortraitResponse carries the updated Node (has_portrait now true, and
@@ -1415,7 +1446,7 @@ message SetNodePortraitResponse {
 // ClearNodePortraitRequest removes an entry's portrait.
 message ClearNodePortraitRequest {
   // node_id is the entry whose portrait is removed.
-  string node_id = 1;
+  string node_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ClearNodePortraitResponse carries the updated Node (has_portrait now false).
@@ -1429,16 +1460,16 @@ message ClearNodePortraitResponse {
 message GeneratePersonaRequest {
   // agent_id is the Agent whose Persona to draft. Must belong to the active
   // campaign.
-  string agent_id = 1;
+  string agent_id = 1 [(limit) = {max_len: 64}];
   // prompt is the GM's short description of the wanted character; empty is
   // rejected.
-  string prompt = 2;
+  string prompt = 2 [(limit) = {max_len: 4096}];
   // name/title are the editor's live (possibly unsaved) form values, which
   // season the prompt (#480) — without them the draft addresses the last-saved
   // name (e.g. the "New NPC" placeholder). Unset falls back to the stored Agent
   // field; set-but-empty means the GM cleared the field.
-  optional string name = 3;
-  optional string title = 4;
+  optional string name = 3 [(limit) = {max_len: 128}];
+  optional string title = 4 [(limit) = {max_len: 128}];
 }
 
 // GeneratePersonaResponse carries the drafted Persona markdown — a proposal for
@@ -1455,9 +1486,9 @@ message DraftNode {
   // node_type is the drafted entry's type; UNSPECIFIED is rejected on apply.
   NodeType node_type = 1;
   // name is the drafted entry's display name; empty is rejected on apply.
-  string name = 2;
+  string name = 2 [(limit) = {max_len: 200}];
   // body is the drafted entry's prose.
-  string body = 3;
+  string body = 3 [(limit) = {max_len: 16000}];
   // gm_private keeps the entry out of every NPC's prompt when applied.
   bool gm_private = 4;
 }
@@ -1478,7 +1509,7 @@ message DraftEdge {
 message GenerateKnowledgeRequest {
   // prompt is the GM's short description of the entries to draft ("the thieves'
   // guild of Saltmarsh: its leader, hideout and rivals"); empty is rejected.
-  string prompt = 1;
+  string prompt = 1 [(limit) = {max_len: 4096}];
 }
 
 // GenerateKnowledgeResponse carries the drafted entries and the edges among
@@ -1494,9 +1525,9 @@ message GenerateKnowledgeResponse {
 // edited) draft to land atomically.
 message ApplyGeneratedKnowledgeRequest {
   // nodes are the entries to create, in order (edge indices reference it).
-  repeated DraftNode nodes = 1;
+  repeated DraftNode nodes = 1 [(limit) = {max_items: 16}];
   // edges are the relationships to create among the created entries.
-  repeated DraftEdge edges = 2;
+  repeated DraftEdge edges = 2 [(limit) = {max_items: 32}];
 }
 
 // ApplyGeneratedKnowledgeResponse carries the created Nodes; the client
@@ -1598,7 +1629,7 @@ message ListKnowledgeProposalsResponse {
 // reason field — approve either lands the write or refuses with a reason.
 message ApproveKnowledgeProposalRequest {
   // id is the proposal to approve.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // ApproveKnowledgeProposalResponse is the (empty) response for a landed write.
@@ -1607,7 +1638,7 @@ message ApproveKnowledgeProposalResponse {}
 // RejectKnowledgeProposalRequest names the proposal to reject.
 message RejectKnowledgeProposalRequest {
   // id is the proposal to reject.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // RejectKnowledgeProposalResponse is the (empty) response for a dropped proposal.
@@ -1617,7 +1648,7 @@ message RejectKnowledgeProposalResponse {}
 // for similar existing Nodes.
 message ListSimilarKnowledgeRequest {
   // proposal_id is the pending proposal to find similar entries for.
-  string proposal_id = 1;
+  string proposal_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ListSimilarKnowledgeResponse carries up to 5 existing Nodes nearest the
@@ -1691,12 +1722,12 @@ message ListCampaignsResponse {
 // server-side (single operator, ADR-0039).
 message CreateCampaignRequest {
   // name is the campaign title; empty is rejected with CodeInvalidArgument.
-  string name = 1;
+  string name = 1 [(limit) = {max_len: 128}];
   // system is the tabletop ruleset (e.g. "D&D 5e"); optional free-text.
-  string system = 2;
+  string system = 2 [(limit) = {max_len: 128}];
   // language is the BCP-47 tag the campaign runs in (e.g. "en"); optional
   // free-text.
-  string language = 3;
+  string language = 3 [(limit) = {max_len: 35}];
 }
 
 // CreateCampaignResponse carries the created campaign (its auto-Butler is created
@@ -1710,13 +1741,13 @@ message CreateCampaignResponse {
 // stored opaquely (no validation) and take effect on the next Voice Session.
 message UpdateCampaignRequest {
   // id is the campaign to update; an unknown id fails with CodeNotFound.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // name is the campaign title; empty is rejected with CodeInvalidArgument.
-  string name = 2;
+  string name = 2 [(limit) = {max_len: 128}];
   // system is the tabletop ruleset; optional free-text, stored opaquely.
-  string system = 3;
+  string system = 3 [(limit) = {max_len: 128}];
   // language is the BCP-47 tag; optional free-text, stored opaquely.
-  string language = 4;
+  string language = 4 [(limit) = {max_len: 35}];
   // tape_armed, when present, sets the rollover-tape opt-in (#306, ADR-0051);
   // absent leaves the current value unchanged, so an edit that does not touch the
   // tape never silently disarms it.
@@ -1751,7 +1782,7 @@ message ListSupportedLanguagesResponse {
 // Active Campaign selection (#264).
 message SetActiveCampaignRequest {
   // campaign_id is the campaign to select; an unknown id fails with CodeNotFound.
-  string campaign_id = 1;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
 }
 
 // SetActiveCampaignResponse carries the resulting resolved Active Campaign. The
@@ -1765,7 +1796,7 @@ message SetActiveCampaignResponse {
 // ArchiveCampaignRequest names the campaign to archive (#269).
 message ArchiveCampaignRequest {
   // id is the campaign to archive; an unknown id fails with CodeNotFound.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // ArchiveCampaignResponse carries the archived campaign (archived_at set).
@@ -1777,7 +1808,7 @@ message ArchiveCampaignResponse {
 // UnarchiveCampaignRequest names the campaign to unarchive (#269).
 message UnarchiveCampaignRequest {
   // id is the campaign to unarchive; an unknown id fails with CodeNotFound.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // UnarchiveCampaignResponse carries the reactivated campaign (archived_at unset).
@@ -1792,7 +1823,7 @@ message UnarchiveCampaignResponse {
 message DeleteCampaignRequest {
   // id is the campaign to delete; it must already be archived
   // (CodeFailedPrecondition otherwise) and an unknown id fails with CodeNotFound.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteCampaignResponse is empty: a successful delete removes the campaign and
@@ -1865,7 +1896,7 @@ message GetAdmissionModeResponse {
 // RenameTenantRequest carries the new Tenant display name. The Tenant itself is
 // resolved server-side from the session (ADR-0039 — never from the client).
 message RenameTenantRequest {
-  string name = 1;
+  string name = 1 [(limit) = {max_len: 256}];
 }
 
 // RenameTenantResponse returns the renamed Tenant.
@@ -1975,7 +2006,7 @@ enum InvitationKind {
 
 // GetInvitationRequest carries the token from the `/join/<token>` path.
 message GetInvitationRequest {
-  string token = 1;
+  string token = 1 [(limit) = {max_len: 128}];
 }
 
 // GetInvitationResponse is the join page's preview. When valid is false every
@@ -1994,7 +2025,7 @@ message GetInvitationResponse {
 // SwitchWorkspaceRequest selects the session's workspace: empty campaign_id =
 // the caller's own Tenant.
 message SwitchWorkspaceRequest {
-  string campaign_id = 1;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
 }
 
 // SwitchWorkspaceResponse is empty; the SPA re-reads GetCurrentUser.
@@ -2120,28 +2151,28 @@ message GetAccessOverviewResponse {
 }
 
 message GrantAccessRequest {
-  string discord_user_id = 1;
-  string note = 2;
+  string discord_user_id = 1 [(limit) = {max_len: 64}];
+  string note = 2 [(limit) = {max_len: 256}];
   bool platform_keys = 3;
 }
 
 message GrantAccessResponse {}
 
 message RevokeAccessRequest {
-  string discord_user_id = 1;
+  string discord_user_id = 1 [(limit) = {max_len: 64}];
 }
 
 message RevokeAccessResponse {}
 
 message CreateAccessInvitationRequest {
-  string label = 1;
+  string label = 1 [(limit) = {max_len: 256}];
   // max_uses 0 = unlimited.
   int32 max_uses = 2;
   // expires_in_days 0 = never expires; at most 365.
   int32 expires_in_days = 3;
   bool platform_keys = 4;
   // discord_user_id optionally pins the link to one Discord User.
-  string discord_user_id = 5;
+  string discord_user_id = 5 [(limit) = {max_len: 64}];
 }
 
 message CreateAccessInvitationResponse {
@@ -2151,20 +2182,20 @@ message CreateAccessInvitationResponse {
 }
 
 message RevokeAccessInvitationRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 message RevokeAccessInvitationResponse {}
 
 message SetUserSuspendedRequest {
-  string discord_user_id = 1;
+  string discord_user_id = 1 [(limit) = {max_len: 64}];
   bool suspended = 2;
 }
 
 message SetUserSuspendedResponse {}
 
 message SetTenantPlatformKeysRequest {
-  string tenant_id = 1;
+  string tenant_id = 1 [(limit) = {max_len: 64}];
   bool enabled = 2;
 }
 
@@ -2193,8 +2224,8 @@ message ListCampaignAccessResponse {
 }
 
 message AddCampaignGuestRequest {
-  string discord_user_id = 1;
-  repeated GuestRight rights = 2;
+  string discord_user_id = 1 [(limit) = {max_len: 64}];
+  repeated GuestRight rights = 2 [(limit) = {max_items: 16}];
 }
 
 message AddCampaignGuestResponse {
@@ -2202,8 +2233,8 @@ message AddCampaignGuestResponse {
 }
 
 message UpdateCampaignGuestRequest {
-  string user_id = 1;
-  repeated GuestRight rights = 2;
+  string user_id = 1 [(limit) = {max_len: 64}];
+  repeated GuestRight rights = 2 [(limit) = {max_items: 16}];
 }
 
 message UpdateCampaignGuestResponse {
@@ -2211,20 +2242,20 @@ message UpdateCampaignGuestResponse {
 }
 
 message RemoveCampaignGuestRequest {
-  string user_id = 1;
+  string user_id = 1 [(limit) = {max_len: 64}];
 }
 
 message RemoveCampaignGuestResponse {}
 
 message CreateCampaignInvitationRequest {
-  string label = 1;
-  repeated GuestRight rights = 2;
+  string label = 1 [(limit) = {max_len: 256}];
+  repeated GuestRight rights = 2 [(limit) = {max_items: 16}];
   // max_uses 0 = unlimited.
   int32 max_uses = 3;
   // expires_in_days 0 = never expires; at most 365.
   int32 expires_in_days = 4;
   // discord_user_id optionally pins the link to one Discord User.
-  string discord_user_id = 5;
+  string discord_user_id = 5 [(limit) = {max_len: 64}];
 }
 
 message CreateCampaignInvitationResponse {
@@ -2234,7 +2265,7 @@ message CreateCampaignInvitationResponse {
 }
 
 message RevokeCampaignInvitationRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 message RevokeCampaignInvitationResponse {}
@@ -2293,17 +2324,20 @@ message GetCampaignRosterResponse {
 // 'character' and the campaign is resolved server-side, so neither is carried.
 message CreateAgentRequest {
   // name is the new NPC's display name (e.g. "New NPC").
-  string name = 1;
+  string name = 1 [(limit) = {max_len: 128}];
   // title is the role subtitle.
-  string title = 2;
+  string title = 2 [(limit) = {max_len: 128}];
   // persona is the markdown personality/backstory/speech style.
-  string persona = 3;
+  string persona = 3 [(limit) = {max_len: 8000}];
   // voice is the selected voice id (empty when unset).
-  string voice = 4;
+  string voice = 4 [(limit) = {max_len: 128}];
   // address_only: the NPC waits to be named (ADR-0024).
   bool address_only = 5;
   // aliases are extra address terms beyond name.
-  repeated string aliases = 6;
+  repeated string aliases = 6 [(limit) = {
+    max_items: 16
+    max_len: 64
+  }];
 }
 
 // CreateAgentResponse carries the created Character NPC, including its
@@ -2317,19 +2351,22 @@ message CreateAgentResponse {
 // for the Butler (kept true). Unknown id fails with CodeNotFound.
 message UpdateAgentRequest {
   // id is the agent to update.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // name is the agent's display name.
-  string name = 2;
+  string name = 2 [(limit) = {max_len: 128}];
   // title is the role subtitle.
-  string title = 3;
+  string title = 3 [(limit) = {max_len: 128}];
   // persona is the markdown personality/backstory/speech style.
-  string persona = 4;
+  string persona = 4 [(limit) = {max_len: 8000}];
   // voice is the selected voice id (empty when unset).
-  string voice = 5;
+  string voice = 5 [(limit) = {max_len: 128}];
   // address_only: the agent waits to be named; ignored for the Butler (ADR-0024).
   bool address_only = 6;
   // aliases are extra address terms beyond name.
-  repeated string aliases = 7;
+  repeated string aliases = 7 [(limit) = {
+    max_items: 16
+    max_len: 64
+  }];
 }
 
 // UpdateAgentResponse carries the updated agent.
@@ -2342,7 +2379,7 @@ message UpdateAgentResponse {
 // CodeFailedPrecondition (ADR-0009).
 message DeleteAgentRequest {
   // id is the agent to delete.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteAgentResponse is the (empty) response for DeleteAgent.
@@ -2627,17 +2664,17 @@ message SaveProviderConfigRequest {
   // provider is the BYOK slot to save: "groq", "anthropic", "elevenlabs" or
   // "gemini". With slot "chat" it is the provider the Planning chat is put on:
   // "groq" or "anthropic", anything else is InvalidArgument.
-  string provider = 1;
+  string provider = 1 [(limit) = {max_len: 64}];
   // secret is the plaintext API key to seal. Write-only: never returned. An
   // EMPTY secret with existing stored rows is a model-only update (#227): the
   // stored ciphertext is re-upserted verbatim and only model changes — safe to
   // key on emptiness because an empty string is never a valid API key. Empty
   // secret with no stored rows is rejected (a model alone cannot create a
   // credential slot); empty secret AND empty model is a read-back no-op.
-  string secret = 2;
+  string secret = 2 [(limit) = {max_len: 4096}];
   // model is the selected model id (optional; free-text — it need not appear
   // in the ListModels catalog, #227).
-  string model = 3;
+  string model = 3 [(limit) = {max_len: 128}];
   // slot names what is saved when it is not the provider's key slot. Empty
   // means the slot IS the provider. "chat" stores the Planning chat model
   // choice (ADR-0062 amendment 2026-11-22) as the Tenant's single chat row,
@@ -2651,7 +2688,7 @@ message SaveProviderConfigRequest {
   //     plan), else InvalidArgument asking for a key.
   // A choice that would run on the Platform Key may only name a priced model
   // (or none, which is the provider's chat default).
-  string slot = 4;
+  string slot = 4 [(limit) = {max_len: 32}];
   // activate makes this LLM slot the one in effect for the Tenant (#702): the
   // Tenant's most recently saved LLM row decides its provider, so activating
   // re-saves the slot's row (key and model untouched unless given). A slot the
@@ -2667,7 +2704,7 @@ message DeleteProviderConfigRequest {
   // slot is what to remove: "chat" (the Planning chat model choice), "groq" or
   // "anthropic" (that voice LLM slot's key), or "voice_llm" (every voice LLM
   // slot: back to the platform default). Anything else is InvalidArgument.
-  string slot = 1;
+  string slot = 1 [(limit) = {max_len: 32}];
 }
 
 // DeleteProviderConfigResponse reports what else the removal changed; the
@@ -2723,7 +2760,7 @@ message SaveDiscordSettingsRequest {
   // bot_token is the Discord Bot token to seal. Omit (no presence) to leave the
   // stored token unchanged — lets the IDs be saved without re-entering the
   // secret. Write-only: never returned.
-  optional string bot_token = 1;
+  optional string bot_token = 1 [(limit) = {max_len: 256}];
   // guild_id / voice_channel_id are the non-secret Discord IDs. Omit either (no
   // presence) to leave its stored value unchanged — lets the token be replaced
   // without clobbering the IDs (#142). A present-but-empty ID is rejected
@@ -2731,8 +2768,8 @@ message SaveDiscordSettingsRequest {
   // ADR-0058), clearing the stored Default Voice Channel when the guild
   // changes; voice_channel_id alone sets the Default Voice Channel and needs a
   // linked guild first (else CodeFailedPrecondition).
-  optional string guild_id = 2;
-  optional string voice_channel_id = 3;
+  optional string guild_id = 2 [(limit) = {max_len: 64}];
+  optional string voice_channel_id = 3 [(limit) = {max_len: 64}];
 }
 
 // SaveDiscordSettingsResponse returns the Bot token's masked metadata plus the
@@ -2750,7 +2787,7 @@ message SaveDiscordSettingsResponse {
 // (InvalidArgument): present-but-empty is an accident, never a clear.
 message ReleaseDiscordGuildRequest {
   // guild_id is the bound Guild snowflake being released.
-  string guild_id = 1;
+  string guild_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ReleaseDiscordGuildResponse returns the cleared binding — both fields empty
@@ -2766,7 +2803,7 @@ message ReleaseDiscordGuildResponse {
 // the REST call (#105, ADR-0047).
 message ResolveGuildInviteRequest {
   // invite_code is the bare invite code (e.g. "abc123"), not the full URL.
-  string invite_code = 1;
+  string invite_code = 1 [(limit) = {max_len: 256}];
 }
 
 // VoiceChannel is one selectable Discord voice channel in the resolved Guild:
@@ -3009,7 +3046,7 @@ message Highlight {
 // ListHighlightsRequest names the Voice Session whose Highlights to list.
 message ListHighlightsRequest {
   // voice_session_id is the session to list Highlights for.
-  string voice_session_id = 1;
+  string voice_session_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ListHighlightsResponse carries the session's Highlights, newest moment first.
@@ -3021,7 +3058,7 @@ message ListHighlightsResponse {
 // GetHighlightRequest names one Highlight by id.
 message GetHighlightRequest {
   // id is the Highlight to load.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // GetHighlightResponse carries the requested Highlight.
@@ -3033,7 +3070,7 @@ message GetHighlightResponse {
 // PromoteHighlightRequest names the Highlight to promote.
 message PromoteHighlightRequest {
   // id is the Highlight to promote (candidate -> promoted).
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // PromoteHighlightResponse carries the promoted Highlight.
@@ -3045,7 +3082,7 @@ message PromoteHighlightResponse {
 // DeleteHighlightRequest names the Highlight to delete.
 message DeleteHighlightRequest {
   // id is the Highlight to delete (row + clip).
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteHighlightResponse is empty; the delete cascades the clip through the seam.
@@ -3055,10 +3092,10 @@ message DeleteHighlightResponse {}
 // choice (#312).
 message SetHighlightSoundRequest {
   // id is the promoted Highlight to set the sound choice on.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // kind is "sting" (a short sound-effect sting), "music" (a composed
   // instrumental track), or "" (remove the sound — None).
-  string kind = 2;
+  string kind = 2 [(limit) = {max_len: 32}];
 }
 
 // SetHighlightSoundResponse carries the updated Highlight: the recorded choice
@@ -3096,12 +3133,12 @@ message ListShareChannelsResponse {
 // ShareHighlightRequest names the Highlight to share and the delivery mode (#310).
 message ShareHighlightRequest {
   // id is the promoted Highlight to share.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // mode selects the delivery: a text channel (file upload) or a voice replay.
   oneof mode {
     // text_channel_id posts the clip as a file to this Discord text channel; the
     // choice is remembered per Campaign for the dialog's next pre-selection.
-    string text_channel_id = 2;
+    string text_channel_id = 2 [(limit) = {max_len: 64}];
     // voice_replay=true replays the clip into the live voice channel (requires a
     // live Voice Session).
     bool voice_replay = 3;
@@ -3117,7 +3154,10 @@ message ShareHighlightResponse {}
 // unparsable id is CodeNotFound (existence never leaked).
 message GenerateRecapRequest {
   // session_ids are the Voice Sessions to summarize into one recap.
-  repeated string session_ids = 1;
+  repeated string session_ids = 1 [(limit) = {
+    max_items: 32
+    max_len: 64
+  }];
 }
 
 // GenerateRecapResponse carries the regenerated recap prose, the recapped
@@ -3170,7 +3210,7 @@ message TranscriptLineMatch {
 // empty/whitespace query is rejected with CodeInvalidArgument.
 message SearchTranscriptLinesRequest {
   // query is the operator's raw keyword search over the transcript.
-  string query = 1;
+  string query = 1 [(limit) = {max_len: 512}];
 }
 
 // SearchTranscriptLinesResponse carries the matching Lines in relevance rank order.
@@ -3184,7 +3224,7 @@ message SearchTranscriptLinesResponse {
 message SearchTranscriptsRequest {
   // query is the raw search text: semantic mode embeds it, the keyword degrade
   // path tsquery-sanitizes it.
-  string query = 1;
+  string query = 1 [(limit) = {max_len: 512}];
 }
 
 // TranscriptSearchHit is one Campaign transcript search hit (#591): the snippet
@@ -3226,7 +3266,7 @@ message SearchTranscriptsResponse {
 // resolved server-side (#591). An empty/whitespace query is CodeInvalidArgument.
 message SearchHighlightsRequest {
   // query is the raw keyword search over promoted Highlights' excerpt + reason.
-  string query = 1;
+  string query = 1 [(limit) = {max_len: 512}];
 }
 
 // HighlightSearchHit is one promoted-Highlight search hit (#591): enough to
@@ -3307,7 +3347,7 @@ message GetSessionResponse {
 message SetAgentMuteRequest {
   // agent_id is the Agent (Butler or Character NPC) of the Active Campaign to
   // mute or unmute.
-  string agent_id = 1;
+  string agent_id = 1 [(limit) = {max_len: 64}];
   // muted turns the mute on (true) or off (false).
   bool muted = 2;
 }
@@ -3334,7 +3374,7 @@ message SetAllMuteResponse {
 // (ADR-0066).
 message SetStandInRequest {
   // character_id is the Player Character of the Active Campaign.
-  string character_id = 1;
+  string character_id = 1 [(limit) = {max_len: 64}];
   // active turns the Stand-in on (true) or off (false).
   bool active = 2;
 }
@@ -3353,7 +3393,7 @@ message StartSessionRequest {
   // snowflake from ListSessionVoiceChannels). Empty falls back to the guild's
   // stored Default Voice Channel; with neither set the start fails
   // CodeFailedPrecondition.
-  string voice_channel_id = 1;
+  string voice_channel_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ListSessionVoiceChannelsRequest is empty: the guild is the Tenant's linked
@@ -3453,9 +3493,9 @@ message ListVoicesResponse {
 // PreviewVoiceRequest asks for a short spoken sample of one voice.
 message PreviewVoiceRequest {
   // voice_id is the vendor voice to synthesize with.
-  string voice_id = 1;
+  string voice_id = 1 [(limit) = {max_len: 64}];
   // text is the sample line to speak; the server supplies a default when empty.
-  string text = 2;
+  string text = 2 [(limit) = {max_len: 320}];
 }
 
 // PreviewVoiceResponse carries the synthesized sample as a self-contained audio
@@ -3474,13 +3514,13 @@ message PreviewVoiceResponse {
 // ListModelsRequest names the provider whose model catalog to return.
 message ListModelsRequest {
   // provider is the LLM provider slot: "groq" or "anthropic".
-  string provider = 1;
+  string provider = 1 [(limit) = {max_len: 64}];
   // slot selects whose catalog this is. Empty is the voice LLM slot. "chat" is
   // the Planning chat (ADR-0062 amendment 2026-11-22): the list is fetched
   // with the key a chat choice of this provider would run on, the provider's
   // chat default is first, and on the Platform Key only priced models are
   // listed. Any other value is InvalidArgument.
-  string slot = 2;
+  string slot = 2 [(limit) = {max_len: 32}];
 }
 
 // ListModelsResponse carries the live model catalog (#227).
@@ -3600,11 +3640,14 @@ message ListCharactersResponse {
 // campaign is resolved server-side.
 message CreateCharacterRequest {
   // name is required (empty is CodeInvalidArgument).
-  string name = 1;
+  string name = 1 [(limit) = {max_len: 128}];
   // aliases are optional alternate names.
-  repeated string aliases = 2;
+  repeated string aliases = 2 [(limit) = {
+    max_items: 16
+    max_len: 64
+  }];
   // discord_user_id must be a Discord snowflake (decimal digits only).
-  string discord_user_id = 3;
+  string discord_user_id = 3 [(limit) = {max_len: 64}];
 }
 
 // CreateCharacterResponse carries the created Player Character.
@@ -3616,13 +3659,16 @@ message CreateCharacterResponse {
 // Character to a different Discord User (it stays required).
 message UpdateCharacterRequest {
   // id addresses the Character to update.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // name is required (empty is CodeInvalidArgument).
-  string name = 2;
+  string name = 2 [(limit) = {max_len: 128}];
   // aliases replace the Character's alias set.
-  repeated string aliases = 3;
+  repeated string aliases = 3 [(limit) = {
+    max_items: 16
+    max_len: 64
+  }];
   // discord_user_id must be a Discord snowflake (decimal digits only).
-  string discord_user_id = 4;
+  string discord_user_id = 4 [(limit) = {max_len: 64}];
 }
 
 // UpdateCharacterResponse carries the updated Player Character.
@@ -3632,7 +3678,7 @@ message UpdateCharacterResponse {
 
 // DeleteCharacterRequest addresses the Player Character to delete.
 message DeleteCharacterRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteCharacterResponse is empty.
@@ -3693,11 +3739,14 @@ message GetMyCharacterResponse {
 // UpdateMyCharacterRequest is the caller's own full save.
 message UpdateMyCharacterRequest {
   // name is required.
-  string name = 1;
+  string name = 1 [(limit) = {max_len: 128}];
   // aliases replace the Character's alias set.
-  repeated string aliases = 2;
+  repeated string aliases = 2 [(limit) = {
+    max_items: 16
+    max_len: 64
+  }];
   // profile replaces the Player Profile ("" clears it).
-  string profile = 3;
+  string profile = 3 [(limit) = {max_len: 3072}];
 }
 
 // UpdateMyCharacterResponse carries the saved Character.
@@ -3717,7 +3766,7 @@ message SetMyStandInConsentResponse {
 
 // DeleteMyJournalEntryRequest addresses one of the caller's own Journal Entries.
 message DeleteMyJournalEntryRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteMyJournalEntryResponse is empty.
@@ -3727,9 +3776,9 @@ message DeleteMyJournalEntryResponse {}
 // exactly as it is.
 message SetCharacterStandInRequest {
   // id addresses the Character.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // voice is the Stand-in voice id to select ("" clears it), when present.
-  optional string voice = 2;
+  optional string voice = 2 [(limit) = {max_len: 128}];
   // consent is the new Stand-in Consent, when present.
   optional bool consent = 3;
 }
@@ -3742,9 +3791,9 @@ message SetCharacterStandInResponse {
 // SetCharacterProfileRequest is the GM's proxy write of a Player Profile.
 message SetCharacterProfileRequest {
   // id addresses the Character.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // profile replaces the Player Profile ("" clears it).
-  string profile = 2;
+  string profile = 2 [(limit) = {max_len: 3072}];
 }
 
 // SetCharacterProfileResponse carries the updated Character.
@@ -3755,9 +3804,9 @@ message SetCharacterProfileResponse {
 // SetCharacterNodeRequest links a Character to a wiki entry.
 message SetCharacterNodeRequest {
   // id addresses the Character.
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
   // node_id is the entry to link; "" creates one for the Character.
-  string node_id = 2;
+  string node_id = 2 [(limit) = {max_len: 64}];
 }
 
 // SetCharacterNodeResponse carries the updated Character.
@@ -3767,7 +3816,7 @@ message SetCharacterNodeResponse {
 
 // ListCharacterJournalRequest addresses the Character whose journal to list.
 message ListCharacterJournalRequest {
-  string character_id = 1;
+  string character_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ListCharacterJournalResponse carries the Character's Journal Entries, newest
@@ -3778,7 +3827,7 @@ message ListCharacterJournalResponse {
 
 // DeleteCharacterJournalEntryRequest addresses the Journal Entry to delete.
 message DeleteCharacterJournalEntryRequest {
-  string id = 1;
+  string id = 1 [(limit) = {max_len: 64}];
 }
 
 // DeleteCharacterJournalEntryResponse is empty.
@@ -3878,7 +3927,7 @@ message PlanningMessage {
 // ListPlanningThreadsRequest scopes the list to one campaign (tenant-checked
 // server-side).
 message ListPlanningThreadsRequest {
-  string campaign_id = 1;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
 }
 
 // ListPlanningThreadsResponse carries the threads, most recently touched first.
@@ -3888,8 +3937,8 @@ message ListPlanningThreadsResponse {
 
 // GetPlanningThreadRequest names one thread within its campaign.
 message GetPlanningThreadRequest {
-  string campaign_id = 1;
-  string thread_id = 2;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string thread_id = 2 [(limit) = {max_len: 64}];
 }
 
 // GetPlanningThreadResponse carries the thread and its messages in seq order.
@@ -3901,8 +3950,8 @@ message GetPlanningThreadResponse {
 // CreatePlanningThreadRequest creates a thread in the campaign; title may be
 // empty.
 message CreatePlanningThreadRequest {
-  string campaign_id = 1;
-  string title = 2;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string title = 2 [(limit) = {max_len: 256}];
 }
 
 // CreatePlanningThreadResponse carries the created thread.
@@ -3912,9 +3961,9 @@ message CreatePlanningThreadResponse {
 
 // RenamePlanningThreadRequest sets a thread's title (required non-empty).
 message RenamePlanningThreadRequest {
-  string campaign_id = 1;
-  string thread_id = 2;
-  string title = 3;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string thread_id = 2 [(limit) = {max_len: 64}];
+  string title = 3 [(limit) = {max_len: 256}];
 }
 
 // RenamePlanningThreadResponse carries the updated thread.
@@ -3924,8 +3973,8 @@ message RenamePlanningThreadResponse {
 
 // DeletePlanningThreadRequest removes one thread.
 message DeletePlanningThreadRequest {
-  string campaign_id = 1;
-  string thread_id = 2;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string thread_id = 2 [(limit) = {max_len: 64}];
 }
 
 // DeletePlanningThreadResponse is empty.
@@ -3933,10 +3982,10 @@ message DeletePlanningThreadResponse {}
 
 // PlanningExchangeRequest is one user message into a thread.
 message PlanningExchangeRequest {
-  string campaign_id = 1;
-  string thread_id = 2;
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string thread_id = 2 [(limit) = {max_len: 64}];
   // message is the GM's chat message (required non-empty, bounded server-side).
-  string message = 3;
+  string message = 3 [(limit) = {max_len: 4096}];
 }
 
 // PlanningExchangeResponse is one server-stream frame of a chat exchange: prose

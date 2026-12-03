@@ -1,5 +1,6 @@
 // Package agent assembles an Agent's spoken turn: the production
-// [orchestrator.ReplyFunc] the voice pipeline stubs with a cassette in tests.
+// [orchestrator.StreamReplyFunc] the voice pipeline stubs with a cassette in
+// tests.
 //
 // Per ADR-0019 the production reply strategy is "the Agent loop" — Hot Context
 // assembly plus the LLM dispatch. Hot Context is a session-constant system
@@ -8,9 +9,8 @@
 // party location, recalled memory and GM directive (ADR-0059). This package
 // builds that loop on top of an [Engine] and a [tts.Synthesizer] (for the
 // Voice's audio-markup instruction) and exposes it as the streaming
-// [orchestrator.StreamReplyFunc] production wires ([Replier.ReplyStream]) and
-// its batch twin ([Replier.Reply]); a [Cast] multiplexes several Agents onto
-// one conversation.
+// [orchestrator.StreamReplyFunc] production wires ([Replier.ReplyStream]); a
+// [Cast] multiplexes several Agents onto one conversation.
 //
 // Tool-use seam (ADR-0028): this package never executes Tools and does not
 // import pkg/tool. The [Engine] interface is the seam — the default engine makes
@@ -103,8 +103,9 @@ type Engine interface {
 // An error it returns — the turn was cancelled, or the reply overran the
 // sentence queue — must abort generation promptly. A nil onText is treated as a
 // plain [Engine.Generate].
-// When an Engine does not implement this, the Replier falls back to the batch
-// path and segments the complete text after the fact.
+// When an Engine does not implement this, the Replier runs one
+// [Engine.Generate] completion and dispatches the whole reply at once
+// ([Replier.fallbackTurn]).
 type StreamingEngine interface {
 	Engine
 	GenerateStream(ctx context.Context, messages []llm.Message, onText func(delta string) error) (full string, err error)
@@ -172,7 +173,7 @@ type LocationRecaller interface {
 type DirectiveRecaller interface {
 	// Directive returns the active directive text for agentID, or "" when none.
 	// consume reports whether this consult belongs to a COMMITTED turn (the
-	// single-target batch/streaming reply paths): a turn-bounded directive's
+	// single-target streaming reply path): a turn-bounded directive's
 	// remaining-turns budget is decremented only then. consume=false is a peek
 	// that leaves the budget untouched; no reply path peeks today (the speculative
 	// Ensemble Turn drafts that did were removed, ADR-0025).
@@ -410,7 +411,8 @@ var errReplyTooLong = errors.New("agent: reply reached the per-turn spoken-text 
 // message and the assistant's reply to a running conversation, so the recent
 // Transcript lives in the loop rather than in the per-utterance
 // [voiceevent.AddressRouted] (which carries only the current text). Construct
-// with [NewReplier]; obtain the [orchestrator.ReplyFunc] with [Replier.Reply].
+// with [NewReplier]; obtain the [orchestrator.StreamReplyFunc] with
+// [Replier.ReplyStream].
 //
 // Concurrency: without barge-in the bus delivers [voiceevent.AddressRouted]
 // synchronously in one goroutine (see [voiceevent.Bus]), so turns run strictly
@@ -456,36 +458,6 @@ func NewReplier(cfg Config) *Replier {
 	return &Replier{cfg: cfg, engine: engine}
 }
 
-// Reply returns the [orchestrator.ReplyFunc] that drives this loop. Install it
-// with [orchestrator.WithReply]. The returned closure runs synchronously inside
-// the reply reactor's bus callback (ADR-0026): it assembles Hot Context, makes
-// one blocking LLM call, and returns the spoken reply. On a route for a
-// different Agent it returns nil (says nothing); on an LLM failure it returns
-// nil and reports via [Config.OnError].
-//
-// The turn runs under ctx — with barge-in wired, the per-turn floor context,
-// so a barge cancels the LLM call itself — further bounded by
-// [Config.TurnTimeout] so a hung provider cannot hold the turn open forever.
-func (r *Replier) Reply() orchestrator.ReplyFunc {
-	return func(ctx context.Context, e voiceevent.AddressRouted) []orchestrator.Reply {
-		if e.Target.AgentID != r.cfg.Persona.AgentID {
-			return nil // not addressed to this Agent
-		}
-		// Keep the PRE-timeout parent (#473 review): the fallback gates judge
-		// silence by ITS liveness — a barge/supersede cancels the parent (a
-		// superseded turn stays silent), while the turn's own TurnTimeout expiry
-		// cancels only the child, and a hung provider killed by the deadline is a
-		// terminal failure the room should hear the canned stall for.
-		parent := ctx
-		if parent == nil {
-			parent = context.Background()
-		}
-		ctx, cancel := r.withTurnTimeout(parent)
-		defer cancel()
-		return r.turn(ctx, parent, e.SpeakerID, e.Text)
-	}
-}
-
 // unknownSpeakerLabel is the user-line attribution for a speaker the SpeakerName
 // resolver cannot name (cold cache, unmapped speaker, or the unattributed default
 // lane) — the same generic-human label the SSE relay and Transcript Chunker use
@@ -518,20 +490,6 @@ func (r *Replier) fallbackLine() string {
 	return DefaultFallbackLine
 }
 
-// fallbackReply is the batch-path spoken fallback for a terminal Engine error:
-// one Reply carrying the canned line in the Persona's Voice, with NO
-// OnDelivered hook — the line is not the model's words and never enters
-// history. ctx is the caller's PRE-timeout turn ctx (#473 review): a cancelled
-// one (barge/supersede) or a voiceless Persona yields nil, preserving the barge
-// silence and the voiceless-never-reaches-TTS guarantee — while the turn's own
-// TurnTimeout expiry, which cancels only the timeout child, still speaks.
-func (r *Replier) fallbackReply(ctx context.Context) []orchestrator.Reply {
-	if ctx.Err() != nil || r.cfg.Persona.Voice.VoiceID == "" {
-		return nil
-	}
-	return []orchestrator.Reply{{Sentence: r.fallbackLine(), Voice: r.cfg.Persona.Voice}}
-}
-
 // speakFallback dispatches the canned fallback line for a terminal Engine error
 // on a dispatch-driven turn, reporting whether it was spoken — false under a
 // cancelled ctx (a barged turn stays silent) or for a voiceless Persona (an
@@ -556,10 +514,9 @@ func (r *Replier) speakFallback(ctx context.Context, dispatch func(orchestrator.
 // timer and, on the disabled-deadline path, is the no-op cancel of the
 // passed-through context.
 //
-// Both the batch ([Replier.Reply]) and streaming ([Replier.ReplyStream]) entry
-// points go through here so the per-turn deadline is identical on both — the
-// streaming path is the one production wires ([orchestrator.ReplyStrategy.Stream]),
-// and the Gemini adapter's HTTP client has no overall timeout by design,
+// The reply entry point ([Replier.ReplyStream], the one production wires via
+// [orchestrator.ReplyStrategy.Stream]) goes through here: the Gemini adapter's
+// HTTP client has no overall timeout by design,
 // relying on exactly this ctx deadline to bound a thinking-then-stalling
 // completion (gemini.defaultHTTPClient).
 func (r *Replier) withTurnTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -574,58 +531,6 @@ func (r *Replier) withTurnTimeout(ctx context.Context) (context.Context, context
 		return context.WithTimeout(ctx, timeout)
 	}
 	return context.WithCancel(ctx)
-}
-
-// turn runs one Agent turn for the given utterance text: it appends the user
-// message (speaker-attributed via [Replier.userLine]), assembles Hot Context
-// (system prompt + bounded history), hands it to the [Engine] for the final
-// text, records the assistant reply, and returns it as a single
-// [orchestrator.Reply] in the Agent's Voice. An empty completion yields no
-// reply; an Engine error is reported via OnError and speaks the canned
-// fallback. parent is the caller's PRE-timeout turn ctx, the fallback's
-// silence gate (#473 review).
-func (r *Replier) turn(ctx, parent context.Context, speakerID, text string) []orchestrator.Reply {
-	turn := r.appendUser(r.userLine(speakerID, text))
-
-	// The Hot Context recallers run BETWEEN the two lock sections, never under
-	// r.mu: they are network-/DB-adjacent and must not hold the loop's lock across
-	// the call (ADR-0042). All respect ctx, so a barge cancels them. Recall keys on
-	// the RAW utterance, never the attributed line (the speculative-recall match).
-	// The directive consult CONSUMES a turn of its budget — this is a committed
-	// reply path (ADR-0059).
-	in := r.gather(ctx, text, true)
-
-	r.mu.Lock()
-	messages := r.hotContextLocked(in)
-	r.mu.Unlock()
-
-	reply, err := r.engine.Generate(ctx, messages)
-	if err != nil {
-		r.forgetRefused(turn, err)
-		if r.cfg.OnError != nil {
-			r.cfg.OnError(err)
-		}
-		// Terminal engine error: speak the canned fallback instead of dead air.
-		// The gate is the PARENT ctx: nil under a barge cancel (a superseded turn
-		// stays silent), spoken when only the turn's own TurnTimeout expired.
-		return r.fallbackReply(parent)
-	}
-	reply = stripSelfPrefix(r.cfg.Persona.Name, strings.TrimSpace(reply))
-	if reply == "" {
-		return nil
-	}
-
-	// Deliver-then-commit (#362, ADR-0012): the assistant turn is NOT appended
-	// eagerly. It is committed only when the dispatch site delivers the sentence and
-	// invokes OnDelivered — so a batch turn barged before any audio leaves no phantom
-	// assistant message (zero delivered → not logged). The user message stays
-	// committed eagerly (parity with streamTurn). The Agent batch emits ONE
-	// Reply (the whole reply), so a barge mid-drain commits nothing.
-	return []orchestrator.Reply{{
-		Sentence:    reply,
-		Voice:       r.cfg.Persona.Voice,
-		OnDelivered: func() { r.commitSpoken(turn, reply) },
-	}}
 }
 
 // deliveredText accumulates one turn's delivered sentences under the
@@ -751,21 +656,24 @@ func (d *deliveredText) text() string {
 // the whole completion. Install it as [orchestrator.ReplyStrategy.Stream].
 //
 // It requires the configured [Engine] to implement [StreamingEngine]; if it does
-// not, every turn falls back to a single post-completion dispatch (the behaviour
-// of [Replier.Reply]) so the wiring is always safe, just not incremental.
+// not, every turn falls back to a single post-completion dispatch
+// ([Replier.fallbackTurn]) so the wiring is always safe, just not incremental.
 func (r *Replier) ReplyStream() orchestrator.StreamReplyFunc {
 	return func(ctx context.Context, e voiceevent.AddressRouted, dispatch func(orchestrator.Reply) error) error {
 		if e.Target.AgentID != r.cfg.Persona.AgentID {
 			return nil // not addressed to this Agent
 		}
-		// Bound the streaming turn's GENERATION with the same per-turn deadline as
-		// the batch path: production wires this path, and without it a
+		// Bound the streaming turn's GENERATION with the per-turn deadline:
+		// production wires this path, and without it a
 		// thinking-then-stalling provider completion runs unbounded (the Gemini
 		// client has no overall HTTP timeout by design), so a wedged turn would
 		// never produce first audio. The PRE-timeout parent is what playback runs
-		// under and the fallback gates' silence judge (#473 review, see
-		// [Replier.Reply]): the deadline must not cut a reply that is merely long
-		// to say.
+		// under and the fallback gates' silence judge (#473 review): a
+		// barge/supersede cancels the parent (a superseded turn stays silent),
+		// while the turn's own TurnTimeout expiry cancels only the child, and a
+		// hung provider killed by the deadline is a terminal failure the room
+		// should hear the canned stall for. The deadline must not cut a reply that
+		// is merely long to say.
 		parent := ctx
 		if parent == nil {
 			parent = context.Background()
@@ -820,9 +728,10 @@ func (r *Replier) ReplyStream() orchestrator.StreamReplyFunc {
 func (r *Replier) streamTurn(ctx, parent context.Context, speakerID, text string, dispatch func(orchestrator.Reply) error) error {
 	turn := r.appendUser(r.userLine(speakerID, text))
 
-	// The recallers run between the lock sections (see [Replier.turn]): outside
-	// r.mu, under ctx, each degrading to nothing rather than stalling the
-	// streaming turn. Recall keys on the RAW utterance, never the attributed line
+	// The Hot Context recallers run BETWEEN the two lock sections, never under
+	// r.mu: they are network-/DB-adjacent and must not hold the loop's lock
+	// across the call (ADR-0042). All respect ctx, so a barge cancels them, each
+	// degrading to nothing rather than stalling the streaming turn. Recall keys on the RAW utterance, never the attributed line
 	// (ADR-0042). The directive consult CONSUMES a turn of its budget — this is
 	// the committed reply path production wires (ADR-0059).
 	in := r.gather(ctx, text, true)
@@ -954,8 +863,8 @@ func (r *Replier) streamTurn(ctx, parent context.Context, speakerID, text string
 }
 
 // fallbackTurn handles a streaming reply when the engine cannot stream: it runs
-// one completion and dispatches the whole reply as a single sentence, mirroring
-// the batch [Replier.turn] so a non-streaming engine still speaks. parent is
+// one completion and dispatches the whole reply as a single sentence, so a
+// non-streaming engine still speaks. parent is
 // the caller's PRE-timeout turn ctx, the fallback's silence gate (#473 review).
 func (r *Replier) fallbackTurn(ctx, parent context.Context, turn uint64, messages []llm.Message, dispatch func(orchestrator.Reply) error) error {
 	reply, err := r.engine.Generate(ctx, messages)
@@ -1002,8 +911,8 @@ func (r *Replier) fallbackTurn(ctx, parent context.Context, turn uint64, message
 // routes it by [AnswerAsText]. A text-modality answer (voiceless Butler, an
 // explicit modality request, or a long result) is posted whole through TextSink
 // and committed to history (ADR-0012: text-delivered commits) with NO TTS
-// dispatch; a spoken one is sentence-split and dispatched exactly like the batch
-// fallback. utterance is the addressed text, consulted for keyword overrides.
+// dispatch; a spoken one is sentence-split and dispatched exactly like
+// [Replier.fallbackTurn]. utterance is the addressed text, consulted for keyword overrides.
 //
 // Deliver-then-commit (ADR-0012) holds on both branches: the answer is committed
 // only after the sink post (text) or the dispatch (voice) succeeds, so a
@@ -1091,8 +1000,8 @@ func (r *Replier) HistorySnapshot() []llm.Message {
 // appendUser appends the utterance as a user message under the history lock,
 // trims to [Config.HistoryTurns], and returns the id of the turn it opens — the
 // anchor [Replier.commitSpoken] places that turn's assistant reply behind. It is
-// the single user-append site shared by the streaming and batch turns' eager
-// append and the text-modality turn.
+// the single user-append site shared by the streaming turn's, the
+// non-streaming fallback turn's and the text-modality turn's eager append.
 func (r *Replier) appendUser(text string) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()

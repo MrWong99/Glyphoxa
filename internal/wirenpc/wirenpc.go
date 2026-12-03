@@ -1,7 +1,7 @@
 // Package wirenpc constructs the one hardcoded Character NPC live voice loop for
 // the MVP `voice` mode (task #4): it builds the Discord audio Manager, joins a
 // voice channel, assembles the orchestrator pipeline with the production Agent
-// loop as the ReplyFunc, and runs the audio loop via pkg/voice/wire.
+// loop as the StreamReplyFunc, and runs the audio loop via pkg/voice/wire.
 //
 // "Hardcoded" means the NPC's Persona, Voice, and provider selection live in
 // code here (no DB); task #5 swaps this for a DB-loaded Agent. Credentials are

@@ -355,8 +355,9 @@ func TestTee_PublishesFirstAudioOncePerSentence(t *testing.T) {
 }
 
 // TestTee_NoFirstAudioWhenNoChunks pins that a sentence whose stream yields no
-// chunk — a barge-in cancelled before the first chunk — publishes NO FirstAudio,
-// so a turn that never produced audio never reports a response latency.
+// chunk publishes NO FirstAudio, so a turn that never produced audio never
+// reports a response latency. (Under a live ctx the orchestrator side carries a
+// tts.ErrNoAudio signal instead, #690 — see TestTee_ZeroChunkStreamEmitsErrNoAudio.)
 func TestTee_NoFirstAudioWhenNoChunks(t *testing.T) {
 	inner := &fakeSynth{chunks: nil} // empty stream, closes immediately
 	sink := wire.PlaybackSinkFunc(func(_ context.Context, chunks <-chan tts.AudioChunk) {
@@ -516,6 +517,11 @@ func TestTee_ErrTerminalAsFirstChunkPublishesNoFirstAudio(t *testing.T) {
 	if len(got) != 1 || got[0].Err == nil {
 		t.Fatalf("orchestrator side got %+v, want only the terminal Err chunk", got)
 	}
+	// #690: the inner error is already the terminal signal — the tee must not
+	// add a second tts.ErrNoAudio chunk after it.
+	if errors.Is(got[0].Err, tts.ErrNoAudio) || got[0].Err.Error() != "died before first byte" {
+		t.Fatalf("orchestrator side Err = %v, want the inner error, not tts.ErrNoAudio", got[0].Err)
+	}
 	select {
 	case p := <-played:
 		if len(p) != 0 {
@@ -528,5 +534,110 @@ func TestTee_ErrTerminalAsFirstChunkPublishesNoFirstAudio(t *testing.T) {
 	defer mu.Unlock()
 	if firstAudio != 0 {
 		t.Errorf("FirstAudio published %d times for an audio-less failed stream, want 0", firstAudio)
+	}
+}
+
+// zeroChunkRun drives one Synthesize through the tee over an inner stream that
+// yields no chunk at all, returning what reached the orchestrator side, what
+// reached the playback sink, and how many FirstAudio events were published.
+func zeroChunkRun(t *testing.T, ctx context.Context) (orch, played []tts.AudioChunk, firstAudio int) {
+	t.Helper()
+	inner := &fakeSynth{chunks: nil} // closes immediately, clean, no Err chunk
+
+	playedCh := make(chan []tts.AudioChunk, 1)
+	sink := wire.PlaybackSinkFunc(func(_ context.Context, chunks <-chan tts.AudioChunk) {
+		go func() { playedCh <- drainAll(chunks) }()
+	})
+
+	bus := voiceevent.NewBus()
+	var mu sync.Mutex
+	voiceevent.On(bus, func(voiceevent.FirstAudio) {
+		mu.Lock()
+		firstAudio++
+		mu.Unlock()
+	})
+
+	tee := wire.NewTeeSynthesizer(inner, sink, bus)
+	out, err := tee.Synthesize(ctx, tts.SynthesizeRequest{Sentence: "silent"})
+	if err != nil {
+		t.Fatalf("Synthesize: %v", err)
+	}
+	orch = drainAll(out)
+	select {
+	case played = <-playedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("playback sink channel never closed")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return orch, played, firstAudio
+}
+
+// TestTee_ZeroChunkStreamEmitsErrNoAudio pins #690: a synthesis that ends
+// cleanly under a live ctx without producing one chunk is a FAILURE, not a
+// silent success — the tee hands the orchestrator exactly one terminal
+// tts.ErrNoAudio chunk (so Dispatch signals TTSStreamFailed and the sentence is
+// not committed, ADR-0012), the sink gets nothing, and no FirstAudio is published.
+func TestTee_ZeroChunkStreamEmitsErrNoAudio(t *testing.T) {
+	orch, played, fa := zeroChunkRun(t, voiceevent.WithTurnID(context.Background(), "turn-z"))
+	if len(orch) != 1 || !errors.Is(orch[0].Err, tts.ErrNoAudio) {
+		t.Fatalf("orchestrator side got %+v, want exactly one tts.ErrNoAudio chunk", orch)
+	}
+	if len(played) != 0 {
+		t.Fatalf("playback sink got %+v, want no chunks", played)
+	}
+	if fa != 0 {
+		t.Errorf("FirstAudio published %d times for a zero-chunk sentence, want 0", fa)
+	}
+}
+
+// TestTee_ZeroChunkLookaheadEmitsErrNoAudio pins that a held look-ahead
+// sentence (#375) that synthesizes to zero chunks is signalled the same way as
+// an ordinary one: the orchestrator gets exactly one tts.ErrNoAudio chunk.
+func TestTee_ZeroChunkLookaheadEmitsErrNoAudio(t *testing.T) {
+	ctx := voiceevent.WithPlaybackLookahead(voiceevent.WithTurnID(context.Background(), "turn-zl"))
+	orch, played, fa := zeroChunkRun(t, ctx)
+	if len(orch) != 1 || !errors.Is(orch[0].Err, tts.ErrNoAudio) {
+		t.Fatalf("orchestrator side got %+v, want exactly one tts.ErrNoAudio chunk", orch)
+	}
+	if len(played) != 0 {
+		t.Fatalf("playback sink got %+v, want no chunks", played)
+	}
+	if fa != 0 {
+		t.Errorf("FirstAudio published %d times, want 0", fa)
+	}
+}
+
+// ctxCloseSynth yields no chunk: its stream blocks until ctx is cancelled, then
+// closes cleanly (no Err chunk) — the shape of a barge-in before first audio.
+type ctxCloseSynth struct{}
+
+func (ctxCloseSynth) Synthesize(ctx context.Context, _ tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
+	ch := make(chan tts.AudioChunk)
+	go func() {
+		defer close(ch)
+		<-ctx.Done()
+	}()
+	return ch, nil
+}
+
+func (ctxCloseSynth) AudioMarkupPrompt(tts.Voice) string { return "" }
+
+// TestTee_ZeroChunkAfterCancelEmitsNothing pins that a barge-in (ctx cancelled)
+// before the first chunk is NOT reported as tts.ErrNoAudio: the cut was
+// deliberate, so the orchestrator side simply closes with no chunk.
+func TestTee_ZeroChunkAfterCancelEmitsNothing(t *testing.T) {
+	sink := wire.PlaybackSinkFunc(func(_ context.Context, chunks <-chan tts.AudioChunk) {
+		go drainAll(chunks)
+	})
+	tee := wire.NewTeeSynthesizer(ctxCloseSynth{}, sink, nil)
+	ctx, cancel := context.WithCancel(voiceevent.WithTurnID(context.Background(), "turn-cut"))
+	out, err := tee.Synthesize(ctx, tts.SynthesizeRequest{Sentence: "cut"})
+	if err != nil {
+		t.Fatalf("Synthesize: %v", err)
+	}
+	cancel()
+	if got := drainAll(out); len(got) != 0 {
+		t.Fatalf("orchestrator side got %+v after cancel, want no chunk", got)
 	}
 }

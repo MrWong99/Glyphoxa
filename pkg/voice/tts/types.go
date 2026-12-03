@@ -1,6 +1,15 @@
 package tts
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
+
+// ErrNoAudio is the terminal [AudioChunk.Err] for a synthesis that ended
+// cleanly under a live ctx without producing one chunk (#690). The wire tee
+// (wire.TeeSynthesizer) emits it, so the dispatch layer treats the silent
+// sentence as not delivered (ADR-0012) instead of committing unheard text.
+var ErrNoAudio = errors.New("tts: synthesis ended without audio")
 
 // AudioChunk is a provider-native window of synthesized audio with
 // self-describing format. It is the pre-conversion envelope returned by a
@@ -15,6 +24,11 @@ import "encoding/json"
 // encoder that drives Discord.
 type AudioChunk struct {
 	// PCM is signed 16-bit little-endian PCM data. Length is provider-defined.
+	//
+	// A provider SHOULD NOT emit a non-Err chunk with empty PCM. The wire tee
+	// judges "no audio" by chunk COUNT (no non-Err chunk seen), not by PCM
+	// bytes: an empty non-Err chunk still counts as audio and still publishes
+	// FirstAudio.
 	PCM []byte
 
 	// SampleRate is the chunk's sample rate in Hz (e.g. 16000, 22050, 24000,

@@ -852,3 +852,73 @@ func TestExchange_BusyPassesThrough(t *testing.T) {
 		t.Errorf("provider calls = %d, messages = %d; want nothing spent or persisted", provider.calls, len(st.messages))
 	}
 }
+
+// proposeGrant is the Butler's campaign-wide chat grant of propose_knowledge.
+func proposeGrant(st *fakeStore) storage.ToolGrant {
+	return storage.ToolGrant{AgentID: st.butler.ID, ToolName: "propose_knowledge", Surface: storage.GrantSurfaceChat,
+		Config: []byte(`{"scope":"campaign"}`)}
+}
+
+// TestExchange_DoesNotDeclareReplyComplete pins #687's opt-out: the planning
+// chat's loop never honors the reply_complete mark, so it never declares it
+// (a declared-but-unhonored mark would leave the follow-up round empty,
+// errEmptyAnswer).
+func TestExchange_DoesNotDeclareReplyComplete(t *testing.T) {
+	campaignID := uuid.New()
+	st := newFakeStore(campaignID)
+	st.grants = []storage.ToolGrant{proposeGrant(st)}
+	provider := &scriptedProvider{scripts: [][]llm.StreamEvent{textDone("Noted.")}}
+	eng, _, _ := newTestEngine(t, st, provider)
+
+	if _, err := eng.Exchange(context.Background(), uuid.New(), storage.Campaign{ID: campaignID}, st.thread.ID,
+		"Bart owes the party two silver.", &collectEvents{}); err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	var found bool
+	for _, d := range provider.reqs[0].Tools {
+		if d.Name != "propose_knowledge" {
+			continue
+		}
+		found = true
+		if strings.Contains(string(d.InputSchema), tool.ReplyCompleteArg) || strings.Contains(d.Description, tool.ReplyCompleteArg) {
+			t.Errorf("planning chat declared the reply mark: %s / %q", d.InputSchema, d.Description)
+		}
+	}
+	if !found {
+		t.Fatal("propose_knowledge not declared")
+	}
+}
+
+// TestExchange_ProposalRoundKeepsFollowUpAnswer pins the case that reverted
+// the first #687 fix: in the planning chat the round after a proposal IS the
+// persisted answer (ADR-0062), so even a model-invented reply_complete:true
+// never ends the exchange early.
+func TestExchange_ProposalRoundKeepsFollowUpAnswer(t *testing.T) {
+	campaignID := uuid.New()
+	st := newFakeStore(campaignID)
+	st.grants = []storage.ToolGrant{proposeGrant(st)}
+	provider := &scriptedProvider{scripts: [][]llm.StreamEvent{
+		{
+			{Type: llm.EventText, Text: "I'll note that."},
+			{Type: llm.EventToolCall, ToolCall: llm.ToolCall{ID: "c1", Name: "propose_knowledge",
+				Input: []byte(`{"kind":"fact","subject":"Bart","fact":"Bart owes the party two silver.","reply_complete":true}`)}},
+			{Type: llm.EventDone, StopReason: "tool_use"},
+		},
+		textDone("Proposed - it waits in the queue."),
+	}}
+	eng, _, writer := newTestEngine(t, st, provider)
+
+	if _, err := eng.Exchange(context.Background(), uuid.New(), storage.Campaign{ID: campaignID}, st.thread.ID,
+		"Bart owes the party two silver.", &collectEvents{}); err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if provider.calls != 2 {
+		t.Errorf("provider calls = %d, want 2 (the follow-up round runs)", provider.calls)
+	}
+	if n := len(st.messages); n != 2 || st.messages[1].Content != "Proposed - it waits in the queue." {
+		t.Errorf("persisted = %+v, want the follow-up round's text as the answer", st.messages)
+	}
+	if writer.proposals != 1 {
+		t.Errorf("proposals = %d, want 1", writer.proposals)
+	}
+}

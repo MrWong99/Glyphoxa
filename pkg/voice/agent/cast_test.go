@@ -133,27 +133,6 @@ func TestCast_RemoveNPC(t *testing.T) {
 	}
 }
 
-// TestCast_Reply_RoutesToAddressedAgent pins the batch [orchestrator.ReplyFunc]
-// twin of the streaming multiplexer: Reply() looks up the addressed agent and
-// returns its turn, nothing for the others.
-func TestCast_Reply_RoutesToAddressedAgent(t *testing.T) {
-	a := castReplier("a", &fakeStreamEngine{deltas: []string{"I am A."}})
-	b := castReplier("b", &fakeStreamEngine{deltas: []string{"I am B."}})
-	cast := agent.NewCast(a, b)
-
-	got := cast.Reply()(context.Background(), routed("a", "who?"))
-	if len(got) != 1 || got[0].Sentence != "I am A." {
-		t.Fatalf("Reply for a = %+v, want A's single reply", got)
-	}
-	if got[0].Voice.VoiceID != "a" {
-		t.Errorf("voice = %q, want A's voice", got[0].Voice.VoiceID)
-	}
-
-	if unknown := cast.Reply()(context.Background(), routed("ghost", "?")); unknown != nil {
-		t.Errorf("Reply for unknown agent = %+v, want nil", unknown)
-	}
-}
-
 // TestCast_ConcurrentAddRemoveDispatch races Add/Remove against reply dispatch to
 // pin the RWMutex guard: under -race, runtime roster mutation must not corrupt the
 // lookup nor data-race the dispatch path. Correctness of any single dispatch is
@@ -202,7 +181,6 @@ func TestCast_ConcurrentAddRemoveDispatch(t *testing.T) {
 				}
 				for _, id := range ids {
 					_ = cast.ReplyStream()(context.Background(), routed(id, "go"), dispatch)
-					_ = cast.Reply()(context.Background(), routed(id, "go"))
 				}
 			}
 		}()
@@ -213,12 +191,9 @@ func TestCast_ConcurrentAddRemoveDispatch(t *testing.T) {
 	wg.Wait()
 }
 
-// Compile-time assertions: a Cast's strategies are drop-in for the orchestrator
-// reply seams without an adapter.
-var (
-	_ orchestrator.StreamReplyFunc = agent.NewCast().ReplyStream()
-	_ orchestrator.ReplyFunc       = agent.NewCast().Reply()
-)
+// Compile-time assertion: a Cast's strategy is drop-in for the orchestrator
+// streaming reply seam without an adapter.
+var _ orchestrator.StreamReplyFunc = agent.NewCast().ReplyStream()
 
 // TestCast_ReplyStream_ThreadsSpeakerID pins that the Cast hands the route's
 // SpeakerID (ADR-0050) to its member Replier, so a multi-NPC conversation's

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -273,6 +274,11 @@ func (s *AuthServer) GetAdmissionMode(
 	return connect.NewResponse(&managementv1.GetAdmissionModeResponse{AdmissionMode: mode}), nil
 }
 
+// maxTenantNameRunes caps a Tenant display name after trimming. The Field Cap
+// on RenameTenantRequest.name (ADR-0069) sits above it, so this handler's
+// message is the one a caller sees.
+const maxTenantNameRunes = 200
+
 // RenameTenant sets the caller's bound Tenant display name — the ADR-0055
 // name-your-Tenant onboarding step. The Tenant is resolved server-side from
 // the session (ADR-0039); a caller with no bound Tenant yet fails with
@@ -286,8 +292,8 @@ func (s *AuthServer) RenameTenant(
 	if name == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("name must not be empty"))
 	}
-	if utf8.RuneCountInString(name) > 200 {
-		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("name must be at most 200 characters"))
+	if utf8.RuneCountInString(name) > maxTenantNameRunes {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("name must be at most %d characters", maxTenantNameRunes))
 	}
 	// The guest gate refuses a Campaign Guest before this handler runs
 	// (ADR-0065). It is repeated here because of what a miss would do: the

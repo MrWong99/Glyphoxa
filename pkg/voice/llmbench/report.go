@@ -69,6 +69,8 @@ type Summary struct {
 	PreToolTurns int `json:"pre_tool_turns"`
 	// Silent counts turns that failed with no error and nothing to speak.
 	Silent int `json:"silent"`
+	// ReplyMarks sums the turns' proposal-answer rounds by reply mark (#687).
+	ReplyMarks ReplyMarks `json:"reply_marks"`
 
 	Spoken    Findings       `json:"spoken_findings"`
 	Raw       Findings       `json:"raw_findings"`
@@ -154,6 +156,7 @@ func Summarize(turns []TurnResult) Summary {
 			s.Silent++
 		}
 		s.Rounds += t.Rounds
+		s.ReplyMarks.Add(t.ReplyMarks)
 		s.Spoken.Add(t.SpokenFindings)
 		s.Raw.Add(t.RawFindings)
 		for k, v := range t.Malformed {
@@ -227,11 +230,12 @@ func MarkdownTable(reports []CandidateReport) string {
 			rounds, s.CostPer100TurnsUSD)
 	}
 
-	b.WriteString("\n| candidate | tools OK | tool turns OK | schema-valid calls | prose before tool | silent | guard signals | tool markup | stage directions | unknown [tags] | markdown | English | tool narration | gender slips |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("\n| candidate | tools OK | tool turns OK | schema-valid calls | prose before tool | silent | guard signals | tool markup | stage directions | unknown [tags] | markdown | English | tool narration | gender slips | reply marks true/false/absent (unmarked follow-ups) |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range reports {
 		s := r.Summary
-		fmt.Fprintf(&b, "| %s | %.0f%% | %.0f%% | %.0f%% (%d) | %d | %d | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+		m := s.ReplyMarks
+		fmt.Fprintf(&b, "| %s | %.0f%% | %.0f%% | %.0f%% (%d) | %d | %d | %s | %s | %s | %s | %s | %s | %s | %s | %d/%d/%d (%d) |\n",
 			r.Candidate.Name,
 			s.ToolsOKPct, s.ToolTurnsOKPct, s.SchemaValidPct, s.ToolCalls, s.PreToolTurns, s.Silent, signals(s.Malformed),
 			leak(s.Spoken.ToolMarkup, s.Raw.ToolMarkup),
@@ -240,7 +244,8 @@ func MarkdownTable(reports []CandidateReport) string {
 			leak(s.Spoken.Markdown, s.Raw.Markdown),
 			leak(s.Spoken.English, s.Raw.English),
 			leak(s.Spoken.ToolNarration, s.Raw.ToolNarration),
-			leak(s.Spoken.GenderSlip, s.Raw.GenderSlip))
+			leak(s.Spoken.GenderSlip, s.Raw.GenderSlip),
+			m.True, m.False, m.Absent, m.UnmarkedFollowUps)
 	}
 	return b.String()
 }
@@ -301,6 +306,10 @@ func ReplyDump(r CandidateReport) string {
 		}
 		if t.PreToolText != "" {
 			notes = append(notes, "prose before the tool call: "+t.PreToolText)
+		}
+		if m := t.ReplyMarks; m.AnswerRounds > 0 {
+			notes = append(notes, fmt.Sprintf("reply mark: %d true, %d false, %d absent; %d unmarked follow-up(s)",
+				m.True, m.False, m.Absent, m.UnmarkedFollowUps))
 		}
 		if f := flags(t.SpokenFindings); len(f) > 0 {
 			notes = append(notes, "spoken: "+strings.Join(f, ", "))
