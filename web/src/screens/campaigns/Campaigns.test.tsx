@@ -83,15 +83,22 @@ function renderScreen(
         onNavigate={(next) => moves.push(next)}
         onWorkspace={(id) => workspaces.push(id)}
       >
-        <Editor />
-        {/* The topbar switcher, where a change this tab did not make is noticed. */}
-        {withSwitcher && <CampaignSwitcher />}
-        {scope ? (
-          <CampaignScope campaignId={scope}>
-            <Campaigns />
-          </CampaignScope>
-        ) : (
-          <Campaigns />
+        {(loc) => (
+          <>
+            <Editor />
+            {/* The topbar switcher, where a change this tab did not make is noticed. */}
+            {withSwitcher && <CampaignSwitcher />}
+            {/* A scoped tab follows its own navigation, as the /c/:campaignId
+                route does: moving the tab remounts the scope on the campaign
+                it moved to, so it never probes the one it left (deleted). */}
+            {scope ? (
+              <CampaignScope campaignId={loc.campaignId ?? scope}>
+                <Campaigns />
+              </CampaignScope>
+            ) : (
+              <Campaigns />
+            )}
+          </>
         )}
       </MemoryScreenNav>
       <Toaster />
