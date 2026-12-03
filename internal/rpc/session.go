@@ -191,6 +191,12 @@ func (s *SessionServer) tenant(ctx context.Context) (uuid.UUID, error) { return 
 // GetSession returns the running session when one is live, otherwise the most
 // recent ended session for the active campaign (the screen's last-session
 // summary), and whether voice is active. A read (NO_SIDE_EFFECTS).
+//
+// With a Campaign Scope (#692) the answer is per Campaign: the Session screen
+// of campaign B never carries campaign A's live session or its controls
+// (mutes, spend, Stand-ins) — it gets B's own last session, idle. The scope is
+// validated (Tenant, guest pin, archive) before any session of it is read.
+// live_campaign_id is the Tenant-wide live cue either way.
 func (s *SessionServer) GetSession(
 	ctx context.Context,
 	_ *connect.Request[managementv1.GetSessionRequest],
@@ -199,29 +205,37 @@ func (s *SessionServer) GetSession(
 	if err != nil {
 		return nil, err
 	}
+	var liveCampaignID string
 	if vs, active, aerr := s.mgr.Active(ctx, tenantID); aerr == nil && active {
-		// Spend-cap reload truth while live (#130): the badge reads the meter state +
-		// estimated spend the same way muted_agent_ids reads the mute set (AC5). All
-		// scoped to THIS Tenant's session (#488).
-		sp := s.mgr.Spend(tenantID)
-		return connect.NewResponse(&managementv1.GetSessionResponse{
-			Session:             toProtoVoiceSession(vs),
-			Active:              true,
-			MutedAgentIds:       s.mgr.MutedAgentIDs(tenantID), // reload truth while live (AC5)
-			SpendCapState:       string(sp.State),
-			EstimatedSpendUsd:   sp.EstimatedUSD,
-			StandinCharacterIds: s.standInIDs(ctx, vs.ID),
-		}), nil
+		liveCampaignID = vs.CampaignID.String()
+		if want, scoped := auth.RequestedCampaign(ctx); !scoped || want == vs.CampaignID {
+			// Spend-cap reload truth while live (#130): the badge reads the meter state +
+			// estimated spend the same way muted_agent_ids reads the mute set (AC5). All
+			// scoped to THIS Tenant's session (#488).
+			sp := s.mgr.Spend(tenantID)
+			return connect.NewResponse(&managementv1.GetSessionResponse{
+				Session:             toProtoVoiceSession(vs),
+				Active:              true,
+				MutedAgentIds:       s.mgr.MutedAgentIDs(tenantID), // reload truth while live (AC5)
+				SpendCapState:       string(sp.State),
+				EstimatedSpendUsd:   sp.EstimatedUSD,
+				StandinCharacterIds: s.standInIDs(ctx, vs.ID),
+				LiveCampaignId:      liveCampaignID,
+			}), nil
+		}
 	}
 
-	// Idle: surface the last session for the active campaign, if any. Resolve it
-	// with the SAME profile-first startCampaign StartSession binds (durable
-	// /glyphoxa use selection → most-recent fallback, #216/#220) so the idle summary
-	// never describes a different campaign than Start would run or search would scope
-	// to. A missing campaign or no prior session is the never-run state, not an error.
+	// Idle (or live in another Campaign than the scope): surface the last session
+	// for the active campaign, if any. Resolve it with the SAME profile-first
+	// startCampaign StartSession binds (durable /glyphoxa use selection →
+	// most-recent fallback, #216/#220) so the idle summary never describes a
+	// different campaign than Start would run or search would scope to. A missing
+	// (or archived, #692) campaign or no prior session is the never-run state, not
+	// an error.
+	idle := &managementv1.GetSessionResponse{Active: false, LiveCampaignId: liveCampaignID}
 	campaign, err := s.startCampaign(ctx)
 	if errors.Is(err, storage.ErrNotFound) {
-		return connect.NewResponse(&managementv1.GetSessionResponse{Active: false}), nil
+		return connect.NewResponse(idle), nil
 	}
 	if err != nil {
 		s.log.Error("GetSession: get active campaign failed", "err", err)
@@ -229,16 +243,14 @@ func (s *SessionServer) GetSession(
 	}
 	latest, err := s.store.GetLatestVoiceSession(ctx, campaign.ID)
 	if errors.Is(err, storage.ErrNotFound) {
-		return connect.NewResponse(&managementv1.GetSessionResponse{Active: false}), nil
+		return connect.NewResponse(idle), nil
 	}
 	if err != nil {
 		s.log.Error("GetSession: get latest voice session failed", "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
-	return connect.NewResponse(&managementv1.GetSessionResponse{
-		Session: toProtoVoiceSession(latest),
-		Active:  false,
-	}), nil
+	idle.Session = toProtoVoiceSession(latest)
+	return connect.NewResponse(idle), nil
 }
 
 // StartSession launches the voice loop for the active campaign and returns the

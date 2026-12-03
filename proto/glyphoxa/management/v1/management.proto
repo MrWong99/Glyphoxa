@@ -3536,7 +3536,9 @@ message GetSessionResponse {
   // session is the running session, or the most recent ended one; unset when no
   // session has ever run for the active campaign.
   VoiceSession session = 1;
-  // active is true exactly when a voice loop is running in this process.
+  // active is true exactly when the Tenant's Voice Session is live in the
+  // request's Campaign: with a campaign_id naming another Campaign it is false
+  // even while the Tenant voices elsewhere (see live_campaign_id, #692).
   bool active = 2;
   // muted_agent_ids are the currently-muted Agents' ids (#211), set ONLY while a
   // Voice Session is active — the reload truth for a mid-session page reload
@@ -3555,6 +3557,10 @@ message GetSessionResponse {
   // set ONLY while a Voice Session is active — the reload truth for the
   // Stand-in controls.
   repeated string standin_character_ids = 6;
+  // live_campaign_id is the Campaign of the Tenant's LIVE Voice Session in any
+  // of its Campaigns, empty when none is live (#692). The Tenant-wide live cue
+  // (sidebar pill, logout confirm) reads it; active is per Campaign Scope.
+  string live_campaign_id = 7;
 }
 
 // SetAgentMuteRequest toggles one Agent's mute in the live Voice Session (#211).
