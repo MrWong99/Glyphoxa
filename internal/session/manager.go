@@ -1441,6 +1441,20 @@ func (m *Manager) Active(_ context.Context, tenantID uuid.UUID) (storage.VoiceSe
 	return as.session, true, nil
 }
 
+// BoundCampaign reports the Campaign of tenantID's non-terminal Voice Session
+// — the SAME active entry Stop acts on (starting, live or winding down; the
+// ended tombstone included, unlike Active). ok is false when the Tenant has
+// none. It backs the web's Campaign Scope guard on session control (#692).
+func (m *Manager) BoundCampaign(_ context.Context, tenantID uuid.UUID) (uuid.UUID, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	as := m.active[tenantID]
+	if as == nil {
+		return uuid.Nil, false, nil
+	}
+	return as.campaignID, true, nil
+}
+
 // ActiveVoiceChannelID reports the voice channel tenantID's live Voice Session
 // actually joined (the explicit Start pick or the Default Voice Channel it fell
 // back to). ok is false when the Tenant has no live session — the caller falls
