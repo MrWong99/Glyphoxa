@@ -709,3 +709,32 @@ func TestCallback_PlatformAdminUnaffected(t *testing.T) {
 		t.Fatalf("platform admin login = %d %q (signup calls %d), want claim-or-create", rec.Code, rec.Header().Get("Location"), sp.calls)
 	}
 }
+
+// An Access Grant holder founds through the same transaction as a signup but
+// never meets the Signup Throttle, even with one configured.
+func TestCallback_AccessGrantHolderNeverThrottled(t *testing.T) {
+	t.Parallel()
+	sp := &fakeSignup{created: true}
+	adm := throttledAdmission(sp)
+	adm.Mode = auth.AdmissionAllowlist
+	adm.Access = &fakeAccess{grants: map[string]storage.AccessGrant{"888": {DiscordUserID: "888"}}}
+	rec := accessRound{du: auth.DiscordUser{ID: "888", Username: "rin"}}.run(t, adm, &fakeOAuthStore{})
+	if rec.Code != http.StatusFound || sp.calls != 1 {
+		t.Fatalf("grant holder login = %d (signup calls %d), want the grant founding", rec.Code, sp.calls)
+	}
+	if sp.got.Guards != nil {
+		t.Errorf("grant founding carried Signup Throttle guards %+v, want none", sp.got.Guards)
+	}
+}
+
+// An aged account denied a trial was past the day's Trial Grant budget, and
+// the downgrade is counted as such.
+func TestCallback_AgedAccountDowngradeCountsAsBudget(t *testing.T) {
+	t.Parallel()
+	sp := &fakeSignup{created: true, trialDenied: true, planSlug: "byok-free"}
+	m := &fakeSignupMetrics{}
+	throttledCallback(t, throttledAdmission(sp), auth.DiscordUser{ID: snowflakeAged(400 * 24 * time.Hour), Username: "rin"}, &recordingSink{}, m)
+	if len(m.downgraded) != 1 || m.downgraded[0] != "budget" {
+		t.Errorf("downgrades = %v, want [budget]", m.downgraded)
+	}
+}
