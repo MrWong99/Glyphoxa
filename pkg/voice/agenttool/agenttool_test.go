@@ -1,9 +1,11 @@
 package agenttool_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -2747,5 +2749,29 @@ func TestEngine_GenerateStream_ToolSyntaxAfterProseFailsTurnWithoutRetry(t *test
 	}
 	if ran, _ := pt.runs(); ran != 0 {
 		t.Errorf("tool ran %d times, want 0", ran)
+	}
+}
+
+// TestEngine_GenerateStream_LogsUnmarkedFollowUp — #687 review: the Voice
+// Session Engine is the one surface that logs the double-answer shape (prose +
+// an unmarked proposal call, then a follow-up that spoke), with the mark off
+// too, so an operator can see whether a model needs it. The planning chat's
+// Loop does not (internal/planchat pins that).
+func TestEngine_GenerateStream_LogsUnmarkedFollowUp(t *testing.T) {
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	prov := &scriptedProvider{steps: []step{
+		{text: dukeAnswer, calls: []llm.ToolCall{markedRemember("c1", "")}, stop: "tool_use"},
+		{text: dukeRepeat},
+	}}
+	eng := agenttool.NewEngine(prov, rememberDiceGrants(t, newProposalTool()), "", "m", 0, 0)
+
+	streamTurn(t, eng, rememberTurn())
+
+	if out := buf.String(); strings.Count(out, "follow-up round spoke") != 1 || !strings.Contains(out, "mark_declared=false") {
+		t.Errorf("want one follow-up-spoke line with mark_declared=false, got:\n%s", out)
 	}
 }

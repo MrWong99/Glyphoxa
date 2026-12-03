@@ -761,6 +761,9 @@ func NewEngine(provider llm.Provider, grants *tool.GrantSet, agentID, model stri
 		l := tool.NewLoop(adapter, g)
 		l.MaxRounds = maxRounds
 		l.EndOnReplyComplete = cfg.replyMark
+		// #687: log the double-answer shape on every Voice Session loop, mark
+		// declared or not; the planning chat's Loop leaves it off (ADR-0062).
+		l.LogUnmarkedFollowUps = true
 		// #410: every pseudo-XML tool call the model emitted as plain text —
 		// recovered or stripped — is a malformed generation. Count it on the same
 		// counter family as #398 with the text_leak path so provider flake stays

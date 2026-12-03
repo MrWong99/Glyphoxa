@@ -194,6 +194,7 @@ func proposalLoop(t *testing.T, p Provider, stub proposalStub, on bool) *Loop {
 	gs := NewGrantSet(r, Grant{ToolName: "remember_knowledge"}, Grant{ToolName: "dice"})
 	l := NewLoop(p, gs)
 	l.EndOnReplyComplete = on
+	l.LogUnmarkedFollowUps = true
 	return l
 }
 
@@ -555,6 +556,12 @@ func TestRunStream_ResidualLoggedWithMarkOff(t *testing.T) {
 	on := proposalLoop(t, streamingScript(t, say(dukeAnswer, rememberCall("c1", "false")), say(dukeRepeat)), proposalStub{}, true)
 	if got := residualLogs(t, on); len(got) != 1 || got[0]["mark"] != "false" || got[0]["mark_declared"] != "true" {
 		t.Errorf("mark on: residual records = %v; want one with mark=false mark_declared=true", got)
+	}
+
+	quiet := proposalLoop(t, streamingScript(t, say(dukeAnswer, rememberCall("c1", "")), say(dukeRepeat)), proposalStub{}, false)
+	quiet.LogUnmarkedFollowUps = false
+	if got := residualLogs(t, quiet); len(got) != 0 {
+		t.Errorf("LogUnmarkedFollowUps unset (planning chat): residual records = %v; want none", got)
 	}
 
 	dice := proposalLoop(t, streamingScript(t, say("Let me roll.", diceCall("d1")), say("A twelve.")), proposalStub{}, false)
