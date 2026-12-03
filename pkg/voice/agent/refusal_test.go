@@ -85,14 +85,6 @@ func TestReplier_RefusedTurnLeavesTheHistory(t *testing.T) {
 		}
 		return spoken
 	}
-	batch := func(t *testing.T, r *agent.Replier, text string) []string {
-		t.Helper()
-		var spoken []string
-		for _, rep := range deliver(r.Reply()(context.Background(), routed("bart", text))) {
-			spoken = append(spoken, rep.Sentence)
-		}
-		return spoken
-	}
 	for _, tc := range []struct {
 		name   string
 		engine func(*refusingEngine) agent.Engine
@@ -102,7 +94,6 @@ func TestReplier_RefusedTurnLeavesTheHistory(t *testing.T) {
 	}{
 		{"stream, streaming engine", func(e *refusingEngine) agent.Engine { return e }, stream, false},
 		{"stream, batch engine", func(e *refusingEngine) agent.Engine { return batchOnly{e} }, stream, false},
-		{"batch Reply", func(e *refusingEngine) agent.Engine { return e }, batch, false},
 		{"stream, TextSink Butler", func(e *refusingEngine) agent.Engine { return e }, stream, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

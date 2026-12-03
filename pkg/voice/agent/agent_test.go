@@ -110,11 +110,11 @@ func (f *flakyStartProvider) callCount() int {
 	return f.calls
 }
 
-// TestReply_DefaultEngine_RetriesTransientStartError pins that the default
+// TestReplyStream_DefaultEngine_RetriesTransientStartError pins that the default
 // (no-tool) engine retries a transient LLM start-error via [Config.Retry]: one
 // 503 then success produces the reply and calls the provider twice. The injected
 // Sleep keeps the test off the wall clock (ADR-0021).
-func TestReply_DefaultEngine_RetriesTransientStartError(t *testing.T) {
+func TestReplyStream_DefaultEngine_RetriesTransientStartError(t *testing.T) {
 	prov := &flakyStartProvider{
 		err:          &providererr.HTTPError{Op: "anthropic.Complete", StatusCode: 503, Status: "503 Service Unavailable", Body: "down"},
 		errsBeforeOK: 1,
@@ -130,7 +130,7 @@ func TestReply_DefaultEngine_RetriesTransientStartError(t *testing.T) {
 		},
 	})
 
-	got := r.Reply()(t.Context(), routed("bart", "Hail."))
+	got := speak(t, r, routed("bart", "Hail."))
 	if len(got) == 0 {
 		t.Fatal("no reply produced after one transient 503")
 	}
@@ -166,18 +166,29 @@ func testVoice() tts.Voice {
 	return tts.Voice{ProviderID: "elevenlabs", VoiceID: "v1", Name: "Bart"}
 }
 
-// deliver simulates the dispatch site delivering every returned Reply (#362): it
-// invokes each non-nil OnDelivered hook, committing the batch turn's assistant
-// message to history exactly as a clean spoken turn would. Tests that build
-// multi-turn history call it so the batch commit-on-delivery change (assistant no
-// longer committed eagerly) does not silently drop the prior turn's reply.
-func deliver(replies []orchestrator.Reply) []orchestrator.Reply {
-	for _, rep := range replies {
-		if rep.OnDelivered != nil {
-			rep.OnDelivered()
-		}
+// speak runs one routed turn through [agent.Replier.ReplyStream] — the only
+// reply entry production wires — and DELIVERS every dispatched sentence (the
+// dispatch returns nil, so the deliver-then-commit history lands exactly as a
+// clean spoken turn would). It returns the dispatched Replies in order.
+//
+// It calls t.Fatalf on a ReplyStream error, so it must only run on the test
+// goroutine; inside a `go func()` call ReplyStream inline instead.
+func speak(t *testing.T, r *agent.Replier, e voiceevent.AddressRouted) []orchestrator.Reply {
+	t.Helper()
+	return speakCtx(t, t.Context(), r, e)
+}
+
+// speakCtx is [speak] under a caller-chosen turn ctx.
+func speakCtx(t *testing.T, ctx context.Context, r *agent.Replier, e voiceevent.AddressRouted) []orchestrator.Reply {
+	t.Helper()
+	var got []orchestrator.Reply
+	if err := r.ReplyStream()(ctx, e, func(rep orchestrator.Reply) error {
+		got = append(got, rep)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReplyStream: %v", err)
 	}
-	return replies
+	return got
 }
 
 // lastUserMessage returns the text of the LAST user-role message in msgs — the
@@ -232,12 +243,12 @@ func namerFor(names map[string]string) func(string) string {
 	return func(speakerID string) string { return names[speakerID] }
 }
 
-// TestReply_SpeakerName_PrefixesUserLine pins the agent-facing transcript
+// TestReplyStream_SpeakerName_PrefixesUserLine_ProviderEngine pins the agent-facing transcript
 // attribution: with a SpeakerName resolver configured, the utterance enters the
 // LLM conversation as "<Name>: <text>" — both in the engine-received prompt and
 // in the committed history — so multiple humans' turns stay distinguishable. The
 // assistant reply stays UNPREFIXED (RoleAssistant is self-attribution).
-func TestReply_SpeakerName_PrefixesUserLine(t *testing.T) {
+func TestReplyStream_SpeakerName_PrefixesUserLine_ProviderEngine(t *testing.T) {
 	prov := &fakeProvider{reply: "Well met, Artusas."}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
@@ -246,7 +257,7 @@ func TestReply_SpeakerName_PrefixesUserLine(t *testing.T) {
 		SpeakerName: namerFor(map[string]string{"111": "Artusas"}),
 	})
 
-	deliver(r.Reply()(t.Context(), routedFrom("bart", "111", "hey how are you?")))
+	speak(t, r, routedFrom("bart", "111", "hey how are you?"))
 
 	req := prov.lastRequest(t)
 	last := req.Messages[len(req.Messages)-1]
@@ -265,11 +276,11 @@ func TestReply_SpeakerName_PrefixesUserLine(t *testing.T) {
 	}
 }
 
-// TestReply_SpeakerName_UnknownSpeakerLabeledPlayerDM pins the degraded label: a
+// TestReplyStream_SpeakerName_UnknownSpeakerLabeledPlayerDM pins the degraded label: a
 // resolver miss (cold cache, unmapped speaker, or an unattributed lane) labels
 // the line "Player / DM" — the relay/chunker's generic-human label (#281) — so
 // the prompt still marks the line as human speech rather than dropping the seam.
-func TestReply_SpeakerName_UnknownSpeakerLabeledPlayerDM(t *testing.T) {
+func TestReplyStream_SpeakerName_UnknownSpeakerLabeledPlayerDM(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		speakerID string
@@ -286,7 +297,7 @@ func TestReply_SpeakerName_UnknownSpeakerLabeledPlayerDM(t *testing.T) {
 				SpeakerName: namerFor(map[string]string{"111": "Artusas"}),
 			})
 
-			deliver(r.Reply()(t.Context(), routedFrom("bart", tc.speakerID, "hey how are you?")))
+			speak(t, r, routedFrom("bart", tc.speakerID, "hey how are you?"))
 
 			req := prov.lastRequest(t)
 			last := req.Messages[len(req.Messages)-1]
@@ -297,11 +308,11 @@ func TestReply_SpeakerName_UnknownSpeakerLabeledPlayerDM(t *testing.T) {
 	}
 }
 
-// TestReply_NilSpeakerName_BareTextBytesIdentical pins the off default: without a
+// TestReplyStream_NilSpeakerName_BareTextBytesIdentical pins the off default: without a
 // SpeakerName resolver (voice standalone, the benchmark, every pre-seam caller)
 // the user message is the BARE utterance — byte-identical to the pre-attribution
 // prompt — even when the route carries a SpeakerID.
-func TestReply_NilSpeakerName_BareTextBytesIdentical(t *testing.T) {
+func TestReplyStream_NilSpeakerName_BareTextBytesIdentical(t *testing.T) {
 	prov := &fakeProvider{reply: "Aye."}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
@@ -309,7 +320,7 @@ func TestReply_NilSpeakerName_BareTextBytesIdentical(t *testing.T) {
 		Synthesizer: stubSynth{},
 	})
 
-	deliver(r.Reply()(t.Context(), routedFrom("bart", "111", "hey how are you?")))
+	speak(t, r, routedFrom("bart", "111", "hey how are you?"))
 
 	req := prov.lastRequest(t)
 	last := req.Messages[len(req.Messages)-1]
@@ -336,30 +347,6 @@ func (rr *recordingRecaller) got() []string {
 	rr.mu.Lock()
 	defer rr.mu.Unlock()
 	return append([]string(nil), rr.utterances...)
-}
-
-// TestReply_SpeakerName_RecallKeyedOnRawUtterance pins the ADR-0042 constraint:
-// memory recall stays keyed on the RAW utterance text, never the name-prefixed
-// history line — the speculative-recall match compares the normalized STT final
-// against queries embedded from STT partials, which carry no prefix, so a
-// prefixed key would silently degrade every speculation hit to inline retrieval.
-func TestReply_SpeakerName_RecallKeyedOnRawUtterance(t *testing.T) {
-	rec := &recordingRecaller{}
-	prov := &fakeProvider{reply: "Aye."}
-	r := agent.NewReplier(agent.Config{
-		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
-		Provider:    prov,
-		Synthesizer: stubSynth{},
-		Memory:      rec,
-		SpeakerName: namerFor(map[string]string{"111": "Artusas"}),
-	})
-
-	deliver(r.Reply()(t.Context(), routedFrom("bart", "111", "hey how are you?")))
-
-	got := rec.got()
-	if len(got) != 1 || got[0] != "hey how are you?" {
-		t.Errorf("Recall keyed on %q, want the RAW utterance %q (ADR-0042)", got, "hey how are you?")
-	}
 }
 
 // TestReplyStream_SpeakerName_PrefixesUserLine pins the same attribution on the
@@ -391,10 +378,10 @@ func TestReplyStream_SpeakerName_PrefixesUserLine(t *testing.T) {
 	}
 }
 
-// TestReply_NotAddressed_ReturnsNilAndSkipsProvider pins the AgentID gate: a
+// TestReplyStream_NotAddressed_SkipsProvider pins the AgentID gate: a
 // route targeting a different Agent yields no reply and never calls the LLM, so
 // many Agents' loops can share one bus (the multi-NPC Cast building block).
-func TestReply_NotAddressed_ReturnsNilAndSkipsProvider(t *testing.T) {
+func TestReplyStream_NotAddressed_SkipsProvider(t *testing.T) {
 	prov := &fakeProvider{reply: "should not be produced"}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
@@ -402,21 +389,20 @@ func TestReply_NotAddressed_ReturnsNilAndSkipsProvider(t *testing.T) {
 		Synthesizer: stubSynth{},
 	})
 
-	got := r.Reply()(t.Context(), routed("someone-else", "Hello there."))
-	if got != nil {
-		t.Errorf("reply for unaddressed route = %+v, want nil", got)
+	if got := speak(t, r, routed("someone-else", "Hello there.")); len(got) != 0 {
+		t.Errorf("replies for unaddressed route = %+v, want none", got)
 	}
 	if prov.callCount() != 0 {
 		t.Errorf("provider called %d times for unaddressed route, want 0", prov.callCount())
 	}
 }
 
-// TestReply_Addressed_AssemblesSystemPromptAndAccumulatesText pins the core of
+// TestReplyStream_Addressed_AssemblesSystemPromptAndAccumulatesText pins the core of
 // the Agent loop: a route to this Agent assembles a system prompt carrying the
 // Persona AND the audio-markup instruction (ordered Persona-then-markup), the
 // utterance becomes the user message, the streamed deltas accumulate into one
 // trimmed reply, and the reply carries the Agent's Voice.
-func TestReply_Addressed_AssemblesSystemPromptAndAccumulatesText(t *testing.T) {
+func TestReplyStream_Addressed_AssemblesSystemPromptAndAccumulatesText(t *testing.T) {
 	prov := &fakeProvider{reply: "Welcome to the Prancing Pony, traveler."}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart, the innkeeper.", Voice: testVoice()},
@@ -424,7 +410,7 @@ func TestReply_Addressed_AssemblesSystemPromptAndAccumulatesText(t *testing.T) {
 		Synthesizer: stubSynth{},
 	})
 
-	got := r.Reply()(t.Context(), routed("bart", "Hello, innkeeper."))
+	got := speak(t, r, routed("bart", "Hello, innkeeper."))
 	if len(got) != 1 {
 		t.Fatalf("got %d replies, want 1", len(got))
 	}
@@ -459,21 +445,20 @@ func TestReply_Addressed_AssemblesSystemPromptAndAccumulatesText(t *testing.T) {
 	}
 }
 
-// TestReply_MultiTurn_CarriesHistory pins that the recent Transcript lives in
+// TestReplyStream_MultiTurn_CarriesHistory pins that the recent Transcript lives in
 // the loop: a second turn's request includes the first turn's user message and
-// the first assistant reply, because a [orchestrator.ReplyFunc] sees only the
-// current utterance.
-func TestReply_MultiTurn_CarriesHistory(t *testing.T) {
+// the first assistant reply, because a [orchestrator.StreamReplyFunc] sees only
+// the current utterance.
+func TestReplyStream_MultiTurn_CarriesHistory(t *testing.T) {
 	prov := &fakeProvider{reply: "Aye."}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
 		Provider:    prov,
 		Synthesizer: stubSynth{},
 	})
-	reply := r.Reply()
 
-	deliver(reply(t.Context(), routed("bart", "Do you have rooms?")))
-	deliver(reply(t.Context(), routed("bart", "And a meal?")))
+	speak(t, r, routed("bart", "Do you have rooms?"))
+	speak(t, r, routed("bart", "And a meal?"))
 
 	req := prov.lastRequest(t)
 	// Expect: system, user "Do you have rooms?", assistant "Aye.", user "And a meal?".
@@ -502,10 +487,10 @@ func TestReply_MultiTurn_CarriesHistory(t *testing.T) {
 	}
 }
 
-// TestReply_HistoryTurns_BoundsTranscript pins the Hot Context bound: with
+// TestReplyStream_HistoryTurns_BoundsTranscript pins the Hot Context bound: with
 // HistoryTurns set, only the most recent turns are carried; the oldest user
 // utterance drops out once the bound is exceeded.
-func TestReply_HistoryTurns_BoundsTranscript(t *testing.T) {
+func TestReplyStream_HistoryTurns_BoundsTranscript(t *testing.T) {
 	prov := &fakeProvider{reply: "ok"}
 	r := agent.NewReplier(agent.Config{
 		Persona:      agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
@@ -513,11 +498,10 @@ func TestReply_HistoryTurns_BoundsTranscript(t *testing.T) {
 		Synthesizer:  stubSynth{},
 		HistoryTurns: 2, // keep at most 2 messages of recent Transcript
 	})
-	reply := r.Reply()
 
-	deliver(reply(t.Context(), routed("bart", "first-utterance")))
-	deliver(reply(t.Context(), routed("bart", "second-utterance")))
-	deliver(reply(t.Context(), routed("bart", "third-utterance")))
+	speak(t, r, routed("bart", "first-utterance"))
+	speak(t, r, routed("bart", "second-utterance"))
+	speak(t, r, routed("bart", "third-utterance"))
 
 	req := prov.lastRequest(t)
 	var joined string
@@ -532,13 +516,13 @@ func TestReply_HistoryTurns_BoundsTranscript(t *testing.T) {
 	}
 }
 
-// TestReply_ProviderError_SpeaksFallbackAndReportsError pins the no-error seam
-// plus the terminal-error fallback: a [orchestrator.ReplyFunc] cannot return an
-// error, so a failed completion surfaces via OnError — and instead of dead air
-// the turn now returns ONE Reply carrying the canned fallback line in the
-// Persona's Voice, with NO commit hook (the line is not the model's words and
+// TestReplyStream_ProviderError_SpeaksFallbackAndReportsError pins the
+// terminal-error fallback on the default (provider) engine: a failed completion
+// surfaces via OnError, and instead of dead air the turn dispatches ONE Reply
+// carrying the canned fallback line in the Persona's Voice and reports the turn
+// delivered (nil), with NO commit hook (the line is not the model's words and
 // must never enter history).
-func TestReply_ProviderError_SpeaksFallbackAndReportsError(t *testing.T) {
+func TestReplyStream_ProviderError_SpeaksFallbackAndReportsError(t *testing.T) {
 	wantErr := errors.New("provider boom")
 	var gotErr error
 	r := agent.NewReplier(agent.Config{
@@ -548,7 +532,7 @@ func TestReply_ProviderError_SpeaksFallbackAndReportsError(t *testing.T) {
 		OnError:     func(err error) { gotErr = err },
 	})
 
-	got := r.Reply()(t.Context(), routed("bart", "Hello."))
+	got := speak(t, r, routed("bart", "Hello."))
 	if !errors.Is(gotErr, wantErr) {
 		t.Errorf("OnError got %v, want %v", gotErr, wantErr)
 	}
@@ -564,7 +548,6 @@ func TestReply_ProviderError_SpeaksFallbackAndReportsError(t *testing.T) {
 	if got[0].OnDelivered != nil {
 		t.Error("fallback Reply must carry no OnDelivered hook (never committed to history)")
 	}
-	deliver(got)
 	for _, m := range r.HistorySnapshot() {
 		if m.Role == llm.RoleAssistant {
 			t.Fatalf("fallback line committed to history: %q", m.Text)
@@ -572,9 +555,9 @@ func TestReply_ProviderError_SpeaksFallbackAndReportsError(t *testing.T) {
 	}
 }
 
-// TestReply_EngineError_CustomFallbackLine pins the [agent.Config.FallbackLine]
+// TestReplyStream_EngineError_CustomFallbackLine pins the [agent.Config.FallbackLine]
 // override: a configured line replaces the default on the terminal-error path.
-func TestReply_EngineError_CustomFallbackLine(t *testing.T) {
+func TestReplyStream_EngineError_CustomFallbackLine(t *testing.T) {
 	r := agent.NewReplier(agent.Config{
 		Persona:      agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
 		Provider:     &fakeProvider{err: errors.New("boom")},
@@ -582,62 +565,31 @@ func TestReply_EngineError_CustomFallbackLine(t *testing.T) {
 		FallbackLine: "Einen Moment, Reisender.",
 	})
 
-	got := r.Reply()(t.Context(), routed("bart", "Hello."))
+	got := speak(t, r, routed("bart", "Hello."))
 	if len(got) != 1 || got[0].Sentence != "Einen Moment, Reisender." {
 		t.Fatalf("reply = %+v, want the configured fallback line", got)
 	}
 }
 
-// TestReply_CommitsOnlyOnDelivered pins the batch residual (#362, ADR-0012): the
-// batch [Replier.Reply] no longer commits the assistant turn EAGERLY. It returns a
-// Reply carrying a non-nil OnDelivered hook; the assistant message lands in history
-// ONLY when the dispatch site invokes that hook (i.e. the sentence was delivered).
-func TestReply_CommitsOnlyOnDelivered(t *testing.T) {
-	prov := &fakeProvider{reply: "Welcome, traveler."}
-	r := agent.NewReplier(agent.Config{
-		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
-		Provider:    prov,
-		Synthesizer: stubSynth{},
-	})
-
-	got := r.Reply()(t.Context(), routed("bart", "Hello."))
-	if len(got) != 1 {
-		t.Fatalf("got %d replies, want 1", len(got))
-	}
-	if got[0].OnDelivered == nil {
-		t.Fatal("batch Reply must carry a non-nil OnDelivered commit hook (#362)")
-	}
-	// BEFORE the hook fires: the assistant turn must NOT be in history yet (this is
-	// the RED against the old eager commit).
-	for _, m := range r.HistorySnapshot() {
-		if m.Role == llm.RoleAssistant {
-			t.Fatalf("assistant committed BEFORE delivery: %q", m.Text)
-		}
-	}
-	// AFTER the hook fires: the assistant turn is committed.
-	got[0].OnDelivered()
-	hist := r.HistorySnapshot()
-	assistant := hist[len(hist)-1]
-	if string(assistant.Role) != "assistant" || assistant.Text != "Welcome, traveler." {
-		t.Fatalf("committed assistant turn = {%s %q}, want the delivered reply", assistant.Role, assistant.Text)
-	}
-}
-
-// TestReply_ZeroDelivered_NothingLogged pins the batch zero-delivered rule (#362,
-// ADR-0012): if the OnDelivered hook is never invoked (nothing reached the room),
+// TestReplyStream_ZeroDelivered_NothingLogged pins the zero-delivered rule (#362,
+// ADR-0012) for a non-streaming engine: if no sentence is delivered (nothing
+// reached the room),
 // the user message is still committed (parity with the streaming path) but the
 // assistant message is ABSENT — and a follow-up turn's prompt carries no ghost
 // reply.
-func TestReply_ZeroDelivered_NothingLogged(t *testing.T) {
+func TestReplyStream_ZeroDelivered_NothingLogged(t *testing.T) {
 	prov := &fakeProvider{reply: "Ghost reply."}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
 		Provider:    prov,
 		Synthesizer: stubSynth{},
 	})
-	reply := r.Reply()
-
-	reply(t.Context(), routed("bart", "first utterance")) // hook never invoked → not delivered
+	// The dispatch site reports every sentence not delivered (a TTS start-error):
+	// nothing reached the room.
+	undelivered := func(orchestrator.Reply) error { return orchestrator.ErrNotDelivered }
+	if err := r.ReplyStream()(t.Context(), routed("bart", "first utterance"), undelivered); err != nil {
+		t.Fatalf("ReplyStream: %v", err)
+	}
 
 	var sawUser, sawAssistant bool
 	for _, m := range r.HistorySnapshot() {
@@ -656,7 +608,9 @@ func TestReply_ZeroDelivered_NothingLogged(t *testing.T) {
 	}
 
 	// A follow-up turn's prompt must not carry the undelivered ghost reply.
-	reply(t.Context(), routed("bart", "second utterance"))
+	if err := r.ReplyStream()(t.Context(), routed("bart", "second utterance"), undelivered); err != nil {
+		t.Fatalf("ReplyStream: %v", err)
+	}
 	for _, m := range prov.lastRequest(t).Messages {
 		if m.Role == llm.RoleAssistant {
 			t.Fatalf("second-turn prompt carries a ghost assistant reply %q, want none", m.Text)
@@ -664,16 +618,16 @@ func TestReply_ZeroDelivered_NothingLogged(t *testing.T) {
 	}
 }
 
-// TestReply_EmptyCompletion_ReturnsNil pins that an empty completion says
+// TestReplyStream_EmptyCompletion_NoDispatch pins that an empty completion says
 // nothing rather than dispatching an empty sentence (and does not panic).
-func TestReply_EmptyCompletion_ReturnsNil(t *testing.T) {
+func TestReplyStream_EmptyCompletion_NoDispatch(t *testing.T) {
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
 		Provider:    &fakeProvider{reply: ""},
 		Synthesizer: stubSynth{},
 	})
-	if got := r.Reply()(t.Context(), routed("bart", "Hello.")); got != nil {
-		t.Errorf("reply for empty completion = %+v, want nil", got)
+	if got := speak(t, r, routed("bart", "Hello.")); len(got) != 0 {
+		t.Errorf("replies for empty completion = %+v, want none", got)
 	}
 }
 
@@ -1441,12 +1395,17 @@ func TestReplyStream_FirstAudioBeatsBatch(t *testing.T) {
 		return nil
 	})
 
-	// Batch: time until the (single, full-text) Reply is returned and dispatchable.
+	// Batch: the same model behind a non-streaming Engine — the single, full-text
+	// dispatch cannot happen before the whole completion is ready.
 	batchEng := &delayStreamEngine{sentences: sentences, perSentence: per}
-	rb := streamReplier(t, batchEng)
+	rb := streamReplier(t, batchOnly{e: batchEng})
 	startB := time.Now()
-	_ = rb.Reply()(t.Context(), routed("bart", "rooms?")) // batch path blocks for the whole completion
-	firstBatch := time.Since(startB)
+	var firstBatch time.Duration
+	var onceB sync.Once
+	_ = rb.ReplyStream()(context.Background(), routed("bart", "rooms?"), func(orchestrator.Reply) error {
+		onceB.Do(func() { firstBatch = time.Since(startB) })
+		return nil
+	})
 
 	t.Logf("B1 first-audio (preliminary): streaming first dispatch=%v, batch first dispatch=%v, saved≈%v",
 		firstStream, firstBatch, firstBatch-firstStream)
@@ -1461,15 +1420,15 @@ func TestReplyStream_FirstAudioBeatsBatch(t *testing.T) {
 }
 
 // Compile-time assertion: the loop produces a value usable by the orchestrator
-// reply seam without an adapter.
-var _ orchestrator.ReplyFunc = (&agent.Replier{}).Reply()
+// streaming reply seam without an adapter.
+var _ orchestrator.StreamReplyFunc = (&agent.Replier{}).ReplyStream()
 
-// TestReply_TruncatedStream_SpeaksFallbackAndReportsError pins the truncation
+// TestReplyStream_TruncatedStream_SpeaksFallbackAndReportsError pins the truncation
 // contract on the default engine: a stream that closes without [llm.EventDone]
 // (mid-stream network failure) must not be spoken as a complete reply — the
 // failure surfaces via OnError, and the turn speaks the canned fallback line
 // instead of the partial text (never the truncated completion).
-func TestReply_TruncatedStream_SpeaksFallbackAndReportsError(t *testing.T) {
+func TestReplyStream_TruncatedStream_SpeaksFallbackAndReportsError(t *testing.T) {
 	var gotErr error
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
@@ -1478,7 +1437,7 @@ func TestReply_TruncatedStream_SpeaksFallbackAndReportsError(t *testing.T) {
 		OnError:     func(err error) { gotErr = err },
 	})
 
-	got := r.Reply()(t.Context(), routed("bart", "Hello."))
+	got := speak(t, r, routed("bart", "Hello."))
 	if len(got) != 1 || got[0].Sentence != agent.DefaultFallbackLine {
 		t.Errorf("reply for truncated stream = %+v, want the fallback line (never the partial text)", got)
 	}
@@ -1520,11 +1479,11 @@ func (e *ctxCaptureStreamEngine) GenerateStream(ctx context.Context, _ []llm.Mes
 	return e.reply, nil
 }
 
-// TestReply_TurnTimeout_AppliesDeadlineAndPropagatesCtx pins the hung-provider
+// TestReplyStream_TurnTimeout_AppliesDeadlineAndPropagatesCtx_BatchOnlyEngine pins the hung-provider
 // guard: the Engine's ctx must descend from the caller's turn ctx (so barge-in
 // cancellation reaches the LLM call) and carry the TurnTimeout deadline (so a
 // hung provider can never hold the turn open forever).
-func TestReply_TurnTimeout_AppliesDeadlineAndPropagatesCtx(t *testing.T) {
+func TestReplyStream_TurnTimeout_AppliesDeadlineAndPropagatesCtx_BatchOnlyEngine(t *testing.T) {
 	eng := &ctxCaptureEngine{reply: "Aye."}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
@@ -1534,7 +1493,7 @@ func TestReply_TurnTimeout_AppliesDeadlineAndPropagatesCtx(t *testing.T) {
 
 	type ctxKey struct{}
 	parent := context.WithValue(t.Context(), ctxKey{}, "turn")
-	if got := r.Reply()(parent, routed("bart", "Hello.")); len(got) != 1 {
+	if got := speakCtx(t, parent, r, routed("bart", "Hello.")); len(got) != 1 {
 		t.Fatalf("reply = %+v, want one sentence", got)
 	}
 
@@ -1551,7 +1510,7 @@ func TestReply_TurnTimeout_AppliesDeadlineAndPropagatesCtx(t *testing.T) {
 }
 
 // TestReplyStream_TurnTimeout_AppliesDeadlineAndPropagatesCtx is the streaming
-// twin of TestReply_TurnTimeout_*: the production path wires ReplyStream
+// twin of the _BatchOnlyEngine variant: the production path wires ReplyStream
 // (orchestrator.ReplyStrategy.Stream), and the Gemini client has no overall HTTP
 // timeout by design, so the per-turn deadline MUST be applied here too — without
 // it a thinking-then-stalling completion runs unbounded and never produces first
@@ -1582,8 +1541,8 @@ func TestReplyStream_TurnTimeout_AppliesDeadlineAndPropagatesCtx(t *testing.T) {
 	}
 }
 
-// TestReplyStream_TurnTimeoutNegative_DisablesDeadline mirrors the batch escape
-// hatch on the streaming path: TurnTimeout < 0 leaves the turn bounded only by
+// TestReplyStream_TurnTimeoutNegative_DisablesDeadline mirrors the batch-only
+// engine's escape hatch on a streaming engine: TurnTimeout < 0 leaves the turn bounded only by
 // the caller's ctx.
 func TestReplyStream_TurnTimeoutNegative_DisablesDeadline(t *testing.T) {
 	eng := &ctxCaptureStreamEngine{reply: "Aye."}
@@ -1601,9 +1560,9 @@ func TestReplyStream_TurnTimeoutNegative_DisablesDeadline(t *testing.T) {
 	}
 }
 
-// TestReply_TurnTimeoutNegative_DisablesDeadline pins the documented escape
+// TestReplyStream_TurnTimeoutNegative_DisablesDeadline_BatchOnlyEngine pins the documented escape
 // hatch: TurnTimeout < 0 leaves the turn bounded only by the caller's ctx.
-func TestReply_TurnTimeoutNegative_DisablesDeadline(t *testing.T) {
+func TestReplyStream_TurnTimeoutNegative_DisablesDeadline_BatchOnlyEngine(t *testing.T) {
 	eng := &ctxCaptureEngine{reply: "Aye."}
 	r := agent.NewReplier(agent.Config{
 		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
@@ -1611,7 +1570,7 @@ func TestReply_TurnTimeoutNegative_DisablesDeadline(t *testing.T) {
 		Synthesizer: stubSynth{},
 		TurnTimeout: -1,
 	})
-	if got := r.Reply()(t.Context(), routed("bart", "Hello.")); len(got) != 1 {
+	if got := speak(t, r, routed("bart", "Hello.")); len(got) != 1 {
 		t.Fatalf("reply = %+v, want one sentence", got)
 	}
 	if _, ok := eng.ctx.Deadline(); ok {
@@ -1690,37 +1649,8 @@ func TestReplyStream_MidStreamTTSFailureThenEngineError_NoFallback(t *testing.T)
 	}
 }
 
-// TestReply_TurnTimeout_SpeaksFallback pins the batch half of the timeout/barge
-// distinction (#473 review): a provider hang killed by the turn's OWN TurnTimeout
-// deadline is a TERMINAL engine failure, not a barge — the caller's ctx is still
-// live, so the turn reports OnError and speaks the canned fallback line instead
-// of ending 60s of dead air with more silence.
-func TestReply_TurnTimeout_SpeaksFallback(t *testing.T) {
-	var gotErr error
-	r := agent.NewReplier(agent.Config{
-		Persona:     agent.Persona{AgentID: "bart", Markdown: "You are Bart.", Voice: testVoice()},
-		Engine:      hangingEngine{},
-		Synthesizer: stubSynth{},
-		TurnTimeout: 15 * time.Millisecond,
-		OnError:     func(err error) { gotErr = err },
-	})
-
-	got := r.Reply()(context.Background(), routed("bart", "hi"))
-	if len(got) != 1 || got[0].Sentence != agent.DefaultFallbackLine {
-		t.Fatalf("reply after TurnTimeout expiry = %+v, want exactly the fallback line (parent ctx live → not a barge)", got)
-	}
-	if !errors.Is(gotErr, context.DeadlineExceeded) {
-		t.Errorf("OnError got %v, want context.DeadlineExceeded", gotErr)
-	}
-	for _, m := range r.HistorySnapshot() {
-		if m.Role == llm.RoleAssistant {
-			t.Fatalf("fallback line committed to history: %q", m.Text)
-		}
-	}
-}
-
-// TestReplyStream_TurnTimeout_SpeaksFallback is the streaming twin of
-// TestReply_TurnTimeout_SpeaksFallback, over both streaming engines (streamTurn)
+// TestReplyStream_TurnTimeout_SpeaksFallback pins the timeout/barge distinction
+// (#473 review), over both streaming engines (streamTurn)
 // and batch-only ones (fallbackTurn): the deadline expiry of the turn's OWN
 // TurnTimeout — the caller's ctx still live — fires OnError and speaks the
 // canned line, reporting the turn delivered (nil).
@@ -1808,7 +1738,7 @@ func TestLocationBlock_RidesTheVolatileTailOnly(t *testing.T) {
 		Location:    locationFunc(func(context.Context, string) string { return "You are in the Rusty Anchor, in Saltmarsh" }),
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Where are we?"))
+	speak(t, r, routed("bart", "Where are we?"))
 
 	msgs := prov.lastRequest(t).Messages
 	if len(msgs) < 2 {
@@ -1833,7 +1763,7 @@ func TestLocationBlock_AbsentWhenUnset(t *testing.T) {
 		Synthesizer: stubSynth{},
 		Location:    locationFunc(func(context.Context, string) string { return "" }),
 	})
-	withR.Reply()(t.Context(), routed("bart", "Hello."))
+	speak(t, withR, routed("bart", "Hello."))
 
 	baseProv := &fakeProvider{reply: "Aye."}
 	baseR := agent.NewReplier(agent.Config{
@@ -1841,7 +1771,7 @@ func TestLocationBlock_AbsentWhenUnset(t *testing.T) {
 		Provider:    baseProv,
 		Synthesizer: stubSynth{},
 	})
-	baseR.Reply()(t.Context(), routed("bart", "Hello."))
+	speak(t, baseR, routed("bart", "Hello."))
 
 	got := withProv.lastRequest(t).Messages
 	want := baseProv.lastRequest(t).Messages
@@ -1868,7 +1798,7 @@ func TestLocationBlock_Bounded(t *testing.T) {
 		Location:    locationFunc(func(context.Context, string) string { return long }),
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Where are we?"))
+	speak(t, r, routed("bart", "Where are we?"))
 
 	tail := prov.lastRequest(t).Messages
 	text := tail[len(tail)-1].Text

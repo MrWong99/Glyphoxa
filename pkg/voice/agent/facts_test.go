@@ -36,7 +36,7 @@ func TestSystemPrompt_NilFacts_ByteIdenticalToToday(t *testing.T) {
 		// Facts deliberately nil.
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Hello, innkeeper."))
+	speak(t, r, routed("bart", "Hello, innkeeper."))
 
 	sys := prov.lastRequest(t).Messages[0].Text
 	want := "You are Bart, the innkeeper.\n\n" + agent.SpokenOutputRuleWithMarkup + "\n\n" + sentinelMarkup
@@ -58,7 +58,7 @@ func TestSystemPrompt_EmptyFacts_ByteIdenticalToToday(t *testing.T) {
 		Facts:       rec,
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Hello."))
+	speak(t, r, routed("bart", "Hello."))
 
 	if rec.calls != 1 || rec.agentID != "bart" {
 		t.Errorf("facts recaller args = (calls %d, agent %q), want (1, bart)", rec.calls, rec.agentID)
@@ -91,7 +91,7 @@ func TestVolatileTail_Facts_BlockInSlotOrder(t *testing.T) {
 		Memory:      mem,
 	})
 
-	r.Reply()(t.Context(), routed("bart", "Tell me about the town."))
+	speak(t, r, routed("bart", "Tell me about the town."))
 
 	msgs := prov.lastRequest(t).Messages
 	// The STABLE system prompt stays free of per-turn content (ADR-0059): the

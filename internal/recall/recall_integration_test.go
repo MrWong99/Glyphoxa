@@ -32,6 +32,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/embeddings"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/embeddings/embeddingstest"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -213,7 +214,7 @@ func TestRecall_Integration_FactLandsInCorrectSection(t *testing.T) {
 		Synthesizer: silentSynth{},
 		Memory:      recaller,
 	})
-	r.Reply()(ctx, addressRouted(targetAgent.String(), utterance))
+	_ = r.ReplyStream()(ctx, addressRouted(targetAgent.String(), utterance), func(orchestrator.Reply) error { return nil })
 
 	sys := eng.systemPrompt(t)
 	if !strings.Contains(sys, rubyText) {
@@ -248,7 +249,7 @@ func TestRecall_Integration_FactLandsInCorrectSection(t *testing.T) {
 		Synthesizer: silentSynth{},
 		// Memory nil.
 	})
-	rOff.Reply()(ctx, addressRouted(targetAgent.String(), utterance))
+	_ = rOff.ReplyStream()(ctx, addressRouted(targetAgent.String(), utterance), func(orchestrator.Reply) error { return nil })
 	if off := engOff.systemPrompt(t); strings.Contains(off, rubyText) || strings.Contains(off, "You personally witnessed:") {
 		t.Errorf("AC6: with recall disabled the prompt must carry no memory:\n%s", off)
 	}
