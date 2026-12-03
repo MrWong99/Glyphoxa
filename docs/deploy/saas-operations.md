@@ -225,9 +225,9 @@ names all thirteen keys with `0`.
 > **Upgrading to the release that enforces Plan Limits, in `allowlist`
 > mode:** the limits apply on that upgrade, not at the open flip, to every
 > Tenant you bound with `billing subscribe`. A Tenant on a Plan with no
-> `limits` (the `byok-free` and `all-inclusive` examples above) gets the beta
-> defaults for all thirteen keys; one on `limits: {max_campaigns: 10}` gets 10
-> Campaigns and the beta defaults for the other twelve. Before deploying it,
+> `limits` (the `byok-free` example above) gets the beta defaults for all
+> thirteen keys; one on `limits: {max_campaigns: 10}` (the `all-inclusive`
+> example) gets 10 Campaigns and the beta defaults for the other twelve. Before deploying it,
 > run `glyphoxa billing tenants` and the usage SQL below for every Tenant with
 > a Plan. A Tenant over a limit keeps everything it holds but cannot create
 > more of it; one over `max_blob_bytes` cannot upload, and its Highlight clips
@@ -242,8 +242,9 @@ outcome `resource_exhausted`. An import is refused whole with `409` and the
 same sentence; a join link past `max_guests` lands on
 `/login?error=guest_limit` (audited as `login.rejected`,
 `denied_guest_limit`). A Highlight clip that does not fit `max_blob_bytes` is
-not stored (`glyphoxa_highlight_persist_total{outcome="blob_failed"}`). No
-metric counts Plan Limit refusals.
+not stored (`glyphoxa_voice_highlight_persist_total{outcome="blob_failed"}`,
+on the pod that runs the voice loop, §9 *What to watch*). No metric counts
+Plan Limit refusals.
 
 **A Tenant's usage against its limits.** Every Tenant at a glance, through the
 Postgres pod (see §8 for why the SQL goes over stdin):
@@ -375,7 +376,8 @@ Per-session guardrails already exist today: set per-Tenant **spend caps**
 Each trial Tenant stays inside its own `included_usage_usd`, but nothing per
 Tenant bounds how many trials together spend your keys. The **Platform Spend
 Ceiling** does: `GLYPHOXA_PLATFORM_SPEND_CEILING_USD` (chart:
-`platformSpendCeilingUsd`, rendered on the web and the voice pods), default
+`platformSpendCeilingUsd`, rendered on the web and the voice pods; a voice
+pod applies it only once it has booted after the open flip, §9 step 3), default
 **50** estimated USD per UTC calendar month, `open` mode only. Once this
 month's Platform Key spend reaches it, every Tenant on a platform-key Plan is
 refused new AI calls and session starts ("this deployment's AI budget for the
@@ -604,7 +606,9 @@ What changes when `allowlist` becomes `open`, beyond "anyone can sign up"
   Platform Keys switch: a Tenant without an active `key_source: "platform"`
   Plan loses them (§2).
 - The monthly allowance gate, the Platform Spend Ceiling and the cap of 3 paid
-  calls in flight come on (§2).
+  calls in flight come on (§2). On the voice workers (`web.mode: web`) all of
+  this, the key rule above and the Plan-less default only come on once the
+  voice Deployment restarts after the flip (step 3).
 - The Signup Throttle bounds foundings (§1).
 
 Field Caps, Rate Limits and the memory bounds apply in both modes
@@ -624,16 +628,17 @@ Work through the *Pre-flip checklist* below before step 3.
 
 1. **Sync the catalog, still in `allowlist`.** In the values file set
    `plans.enabled: true` and `plans.catalog` to the **full** catalog below,
-   leave `web.admissionMode` at `allowlist`, and `helm upgrade` (or
-   `update.sh`). Helm **replaces** a list, it does not merge it: a values file
+   leave `web.admissionMode` at `allowlist`, and upgrade (`update.sh`, or
+   *Applying a values-only change* below when the version stays). Helm **replaces** a list, it does not merge it: a values file
    whose `plans.catalog.plans` holds only the operator tier drops the chart's
    `beta-trial` and `byok-free`, the hook syncs `operator` alone, and the open
    boot in step 3 is fatal (`GLYPHOXA_SIGNUP_PLAN_SLUG "beta-trial" matches
    no synced plan`). The chart's own list uses a YAML anchor (`&betaLimits`)
    your values file cannot reference, so the thirteen limits are spelled out
-   twice. Adjust `included_usage_usd` to your budget; the operator tier names
-   **all thirteen** keys with `0` (a key left out takes the beta default) and
-   leaves `included_usage_usd` out (no allowance gate):
+   twice. Adjust `included_usage_usd` to your budget; the two operator tiers
+   (`operator` on your Platform Keys, `operator-byok` on the Tenant's own
+   keys, see step 2) name **all thirteen** keys with `0` (a key left out takes
+   the beta default) and leave `included_usage_usd` out (no allowance gate):
 
    <!-- runbook-catalog: pinned by internal/billing/catalog_runbook_test.go -->
    ```yaml
@@ -703,27 +708,106 @@ Work through the *Pre-flip checklist* below before step 3.
              max_blob_bytes: 0
              max_text_bytes: 0
              max_history_bytes: 0
+         - slug: operator-byok
+           display_name: Operator (own keys)
+           monthly_price_usd: 0
+           key_source: byok         # for a Tenant whose Platform Keys switch is off
+           limits:
+             max_campaigns: 0
+             max_agents: 0
+             max_nodes: 0
+             max_maps: 0
+             max_edges: 0
+             max_pins: 0
+             max_boards: 0
+             max_planning_threads: 0
+             max_characters: 0
+             max_guests: 0
+             max_blob_bytes: 0
+             max_text_bytes: 0
+             max_history_bytes: 0
    ```
 
    Keep any tier you already sell in the same list: a slug missing from it is
    left alone (archived only with `plans.archiveMissing`), but it is no longer
    edited by the catalog.
 2. **Check the catalog and bind your own Tenants.**
-   `glyphoxa billing plans-list` must show `beta-trial`, `byok-free` and
-   `operator`, none archived. Then `glyphoxa billing tenants` (Plan `-` =
-   none) and `glyphoxa billing subscribe -tenant <uuid> -plan operator` for
-   every Platform Admin's Tenant, the Tenant that holds the showcase Campaign,
-   and any Tenant you admitted with an Access Grant that should keep working
-   as before. Re-run `billing tenants` and the usage SQL in §1: no Tenant you
-   care about may show `(none)`.
+   `glyphoxa billing plans-list` must show `beta-trial`, `byok-free`,
+   `operator` and `operator-byok`, none archived. Then `glyphoxa billing
+   tenants` (Plan `-` = none) lists the Tenants to bind: every Platform
+   Admin's Tenant, the Tenant that holds the showcase Campaign, and any Tenant
+   you admitted with an Access Grant. In `open` mode the subscription decides
+   the env-fallback keys and the Platform Keys switch no longer counts
+   (`cmd/glyphoxa/boot.go` `entitlementForMode`), so pick the tier by the
+   switch (same `kubectl exec … psql` as §1):
+
+   ```sql
+   SELECT id, name, platform_keys FROM tenant ORDER BY created_at;
+   ```
+
+   - `platform_keys` **true**: `glyphoxa billing subscribe -tenant <uuid>
+     -plan operator`;
+   - `platform_keys` **false** (the Admin screen's default for a Tenant you
+     admit, §2): `glyphoxa billing subscribe -tenant <uuid> -plan
+     operator-byok`. On `operator` it would gain your Platform Keys for every
+     component it has no saved key for, with no allowance of its own.
+
+   Re-run `billing tenants` and the usage SQL in §1: no Tenant you care about
+   may show `(none)`.
 3. **Flip.** Second values edit: `web.admissionMode: open`,
-   `web.signupPlanSlug: beta-trial`, the rest of the table below, then
-   `helm upgrade` again.
+   `web.signupPlanSlug: beta-trial`, the rest of the table below, then apply
+   it (*Applying a values-only change* below). The web pod's log must show
+   `admission posture flipped allowlist -> open: self-signup is live`
+   (`cmd/glyphoxa/boot.go`).
+
+   **Then restart the voice workers** (`web.mode: web`, the chart default,
+   with `voice.enabled`): a voice pod reads the Admission Mode once, at its
+   boot, from the posture the web pod records (`cmd/glyphoxa/main.go`, voice
+   worker: `resolveAdmissionMode`, then `entitlementForMode`,
+   `newOffSessionMetering`, `newPlanQuota`), and the flip does not roll it
+   (the admission value lives in the Secret, and only the web Deployment
+   carries the Secret's checksum). Until it restarts, every Voice Session runs
+   on the `allowlist` gates: the keys follow the Platform Keys switch, which
+   is **on** for a signup's Tenant (`tenant.platform_keys` defaults to
+   `true`, `internal/storage/migrations/00062_instance_access.sql`), and
+   neither the allowance gate nor the Platform Spend Ceiling applies, so any
+   signup spends your Platform Keys unbounded. Once the web pod is Ready and
+   has logged the flip, pick a moment with no live Voice Session and run:
+
+   ```sh
+   kubectl -n glyphoxa rollout restart deploy/glyphoxa-voice
+   kubectl -n glyphoxa rollout status deploy/glyphoxa-voice
+   ```
+
+   With `web.mode: all` (what `install.sh` writes) the voice loop runs in the
+   web pod, which the flip restarts; there is no voice Deployment to restart.
 4. **Watch** (*What to watch* below).
+
+#### Applying a values-only change
+
+Step 3, and step 1 when it rides no version bump, change only the values file,
+so the deployed version stays the same:
+
+- `deploy/saas/update.sh` alone does **nothing** then: at the deployed version
+  it logs `Already up to date (…) — nothing to do` and exits 0
+  (`deploy/saas/update.sh`). Run `deploy/saas/update.sh --force --version
+  <deployed version>`.
+- A direct `helm upgrade` on an `install.sh` values file must pin the image:
+  that file does not carry `image.tag`, and without it the chart falls back to
+  its `appVersion`, which does not track releases
+  (`deploy/charts/glyphoxa/Chart.yaml`). Pass `--set-string
+  image.tag=<deployed version>`.
+
+The deployed version is the web Deployment's image tag:
+
+```sh
+kubectl -n glyphoxa get deploy glyphoxa-web \
+  -o jsonpath='{.spec.template.spec.containers[0].image}'
+```
 
 ### What to set
 
-In the values file (`deploy/saas/update.sh` or `helm upgrade` applies it);
+In the values file (applied as in *Applying a values-only change* above);
 everything not marked step 1 belongs to step 3:
 
 | Value | Env | Set to |
@@ -812,8 +896,13 @@ Beside them:
    WHERE outcome = 'resource_exhausted' ORDER BY at DESC LIMIT 200;
   ```
 
-- `glyphoxa_highlight_persist_total{outcome="blob_failed"}`: Highlight clips
-  of a Tenant at `max_blob_bytes` are not stored.
+- `glyphoxa_voice_highlight_persist_total{outcome="blob_failed"}`: Highlight
+  clips of a Tenant at `max_blob_bytes` are not stored. The Highlight Saver
+  runs with the voice loop, so with `web.mode: web` this counter is on the
+  voice pods, not the web pod: `kubectl -n glyphoxa port-forward
+  deploy/glyphoxa-voice 9091:9090` (`voice.metricsPort`), then
+  `curl -s localhost:9091/metrics | grep highlight_persist` (that reaches one
+  pod; with `voice.replicas` above 1, forward each `pod/<name>` in turn). With `web.mode: all` it is on the web pod.
 
 ### Pre-flip checklist
 

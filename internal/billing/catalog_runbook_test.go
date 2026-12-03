@@ -62,7 +62,7 @@ func runbookCatalog(t *testing.T) []byte {
 // values file that sets only an operator tier drops the chart's beta-trial and
 // byok-free — and the open boot then refuses the unsynced signup slug. The
 // runbook's block must therefore carry the full catalog: the two chart
-// defaults with the beta limits spelled out, plus an all-zero operator tier.
+// defaults with the beta limits spelled out, plus the all-zero operator tiers.
 func TestRunbookCatalogKeepsChartDefaults(t *testing.T) {
 	var values struct {
 		Plans struct {
@@ -120,17 +120,27 @@ func TestRunbookCatalogKeepsChartDefaults(t *testing.T) {
 		t.Errorf("runbook byok-free key_source = %q, want byok", p.KeySource)
 	}
 
-	op, ok := bySlug["operator"]
-	if !ok {
-		t.Fatalf("runbook catalog has no operator tier; got %v", catalog.Plans)
-	}
-	if op.KeySource != billing.KeySourcePlatform {
-		t.Errorf("operator key_source = %q, want platform", op.KeySource)
-	}
-	if op.IncludedUsageUSD != nil {
-		t.Errorf("operator included_usage_usd = %v, want none (no allowance gate)", *op.IncludedUsageUSD)
-	}
-	if got := resolved(op); !reflect.DeepEqual(got, limits.Limits{}) {
-		t.Errorf("operator limits = %+v, want all thirteen at 0 (unlimited)", got)
+	// The operator tiers bind the operator's own Tenants before the flip: one
+	// per Platform Keys switch, so a Tenant admitted with the switch off does
+	// not gain the env-fallback keys when open mode lets the subscription
+	// decide them. Both unlimited, neither carries an allowance.
+	for slug, want := range map[string]billing.KeySource{
+		"operator":      billing.KeySourcePlatform,
+		"operator-byok": billing.KeySourceBYOK,
+	} {
+		op, ok := bySlug[slug]
+		if !ok {
+			t.Errorf("runbook catalog has no %s tier; got %v", slug, catalog.Plans)
+			continue
+		}
+		if op.KeySource != want {
+			t.Errorf("%s key_source = %q, want %q", slug, op.KeySource, want)
+		}
+		if op.IncludedUsageUSD != nil {
+			t.Errorf("%s included_usage_usd = %v, want none (no allowance gate)", slug, *op.IncludedUsageUSD)
+		}
+		if got := resolved(op); !reflect.DeepEqual(got, limits.Limits{}) {
+			t.Errorf("%s limits = %+v, want all thirteen at 0 (unlimited)", slug, got)
+		}
 	}
 }
