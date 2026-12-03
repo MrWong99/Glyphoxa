@@ -134,7 +134,10 @@ request to count requests.
   (48 MiB) applies only to `CreateMap`, `ReplaceMapImage` and
   `SetNodePortrait`; every other CampaignService procedure reads at most
   2 MiB, every other service 1 MiB. A wire-level byte limit alone was
-  rejected: gzip inflates past it under a 48 MiB read limit.
+  rejected: gzip inflates past it under a 48 MiB read limit. The 2 MiB is
+  sized by a test that fills every request to its Field Caps in six-byte JSON
+  escapes: the largest non-upload CampaignService request is ~1.49 MiB
+  (`ApplyGeneratedKnowledge`), the largest on any other service ~26 KB.
 - **Uploads hold a Gate**: 2 in flight per actor, 4 per process, acquired after
   the session check and the actor bucket, before the body (worst case
   4 × 48 MiB buffered). Refusal `uploads_busy`.

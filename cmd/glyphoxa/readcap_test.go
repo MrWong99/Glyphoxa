@@ -1,0 +1,217 @@
+package main
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+
+	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
+	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
+	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
+)
+
+// The worst rune per codec. JSON: a control character, which JSON.stringify
+// (the SPA's transport) escapes as \u00XX, six bytes for one rune. Binary
+// protobuf: a rune outside the BMP, four bytes. Distinct map keys and list
+// elements vary their tail over U+0001..U+001F, which costs the binary case a
+// few bytes per key and nothing on the JSON one.
+const (
+	worstJSONRune   = '\x01'
+	worstBinaryRune = '\U0001F600'
+)
+
+// TestReadCaps_FitTheFieldCapWorstCase sizes the per-procedure read caps
+// (ADR-0069 S2b) against the Field Caps: for every procedure of every
+// service, a request with every field at its cap — every string at its rune
+// cap in six-byte escapes, every list and map full, every bytes field full —
+// JSON-encoded must fit the read cap its mount applies. Were it not to, a
+// request the Field Caps admit would be refused as oversized before the Field
+// Cap check could name the field.
+func TestReadCaps_FitTheFieldCapWorstCase(t *testing.T) {
+	t.Parallel()
+	services := managementv1.File_glyphoxa_management_v1_management_proto.Services()
+	if services.Len() != 7 {
+		t.Fatalf("services = %d, want 7: a new service needs its read cap stated here", services.Len())
+	}
+	var largestSmall, largestOther int
+	var largestSmallProc, largestOtherProc string
+	for i := range services.Len() {
+		sd := services.Get(i)
+		methods := sd.Methods()
+		for j := range methods.Len() {
+			md := methods.Get(j)
+			proc := "/" + string(sd.FullName()) + "/" + string(md.Name())
+			readCap := auth.MaxRequestBytes
+			campaign := sd.FullName() == managementv1connect.CampaignServiceName
+			if campaign {
+				readCap = auth.MaxCampaignRequestBytes
+				if slices.Contains(campaignUploadProcedures, proc) {
+					readCap = auth.MaxUploadRequestBytes
+				}
+			}
+			msg := worstRequest(t, md.Input(), worstJSONRune)
+			b, err := protojson.Marshal(msg)
+			if err != nil {
+				t.Fatalf("%s: marshal: %v", proc, err)
+			}
+			if len(b) > readCap {
+				t.Errorf("%s: worst-case JSON request is %d bytes, over its %d-byte read cap", proc, len(b), readCap)
+			}
+			if bin := proto.Size(worstRequest(t, md.Input(), worstBinaryRune)); bin > readCap {
+				t.Errorf("%s: worst-case binary request is %d bytes, over its %d-byte read cap", proc, bin, readCap)
+			}
+			switch {
+			case campaign && readCap == auth.MaxCampaignRequestBytes && len(b) > largestSmall:
+				largestSmall, largestSmallProc = len(b), proc
+			case !campaign && len(b) > largestOther:
+				largestOther, largestOtherProc = len(b), proc
+			}
+		}
+	}
+	t.Logf("largest non-upload CampaignService worst case: %s, %d bytes (cap %d)", largestSmallProc, largestSmall, auth.MaxCampaignRequestBytes)
+	t.Logf("largest worst case on the other services: %s, %d bytes (cap %d)", largestOtherProc, largestOther, auth.MaxRequestBytes)
+}
+
+// worstRequest is md filled to its Field Caps with r as the string rune.
+func worstRequest(t *testing.T, md protoreflect.MessageDescriptor, r rune) proto.Message {
+	t.Helper()
+	msg := dynamicpb.NewMessage(md)
+	worst{r: r}.fill(msg, nil)
+	if err := fieldcap.Validate(msg); err != nil {
+		t.Fatalf("%s: the worst-case request breaks its own Field Caps: %v", md.FullName(), err)
+	}
+	return msg
+}
+
+// worst fills messages to their Field Caps with r as the string rune.
+type worst struct{ r rune }
+
+// fieldCaps is fd's effective cap: declared, or the runtime default the
+// fieldcap interceptor applies to an unannotated field.
+func fieldCaps(fd protoreflect.FieldDescriptor) (maxLen, maxItems int) {
+	if opts := fd.Options(); opts != nil && proto.HasExtension(opts, managementv1.E_Limit) {
+		l, _ := proto.GetExtension(opts, managementv1.E_Limit).(*managementv1.FieldLimit)
+		return int(l.GetMaxLen()), int(l.GetMaxItems())
+	}
+	maxLen = fieldcap.DefaultMaxStringRunes
+	if fd.Kind() == protoreflect.BytesKind {
+		maxLen = fieldcap.DefaultMaxBytes
+	}
+	return maxLen, fieldcap.DefaultMaxItems
+}
+
+// fill sets every field of m to its largest JSON encoding under the
+// Field Caps. Of a oneof it keeps the member that encodes largest. stack
+// stops a recursive message type at its first repetition.
+func (w worst) fill(m protoreflect.Message, stack []protoreflect.FullName) {
+	md := m.Descriptor()
+	if slices.Contains(stack, md.FullName()) {
+		return
+	}
+	stack = append(stack, md.FullName())
+	fields := md.Fields()
+	for i := range fields.Len() {
+		fd := fields.Get(i)
+		if od := fd.ContainingOneof(); od != nil && !od.IsSynthetic() {
+			continue
+		}
+		w.set(m, fd, stack)
+	}
+	oneofs := md.Oneofs()
+	for i := range oneofs.Len() {
+		od := oneofs.Get(i)
+		if od.IsSynthetic() {
+			continue
+		}
+		var best protoreflect.FieldDescriptor
+		bestSize := -1
+		for j := range od.Fields().Len() {
+			fd := od.Fields().Get(j)
+			probe := dynamicpb.NewMessage(md)
+			w.set(probe, fd, stack)
+			if b, _ := protojson.Marshal(probe); len(b) > bestSize {
+				best, bestSize = fd, len(b)
+			}
+		}
+		w.set(m, best, stack)
+	}
+}
+
+func (w worst) set(m protoreflect.Message, fd protoreflect.FieldDescriptor, stack []protoreflect.FullName) {
+	maxLen, maxItems := fieldCaps(fd)
+	switch {
+	case fd.IsList():
+		list := m.Mutable(fd).List()
+		for k := range maxItems {
+			list.Append(w.value(list.NewElement(), fd, maxLen, k, stack))
+		}
+	case fd.IsMap():
+		mp := m.Mutable(fd).Map()
+		for k := range maxItems {
+			key := w.value(protoreflect.Value{}, fd.MapKey(), maxLen, k, stack).MapKey()
+			mp.Set(key, w.value(mp.NewValue(), fd.MapValue(), maxLen, k, stack))
+		}
+	default:
+		var zero protoreflect.Value
+		if fd.Message() != nil {
+			zero = m.NewField(fd)
+		}
+		m.Set(fd, w.value(zero, fd, maxLen, 0, stack))
+	}
+}
+
+// value is the largest value of fd's element kind. k makes repeated
+// elements and map keys distinct without making them shorter.
+func (w worst) value(msg protoreflect.Value, fd protoreflect.FieldDescriptor, maxLen, k int, stack []protoreflect.FullName) protoreflect.Value {
+	switch fd.Kind() {
+	case protoreflect.StringKind:
+		return protoreflect.ValueOfString(w.distinct(maxLen, k))
+	case protoreflect.BytesKind:
+		return protoreflect.ValueOfBytes(make([]byte, maxLen))
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		w.fill(msg.Message(), stack)
+		return msg
+	case protoreflect.BoolKind:
+		return protoreflect.ValueOfBool(true)
+	case protoreflect.EnumKind:
+		vals := fd.Enum().Values()
+		longest := vals.Get(0)
+		for i := range vals.Len() {
+			if len(vals.Get(i).Name()) > len(longest.Name()) {
+				longest = vals.Get(i)
+			}
+		}
+		return protoreflect.ValueOfEnum(longest.Number())
+	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind:
+		return protoreflect.ValueOfInt32(math.MinInt32 + int32(k))
+	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
+		return protoreflect.ValueOfInt64(math.MinInt64 + int64(k))
+	case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+		return protoreflect.ValueOfUint32(math.MaxUint32 - uint32(k))
+	case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
+		return protoreflect.ValueOfUint64(math.MaxUint64 - uint64(k))
+	case protoreflect.FloatKind:
+		return protoreflect.ValueOfFloat32(-1.17549435e-38)
+	case protoreflect.DoubleKind:
+		return protoreflect.ValueOfFloat64(-2.2250738585072014e-308)
+	}
+	return protoreflect.Value{}
+}
+
+// distinct is n runes, the k-th such string: k is spelled in base 31 over
+// the control characters U+0001..U+001F at the tail.
+func (w worst) distinct(n, k int) string {
+	r := []rune(strings.Repeat(string(w.r), n))
+	for i := len(r) - 1; i >= 0 && k > 0; i-- {
+		r[i] = rune(1 + k%31)
+		k /= 31
+	}
+	return string(r)
+}

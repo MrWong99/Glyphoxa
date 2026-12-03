@@ -297,6 +297,13 @@ const MaxUploadRequestBytes = 48 << 20
 // (a Node body and its aspects): a request at its Field Caps, JSON-encoded
 // with escapes, must still fit, or a valid request would be refused as
 // oversized instead of reaching the Field Cap check that names the field.
+//
+// Sized by TestReadCaps_FitTheFieldCapWorstCase (cmd/glyphoxa), which fills
+// every request to its caps with runes JSON.stringify escapes to six bytes:
+// the largest, ApplyGeneratedKnowledge, is ~1.49 MiB (UpdateNode's body plus
+// aspects alone pass 1 MiB), so 1 MiB is too small and 2 MiB leaves ~25%
+// headroom. A client that escapes every non-ASCII rune as a surrogate pair
+// (12 bytes) can exceed it at the caps; the SPA never does.
 const MaxCampaignRequestBytes = 2 << 20
 
 // UploadBodyReadTimeout is how long an AUTHENTICATED upload may take to send
