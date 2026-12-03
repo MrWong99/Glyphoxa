@@ -21,9 +21,10 @@ func (res *TurnResult) detect() {
 	res.RawFindings = Detect(res.Raw, opts)
 }
 
-// Rescore re-applies the detectors and the corpus's tool expectations to a
-// finished run. A report keeps every reply and every tool call, so a detector
-// that was added or corrected afterwards, or a changed Expect/Allow, can be
+// Rescore re-applies the detectors, the corpus's tool expectations and its
+// Table Talk checks to a finished run. A report keeps every reply and every
+// tool call, so a detector that was added or corrected afterwards, or a changed
+// Expect/Allow/Mention/Avoid, can be
 // applied without calling a provider again. What was measured — timings,
 // rounds, tokens, cost, the production guards' signals — stays as recorded.
 //
@@ -44,6 +45,8 @@ func Rescore(r CandidateReport, scripts []Script) CandidateReport {
 			turn := s.Turns[res.Index]
 			res.Expect, res.Allow = turn.Expect, turn.Allow
 			res.ToolsOK = turn.ToolsOK(toolNames(res.ToolCalls))
+			res.Mention, res.Avoid = turn.Mention, turn.Avoid
+			res.TableTalkOK = turn.TableTalkOK(res.Reply)
 		}
 	}
 	out.Summary = Summarize(out.Turns)

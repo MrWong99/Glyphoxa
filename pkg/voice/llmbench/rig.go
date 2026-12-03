@@ -114,6 +114,11 @@ type TurnResult struct {
 	// HeardLines is how many Heard lines the turn added to the session's Table
 	// Talk before it ran (#696).
 	HeardLines int `json:"heard_lines,omitempty"`
+	// Mention and Avoid are the turn's Table Talk check; TableTalkOK is its
+	// verdict over Reply (true when the turn carries no check).
+	Mention     []string `json:"mention,omitempty"`
+	Avoid       []string `json:"avoid,omitempty"`
+	TableTalkOK bool     `json:"table_talk_ok"`
 
 	// Fallback is set when the turn failed and the canned stall was spoken
 	// instead of a reply; Error carries the failure.
@@ -342,7 +347,7 @@ func newSession(cand Candidate, script string, turnTimeout time.Duration, replyM
 func (s *session) run(ctx context.Context, index int, turn Turn) TurnResult {
 	res := TurnResult{
 		Script: s.script, Index: index, Speaker: speakerNames[turn.Speaker], User: turn.Text, Tags: turn.Tags,
-		Expect: turn.Expect, Allow: turn.Allow,
+		Expect: turn.Expect, Allow: turn.Allow, Mention: turn.Mention, Avoid: turn.Avoid,
 		FirstDeltaMS: -1, FirstSentenceMS: -1,
 	}
 	s.mu.Lock()
@@ -400,6 +405,7 @@ func (s *session) run(ctx context.Context, index int, turn Turn) TurnResult {
 		called = append(called, call.Name)
 	}
 	res.ToolsOK = turn.ToolsOK(called)
+	res.TableTalkOK = turn.TableTalkOK(res.Reply)
 	res.ReplyMarks = classifyReplyMarks(c.roundLog, func(name string) bool {
 		t, ok := s.reg.Get(name)
 		return ok && isProposalTool(t)

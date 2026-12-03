@@ -505,3 +505,24 @@ func TestSession_HeardLinesReachPrompt(t *testing.T) {
 		t.Errorf("turn 1 HeardLines = %d, want 2", turns[1].HeardLines)
 	}
 }
+
+// TestSession_TableTalkOKRecorded pins the per-turn Table Talk check: the
+// spoken reply is held against the turn's Mention and Avoid.
+func TestSession_TableTalkOKRecorded(t *testing.T) {
+	ask := mira("Flo, wo war noch mal der Schlüssel?", TagTableTalk).
+		heard(npcSaid(greta, "Der Kellerschlüssel liegt unter dem blauen Fass.")).
+		mention("Fass")
+
+	hit := runOne(t, &fakeLLM{reply: "Unter dem blauen Fass, meine Liebe."}, ask)
+	if !hit[0].TableTalkOK {
+		t.Errorf("reply naming the barrel: TableTalkOK = false, want true (%q)", hit[0].Reply)
+	}
+	if got := hit[0].Mention; len(got) != 1 || got[0] != "Fass" {
+		t.Errorf("Mention = %v, want the turn's [Fass]", got)
+	}
+
+	miss := runOne(t, &fakeLLM{reply: "Keine Ahnung, meine Liebe."}, ask)
+	if miss[0].TableTalkOK {
+		t.Errorf("reply without the barrel: TableTalkOK = true, want false (%q)", miss[0].Reply)
+	}
+}

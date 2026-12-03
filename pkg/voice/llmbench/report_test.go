@@ -375,3 +375,18 @@ func TestReplyDump_NotesTheReplyMark(t *testing.T) {
 		t.Errorf("dump has %d reply-mark notes, want 1 (only the turn with answer rounds)", n)
 	}
 }
+
+// TestRescore_ReappliesTheTableTalkCheck pins that a changed Mention or Avoid
+// is applied to the stored reply without a new live run (#696).
+func TestRescore_ReappliesTheTableTalkCheck(t *testing.T) {
+	scripts := []Script{{Name: "s", Turns: []Turn{
+		mira("Wo ist der Schlüssel?", TagTableTalk).mention("Fass", "Tonne"),
+	}}}
+	stale := CandidateReport{Turns: []TurnResult{
+		{Script: "s", Index: 0, Reply: "Unter der Tonne.", Mention: []string{"Fass"}, TableTalkOK: false},
+	}}
+	got := Rescore(stale, scripts).Turns[0]
+	if !got.TableTalkOK || !slices.Equal(got.Mention, []string{"Fass", "Tonne"}) {
+		t.Errorf("TableTalkOK=%v Mention=%v, want the corpus's check reapplied", got.TableTalkOK, got.Mention)
+	}
+}
