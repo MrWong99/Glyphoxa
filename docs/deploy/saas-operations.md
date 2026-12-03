@@ -172,7 +172,7 @@ with "New signups are paused for today" on the login screen. You see it:
   pausing signups:
 
 ```
-kubectl -n glyphoxa exec deploy/glyphoxa-web -- glyphoxa billing signups
+kubectl -n glyphoxa exec deploy/glyphoxa-web -- /usr/local/bin/glyphoxa billing signups
 ```
 
 Lift a pause by raising the value in your values file and running
