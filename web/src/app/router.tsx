@@ -87,7 +87,8 @@ const rootRoute = createRootRoute({
 // bounces an operator-allowlist rejection here with ?error=not_authorized
 // (ADR-0041), and the server-side AUP gate (#518) bounces an unacknowledged
 // open-mode OAuth start/round-trip with ?error=aup_required, and the Signup
-// Throttle (ADR-0069) a refused founding with ?error=signups_paused;
+// Throttle (ADR-0069) a refused founding with ?error=signups_paused, and a
+// campaign join past the host's max_guests Plan Limit with ?error=guest_limit;
 // validateSearch surfaces them as a typed search param so the screen can render
 // the matching banner.
 const loginRoute = createRoute({
@@ -103,6 +104,7 @@ const loginRoute = createRoute({
         notAuthorized={error === "not_authorized"}
         aupRequired={error === "aup_required"}
         signupsPaused={error === "signups_paused"}
+        guestLimit={error === "guest_limit"}
       />
     );
   },

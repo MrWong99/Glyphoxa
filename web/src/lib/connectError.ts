@@ -86,6 +86,43 @@ export function fieldCapRefusal(error: unknown): FieldCapRefusal | null {
   return { reason, field: ce.metadata.get("Glyphoxa-Error-Field") ?? "" };
 }
 
+// PLAN_LIMIT_SUFFIX maps each Plan Limit key (ADR-0069, the server's
+// Glyphoxa-Limit metadata) to its translated sentence's key suffix.
+const PLAN_LIMIT_SUFFIX = {
+  max_campaigns: "campaigns",
+  max_agents: "agents",
+  max_nodes: "nodes",
+  max_maps: "maps",
+  max_edges: "edges",
+  max_pins: "pins",
+  max_boards: "boards",
+  max_planning_threads: "planningThreads",
+  max_characters: "characters",
+  max_guests: "guests",
+  max_blob_bytes: "blobBytes",
+  max_text_bytes: "textBytes",
+  max_history_bytes: "historyBytes",
+} as const;
+
+// limitReached returns the Plan Limit a refusal names (its Glyphoxa-Limit
+// metadata, e.g. "max_maps"), or null when the error is not a Plan Limit
+// refusal (ADR-0069): the Tenant already holds what its Plan allows.
+export function limitReached(error: unknown): string | null {
+  const ce = ConnectError.from(error);
+  if (ce.code !== Code.ResourceExhausted || errorReason(ce) !== "plan_limit_reached") return null;
+  return ce.metadata.get("Glyphoxa-Limit") ?? "";
+}
+
+// planLimitMessage renders a Plan Limit refusal as one translated sentence per
+// limit; an unknown limit falls back to the server's English sentence. null
+// for any other error.
+export function planLimitMessage(error: unknown, t: TFunc): string | null {
+  const limit = limitReached(error);
+  if (limit === null) return null;
+  const suffix = PLAN_LIMIT_SUFFIX[limit as keyof typeof PLAN_LIMIT_SUFFIX];
+  return suffix ? t(`common.errPlanLimit.${suffix}`) : ConnectError.from(error).rawMessage;
+}
+
 // apiErrorMessage is errorMessage for the surfaces in front of a paid AI call:
 // a refusal the server marks with a known reason (the allowance, a Field Cap)
 // is shown as OUR translated sentence (the server's message is English only),
@@ -93,6 +130,8 @@ export function fieldCapRefusal(error: unknown): FieldCapRefusal | null {
 // rendered, so every one of them says the same thing in the GM's language.
 export function apiErrorMessage(err: unknown, t: TFunc): string {
   if (isAllowanceExhausted(err)) return t("common.errAllowance");
+  const limit = planLimitMessage(err, t);
+  if (limit !== null) return limit;
   const cap = fieldCapRefusal(err);
   if (cap) return t(cap.reason === "field_too_long" ? "common.errFieldTooLong" : "common.errTooManyItems");
   return errorMessage(err);
