@@ -1559,15 +1559,17 @@ func TestTableTalkEnv_OffSwitchSpellings(t *testing.T) {
 }
 
 // TestReplyCompleteMark: ending a proposal Turn on the model's reply_complete
-// mark is the default (#687). GLYPHOXA_REPLY_COMPLETE_MARK is the off-switch,
-// parsed like GLYPHOXA_STT_KEYTERMS: only an explicit falsy value turns it off.
+// mark (#687) is OPT-IN: the live bench of 2026-12-03 saw no double answer to
+// remove on the prod voice model, so only an explicit truthy
+// GLYPHOXA_REPLY_COMPLETE_MARK ("1"/"true"/"yes"/"on", any case, trimmed)
+// turns it on, parsed like GLYPHOXA_STT_LANGUAGE_HINT.
 func TestReplyCompleteMark(t *testing.T) {
 	cases := []struct {
 		val  string
 		want bool
 	}{
-		{"", true}, {"   ", true}, {"1", true}, {"true", true}, {"banana", true},
-		{"0", false}, {"false", false}, {"False", false}, {"OFF", false}, {" no ", false},
+		{"", false}, {"   ", false}, {"0", false}, {"false", false}, {"off", false}, {"banana", false},
+		{"1", true}, {"true", true}, {"TRUE", true}, {" yes ", true}, {"on", true},
 	}
 	for _, c := range cases {
 		if got := replyCompleteMark(envMap(map[string]string{"GLYPHOXA_REPLY_COMPLETE_MARK": c.val})); got != c.want {
@@ -1650,14 +1652,14 @@ func TestApplyVoiceEnv(t *testing.T) {
 	if !defaults.TableTalk {
 		t.Error("unset env: TableTalk = false, want on by default (#696)")
 	}
-	if !defaults.ReplyCompleteMark {
-		t.Error("unset env: ReplyCompleteMark = false, want on by default (#687)")
+	if defaults.ReplyCompleteMark {
+		t.Error("unset env: ReplyCompleteMark = true, want off by default (#687, opt-in)")
 	}
 
 	// ... and each one flips when its variable says so.
-	flipped := wirenpc.Config{STTStreaming: true, STTKeyterms: true, TableTalk: true, ReplyCompleteMark: true}
+	flipped := wirenpc.Config{STTStreaming: true, STTKeyterms: true, TableTalk: true}
 	applyVoiceEnv(&flipped, envMap(map[string]string{
-		"GLYPHOXA_REPLY_COMPLETE_MARK": "0",
+		"GLYPHOXA_REPLY_COMPLETE_MARK": "1",
 		"GLYPHOXA_TABLE_TALK":          "off",
 		"GLYPHOXA_STT_STREAMING":       "0",
 		"GLYPHOXA_STT_KEYTERMS":        "0",
@@ -1670,8 +1672,8 @@ func TestApplyVoiceEnv(t *testing.T) {
 	if flipped.TableTalk {
 		t.Error("GLYPHOXA_TABLE_TALK=off: TableTalk = true, want off")
 	}
-	if flipped.ReplyCompleteMark {
-		t.Error("GLYPHOXA_REPLY_COMPLETE_MARK=0: ReplyCompleteMark = true, want off")
+	if !flipped.ReplyCompleteMark {
+		t.Error("GLYPHOXA_REPLY_COMPLETE_MARK=1: ReplyCompleteMark = false, want on")
 	}
 }
 

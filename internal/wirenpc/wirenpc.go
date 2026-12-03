@@ -259,9 +259,8 @@ type Config struct {
 	// 2026-12-03): the Engine's tool loops declare and honor the optional
 	// reply_complete mark ([agenttool.WithReplyCompleteMark]), so a marked
 	// proposal round is not followed by a second generation that answers again.
-	// The zero value is OFF — the pre-#687 follow-up round, which is what tests
-	// and rigs that build a Config get — while the binary turns it ON unless
-	// GLYPHOXA_REPLY_COMPLETE_MARK says otherwise (cmd/glyphoxa replyCompleteMark).
+	// OFF by default and in the binary — the pre-#687 follow-up round;
+	// GLYPHOXA_REPLY_COMPLETE_MARK opts in (cmd/glyphoxa replyCompleteMark).
 	ReplyCompleteMark bool
 	// Bus, when non-nil, is the process-wide voiceevent.Bus the orchestrator
 	// publishes onto INSTEAD of a fresh per-cycle bus (issue #73, ADR-0014).

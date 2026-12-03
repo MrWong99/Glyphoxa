@@ -24,7 +24,7 @@ import (
 //	GX_LLMBENCH_OUT         output directory (default: a temp dir, logged)
 //	GX_LLMBENCH_REPLY_MARK  "0"/"false"/"no"/"off" (any case) runs without the
 //	                        reply_complete mark (#687), the baseline arm;
-//	                        default on, as in production
+//	                        default on (production opts in with GLYPHOXA_REPLY_COMPLETE_MARK=1)
 func TestLLMBench_Live(t *testing.T) {
 	selected, err := SelectCandidates(Candidates(), os.Getenv("GX_LLMBENCH_CANDIDATES"))
 	if err != nil {
