@@ -3,11 +3,13 @@ package auth_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -568,4 +570,141 @@ func TestOAuthCallback_SessionAuditUA(t *testing.T) {
 			t.Errorf("session UA = %q, want %q", got, "curl/8")
 		}
 	})
+}
+
+// --- Signup Throttle (ADR-0069, #685 S5) ---
+
+// fakeSignupMetrics records the Signup Throttle counters.
+type fakeSignupMetrics struct {
+	refused    []string
+	downgraded []string
+}
+
+func (m *fakeSignupMetrics) SignupRefused(reason string) { m.refused = append(m.refused, reason) }
+func (m *fakeSignupMetrics) SignupTrialDowngraded(reason string) {
+	m.downgraded = append(m.downgraded, reason)
+}
+
+// snowflakeAged returns a Discord id whose account was created age ago.
+func snowflakeAged(age time.Duration) string {
+	ms := uint64(time.Now().Add(-age).UnixMilli() - 1420070400000)
+	return strconv.FormatUint(ms<<22, 10)
+}
+
+func throttledAdmission(sp *fakeSignup) auth.Admission {
+	return auth.Admission{
+		Mode:           auth.AdmissionOpen,
+		Allowlist:      auth.ParseOperatorAllowlist("42"),
+		SignupPlanSlug: "platform-trial",
+		Signup:         sp,
+		Signups: auth.SignupPolicy{
+			MaxTenants: 150, PerDay: 25, YoungPerDay: 5, TrialGrantsPerDay: 10,
+			TrialMinAccountAge: 720 * time.Hour, FallbackPlanSlug: "byok-free", TrialGuarded: true,
+		},
+	}
+}
+
+func throttledCallback(t *testing.T, adm auth.Admission, du auth.DiscordUser, sink *recordingSink, m *fakeSignupMetrics) *httptest.ResponseRecorder {
+	t.Helper()
+	o := auth.NewOAuth(&fakeOAuthStore{}, &fakeDiscord{user: du}, "/", adm, auth.EdgeConfig{}, nil)
+	o.SetAudit(sink)
+	o.SetSignupMetrics(m)
+	form := url.Values{"code": {"the-code"}, "state": {"st-1"}}
+	req := httptest.NewRequest(http.MethodGet, "/auth/discord/callback?"+form.Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: "glyphoxa_oauth_state", Value: "st-1.aup"})
+	rec := httptest.NewRecorder()
+	o.Callback(rec, req)
+	return rec
+}
+
+// The callback hands the throttle to the founding: the configured bounds, and
+// whether this Discord account is a Young Account by its snowflake.
+func TestCallback_YoungAccountGetsFallbackPlan(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		id    string
+		young bool
+	}{
+		{"young", snowflakeAged(24 * time.Hour), true},
+		{"aged", snowflakeAged(400 * 24 * time.Hour), false},
+		{"unknown age", "not-a-snowflake", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			sp := &fakeSignup{created: true, trialDenied: c.young, planSlug: "byok-free"}
+			m := &fakeSignupMetrics{}
+			rec := throttledCallback(t, throttledAdmission(sp), auth.DiscordUser{ID: c.id, Username: "rin"}, &recordingSink{}, m)
+
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/onboarding/create-tenant" {
+				t.Fatalf("status/Location = %d %q, want 302 onboarding", rec.Code, rec.Header().Get("Location"))
+			}
+			g := sp.got.Guards
+			want := storage.SignupGuards{
+				MaxTenants: 150, MaxFoundingsPerDay: 25, MaxYoungFoundingsPerDay: 5, MaxTrialGrantsPerDay: 10,
+				YoungerThan: 720 * time.Hour, Young: c.young, FallbackPlanSlug: "byok-free",
+			}
+			if g == nil || *g != want {
+				t.Fatalf("guards = %+v, want %+v", g, want)
+			}
+			if c.young && (len(m.downgraded) != 1 || m.downgraded[0] != "young") {
+				t.Errorf("downgrades = %v, want [young]", m.downgraded)
+			}
+		})
+	}
+}
+
+// A BYOK signup Plan is no trial: the trial budget is not passed on.
+func TestCallback_UnguardedTrialPassesNoTrialBudget(t *testing.T) {
+	t.Parallel()
+	sp := &fakeSignup{created: true}
+	adm := throttledAdmission(sp)
+	adm.Signups.TrialGuarded = false
+	throttledCallback(t, adm, auth.DiscordUser{ID: snowflakeAged(400 * 24 * time.Hour), Username: "rin"}, &recordingSink{}, &fakeSignupMetrics{})
+	if sp.got.Guards == nil || sp.got.Guards.MaxTrialGrantsPerDay != 0 || sp.got.Guards.MaxTenants != 150 {
+		t.Fatalf("guards = %+v, want the founding bounds without a trial budget", sp.got.Guards)
+	}
+}
+
+// A paused founding writes nothing, says why on the login screen, is audited
+// and counted.
+func TestCallback_SignupsPausedRedirectsAuditsAndCounts(t *testing.T) {
+	t.Parallel()
+	sp := &fakeSignup{err: fmt.Errorf("wrapped: %w", &storage.SignupsPausedError{Reason: "young_per_day"})}
+	sink := &recordingSink{}
+	m := &fakeSignupMetrics{}
+	rec := throttledCallback(t, throttledAdmission(sp), auth.DiscordUser{ID: snowflakeAged(time.Hour), Username: "rin"}, sink, m)
+
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login?error=signups_paused" {
+		t.Fatalf("status/Location = %d %q, want 302 /login?error=signups_paused", rec.Code, rec.Header().Get("Location"))
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "glyphoxa_session" || c.Name == "glyphoxa_csrf" {
+			t.Errorf("issued %s cookie on a paused signup", c.Name)
+		}
+	}
+	got := sink.all()
+	if len(got) != 1 || got[0].Action != "login.rejected" || got[0].Outcome != "denied_signups_paused" {
+		t.Errorf("audit = %+v, want one login.rejected denied_signups_paused", got)
+	}
+	if len(m.refused) != 1 || m.refused[0] != "young_per_day" {
+		t.Errorf("refusals = %v, want [young_per_day]", m.refused)
+	}
+}
+
+// A Platform Admin never meets the throttle.
+func TestCallback_PlatformAdminUnaffected(t *testing.T) {
+	t.Parallel()
+	sp := &fakeSignup{}
+	store := &fakeOAuthStore{userID: uuid.New(), tenantID: uuid.New()}
+	adm := throttledAdmission(sp)
+	o := auth.NewOAuth(store, &fakeDiscord{user: auth.DiscordUser{ID: "42", Username: "gm"}}, "/", adm, auth.EdgeConfig{}, nil)
+	form := url.Values{"code": {"the-code"}, "state": {"st-1"}}
+	req := httptest.NewRequest(http.MethodGet, "/auth/discord/callback?"+form.Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: "glyphoxa_oauth_state", Value: "st-1.aup"})
+	rec := httptest.NewRecorder()
+	o.Callback(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" || sp.calls != 0 || store.resolveN != 1 {
+		t.Fatalf("platform admin login = %d %q (signup calls %d), want claim-or-create", rec.Code, rec.Header().Get("Location"), sp.calls)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -95,6 +96,52 @@ type Admission struct {
 	Signup         SignupProvisioner
 	Access         AccessStore
 	Guests         GuestAdmissionStore
+	// Signups is the Signup Throttle an open-mode founding passes (ADR-0069).
+	// It never applies to a Platform Admin, an Access Grant holder or a guest.
+	Signups SignupPolicy
+}
+
+// SignupPolicy is the operator's Signup Throttle (ADR-0069): the bounds on
+// open-mode Tenant foundings. A zero int disables that bound.
+type SignupPolicy struct {
+	// MaxTenants bounds the deployment's Tenants (GLYPHOXA_MAX_TENANTS).
+	MaxTenants int
+	// PerDay bounds foundings in 24 hours (GLYPHOXA_SIGNUPS_PER_DAY).
+	PerDay int
+	// YoungPerDay bounds Young Account foundings in 24 hours
+	// (GLYPHOXA_YOUNG_SIGNUPS_PER_DAY).
+	YoungPerDay int
+	// TrialGrantsPerDay bounds Trial Grants in 24 hours
+	// (GLYPHOXA_TRIAL_GRANTS_PER_DAY). Applies only when TrialGuarded.
+	TrialGrantsPerDay int
+	// TrialMinAccountAge is the trial age floor; a younger Discord account, or
+	// one of unknown age, is a Young Account (GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE).
+	TrialMinAccountAge time.Duration
+	// FallbackPlanSlug is the BYOK Plan a founding that gets no trial is bound
+	// to (GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG).
+	FallbackPlanSlug string
+	// TrialGuarded says the signup Plan runs on Platform Keys, so a signup on
+	// it is a Trial Grant the daily budget counts.
+	TrialGuarded bool
+}
+
+// guards is the Signup Throttle for one founding by the Discord account id,
+// at now: the configured bounds, and whether the account is a Young Account
+// by its snowflake.
+func (p SignupPolicy) guards(discordID string, now time.Time) *storage.SignupGuards {
+	created, known := DiscordAccountCreatedAt(discordID)
+	g := &storage.SignupGuards{
+		MaxTenants:              p.MaxTenants,
+		MaxFoundingsPerDay:      p.PerDay,
+		MaxYoungFoundingsPerDay: p.YoungPerDay,
+		YoungerThan:             p.TrialMinAccountAge,
+		Young:                   !known || now.Sub(created) < p.TrialMinAccountAge,
+		FallbackPlanSlug:        p.FallbackPlanSlug,
+	}
+	if p.TrialGuarded {
+		g.MaxTrialGrantsPerDay = p.TrialGrantsPerDay
+	}
+	return g
 }
 
 // open reports whether this policy actually admits strangers: open mode with a
