@@ -45,6 +45,9 @@ func auditedProcedure(procedure string, idem connect.IdempotencyLevel) bool {
 type auditor struct {
 	sink audit.Sink
 	edge EdgeConfig
+	// budget spends one of the actor's audited denials (ADR-0069, #737
+	// item 1); false skips the row. Nil records every denial.
+	budget func(Verdict) bool
 }
 
 // denialOutcome is how a refused request reads in the trail.
@@ -99,8 +102,14 @@ func (a *auditor) event(source, action string, v Verdict, header http.Header, re
 // caller is known. An anonymous refusal is noise any scanner can produce at
 // will; an authenticated one (a guest probing a GM-only call, a forged
 // cross-site POST riding a real session) is exactly what an audit is for.
+// A rate-limit refusal is never recorded, and other denials only up to the
+// actor's deny budget (ADR-0069): a flood of refusals must not become a flood
+// of rows kept 180 days.
 func (a *auditor) recordDenial(ctx context.Context, source, action string, v Verdict, header http.Header, remoteAddr string, targets map[string]string) {
-	if a == nil || !v.HasUser {
+	if a == nil || !v.HasUser || v.Deny == DenyRateLimited {
+		return
+	}
+	if a.budget != nil && !a.budget(v) {
 		return
 	}
 	e := a.event(source, action, v, header, remoteAddr)

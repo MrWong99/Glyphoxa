@@ -25,6 +25,8 @@ func WriteDenial(w http.ResponseWriter, d Denial) {
 		status = http.StatusForbidden
 	case DenyUnavailable:
 		status = http.StatusServiceUnavailable
+	case DenyRateLimited:
+		status = http.StatusTooManyRequests
 	}
 	http.Error(w, d.Message(), status)
 }
