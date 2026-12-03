@@ -319,7 +319,7 @@ func (o *OAuth) Callback(w http.ResponseWriter, r *http.Request) {
 	case admitPlatformAdmin:
 		o.loginPlatformAdmin(w, r, du)
 	case admitOpenSignup:
-		o.signup(w, r, du, aupAccepted)
+		o.signup(w, r, du, aupAccepted, decision.pausedGuest)
 	case admitGranted:
 		o.admitGranted(w, r, du, decision.platformKeys, aupAccepted)
 	case admitCampaignJoin:
@@ -546,7 +546,11 @@ func (o *OAuth) loginPlatformAdmin(w http.ResponseWriter, r *http.Request, du Di
 // nothing and bounces. The acceptance time is recorded on the user row inside
 // the provisioning transaction (§305 BGB inclusion evidence), refreshed on
 // every returning open-mode login (the login screen re-asks each time).
-func (o *OAuth) signup(w http.ResponseWriter, r *http.Request, du DiscordUser, aupAccepted bool) {
+//
+// pausedGuest, when set, is the Campaign someone merely added as a guest was
+// added to: a founding the Signup Throttle pauses signs them in there as its
+// guest instead of refusing them (ADR-0069 bounds foundings, not guest access).
+func (o *OAuth) signup(w http.ResponseWriter, r *http.Request, du DiscordUser, aupAccepted bool, pausedGuest *uuid.UUID) {
 	if !aupAccepted {
 		o.audit.login(r.Context(), r, "rejected", "denied_aup_required", du.ID, du.DisplayName(), nil, nil)
 		o.log.Warn("oauth signup: refused open-mode signup without AUP acknowledgment", "discord_user_id", du.ID)
@@ -557,7 +561,7 @@ func (o *OAuth) signup(w http.ResponseWriter, r *http.Request, du DiscordUser, a
 		PlanSlug:      o.adm.SignupPlanSlug,
 		AUPAcceptedAt: o.now(),
 		Guards:        o.adm.Signups.guards(du.ID, o.now()),
-	})
+	}, pausedGuest)
 }
 
 // admitGranted admits an Access Grant holder on an allowlist deployment
@@ -576,14 +580,16 @@ func (o *OAuth) admitGranted(w http.ResponseWriter, r *http.Request, du DiscordU
 	if aupAccepted {
 		p.AUPAcceptedAt = o.now()
 	}
-	o.provision(w, r, du, "oauth access grant", p)
+	o.provision(w, r, du, "oauth access grant", p, nil)
 }
 
 // provision runs the signup transaction for an admitted Discord User and
 // finishes the login. The caller sets the fields that differ by admission
 // route (Plan, Platform Keys, acknowledgment time); the identity, the default
 // Tenant name and the session are filled in here. what prefixes the log lines.
-func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser, what string, p storage.SignupParams) {
+// pausedGuest, when set, is where a founding the Signup Throttle pauses signs
+// in as a guest instead of being refused.
+func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser, what string, p storage.SignupParams, pausedGuest *uuid.UUID) {
 	sessionToken, err := newToken()
 	if err != nil {
 		o.log.Error(what+": mint session token", "err", err)
@@ -612,6 +618,12 @@ func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser
 	}
 	res, err := o.adm.Signup.ProvisionSignup(r.Context(), p)
 	var paused *storage.SignupsPausedError
+	if errors.As(err, &paused) && pausedGuest != nil {
+		o.log.Info(what+": founding paused by the Signup Throttle; signing in as the guest they were added as",
+			"reason", paused.Reason, "discord_user_id", du.ID)
+		o.loginGuest(w, r, du, *pausedGuest)
+		return
+	}
 	if errors.As(err, &paused) {
 		// prod keeps no metrics history: this ERROR line is the alert that
 		// signups are paused and the operator must raise the bound (ADR-0069).

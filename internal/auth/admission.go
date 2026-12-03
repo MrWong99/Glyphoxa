@@ -204,6 +204,11 @@ type admissionDecision struct {
 	platformKeys bool
 	// guestCampaign is the Campaign the session starts in (admitGuest only).
 	guestCampaign uuid.UUID
+	// pausedGuest is, for admitOpenSignup, the Campaign of someone merely
+	// ADDED as a guest who operates no Tenant: if the Signup Throttle pauses
+	// their founding they sign in as that guest instead of being refused
+	// (ADR-0069 bounds foundings, not guest access). nil otherwise.
+	pausedGuest *uuid.UUID
 	// why is set when the route admits nobody.
 	why rejection
 }
@@ -237,7 +242,9 @@ type admissionDecision struct {
 // guest sign-in, any GM could keep anybody from founding a Tenant on an open
 // deployment, for good. Someone merely added therefore self-signs-up like
 // everyone else, and reaches the Campaign they were added to from the
-// workspace switcher. Step 5 (`allowlist`) has no such split: there the guest
+// workspace switcher — unless the Signup Throttle pauses that founding
+// (ADR-0069), in which case they sign in as the guest they were added as
+// rather than being locked out. Step 5 (`allowlist`) has no such split: there the guest
 // row is the only thing that admits them at all.
 //
 // joinToken is the invitation token the join cookie carried ("" for an
@@ -269,7 +276,11 @@ func (a Admission) decide(ctx context.Context, discordUserID, joinToken string, 
 		if isGuest && standing.Joined && !standing.OperatesTenant {
 			return admissionDecision{route: admitGuest, guestCampaign: standing.CampaignID}, nil
 		}
-		return admissionDecision{route: admitOpenSignup}, nil
+		d := admissionDecision{route: admitOpenSignup}
+		if isGuest && !standing.OperatesTenant {
+			d.pausedGuest = &standing.CampaignID
+		}
+		return d, nil
 	}
 
 	if a.grants() {
