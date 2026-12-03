@@ -1775,6 +1775,8 @@ func plainMountRows(plainHandlers map[string]http.Handler) []auth.GuardedMount {
 			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
 			// The Rate Limit Class (ADR-0069); zero derives it from the method.
 			Class: plainMountClass(pattern),
+			// The open-stream bound (ADR-0069 S2b); zero for all but the relay.
+			MaxStreamsPerActor: plainMountMaxStreams(pattern),
 		})
 	}
 	return rows

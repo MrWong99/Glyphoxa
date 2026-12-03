@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -214,4 +215,28 @@ func (w worst) distinct(n, k int) string {
 		k /= 31
 	}
 	return string(r)
+}
+
+// TestPlainMountMaxStreams pins the stream bound of the plain mounts
+// (ADR-0069 S2b): the live SSE relay holds at most 8 streams per actor;
+// every other mount is unbounded (zero).
+func TestPlainMountMaxStreams(t *testing.T) {
+	t.Parallel()
+	const events = "GET /api/v1/sessions/{id}/events"
+	if _, ok := plainMountPolicy[events]; !ok {
+		t.Fatalf("%s is not a plain mount", events)
+	}
+	handlers := make(map[string]http.Handler, len(plainMountPolicy))
+	for pattern := range plainMountPolicy {
+		handlers[pattern] = http.NotFoundHandler()
+	}
+	for _, row := range plainMountRows(handlers) {
+		want := 0
+		if row.Pattern == events {
+			want = 8
+		}
+		if row.MaxStreamsPerActor != want {
+			t.Errorf("%s: MaxStreamsPerActor %d, want %d", row.Pattern, row.MaxStreamsPerActor, want)
+		}
+	}
 }
