@@ -112,7 +112,7 @@ export function Campaigns() {
   const archived = useMemo(() => all.filter((c) => c.archivedAt !== undefined), [all]);
 
   const lifecycle = useCampaignLifecycle({
-    activeId,
+    tabCampaignId: activeId,
     activeSettled: !activeQ.isPending,
     campaigns: listQ.data ? inUse : undefined,
     onOpen: open,
@@ -363,7 +363,7 @@ function CampaignCard({
               </div>
             )}
           </div>
-          <CampaignRowActions campaign={campaign} lifecycle={lifecycle} isActive={isActive} />
+          <CampaignRowActions campaign={campaign} lifecycle={lifecycle} isActive={lifecycle.archiveAsks(campaign)} />
         </div>
 
         <dl className="gx-campaign-card__meta">

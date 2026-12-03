@@ -555,6 +555,69 @@ describe("Campaigns: Archive", () => {
     expect(moves).toEqual([]);
   });
 
+  // The tab's campaign (its URL) and the GM's default (what Discord and the
+  // web landing follow) are two things since #692; a tab on one campaign can
+  // archive the other.
+  const THREE: Camp[] = [
+    ...TWO,
+    { id: "c", name: "Gamma Saga", created: "2026-06-01T12:00:00Z", updated: "2026-06-02T12:00:00Z" },
+  ];
+
+  it("archiving the GM's default from another campaign's tab asks, pins the next one, and leaves the tab where it is (#692)", async () => {
+    const { callsOf, moves, workspaces } = renderScreen({ campaigns: THREE, activeId: "a" }, { scope: "b" });
+    await waitFor(async () => expect(within(await cardOf("Beta Tale")).getByText("Active")).toBeInTheDocument());
+    await openMenu("Alpha Quest");
+    // The default is about to move: this asks first.
+    choose("Archive…");
+
+    const question = await screen.findByRole("alertdialog", { name: "Archive “Alpha Quest”?" });
+    expect(question).toHaveTextContent("“Gamma Saga” becomes the active campaign.");
+    // It is not the campaign this tab is working in.
+    expect(question).not.toHaveTextContent("you are working in");
+    fireEvent.click(within(question).getByRole("button", { name: "Archive" }));
+
+    await waitFor(() => expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "c" }]));
+    expect(callsOf("archiveCampaign")).toEqual([{ method: "archiveCampaign", id: "a" }]);
+    expect(await screen.findByText("Archived Alpha Quest")).toBeInTheDocument();
+    // The tab's own campaign is untouched: it stays.
+    expect(moves).toEqual([]);
+    expect(workspaces).toEqual([]);
+
+    // Undo restores it AND makes it the default again.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(callsOf("setActiveCampaign")).toEqual([
+        { method: "setActiveCampaign", id: "c" },
+        { method: "setActiveCampaign", id: "a" },
+      ]),
+    );
+    expect(callsOf("unarchiveCampaign")).toEqual([{ method: "unarchiveCampaign", id: "a" }]);
+  });
+
+  it("archiving the tab's campaign when it is not the default leaves the default alone and moves the tab to it (#692)", async () => {
+    const { callsOf, moves } = renderScreen({ campaigns: THREE, activeId: "a" }, { scope: "b" });
+    await waitFor(async () => expect(within(await cardOf("Beta Tale")).getByText("Active")).toBeInTheDocument());
+    await openMenu("Beta Tale");
+    // The tab is about to lose its campaign: this asks first.
+    choose("Archive…");
+
+    const question = await screen.findByRole("alertdialog", { name: "Archive “Beta Tale”?" });
+    expect(question).toHaveTextContent("you are working in");
+    // The default does not move, so nothing "becomes the active campaign".
+    expect(question).not.toHaveTextContent("becomes the active");
+    fireEvent.click(within(question).getByRole("button", { name: "Archive" }));
+
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "a", screen: "campaigns", view: undefined, search: {} }]));
+    expect(callsOf("archiveCampaign")).toEqual([{ method: "archiveCampaign", id: "b" }]);
+    expect(callsOf("setActiveCampaign")).toEqual([]);
+
+    // Undo restores it without touching the default.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(callsOf("unarchiveCampaign")).toEqual([{ method: "unarchiveCampaign", id: "b" }]));
+    expect(await screen.findByText("Unarchived Beta Tale")).toBeInTheDocument();
+    expect(callsOf("setActiveCampaign")).toEqual([]);
+  });
+
   it("says no campaign will be active when the last one in use is archived", async () => {
     renderScreen({ campaigns: [TWO[0]], activeId: "a" });
     await waitFor(async () => expect(within(await cardOf("Alpha Quest")).getByText("Active")).toBeInTheDocument());
@@ -663,6 +726,34 @@ describe("Campaigns: Delete", () => {
       await screen.findByText("Beta Tale is archived now, but couldn't be deleted: blob store offline"),
     ).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Archived (1)" })).toBeInTheDocument();
+  });
+
+  it("deleting the GM's default from another campaign's tab pins the next one and leaves the tab; deleting the tab's own leaves the default (#692)", async () => {
+    const THREE: Camp[] = [
+      ...TWO,
+      { id: "c", name: "Gamma Saga", created: "2026-06-01T12:00:00Z", updated: "2026-06-02T12:00:00Z" },
+    ];
+    const { callsOf, moves } = renderScreen({ campaigns: THREE, activeId: "a" }, { scope: "b" });
+    const deleteIt = async (name: string) => {
+      await openMenu(name);
+      choose("Delete…");
+      const dialog = await screen.findByRole("alertdialog", { name: `Delete “${name}”?` });
+      fireEvent.change(within(dialog).getByTestId("confirm-text-input"), { target: { value: name } });
+      return dialog;
+    };
+
+    const first = await deleteIt("Alpha Quest");
+    expect(first).toHaveTextContent("“Gamma Saga” becomes the active campaign.");
+    fireEvent.click(within(first).getByRole("button", { name: "Delete campaign" }));
+    expect(await screen.findByText("Deleted Alpha Quest")).toBeInTheDocument();
+    await waitFor(() => expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "c" }]));
+    expect(moves).toEqual([]);
+
+    const second = await deleteIt("Beta Tale");
+    expect(second).not.toHaveTextContent("becomes the active");
+    fireEvent.click(within(second).getByRole("button", { name: "Delete campaign" }));
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "c", screen: "campaigns", view: undefined, search: {} }]));
+    expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "c" }]);
   });
 
   it("offers a full bundle from inside the delete dialog", async () => {

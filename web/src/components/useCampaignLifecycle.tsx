@@ -1,5 +1,5 @@
 import { createElement, useCallback, useState, type ReactNode } from "react";
-import { useMutation } from "@connectrpc/connect-query";
+import { useMutation, useQuery } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { toast } from "sonner";
@@ -16,6 +16,7 @@ import {
   useCampaignSwitch,
 } from "@/components/useCampaignSwitch";
 import { WorkingButton } from "@/components/WorkingButton";
+import { useUnscopedTransport } from "@/app/CampaignScope";
 import { useScreenNav } from "@/app/screenNav";
 import { useI18n } from "@/i18n";
 import {
@@ -47,7 +48,8 @@ import "./campaignRowActions.css";
 //
 //   Archive    is immediate and undoable ("Archived {name}" · Undo) — except on
 //              the Active Campaign, where it asks first and names the campaign
-//              that becomes active instead. Undo there also re-selects it.
+//              that becomes active instead (Undo there also re-selects it), and
+//              on the campaign this tab is working in, where it asks first too.
 //   Delete     is behind the re-typed name whatever state the campaign is in.
 //              The server only deletes an ARCHIVED campaign, so on a campaign
 //              that is not archived yet it archives first, then deletes; if the
@@ -62,6 +64,14 @@ import "./campaignRowActions.css";
 // Every change refreshes the campaign lists (campaign-invariant, so the sweep
 // skips them) and runs the Active-Campaign sweep, so a screen scoped to a
 // campaign that just went away follows resolution without a reload.
+//
+// Two campaigns matter here since the campaign is in the URL (#692), and they
+// are often not the same one: the campaign THIS TAB is on (its Campaign Scope),
+// and the Active Campaign — the GM's default, which Discord and the web landing
+// follow, read here without the tab's scope. Removing the tab's campaign moves
+// the tab (to the default's Campaigns page, or the own Workspace's entry when
+// nothing is left); only removing the default touches the default. Only an
+// explicit switch ever writes the default otherwise.
 //
 // And none of them leaves the Active Campaign to chance. Archiving or deleting
 // it clears the durable selection on the server, and without one the server
@@ -106,6 +116,8 @@ function OpenLabel() {
 
 export type CampaignLifecycle = {
   openSettings: (campaign: Campaign) => void;
+  /** Archiving `campaign` asks first (it is the Active Campaign, or this tab's): its menu item says so. */
+  archiveAsks: (campaign: Campaign) => boolean;
   exportBundle: (campaign: Campaign) => void;
   duplicate: (campaign: Campaign) => void;
   archive: (campaign: Campaign) => void;
@@ -113,14 +125,14 @@ export type CampaignLifecycle = {
   remove: (campaign: Campaign) => void;
   /** Ids of the campaigns with a flow in flight (archive, delete, duplicate). */
   busy: ReadonlySet<string>;
-  /** False until the Active Campaign is known: Archive and Delete wait for it. */
+  /** False until both campaigns are known: Archive and Delete wait for them. */
   ready: boolean;
   /** Render this once — every dialog the actions above can open. */
   dialogs: ReactNode;
 };
 
 export function useCampaignLifecycle({
-  activeId,
+  tabCampaignId,
   activeSettled = true,
   campaigns,
   onOpen,
@@ -128,14 +140,14 @@ export function useCampaignLifecycle({
 }: {
   /**
    * The campaign this tab is on (its Campaign Scope, #692; else the resolved
-   * Active Campaign). Archiving or deleting it moves the tab to the campaign
-   * that becomes active — or, with none left, to the own Workspace's entry.
+   * Active Campaign). Archiving or deleting it moves the tab to the Active
+   * Campaign — or, with none left, to the own Workspace's entry. It is NOT
+   * the Active Campaign: the hook reads that itself, without the tab's scope.
    */
-  activeId: string | undefined;
+  tabCampaignId: string | undefined;
   /**
-   * False while the Active Campaign is still being read. Archive and Delete
-   * wait for it: whether they ask first, and which campaign they name, depends
-   * on it.
+   * False while the tab's campaign is still being read. Archive and Delete
+   * wait for it: whether they ask first depends on it.
    */
   activeSettled?: boolean;
   /** The campaigns that are not archived, once known: names what becomes active after an archive. */
@@ -151,6 +163,15 @@ export function useCampaignLifecycle({
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const campaignSwitch = useCampaignSwitch();
   const nav = useScreenNav();
+  // The Active Campaign — the GM's default — read WITHOUT the tab's Campaign
+  // Scope (#692): under /c/<id> the scoped read answers with the tab's campaign.
+  const defaultQ = useQuery(
+    CampaignService.method.getActiveCampaign,
+    {},
+    { transport: useUnscopedTransport(), retry: false },
+  );
+  const defaultId = defaultQ.data?.campaign?.id;
+  const ready = activeSettled && !defaultQ.isPending;
 
   const { mutateAsync: archiveAsync } = useMutation(CampaignService.method.archiveCampaign);
   const { mutateAsync: unarchiveAsync } = useMutation(CampaignService.method.unarchiveCampaign);
@@ -191,8 +212,9 @@ export function useCampaignLifecycle({
   };
 
   // The tab's campaign is gone from under its URL (#692): open the Campaigns
-  // page of the one that took its place, where the result (and the Undo) can
-  // be seen — or the own Workspace's entry when there is none.
+  // page of the Active Campaign — the one that took its place when the default
+  // itself went — where the result (and the Undo) can be seen, or the own
+  // Workspace's entry when there is none.
   const leaveRemoved = (next: { id: string } | undefined) => {
     if (next) nav.goCampaign(next.id, "campaigns");
     else nav.goWorkspace(null);
@@ -244,7 +266,8 @@ export function useCampaignLifecycle({
   };
 
   const runArchive = async (campaign: Campaign) => {
-    const wasActive = campaign.id === activeId;
+    const wasActive = campaign.id === defaultId;
+    const wasTab = campaign.id === tabCampaignId;
     // The Active Campaign is about to change to "whatever resolves next": that
     // is this tab's doing, not something that happened elsewhere.
     if (wasActive) noteLocalActiveCampaignChange();
@@ -267,15 +290,17 @@ export function useCampaignLifecycle({
     }
     refresh(nothingResolves);
     toastUndo(t("campaigns.archived", { name: campaign.name }), () => void undoArchive(campaign, wasActive));
-    if (wasActive) {
+    if (wasTab) {
       onActiveRemoved?.();
-      leaveRemoved(next);
+      leaveRemoved(wasActive ? next : defaultId ? { id: defaultId } : undefined);
     }
   };
 
+  const archiveAsks = (campaign: Campaign) => campaign.id === defaultId || campaign.id === tabCampaignId;
+
   const archive = (campaign: Campaign) => {
-    if (!activeSettled) return;
-    if (campaign.id === activeId) setDialog({ kind: "archive", campaign });
+    if (!ready) return;
+    if (archiveAsks(campaign)) setDialog({ kind: "archive", campaign });
     else void runArchive(campaign);
   };
 
@@ -297,10 +322,13 @@ export function useCampaignLifecycle({
 
   const runDelete = async (campaign: Campaign) => {
     const wasArchived = campaign.archivedAt !== undefined;
-    const wasActive = campaign.id === activeId;
+    const wasActive = campaign.id === defaultId;
+    const wasTab = campaign.id === tabCampaignId;
     // Set once the campaign is at least archived: from then on it no longer
-    // resolves as the Active Campaign, whatever the delete does.
+    // resolves as the Active Campaign (nor opens in this tab), whatever the
+    // delete does.
     let activeGone = false;
+    let tabGone = false;
     let nothingResolves = false;
     let next: { id: string } | undefined;
     markBusy(campaign.id, true);
@@ -315,6 +343,7 @@ export function useCampaignLifecycle({
           return;
         }
         activeGone = wasActive;
+        tabGone = wasTab;
         if (activeGone) {
           next = await pinNext(campaign.id);
           nothingResolves = next === undefined;
@@ -339,15 +368,15 @@ export function useCampaignLifecycle({
       refresh(nothingResolves);
       // Archived counts: from then on it is no longer the Active Campaign,
       // whether or not the delete went through.
-      if (activeGone) {
+      if (tabGone) {
         onActiveRemoved?.();
-        leaveRemoved(next);
+        leaveRemoved(activeGone ? next : defaultId ? { id: defaultId } : undefined);
       }
     }
   };
 
   const remove = (campaign: Campaign) => {
-    if (activeSettled) setDialog({ kind: "delete", campaign });
+    if (ready) setDialog({ kind: "delete", campaign });
   };
 
   // ── Duplicate ────────────────────────────────────────────────────────────
@@ -424,7 +453,7 @@ export function useCampaignLifecycle({
 
   // What the archive / delete confirms say about the Active Campaign moving on.
   const nextActiveNote = (campaign: Campaign): string | null => {
-    if (campaign.id !== activeId) return null;
+    if (campaign.id !== defaultId) return null;
     if (!campaigns) return t("campaigns.nextActiveUnknown");
     const next = nextActiveCampaign(campaigns, campaign.id);
     return next ? t("campaigns.nextActive", { name: next.name }) : t("campaigns.nextActiveNone");
@@ -441,7 +470,10 @@ export function useCampaignLifecycle({
           title={t("campaigns.archiveTitle", { name: dialog.campaign.name })}
           description={
             <>
-              {t("campaigns.archiveActiveDesc")} {nextActiveNote(dialog.campaign)}
+              {t(
+                dialog.campaign.id === tabCampaignId ? "campaigns.archiveActiveDesc" : "campaigns.archiveDefaultDesc",
+              )}{" "}
+              {nextActiveNote(dialog.campaign)}
             </>
           }
           confirmLabel={t("components.archive")}
@@ -490,13 +522,14 @@ export function useCampaignLifecycle({
 
   return {
     openSettings: (campaign) => setDialog({ kind: "settings", campaign }),
+    archiveAsks,
     exportBundle: (campaign) => setDialog({ kind: "export", campaign }),
     duplicate: (campaign) => setDialog({ kind: "duplicate", campaign }),
     archive,
     unarchive: (campaign) => void unarchive(campaign),
     remove,
     busy,
-    ready: activeSettled,
+    ready,
     dialogs,
   };
 }

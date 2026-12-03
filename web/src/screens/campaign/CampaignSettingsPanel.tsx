@@ -59,7 +59,7 @@ export function CampaignSettingsPanel() {
 
   const campaignSwitch = useCampaignSwitch();
   const lifecycle = useCampaignLifecycle({
-    activeId: campaign?.id,
+    tabCampaignId: campaign?.id,
     campaigns: listQ.data?.campaigns,
     // "Open" on "Duplicated as …": the copy is never the campaign this page is
     // about, so it is always a switch.
