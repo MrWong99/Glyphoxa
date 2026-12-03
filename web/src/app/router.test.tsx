@@ -187,6 +187,11 @@ describe("loginRoute ?error=not_authorized contract", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/new signups are paused/i);
   });
 
+  it("renders the guest-limit banner for /login?error=guest_limit (ADR-0069)", async () => {
+    renderAt("/login?error=guest_limit");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/as many guests as its plan allows/i);
+  });
+
   it("renders no banner on a plain /login visit", async () => {
     renderAt("/login");
     await screen.findByRole("link", { name: /continue with discord/i });

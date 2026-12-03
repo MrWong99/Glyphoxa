@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 )
 
 // KeySource is where a Plan's provider keys come from (ADR-0004 / ADR-0054).
@@ -109,6 +111,15 @@ func (p *Plan) validate() error {
 		}
 	default:
 		return fmt.Errorf("key_source must be %q or %q (got %q)", KeySourceBYOK, KeySourcePlatform, p.KeySource)
+	}
+	// The known Plan Limit keys (ADR-0069) must be non-negative integers;
+	// unknown keys stay free-form (ADR-0054).
+	raw, err := p.LimitsJSON()
+	if err != nil {
+		return err
+	}
+	if _, err := limits.ParseLimits(raw, limits.Limits{}); err != nil {
+		return err
 	}
 	return nil
 }

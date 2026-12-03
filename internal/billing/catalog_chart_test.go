@@ -8,6 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 )
 
 // chartValuesPath is the shipped chart's values file, relative to this package.
@@ -79,6 +80,50 @@ func TestChartDefaultCatalogParses(t *testing.T) {
 	for _, p := range catalog.Plans {
 		if p.MonthlyPriceUSD != 0 {
 			t.Errorf("plan %q costs %v/month, but the beta bills nobody", p.Slug, p.MonthlyPriceUSD)
+		}
+	}
+}
+
+// TestChartCatalogCarriesPlanLimits pins ADR-0069 S3: both launch Plans state
+// all thirteen Plan Limit keys, at the beta defaults, so an operator reading
+// values.yaml sees every lever they can lift.
+func TestChartCatalogCarriesPlanLimits(t *testing.T) {
+	raw, err := os.ReadFile(chartValuesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Plans struct {
+			Catalog map[string]any `yaml:"catalog"`
+		} `yaml:"plans"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatal(err)
+	}
+	catalogJSON, err := json.Marshal(values.Plans.Catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := billing.ParseCatalog(catalogJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range catalog.Plans {
+		for _, r := range limits.Resources() {
+			if _, ok := p.Limits[string(r)]; !ok {
+				t.Errorf("plan %s does not state %s", p.Slug, r)
+			}
+		}
+		bag, err := p.LimitsJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := limits.ParseLimits(bag, limits.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != limits.BetaDefaults() {
+			t.Errorf("plan %s limits = %+v, want the beta defaults %+v", p.Slug, got, limits.BetaDefaults())
 		}
 	}
 }

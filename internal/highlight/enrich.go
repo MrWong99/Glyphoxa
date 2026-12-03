@@ -16,6 +16,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/imagegen"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -302,6 +303,15 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 				release()
 				log.Warn("highlight enrich: image exceeds blob cap at Put, leaving highlight without media",
 					"highlight", p.HighlightID)
+				return nil
+			}
+			if errors.Is(err, limits.ErrLimitReached) {
+				// The Tenant is at its max_blob_bytes Plan Limit (ADR-0069). Also
+				// PERMANENT: a retry re-bills the generation into the same refusal,
+				// and a dead job is re-enqueued by the boot sweep.
+				release()
+				log.Warn("highlight enrich: tenant at blob plan limit, leaving highlight without media",
+					"err", err, "highlight", p.HighlightID, "tenant", p.TenantID)
 				return nil
 			}
 			release()

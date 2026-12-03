@@ -14,6 +14,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
@@ -313,6 +314,14 @@ func EnrichSoundHandler(store SoundEnrichStore, blobs blob.Store, factory SoundG
 				release()
 				log.Warn("highlight sound enrich: generated sound exceeds blob cap, leaving highlight without sound",
 					"highlight", p.HighlightID)
+				return nil
+			}
+			if errors.Is(err, limits.ErrLimitReached) {
+				// The Tenant is at its max_blob_bytes Plan Limit (ADR-0069): just as
+				// permanent, a retry only re-bills into the same refusal.
+				release()
+				log.Warn("highlight sound enrich: tenant at blob plan limit, leaving highlight without sound",
+					"err", err, "highlight", p.HighlightID, "tenant", p.TenantID)
 				return nil
 			}
 			release()

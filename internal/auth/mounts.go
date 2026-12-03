@@ -49,6 +49,11 @@ type GuardedMount struct {
 	// the method: write for a state-changing request, read otherwise.
 	Class limits.Class
 
+	// MaxStreamsPerActor, when set, bounds how many requests of one signed-in
+	// user the mount serves at once (ADR-0069 S2b): for a long-lived stream
+	// (the SSE relay), which a token bucket counts only when it opens. Over
+	// the bound the request is 429 before the handler runs. Zero is no bound.
+	MaxStreamsPerActor int
 	// CampaignScope marks a mount whose handler resolves a Campaign (#692):
 	// the guard reads ?campaign= into the request's Campaign Scope, so the
 	// resolver serves the named Campaign instead of the ambient one. An
@@ -120,13 +125,14 @@ func MustGuardMounts(p *Policy, rows []GuardedMount) []GuardedMount {
 		}
 		seen[row.Pattern] = struct{}{}
 		guarded = append(guarded, GuardedMount{
-			Pattern:         row.Pattern,
-			Tenant:          row.Tenant,
-			Guest:           row.Guest,
-			Handler:         p.guard(row),
-			BodyReadTimeout: row.BodyReadTimeout,
-			Class:           row.Class,
-			CampaignScope:   row.CampaignScope,
+			Pattern:            row.Pattern,
+			Tenant:             row.Tenant,
+			Guest:              row.Guest,
+			Handler:            p.guard(row),
+			BodyReadTimeout:    row.BodyReadTimeout,
+			Class:              row.Class,
+			MaxStreamsPerActor: row.MaxStreamsPerActor,
+			CampaignScope:      row.CampaignScope,
 		})
 	}
 	return guarded
@@ -134,6 +140,10 @@ func MustGuardMounts(p *Policy, rows []GuardedMount) []GuardedMount {
 
 // guard wraps one row's handler in the policy gate.
 func (p *Policy) guard(row GuardedMount) http.Handler {
+	var streams *limits.Gate // nil admits everything
+	if row.MaxStreamsPerActor > 0 {
+		streams = limits.NewGate(row.MaxStreamsPerActor, 0)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := p.Evaluate(r.Context(), InputFromHeader(r.Header), Check{
 			CSRF:   !safeMethod(r.Method),
@@ -152,6 +162,13 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			WriteVerdictDenial(w, v)
 			return
 		}
+		release, ok := streams.Acquire(gateKey(v))
+		if !ok {
+			p.gateRefused(gateKindSSE)
+			refuseBusyStream(w, r)
+			return
+		}
+		defer release()
 		ctx := v.Context(r.Context())
 		var scope *CampaignScope
 		if row.CampaignScope {

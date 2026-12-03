@@ -134,7 +134,10 @@ request to count requests.
   (48 MiB) applies only to `CreateMap`, `ReplaceMapImage` and
   `SetNodePortrait`; every other CampaignService procedure reads at most
   2 MiB, every other service 1 MiB. A wire-level byte limit alone was
-  rejected: gzip inflates past it under a 48 MiB read limit.
+  rejected: gzip inflates past it under a 48 MiB read limit. The 2 MiB is
+  sized by a test that fills every request to its Field Caps in six-byte JSON
+  escapes: the largest non-upload CampaignService request is ~1.49 MiB
+  (`ApplyGeneratedKnowledge`), the largest on any other service ~26 KB.
 - **Uploads hold a Gate**: 2 in flight per actor, 4 per process, acquired after
   the session check and the actor bucket, before the body (worst case
   4 × 48 MiB buffered). Refusal `uploads_busy`.
@@ -167,13 +170,18 @@ negative or fractional known key.
   every planning message + 256 bytes. Checked on every authoring write and on
   import.
 - **History** = every Transcript Line's text + 256 bytes, plus every Chunk's
-  content + 4096 bytes (vector, tsvector and row). Checked on import only: a
+  content + 4096 bytes (vector, tsvector and row), plus 256 bytes per Node
+  Appearance and every Journal Entry's text + 256 bytes, so every row an import
+  writes is weighed. Checked on import only: a
   long-playing Tenant does not lose wiki writes because of real speech, and
   summing Lines on every Node write is the expensive part. The 4096 weight
   bounds Chunk rows, vectors and embedding work with one number.
 - **Exact at the edge.** A per-Tenant in-process keyed lock wraps check +
   handler for unary procedures that check a Plan Limit, so concurrent creates
-  cannot each pass the check. Rejected: check-then-insert, whose overshoot
+  cannot each pass the check. A procedure that counts only `max_blob_bytes`
+  (uploads, image renders) is checked for headroom without the lock: `Put` is
+  exact by itself, and a render would hold the Tenant's writes across a
+  provider call. Rejected: check-then-insert, whose overshoot
   under a text budget is write burst × request size, more than the cap.
   Rejected: enforcement inside every storage Create, which has many
   transaction shapes.

@@ -41,7 +41,6 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
-	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
@@ -495,6 +494,8 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	} else {
 		admission = res.Effective
 	}
+	// Highlight clips count toward max_blob_bytes (ADR-0069 S3).
+	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission))
 
 	// GM identity (ADR-0055): the per-Tenant Butler voice-address gate + transcript
 	// GM labels. A failed load degrades to the env allowlist alone, never a boot
@@ -523,7 +524,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// Audit Trail (ADR-0068): every slash command this Instance dispatches.
 	reg.SetAudit(audit.NewRecorder(store, log))
 	// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
-	slashLimiter, slashLimits := newRateLimiter(log, metrics)
+	slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 	reg.SetLimiter(slashLimiter, slashLimits.Slash)
 	reg.Register(presence.RollCommand(tool.NewDice()))
 	reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
@@ -995,6 +996,8 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	} else if envAdmissionSet {
 		log.Info("GLYPHOXA_DEV_MODE preempts Admission Mode: the admission switch is ignored on a dev instance (ADR-0055)")
 	}
+	// The Plan Limits on blob bytes (ADR-0069 S3), once the mode is known.
+	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission))
 	if admission == auth.AdmissionOpen && allow.Len() == 0 {
 		log.Warn("open admission with an EMPTY allowlist: this deployment has NO platform admins — " +
 			"billing CLI parity and lock-down still work, but no web identity is platform-privileged (ADR-0055)")
@@ -1176,7 +1179,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		reg = presence.NewRegistry(gate, log)
 		reg.SetAudit(auditRec)
 		// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
-		slashLimiter, slashLimits := newRateLimiter(log, metrics)
+		slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 		reg.SetLimiter(slashLimiter, slashLimits.Slash)
 		reg.Register(presence.RollCommand(tool.NewDice()))
 		// Rollover-tape consent buttons (#306, ADR-0051): the disclosure message's
@@ -1459,7 +1462,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 			return clients.VoiceChannelMembers(ctx, tenantID, channelID)
 		}
 	}
-	mounts := managementMounts(store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
+	mounts := managementMounts(ctx, store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
 	root := spa.Handler()
 	// GLYPHOXA_DEV_MODE opt-out (ADR-0041): seed + auto-authenticate the synthetic
 	// operator on every request and pin the bind to loopback, so a dev instance
@@ -1806,6 +1809,8 @@ func plainMountRows(plainHandlers map[string]http.Handler) []auth.GuardedMount {
 			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
 			// The Rate Limit Class (ADR-0069); zero derives it from the method.
 			Class: plainMountClass(pattern),
+			// The open-stream bound (ADR-0069 S2b); zero for all but the relay.
+			MaxStreamsPerActor: plainMountMaxStreams(pattern),
 			// The Campaign Scope query parameter (#692), opt-in per mount.
 			CampaignScope: plainMountCampaignScoped[pattern],
 		})
@@ -1883,7 +1888,7 @@ func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEn
 		planchat.WithKeyEntitlement(keyEnt), planchat.WithLLMDefault(llmDefault))
 }
 
-func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
+func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
 	// OAuth credentials are enforced at boot by requireWebEnv (ADR-0041, issue
 	// #112): a non-dev web/all Instance never reaches here without all three set,
 	// and GLYPHOXA_DEV_MODE serves an auto-authenticated session that never uses
@@ -1914,6 +1919,9 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// otherwise denied a session before any Tenant write. In `open` mode a
 	// stranger is instead admitted through the create-only signup transaction
 	// (the boot preflighted the plan slug). Both of those run through Signup.
+	// The Plan Limits (ADR-0069 S3): one Quota, so the Connect edge and the
+	// imports share the per-Tenant lock.
+	quota := newPlanQuota(store, admission)
 	oauth := auth.NewOAuth(store, discord, "/", auth.Admission{
 		Mode:           admission,
 		Allowlist:      admins.Allowlist,
@@ -1923,6 +1931,8 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		Access:         store,
 		// Campaign Guests are admitted in both modes (ADR-0065 lane 2).
 		Guests: store,
+		// max_guests at redemption (ADR-0069 S3).
+		GuestLimit: guestLimitFor(store, quota),
 	}, edge, log)
 	// Audit Trail (ADR-0068): sign-ins here, Connect mutations and plain
 	// mounts through the policy below. The recorder is stateless, so this is
@@ -1957,13 +1967,13 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// WithLimits adds the Rate Limits (ADR-0069): the actor and guest bucket
 	// sets inside the same evaluation, the per-actor audited-denial budget,
 	// and the per-address guard put in front of every mount below.
-	limitMetrics, _ := metrics.(limits.Metrics)
-	limiter, limitCfg := newRateLimiter(log, limitMetrics)
+	limitMetrics := limitMetricsOf(metrics, log)
+	limiter, limitCfg := newRateLimiter(ctx, log, limitMetrics)
 	if limiter != nil && admission == auth.AdmissionOpen && edge.ClientIPHeader == "" {
 		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
 	}
-	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge).
-		WithLimits(limiter, limitCfg, edge)
+	policy := limitedPolicy(auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge),
+		limiter, limitCfg, edge, limitMetrics).WithQuota(quota)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack
@@ -2018,13 +2028,14 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// place for the hybrid key policy).
 	campaignSrv.SetPortraitGenerator(portraitgen.New(newImageFactory(store, cipher, keyEnt), store, offSession, metrics, log))
 	// CampaignService is the ONE Connect service that takes image uploads
-	// (CreateMap / ReplaceMapImage / SetNodePortrait), so it alone carries the
-	// 48 MiB read cap; every other service keeps the 1 MiB default. connect-go
+	// (CreateMap / ReplaceMapImage / SetNodePortrait), so those three alone
+	// carry the 48 MiB read cap; its other procedures read 2 MiB and every
+	// other service keeps the 1 MiB default (ADR-0069 S2b). connect-go
 	// buffers a request before any interceptor runs, so stack.UploadHandler
 	// returns the handler already behind a header-only session check: a caller
 	// without a valid session is refused before a body byte is read. The cap
 	// cannot be obtained without that check.
-	campaignPath, campaignHandler := stack.UploadHandler(campaignSrv.Handler)
+	campaignPath, campaignHandler := stack.UploadHandler(campaignSrv.Handler, campaignUploadProcedures...)
 	authPath, authHandler := stack.Handler(authServer.Handler)
 	// VoiceService (#70) serves the live provider data the Configuration +
 	// Campaign screens render — the ElevenLabs voice catalog + preview, the Groq
@@ -2166,7 +2177,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// download does not fit Connect's message model. Operator-only via the
 	// guarded mount table, the same gate the relay reads (ADR-0041). The GET
 	// export (#290) and the POST import (#291) share this handler.
-	bundleHandler := &bundle.Handler{Store: store, Blobs: blobStore, Log: log}
+	bundleHandler := &bundle.Handler{Store: store, Blobs: blobStore, Log: log, Quota: quota}
 
 	// The plain (non-Connect) mounts bind their handlers here; their auth
 	// posture is declared separately in [plainMountPolicy] (#446), and the two

@@ -8,6 +8,9 @@ import {
   isAllowanceExhausted,
   isPaidCallsBusy,
   isRateLimited,
+  limitReached,
+  planLimitMessage,
+  setPlanLimitTranslator,
 } from "./connectError";
 import type { MessageKey, TFunc } from "@/i18n";
 
@@ -142,5 +145,63 @@ describe("isRateLimited", () => {
       isRateLimited(new ConnectError("x", Code.Unavailable, { "Glyphoxa-Error-Reason": "rate_limited" })),
     ).toBe(false);
     expect(isRateLimited(new Error("boom"))).toBe(false);
+  });
+});
+
+// A Plan Limit refusal as the server sends it (internal/auth/quota.go,
+// internal/rpc/allowance_error.go).
+function planLimitRefusal(limit: string): ConnectError {
+  return new ConnectError("your plan allows 40 maps", Code.ResourceExhausted, {
+    "Glyphoxa-Error-Reason": "plan_limit_reached",
+    "Glyphoxa-Limit": limit,
+  });
+}
+
+describe("limitReached", () => {
+  it("returns the refused Plan Limit's key", () => {
+    expect(limitReached(planLimitRefusal("max_maps"))).toBe("max_maps");
+  });
+
+  it("is null for a rate limit, another code, or a plain Error", () => {
+    const rate = new ConnectError("slow down", Code.ResourceExhausted, { "Glyphoxa-Error-Reason": "rate_limited" });
+    expect(limitReached(rate)).toBeNull();
+    const wrongCode = new ConnectError("x", Code.Unavailable, {
+      "Glyphoxa-Error-Reason": "plan_limit_reached",
+      "Glyphoxa-Limit": "max_maps",
+    });
+    expect(limitReached(wrongCode)).toBeNull();
+    expect(limitReached(new Error("boom"))).toBeNull();
+  });
+});
+
+describe("planLimitMessage", () => {
+  it("has one translated sentence per Plan Limit", () => {
+    for (const key of [
+      "max_campaigns", "max_agents", "max_nodes", "max_maps", "max_edges", "max_pins", "max_boards",
+      "max_planning_threads", "max_characters", "max_guests", "max_blob_bytes", "max_text_bytes",
+      "max_history_bytes",
+    ]) {
+      expect(planLimitMessage(planLimitRefusal(key), t)).toMatch(/^«common\.errPlanLimit\./);
+    }
+  });
+
+  it("falls back to the server's sentence for an unknown key, and is null for other errors", () => {
+    expect(planLimitMessage(planLimitRefusal("max_dragons"), t)).toBe("your plan allows 40 maps");
+    expect(planLimitMessage(new Error("boom"), t)).toBeNull();
+  });
+
+  it("is what apiErrorMessage shows", () => {
+    expect(apiErrorMessage(planLimitRefusal("max_maps"), t)).toBe("«common.errPlanLimit.maps»");
+  });
+
+  it("is what errorMessage shows once the provider set a translator", () => {
+    expect(errorMessage(planLimitRefusal("max_maps"))).toBe("your plan allows 40 maps");
+    setPlanLimitTranslator(t);
+    try {
+      expect(errorMessage(planLimitRefusal("max_maps"))).toBe("«common.errPlanLimit.maps»");
+      expect(errorMessage(new ConnectError("other", Code.Internal))).toBe("other");
+    } finally {
+      setPlanLimitTranslator(null);
+    }
   });
 });

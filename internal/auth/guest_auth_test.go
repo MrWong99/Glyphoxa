@@ -30,8 +30,10 @@ type fakeGuests struct {
 	kinds map[string]string
 	// redeem maps a campaign token to what its redemption yields; a campaign
 	// token absent from it is a dead link.
-	redeem      map[string]storage.CampaignRedeemed
-	standing    map[string]storage.GuestStanding
+	redeem   map[string]storage.CampaignRedeemed
+	standing map[string]storage.GuestStanding
+	// campaigns maps a campaign token to its Campaign (zero when absent).
+	campaigns   map[string]uuid.UUID
 	peekErr     error
 	redeemErr   error
 	standingErr error
@@ -48,7 +50,11 @@ func (f *fakeGuests) GetInvitationByToken(_ context.Context, token string) (stor
 	if !ok {
 		return storage.Invitation{}, storage.ErrNotFound
 	}
-	return storage.Invitation{Kind: kind}, nil
+	inv := storage.Invitation{Kind: kind}
+	if id, ok := f.campaigns[token]; ok {
+		inv.CampaignID = &id
+	}
+	return inv, nil
 }
 
 func (f *fakeGuests) RedeemCampaignInvitation(_ context.Context, token string, p storage.CampaignRedemption) (storage.CampaignRedeemed, error) {
