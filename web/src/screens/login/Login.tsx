@@ -47,10 +47,13 @@ import "./login.css";
 export function Login({
   notAuthorized = false,
   aupRequired = false,
+  signupsPaused = false,
 }: {
   notAuthorized?: boolean;
   /** The server-side #518 gate bounced an unacknowledged open-mode OAuth start here. */
   aupRequired?: boolean;
+  /** The Signup Throttle (ADR-0069) refused founding a new Tenant; nothing was created. */
+  signupsPaused?: boolean;
 }) {
   const { t } = useI18n();
   useDocumentTitle(t("auth.loginDocTitle"));
@@ -100,6 +103,12 @@ export function Login({
         {aupRequired && (
           <p className="gx-login__error" role="alert">
             {t("auth.aupRequired")}
+          </p>
+        )}
+
+        {signupsPaused && (
+          <p className="gx-login__error" role="alert">
+            {t("auth.signupsPaused")}
           </p>
         )}
 
