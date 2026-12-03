@@ -185,8 +185,10 @@ with "New signups are paused for today" on the login screen. You see it:
 kubectl -n glyphoxa exec deploy/glyphoxa-web -- /usr/local/bin/glyphoxa billing signups
 ```
 
-Lift a pause by raising the value in your values file and running
-`helm upgrade` (or `update.sh`). No Tenant can be deleted yet, so a slot is
+Lift a pause by raising the value in your values file and applying it as in
+§9 *Applying a values-only change* (a bare `update.sh` at the deployed
+version does nothing, and a bare `helm upgrade` without the image tag deploys
+the chart's default image). No Tenant can be deleted yet, so a slot is
 never freed: raising `maxTenants` is the lever. `GLYPHOXA_MAX_TENANTS` counts
 **every** row of `tenant`, the Tenants that existed before the flip included
 (`SELECT count(*) FROM tenant`, `internal/storage/signup.go`).
@@ -309,7 +311,8 @@ UNION ALL SELECT 'max_history_bytes',
 **Lifting a Tenant.** Two ways, both take effect on the Tenant's next write
 (the limits bag is read live, nothing is cached):
 
-- Raise the key on its Plan in `plans.catalog` and `helm upgrade` (or
+- Raise the key on its Plan in `plans.catalog` and apply it as in §9
+  *Applying a values-only change* (or run
   `glyphoxa billing plans-sync -file …`). This lifts **every** Tenant on that
   Plan.
 - Bind just that Tenant to another Plan: add a tier with the higher (or `0`)
@@ -419,7 +422,8 @@ SELECT t.name, ul.tenant_id, round(SUM(ul.estimated_usd)::numeric, 2) AS usd
 
 The sum reads only what has reached the ledger (a live session flushes every
 60 seconds), and each process caches it for 10 seconds
-(`internal/spend/ceiling.go`), so the month can end a little over the ceiling. Raise the ceiling with `platformSpendCeilingUsd` and `helm upgrade`.
+(`internal/spend/ceiling.go`), so the month can end a little over the ceiling. Raise the ceiling with `platformSpendCeilingUsd` and apply it as in §9
+*Applying a values-only change*.
 Your own Tenants count against it when they run on a platform-key Plan (see
 §9, step 2).
 
@@ -903,6 +907,9 @@ Beside them:
   deploy/glyphoxa-voice 9091:9090` (`voice.metricsPort`), then
   `curl -s localhost:9091/metrics | grep highlight_persist` (that reaches one
   pod; with `voice.replicas` above 1, forward each `pod/<name>` in turn). With `web.mode: all` it is on the web pod.
+  The `slash` class of `glyphoxa_rate_limited_total` follows the same rule:
+  slash commands are limited in the process that runs the voice loop, so with
+  `web.mode: web` read it on the voice pods.
 
 ### Pre-flip checklist
 
