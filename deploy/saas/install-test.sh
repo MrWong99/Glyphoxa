@@ -268,4 +268,25 @@ grep -q 'repeats a top-level key' <<<"$out" && grep -Eq 'postgres \(lines [0-9]+
   || fail "the duplicate-key refusal does not name the key and both lines: $out"
 pass "a reused values file repeating a top-level key is refused with both line numbers"
 
+# --- 11. a reused pre-throttle open-mode values file -------------------------
+# (ADR-0069) names no fallback Plan and its catalog lacks `byok-free`, so the
+# chart's default fallback would name no synced plan: the re-run deploys with
+# an empty fallback, exactly as update.sh does. A file that names one is left
+# alone. The plan prints the helm arguments the install runs with.
+d7="$workdir/reuse-pre-throttle"; mkdir -p "$d7"
+run_dry "$d7" GX_ADMISSION_MODE=open GX_SIGNUP_PLAN_SLUG=table-free GX_OPERATOR_IDS= >/dev/null 2>&1 \
+  || fail "pre-throttle setup dry-run failed"
+out="$(run_dry "$d7" GX_ADMISSION_MODE=open GX_SIGNUP_PLAN_SLUG=table-free GX_OPERATOR_IDS= 2>&1)" \
+  || fail "reuse-run of an open values file failed: $out"
+grep -q 'helm upgrade --install' <<<"$out" || fail "the plan does not print the helm arguments: $out"
+if grep -q 'signupFallbackPlanSlug=' <<<"$out"; then
+  fail "a values file naming its fallback had it blanked: $out"
+fi
+sed -i '/signupFallbackPlanSlug:/d' "$d7/values.yaml"
+out="$(run_dry "$d7" GX_ADMISSION_MODE=open GX_SIGNUP_PLAN_SLUG=table-free GX_OPERATOR_IDS= 2>&1)" \
+  || fail "reuse-run of a pre-throttle open values file failed: $out"
+grep -qF -- '--set-string web.signupFallbackPlanSlug=' <<<"$out" \
+  || fail "a reused pre-throttle open values file keeps the chart's fallback default: $out"
+pass "a reused pre-throttle open values file whose catalog lacks byok-free deploys with an empty fallback"
+
 echo "install-test: OK"

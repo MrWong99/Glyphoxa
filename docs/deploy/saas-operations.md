@@ -154,8 +154,15 @@ A **Young Account** is a Discord account younger than
 snowflake id. It never gets the `beta-trial`: it founds on the fallback Plan
 `GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG` (`web.signupFallbackPlanSlug`, the chart
 sets `byok-free`), as does any signup once the day's Trial Grants are spent.
-The fallback must be a live `byok` Plan or the web pod refuses to boot. `0`
-disables a numeric bound.
+Behind a platform-keyed signup Plan the fallback must be a live `byok` Plan or
+the web pod refuses to boot; behind a BYOK signup Plan nothing is ever moved,
+so a bad fallback is only warned about and ignored. `update.sh` and an
+`install.sh` re-run deploy a pre-throttle open-mode values file whose own plan
+catalog lacks `byok-free` with an empty fallback, and say so. `0` disables a
+numeric bound.
+
+The throttle bounds Tenant *foundings*, never guest access: someone a GM added
+as a Campaign Guest whose own founding is paused signs in as that guest.
 
 **The throttle is a lockout lever.** Anyone with enough Discord accounts can
 fill a day's budget, or in time `MAX_TENANTS`, and then new signups are refused

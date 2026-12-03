@@ -100,20 +100,31 @@ DUP_KEYS="$(values_duplicate_keys "$GX_VALUES_FILE" | paste -sd ';' -)"
 [ -z "$DUP_KEYS" ] \
   || die "${GX_VALUES_FILE} repeats a top-level key — YAML keeps only one block and silently drops the other: ${DUP_KEYS}. Merge the blocks into one and re-run."
 
-# Signup Throttle fallback (ADR-0069). An open-mode values file written before
-# it names no fallback Plan, and the chart's default (`byok-free`) may match no
-# synced plan here, which refuses the boot. Such a file updates with an empty
-# fallback instead: a BYOK signup Plan never needs one; a platform-keyed one
-# then REFUSES Young Accounts and signups past the daily trial budget rather
-# than moving them to BYOK, until the operator names the BYOK plan.
+# values_blank_fallback FILE — succeeds when FILE is an open-mode values file
+# from before the Signup Throttle (ADR-0069) whose own plan catalog lacks
+# `byok-free`: no web.signupFallbackPlanSlug, so the chart's default
+# (`byok-free`) would apply and name no synced plan — which refuses the boot
+# behind a platform-keyed signup Plan. A file with no catalog of its own keeps
+# the chart's catalog, which has `byok-free`.
+values_blank_fallback() {
+  local f="$1"
+  grep -Eq "^[[:space:]]+admissionMode:[[:space:]]*[\"']?open[\"']?[[:space:]]*(#.*)?$" "$f" || return 1
+  ! grep -Eq '^[[:space:]]+signupFallbackPlanSlug:' "$f" || return 1
+  grep -Eq '^[[:space:]]+catalog:' "$f" || return 1
+  ! grep -Eq "^[[:space:]]*-?[[:space:]]*slug:[[:space:]]*[\"']?byok-free[\"']?[[:space:]]*(#.*)?$" "$f"
+}
+
+# Such a file updates with an empty fallback: a BYOK signup Plan never needs
+# one; a platform-keyed one then REFUSES Young Accounts and signups past the
+# daily trial budget rather than moving them to BYOK, until the operator names
+# the BYOK plan.
 FALLBACK_ARGS=()
 FALLBACK_NOTE=""
-if grep -Eq '^[[:space:]]+admissionMode:[[:space:]]*"?open"?[[:space:]]*$' "$GX_VALUES_FILE" \
-  && ! grep -Eq '^[[:space:]]+signupFallbackPlanSlug:' "$GX_VALUES_FILE"; then
+if values_blank_fallback "$GX_VALUES_FILE"; then
   FALLBACK_ARGS=(--set-string "web.signupFallbackPlanSlug=")
-  FALLBACK_NOTE="${GX_VALUES_FILE} sets no web.signupFallbackPlanSlug — updating with none (ADR-0069). \
-If web.signupPlanSlug is a platform-keyed trial, add your BYOK plan's slug there so Young Accounts \
-and signups past the daily trial budget land on it instead of being refused."
+  FALLBACK_NOTE="${GX_VALUES_FILE} sets no web.signupFallbackPlanSlug and its catalog has no byok-free — \
+updating with none (ADR-0069). If web.signupPlanSlug is a platform-keyed trial, add your BYOK plan's slug \
+there so Young Accounts and signups past the daily trial budget land on it instead of being refused."
 fi
 
 # Target the cluster the install recorded, unless the caller already exported
@@ -174,6 +185,16 @@ boots an open deployment in allowlist posture and evicts every signup \
 (docs/deploy/saas-operations.md). --force if you have read that and mean it."
 fi
 
+# The helm arguments after the release and chart, shared by the plan and the
+# upgrade so the plan shows exactly what runs.
+HELM_ARGS=(
+  --namespace "$GX_NAMESPACE"
+  --values "$GX_VALUES_FILE"
+  --set-string "image.tag=${TARGET}"
+  "${FALLBACK_ARGS[@]}"
+  --wait --timeout "$GX_TIMEOUT"
+)
+
 if [ -n "$DRY_RUN" ]; then
   log "DRY RUN — plan"
   note "would update ${CURRENT} -> ${TARGET} (release '${GX_RELEASE}', namespace '${GX_NAMESPACE}')"
@@ -183,6 +204,7 @@ if [ -n "$DRY_RUN" ]; then
     note "would take NO pre-upgrade backup ($([ -n "$SKIP_BACKUP" ] && echo '--skip-backup' || echo 'none configured'))"
   fi
   note "would helm upgrade with the ${TARGET} chart + image (migrate hook runs first)"
+  note "would run: helm upgrade ${GX_RELEASE} <${TARGET} chart> ${HELM_ARGS[*]}"
   [ -z "$FALLBACK_NOTE" ] || note "$FALLBACK_NOTE"
   exit 0
 fi
@@ -240,12 +262,7 @@ CHART_DIR="$(echo "$WORKDIR"/*/deploy/charts/glyphoxa)"
 # ----------------------------------------------------------------- upgrade --
 log "Upgrading ${CURRENT} -> ${TARGET}"
 [ -z "$FALLBACK_NOTE" ] || note "$FALLBACK_NOTE"
-if ! helm upgrade "$GX_RELEASE" "$CHART_DIR" \
-  --namespace "$GX_NAMESPACE" \
-  --values "$GX_VALUES_FILE" \
-  --set-string "image.tag=${TARGET}" \
-  "${FALLBACK_ARGS[@]}" \
-  --wait --timeout "$GX_TIMEOUT"; then
+if ! helm upgrade "$GX_RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}"; then
   log "UPGRADE FAILED — diagnostics"
   kubectl -n "$GX_NAMESPACE" get pods -o wide 2>/dev/null || true
   kubectl -n "$GX_NAMESPACE" logs "job/${GX_FULLNAME}-migrate" --tail=40 2>/dev/null || true

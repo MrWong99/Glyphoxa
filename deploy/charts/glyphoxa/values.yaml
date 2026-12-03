@@ -697,9 +697,11 @@ web:
 
   # The BYOK Plan a Young Account, or a signup past the daily Trial Grant
   # budget, is bound to instead of signupPlanSlug
-  # (GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG, ADR-0069). In `open` mode the boot
-  # refuses unless it names a synced, non-archived plan with key_source byok —
-  # the catalog's `byok-free` above. Empty refuses those signups instead.
+  # (GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG, ADR-0069). In `open` mode behind a
+  # platform-keyed signupPlanSlug the boot refuses unless it names a synced,
+  # non-archived plan with key_source byok — the catalog's `byok-free` above;
+  # behind a BYOK signupPlanSlug a bad value is only warned about. Empty
+  # refuses those signups instead.
   signupFallbackPlanSlug: byok-free
 
   # Process-wide cap on concurrent live Voice Sessions (GLYPHOXA_MAX_VOICE_SESSIONS,
