@@ -407,3 +407,30 @@ func TestGuardedMount_DefaultDeadlineUnlessDeclared(t *testing.T) {
 		t.Fatal("handler still blocked on a stalled body")
 	}
 }
+
+// TestUploadHandler_LongDeadlineOnlyForUploadProcedures: of the upload
+// service's procedures, only the upload ones get the long post-auth body
+// deadline. A signed-in slow body on any other procedure still hits the
+// listener's short default — else every CampaignService call could hold a
+// connection for half an hour.
+func TestUploadHandler_LongDeadlineOnlyForUploadProcedures(t *testing.T) {
+	t.Parallel()
+	const listenerDefault = 150 * time.Millisecond
+	var reached atomic.Int64
+	_, h := signedInStack().UploadHandler(twoProcHandler(&reached), uploadProc)
+	mux := http.NewServeMux()
+	mux.Handle(twoProcService, h)
+	srv := httptest.NewServer(shortBodyDeadline(listenerDefault, mux))
+	t.Cleanup(srv.Close)
+
+	signedIn := auth.SessionCookieName + "=" + validToken + "; " + auth.CSRFCookieName + "=" + csrfValue
+	if status, _ := slowUpload(t, srv, smallProc, signedIn, 4*listenerDefault); strings.Contains(status, "200") {
+		t.Errorf("non-upload procedure, signed in, slow body: response %q — it outlived the listener default", status)
+	}
+	if status, _ := slowUpload(t, srv, uploadProc, signedIn, 4*listenerDefault); !strings.Contains(status, "200") {
+		t.Errorf("upload procedure, signed in, slow body: response %q, want 200", status)
+	}
+	if reached.Load() != 1 {
+		t.Errorf("handler reached %d times, want 1 (the upload only)", reached.Load())
+	}
+}
