@@ -493,6 +493,19 @@ func sttKeyterms(getenv func(string) string) bool {
 	return true
 }
 
+// tableTalk reports whether Character NPCs and Stand-ins hear Table Talk (#696,
+// ADR-0059 amendment 2026-12-03): the last few minutes of what the room heard,
+// in the volatile Hot Context tail. ON by default; GLYPHOXA_TABLE_TALK is the
+// no-deploy rollback, parsed like GLYPHOXA_STT_KEYTERMS — only an explicit falsy
+// spelling turns it off.
+func tableTalk(getenv func(string) string) bool {
+	switch strings.ToLower(strings.TrimSpace(getenv("GLYPHOXA_TABLE_TALK"))) {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
 // sttLanguageHint reports whether the recognizer is pinned to the Campaign
 // Language (language_code on both STT transports) instead of detecting the
 // language per utterance. OFF by default — a table may mix languages — and only
@@ -525,12 +538,15 @@ func ttsTransport(getenv func(string) string) (ttseleven.Transport, error) {
 //     sending the names at the table to the recognizer ([sttKeyterms]).
 //   - GLYPHOXA_STT_LANGUAGE_HINT=1 opts into pinning the recognizer to the
 //     Campaign Language ([sttLanguageHint]).
+//   - Table Talk (#696) is on by default; GLYPHOXA_TABLE_TALK=0 takes it out of
+//     every Character NPC's and Stand-in's prompt ([tableTalk]).
 //   - The synthesis transport (#702) is an opt-in; the default is the HTTP path,
 //     byte-for-byte. An unknown value is logged and ignored.
 func applyVoiceEnv(cfg *wirenpc.Config, getenv func(string) string, log *slog.Logger) {
 	cfg.STTStreaming = sttStreaming(getenv)
 	cfg.STTKeyterms = sttKeyterms(getenv)
 	cfg.STTLanguageHint = sttLanguageHint(getenv)
+	cfg.TableTalk = tableTalk(getenv)
 	transport, err := ttsTransport(getenv)
 	if err != nil {
 		log.Warn("ignoring GLYPHOXA_TTS_TRANSPORT, synthesizing over HTTP", "err", err)

@@ -14,6 +14,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/tape"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -256,6 +257,12 @@ func Run(ctx context.Context, cfg Config) error {
 	// Resolved after sessionConfig so the hardcoded NPC it adds is covered too.
 	if cfg.llmProviderID == "" {
 		cfg = cfg.withSessionLLM(nil)
+	}
+	// One Table Talk ring per Voice Session (#696), built before the first cycle
+	// and copied by value into every one: each cycle binds it to its pipeline, so
+	// a reconnect's fresh Repliers still read what the room heard before the drop.
+	if cfg.TableTalk {
+		cfg.tableTalk = orchestrator.NewTableTalk(orchestrator.TableTalkConfig{})
 	}
 
 	// Config validation is fatal: a bad guild/channel ID can never succeed, so
