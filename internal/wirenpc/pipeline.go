@@ -213,6 +213,10 @@ type conversationDeps struct {
 	// cycle's first reactor and read by every Character NPC and Stand-in loop —
 	// never the Butler's (ADR-0024). nil is the feature-off default.
 	tableTalk *orchestrator.TableTalk
+
+	// replyCompleteMark builds every NPC engine with the reply_complete mark
+	// (#687, [Config.ReplyCompleteMark]). false is the pre-#687 default.
+	replyCompleteMark bool
 }
 
 // bargeGroup builds the barge-in group (ADR-0027) and everything that rides its
@@ -620,8 +624,9 @@ func cycleConversationDeps(bus *voiceevent.Bus, log *slog.Logger, cfg Config, sy
 		// The same pump is the look-ahead lane: a routed turn holds its NEXT sentence
 		// there while the current one plays, so that sentence's TTS startup burns
 		// during playback instead of opening an audible gap (#626).
-		lookahead: pump,
-		tableTalk: cfg.tableTalk,
+		lookahead:         pump,
+		tableTalk:         cfg.tableTalk,
+		replyCompleteMark: cfg.ReplyCompleteMark,
 	}
 }
 

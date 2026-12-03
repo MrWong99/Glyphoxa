@@ -254,6 +254,15 @@ type Config struct {
 	// tableTalk is this Voice Session's ring, built by [Run] when TableTalk is
 	// set and copied by value into every cycle; nil = off.
 	tableTalk *orchestrator.TableTalk
+	// ReplyCompleteMark lets an Agent end its Turn on the round that spoke the
+	// answer and filed a Knowledge Proposal (#687, ADR-0028 amendment
+	// 2026-12-03): the Engine's tool loops declare and honor the optional
+	// reply_complete mark ([agenttool.WithReplyCompleteMark]), so a marked
+	// proposal round is not followed by a second generation that answers again.
+	// The zero value is OFF — the pre-#687 follow-up round, which is what tests
+	// and rigs that build a Config get — while the binary turns it ON unless
+	// GLYPHOXA_REPLY_COMPLETE_MARK says otherwise (cmd/glyphoxa replyCompleteMark).
+	ReplyCompleteMark bool
 	// Bus, when non-nil, is the process-wide voiceevent.Bus the orchestrator
 	// publishes onto INSTEAD of a fresh per-cycle bus (issue #73, ADR-0014).
 	// The web tier injects ONE bus so the SSE transcript relay can subscribe
