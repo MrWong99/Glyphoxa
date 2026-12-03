@@ -312,6 +312,12 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 			writeImportError(w, http.StatusBadRequest, fmt.Sprintf("a map image is too large (max %d MiB)", blob.MaxSize>>20))
 			return importResponse{}, false
 		}
+		// The blob seam's Put holds the Tenant to max_blob_bytes on its own; a
+		// concurrent upload can eat the headroom the check above saw.
+		if msg, ok := importLimitMessage(err, add); ok {
+			writeImportError(w, http.StatusConflict, msg)
+			return importResponse{}, false
+		}
 		h.logError("import bundle", err)
 		http.Error(w, "import failed", http.StatusInternalServerError)
 		return importResponse{}, false

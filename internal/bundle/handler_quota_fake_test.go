@@ -2,7 +2,9 @@ package bundle_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,4 +143,26 @@ func TestFoundryImport_OverMapLimitNamesLimit(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeConvertedImport(foundry.UploadField, foundry.MaxUploadBytes, foundry.ConvertUpload).ServeHTTP(rec, req)
 	assertRefusedNamingLimit(t, st, rec, "maps", "your plan allows 40")
+}
+
+// TestImport_BlobLimitMidImportIsConflict pins the refusal the blob seam's Put
+// raises inside a running import (a concurrent upload of the same Tenant ate
+// the headroom the edge check saw): 409 naming the limit, not a bare 500.
+func TestImport_BlobLimitMidImportIsConflict(t *testing.T) {
+	st := newFakeStore()
+	st.writeImageErr = fmt.Errorf("blob put: %w", &limits.ExceededError{Resource: limits.MaxBlobBytes, Limit: 1 << 20, Used: 1 << 20})
+	b := smallConvertedBundle()
+	b.Campaign.Maps[0].ContentType = "image/png"
+	b.Campaign.Maps[0].ImageBase64 = base64.StdEncoding.EncodeToString([]byte("png bytes"))
+	ps := &planStore{bag: `{}`}
+	rec := serveQuota(st, ps, (&recordingConverter{bundle: b}).convert, quotaRequest(t))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("code=%d body=%q, want 409", rec.Code, rec.Body.String())
+	}
+	if msg, _ := errorBody(t, rec); !strings.Contains(msg, "of images and audio") || !strings.Contains(msg, "your plan allows") {
+		t.Errorf("message %q does not name the blob limit", msg)
+	}
+	if len(st.images) != 0 {
+		t.Errorf("a refused import left %d image(s)", len(st.images))
+	}
 }
