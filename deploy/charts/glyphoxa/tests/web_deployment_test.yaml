@@ -295,6 +295,31 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: GLYPHOXA_SIGNUPS_PER_DAY, value: "60"}
 
+  - it: renders a large Signup Throttle bound as a plain integer
+    # A values-file number of a million or more reaches the template as a
+    # float; quoted as is it renders "1e+06", which the binary cannot parse and
+    # silently replaces with the default cap.
+    set:
+      web:
+        signupThrottle:
+          maxTenants: 1000000
+          perDay: 2500000
+          youngPerDay: 1000000
+          trialGrantsPerDay: 1000000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_MAX_TENANTS, value: "1000000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_SIGNUPS_PER_DAY, value: "2500000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_YOUNG_SIGNUPS_PER_DAY, value: "1000000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_TRIAL_GRANTS_PER_DAY, value: "1000000"}
+
   - it: emits JSON logs in the cluster
     asserts:
       - contains:
