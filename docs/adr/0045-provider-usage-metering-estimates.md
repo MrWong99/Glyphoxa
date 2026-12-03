@@ -43,3 +43,14 @@ the spend meter (ADR-0046) prices TTS per (provider, model) and the Usage Ledger
 row records the model. **Prometheus still drops it** — model is never a label.
 Every `StageRecorder` and `UsageSink` implementer takes the three-argument form;
 a TTS ledger row written before this amendment has an empty model.
+
+## Amendment: a zero-audio sentence stays metered (2026-12-02, #690)
+
+A sentence whose synthesis ends without producing any audio chunk (`tts.ErrNoAudio`,
+signalled by the wire tee — ADR-0012 amendment of the same date) keeps its
+`TTSCharacters` count: characters are counted on the accepted request, the same
+rule as a barged sentence, and it additionally counts as a TTS provider error.
+The tenant-visible Usage Ledger charge (ADR-0054) for an unheard sentence is
+deliberate — ElevenLabs bills submitted characters, so refunding it would
+under-report platform cost. It is bounded per sentence and scoped to the
+sentence's own tenant; no cross-tenant effect.

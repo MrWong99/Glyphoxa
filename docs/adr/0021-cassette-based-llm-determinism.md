@@ -21,3 +21,8 @@ Per-vendor cassette policy:
 - **Live-only** — rejected. Slow, costly, flaky → muted tests hide bugs.
 - **Seed-based determinism** — rejected. Anthropic doesn't expose a seed; partial coverage at best.
 - **Hand-written mocks** — rejected. Tests the mock, not the system.
+
+**Note (2026-12-02, #690):** the "synthesis ended without audio" judgement
+(`tts.ErrNoAudio`) lives in the wire tee, outside the orchestrator, so a TTS
+stub-cassette replay that closes with zero chunks stays a successful dispatch.
+The check must not move into `orchestrator.TTS.Dispatch`.

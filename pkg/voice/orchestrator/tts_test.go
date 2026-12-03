@@ -569,3 +569,52 @@ func TestTTS_PublishInvoked(t *testing.T) {
 		t.Fatal("PublishInvoked event has zero At")
 	}
 }
+
+// noAudioSynth stands in for the wire tee's #690 output on a zero-chunk
+// synthesis: its stream carries only the terminal tts.ErrNoAudio chunk.
+type noAudioSynth struct{}
+
+func (noAudioSynth) Synthesize(context.Context, tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
+	ch := make(chan tts.AudioChunk, 1)
+	ch <- tts.AudioChunk{Err: tts.ErrNoAudio}
+	close(ch)
+	return ch, nil
+}
+
+func (noAudioSynth) AudioMarkupPrompt(tts.Voice) string { return "" }
+
+// TestTTS_DispatchNoAudioIsStreamFailure characterizes the #690 path through
+// the existing #436 branch: a stream whose only element is tts.ErrNoAudio under
+// a live ctx fails Dispatch (errors.Is ErrNoAudio, so the turn does not commit
+// the unheard sentence) and publishes TTSStreamFailed after its TTSInvoked.
+func TestTTS_DispatchNoAudioIsStreamFailure(t *testing.T) {
+	h := voicetest.New(t)
+	stage := orchestrator.NewTTS(h.Bus, noAudioSynth{})
+
+	ctx := voiceevent.WithTurnID(context.Background(), "T690")
+	err := stage.Dispatch(ctx, "Never heard.", voicetest.LiveElevenLabsVoice())
+	if !errors.Is(err, tts.ErrNoAudio) {
+		t.Fatalf("Dispatch err = %v, want errors.Is tts.ErrNoAudio", err)
+	}
+	voicetest.WaitEvent(t, h, 2*time.Second, func(e voiceevent.TTSStreamFailed) bool {
+		return e.TurnID == "T690"
+	}, "tts.stream_failed published for the zero-audio sentence")
+	voicetest.AssertOrder(t, h,
+		voicetest.MatchType[voiceevent.TTSInvoked](),
+		voicetest.MatchType[voiceevent.TTSStreamFailed](),
+	)
+}
+
+// TestTTS_DispatchZeroChunksWithoutTeeSucceeds pins ADR-0021's TTS stub-cassette
+// policy against #690 drift: the zero-audio judgement lives in the wire tee, NOT
+// here, so a bare synthesizer that closes with zero chunks (cassette replay,
+// closed-channel fakes) still dispatches successfully and announces no failure.
+func TestTTS_DispatchZeroChunksWithoutTeeSucceeds(t *testing.T) {
+	h := voicetest.New(t)
+	stage := orchestrator.NewTTS(h.Bus, closedChanSynth{})
+
+	if err := stage.Dispatch(voiceevent.WithTurnID(context.Background(), "T0"), "Cassette line.", voicetest.LiveElevenLabsVoice()); err != nil {
+		t.Fatalf("Dispatch: %v, want nil (zero chunks without the tee is a clean dispatch)", err)
+	}
+	voicetest.AssertNoEvent[voiceevent.TTSStreamFailed](t, h)
+}
