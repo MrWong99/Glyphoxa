@@ -193,6 +193,18 @@ func TestDetect_SpeakerLabels(t *testing.T) {
 		"Hör zu: lauf":                       0,
 		"Na, meine Liebe, was darf's sein?":  0,
 		"Der Spieler sagte: Ich nehme Bier.": 0,
+		// Behind an audio tag (the TTS prompt teaches tags up front) or a
+		// wrapper the label is still spoken.
+		"[lacht] NPC Greta: Der Schlüssel liegt im Keller.": 1,
+		"[warmly] You: Hallo.":                              1,
+		"Na klar. [lacht] Player Brak: Ich nehme Bier.":     1,
+		"**NPC Greta:** Im Keller.":                         1,
+		"*NPC Greta:* Im Keller.":                           1,
+		"„Player Brak: Ich nehme Bier.“":                    1,
+		"\"Player Brak: Ich nehme Bier.\"":                  1,
+		"- NPC Greta: Im Keller.":                           1,
+		"(Player Brak: ja)":                                 1,
+		"[lacht] Na klar.":                                  0,
 	} {
 		if got := Detect(text, DetectOptions{NPCName: "Flo"}).SpeakerLabels; got != want {
 			t.Errorf("Detect(%q).SpeakerLabels = %d, want %d", text, got, want)
