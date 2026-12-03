@@ -500,3 +500,29 @@ func TestProvisionSignup_YoungCountUsesSnowflakeAndHandlesNonNumericID(t *testin
 	_, err := st.ProvisionSignup(ctx, throttled(youngSnowflake(4), g(true)))
 	wantPaused(t, err, "young_per_day")
 }
+
+// wantPlan asserts the founded Tenant's active subscription.
+func wantPlan(t *testing.T, st *storage.Store, res storage.SignupResult, slug string, denied bool) {
+	t.Helper()
+	sub, err := st.ActiveSubscription(context.Background(), res.Tenant.ID)
+	if err != nil || sub.PlanSlug != slug || res.PlanSlug != slug || res.TrialDenied != denied {
+		t.Fatalf("bound %q (%v), result PlanSlug %q TrialDenied %v; want %q, TrialDenied %v",
+			sub.PlanSlug, err, res.PlanSlug, res.TrialDenied, slug, denied)
+	}
+}
+
+func TestProvisionSignup_YoungGetsFallbackPlan(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	res, err := st.ProvisionSignup(ctx, throttled(youngSnowflake(1), youngGuards(true)))
+	if err != nil {
+		t.Fatalf("young founding: %v", err)
+	}
+	wantPlan(t, st, res, "byok-free", true)
+
+	res, err = st.ProvisionSignup(ctx, throttled(agedSnowflake(2), youngGuards(false)))
+	if err != nil {
+		t.Fatalf("aged founding: %v", err)
+	}
+	wantPlan(t, st, res, "all-inclusive", false)
+}

@@ -200,6 +200,22 @@ func (s *Store) ProvisionSignup(ctx context.Context, p SignupParams) (SignupResu
 	return res, nil
 }
 
+// isTrialPlan reports whether binding slug is a Trial Grant: the Plan runs on
+// Platform Keys. Only such a founding can be moved to the fallback; a BYOK
+// signup Plan costs the deployment nothing and is never downgraded. An unknown
+// slug is no trial here — the bind after it reports ErrNotFound.
+func (s *Store) isTrialPlan(ctx context.Context, slug string) (bool, error) {
+	var keySource string
+	err := s.db.QueryRow(ctx, `SELECT key_source FROM plan WHERE slug = $1`, slug).Scan(&keySource)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("storage: signup plan key source: %w", err)
+	}
+	return keySource == "platform", nil
+}
+
 // signupThrottleLock is the advisory-lock key serialising every throttled
 // founding, so concurrent signups cannot all pass the same count (ADR-0069).
 const signupThrottleLock = 685001
@@ -252,5 +268,25 @@ func (s *Store) checkSignupGuards(ctx context.Context, g SignupGuards, planSlug 
 			return "", &SignupsPausedError{Reason: SignupsPausedPerDay}
 		}
 	}
-	return planSlug, nil
+	trial, err := s.isTrialPlan(ctx, planSlug)
+	if err != nil || !trial {
+		return planSlug, err
+	}
+	deny := g.Young
+	if !deny && g.MaxTrialGrantsPerDay > 0 {
+		var n int
+		if err := s.db.QueryRow(ctx,
+			`SELECT count(*) FROM tenant_subscription
+			  WHERE plan_slug = $1 AND started_at > now() - interval '24 hours'`, planSlug).Scan(&n); err != nil {
+			return "", fmt.Errorf("storage: count trial grants: %w", err)
+		}
+		deny = n >= g.MaxTrialGrantsPerDay
+	}
+	if !deny {
+		return planSlug, nil
+	}
+	if g.FallbackPlanSlug == "" {
+		return "", &SignupsPausedError{Reason: SignupsPausedNoFallback}
+	}
+	return g.FallbackPlanSlug, nil
 }
