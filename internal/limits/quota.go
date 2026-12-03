@@ -191,6 +191,39 @@ type Usage struct {
 	BlobBytes, TextBytes, HistoryBytes                  int64
 }
 
+// Add adds n to the field r counts (Guests for max_guests; an invitation
+// sets Invitations directly).
+func (u *Usage) Add(r Resource, n int64) {
+	switch r {
+	case MaxCampaigns:
+		u.Campaigns += n
+	case MaxAgents:
+		u.Agents += n
+	case MaxNodes:
+		u.Nodes += n
+	case MaxMaps:
+		u.Maps += n
+	case MaxEdges:
+		u.Edges += n
+	case MaxPins:
+		u.Pins += n
+	case MaxBoards:
+		u.Boards += n
+	case MaxPlanningThreads:
+		u.PlanningThreads += n
+	case MaxCharacters:
+		u.Characters += n
+	case MaxGuests:
+		u.Guests += n
+	case MaxBlobBytes:
+		u.BlobBytes += n
+	case MaxTextBytes:
+		u.TextBytes += n
+	case MaxHistoryBytes:
+		u.HistoryBytes += n
+	}
+}
+
 // pairs lists each counted field against the Resource that caps it.
 func (u Usage) pairs() []struct {
 	r Resource

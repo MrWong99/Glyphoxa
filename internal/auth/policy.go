@@ -62,6 +62,9 @@ type Policy struct {
 	// limits, when wired ([Policy.WithLimits]), are the Rate Limits
 	// (ADR-0069, ratelimit.go).
 	limits *policyLimits
+	// quota, when wired ([Policy.WithQuota]), enforces the Plan Limits on the
+	// Connect procedures the limit table lists (ADR-0069 S3, quota.go).
+	quota *limits.Quota
 }
 
 // NewPolicy builds the shared policy. tr may be nil only when every evaluation

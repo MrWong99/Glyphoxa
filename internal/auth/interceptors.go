@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
@@ -102,11 +103,26 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 		if scope != nil {
 			ctx = WithCampaignScope(ctx, scope)
 		}
+		// The Plan Limits (ADR-0069 S3, quota.go): check + handler under the
+		// Tenant's lock when the procedure counts against one.
+		// next is shared by every call: wrap a per-call copy, never next itself.
+		call := next
+		if row, ok := i.quotaRow(v, spec.Procedure, spec.IdempotencyLevel); ok {
+			call = func(ctx context.Context, req connect.AnyRequest) (resp connect.AnyResponse, err error) {
+				msg, _ := req.Any().(proto.Message)
+				err = guardQuota(ctx, i.p.quota, v.Tenant, quotaAdd(row, msg, false), func() error {
+					var herr error
+					resp, herr = next(ctx, req)
+					return herr
+				})
+				return resp, err
+			}
+		}
 		if !audited {
-			return next(v.Context(ctx), req)
+			return call(v.Context(ctx), req)
 		}
 		start := time.Now()
-		resp, err := next(v.Context(ctx), req)
+		resp, err := call(v.Context(ctx), req)
 		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v,
 			req.Header(), req.Peer().Addr, audit.Targets(req.Any()), time.Since(start))
 		return resp, err
@@ -134,13 +150,23 @@ func (i policyInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFun
 			}
 			return denialError(v)
 		}
+		// The Plan Limits (ADR-0069 S3): a stream is checked, not locked.
+		call := next
+		if row, ok := i.quotaRow(v, spec.Procedure, spec.IdempotencyLevel); ok {
+			call = func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+				if err := i.p.quota.Check(ctx, v.Tenant, quotaAdd(row, nil, true)); err != nil {
+					return quotaError(v.Tenant, err)
+				}
+				return next(ctx, conn)
+			}
+		}
 		if !audited {
-			return next(v.Context(ctx), conn)
+			return call(v.Context(ctx), conn)
 		}
 		// A stream's request messages are read by the handler, so its targets
 		// are not known here; the procedure, actor and outcome are.
 		start := time.Now()
-		err := next(v.Context(ctx), conn)
+		err := call(v.Context(ctx), conn)
 		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v,
 			conn.RequestHeader(), conn.Peer().Addr, nil, time.Since(start))
 		return err
