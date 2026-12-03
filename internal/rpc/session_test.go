@@ -270,6 +270,10 @@ type fakeSessionStore struct {
 	// Voice Session id; standInIDsErr forces the read to fail.
 	standInIDs    map[uuid.UUID][]uuid.UUID
 	standInIDsErr error
+
+	// byID backs an id-honoring GetCampaignInTenant (#692); nil keeps the
+	// pass-through of campaign.
+	byID map[uuid.UUID]storage.Campaign
 }
 
 func (f *fakeSessionStore) SessionStandInIDs(_ context.Context, sessionID uuid.UUID) ([]uuid.UUID, error) {
@@ -300,8 +304,18 @@ func (f *fakeSessionStore) GetActiveCampaignInTenant(_ context.Context, tenantID
 // session (GetSession returns the live Snapshot directly; Start is guarded
 // single-active), so a simple pass-through of the implicit campaign satisfies the
 // interface.
-func (f *fakeSessionStore) GetCampaignInTenant(_ context.Context, tenantID, _ uuid.UUID) (storage.Campaign, error) {
+//
+// byID, when set, makes the read honor the id (an explicit Campaign Scope,
+// #692): an id absent from it reads back as ErrNotFound.
+func (f *fakeSessionStore) GetCampaignInTenant(_ context.Context, tenantID, id uuid.UUID) (storage.Campaign, error) {
 	f.resolveTenant = tenantID
+	if f.byID != nil {
+		c, ok := f.byID[id]
+		if !ok {
+			return storage.Campaign{}, storage.ErrNotFound
+		}
+		return c, nil
+	}
 	if f.campaignErr != nil {
 		return storage.Campaign{}, f.campaignErr
 	}

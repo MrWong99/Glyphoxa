@@ -1,0 +1,151 @@
+package rpc_test
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+
+	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
+	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
+	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/rpc"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
+)
+
+// sessionScopeWorld is one Tenant with campaign A (durable, and live when the
+// manager says so) and campaign B, which the request names (#692).
+type sessionScopeWorld struct {
+	tenant uuid.UUID
+	a, b   storage.Campaign
+	store  *fakeSessionStore
+	logs   bytes.Buffer
+}
+
+func newSessionScopeWorld() *sessionScopeWorld {
+	w := &sessionScopeWorld{tenant: uuid.New()}
+	w.a = storage.Campaign{ID: uuid.New(), TenantID: w.tenant, Name: "A"}
+	w.b = storage.Campaign{ID: uuid.New(), TenantID: w.tenant, Name: "B"}
+	w.store = &fakeSessionStore{
+		forUser: w.a, campaign: w.a, latestErr: storage.ErrNotFound,
+		byID: map[uuid.UUID]storage.Campaign{w.a.ID: w.a, w.b.ID: w.b},
+	}
+	return w
+}
+
+func (w *sessionScopeWorld) archiveB() {
+	now := time.Now()
+	w.b.ArchivedAt = &now
+	w.store.byID[w.b.ID] = w.b
+}
+
+// client serves the SessionService for a GM of the world's Tenant, standing
+// in for the policy interceptor's Campaign Scope extraction.
+func (w *sessionScopeWorld) client(t *testing.T, mgr *fakeSessionManager) managementv1connect.SessionServiceClient {
+	t.Helper()
+	inject := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			ctx = auth.WithTenant(ctx, w.tenant)
+			ctx = auth.WithUser(ctx, storage.User{DiscordUserID: "999"})
+			if g, ok := req.Any().(interface{ GetCampaignId() string }); ok {
+				id, _ := uuid.Parse(g.GetCampaignId())
+				ctx = auth.WithCampaignScope(ctx, auth.NewCampaignScope(id))
+			}
+			return next(ctx, req)
+		}
+	})
+	log := slog.New(slog.NewTextHandler(&w.logs, &slog.HandlerOptions{Level: slog.LevelError}))
+	mux := http.NewServeMux()
+	mux.Handle(rpc.NewSessionServer(mgr, w.store, nil, log).Handler(connect.WithInterceptors(inject)))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return managementv1connect.NewSessionServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
+}
+
+// liveA is a manager whose Tenant session is live on campaign A.
+func (w *sessionScopeWorld) liveA() *fakeSessionManager {
+	return &fakeSessionManager{active: true, current: storage.VoiceSession{ID: uuid.New(), CampaignID: w.a.ID, Status: storage.VoiceSessionRunning}}
+}
+
+func TestSearchCampaign_RequestedBeatsLive(t *testing.T) {
+	t.Parallel()
+	w := newSessionScopeWorld()
+	client := w.client(t, w.liveA())
+	if _, err := client.SearchTranscriptLines(context.Background(), connect.NewRequest(&managementv1.SearchTranscriptLinesRequest{
+		Query: "dragon", CampaignId: w.b.ID.String(),
+	})); err != nil {
+		t.Fatalf("SearchTranscriptLines: %v", err)
+	}
+	if w.store.searchCampaign != w.b.ID {
+		t.Fatalf("searched campaign %s, want the requested B %s (live A %s)", w.store.searchCampaign, w.b.ID, w.a.ID)
+	}
+}
+
+func TestStartSession_BindsRequestedCampaign(t *testing.T) {
+	t.Parallel()
+	w := newSessionScopeWorld()
+	mgr := &fakeSessionManager{}
+	if _, err := w.client(t, mgr).StartSession(context.Background(), connect.NewRequest(&managementv1.StartSessionRequest{
+		CampaignId: w.b.ID.String(),
+	})); err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if mgr.startCampaign != w.b.ID {
+		t.Fatalf("started campaign %s, want the requested B %s (durable A %s)", mgr.startCampaign, w.b.ID, w.a.ID)
+	}
+}
+
+func TestStartSession_ArchivedScopeIsFailedPrecondition(t *testing.T) {
+	t.Parallel()
+	w := newSessionScopeWorld()
+	w.archiveB()
+	mgr := &fakeSessionManager{}
+	_, err := w.client(t, mgr).StartSession(context.Background(), connect.NewRequest(&managementv1.StartSessionRequest{
+		CampaignId: w.b.ID.String(),
+	}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || errorReason(err) != "campaign_archived" {
+		t.Fatalf("err = %v (reason %q), want FailedPrecondition campaign_archived", err, errorReason(err))
+	}
+	if mgr.startCalls != 0 {
+		t.Fatalf("manager Start called %d times, want 0", mgr.startCalls)
+	}
+}
+
+func TestListSessions_RequestedCampaign(t *testing.T) {
+	t.Parallel()
+	w := newSessionScopeWorld()
+	if _, err := w.client(t, w.liveA()).ListSessions(context.Background(), connect.NewRequest(&managementv1.ListSessionsRequest{
+		CampaignId: w.b.ID.String(),
+	})); err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if w.store.listCampaign != w.b.ID {
+		t.Fatalf("listed campaign %s, want the requested B %s (live A %s)", w.store.listCampaign, w.b.ID, w.a.ID)
+	}
+}
+
+// GetSession is a status poll: an archived scope reads as idle, never as a
+// logged Internal error.
+func TestGetSession_ArchivedScopeIsIdleNotInternal(t *testing.T) {
+	t.Parallel()
+	w := newSessionScopeWorld()
+	w.archiveB()
+	resp, err := w.client(t, &fakeSessionManager{}).GetSession(context.Background(), connect.NewRequest(&managementv1.GetSessionRequest{
+		CampaignId: w.b.ID.String(),
+	}))
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if resp.Msg.GetActive() || resp.Msg.GetSession() != nil {
+		t.Fatalf("response = %+v, want idle with no session", resp.Msg)
+	}
+	if w.logs.Len() != 0 {
+		t.Fatalf("GetSession logged an error: %s", w.logs.String())
+	}
+}
