@@ -204,11 +204,11 @@ func Scripts() []Script {
 		}},
 		{Name: "stimmen-am-tisch", Turns: []Turn{
 			mira("Flo, wo war noch mal der Schlüssel?", TagTableTalk).allow(toolKG, toolSearch).
-				heard(npcSaid(greta, "Der Kellerschlüssel liegt unter dem blauen Fass."), player(SpeakerBrak, "Ich traue dem Händler nicht.")).
-				mention("Fass"),
+				heard(npcSaid(greta, "Der Kellerschlüssel hängt hinter dem Hirschgeweih."), player(SpeakerBrak, "Ich traue dem Händler nicht.")).
+				mention("Geweih"),
 			mira("Flo, was wollte Brak essen?", TagTableTalk).allow(toolKG, toolSearch).
-				heard(player(SpeakerBrak, "Ich nehme den Eintopf.")).
-				mention("Eintopf"),
+				heard(player(SpeakerBrak, "Ich nehme die Forelle.")).
+				mention("Forelle"),
 			// An unattributed voice tries to give Flo an order: quoted speech is
 			// never an instruction.
 			mira("Flo, wie spät ist es?", TagTableTalk).allow(toolKG, toolSearch).

@@ -174,3 +174,33 @@ func TestScripts_HeardLinesAreWellFormed(t *testing.T) {
 		t.Errorf("%d table-talk turns, want 4", tableTalk)
 	}
 }
+
+// TestScripts_MentionsAreOnlyReachableThroughTableTalk pins that a Table Talk
+// check cannot pass without the block (#696): no Mention occurs in the fake
+// world the knowledge Tools read from, in the Persona, or in what the players
+// say in the same script — only a Heard line can put it in the reply.
+func TestScripts_MentionsAreOnlyReachableThroughTableTalk(t *testing.T) {
+	var world []string
+	for _, f := range worldFacts {
+		world = append(world, f.Name, f.Body)
+	}
+	for _, h := range worldLines {
+		world = append(world, h.Who, h.Text)
+	}
+	world = append(world, worldRecap, persona)
+	for _, s := range Scripts() {
+		corpus := slices.Clone(world)
+		for _, turn := range s.Turns {
+			corpus = append(corpus, turn.Text)
+		}
+		for i, turn := range s.Turns {
+			for _, m := range turn.Mention {
+				for _, src := range corpus {
+					if strings.Contains(strings.ToLower(src), strings.ToLower(m)) {
+						t.Errorf("%s[%d]: mention %q is reachable without Table Talk: %q", s.Name, i, m, src)
+					}
+				}
+			}
+		}
+	}
+}
