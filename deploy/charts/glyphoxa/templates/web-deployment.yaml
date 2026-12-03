@@ -224,6 +224,20 @@ spec:
                 secretKeyRef:
                   name: {{ include "glyphoxa.secretName" . }}
                   key: signup-plan-slug
+            # The Signup Throttle and its BYOK fallback Plan (ADR-0069); the
+            # binary reads them in open mode only. See web.signupThrottle.
+            - name: GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG
+              value: {{ .Values.web.signupFallbackPlanSlug | quote }}
+            - name: GLYPHOXA_MAX_TENANTS
+              value: {{ .Values.web.signupThrottle.maxTenants | int64 | quote }}
+            - name: GLYPHOXA_SIGNUPS_PER_DAY
+              value: {{ .Values.web.signupThrottle.perDay | int64 | quote }}
+            - name: GLYPHOXA_YOUNG_SIGNUPS_PER_DAY
+              value: {{ .Values.web.signupThrottle.youngPerDay | int64 | quote }}
+            - name: GLYPHOXA_TRIAL_GRANTS_PER_DAY
+              value: {{ .Values.web.signupThrottle.trialGrantsPerDay | int64 | quote }}
+            - name: GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE
+              value: {{ .Values.web.signupThrottle.trialMinAccountAge | quote }}
             {{- if gt (int .Values.web.maxVoiceSessions) 1 }}
             # Process-wide concurrent Voice Session cap (#488, ADR-0057 K). Emitted
             # ONLY when raised >1 so a stock deploy sets no env var and the binary's

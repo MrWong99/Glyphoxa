@@ -673,6 +673,37 @@ web:
   # put it in the DB before the web pod boots. Ignored in `allowlist` mode.
   signupPlanSlug: ""
 
+  # The Signup Throttle (ADR-0069): bounds on open-mode Tenant foundings, all
+  # read only in `open` mode. 0 disables a bound. The throttle is a LOCKOUT
+  # LEVER: anyone with enough Discord accounts can fill a day's budget or
+  # eventually maxTenants, and then new signups are refused (returning users
+  # never are). A refusal is logged at ERROR ("signups paused by the Signup
+  # Throttle", with the bound) and `glyphoxa billing signups` prints today's
+  # counts against these caps; lift a pause by raising the value here.
+  signupThrottle:
+    # Total Tenants of the deployment (GLYPHOXA_MAX_TENANTS).
+    maxTenants: 150
+    # Foundings in any 24 hours (GLYPHOXA_SIGNUPS_PER_DAY).
+    perDay: 25
+    # Foundings by Young Accounts in any 24 hours, checked first so throwaway
+    # accounts use up only their own budget (GLYPHOXA_YOUNG_SIGNUPS_PER_DAY).
+    youngPerDay: 5
+    # Signups bound to a platform-keyed signupPlanSlug in any 24 hours; past
+    # it a signup lands on the fallback Plan (GLYPHOXA_TRIAL_GRANTS_PER_DAY).
+    trialGrantsPerDay: 10
+    # A Discord account younger than this (read from its id) is a Young
+    # Account and never gets a trial (GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE).
+    trialMinAccountAge: 720h
+
+  # The BYOK Plan a Young Account, or a signup past the daily Trial Grant
+  # budget, is bound to instead of signupPlanSlug
+  # (GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG, ADR-0069). In `open` mode behind a
+  # platform-keyed signupPlanSlug the boot refuses unless it names a synced,
+  # non-archived plan with key_source byok — the catalog's `byok-free` above;
+  # behind a BYOK signupPlanSlug a bad value is only warned about. Empty
+  # refuses those signups instead.
+  signupFallbackPlanSlug: byok-free
+
   # Process-wide cap on concurrent live Voice Sessions (GLYPHOXA_MAX_VOICE_SESSIONS,
   # #488, ADR-0057's per-process K). At most one live session per Tenant; this caps
   # how many Tenants' sessions run at once. A start beyond it is refused with a

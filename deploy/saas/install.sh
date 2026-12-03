@@ -99,6 +99,20 @@ values_duplicate_keys() {
   }' "$1"
 }
 
+# values_blank_fallback FILE — succeeds when FILE is an open-mode values file
+# from before the Signup Throttle (ADR-0069) whose own plan catalog lacks
+# `byok-free`: no web.signupFallbackPlanSlug, so the chart's default
+# (`byok-free`) would apply and name no synced plan — which refuses the boot
+# behind a platform-keyed signup Plan. A file with no catalog of its own keeps
+# the chart's catalog, which has `byok-free`. Kept in step with update.sh.
+values_blank_fallback() {
+  local f="$1"
+  grep -Eq "^[[:space:]]+admissionMode:[[:space:]]*[\"']?open[\"']?[[:space:]]*(#.*)?$" "$f" || return 1
+  ! grep -Eq '^[[:space:]]+signupFallbackPlanSlug:' "$f" || return 1
+  grep -Eq '^[[:space:]]+catalog:' "$f" || return 1
+  ! grep -Eq "^[[:space:]]*-?[[:space:]]*slug:[[:space:]]*[\"']?byok-free[\"']?[[:space:]]*(#.*)?$" "$f"
+}
+
 # yesc escapes a value for a double-quoted YAML scalar (backslash, then quote).
 yesc() { local s="${1-}"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; printf '%s' "$s"; }
 
@@ -370,7 +384,11 @@ else
   if [ "$GX_ADMISSION_MODE" = "open" ]; then
     ADMISSION_BLOCK="
   admissionMode: open
-  signupPlanSlug: \"$(yesc "$GX_SIGNUP_PLAN_SLUG")\""
+  signupPlanSlug: \"$(yesc "$GX_SIGNUP_PLAN_SLUG")\"
+  # Signup Throttle fallback (ADR-0069): the BYOK tier below. Point
+  # signupPlanSlug at a platform-keyed trial later and this is where Young
+  # Accounts and signups past the daily trial budget land.
+  signupFallbackPlanSlug: \"$(yesc "$GX_SIGNUP_PLAN_SLUG")\""
     PLANS_BLOCK="
 # Signup tier catalog (ADR-0054/0055): the slug open-mode signups bind to.
 # Add real tiers here and re-run install.sh (or a 'helm upgrade' with
@@ -554,6 +572,23 @@ GX_TIMEOUT=${GX_TIMEOUT}
 EOF
 }
 
+# A reused values file from before the Signup Throttle deploys with an empty
+# fallback when the chart's default would name no synced plan (ADR-0069; see
+# values_blank_fallback). A generated file always names its fallback.
+FALLBACK_ARGS=()
+if [ -n "$REUSE_VALUES" ] && values_blank_fallback "$VALUES_FILE"; then
+  FALLBACK_ARGS=(--set-string "web.signupFallbackPlanSlug=")
+fi
+# The helm arguments after the release and chart, shared by the plan and the
+# install so the plan shows exactly what runs.
+HELM_ARGS=(
+  --namespace "$GX_NAMESPACE"
+  --values "$VALUES_FILE"
+  --set-string "image.tag=${GX_VERSION}"
+  "${FALLBACK_ARGS[@]}"
+  --wait --timeout "$GX_TIMEOUT"
+)
+
 if [ -n "$DRY_RUN" ]; then
   write_state
   log "DRY RUN — plan"
@@ -561,6 +596,8 @@ if [ -n "$DRY_RUN" ]; then
   [ "$GX_TLS" = "letsencrypt" ] && note "would install: cert-manager + ClusterIssuer letsencrypt-prod (${GX_ACME_SERVER})"
   note "would deploy: Glyphoxa ${GX_VERSION} as release '${GX_RELEASE}' in namespace '${GX_NAMESPACE}', host ${GX_HOST}"
   [ -n "$GX_BACKUP_DIR" ] && note "would apply: backup CronJob '${BACKUP_CRONJOB}' -> ${GX_BACKUP_DIR} (schedule '${GX_BACKUP_SCHEDULE}', keep ${GX_BACKUP_RETENTION_DAYS}d)"
+  note "would run: helm upgrade --install ${GX_RELEASE} <chart> ${HELM_ARGS[*]}"
+  [ "${#FALLBACK_ARGS[@]}" -eq 0 ] || note "${VALUES_FILE} sets no web.signupFallbackPlanSlug and its catalog has no byok-free — deploying with none (ADR-0069)"
   note "wrote: ${VALUES_FILE}, ${STATE_FILE}$([ -n "$GX_BACKUP_DIR" ] && echo ", ${BACKUP_MANIFEST}")"
   exit 0
 fi
@@ -677,11 +714,10 @@ fi
 log "Installing Glyphoxa ${GX_VERSION} (release '${GX_RELEASE}', namespace '${GX_NAMESPACE}')"
 kubectl get namespace "$GX_NAMESPACE" >/dev/null 2>&1 \
   || kubectl create namespace "$GX_NAMESPACE"
-helm upgrade --install "$GX_RELEASE" "$CHART_DIR" \
-  --namespace "$GX_NAMESPACE" \
-  --values "$VALUES_FILE" \
-  --set-string "image.tag=${GX_VERSION}" \
-  --wait --timeout "$GX_TIMEOUT"
+[ "${#FALLBACK_ARGS[@]}" -eq 0 ] || note "${VALUES_FILE} sets no web.signupFallbackPlanSlug and its catalog has no byok-free — deploying with none (ADR-0069). \
+If web.signupPlanSlug is a platform-keyed trial, add your BYOK plan's slug there so Young Accounts \
+and signups past the daily trial budget land on it instead of being refused."
+helm upgrade --install "$GX_RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}"
 
 log "Verifying"
 kubectl -n "$GX_NAMESPACE" rollout status "deployment/${FULLNAME}-web" --timeout "$GX_TIMEOUT"

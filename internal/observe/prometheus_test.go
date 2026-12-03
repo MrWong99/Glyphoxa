@@ -579,3 +579,28 @@ func TestPrometheusRecorderStandInRoleLabel(t *testing.T) {
 		}
 	}
 }
+
+// TestSignupThrottleMetrics pins the Signup Throttle series (#685, ADR-0069):
+// process-level names, the bounded reason label, and an unknown reason clamped
+// to "other" so a caller bug cannot mint a series.
+func TestSignupThrottleMetrics(t *testing.T) {
+	rec := NewPrometheusRecorder()
+	rec.SignupRefused("young_per_day")
+	rec.SignupRefused("max_tenants")
+	rec.SignupRefused("discord:12345")
+	rec.SignupTrialDowngraded("young")
+	rec.SignupTrialDowngraded("budget")
+
+	out := scrape(t, rec)
+	for _, want := range []string{
+		`glyphoxa_signups_refused_total{reason="young_per_day"} 1`,
+		`glyphoxa_signups_refused_total{reason="max_tenants"} 1`,
+		`glyphoxa_signups_refused_total{reason="other"} 1`,
+		`glyphoxa_signup_trial_downgrades_total{reason="young"} 1`,
+		`glyphoxa_signup_trial_downgrades_total{reason="budget"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("scrape missing %q", want)
+		}
+	}
+}

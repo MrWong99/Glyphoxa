@@ -86,9 +86,10 @@ const rootRoute = createRootRoute({
 // shell so it never triggers the AuthGate (which would loop). The OAuth callback
 // bounces an operator-allowlist rejection here with ?error=not_authorized
 // (ADR-0041), and the server-side AUP gate (#518) bounces an unacknowledged
-// open-mode OAuth start/round-trip with ?error=aup_required; validateSearch
-// surfaces both as a typed search param so the screen can render the matching
-// banner.
+// open-mode OAuth start/round-trip with ?error=aup_required, and the Signup
+// Throttle (ADR-0069) a refused founding with ?error=signups_paused;
+// validateSearch surfaces them as a typed search param so the screen can render
+// the matching banner.
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login",
@@ -97,7 +98,13 @@ const loginRoute = createRoute({
   }),
   component: function LoginScreen() {
     const { error } = loginRoute.useSearch();
-    return <Login notAuthorized={error === "not_authorized"} aupRequired={error === "aup_required"} />;
+    return (
+      <Login
+        notAuthorized={error === "not_authorized"}
+        aupRequired={error === "aup_required"}
+        signupsPaused={error === "signups_paused"}
+      />
+    );
   },
 });
 

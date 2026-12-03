@@ -5,10 +5,13 @@ package storage_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -353,5 +356,308 @@ func TestTenantAllowanceReads(t *testing.T) {
 	sum, err = st.TenantMonthUsageUSD(ctx, otherID, from, to)
 	if err != nil || sum != 0 {
 		t.Fatalf("quiet sum = %v, %v, want 0", sum, err)
+	}
+}
+
+// --- Signup Throttle (ADR-0069, #685 S5) ---
+
+// agedSnowflake and youngSnowflake build Discord ids whose embedded creation
+// time is a year ago and an hour ago, so the storage-side Young Account count
+// sees the same age the auth tier computed.
+func agedSnowflake(n int) string  { return snowflakeAt(time.Now().Add(-365*24*time.Hour), n) }
+func youngSnowflake(n int) string { return snowflakeAt(time.Now().Add(-time.Hour), n) }
+
+func snowflakeAt(at time.Time, n int) string {
+	ms := uint64(at.UnixMilli() - 1420070400000)
+	return fmt.Sprintf("%d", ms<<22|uint64(n&0x3fffff))
+}
+
+// throttled is a signup input under the given guards. The signup Plan is the
+// billingSpecs platform tier (a Trial Grant), the fallback its BYOK tier.
+func throttled(discordID string, g storage.SignupGuards) storage.SignupParams {
+	p := signupParams(discordID, "tok-"+discordID)
+	p.PlanSlug = "all-inclusive"
+	if g.FallbackPlanSlug == "" {
+		g.FallbackPlanSlug = "byok-free"
+	}
+	p.Guards = &g
+	return p
+}
+
+func syncedStore(t *testing.T) (*storage.Store, *pgxpool.Pool) {
+	t.Helper()
+	st, pool := migratedWithPool(t)
+	if _, err := st.SyncPlans(context.Background(), billingSpecs(), false); err != nil {
+		t.Fatalf("SyncPlans: %v", err)
+	}
+	return st, pool
+}
+
+// assertNothingWritten proves a refused founding left no user, Tenant or
+// session behind.
+func assertNothingWritten(t *testing.T, st *storage.Store, p storage.SignupParams) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := st.GetUserByDiscordID(ctx, p.User.DiscordUserID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("user row written by a refused founding: %v", err)
+	}
+	if _, err := st.AuthenticateSession(ctx, p.Session.Token); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("session written by a refused founding: %v", err)
+	}
+}
+
+func wantPaused(t *testing.T, err error, reason string) {
+	t.Helper()
+	var pe *storage.SignupsPausedError
+	if !errors.Is(err, storage.ErrSignupsPaused) || !errors.As(err, &pe) || pe.Reason != reason {
+		t.Fatalf("err = %v, want ErrSignupsPaused with reason %q", err, reason)
+	}
+}
+
+func TestProvisionSignup_MaxTenantsRefusesFounding(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	g := storage.SignupGuards{MaxTenants: 2}
+	for i := range 2 {
+		if _, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(i), g)); err != nil {
+			t.Fatalf("founding %d: %v", i, err)
+		}
+	}
+	p := throttled(agedSnowflake(9), g)
+	_, err := st.ProvisionSignup(ctx, p)
+	wantPaused(t, err, "max_tenants")
+	assertNothingWritten(t, st, p)
+}
+
+func TestProvisionSignup_PerDayThrottle(t *testing.T) {
+	st, pool := syncedStore(t)
+	ctx := context.Background()
+	// A Tenant founded before the window does not count toward today.
+	if _, err := st.CreateTenant(ctx, "Old Table"); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE tenant SET created_at = now() - interval '25 hours'`); err != nil {
+		t.Fatalf("age tenant: %v", err)
+	}
+	g := storage.SignupGuards{MaxTenants: 10, MaxFoundingsPerDay: 2}
+	for i := range 2 {
+		if _, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(i), g)); err != nil {
+			t.Fatalf("founding %d: %v", i, err)
+		}
+	}
+	p := throttled(agedSnowflake(9), g)
+	_, err := st.ProvisionSignup(ctx, p)
+	wantPaused(t, err, "per_day")
+	assertNothingWritten(t, st, p)
+}
+
+// youngGuards is the production shape: a 30-day floor, a 5/day young budget
+// inside a 25/day budget.
+func youngGuards(young bool) storage.SignupGuards {
+	return storage.SignupGuards{
+		MaxTenants: 150, MaxFoundingsPerDay: 25, MaxYoungFoundingsPerDay: 5,
+		MaxTrialGrantsPerDay: 10, YoungerThan: 720 * time.Hour, Young: young,
+	}
+}
+
+func TestProvisionSignup_YoungBudgetExhaustedStillAdmitsAgedAccount(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	for i := range 5 {
+		if _, err := st.ProvisionSignup(ctx, throttled(youngSnowflake(i), youngGuards(true))); err != nil {
+			t.Fatalf("young founding %d: %v", i, err)
+		}
+	}
+	p := throttled(youngSnowflake(9), youngGuards(true))
+	_, err := st.ProvisionSignup(ctx, p)
+	wantPaused(t, err, "young_per_day")
+	assertNothingWritten(t, st, p)
+
+	res, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(10), youngGuards(false)))
+	if err != nil || !res.Created {
+		t.Fatalf("aged founding after the young budget ran out = %+v, %v; want founded", res, err)
+	}
+}
+
+// The young count reads the age back from each founder's snowflake: an aged
+// founder never counts, a non-snowflake id counts (unknown age), and a 19-digit
+// id past the bigint range neither errors nor escapes the count.
+func TestProvisionSignup_YoungCountUsesSnowflakeAndHandlesNonNumericID(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	g := func(young bool) storage.SignupGuards {
+		return storage.SignupGuards{MaxYoungFoundingsPerDay: 3, YoungerThan: 720 * time.Hour, Young: young}
+	}
+	for _, id := range []string{agedSnowflake(1), agedSnowflake(2)} {
+		if _, err := st.ProvisionSignup(ctx, throttled(id, g(false))); err != nil {
+			t.Fatalf("aged founding %s: %v", id, err)
+		}
+	}
+	for _, id := range []string{"not-a-snowflake", "9999999999999999999", youngSnowflake(3)} {
+		if _, err := st.ProvisionSignup(ctx, throttled(id, g(true))); err != nil {
+			t.Fatalf("young founding %s: %v (aged founders must not count)", id, err)
+		}
+	}
+	_, err := st.ProvisionSignup(ctx, throttled(youngSnowflake(4), g(true)))
+	wantPaused(t, err, "young_per_day")
+}
+
+// wantPlan asserts the founded Tenant's active subscription.
+func wantPlan(t *testing.T, st *storage.Store, res storage.SignupResult, slug string, denied bool) {
+	t.Helper()
+	sub, err := st.ActiveSubscription(context.Background(), res.Tenant.ID)
+	if err != nil || sub.PlanSlug != slug || res.PlanSlug != slug || res.TrialDenied != denied {
+		t.Fatalf("bound %q (%v), result PlanSlug %q TrialDenied %v; want %q, TrialDenied %v",
+			sub.PlanSlug, err, res.PlanSlug, res.TrialDenied, slug, denied)
+	}
+}
+
+func TestProvisionSignup_YoungGetsFallbackPlan(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	res, err := st.ProvisionSignup(ctx, throttled(youngSnowflake(1), youngGuards(true)))
+	if err != nil {
+		t.Fatalf("young founding: %v", err)
+	}
+	wantPlan(t, st, res, "byok-free", true)
+
+	res, err = st.ProvisionSignup(ctx, throttled(agedSnowflake(2), youngGuards(false)))
+	if err != nil {
+		t.Fatalf("aged founding: %v", err)
+	}
+	wantPlan(t, st, res, "all-inclusive", false)
+}
+
+func TestProvisionSignup_TrialBudgetDowngradesToFallback(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	g := youngGuards(false)
+	g.MaxTrialGrantsPerDay = 2
+	for i := range 2 {
+		res, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(i), g))
+		if err != nil {
+			t.Fatalf("founding %d: %v", i, err)
+		}
+		wantPlan(t, st, res, "all-inclusive", false)
+	}
+	res, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(9), g))
+	if err != nil {
+		t.Fatalf("founding past the trial budget: %v", err)
+	}
+	wantPlan(t, st, res, "byok-free", true)
+}
+
+// Without a fallback Plan, a founding that may not have a trial is refused
+// rather than granted one. A BYOK signup Plan is no trial at all, so it needs
+// no fallback.
+func TestProvisionSignup_NoFallbackMeansPaused(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	p := throttled(youngSnowflake(1), youngGuards(true))
+	p.Guards.FallbackPlanSlug = ""
+	_, err := st.ProvisionSignup(ctx, p)
+	wantPaused(t, err, "no_fallback")
+	assertNothingWritten(t, st, p)
+
+	p.PlanSlug = "byok-free"
+	res, err := st.ProvisionSignup(ctx, p)
+	if err != nil {
+		t.Fatalf("young founding on a BYOK signup Plan: %v", err)
+	}
+	wantPlan(t, st, res, "byok-free", false)
+}
+
+func TestProvisionSignup_ReturningUserIgnoresGuards(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	id := youngSnowflake(1)
+	if _, err := st.ProvisionSignup(ctx, throttled(id, youngGuards(true))); err != nil {
+		t.Fatalf("first founding: %v", err)
+	}
+	full := storage.SignupGuards{MaxTenants: 1, MaxFoundingsPerDay: 1, MaxYoungFoundingsPerDay: 1,
+		YoungerThan: 720 * time.Hour, Young: true}
+	p := throttled(id, full)
+	p.Session.Token = "tok-again"
+	res, err := st.ProvisionSignup(ctx, p)
+	if err != nil || res.Created || res.TrialDenied {
+		t.Fatalf("returning signup = %+v, %v; want admitted, nothing founded", res, err)
+	}
+	if _, err := st.AuthenticateSession(ctx, "tok-again"); err != nil {
+		t.Fatalf("returning signup minted no session: %v", err)
+	}
+}
+
+// A Platform Admin or Access Grant route passes nil Guards and founds
+// unthrottled, whatever the counts are.
+func TestProvisionSignup_NilGuardsUnchanged(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	if _, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(1), storage.SignupGuards{})); err != nil {
+		t.Fatalf("first founding: %v", err)
+	}
+	p := signupParams(youngSnowflake(2), "tok-nil")
+	p.PlanSlug = "all-inclusive"
+	res, err := st.ProvisionSignup(ctx, p)
+	if err != nil || !res.Created {
+		t.Fatalf("unguarded founding = %+v, %v; want founded", res, err)
+	}
+	wantPlan(t, st, res, "all-inclusive", false)
+}
+
+// Concurrent foundings serialise on the throttle's advisory lock, so a cap is
+// exact: no two signups pass the same count.
+func TestProvisionSignup_ConcurrentFoundingsRespectCap(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	g := storage.SignupGuards{MaxTenants: 3}
+	errs := make(chan error, 10)
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Go(func() {
+			_, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(i), g))
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	var ok, paused int
+	for err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, storage.ErrSignupsPaused):
+			paused++
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 3 || paused != 7 {
+		t.Fatalf("founded %d, paused %d; want 3 and 7", ok, paused)
+	}
+}
+
+// SignupStats reads the same counts the throttle checks, for the operator's
+// `glyphoxa billing signups`.
+func TestSignupStats(t *testing.T) {
+	st, pool := syncedStore(t)
+	ctx := context.Background()
+	if _, err := st.CreateTenant(ctx, "Old Table"); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE tenant SET created_at = now() - interval '25 hours'`); err != nil {
+		t.Fatalf("age tenant: %v", err)
+	}
+	for i, id := range []string{agedSnowflake(1), agedSnowflake(2), youngSnowflake(3)} {
+		if _, err := st.ProvisionSignup(ctx, throttled(id, youngGuards(i == 2))); err != nil {
+			t.Fatalf("founding %s: %v", id, err)
+		}
+	}
+	got, err := st.SignupStats(ctx, 720*time.Hour, "all-inclusive")
+	if err != nil {
+		t.Fatalf("SignupStats: %v", err)
+	}
+	want := storage.SignupStats{Tenants: 4, Foundings24h: 3, YoungFoundings24h: 1, TrialGrants24h: 2}
+	if got != want {
+		t.Fatalf("SignupStats = %+v, want %+v", got, want)
 	}
 }

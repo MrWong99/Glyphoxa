@@ -128,4 +128,85 @@ out="$(run_update "$d" --dry-run --version v1.3.0 2>&1)" \
   || fail "a nested/commented postgres: next to one top-level block was refused: $out"
 pass "a repeated top-level values key is refused with both line numbers; nested keys and comments are not"
 
+# --- 9. an open-mode values file from before the Signup Throttle ------------
+# (ADR-0069) names no fallback Plan, so the chart's default (`byok-free`)
+# applies. When the file's own plan catalog lacks `byok-free`, that default
+# names no synced plan and a platform-keyed signup Plan would refuse the boot:
+# the upgrade then passes an empty fallback, and says so. Otherwise the default
+# stands. The plan prints the exact helm arguments the upgrade runs with.
+blank_arg='--set-string web.signupFallbackPlanSlug='
+fallback_case() { # NAME WANT(blank|keep) — values.yaml body on stdin
+  local name="$1" want="$2" dd out
+  dd="$workdir/fb-$name"; make_state "$dd" v1.2.3
+  cat >"$dd/values.yaml"
+  out="$(run_update "$dd" --dry-run --version v1.3.0 2>&1)" || fail "$name: dry-run failed: $out"
+  grep -q 'helm upgrade glyphoxa' <<<"$out" || fail "$name: the plan does not print the helm arguments: $out"
+  if [ "$want" = blank ]; then
+    grep -qF -- "$blank_arg" <<<"$out" || fail "$name: the upgrade keeps the chart's fallback default: $out"
+    grep -q 'sets no web.signupFallbackPlanSlug' <<<"$out" || fail "$name: the blanked fallback is not called out: $out"
+  elif grep -q 'signupFallbackPlanSlug' <<<"$out"; then
+    fail "$name: the fallback is touched or called out: $out"
+  fi
+}
+fallback_case custom-catalog blank <<'EOF'
+web:
+  admissionMode: open
+  signupPlanSlug: "table-trial"
+plans:
+  enabled: true
+  catalog:
+    plans:
+      - slug: "table-trial"
+EOF
+fallback_case commented-mode blank <<'EOF'
+web:
+  admissionMode: open   # since the beta
+  signupPlanSlug: 'table-free'
+plans:
+  catalog:
+    plans:
+      - slug: table-free
+EOF
+fallback_case single-quoted blank <<'EOF'
+web:
+  admissionMode: 'open'
+plans:
+  catalog:
+    plans:
+      - slug: table-free
+EOF
+fallback_case catalog-has-byok-free keep <<'EOF'
+web:
+  admissionMode: open
+  signupPlanSlug: beta-trial
+plans:
+  catalog:
+    plans:
+      - slug: beta-trial
+      - slug: "byok-free"
+EOF
+fallback_case chart-default-catalog keep <<'EOF'
+web:
+  admissionMode: open
+  signupPlanSlug: beta-trial
+EOF
+fallback_case fallback-set keep <<'EOF'
+web:
+  admissionMode: open
+  signupFallbackPlanSlug: "table-free"
+plans:
+  catalog:
+    plans:
+      - slug: table-free
+EOF
+fallback_case allowlist keep <<'EOF'
+web:
+  admissionMode: allowlist
+plans:
+  catalog:
+    plans:
+      - slug: table-free
+EOF
+pass "a pre-throttle open-mode values file whose catalog lacks byok-free upgrades with an empty fallback, and says so"
+
 echo "update-test: OK"

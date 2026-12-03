@@ -300,6 +300,26 @@ func TestOAuthCallback_ExistingGuest(t *testing.T) {
 		}
 	})
 
+	// The Signup Throttle (ADR-0069) bounds foundings, not guest access: an
+	// added guest whose founding is paused still opens the Campaign they were
+	// added to, as its guest, and no Tenant is founded.
+	t.Run("open mode: an ADDED guest whose founding is paused signs in as the guest", func(t *testing.T) {
+		t.Parallel()
+		sp := &fakeSignup{err: &storage.SignupsPausedError{Reason: "max_tenants"}}
+		store := &fakeOAuthStore{userID: userID}
+		rec := accessRound{du: invitee, aup: true}.run(t,
+			guestAdmission(auth.AdmissionOpen, sp, &fakeAccess{}, &fakeGuests{standing: guestOnly}), store)
+		if loc := rec.Header().Get("Location"); rec.Code != http.StatusFound || loc != "/" {
+			t.Fatalf("status = %d, Location = %q; want a redirect into the app", rec.Code, loc)
+		}
+		if store.createCalls != 1 || store.created.GuestCampaignID == nil || *store.created.GuestCampaignID != campaignID {
+			t.Errorf("session = %+v (calls %d), want one acting in the guest campaign", store.created, store.createCalls)
+		}
+		if store.resolveN != 0 {
+			t.Errorf("ResolveOperatorTenant ran %d times on a paused guest sign-in", store.resolveN)
+		}
+	})
+
 	t.Run("open mode: a guest who operates a Tenant signs in to it", func(t *testing.T) {
 		t.Parallel()
 		sp := &fakeSignup{created: false}

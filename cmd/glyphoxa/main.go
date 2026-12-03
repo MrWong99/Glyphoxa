@@ -1045,8 +1045,14 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// Signup default plan (ADR-0055): resolved once here, preflighted FATALLY in
 	// `open` mode — a bad slug must fail the boot, not every signup after OAuth.
 	signupPlanSlug := strings.TrimSpace(os.Getenv("GLYPHOXA_SIGNUP_PLAN_SLUG"))
+	// The Signup Throttle (ADR-0069) bounds open-mode foundings; its fallback
+	// Plan is preflighted the same way.
+	signups := signupPolicyFromEnv(os.Getenv)
 	if !dev && admission == auth.AdmissionOpen {
 		if err := signupPlanPreflight(ctx, store, signupPlanSlug); err != nil {
+			return err
+		}
+		if err := signupThrottlePreflight(ctx, store, signupPlanSlug, &signups, log); err != nil {
 			return err
 		}
 	}
@@ -1451,7 +1457,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 			return clients.VoiceChannelMembers(ctx, tenantID, channelID)
 		}
 	}
-	mounts := managementMounts(store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, keyEnt, offSession, cfg.LLMDefault)
+	mounts := managementMounts(store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
 	root := spa.Handler()
 	// GLYPHOXA_DEV_MODE opt-out (ADR-0041): seed + auto-authenticate the synthetic
 	// operator on every request and pin the bind to loopback, so a dev instance
@@ -1841,7 +1847,7 @@ func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEn
 		planchat.WithKeyEntitlement(keyEnt), planchat.WithLLMDefault(llmDefault))
 }
 
-func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
+func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
 	// OAuth credentials are enforced at boot by requireWebEnv (ADR-0041, issue
 	// #112): a non-dev web/all Instance never reaches here without all three set,
 	// and GLYPHOXA_DEV_MODE serves an auto-authenticated session that never uses
@@ -1876,6 +1882,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		Mode:           admission,
 		Allowlist:      admins.Allowlist,
 		SignupPlanSlug: signupPlanSlug,
+		Signups:        signups,
 		Signup:         store,
 		Access:         store,
 		// Campaign Guests are admitted in both modes (ADR-0065 lane 2).
@@ -1886,6 +1893,9 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// the same trail runWeb's presence writes to.
 	auditRec := audit.NewRecorder(store, log)
 	oauth.SetAudit(auditRec)
+	if m, ok := metrics.(auth.SignupMetrics); ok {
+		oauth.SetSignupMetrics(m)
+	}
 	// What a session acts as — its own Tenant or a guest Campaign — is
 	// resolved per request by ONE value, shared by the policy below and the
 	// AuthServer, so "has a workspace of their own" cannot mean two things.

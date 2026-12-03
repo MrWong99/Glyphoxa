@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 )
@@ -81,6 +82,24 @@ func TestDiscordClient_AuthCodeURL(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("AuthCodeURL missing %q in %q", want, got)
+		}
+	}
+}
+
+// TestDiscordAccountCreatedAt pins the snowflake decode the Signup Throttle
+// reads a Young Account from (ADR-0069): the top 42 bits are milliseconds
+// since the Discord epoch (2015-01-01). A non-numeric or out-of-range id has
+// no knowable age.
+func TestDiscordAccountCreatedAt(t *testing.T) {
+	t.Parallel()
+	got, ok := auth.DiscordAccountCreatedAt("175928847299117063")
+	want := time.Date(2016, 4, 30, 11, 18, 25, 796_000_000, time.UTC)
+	if !ok || !got.Equal(want) {
+		t.Fatalf("DiscordAccountCreatedAt = %v, %v; want %v, true", got, ok, want)
+	}
+	for _, bad := range []string{"", "abc", "-5", "12a", "99999999999999999999"} {
+		if _, ok := auth.DiscordAccountCreatedAt(bad); ok {
+			t.Errorf("DiscordAccountCreatedAt(%q) ok = true, want false", bad)
 		}
 	}
 }

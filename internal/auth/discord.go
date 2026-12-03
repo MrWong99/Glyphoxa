@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -185,4 +186,25 @@ func (c *DiscordClient) fetchUser(ctx context.Context, accessToken string) (Disc
 		u.AvatarURL = fmt.Sprintf(avatarCDN, raw.ID, raw.Avatar)
 	}
 	return u, nil
+}
+
+// discordEpochMillis is the Discord snowflake epoch, 2015-01-01T00:00:00Z, in
+// Unix milliseconds.
+const discordEpochMillis = 1420070400000
+
+// DiscordAccountCreatedAt reads when a Discord account was created from its
+// snowflake id: the top 42 bits are milliseconds since the Discord epoch. It
+// is how the Signup Throttle tells a Young Account (ADR-0069) without asking
+// Discord for anything more. ok is false for an id that is not a snowflake
+// (non-numeric, or longer than 19 digits, matching the storage-side count);
+// such an account is of unknown age.
+func DiscordAccountCreatedAt(id string) (time.Time, bool) {
+	if id == "" || len(id) > 19 {
+		return time.Time{}, false
+	}
+	n, err := strconv.ParseUint(id, 10, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(int64(n>>22) + discordEpochMillis).UTC(), true
 }

@@ -46,6 +46,9 @@ type fakeSignup struct {
 	calls   int
 	created bool
 	err     error
+	// trialDenied and planSlug script the Signup Throttle's verdict.
+	trialDenied bool
+	planSlug    string
 }
 
 func (f *fakeSignup) ProvisionSignup(_ context.Context, p storage.SignupParams) (storage.SignupResult, error) {
@@ -55,10 +58,12 @@ func (f *fakeSignup) ProvisionSignup(_ context.Context, p storage.SignupParams) 
 		return storage.SignupResult{}, f.err
 	}
 	return storage.SignupResult{
-		User:    storage.User{ID: uuid.New(), DiscordUserID: p.User.DiscordUserID},
-		Tenant:  storage.Tenant{ID: uuid.New(), Name: p.TenantName},
-		Session: storage.Session{ExpiresAt: p.Session.ExpiresAt},
-		Created: f.created,
+		User:        storage.User{ID: uuid.New(), DiscordUserID: p.User.DiscordUserID},
+		Tenant:      storage.Tenant{ID: uuid.New(), Name: p.TenantName},
+		Session:     storage.Session{ExpiresAt: p.Session.ExpiresAt},
+		Created:     f.created,
+		TrialDenied: f.trialDenied,
+		PlanSlug:    f.planSlug,
 	}, nil
 }
 

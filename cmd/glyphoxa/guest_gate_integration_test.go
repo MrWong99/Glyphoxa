@@ -163,7 +163,7 @@ func newGuestGateWorld(t *testing.T) *guestGateWorld {
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(store, nil, nil, nil, log,
 		sessions, relay, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist,
-		auth.PlatformAdmins{Allowlist: auth.ParseOperatorAllowlist(guestGateHost)}, "", nil,
+		auth.PlatformAdmins{Allowlist: auth.ParseOperatorAllowlist(guestGateHost)}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
 	mux := http.NewServeMux()
 	for _, m := range mounts {

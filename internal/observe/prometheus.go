@@ -195,6 +195,12 @@ type PrometheusRecorder struct {
 	// durable row.
 	highlightPersist *prometheus.CounterVec // outcome
 
+	// #685 Signup Throttle (ADR-0069): open-mode foundings refused by a bound,
+	// and foundings bound to the BYOK fallback Plan instead of a trial.
+	// Process-level; reason is a closed set, never the Discord id (ADR-0032).
+	signupsRefused        *prometheus.CounterVec // reason
+	signupTrialDowngrades *prometheus.CounterVec // reason
+
 	// #685 (ADR-0069): Rate Limit refusals by class and scope, and audited
 	// denials skipped because the actor's deny budget was spent. Closed enums
 	// only; the tenant and user are never labels (ADR-0032).
@@ -535,6 +541,20 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		"Session-Highlights triggers handed to the Saver by bounded persist outcome (ADR-0032): saved, clip_failed (key/WAV-encode), blob_failed (clip Put), row_failed (CreateHighlight, clip compensated), or dropped (queue full / after finalize). Zero across all outcomes while classify ok grows = no moment confirmed against Bar.",
 		"outcome")
 	reg.MustRegister(r.highlightPersist)
+
+	// #685 Signup Throttle. Prod keeps no metrics history, so the refusal's
+	// ERROR log line is the alert; these are for deployments that scrape.
+	r.signupsRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "signups_refused_total",
+		Help:      "Open-mode Tenant foundings refused by the Signup Throttle, by bound: max_tenants, per_day, young_per_day, no_fallback (#685, ADR-0069).",
+	}, []string{"reason"})
+	r.signupTrialDowngrades = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "signup_trial_downgrades_total",
+		Help:      "Open-mode foundings bound to the BYOK fallback Plan instead of a Trial Grant: young (Young Account) or budget (daily Trial Grant budget spent) (#685, ADR-0069).",
+	}, []string{"reason"})
+	reg.MustRegister(r.signupsRefused, r.signupTrialDowngrades)
 
 	// #633: voice UDP transport liveness. Discord's voice server stops routing
 	// inbound RTP to an outbound-silent peer after ~13-15 min, so pkg/voice's
@@ -909,6 +929,32 @@ func (r *PrometheusRecorder) STTFinal(p Provider, transport STTTransport, reason
 		reason = "other"
 	}
 	r.sttFinal.WithLabelValues(string(p), string(transport), string(reason)).Inc()
+}
+
+// --- #685 Signup Throttle (auth.SignupMetrics) ---
+
+// signupRefusedReasons and signupDowngradeReasons are the closed label sets;
+// anything else is clamped to "other" (ADR-0032).
+var (
+	signupRefusedReasons   = map[string]bool{"max_tenants": true, "per_day": true, "young_per_day": true, "no_fallback": true}
+	signupDowngradeReasons = map[string]bool{"young": true, "budget": true}
+)
+
+// SignupRefused counts one founding the Signup Throttle refused (#685).
+func (r *PrometheusRecorder) SignupRefused(reason string) {
+	if !signupRefusedReasons[reason] {
+		reason = "other"
+	}
+	r.signupsRefused.WithLabelValues(reason).Inc()
+}
+
+// SignupTrialDowngraded counts one founding bound to the fallback Plan instead
+// of a trial (#685).
+func (r *PrometheusRecorder) SignupTrialDowngraded(reason string) {
+	if !signupDowngradeReasons[reason] {
+		reason = "other"
+	}
+	r.signupTrialDowngrades.WithLabelValues(reason).Inc()
 }
 
 // --- #685 Rate Limits (limits.Metrics) ---
