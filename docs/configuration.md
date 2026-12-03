@@ -532,6 +532,34 @@ What an operator needs to know:
   session-start notice in the channel already mentions the notes; the policy
   text is yours to write before you offer the feature to players.
 
+## Request limits: Field Caps
+
+Every text, bytes and list field of every management API request has a
+**Field Cap** ([ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)):
+the most characters (runes) a string may hold, the most bytes an upload may
+carry, the most entries a list may have. The caps are declared on the fields in
+`proto/glyphoxa/management/v1/management.proto` (the `(limit)` option) and are
+not configurable: they are part of the API. A request over a cap is refused
+before any handler runs, with `InvalidArgument`, a message naming the field and
+the cap (`persona is too long (max 8000 characters)`) and the metadata
+`Glyphoxa-Error-Reason: field_too_long` or `too_many_items` plus
+`Glyphoxa-Error-Field: <path>`. The refusal is recorded in the Audit Trail
+like any other failed mutation.
+
+Where the Field Cap is the limit a GM actually meets: a wiki entry's name 200
+and body 100 000 characters, an Agent persona 8000, a map image or portrait
+32 MiB, every id 64. Many fields also have a tighter check in their handler,
+which still applies with its own message, so the Field Cap is only the outer
+bound there: for instance an Aspect's label 60 and value 2000 characters with
+50 Aspects per entry (Field Caps 64, 2048, 64), a planning chat message 4000
+(Field Cap 4096), an edge note 280, a Character's 8 aliases, a Tenant name 200.
+
+**Before upgrading a deployment with existing data**, check that nothing stored
+is already longer than a cap a GM will save it through, for instance
+`SELECT max(char_length(name)) FROM kg_node;` (cap 200) and
+`SELECT max(char_length(persona)) FROM agents;` (cap 8000). An entry over a
+cap still reads fine, but saving it unchanged is refused until it is shortened.
+
 ## Environment variable reference
 
 Every variable the shipped binary reads. See `.env.example` for a copy-paste

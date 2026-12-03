@@ -120,3 +120,5 @@ ADR-0066 bumps `FormatVersion` to 4. Every addition is `omitempty`, so v1–v3 b
 The import result (`ImportResult`, and the HTTP response) gains four counters: `CharacterNodes` / `character_nodes` (entries auto-created for Characters, kept out of `nodes` so the bundle's own node count still round-trips), `StandInConsentsReset` / `standin_consents_reset`, `JournalEntries` / `journal_entries` and `DroppedJournalEntries` / `dropped_journal_entries`. The web import dialog shows the reset and dropped counts when they are above zero.
 
 **Secrets exclusion is unaffected**: none of the additions is a credential, and the bundle structs remain the allowlist.
+
+*Amended by ADR-0069 (2026-12-02, #685; decided here, lands with slice S3): an import applies the RPC Field Caps to every text field, the History structural caps and the Plan Limits (`max_text_bytes`, `max_history_bytes`, row and blob limits) for the whole bundle before it writes anything, and the refusal names the limit it would exceed.*

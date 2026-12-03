@@ -133,3 +133,4 @@ decisions are recorded as dated amendments inside the original ADR.
 | [0066](adr/0066-player-profiles-stand-ins-session-journal.md) | Player Characters get a wiki entry, a player-owned Profile, a Session Journal, and a consented Stand-in (`/standin`; not an Agent Role) |
 | [0067](adr/0067-foundry-file-import-converter-to-campaign-bundle.md) | Foundry VTT file import: a converter that emits a Campaign Bundle |
 | [0068](adr/0068-audit-trail.md) | Audit Trail: one append-only row per state-changing request (Connect mutations, plain mounts, sign-ins, slash commands), identifiers never payloads, 180-day retention |
+| [0069](adr/0069-tenant-limits-rate-limits-field-caps.md) | Tenant limits, request rate limits and Field Caps: caps in the proto at the edge, rate limits in the Policy, Plan Limits, reserve-then-settle allowance, Platform Spend Ceiling, Signup Throttle |
