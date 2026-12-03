@@ -29,6 +29,9 @@ var startFailCodes = []struct {
 	{"discord_token_missing", ErrDiscordTokenMissing},
 	{"discord_token_undecryptable", ErrDiscordTokenUndecryptable},
 	{"voice_unavailable", ErrVoiceUnavailable},
+	// Above allowance_exhausted: Encode is first-match errors.Is, and the
+	// ceiling value also matches the allowance sentinel (#685).
+	{"platform_budget_exhausted", ErrPlatformBudgetExhausted},
 	{"allowance_exhausted", ErrAllowanceExhausted},
 	{"manager_closed", ErrManagerClosed},
 }

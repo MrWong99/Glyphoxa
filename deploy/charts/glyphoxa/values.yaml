@@ -217,6 +217,17 @@ cloudflared:
 # when the policy lives on another host (a company site, a static page).
 privacyPolicyUrl: ""
 
+# Platform Spend Ceiling (GLYPHOXA_PLATFORM_SPEND_CEILING_USD, #685): the
+# deployment-wide bound, in estimated USD per UTC calendar month, on what every
+# Tenant together may spend on the operator's Platform Keys. It stops a run of
+# trial Tenants that each stay inside their own plan allowance: once the
+# month's Platform Key spend reaches it, every platform-key Tenant's paid calls
+# and session starts are refused until the month turns. BYOK Tenants are never
+# bound. Applies only in `open` Admission Mode (allowlist has no allowance
+# gate). 0 switches it off (the binary logs a WARN). Rendered on BOTH the web
+# and the voice pods: both start paid work.
+platformSpendCeilingUsd: 50
+
 # Idle Close (ADR-0061): the Voice Instance watchdog that ends a Voice Session
 # nothing is using. It exists because a Voice Session holds real resources for
 # as long as it runs — a Discord voice connection with its DAVE/MLS state, a

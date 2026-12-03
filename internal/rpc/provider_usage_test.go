@@ -371,3 +371,32 @@ func TestProviderDiscordSettings_StoresGuildName(t *testing.T) {
 		t.Errorf("after release = %q/%q, want both empty", got.GetGuildId(), got.GetGuildName())
 	}
 }
+
+// fixedAllowanceState is an allowance read that returns one state.
+type fixedAllowanceState spend.AllowanceState
+
+func (f fixedAllowanceState) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
+	return spend.AllowanceState(f), nil
+}
+
+// The usage card is about the Tenant's OWN allowance (#685): a reached
+// Platform Spend Ceiling refuses the paid calls with its own reason, but it
+// does not turn $0.40 of $5.00 into "this month's included usage is used up".
+func TestGetUsageSummary_CeilingIsNotTheTenantsAllowance(t *testing.T) {
+	t.Parallel()
+	included, ceiling := 5.0, 50.0
+	srv := rpc.NewProviderServer(newFakeProviderStore(), testCipher(t), nil)
+	srv.SetEnvLookupForTest(func(k string) string { return bothKeys[k] })
+	srv.SetClockForTest(func() time.Time { return usageNow })
+	srv.SetUsageSources(fakePlans{}, fixedAllowanceState{
+		IncludedUSD: &included, MonthUSD: 0.40, CeilingUSD: &ceiling, PlatformMonthUSD: 50,
+	})
+	client, _ := clientForServer(t, srv)
+	got := usageSummary(t, client)
+	if got.GetExhausted() {
+		t.Error("exhausted = true with $4.60 of the Tenant's own allowance left")
+	}
+	if got.GetMonthUsd() != 0.40 || got.GetIncludedUsd() != 5 {
+		t.Errorf("usage = %v of %v, want 0.40 of 5", got.GetMonthUsd(), got.GetIncludedUsd())
+	}
+}

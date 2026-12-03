@@ -18,6 +18,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/billing/billingtest"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -197,4 +198,112 @@ func TestSetHighlightSound_AllowanceGate(t *testing.T) {
 			t.Errorf("enqueue calls = %d, want 1", enq.calls)
 		}
 	})
+}
+
+// requirePaidRefusal asserts err is the paid-call refusal with the given
+// machine-readable reason, as a client receives it over the wire (#685).
+func requirePaidRefusal(t *testing.T, err error, reason string) {
+	t.Helper()
+	if got := connect.CodeOf(err); got != connect.CodeResourceExhausted {
+		t.Fatalf("code = %v (%v), want ResourceExhausted", got, err)
+	}
+	var ce *connect.Error
+	if !errors.As(err, &ce) {
+		t.Fatalf("not a connect error: %v", err)
+	}
+	if got := ce.Meta().Get("Glyphoxa-Error-Reason"); got != reason {
+		t.Errorf("error reason metadata = %q, want %q (the web matches on it)", got, reason)
+	}
+	if msg := ce.Message(); strings.Contains(msg, "billing:") || strings.Contains(msg, "internal error") {
+		t.Errorf("message is not the user-facing sentence: %q", msg)
+	}
+}
+
+// errCeiling is the Platform Spend Ceiling refusal as the seam returns it.
+var errCeiling = fmt.Errorf("%w: %w", billing.ErrAllowanceExhausted, spend.ErrPlatformCeiling)
+
+// paidSites are the RPCs in front of an engine that opens a paid call: each is
+// driven with the engine refusing with err.
+var paidSites = []struct {
+	name string
+	call func(t *testing.T, err error) error
+}{
+	{"GeneratePersona", func(t *testing.T, err error) error {
+		client, req := personaErrClient(t, fmt.Errorf("assist: %w", err))
+		_, err = client.GeneratePersona(context.Background(), req)
+		return err
+	}},
+	{"GenerateKnowledge", func(t *testing.T, err error) error {
+		store := newFakeAssistStore()
+		store.campaign = storage.Campaign{ID: uuid.New()}
+		_, err = assistClient(t, store, &fakeAssistEngine{draftErr: err}).GenerateKnowledge(context.Background(),
+			connect.NewRequest(&managementv1.GenerateKnowledgeRequest{Prompt: "the thieves' guild"}))
+		return err
+	}},
+	{"GenerateMapImage", func(t *testing.T, err error) error {
+		_, err = genClient(t, newFakeMapStore(), &fakeMapGen{err: err}).GenerateMapImage(context.Background(),
+			connect.NewRequest(&managementv1.GenerateMapImageRequest{Prompt: "a fishing town"}))
+		return err
+	}},
+	{"SuggestMapPins", func(t *testing.T, err error) error {
+		store := newFakeMapStore()
+		mapID := uuid.New()
+		store.maps[mapID] = storage.CampaignMap{ID: mapID, Name: "Saltmarsh", AnchorNodeID: uuid.NullUUID{UUID: uuid.New(), Valid: true}}
+		store.unpinned = []storage.KGNode{{ID: uuid.New(), Name: "The Snapping Line", Type: storage.KGNodeLocation}}
+		_, err = genClient(t, store, &fakeMapGen{pickErr: err}).SuggestMapPins(context.Background(),
+			connect.NewRequest(&managementv1.SuggestMapPinsRequest{MapId: mapID.String()}))
+		return err
+	}},
+	{"GenerateNodePortrait", func(t *testing.T, err error) error {
+		node := portraitNode()
+		_, err = portraitClient(t, &fakePortraitStore{node: node}, newMemBlobs(), &fakePortraitGen{err: err}).GenerateNodePortrait(context.Background(),
+			connect.NewRequest(&managementv1.GenerateNodePortraitRequest{NodeId: node.ID.String()}))
+		return err
+	}},
+	{"GenerateRecap", func(t *testing.T, err error) error {
+		campaignID := uuid.New()
+		vs := storage.VoiceSession{ID: uuid.New(), CampaignID: campaignID, Status: storage.VoiceSessionEnded}
+		_, err = newRecapClient(t, &fakeSessionManager{}, recapStore(campaignID, vs), &fakeRecapEngine{err: err}).GenerateRecap(context.Background(),
+			connect.NewRequest(&managementv1.GenerateRecapRequest{SessionIds: []string{vs.ID.String()}}))
+		return err
+	}},
+}
+
+// Every paid RPC answers the Platform Spend Ceiling and a busy Tenant with
+// their own reasons (#685), not the allowance one: the web tells the GM
+// "the deployment is paused" and "try again in a moment" apart from "your
+// plan is used up".
+func TestPaidRefusal_CeilingAndBusyPerSite(t *testing.T) {
+	t.Parallel()
+	for _, site := range paidSites {
+		for _, tc := range []struct {
+			name, reason string
+			err          error
+		}{
+			{"ceiling", "platform_budget_exhausted", errCeiling},
+			{"busy", "paid_calls_busy", billing.ErrPaidCallsBusy},
+		} {
+			t.Run(site.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				requirePaidRefusal(t, site.call(t, tc.err), tc.reason)
+			})
+		}
+	}
+}
+
+// SetHighlightSound checks at the click: the ceiling refuses with its own
+// reason before the row changes.
+func TestPaidRefusal_SetHighlightSoundAtTheCeiling(t *testing.T) {
+	t.Parallel()
+	tenantID, campaignID := uuid.New(), uuid.New()
+	store := newFakeHighlightStore(tenantID)
+	h := seedRPCHighlight(store, tenantID, uuid.New(), campaignID, storage.HighlightPromoted)
+	enq := &fakeHighlightEnqueuer{}
+	client := soundClientWith(t, tenantID, store, campaignSessionStore(campaignID), enq, billingtest.CeilingReached(&billingtest.Usage{}))
+	_, err := client.SetHighlightSound(context.Background(),
+		connect.NewRequest(&managementv1.SetHighlightSoundRequest{Id: h.ID.String(), Kind: storage.SoundKindSting}))
+	requirePaidRefusal(t, err, "platform_budget_exhausted")
+	if enq.calls != 0 {
+		t.Errorf("enqueue calls = %d, want 0", enq.calls)
+	}
 }

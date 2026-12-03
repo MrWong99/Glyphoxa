@@ -764,3 +764,21 @@ tests:
           content:
             name: GLYPHOXA_LLM_DEFAULT_MODEL
             value: "claude-haiku-4-5"
+
+  - it: renders the Platform Spend Ceiling, $50 by default (#685)
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLATFORM_SPEND_CEILING_USD
+            value: "50"
+
+  - it: renders an explicit 0 so the operator can switch the ceiling off
+    set:
+      platformSpendCeilingUsd: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLATFORM_SPEND_CEILING_USD
+            value: "0"

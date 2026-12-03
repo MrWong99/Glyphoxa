@@ -57,7 +57,10 @@ func (s *ProviderServer) GetUsageSummary(
 			included := *state.IncludedUSD
 			resp.IncludedUsd = &included
 			resp.MonthUsd = state.MonthUSD
-			resp.Exhausted = state.Exhausted()
+			// The Tenant's OWN allowance only: state.Exhausted() also reads the
+			// Platform Spend Ceiling (#685), which the card does not describe —
+			// a paid call refused at the ceiling says so itself.
+			resp.Exhausted = state.MonthUSD >= included
 		}
 	}
 	return connect.NewResponse(resp), nil

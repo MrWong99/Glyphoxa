@@ -358,12 +358,13 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     }
   }, [exchange, messages, campaignId, selectedId, threadQuery.isSuccess]);
 
-  // Refusals that persisted nothing hand the message back: an allowance
-  // refusal has no retry, so the words go back into the composer.
+  // Refusals that persisted nothing hand the message back: an allowance or
+  // Platform Spend Ceiling refusal has no retry, so the words go back into
+  // the composer.
   useEffect(() => {
     for (const ex of Object.values(streams.exchanges)) {
       if (ex.campaignId !== campaignId || ex.status !== "failed" || ex.draftReturned) continue;
-      if (ex.error?.kind === "allowance") {
+      if (ex.error?.kind === "allowance" || ex.error?.kind === "platformBudget") {
         if (ex.threadId === selectedId) {
           if (draft === "") setDraft(ex.userMessage);
         } else if (loadDraft(campaignId, ex.threadId) === "") {
@@ -829,6 +830,8 @@ function ToolChips({ tools, onReview }: { tools: ToolChip[]; onReview?: () => vo
 
 const ERROR_TITLE: Record<ExchangeErrorKind, MessageKey> = {
   allowance: "chat.errAllowanceTitle",
+  platformBudget: "chat.errGenericTitle",
+  busy: "chat.errGenericTitle",
   noKey: "chat.errNoKeyTitle",
   provider: "chat.errProviderTitle",
   gone: "chat.errGenericTitle",
@@ -865,12 +868,22 @@ function ExchangeTail({
   // Refused before anything was written (ADR-0055 gate, key resolution), or
   // stopped before the server had saved the message.
   const notSent =
-    (status === "failed" && (kind === "allowance" || kind === "noKey")) || (status === "stopped" && !exchange.awaitingRead);
+    (status === "failed" && (kind === "allowance" || kind === "platformBudget" || kind === "busy" || kind === "noKey")) ||
+    (status === "stopped" && !exchange.awaitingRead);
+  // The month's refusals: no retry until it resets.
+  const monthly = kind === "allowance" || kind === "platformBudget";
   const showNotice = status === "failed" && !exchange.noticeDismissed && kind !== "gone";
-  // allowance: our own sentence (the server's is English and says the same);
-  // otherwise the server's sentence, which names the actual cause.
+  // The server's own refusals: our own sentence (the server's is English and
+  // says the same); otherwise the server's sentence, which names the actual
+  // cause.
   const body =
-    kind === "allowance" ? t("chat.errAllowance") : error?.message || (kind === "noKey" ? t("chat.errNoKey") : t("chat.errGeneric"));
+    kind === "allowance"
+      ? t("chat.errAllowance")
+      : kind === "platformBudget"
+        ? t("common.errPlatformBudget")
+        : kind === "busy"
+          ? t("common.errPaidCallsBusy")
+          : error?.message || (kind === "noKey" ? t("chat.errNoKey") : t("chat.errGeneric"));
   return (
     <>
       {showUser && <UserMessage content={exchange.userMessage} pending notSent={notSent} />}
@@ -912,7 +925,7 @@ function ExchangeTail({
                     {t("chat.openSetup")}
                   </Button>
                 )}
-                {kind !== "allowance" && (
+                {!monthly && (
                   <Button variant="secondary" size="sm" disabled={retryDisabled} onClick={onRetry}>
                     {t("chat.retry")}
                   </Button>

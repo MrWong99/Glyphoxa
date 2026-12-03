@@ -39,12 +39,15 @@ func (u *usageRecorder) AddUsage(_ context.Context, rows []storage.UsageRow) err
 
 // fixedAllowance is a fake [AllowanceChecker].
 type fixedAllowance struct {
+	mu    sync.Mutex
 	state spend.AllowanceState
 	err   error
 	calls int
 }
 
 func (f *fixedAllowance) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls++
 	return f.state, f.err
 }

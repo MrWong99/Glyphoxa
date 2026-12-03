@@ -1227,3 +1227,83 @@ func TestPreviewVoice_AllowanceGate(t *testing.T) {
 		t.Errorf("ledger characters = %d, want 5", row.TTSCharacters)
 	}
 }
+
+// TestPreviewVoice_FailureLeavesNothingInFlight (#685): a preview that fails
+// after its metered call opened (the synthesis never started) closes that
+// call, so it does not hold one of the Tenant's paid slots and a reservation
+// until it goes stale.
+func TestPreviewVoice_FailureLeavesNothingInFlight(t *testing.T) {
+	t.Parallel()
+	seam := billingtest.Gated(&billingtest.Usage{})
+	srv := NewVoiceServer(&fakeVoiceStore{}, voiceTestCipher(t), nil)
+	srv.SetOffSessionMetering(seam)
+	srv.newSynth = func(string) tts.Synthesizer { return &fakeSynth{err: errors.New("connect refused")} }
+	tenantID := uuid.New()
+	ctx := auth.WithTenant(context.Background(), tenantID)
+
+	_, err := srv.PreviewVoice(ctx, connect.NewRequest(&managementv1.PreviewVoiceRequest{VoiceId: "v", Text: "Hello"}))
+	if connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("err = %v, want Unavailable", err)
+	}
+	if n := seam.InFlight(tenantID); n != 0 {
+		t.Fatalf("open paid calls after a failed preview = %d, want 0", n)
+	}
+}
+
+// TestPreviewVoice_KeyFailureLeavesNothingInFlight (#685): a preview whose
+// TTS key cannot be resolved (a saved key, no cipher to open it) closes its
+// metered call too, the other exit between Begin and the synthesis.
+func TestPreviewVoice_KeyFailureLeavesNothingInFlight(t *testing.T) {
+	t.Parallel()
+	seam := billingtest.Gated(&billingtest.Usage{})
+	store := &fakeVoiceStore{configs: map[storage.Component]storage.ProviderConfig{
+		storage.ComponentTTS: {Component: storage.ComponentTTS, Provider: "elevenlabs", CredentialsLast4: "wxyz"},
+	}}
+	srv := NewVoiceServer(store, nil, nil)
+	srv.SetOffSessionMetering(seam)
+	tenantID := uuid.New()
+	ctx := auth.WithTenant(context.Background(), tenantID)
+
+	_, err := srv.PreviewVoice(ctx, connect.NewRequest(&managementv1.PreviewVoiceRequest{VoiceId: "v", Text: "Hello"}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("err = %v, want FailedPrecondition (no cipher for the saved key)", err)
+	}
+	if n := seam.InFlight(tenantID); n != 0 {
+		t.Fatalf("open paid calls after a key failure = %d, want 0", n)
+	}
+}
+
+// PreviewVoice runs the seam itself: the ceiling and a full set of held
+// slots each refuse with their own reason.
+func TestPreviewVoice_CeilingAndBusyRefusals(t *testing.T) {
+	t.Parallel()
+	preview := func(t *testing.T, seam *billing.OffSession, tenantID uuid.UUID) error {
+		srv := NewVoiceServer(&fakeVoiceStore{}, voiceTestCipher(t), nil)
+		srv.SetOffSessionMetering(seam)
+		_, err := srv.PreviewVoice(auth.WithTenant(context.Background(), tenantID),
+			connect.NewRequest(&managementv1.PreviewVoiceRequest{VoiceId: "v", Text: "Hello"}))
+		return err
+	}
+	t.Run("ceiling", func(t *testing.T) {
+		t.Parallel()
+		requireReason(t, preview(t, billingtest.CeilingReached(&billingtest.Usage{}), uuid.New()), "platform_budget_exhausted")
+	})
+	t.Run("busy", func(t *testing.T) {
+		t.Parallel()
+		seam, tenantID := billingtest.Gated(&billingtest.Usage{}), uuid.New()
+		billingtest.HoldSlots(t, seam, tenantID, 3)
+		requireReason(t, preview(t, seam, tenantID), "paid_calls_busy")
+	})
+}
+
+// requireReason asserts a ResourceExhausted refusal carrying reason.
+func requireReason(t *testing.T, err error, reason string) {
+	t.Helper()
+	var ce *connect.Error
+	if connect.CodeOf(err) != connect.CodeResourceExhausted || !errors.As(err, &ce) {
+		t.Fatalf("err = %v, want a ResourceExhausted refusal", err)
+	}
+	if got := ce.Meta().Get(errorReasonHeader); got != reason {
+		t.Errorf("error reason metadata = %q, want %q", got, reason)
+	}
+}

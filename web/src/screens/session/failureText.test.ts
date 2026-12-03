@@ -15,6 +15,8 @@ const SERVER_REASONS: Record<string, string> = {
   orphaned: "orphaned: reconciled at startup",
   spend_cap_hard: "spend_cap_hard: estimated spend crossed the hard cap",
   allowance_exhausted: "allowance_exhausted: estimated spend crossed the plan's monthly allowance",
+  platform_budget_exhausted:
+    "platform_budget_exhausted: estimated spend crossed the deployment's monthly platform ceiling",
   idle_no_audio: "idle_no_audio: the Voice Session processed no audio for the idle close window",
   resource_ceiling: "resource_ceiling: the Voice Instance crossed its configured resource ceiling",
   reconnect_churn: "reconnect_churn: the Voice Session exceeded its reconnect-cycle ceiling",

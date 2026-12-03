@@ -251,11 +251,17 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	// (ADR-0062: flush per exchange).
 	call, err := e.metering.Begin(ctx, tenantID, e.metrics)
 	if err != nil {
-		if errors.Is(err, ErrAllowanceExhausted) {
+		// Exhausted (ceiling included) and busy (#685) pass through as the
+		// seam returned them: the RPC tier maps each to its own refusal.
+		if errors.Is(err, ErrAllowanceExhausted) || errors.Is(err, billing.ErrPaidCallsBusy) {
 			return Result{}, err
 		}
 		return Result{}, fmt.Errorf("planchat: allowance check: %w", err)
 	}
+	// Every exit from here on closes the call (#685): a refusal before the
+	// provider call must not hold the Tenant's slot and reservation. The
+	// explicit Close below flushes first; this second one is a no-op then.
+	defer call.Close(ctx)
 	rec := call.Recorder()
 
 	butler, err := e.store.GetButler(ctx, campaign.ID)

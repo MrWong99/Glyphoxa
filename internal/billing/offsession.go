@@ -39,6 +39,13 @@ import (
 // skips its paid step.
 var ErrAllowanceExhausted = errors.New("billing: this month's included usage is exhausted")
 
+// ErrPaidCallsBusy is returned by [OffSession.Begin] when the Tenant already
+// has its maximum of paid calls in flight (#685). It is NOT an exhausted
+// allowance and does not wrap [ErrAllowanceExhausted]: it is retryable once a
+// running call finishes. The RPC tier maps it to `paid_calls_busy`; a
+// background job treats it as an ordinary retryable failure.
+var ErrPaidCallsBusy = errors.New("billing: too many paid calls in flight for this tenant")
+
 // offSessionFlushTimeout bounds the ledger flush at the end of a call. The
 // flush runs detached from the call's context: a client that hung up, or a
 // request that timed out, still used what it used.
@@ -62,6 +69,52 @@ type OffSession struct {
 	usage     UsageWriter
 	allowance AllowanceChecker
 	log       *slog.Logger
+
+	// In-flight reservations (reserve-then-settle, #685): every open call of a
+	// gated Tenant is registered here until it closes, so concurrent callers
+	// see each other's spend before any of it reaches the ledger.
+	maxInFlight int
+	guestMax    int
+	reserveUSD  float64
+	now         func() time.Time
+
+	mu   sync.Mutex
+	open map[uuid.UUID]map[*Call]reservation
+}
+
+// reservation is one open call's claim on its Tenant's remaining allowance.
+// It holds a slot and counts against the allowance only once admitted: an
+// attempt still reading the allowance (and maybe about to be refused) takes
+// nothing from anyone else.
+type reservation struct {
+	at         time.Time
+	guest      bool
+	background bool
+	admitted   bool
+}
+
+// Reserve-then-settle defaults (#685): at most three paid calls of one Tenant
+// in flight, at most one of them a Campaign Guest's (so the GM always keeps
+// two), and every open call counts at least five cents against the allowance
+// until its real usage is flushed.
+const (
+	defaultMaxInFlight = 3
+	defaultGuestMax    = 1
+	defaultReserveUSD  = 0.05
+	// staleReservation drops a reservation whose call was never closed.
+	staleReservation = 10 * time.Minute
+)
+
+// OffSessionOption tunes an [OffSession].
+type OffSessionOption func(*OffSession)
+
+// WithInFlight sets the per-Tenant in-flight cap, the share of it Campaign
+// Guests may hold together, and the minimum each open call reserves against
+// the allowance. They apply only when the allowance gate is wired.
+func WithInFlight(maxCalls, guestMax int, reserveUSD float64) OffSessionOption {
+	return func(o *OffSession) {
+		o.maxInFlight, o.guestMax, o.reserveUSD = maxCalls, guestMax, reserveUSD
+	}
 }
 
 // NewOffSession builds the seam. usage receives every call's ledger rows and
@@ -72,61 +125,245 @@ type OffSession struct {
 // BYOK plan: it pays its own provider) is never refused either way, exactly
 // like session start. log receives flush failures and the unknown-price
 // warning (nil discards).
-func NewOffSession(usage UsageWriter, allowance AllowanceChecker, log *slog.Logger) *OffSession {
+func NewOffSession(usage UsageWriter, allowance AllowanceChecker, log *slog.Logger, opts ...OffSessionOption) *OffSession {
 	if usage == nil {
 		panic("billing: NewOffSession: nil usage writer")
 	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &OffSession{usage: usage, allowance: allowance, log: log}
+	o := &OffSession{
+		usage:       usage,
+		allowance:   allowance,
+		log:         log,
+		maxInFlight: defaultMaxInFlight,
+		guestMax:    defaultGuestMax,
+		reserveUSD:  defaultReserveUSD,
+		now:         time.Now,
+		open:        map[uuid.UUID]map[*Call]reservation{},
+	}
+	for _, opt := range opts {
+		opt(o)
+	}
+	return o
 }
 
+// Allowance is the allowance gate this seam was built with (nil = no gate),
+// so the process's other readers of the monthly allowance — the session
+// start, the usage card — share the one instance and its Platform Spend
+// Ceiling cache (#685).
+func (o *OffSession) Allowance() AllowanceChecker { return o.allowance }
+
 // Check reports whether the Tenant may start a paid off-session call now:
-// nil, or [ErrAllowanceExhausted]. A read error fails CLOSED (the
-// session-start precedent): when the gate cannot be evaluated the call must
-// not silently spend platform money.
+// nil, or [ErrAllowanceExhausted] (wrapping [spend.ErrPlatformCeiling] when the
+// deployment's Platform Spend Ceiling is the bound that is reached). It counts
+// the Tenant's open calls' reservations like [OffSession.Begin], without
+// registering one. A read error fails CLOSED (the session-start precedent):
+// when the gate cannot be evaluated the call must not silently spend platform
+// money.
 //
-// [OffSession.Begin] already runs it. Call it directly only where a request
-// SCHEDULES paid work it does not run itself (an RPC that enqueues a
+// [OffSession.Begin] already runs the gate. Call Check directly only where a
+// request SCHEDULES paid work it does not run itself (an RPC that enqueues a
 // generation job), so the refusal reaches the person who asked.
 func (o *OffSession) Check(ctx context.Context, tenantID uuid.UUID) error {
 	if o.allowance == nil {
 		return nil
 	}
+	// Snapshot BEFORE the read, like Begin: a call that settles in between is
+	// then in the snapshot (and maybe the read too: counted twice is the
+	// fail-closed side), never in neither.
+	o.mu.Lock()
+	before := o.snapshotLocked(tenantID)
+	o.mu.Unlock()
 	state, err := o.allowance.AllowanceState(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("billing: allowance check: %w", err)
 	}
-	if state.Exhausted() {
-		return ErrAllowanceExhausted
-	}
-	return nil
+	o.mu.Lock()
+	admitted := o.admittedLocked(tenantID, before, nil)
+	o.mu.Unlock()
+	return o.gate(state, o.pending(admitted))
 }
 
-// Begin opens one paid off-session call for the Tenant. It runs
-// [OffSession.Check] first, so call it BEFORE the provider request. base is
-// the production recorder the call's usage should also reach (nil discards).
+// Begin opens one paid off-session call for the Tenant, BEFORE the provider
+// request. base is the production recorder the call's usage should also reach
+// (nil discards).
+//
+// With the allowance gate wired, Begin reserves (#685, reserve-then-settle):
+// the call is registered BEFORE the allowance read and admitted or refused
+// after it under one lock, so concurrent callers see each other; every other
+// ADMITTED open call of the Tenant counts against the allowance at
+// max(reserve, its running estimate) until it closes, while attempts still
+// reading hold neither money nor a slot. A Tenant
+// bound by an allowance or the Platform Spend Ceiling also has at most
+// maxInFlight calls open ([ErrPaidCallsBusy] past that); calls under
+// [Background] are exempt from that count but still reserve, and Campaign
+// Guests ([AsGuest]) together hold at most guestMax of the slots.
 //
 // The caller records usage on [Call.Recorder] and MUST close the call —
 // `defer call.Close(ctx)` right after Begin — or the usage never reaches the
-// ledger.
+// ledger and the reservation is held until it goes stale.
 func (o *OffSession) Begin(ctx context.Context, tenantID uuid.UUID, base observe.StageRecorder) (*Call, error) {
-	if err := o.Check(ctx, tenantID); err != nil {
-		return nil, err
-	}
 	if base == nil {
 		base = observe.Discard{}
 	}
 	meter := spend.NewMeter(spend.Caps{}, o.log, nil, nil)
 	ledger := NewLedger(tenantID, nil)
-	return &Call{
+	call := &Call{
 		seam:     o,
 		tenantID: tenantID,
 		meter:    meter,
 		ledger:   ledger,
 		rec:      observe.TeeUsage(observe.TeeUsage(base, meter), ledger),
-	}, nil
+	}
+	if o.allowance == nil {
+		return call, nil
+	}
+
+	res := reservation{at: o.now(), guest: isGuest(ctx), background: isBackground(ctx)}
+	before := o.register(tenantID, call, res)
+	state, err := o.allowance.AllowanceState(ctx, tenantID)
+	if err != nil {
+		o.unregister(tenantID, call)
+		return nil, fmt.Errorf("billing: allowance check: %w", err)
+	}
+	if err := o.admit(tenantID, call, res, before, state); err != nil {
+		return nil, err
+	}
+	return call, nil
+}
+
+// admit decides a registered attempt under the lock, so admissions are
+// serialised and the slot cap is exact: it either marks the call admitted or
+// unregisters it and returns the refusal. Only admitted calls take a slot;
+// what is pending against the allowance is the admitted calls of the
+// pre-read snapshot (one that settled since may also be in the read: counted
+// twice is the fail-closed side) plus every call admitted since.
+func (o *OffSession) admit(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, state spend.AllowanceState) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if state.IncludedUSD != nil || state.CeilingUSD != nil { // else nothing bounds this Tenant (BYOK pays itself)
+		if err := o.decideLocked(tenantID, call, res, before, state); err != nil {
+			o.unregisterLocked(tenantID, call)
+			return err
+		}
+	}
+	res.admitted = true
+	if o.open[tenantID] == nil {
+		o.open[tenantID] = map[*Call]reservation{}
+	}
+	o.open[tenantID][call] = res
+	return nil
+}
+
+// decideLocked applies the slot rule and the allowance gate to one attempt.
+func (o *OffSession) decideLocked(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, state spend.AllowanceState) error {
+	if !res.background {
+		var open, guests int
+		for c, r := range o.snapshotLocked(tenantID) {
+			if c == call || !r.admitted || r.background {
+				continue
+			}
+			open++
+			if r.guest {
+				guests++
+			}
+		}
+		if open+1 > o.maxInFlight || (res.guest && guests+1 > o.guestMax) {
+			return ErrPaidCallsBusy
+		}
+	}
+	return o.gate(state, o.pending(o.admittedLocked(tenantID, before, call)))
+}
+
+// admittedLocked is the set of the Tenant's calls that count against the
+// allowance for a decision whose read followed the snapshot before: those
+// admitted in it, plus those admitted now. self is left out.
+func (o *OffSession) admittedLocked(tenantID uuid.UUID, before map[*Call]reservation, self *Call) map[*Call]reservation {
+	out := make(map[*Call]reservation, len(before))
+	for c, r := range before {
+		if r.admitted && c != self {
+			out[c] = r
+		}
+	}
+	for c, r := range o.snapshotLocked(tenantID) {
+		if r.admitted && c != self {
+			out[c] = r
+		}
+	}
+	return out
+}
+
+// register records call as open and returns a snapshot of the Tenant's OTHER
+// open calls. Stale reservations are dropped first.
+func (o *OffSession) register(tenantID uuid.UUID, call *Call, res reservation) map[*Call]reservation {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	calls := o.snapshotLocked(tenantID)
+	if o.open[tenantID] == nil {
+		o.open[tenantID] = map[*Call]reservation{}
+	}
+	o.open[tenantID][call] = res
+	return calls
+}
+
+// snapshotLocked prunes the Tenant's stale reservations and copies the rest.
+func (o *OffSession) snapshotLocked(tenantID uuid.UUID) map[*Call]reservation {
+	cutoff := o.now().Add(-staleReservation)
+	out := make(map[*Call]reservation, len(o.open[tenantID]))
+	for c, r := range o.open[tenantID] {
+		if r.at.Before(cutoff) {
+			delete(o.open[tenantID], c)
+			continue
+		}
+		out[c] = r
+	}
+	return out
+}
+
+// InFlight is how many paid calls the Tenant has open right now (background
+// ones included; stale ones are not). A call site that returns without
+// closing its call shows up here: the leak that would hold the Tenant's slot
+// and reservation until it goes stale.
+func (o *OffSession) InFlight(tenantID uuid.UUID) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.snapshotLocked(tenantID))
+}
+
+func (o *OffSession) unregister(tenantID uuid.UUID, call *Call) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.unregisterLocked(tenantID, call)
+}
+
+func (o *OffSession) unregisterLocked(tenantID uuid.UUID, call *Call) {
+	delete(o.open[tenantID], call)
+	if len(o.open[tenantID]) == 0 {
+		delete(o.open, tenantID)
+	}
+}
+
+// pending is what the open calls still hold against the allowance: each at
+// least the reserve, more once its running estimate passes it.
+func (o *OffSession) pending(calls map[*Call]reservation) float64 {
+	var sum float64
+	for c := range calls {
+		sum += max(o.reserveUSD, c.EstimatedUSD())
+	}
+	return sum
+}
+
+// gate refuses when the settled month plus what is in flight reaches the
+// allowance or the Platform Spend Ceiling.
+func (o *OffSession) gate(state spend.AllowanceState, pending float64) error {
+	if state.IncludedUSD != nil && state.MonthUSD+pending >= *state.IncludedUSD {
+		return ErrAllowanceExhausted
+	}
+	if state.CeilingUSD != nil && state.PlatformMonthUSD+pending >= *state.CeilingUSD {
+		return fmt.Errorf("%w: %w", ErrAllowanceExhausted, spend.ErrPlatformCeiling)
+	}
+	return nil
 }
 
 // Call is one open off-session paid call: a recorder to meter on, a running
@@ -140,6 +377,8 @@ type Call struct {
 
 	mu       sync.Mutex
 	soundUSD float64
+
+	release sync.Once
 }
 
 // Recorder is the recorder to hand the provider call: it forwards to the
@@ -187,5 +426,36 @@ func (c *Call) Close(ctx context.Context) error {
 		c.seam.log.Error("billing: off-session usage ledger flush failed; usage estimate lost",
 			"tenant_id", c.tenantID, "err", err)
 	}
+	// Settle: the reservation is released only AFTER the flush, so a
+	// concurrent caller never sees neither the reservation nor the ledger row.
+	c.release.Do(func() { c.seam.unregister(c.tenantID, c) })
 	return err
 }
+
+type ctxMarker int
+
+const (
+	backgroundMarker ctxMarker = iota
+	guestMarker
+)
+
+// Background marks ctx as a background job's (#685): its paid calls are exempt
+// from the per-Tenant in-flight cap (the job runner bounds its own
+// concurrency, and a job refused for a busy Tenant would only burn an attempt)
+// but still reserve against the allowance. Set once where job handlers are
+// registered, not per call site.
+func Background(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundMarker, true)
+}
+
+// AsGuest marks ctx as a Campaign Guest's request (#685): all guests of one
+// Tenant together hold at most the guest share of its in-flight paid calls,
+// so a guest cannot starve the GM. Set by the RPC tier, which knows the
+// actor; billing itself never imports auth.
+func AsGuest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, guestMarker, true)
+}
+
+func isBackground(ctx context.Context) bool { v, _ := ctx.Value(backgroundMarker).(bool); return v }
+
+func isGuest(ctx context.Context) bool { v, _ := ctx.Value(guestMarker).(bool); return v }

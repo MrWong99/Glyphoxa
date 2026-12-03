@@ -945,6 +945,10 @@ func TestSessionStartStopRefusalsCarryReason(t *testing.T) {
 		{"bot token undecryptable", &fakeSessionManager{startErr: wrapped(session.ErrDiscordTokenUndecryptable)}, connect.CodeFailedPrecondition, "bot_token_undecryptable"},
 		{"voice unavailable", &fakeSessionManager{startErr: session.ErrVoiceUnavailable}, connect.CodeFailedPrecondition, "voice_unavailable"},
 		{"allowance exhausted", &fakeSessionManager{startErr: wrapped(session.ErrAllowanceExhausted)}, connect.CodeResourceExhausted, "allowance_exhausted"},
+		// The Platform Spend Ceiling (#685) keeps its own reason, in -mode all
+		// and as decoded from a split-mode worker's claim-plane record.
+		{"platform budget (all mode)", &fakeSessionManager{startErr: wrapped(session.ErrPlatformBudgetExhausted)}, connect.CodeResourceExhausted, "platform_budget_exhausted"},
+		{"platform budget (split mode)", &fakeSessionManager{startErr: wrapped(decodedStartFailure(session.ErrPlatformBudgetExhausted))}, connect.CodeResourceExhausted, "platform_budget_exhausted"},
 		{"session limit", &fakeSessionManager{startErr: session.ErrSessionLimit}, connect.CodeResourceExhausted, "session_limit"},
 		{"shutting down", &fakeSessionManager{startErr: session.ErrManagerClosed}, connect.CodeUnavailable, "shutting_down"},
 		{"worker pending", &fakeSessionManager{startErr: session.ErrIntentPending}, connect.CodeUnavailable, "worker_pending"},
@@ -980,6 +984,16 @@ func TestSessionStartStopRefusalsCarryReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+// decodedStartFailure is err as a split-mode requester sees it: encoded into
+// the claim plane by the worker, decoded back by IntentControl.
+func decodedStartFailure(err error) error {
+	got, ok := session.DecodeStartFailure(session.EncodeStartFailure(err))
+	if !ok {
+		panic("start failure did not round-trip: " + err.Error())
+	}
+	return got
 }
 
 // TestSessionStartAllowanceExhausted is ADR-0055 gate (b) on Start: the same
