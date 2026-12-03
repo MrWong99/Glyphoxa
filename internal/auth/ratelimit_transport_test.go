@@ -466,3 +466,43 @@ func TestRecordDenial_BudgetIsPerActor(t *testing.T) {
 		t.Errorf("second audited denial is by %v, want user B %v", id, b.ID)
 	}
 }
+
+// The streaming wrap refuses a spent bucket exactly like the unary one:
+// ResourceExhausted, the rate_limited reason, and a Retry-After. PlanningExchange
+// (paid) is the stream on this path.
+func TestStreamingHandler_RateLimited(t *testing.T) {
+	t.Parallel()
+	cfg := roomy()
+	cfg.Actor[limits.ClassPaid] = limits.Rate{PerMinute: 1, Burst: 1}
+	stack := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: operator()}}, fakeTenant{id: uuid.New()}).
+		WithLimits(limits.New(cfg, newRLClock().Now), cfg, auth.EdgeConfig{}).Stack()
+	mux := http.NewServeMux()
+	mux.Handle(managementv1connect.NewChatServiceHandler(&streamProbe{}, stack.HandlerOptions()...))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := managementv1connect.NewChatServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
+	open := func() error {
+		stream, err := client.PlanningExchange(context.Background(), exchangeReq(true, true))
+		if err == nil {
+			err = drainStream(stream)
+		}
+		return err
+	}
+	if err := open(); err != nil {
+		t.Fatalf("first stream: %v", err)
+	}
+	err := open()
+	if connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("second stream = %v, want resource_exhausted", err)
+	}
+	var ce *connect.Error
+	if !errors.As(err, &ce) {
+		t.Fatalf("not a connect error: %v", err)
+	}
+	if got := ce.Meta().Get("Glyphoxa-Error-Reason"); got != "rate_limited" {
+		t.Errorf("reason = %q, want rate_limited", got)
+	}
+	if secs, convErr := strconv.Atoi(ce.Meta().Get("Retry-After")); convErr != nil || secs < 55 || secs > 60 {
+		t.Errorf("Retry-After = %q, want the bucket's refill wait (~60 seconds)", ce.Meta().Get("Retry-After"))
+	}
+}
