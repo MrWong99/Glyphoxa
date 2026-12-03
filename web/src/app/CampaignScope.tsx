@@ -75,7 +75,11 @@ function ScopeGate({ campaignId, children }: { campaignId: string; children: Rea
 
   if (probe.isPending) return <div className="gx-auth-boot" aria-busy="true" aria-label={t("common.loading")} />;
 
-  const refused = !probe.data && probe.isError ? unavailable(probe.error) : null;
+  // A refusal about the campaign counts even with an earlier answer still in
+  // the cache: archived or deleted from another tab or device, the campaign is
+  // gone from under this tab, and its shell must not stay up. (A network blip
+  // is no such refusal — unavailable() says null — and leaves the shell alone.)
+  const refused = probe.isError ? unavailable(probe.error) : null;
   if (refused) {
     return (
       <WorkspaceNotice

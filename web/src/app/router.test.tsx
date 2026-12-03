@@ -559,6 +559,24 @@ describe("campaign scope routes (#692)", () => {
     expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
   });
 
+  it("says a malformed campaign id is unavailable", async () => {
+    renderAt("/c/not a uuid/campaign/overview");
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+  });
+
+  it("takes the shell down when the open campaign is archived elsewhere (another tab, another device)", async () => {
+    const access: Access = { archived: new Set() };
+    renderAt("/c/c2/campaign/knowledge", access);
+    await screen.findByRole("navigation", { name: "Main navigation" });
+
+    access.archived?.add("c2");
+    await act(() => lastQueryClient.invalidateQueries());
+    expect(await screen.findByRole("heading", { name: "This campaign isn't available" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/archived/i);
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+  });
+
   it("remounts the shell on another campaign: nothing a tab holds crosses over, even with that campaign cached", async () => {
     const router = renderAt("/c/c2/campaigns");
     await screen.findByRole("heading", { level: 1, name: "Campaigns" });
