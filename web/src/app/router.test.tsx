@@ -65,6 +65,10 @@ type Access = {
   invitationTokens?: string[];
   scopes?: string[];
   noCampaign?: boolean;
+  /** The GM's default (the unscoped answer); c1 when unset. Read per call, so a test can move it. */
+  defaultCampaign?: "c1" | "c2";
+  /** Campaigns archived since the test began (read per call). */
+  archived?: Set<string>;
 };
 
 const campaigns = {
@@ -72,18 +76,20 @@ const campaigns = {
   c2: create(CampaignSchema, { id: "c2", name: "Tides over Saltmarsh", system: "5e", language: "en" }),
 };
 
-function scoped(campaignId: string, noCampaign?: boolean) {
+function scoped(campaignId: string, access: Access = {}) {
   if (campaignId === "") {
-    if (noCampaign) throw new ConnectError("no active campaign", Code.NotFound);
-    return campaigns.c1;
+    if (access.noCampaign) throw new ConnectError("no active campaign", Code.NotFound);
+    return campaigns[access.defaultCampaign ?? "c1"];
   }
-  if (campaignId === "c-archived") {
+  if (campaignId === "c-archived" || access.archived?.has(campaignId)) {
     throw new ConnectError(
       "campaign is archived",
       Code.FailedPrecondition,
       new Headers({ "Glyphoxa-Error-Reason": "campaign_archived" }),
     );
   }
+  // The server parses the id as a UUID first (internal/rpc campaign scope).
+  if (campaignId === "not a uuid") throw new ConnectError("invalid campaign_id", Code.InvalidArgument);
   const c = campaigns[campaignId as keyof typeof campaigns];
   if (!c) throw new ConnectError("campaign not found", Code.NotFound);
   return c;
@@ -123,13 +129,13 @@ function testTransport(access: Access = {}) {
     service(SessionService, { getSession: () => create(GetSessionResponseSchema, { active: false }) });
     service(CampaignService, {
       getActiveCampaign: (req) =>
-        create(GetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId, access.noCampaign) }),
+        create(GetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId, access) }),
       listCampaigns: () =>
         create(ListCampaignsResponseSchema, { campaigns: access.noCampaign ? [] : [campaign, campaigns.c2] }),
       listKnowledgeProposals: () => create(ListKnowledgeProposalsResponseSchema, { proposals: [] }),
       getCampaignRoster: (req) =>
         create(GetCampaignRosterResponseSchema, {
-          campaign: scoped(req.campaignId, access.noCampaign),
+          campaign: scoped(req.campaignId, access),
           roster: [
             create(AgentSchema, { id: "butler-1", campaignId: "c1", role: "butler", name: "Glyphoxa", addressOnly: true }),
             create(AgentSchema, { id: "npc-1", campaignId: "c1", role: "character", name: "Bart", persona: "Grumbles." }),
@@ -146,13 +152,17 @@ function testTransport(access: Access = {}) {
   });
 }
 
+// The query client of the last renderAt, for a test that refetches.
+let lastQueryClient = makeQueryClient();
+
 function renderAt(path: string, access: Access = {}) {
   const router = createRouter({
     routeTree,
     history: createMemoryHistory({ initialEntries: [path] }),
   });
+  lastQueryClient = makeQueryClient();
   render(
-    <Providers transport={testTransport(access)} queryClient={makeQueryClient()}>
+    <Providers transport={testTransport(access)} queryClient={lastQueryClient}>
       <RouterProvider router={router} />
     </Providers>,
   );
@@ -487,6 +497,24 @@ describe("campaign scope routes (#692)", () => {
       expect((screen.getByLabelText("Personality & backstory") as HTMLTextAreaElement).value).toBe("Grumbles."),
     );
     expect(router.history.length).toBe(1);
+  });
+
+  it("forwards on the CURRENT default, not the one cached at sign-in (the default moved since)", async () => {
+    const access: Access = {};
+    const router = renderAt("/t/default", access);
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"));
+    await screen.findByRole("navigation", { name: "Main navigation" });
+    // Another tab, or Discord, makes c2 the default; this tab then follows an
+    // in-app link back to the entry ("Open my table", the not-found home).
+    access.defaultCampaign = "c2";
+    await act(() => router.navigate({ to: "/t/default" } as never));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/campaign/overview"));
+  });
+
+  it("keeps the hash on the forward", async () => {
+    const router = renderAt("/t/default/campaign/overview#recent");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"));
+    expect(router.state.location.hash).toBe("recent");
   });
 
   it("forwards any old tenant slug and screen (/t/acme/session)", async () => {

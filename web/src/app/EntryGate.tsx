@@ -43,9 +43,17 @@ export function EntryGate({
   const guestCampaign = user.guest?.campaignId;
   // retry:false like every other observer of this entry: "no campaign yet"
   // (CodeNotFound) is an answer, not a failure to back off from.
-  const activeQ = useQuery(CampaignService.method.getActiveCampaign, {}, { retry: false, enabled: !guestCampaign });
-  const target = guestCampaign ?? activeQ.data?.campaign?.id;
-  const noCampaign = !target && activeQ.isError && isNotFound(activeQ.error);
+  // Refetched on every mount, and only an answer fetched SINCE this gate
+  // mounted is followed: the cached one can be the default as it was at
+  // sign-in, before a switch, another tab or Discord moved it.
+  const activeQ = useQuery(
+    CampaignService.method.getActiveCampaign,
+    {},
+    { retry: false, enabled: !guestCampaign, refetchOnMount: "always" },
+  );
+  const fresh = activeQ.isFetchedAfterMount;
+  const target = guestCampaign ?? (fresh ? activeQ.data?.campaign?.id : undefined);
+  const noCampaign = !target && fresh && activeQ.isError && isNotFound(activeQ.error);
   const canonical = noCampaign && tenantSlug !== OWN_WORKSPACE_SLUG;
   const rest = restOf(location);
 
@@ -58,9 +66,9 @@ export function EntryGate({
   // this entry, and a refetch of an answer without data reads as pending again
   // — which must not take the shell down under them.
   const answered = useRef(false);
-  if (activeQ.isError || activeQ.isSuccess) answered.current = true;
+  if (fresh && (activeQ.isError || activeQ.isSuccess)) answered.current = true;
 
-  if (target || canonical || (!guestCampaign && activeQ.isPending && !answered.current)) {
+  if (target || canonical || (!guestCampaign && !answered.current)) {
     return <div className="gx-auth-boot" aria-busy="true" aria-label={t("common.loading")} />;
   }
   return children;
