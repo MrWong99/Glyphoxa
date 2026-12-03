@@ -10,9 +10,32 @@ import (
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
+	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
+
+// TestGetActiveCampaign_CSRFExemptRead (#752): GetActiveCampaign is a
+// NO_SIDE_EFFECTS read, so with the CSRF interceptor mounted and no
+// double-submit token it still reaches the handler, while the sibling
+// SetActiveCampaign mutation is refused PermissionDenied.
+func TestGetActiveCampaign_CSRFExemptRead(t *testing.T) {
+	t.Parallel()
+	store := newFakeManagementStore()
+	store.campaign = storage.Campaign{ID: uuid.New(), Name: "Lost Mine"}
+	client := campaignClientServe(t, rpc.NewCampaignServerWith(rpc.CampaignStores{Active: store, Campaigns: store}),
+		connect.WithInterceptors(auth.NewCSRFInterceptor()),
+	)
+	ctx := context.Background()
+
+	if _, err := client.GetActiveCampaign(ctx, connect.NewRequest(&managementv1.GetActiveCampaignRequest{})); err != nil {
+		t.Errorf("GetActiveCampaign without a CSRF token = %v, want the campaign (CSRF-exempt read)", err)
+	}
+	_, err := client.SetActiveCampaign(ctx, connect.NewRequest(&managementv1.SetActiveCampaignRequest{CampaignId: store.campaign.ID.String()}))
+	if got := connect.CodeOf(err); got != connect.CodePermissionDenied {
+		t.Errorf("SetActiveCampaign code = %v, want PermissionDenied (CSRF-guarded mutation) — parity check", got)
+	}
+}
 
 // mgmtClient stands up the CampaignService handler over the management slice
 // (Active + Campaigns, one fakeManagementStore serves both, #445) with an
@@ -460,7 +483,7 @@ func TestSetActiveCampaignLiveFirstWins(t *testing.T) {
 }
 
 // TestGetActiveCampaign_WritesNothing pins that the RPC is a pure read (the
-// premise of the audit skip list, #752): resolving the most-recent fallback
+// premise of its NO_SIDE_EFFECTS marker, #752): resolving the most-recent fallback
 // (no durable selection yet) does not lazily persist it.
 func TestGetActiveCampaign_WritesNothing(t *testing.T) {
 	t.Parallel()
