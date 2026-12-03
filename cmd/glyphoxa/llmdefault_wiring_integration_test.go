@@ -63,7 +63,7 @@ func TestManagementMounts_DeploymentDefaultReachesTheRPCs(t *testing.T) {
 	// their own Tenant resolve as a workspace on an allowlist deployment
 	// (ADR-0065).
 	mounts := managementMounts(store, nil, nil, nil, log,
-		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{Dev: true}, "", nil,
+		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{Dev: true}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), wiringDefault(t))
 	mux := http.NewServeMux()
 	for _, m := range mounts {

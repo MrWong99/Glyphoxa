@@ -52,7 +52,7 @@ func TestManagementMounts_AccessSurface(t *testing.T) {
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist,
-		auth.PlatformAdmins{Allowlist: auth.ParseOperatorAllowlist("42")}, "", nil,
+		auth.PlatformAdmins{Allowlist: auth.ParseOperatorAllowlist("42")}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
 	mux := http.NewServeMux()
 	for _, m := range mounts {
