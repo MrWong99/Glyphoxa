@@ -635,3 +635,29 @@ func TestProvisionSignup_ConcurrentFoundingsRespectCap(t *testing.T) {
 		t.Fatalf("founded %d, paused %d; want 3 and 7", ok, paused)
 	}
 }
+
+// SignupStats reads the same counts the throttle checks, for the operator's
+// `glyphoxa billing signups`.
+func TestSignupStats(t *testing.T) {
+	st, pool := syncedStore(t)
+	ctx := context.Background()
+	if _, err := st.CreateTenant(ctx, "Old Table"); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE tenant SET created_at = now() - interval '25 hours'`); err != nil {
+		t.Fatalf("age tenant: %v", err)
+	}
+	for i, id := range []string{agedSnowflake(1), agedSnowflake(2), youngSnowflake(3)} {
+		if _, err := st.ProvisionSignup(ctx, throttled(id, youngGuards(i == 2))); err != nil {
+			t.Fatalf("founding %s: %v", id, err)
+		}
+	}
+	got, err := st.SignupStats(ctx, 720*time.Hour, "all-inclusive")
+	if err != nil {
+		t.Fatalf("SignupStats: %v", err)
+	}
+	want := storage.SignupStats{Tenants: 4, Foundings24h: 3, YoungFoundings24h: 1, TrialGrants24h: 2}
+	if got != want {
+		t.Fatalf("SignupStats = %+v, want %+v", got, want)
+	}
+}

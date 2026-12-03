@@ -200,6 +200,64 @@ func (s *Store) ProvisionSignup(ctx context.Context, p SignupParams) (SignupResu
 	return res, nil
 }
 
+// Signup Throttle counts (ADR-0069). Each window is the last 24 hours.
+const (
+	tenantsSQL     = `SELECT count(*) FROM tenant`
+	foundingsSQL   = `SELECT count(*) FROM tenant WHERE created_at > now() - interval '24 hours'`
+	trialGrantsSQL = `SELECT count(*) FROM tenant_subscription
+ WHERE plan_slug = $1 AND started_at > now() - interval '24 hours'`
+	// youngFoundingsSQL counts foundings by Young Accounts: an operator whose
+	// Discord snowflake says the account was created less than $1 seconds
+	// before the Tenant was, or whose id is no snowflake (unknown age). No
+	// column records youth, so the count reads it back from the id the same way
+	// auth.DiscordAccountCreatedAt does; numeric arithmetic keeps a 19-digit id
+	// clear of bigint overflow.
+	youngFoundingsSQL = `SELECT count(*) FROM tenant t JOIN users u ON u.id = t.operator_user_id
+ WHERE t.created_at > now() - interval '24 hours'
+   AND CASE WHEN u.discord_user_id ~ '^[0-9]{1,19}$'
+            THEN to_timestamp((floor(u.discord_user_id::numeric / 4194304) + 1420070400000) / 1000.0)
+                 > t.created_at - make_interval(secs => $1::double precision)
+            ELSE true END`
+)
+
+// SignupStats is what the Signup Throttle counts right now: total Tenants,
+// and the last 24 hours' foundings, Young Account foundings and Trial Grants.
+type SignupStats struct {
+	Tenants           int
+	Foundings24h      int
+	YoungFoundings24h int
+	TrialGrants24h    int
+}
+
+// SignupStats reads the Signup Throttle's counts (ADR-0069) for the operator,
+// with youngerThan as the trial age floor and trialPlanSlug as the signup
+// Plan whose new subscriptions are Trial Grants.
+func (s *Store) SignupStats(ctx context.Context, youngerThan time.Duration, trialPlanSlug string) (SignupStats, error) {
+	var st SignupStats
+	var err error
+	if st.Tenants, err = s.count(ctx, tenantsSQL); err != nil {
+		return SignupStats{}, err
+	}
+	if st.Foundings24h, err = s.count(ctx, foundingsSQL); err != nil {
+		return SignupStats{}, err
+	}
+	if st.YoungFoundings24h, err = s.count(ctx, youngFoundingsSQL, youngerThan.Seconds()); err != nil {
+		return SignupStats{}, err
+	}
+	if st.TrialGrants24h, err = s.count(ctx, trialGrantsSQL, trialPlanSlug); err != nil {
+		return SignupStats{}, err
+	}
+	return st, nil
+}
+
+func (s *Store) count(ctx context.Context, sql string, args ...any) (int, error) {
+	var n int
+	if err := s.db.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("storage: signup throttle count: %w", err)
+	}
+	return n, nil
+}
+
 // isTrialPlan reports whether binding slug is a Trial Grant: the Plan runs on
 // Platform Keys. Only such a founding can be moved to the fallback; a BYOK
 // signup Plan costs the deployment nothing and is never downgraded. An unknown
@@ -220,65 +278,49 @@ func (s *Store) isTrialPlan(ctx context.Context, slug string) (bool, error) {
 // founding, so concurrent signups cannot all pass the same count (ADR-0069).
 const signupThrottleLock = 685001
 
-// youngFoundingsSQL counts the last 24 hours' foundings by Young Accounts: an
-// operator whose Discord snowflake says the account was created less than $1
-// seconds before the Tenant was, or whose id is no snowflake (unknown age). No
-// column records youth, so the count reads it back from the id the same way
-// auth.DiscordAccountCreatedAt does; numeric arithmetic keeps a 19-digit id
-// clear of bigint overflow.
-const youngFoundingsSQL = `SELECT count(*) FROM tenant t JOIN users u ON u.id = t.operator_user_id
- WHERE t.created_at > now() - interval '24 hours'
-   AND CASE WHEN u.discord_user_id ~ '^[0-9]{1,19}$'
-            THEN to_timestamp((floor(u.discord_user_id::numeric / 4194304) + 1420070400000) / 1000.0)
-                 > t.created_at - make_interval(secs => $1::double precision)
-            ELSE true END`
-
 // checkSignupGuards runs the Signup Throttle for one founding inside the
 // signup transaction and returns the Plan slug to bind: the signup Plan, or
-// the fallback. It refuses with a *SignupsPausedError.
+// the fallback. It refuses with a *SignupsPausedError. Order matters: the
+// Young Account budget is checked before the general one, so throwaway
+// accounts exhaust only their own.
 func (s *Store) checkSignupGuards(ctx context.Context, g SignupGuards, planSlug string) (string, error) {
 	if _, err := s.db.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, signupThrottleLock); err != nil {
 		return "", fmt.Errorf("storage: signup throttle lock: %w", err)
 	}
-	if g.MaxTenants > 0 {
-		var n int
-		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM tenant`).Scan(&n); err != nil {
-			return "", fmt.Errorf("storage: count tenants: %w", err)
+	type bound struct {
+		on     bool
+		max    int
+		reason string
+		sql    string
+		args   []any
+	}
+	for _, b := range []bound{
+		{g.MaxTenants > 0, g.MaxTenants, SignupsPausedMaxTenants, tenantsSQL, nil},
+		{g.Young && g.MaxYoungFoundingsPerDay > 0, g.MaxYoungFoundingsPerDay, SignupsPausedYoungPerDay,
+			youngFoundingsSQL, []any{g.YoungerThan.Seconds()}},
+		{g.MaxFoundingsPerDay > 0, g.MaxFoundingsPerDay, SignupsPausedPerDay, foundingsSQL, nil},
+	} {
+		if !b.on {
+			continue
 		}
-		if n >= g.MaxTenants {
-			return "", &SignupsPausedError{Reason: SignupsPausedMaxTenants}
+		n, err := s.count(ctx, b.sql, b.args...)
+		if err != nil {
+			return "", err
+		}
+		if n >= b.max {
+			return "", &SignupsPausedError{Reason: b.reason}
 		}
 	}
-	if g.Young && g.MaxYoungFoundingsPerDay > 0 {
-		var n int
-		if err := s.db.QueryRow(ctx, youngFoundingsSQL, g.YoungerThan.Seconds()).Scan(&n); err != nil {
-			return "", fmt.Errorf("storage: count young foundings: %w", err)
-		}
-		if n >= g.MaxYoungFoundingsPerDay {
-			return "", &SignupsPausedError{Reason: SignupsPausedYoungPerDay}
-		}
-	}
-	if g.MaxFoundingsPerDay > 0 {
-		var n int
-		if err := s.db.QueryRow(ctx,
-			`SELECT count(*) FROM tenant WHERE created_at > now() - interval '24 hours'`).Scan(&n); err != nil {
-			return "", fmt.Errorf("storage: count foundings: %w", err)
-		}
-		if n >= g.MaxFoundingsPerDay {
-			return "", &SignupsPausedError{Reason: SignupsPausedPerDay}
-		}
-	}
+
 	trial, err := s.isTrialPlan(ctx, planSlug)
 	if err != nil || !trial {
 		return planSlug, err
 	}
 	deny := g.Young
 	if !deny && g.MaxTrialGrantsPerDay > 0 {
-		var n int
-		if err := s.db.QueryRow(ctx,
-			`SELECT count(*) FROM tenant_subscription
-			  WHERE plan_slug = $1 AND started_at > now() - interval '24 hours'`, planSlug).Scan(&n); err != nil {
-			return "", fmt.Errorf("storage: count trial grants: %w", err)
+		n, err := s.count(ctx, trialGrantsSQL, planSlug)
+		if err != nil {
+			return "", err
 		}
 		deny = n >= g.MaxTrialGrantsPerDay
 	}
