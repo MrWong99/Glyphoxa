@@ -26,7 +26,7 @@ const (
 // signupPolicyFromEnv reads the Signup Throttle (ADR-0069). An explicit 0
 // disables a bound; a blank, unparsable or negative value keeps the default.
 // The fallback Plan has no default: the chart and install.sh set the BYOK
-// launch Plan. TrialGuarded is filled by [signupThrottlePreflight].
+// launch Plan; [signupThrottlePreflight] checks it.
 func signupPolicyFromEnv(getenv func(string) string) auth.SignupPolicy {
 	return auth.SignupPolicy{
 		MaxTenants:         envCeiling(getenv, "GLYPHOXA_MAX_TENANTS", defaultMaxTenants),
@@ -49,45 +49,71 @@ func envDurationOrZero(getenv func(string) string, key string, def time.Duration
 }
 
 // signupThrottlePreflight is the `open`-mode boot gate on the Signup
-// Throttle's fallback Plan (ADR-0069), run after [signupPlanPreflight]. A set
+// Throttle's fallback Plan (ADR-0069), run after [signupPlanPreflight].
+//
+// Behind a signup Plan on Platform Keys (a trial), a set
 // GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG must name a live BYOK Plan, else the boot
 // refuses: a founding moved to it must cost the deployment nothing, and a bad
-// slug would fail every downgraded signup after OAuth. It marks the policy
-// trial-guarded when the signup Plan runs on Platform Keys; such a deployment
-// without a fallback refuses every founding that may not have a trial, which
-// is allowed but warned about.
+// slug would fail every downgraded signup after OAuth. No fallback there is
+// allowed but warned about: such signups are refused instead.
+//
+// Behind a BYOK signup Plan nothing is ever downgraded, so a bad fallback —
+// typically the chart's default carried into an upgrade whose catalog lacks
+// it — is warned about and dropped instead of refusing the boot. Dropping it
+// means a later plans-sync that turns the signup Plan into a trial refuses
+// over-budget signups audibly rather than binding them to a missing Plan.
 func signupThrottlePreflight(ctx context.Context, plans signupPlanGetter, signupSlug string, pol *auth.SignupPolicy, log *slog.Logger) error {
 	signup, err := plans.GetPlanBySlug(ctx, strings.TrimSpace(signupSlug))
 	if err != nil {
 		return fmt.Errorf("web: signup-throttle preflight: signup plan %q: %w", signupSlug, err)
 	}
-	pol.TrialGuarded = signup.KeySource == "platform"
+	trial := signup.KeySource == "platform"
 
 	if pol.FallbackPlanSlug == "" {
-		if pol.TrialGuarded {
+		if trial {
 			log.Warn("signup plan runs on Platform Keys but GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG is unset: "+
 				"Young Accounts and signups past the daily Trial Grant budget will be refused, not moved to BYOK (ADR-0069)",
 				"signup_plan", signup.Slug)
 		}
 		return nil
 	}
-	fb, err := plans.GetPlanBySlug(ctx, pol.FallbackPlanSlug)
-	if errors.Is(err, storage.ErrNotFound) {
-		return fmt.Errorf("open admission mode refuses to boot (ADR-0069): GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG "+
-			"%q matches no synced plan — run `glyphoxa billing plans-sync` with a catalog containing it", pol.FallbackPlanSlug)
-	}
+	bad, err := fallbackPlanProblem(ctx, plans, pol.FallbackPlanSlug)
 	if err != nil {
 		return fmt.Errorf("web: signup-throttle preflight: %w", err)
 	}
+	if bad == "" {
+		return nil
+	}
+	if trial {
+		return fmt.Errorf("open admission mode refuses to boot (ADR-0069): %s", bad)
+	}
+	log.Warn("ignoring the Signup Throttle fallback plan: "+bad+
+		" (the BYOK signup plan never needs one; ADR-0069)", "signup_plan", signup.Slug)
+	pol.FallbackPlanSlug = ""
+	return nil
+}
+
+// fallbackPlanProblem says what is wrong with slug as the Signup Throttle's
+// fallback Plan, or "" when it is a synced, live BYOK Plan. err is a store
+// failure.
+func fallbackPlanProblem(ctx context.Context, plans signupPlanGetter, slug string) (string, error) {
+	fb, err := plans.GetPlanBySlug(ctx, slug)
+	if errors.Is(err, storage.ErrNotFound) {
+		return fmt.Sprintf("GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG %q matches no synced plan — "+
+			"run `glyphoxa billing plans-sync` with a catalog containing it", slug), nil
+	}
+	if err != nil {
+		return "", err
+	}
 	if fb.Archived {
-		return fmt.Errorf("open admission mode refuses to boot (ADR-0069): fallback plan %q is archived — "+
-			"revive it or point GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG at a live BYOK plan", fb.Slug)
+		return fmt.Sprintf("fallback plan %q is archived — "+
+			"revive it or point GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG at a live BYOK plan", fb.Slug), nil
 	}
 	if fb.KeySource != "byok" {
-		return fmt.Errorf("open admission mode refuses to boot (ADR-0069): fallback plan %q has key_source %q — "+
-			"GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG must name a byok plan", fb.Slug, fb.KeySource)
+		return fmt.Sprintf("fallback plan %q has key_source %q — "+
+			"GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG must name a byok plan", fb.Slug, fb.KeySource), nil
 	}
-	return nil
+	return "", nil
 }
 
 // managementMounts finds the Signup Throttle counters by asserting the

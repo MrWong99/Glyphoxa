@@ -112,7 +112,8 @@ type SignupPolicy struct {
 	// (GLYPHOXA_YOUNG_SIGNUPS_PER_DAY).
 	YoungPerDay int
 	// TrialGrantsPerDay bounds Trial Grants in 24 hours
-	// (GLYPHOXA_TRIAL_GRANTS_PER_DAY). Applies only when TrialGuarded.
+	// (GLYPHOXA_TRIAL_GRANTS_PER_DAY). Storage counts it only when the signup
+	// Plan runs on Platform Keys, read live per founding.
 	TrialGrantsPerDay int
 	// TrialMinAccountAge is the trial age floor; a younger Discord account, or
 	// one of unknown age, is a Young Account (GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE).
@@ -120,9 +121,6 @@ type SignupPolicy struct {
 	// FallbackPlanSlug is the BYOK Plan a founding that gets no trial is bound
 	// to (GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG).
 	FallbackPlanSlug string
-	// TrialGuarded says the signup Plan runs on Platform Keys, so a signup on
-	// it is a Trial Grant the daily budget counts.
-	TrialGuarded bool
 }
 
 // guards is the Signup Throttle for one founding by the Discord account id,
@@ -130,18 +128,15 @@ type SignupPolicy struct {
 // by its snowflake.
 func (p SignupPolicy) guards(discordID string, now time.Time) *storage.SignupGuards {
 	created, known := DiscordAccountCreatedAt(discordID)
-	g := &storage.SignupGuards{
+	return &storage.SignupGuards{
 		MaxTenants:              p.MaxTenants,
 		MaxFoundingsPerDay:      p.PerDay,
 		MaxYoungFoundingsPerDay: p.YoungPerDay,
 		YoungerThan:             p.TrialMinAccountAge,
 		Young:                   !known || now.Sub(created) < p.TrialMinAccountAge,
+		MaxTrialGrantsPerDay:    p.TrialGrantsPerDay,
 		FallbackPlanSlug:        p.FallbackPlanSlug,
 	}
-	if p.TrialGuarded {
-		g.MaxTrialGrantsPerDay = p.TrialGrantsPerDay
-	}
-	return g
 }
 
 // open reports whether this policy actually admits strangers: open mode with a

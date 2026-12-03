@@ -599,7 +599,7 @@ func throttledAdmission(sp *fakeSignup) auth.Admission {
 		Signup:         sp,
 		Signups: auth.SignupPolicy{
 			MaxTenants: 150, PerDay: 25, YoungPerDay: 5, TrialGrantsPerDay: 10,
-			TrialMinAccountAge: 720 * time.Hour, FallbackPlanSlug: "byok-free", TrialGuarded: true,
+			TrialMinAccountAge: 720 * time.Hour, FallbackPlanSlug: "byok-free",
 		},
 	}
 }
@@ -654,15 +654,16 @@ func TestCallback_YoungAccountGetsFallbackPlan(t *testing.T) {
 	}
 }
 
-// A BYOK signup Plan is no trial: the trial budget is not passed on.
-func TestCallback_UnguardedTrialPassesNoTrialBudget(t *testing.T) {
+// The trial budget is always passed on: storage reads the signup Plan's
+// key_source live per founding, so a plans-sync that turns it into a trial
+// without a restart is still budgeted (a BYOK Plan makes the budget a no-op).
+func TestCallback_TrialBudgetAlwaysPassedOn(t *testing.T) {
 	t.Parallel()
 	sp := &fakeSignup{created: true}
 	adm := throttledAdmission(sp)
-	adm.Signups.TrialGuarded = false
 	throttledCallback(t, adm, auth.DiscordUser{ID: snowflakeAged(400 * 24 * time.Hour), Username: "rin"}, &recordingSink{}, &fakeSignupMetrics{})
-	if sp.got.Guards == nil || sp.got.Guards.MaxTrialGrantsPerDay != 0 || sp.got.Guards.MaxTenants != 150 {
-		t.Fatalf("guards = %+v, want the founding bounds without a trial budget", sp.got.Guards)
+	if sp.got.Guards == nil || sp.got.Guards.MaxTrialGrantsPerDay != 10 || sp.got.Guards.MaxTenants != 150 {
+		t.Fatalf("guards = %+v, want the founding bounds with the trial budget", sp.got.Guards)
 	}
 }
 

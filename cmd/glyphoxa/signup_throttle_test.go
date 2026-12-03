@@ -45,9 +45,11 @@ func TestSignupPolicyFromEnv(t *testing.T) {
 }
 
 // TestSignupThrottlePreflight pins the open-mode boot gate on the fallback
-// Plan: a set fallback must be a live BYOK Plan, else the boot refuses; a
-// platform signup Plan marks the throttle trial-guarded, and without a
-// fallback that is only a warning (those signups will be refused).
+// Plan: behind a platform-keyed signup Plan a set fallback must be a live BYOK
+// Plan, else the boot refuses; without a fallback that is only a warning
+// (those signups will be refused). Behind a BYOK signup Plan the fallback is
+// never used, so a bad one is only warned about and dropped — an upgrade that
+// carries the chart's default never refuses the boot over it.
 func TestSignupThrottlePreflight(t *testing.T) {
 	ctx := context.Background()
 	plans := &fakePlanGetter{plans: map[string]storage.Plan{
@@ -64,11 +66,17 @@ func TestSignupThrottlePreflight(t *testing.T) {
 		return p, buf.String(), err
 	}
 
-	if p, _, err := run("trial", "byok-free"); err != nil || !p.TrialGuarded {
-		t.Fatalf("platform signup + BYOK fallback = %+v, %v; want trial-guarded, nil", p, err)
+	if p, _, err := run("trial", "byok-free"); err != nil || p.FallbackPlanSlug != "byok-free" {
+		t.Fatalf("platform signup + BYOK fallback = %+v, %v; want the fallback kept, nil", p, err)
 	}
-	if p, _, err := run("byok-free", ""); err != nil || p.TrialGuarded {
-		t.Fatalf("BYOK signup, no fallback = %+v, %v; want unguarded, nil", p, err)
+	if _, logs, err := run("byok-free", ""); err != nil || strings.Contains(logs, "WARN") {
+		t.Fatalf("BYOK signup, no fallback = %v, logs %q; want nil and no warning", err, logs)
+	}
+	for _, fallback := range []string{"nope", "old-byok", "also-trial"} {
+		p, logs, err := run("byok-free", fallback)
+		if err != nil || p.FallbackPlanSlug != "" || !strings.Contains(logs, "WARN") {
+			t.Errorf("BYOK signup, fallback %q = %+v, %v, logs %q; want nil, the fallback dropped and a WARN", fallback, p, err, logs)
+		}
 	}
 	if _, logs, err := run("trial", ""); err != nil || !strings.Contains(logs, "WARN") ||
 		!strings.Contains(logs, "GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG") {
