@@ -297,7 +297,15 @@ func (s *Store) RevokeCampaignInvitation(ctx context.Context, campaignID, id uui
 type CampaignRedemption struct {
 	User          UpsertUserParams
 	AUPAcceptedAt time.Time
+	// MaxGuests is the host Tenant's max_guests Plan Limit (ADR-0069): a
+	// redemption that would add a guest past it is refused with
+	// [ErrGuestLimit]. 0 is unlimited.
+	MaxGuests int
 }
+
+// ErrGuestLimit refuses a redemption that would take the host Tenant past its
+// max_guests Plan Limit (ADR-0069). Nothing is written.
+var ErrGuestLimit = errors.New("storage: the campaign's tenant has reached its guest limit")
 
 // CampaignRedeemed is what a redemption produced.
 type CampaignRedeemed struct {
@@ -380,12 +388,13 @@ func (s *Store) RedeemCampaignInvitation(ctx context.Context, token string, p Ca
 			operator     uuid.NullUUID
 			archived     *time.Time
 			hostStanding bool
+			hostTenant   uuid.UUID
 		)
 		needGrant, admins, recorded := tx.accessArgs()
 		err = tx.db.QueryRow(ctx,
-			`SELECT t.operator_user_id, c.archived_at, `+hostStandingClause("t", 2)+`
+			`SELECT t.operator_user_id, c.archived_at, `+hostStandingClause("t", 2)+`, t.id
 			   FROM campaign c JOIN tenant t ON t.id = c.tenant_id
-			  WHERE c.id = $1`, campaignID, needGrant, admins, recorded).Scan(&operator, &archived, &hostStanding)
+			  WHERE c.id = $1`, campaignID, needGrant, admins, recorded).Scan(&operator, &archived, &hostStanding, &hostTenant)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (archived != nil || !hostStanding)) {
 			return ErrInvitationInvalid
 		}
@@ -426,6 +435,11 @@ func (s *Store) RedeemCampaignInvitation(ctx context.Context, token string, p Ca
 		}
 		if !isGuest && !admits {
 			return ErrInvitationInvalid
+		}
+		if !isGuest && p.MaxGuests > 0 {
+			if err := tx.checkGuestLimit(ctx, hostTenant, p.MaxGuests); err != nil {
+				return err
+			}
 		}
 
 		u, err := tx.UpsertUser(ctx, p.User)
@@ -813,4 +827,24 @@ func (s *Store) PrivateNodeIDs(ctx context.Context, campaignID uuid.UUID) (map[u
 		return nil, fmt.Errorf("storage: private node ids of %s: %w", campaignID, err)
 	}
 	return out, nil
+}
+
+// checkGuestLimit refuses with [ErrGuestLimit] when the Tenant already holds
+// maxGuests Campaign Guests (ADR-0069). The Tenant row lock serialises
+// concurrent redemptions of one Tenant's links, so two cannot both take the
+// last place.
+func (s *Store) checkGuestLimit(ctx context.Context, tenantID uuid.UUID, maxGuests int) error {
+	if _, err := s.db.Exec(ctx, `SELECT 1 FROM tenant WHERE id = $1 FOR NO KEY UPDATE`, tenantID); err != nil {
+		return fmt.Errorf("storage: redeem campaign invitation: lock tenant: %w", err)
+	}
+	var n int
+	if err := s.db.QueryRow(ctx,
+		`SELECT count(*) FROM campaign_guest g JOIN campaign c ON c.id = g.campaign_id
+		  WHERE c.tenant_id = $1`, tenantID).Scan(&n); err != nil {
+		return fmt.Errorf("storage: redeem campaign invitation: count guests: %w", err)
+	}
+	if n >= maxGuests {
+		return ErrGuestLimit
+	}
+	return nil
 }
