@@ -12,6 +12,7 @@ import {
   SetActiveCampaignResponseSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
+import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
 import { useDirtyGuard } from "@/components/ui/useDirtyGuard";
 import { makeQueryClient } from "@/lib/queryClient";
 import {
@@ -84,14 +85,22 @@ function Probe({ onSwitched }: { onSwitched?: (r: { deferred: boolean }) => void
   );
 }
 
+// The tab is on campaign a's World wiki; `moves` records where the switch
+// takes it (#692: a switch is a navigation to the other campaign's URL).
 function mount(opts: Parameters<typeof backend>[0] = {}, onSwitched?: (r: { deferred: boolean }) => void) {
   const h = backend(opts);
+  const moves: ScreenLocation[] = [];
   render(
     <Providers transport={h.transport} queryClient={makeQueryClient()}>
-      <Probe onSwitched={onSwitched} />
+      <MemoryScreenNav
+        initial={{ campaignId: "a", screen: "campaign", view: "knowledge", search: { node: "n1" } }}
+        onNavigate={(next) => moves.push(next)}
+      >
+        <Probe onSwitched={onSwitched} />
+      </MemoryScreenNav>
     </Providers>,
   );
-  return h;
+  return { ...h, moves };
 }
 
 describe("useCampaignSwitch", () => {
@@ -111,6 +120,15 @@ describe("useCampaignSwitch", () => {
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Now working in Beta Tale");
     expect(vi.mocked(toast.info)).not.toHaveBeenCalled();
     expect(onSwitched).toHaveBeenCalledWith({ campaign: { id: "b", name: "Beta Tale" }, deferred: false });
+  });
+
+  it("opens the new campaign's URL after the write, on the same screen and view, without the old selection (#692)", async () => {
+    const { state, moves } = mount();
+    await waitFor(() => expect(screen.getByTestId("working-in")).toHaveTextContent("Alpha Quest"));
+    fireEvent.click(screen.getByRole("button", { name: "switch to beta" }));
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "b", screen: "campaign", view: "knowledge", search: {} }]));
+    // The default for Discord and the web landing is written too.
+    expect(state.switches).toEqual(["b"]);
   });
 
   it("asks before a switch would discard unsaved edits; Cancel changes nothing", async () => {
@@ -145,29 +163,23 @@ describe("useCampaignSwitch", () => {
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Now working in Beta Tale");
   });
 
-  it("says a live Voice Session defers the switch instead of claiming it happened", async () => {
+  it("switches the tab at once while a Voice Session is live elsewhere: the URL names the campaign, nothing is deferred (#692)", async () => {
     const onSwitched = vi.fn();
-    const { state } = mount({ liveOn: "a" }, onSwitched);
+    const { state, moves } = mount({ liveOn: "a" }, onSwitched);
     await waitFor(() => expect(screen.getByTestId("working-in")).toHaveTextContent("Alpha Quest"));
 
     fireEvent.click(screen.getByRole("button", { name: "switch to beta" }));
 
-    // The selection IS stored…
     await waitFor(() => expect(state.switches).toEqual(["b"]));
-    // …but the session's campaign still resolves, and the toast says so.
-    await waitFor(() =>
-      expect(vi.mocked(toast.info)).toHaveBeenCalledWith(
-        "A voice session is live — Beta Tale becomes the active campaign when it ends.",
-      ),
-    );
-    expect(vi.mocked(toast.success)).not.toHaveBeenCalled();
-    expect(screen.getByTestId("working-in")).toHaveTextContent("Alpha Quest");
-    expect(onSwitched).toHaveBeenCalledWith({ campaign: { id: "b", name: "Beta Tale" }, deferred: true });
+    await waitFor(() => expect(moves.map((m) => m.campaignId)).toEqual(["b"]));
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Now working in Beta Tale");
+    expect(vi.mocked(toast.info)).not.toHaveBeenCalled();
+    expect(onSwitched).toHaveBeenCalledWith({ campaign: { id: "b", name: "Beta Tale" }, deferred: false });
   });
 
   it("reports a refused switch and leaves the caches alone", async () => {
     const onSwitched = vi.fn();
-    const { state } = mount({ switchError: "selection store down" }, onSwitched);
+    const { state, moves } = mount({ switchError: "selection store down" }, onSwitched);
     await waitFor(() => expect(screen.getByTestId("working-in")).toHaveTextContent("Alpha Quest"));
     const readsBefore = state.rosterReads;
 
@@ -181,6 +193,7 @@ describe("useCampaignSwitch", () => {
     expect(vi.mocked(toast.success)).not.toHaveBeenCalled();
     expect(onSwitched).not.toHaveBeenCalled();
     expect(state.rosterReads).toBe(readsBefore);
+    expect(moves).toEqual([]);
     // The button is usable again for another try.
     expect(screen.getByRole("button", { name: "switch to beta" })).toBeEnabled();
   });

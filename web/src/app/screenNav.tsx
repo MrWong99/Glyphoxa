@@ -89,9 +89,10 @@ export type ScreenNav = {
    * Opens another campaign (#692). Without a screen it keeps the current
    * screen and view; with one it opens that screen's default (`campaign`: its
    * Overview). The search is always dropped: a selection names a row of ONE
-   * campaign (ADR-0063).
+   * campaign (ADR-0063). `discarded`: the GM already agreed to drop unsaved
+   * edits (useCampaignSwitch asked), so the route guard does not ask again.
    */
-  goCampaign: (campaignId: string, screen?: ScreenName) => void;
+  goCampaign: (campaignId: string, screen?: ScreenName, opts?: { discarded?: boolean }) => void;
   /**
    * Opens another Workspace (ADR-0065): a Campaign the user is a Campaign Guest
    * of, by its id, or — with null — their own. It is a navigation like the

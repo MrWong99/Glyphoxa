@@ -29,42 +29,52 @@ function isScreen(v: unknown): v is ScreenName {
 }
 
 type Search = ScreenSearch | ((prev: Record<string, unknown>) => ScreenSearch);
-type Go = (navigate: ReturnType<typeof useNavigate>, scope: ShellScope, search: Search, replace?: boolean) => void;
+type Go = (
+  navigate: ReturnType<typeof useNavigate>,
+  scope: ShellScope,
+  search: Search,
+  replace?: boolean,
+  ignoreBlocker?: boolean,
+) => void;
 
 // The two trees the shell lives in (app/shellPaths.tsx): a campaign's
 // /c/:campaignId/… and the entry tree /t/:tenantSlug/…. Each move is spelled
 // out per tree so the router keeps type-checking the paths.
 function goScreenIn(screen: string): Go {
-  return (navigate, scope, search, replace) =>
+  return (navigate, scope, search, replace, ignoreBlocker) =>
     void (scope.kind === "campaign"
       ? navigate({
           to: "/c/$campaignId/$screen",
           params: { campaignId: scope.campaignId, screen },
           search,
           replace,
+          ignoreBlocker,
         })
       : navigate({
           to: "/t/$tenantSlug/$screen",
           params: { tenantSlug: scope.tenantSlug, screen },
           search,
           replace,
+          ignoreBlocker,
         }));
 }
 
 function goViewIn(screen: string, view: string): Go {
-  return (navigate, scope, search, replace) =>
+  return (navigate, scope, search, replace, ignoreBlocker) =>
     void (scope.kind === "campaign"
       ? navigate({
           to: "/c/$campaignId/$screen/$view",
           params: { campaignId: scope.campaignId, screen, view },
           search,
           replace,
+          ignoreBlocker,
         })
       : navigate({
           to: "/t/$tenantSlug/$screen/$view",
           params: { tenantSlug: scope.tenantSlug, screen, view },
           search,
           replace,
+          ignoreBlocker,
         }));
 }
 
@@ -121,14 +131,15 @@ export function RouterScreenNav({ scope, children }: { scope: ShellScope; childr
         goCampaignView,
         // Another campaign, same place in it (#692) — but never the same
         // selection: an id in the search names a row of the campaign left.
-        goCampaign: (campaignId, next) => {
+        goCampaign: (campaignId, next, opts) => {
           const target: ShellScope = { kind: "campaign", campaignId };
           const to = next ?? screen ?? "campaign";
+          const force = opts?.discarded;
           if (to === "campaign") {
             const v = next === undefined && view ? view : DEFAULT_CAMPAIGN_VIEW;
-            goViewIn("campaign", v)(navigate, target, {});
+            goViewIn("campaign", v)(navigate, target, {}, false, force);
           } else {
-            goScreenIn(to)(navigate, target, {});
+            goScreenIn(to)(navigate, target, {}, false, force);
           }
         },
         // The index of the other Workspace: its route decides where that

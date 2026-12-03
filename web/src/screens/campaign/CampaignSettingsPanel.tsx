@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import { Archive, Download, Trash2 } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
-import { useScreenNav } from "@/app/screenNav";
 import { CampaignSettingsForm } from "@/components/CampaignSettingsForm";
 import { useCampaignLifecycle } from "@/components/useCampaignLifecycle";
 import { useCampaignSwitch } from "@/components/useCampaignSwitch";
@@ -42,7 +41,6 @@ import "./campaignSettings.css";
 //     resolves and, when it cannot be read, the reason and a way to try again.
 export function CampaignSettingsPanel() {
   const { t } = useI18n();
-  const nav = useScreenNav();
   // retry:false like every other observer of this shared cache entry (the
   // topbar switcher, the shell, Setup, Session), so retry behaviour does not
   // depend on which of them mounted first. It is the FULL campaign row —
@@ -65,16 +63,10 @@ export function CampaignSettingsPanel() {
     campaigns: listQ.data?.campaigns,
     // "Open" on "Duplicated as …": the copy is never the campaign this page is
     // about, so it is always a switch.
-    onOpen: (target) =>
-      campaignSwitch.switchTo(target, {
-        onSwitched: ({ deferred }) => {
-          if (!deferred) nav.goCampaignView("overview");
-        },
-      }),
-    // This page is about the Active Campaign. Once that is archived or deleted
-    // the page would silently turn into the NEXT campaign's settings; the
-    // Campaigns page is where the result (and the Undo) can be seen.
-    onActiveRemoved: () => nav.goScreen("campaigns"),
+    onOpen: (target) => campaignSwitch.switchTo(target, { screen: "campaign" }),
+    // Archiving or deleting this page's campaign moves the tab to the
+    // Campaigns page of the one that takes its place (the lifecycle does it,
+    // #692): that is where the result (and the Undo) can be seen.
   });
 
   const dataId = useId();

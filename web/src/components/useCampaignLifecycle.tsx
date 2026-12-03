@@ -16,6 +16,7 @@ import {
   useCampaignSwitch,
 } from "@/components/useCampaignSwitch";
 import { WorkingButton } from "@/components/WorkingButton";
+import { useScreenNav } from "@/app/screenNav";
 import { useI18n } from "@/i18n";
 import {
   invalidateActiveCampaignScopedQueries,
@@ -125,7 +126,11 @@ export function useCampaignLifecycle({
   onOpen,
   onActiveRemoved,
 }: {
-  /** The resolved Active Campaign's id. */
+  /**
+   * The campaign this tab is on (its Campaign Scope, #692; else the resolved
+   * Active Campaign). Archiving or deleting it moves the tab to the campaign
+   * that becomes active — or, with none left, to the own Workspace's entry.
+   */
   activeId: string | undefined;
   /**
    * False while the Active Campaign is still being read. Archive and Delete
@@ -137,7 +142,7 @@ export function useCampaignLifecycle({
   campaigns: readonly Campaign[] | undefined;
   /** Opens a campaign (switch, then its Overview): the action on "Duplicated as …". */
   onOpen: (campaign: Target) => void;
-  /** The Active Campaign was just archived or deleted from here. */
+  /** The tab's campaign was just archived or deleted from here (before the tab moves on). */
   onActiveRemoved?: () => void;
 }): CampaignLifecycle {
   const { t } = useI18n();
@@ -145,6 +150,7 @@ export function useCampaignLifecycle({
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const campaignSwitch = useCampaignSwitch();
+  const nav = useScreenNav();
 
   const { mutateAsync: archiveAsync } = useMutation(CampaignService.method.archiveCampaign);
   const { mutateAsync: unarchiveAsync } = useMutation(CampaignService.method.unarchiveCampaign);
@@ -178,11 +184,18 @@ export function useCampaignLifecycle({
 
   // After this tab archived or deleted the Active Campaign: select the campaign
   // the confirm named, or — when the list was not in hand — whatever resolves
-  // now. False when nothing is left to select.
-  const pinNext = async (removedId: string): Promise<boolean> => {
+  // now. Undefined when nothing is left to select.
+  const pinNext = async (removedId: string): Promise<{ id: string; name: string } | undefined> => {
     const next = campaigns ? nextActiveCampaign(campaigns, removedId) : undefined;
-    const pinned = await campaignSwitch.pinActive(next && { id: next.id, name: next.name });
-    return pinned !== undefined;
+    return campaignSwitch.pinActive(next && { id: next.id, name: next.name });
+  };
+
+  // The tab's campaign is gone from under its URL (#692): open the Campaigns
+  // page of the one that took its place, where the result (and the Undo) can
+  // be seen — or the own Workspace's entry when there is none.
+  const leaveRemoved = (next: { id: string } | undefined) => {
+    if (next) nav.goCampaign(next.id, "campaigns");
+    else nav.goWorkspace(null);
   };
 
   // The one refusal both Archive and Delete can get that is not a failure: the
@@ -237,9 +250,13 @@ export function useCampaignLifecycle({
     if (wasActive) noteLocalActiveCampaignChange();
     markBusy(campaign.id, true);
     let nothingResolves = false;
+    let next: { id: string } | undefined;
     try {
       await archiveAsync({ id: campaign.id });
-      if (wasActive) nothingResolves = !(await pinNext(campaign.id));
+      if (wasActive) {
+        next = await pinNext(campaign.id);
+        nothingResolves = next === undefined;
+      }
     } catch (err) {
       // Refused: nothing moved, so a change seen now happened elsewhere.
       if (wasActive) endLocalActiveCampaignChange();
@@ -250,7 +267,10 @@ export function useCampaignLifecycle({
     }
     refresh(nothingResolves);
     toastUndo(t("campaigns.archived", { name: campaign.name }), () => void undoArchive(campaign, wasActive));
-    if (wasActive) onActiveRemoved?.();
+    if (wasActive) {
+      onActiveRemoved?.();
+      leaveRemoved(next);
+    }
   };
 
   const archive = (campaign: Campaign) => {
@@ -282,6 +302,7 @@ export function useCampaignLifecycle({
     // resolves as the Active Campaign, whatever the delete does.
     let activeGone = false;
     let nothingResolves = false;
+    let next: { id: string } | undefined;
     markBusy(campaign.id, true);
     try {
       if (!wasArchived) {
@@ -294,7 +315,10 @@ export function useCampaignLifecycle({
           return;
         }
         activeGone = wasActive;
-        if (activeGone) nothingResolves = !(await pinNext(campaign.id));
+        if (activeGone) {
+          next = await pinNext(campaign.id);
+          nothingResolves = next === undefined;
+        }
       }
       try {
         await deleteAsync({ id: campaign.id });
@@ -315,7 +339,10 @@ export function useCampaignLifecycle({
       refresh(nothingResolves);
       // Archived counts: from then on it is no longer the Active Campaign,
       // whether or not the delete went through.
-      if (activeGone) onActiveRemoved?.();
+      if (activeGone) {
+        onActiveRemoved?.();
+        leaveRemoved(next);
+      }
     }
   };
 

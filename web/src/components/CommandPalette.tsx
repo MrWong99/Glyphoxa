@@ -15,7 +15,6 @@ import {
   Sparkles,
   UserRound,
 } from "lucide-react";
-import { toast } from "sonner";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
 import { CampaignService, SessionService } from "@gen/glyphoxa/management/v1/management_pb";
@@ -348,7 +347,9 @@ function PaletteDialog({
     {},
     { retry: rosterRetry, enabled: can.manage },
   );
-  const { live } = useLiveSession();
+  // Tenant-wide (#692): the session may run in another campaign than this
+  // tab's, and "Go to live session" takes the GM there.
+  const { liveAnywhere, liveCampaignId } = useLiveSession();
 
   // Tab must cycle INSIDE the dialog — without a trap it walks the inert page
   // behind the overlay.
@@ -412,7 +413,7 @@ function PaletteDialog({
   );
 
   const showNewCampaign = can.manage && matches(q, t("components.newCampaign"));
-  const showLiveSession = live && matches(q, t("palette.goToLiveSession"));
+  const showLiveSession = liveAnywhere && matches(q, t("palette.goToLiveSession"));
 
   const nodes = nodesQ.data?.nodes ?? [];
   const transcriptHits = transcriptsQ.data?.hits ?? [];
@@ -557,7 +558,9 @@ function PaletteDialog({
                     value="action:live-session"
                     icon={<Radio size={14} />}
                     title={t("palette.goToLiveSession")}
-                    onSelect={() => go((n) => n.goScreen("session"))}
+                    onSelect={() =>
+                      go((n) => (liveCampaignId ? n.goCampaign(liveCampaignId, "session") : n.goScreen("session")))
+                    }
                   />
                 )}
                 {showNewCampaign && (
@@ -753,25 +756,9 @@ function Row({
 // starts on a pristine form with no earlier attempt's error.
 function NewCampaignDialog({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
-  const nav = useScreenNav();
-  const { live } = useLiveSession();
-  // Read at the moment the creation lands, not when the dialog rendered.
-  const liveRef = useRef(live);
-  liveRef.current = live;
-  const created = useRef("");
-
-  const create = useCreateCampaign(() => {
-    onClose();
-    // The new campaign was selected. While a Voice Session is live its
-    // campaign still wins (live-first, #222), so the Overview would show the
-    // OLD campaign: say that the switch is pending instead of going there.
-    if (liveRef.current) {
-      toast.info(t("shell.switchDeferred", { name: created.current }));
-      return;
-    }
-    toast.success(t("shell.nowWorkingIn", { name: created.current }));
-    nav.goCampaignView("overview");
-  });
+  // The flow says what happened and opens the new campaign at its own URL
+  // (#692) — a Voice Session live elsewhere defers nothing.
+  const create = useCreateCampaign(() => onClose());
 
   return (
     <Dialog
@@ -780,15 +767,12 @@ function NewCampaignDialog({ onClose }: { onClose: () => void }) {
         if (!next && !create.pending) onClose();
       }}
       title={t("components.newCampaign")}
-      description={live ? t("components.sessionLiveNotice") : t("palette.newCampaignDesc")}
+      description={t("palette.newCampaignDesc")}
       // A stray click on the backdrop must not throw away a typed name.
       closeOnOutsideClick={false}
     >
       <CreateCampaignForm
-        onSubmit={(fields) => {
-          created.current = fields.name;
-          create.submit(fields);
-        }}
+        onSubmit={(fields) => create.submit(fields)}
         pending={create.pending}
         error={create.error}
         autoFocusName

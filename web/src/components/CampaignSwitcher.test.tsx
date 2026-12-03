@@ -4,8 +4,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useQuery } from "@connectrpc/connect-query";
 import { toast, Toaster } from "sonner";
 
-import { CampaignService, SessionService } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
+import { CampaignScope } from "@/app/CampaignScope";
 import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
 import { useDirtyGuard } from "@/components/ui/useDirtyGuard";
 import { invalidateActiveCampaignScopedQueries } from "@/lib/campaignCache";
@@ -250,7 +251,9 @@ describe("CampaignSwitcher: New campaign", () => {
     expect(await screen.findByRole("button", { name: "Switch campaign — active: Gamma Saga" })).toBeInTheDocument();
     expect(await screen.findByText("Created Gamma Saga — your Butler is ready")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaign", view: "overview", search: {} }]));
+    await waitFor(() =>
+      expect(moves).toEqual([{ campaignId: "new-1", screen: "campaign", view: "overview", search: {} }]),
+    );
     // This tab did it: no "changed elsewhere" notice.
     expect(screen.queryByText(/another tab or Discord/)).not.toBeInTheDocument();
   });
@@ -368,61 +371,36 @@ describe("CampaignSwitcher: while a Voice Session is live", () => {
     expect(await screen.findByRole("note")).toHaveTextContent(/takes effect after it ends/i);
   });
 
-  it("shows “Next: {name}” for a switch the session is holding back, until the session ends", async () => {
-    const { state, queryClient, callsOf } = renderSwitcher({ campaigns: TWO, activeId: "a", liveOn: "a" }, <RosterProbe />);
+  it("moves the tab to the picked campaign at once, live session or not: nothing waits as “Next:” (#692)", async () => {
+    const { callsOf, moves } = renderSwitcher({ campaigns: TWO, activeId: "a", liveOn: "a" });
     await screen.findByRole("button", { name: "Switch campaign — live voice session in Alpha Quest" });
-    expect(screen.queryByText(/^Next:/)).not.toBeInTheDocument();
-
     openPanel();
     fireEvent.click(await row(/Beta Tale/));
     await waitFor(() => expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "b" }]));
-
-    // The selection is stored; the session's campaign still resolves. The
-    // trigger keeps naming it, and says what is waiting.
-    expect(await screen.findByText("Next: Beta Tale")).toBeInTheDocument();
-    expect(trigger()).toHaveAccessibleName("Switch campaign — live voice session in Alpha Quest, next: Beta Tale");
-    expect(within(trigger()).getByText("Alpha Quest")).toBeInTheDocument();
-    expect(
-      await screen.findByText("A voice session is live — Beta Tale becomes the active campaign when it ends."),
-    ).toBeInTheDocument();
-    // …and so does its row in the panel.
-    openPanel();
-    expect(within(await row(/Beta Tale/)).getByText("Next")).toBeInTheDocument();
-    openPanel();
-
-    // The session ends: the stored selection resolves, every screen follows.
-    state.liveOn = undefined;
-    await act(() => invalidateMethodQueries(queryClient, SessionService.method.getSession));
-
-    expect(await screen.findByRole("button", { name: "Switch campaign — active: Beta Tale" })).toBeInTheDocument();
+    // Same screen and view, in the other campaign.
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "b", screen: "campaign", view: "cast", search: {} }]));
+    expect(await screen.findByText("Now working in Beta Tale")).toBeInTheDocument();
     expect(screen.queryByText(/^Next:/)).not.toBeInTheDocument();
-    expect(trigger()).not.toHaveAttribute("data-live");
-    await waitFor(() => expect(screen.getByTestId("roster-probe")).toHaveTextContent("Beta Tale"));
-    // The change is the session ending, not something done elsewhere.
-    expect(screen.queryByText(/another tab or Discord/)).not.toBeInTheDocument();
   });
 
-  it("drops “Next:” when the GM switches back to the session's own campaign", async () => {
-    const { callsOf } = renderSwitcher({ campaigns: TWO, activeId: "a", liveOn: "a" });
-    await screen.findByRole("button", { name: "Switch campaign — live voice session in Alpha Quest" });
+  it("puts the live dot on the row of the campaign the session runs in, while this tab is on another (#692)", async () => {
+    const h = campaignBackend({ campaigns: TWO, activeId: "a", liveOn: "a" });
+    render(
+      <Providers transport={h.transport} queryClient={makeQueryClient()}>
+        <MemoryScreenNav initial={{ campaignId: "b", screen: "campaign", view: "cast" }}>
+          <CampaignScope campaignId="b">
+            <CampaignSwitcher />
+          </CampaignScope>
+        </MemoryScreenNav>
+      </Providers>,
+    );
+    // The trigger names this tab's campaign, which is not live…
+    expect(await screen.findByRole("button", { name: "Switch campaign — active: Beta Tale" })).toBe(trigger());
+    expect(trigger()).not.toHaveAttribute("data-live");
     openPanel();
-    fireEvent.click(await row(/Beta Tale/));
-    expect(await screen.findByText("Next: Beta Tale")).toBeInTheDocument();
-
-    // Picking the waiting campaign again does not stack a second "Next".
-    openPanel();
-    fireEvent.click(await row(/Beta Tale/));
-    await waitFor(() => expect(callsOf("setActiveCampaign")).toHaveLength(2));
-    expect(screen.getAllByText("Next: Beta Tale")).toHaveLength(1);
-
-    // Alpha Quest's row — the session's own campaign — is how the waiting
-    // switch is taken back: it writes the selection instead of just closing.
-    openPanel();
-    fireEvent.click(await row(/Alpha Quest/));
-    await waitFor(() => expect(callsOf("setActiveCampaign").at(-1)).toEqual({ method: "setActiveCampaign", id: "a" }));
-    await waitFor(() => expect(screen.queryByText("Next: Beta Tale")).not.toBeInTheDocument());
-    expect(await screen.findByText("Switch cancelled — Alpha Quest stays the active campaign")).toBeInTheDocument();
-    expect(trigger()).toHaveAccessibleName("Switch campaign — live voice session in Alpha Quest");
+    // …and the list says where the session is.
+    await waitFor(async () => expect(await row(/Alpha Quest/)).toHaveAccessibleName(/Alpha Quest.*Live/));
+    expect(await row(/Beta Tale/)).not.toHaveAccessibleName(/Live/);
   });
 
   it("closes on the Active Campaign's row when nothing is waiting: no RPC", async () => {

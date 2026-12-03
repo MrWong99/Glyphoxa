@@ -1,10 +1,12 @@
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createClient } from "@connectrpc/connect";
-import { useMutation, useTransport } from "@connectrpc/connect-query";
+import { useMutation } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
+import { useUnscopedTransport } from "@/app/CampaignScope";
+import { useScreenNav, type ScreenName } from "@/app/screenNav";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useI18n } from "@/i18n";
 import { invalidateActiveCampaignScopedQueries } from "@/lib/campaignCache";
@@ -42,11 +44,22 @@ type Target = { id: string; name: string };
 
 export type SwitchResult = {
   campaign: Target;
-  /** A live Voice Session holds the Active Campaign: the switch is stored, not yet in effect. */
+  /**
+   * A live Voice Session holds the Active Campaign: the switch is stored, not
+   * yet in effect. Always false since the campaign is in the URL (#692): the
+   * tab moves to the campaign at once, whatever the session's campaign is.
+   */
   deferred: boolean;
 };
 
 export type SwitchOptions = {
+  /**
+   * The screen to open in the new campaign (#692); by default the tab stays
+   * on the screen and view it is on. The switch always ends in a navigation to
+   * the campaign's URL, after the toast — the shell remounts on it, so
+   * anything a caller wants to say must be said before.
+   */
+  screen?: ScreenName;
   /**
    * Runs after the selection is written — whether it applies now or is
    * deferred by a live Voice Session (`deferred`). Close a menu, navigate.
@@ -177,30 +190,6 @@ export function resetLocalCampaignSwitch(): void {
   setPendingSwitch(null);
 }
 
-// ── Navigating after a switch ──────────────────────────────────────────────
-// A flow that ends on the new campaign's Overview (create, import) navigates
-// AFTER the switch. If the GM had unsaved edits and chose to discard them, the
-// editor holding them is still mounted for a moment — it goes when the sweep's
-// refetch remounts the Campaign screen on the new id — and a navigation in that
-// moment would make the route guard ask "Discard unsaved changes?" a second
-// time. This runs `action` once no editor reports unsaved edits any more,
-// checking on a few successive ticks; if one still does after that (an editor
-// that is not per-campaign, on Setup), it runs anyway and the route guard asks,
-// which is then the right question.
-const SETTLE_CHECKS_MS = [0, 30, 80, 160, 320];
-
-export function afterEditorsSettle(action: () => void): void {
-  let attempt = 0;
-  const check = () => {
-    if (!hasUnsavedEdits() || attempt >= SETTLE_CHECKS_MS.length) {
-      action();
-      return;
-    }
-    setTimeout(check, SETTLE_CHECKS_MS[attempt++]);
-  };
-  check();
-}
-
 export function useCampaignSwitch(defaults: SwitchOptions = {}): {
   /** Switches to `campaign`, asking first if edits would be lost. */
   switchTo: (campaign: Target, opts?: SwitchOptions) => void;
@@ -243,6 +232,7 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
 } {
   const { t } = useI18n();
   const queryClient = useQueryClient();
+  const { goCampaign } = useScreenNav();
   const [asking, setAsking] = useState<(() => void) | null>(null);
 
   const setActive = useMutation(CampaignService.method.setActiveCampaign);
@@ -269,15 +259,13 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
       // sweep and the "what happened" must not depend on who is still mounted.
       const write = () =>
         mutateAsync({ campaignId: campaign.id }).then(
-          (res) => {
+          () => {
             void invalidateActiveCampaignScopedQueries(queryClient);
-            // The response carries the RESOLVED Active Campaign. While a Voice
-            // Session is live that is still the session's campaign, not the
-            // one just selected — the switch is stored, and comes due when the
-            // session ends (watchVoiceSessionEnd re-runs the sweep then).
-            const resolved = res.campaign?.id;
-            const deferred = resolved !== undefined && resolved !== "" && resolved !== campaign.id;
-            setPendingSwitch(deferred ? campaign : null);
+            // The tab opens the campaign by its URL (#692), so a live Voice
+            // Session elsewhere defers nothing on the web: the write only
+            // moves the default Discord and the web landing follow.
+            const deferred = false;
+            setPendingSwitch(null);
             const result: SwitchResult = { campaign, deferred };
             const announce = opts?.announce ?? defaultAnnounce;
             if (announce) announce(result);
@@ -286,6 +274,9 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
               toast.success(t("campaigns.nextCancelled", { name: campaign.name }));
             else toast.success(t("shell.nowWorkingIn", { name: campaign.name }));
             (opts?.onSwitched ?? defaultOnSwitched)?.(result);
+            // Every caller asked about unsaved edits already (switchTo,
+            // confirmDiscard): the route guard must not ask a second time.
+            goCampaign(campaign.id, opts?.screen, { discarded: true });
           },
           (err: unknown) => {
             // The switch was refused (or never confirmed), so as far as this
@@ -301,7 +292,7 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
       if (hasPendingWrites()) void flushPendingWrites().then(write);
       else void write();
     },
-    [mutateAsync, queryClient, t, defaultOnSwitched, defaultAnnounce, defaultOnError],
+    [mutateAsync, queryClient, t, goCampaign, defaultOnSwitched, defaultAnnounce, defaultOnError],
   );
 
   const confirmDiscard = useCallback((action: () => void) => {
@@ -316,7 +307,9 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
 
   // The resolved Active Campaign, read now rather than from the cache (which
   // can be a refetch behind); undefined when nothing resolves or the read fails.
-  const transport = useTransport();
+  // Read WITHOUT the tab's Campaign Scope (#692): this is the GM's default,
+  // not the campaign this tab is on.
+  const transport = useUnscopedTransport();
   const readActive = useCallback(
     () =>
       createClient(CampaignService, transport)

@@ -78,6 +78,8 @@ describe("FirstCampaignCTA: how a first create ends", () => {
     await waitFor(() => expect(h.callsOf("createCampaign")).toEqual([{ method: "createCampaign", name: "Curse of Strahd" }]));
     await waitFor(() => expect(h.callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "new-1" }]));
     expect(await screen.findByText("Created Curse of Strahd — your Butler is ready")).toBeInTheDocument();
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaign", view: "overview", search: {} }]));
+    await waitFor(() =>
+      expect(moves).toEqual([{ campaignId: "new-1", screen: "campaign", view: "overview", search: {} }]),
+    );
   });
 });

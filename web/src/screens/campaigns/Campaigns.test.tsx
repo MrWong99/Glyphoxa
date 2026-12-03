@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { toast, Toaster } from "sonner";
 
 import { Providers } from "@/app/Providers";
+import { CampaignScope } from "@/app/CampaignScope";
 import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import { CampaignSwitcher } from "@/components/CampaignSwitcher";
@@ -64,25 +65,39 @@ function Editor() {
   );
 }
 
-function renderScreen(opts: Parameters<typeof campaignBackend>[0] = {}, { withSwitcher = false } = {}) {
+function renderScreen(
+  opts: Parameters<typeof campaignBackend>[0] = {},
+  { withSwitcher = false, scope }: { withSwitcher?: boolean; scope?: string } = {},
+) {
   const h = campaignBackend(opts);
   const moves: ScreenLocation[] = [];
+  const workspaces: (string | null)[] = [];
   // No backoff between retries, so a test that fails the list reaches the
   // settled error state at once.
   const queryClient = makeQueryClient();
   queryClient.setDefaultOptions({ queries: { retryDelay: 0 } });
   render(
     <Providers transport={h.transport} queryClient={queryClient}>
-      <MemoryScreenNav initial={{ screen: "campaigns" }} onNavigate={(next) => moves.push(next)}>
+      <MemoryScreenNav
+        initial={{ campaignId: scope, screen: "campaigns" }}
+        onNavigate={(next) => moves.push(next)}
+        onWorkspace={(id) => workspaces.push(id)}
+      >
         <Editor />
         {/* The topbar switcher, where a change this tab did not make is noticed. */}
         {withSwitcher && <CampaignSwitcher />}
-        <Campaigns />
+        {scope ? (
+          <CampaignScope campaignId={scope}>
+            <Campaigns />
+          </CampaignScope>
+        ) : (
+          <Campaigns />
+        )}
       </MemoryScreenNav>
       <Toaster />
     </Providers>,
   );
-  return { ...h, moves, queryClient };
+  return { ...h, moves, workspaces, queryClient };
 }
 
 const grid = () => screen.findByRole("list", { name: "Your campaigns" });
@@ -149,6 +164,15 @@ describe("Campaigns: the list", () => {
     renderScreen({ campaigns: TWO, activeId: "a", liveOn: "a" });
     const alpha = await cardOf("Alpha Quest");
     await waitFor(() => expect(within(alpha).getByText("Live")).toBeInTheDocument());
+    expect(within(await cardOf("Beta Tale")).queryByText("Live")).not.toBeInTheDocument();
+  });
+
+  it("marks the live campaign while this tab is on another one (#692)", async () => {
+    renderScreen({ campaigns: TWO, activeId: "a", liveOn: "a" }, { scope: "b" });
+    // This tab is about Beta Tale…
+    await waitFor(async () => expect(within(await cardOf("Beta Tale")).getByText("Active")).toBeInTheDocument());
+    // …and the session runs in Alpha Quest: the card says so.
+    await waitFor(async () => expect(within(await cardOf("Alpha Quest")).getByText("Live")).toBeInTheDocument());
     expect(within(await cardOf("Beta Tale")).queryByText("Live")).not.toBeInTheDocument();
   });
 
@@ -306,7 +330,7 @@ describe("Campaigns: Open", () => {
 
     await waitFor(() => expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "b" }]));
     expect(await screen.findByText("Now working in Beta Tale")).toBeInTheDocument();
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaign", view: "overview", search: {} }]));
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "b", screen: "campaign", view: "overview", search: {} }]));
   });
 
   it("on the Active Campaign just goes to its Overview — no switch, no toast", async () => {
@@ -336,35 +360,14 @@ describe("Campaigns: Open", () => {
     await waitFor(() => expect(moves).toHaveLength(1));
   });
 
-  it("stays on the page when a live Voice Session defers the switch", async () => {
+  it("opens the campaign at once while a Voice Session is live in another one (#692)", async () => {
     const { callsOf, moves } = renderScreen({ campaigns: TWO, activeId: "a", liveOn: "a" });
     fireEvent.click(await screen.findByRole("button", { name: "Open Beta Tale" }));
 
     await waitFor(() => expect(callsOf("setActiveCampaign")).toHaveLength(1));
-    expect(
-      await screen.findByText("A voice session is live — Beta Tale becomes the active campaign when it ends."),
-    ).toBeInTheDocument();
-    // The Overview would still be the session's campaign: do not pretend.
-    expect(moves).toEqual([]);
-  });
-});
-
-describe("Campaigns: Open while a switch is waiting", () => {
-  it("on the session's own campaign takes the waiting switch back", async () => {
-    const { callsOf, moves } = renderScreen({ campaigns: TWO, activeId: "a", liveOn: "a" });
-    fireEvent.click(await screen.findByRole("button", { name: "Open Beta Tale" }));
-    await waitFor(() => expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "b" }]));
-    expect(moves).toEqual([]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Open Alpha Quest" }));
-    await waitFor(() =>
-      expect(callsOf("setActiveCampaign")).toEqual([
-        { method: "setActiveCampaign", id: "b" },
-        { method: "setActiveCampaign", id: "a" },
-      ]),
-    );
-    expect(await screen.findByText("Switch cancelled — Alpha Quest stays the active campaign")).toBeInTheDocument();
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaign", view: "overview", search: {} }]));
+    expect(await screen.findByText("Now working in Beta Tale")).toBeInTheDocument();
+    expect(screen.queryByText(/becomes the active campaign when it ends/)).not.toBeInTheDocument();
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "b", screen: "campaign", view: "overview", search: {} }]));
   });
 });
 
@@ -382,7 +385,9 @@ describe("Campaigns: New campaign", () => {
     // The new campaign is made active through the same guarded switch.
     await waitFor(() => expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "new-1" }]));
     expect(await screen.findByText("Created Gamma Saga — your Butler is ready")).toBeInTheDocument();
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaign", view: "overview", search: {} }]));
+    await waitFor(() =>
+      expect(moves).toEqual([{ campaignId: "new-1", screen: "campaign", view: "overview", search: {} }]),
+    );
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "New campaign" })).not.toBeInTheDocument());
   });
 
@@ -399,7 +404,7 @@ describe("Campaigns: New campaign", () => {
     expect(moves).toEqual([]);
   });
 
-  it("says a live Voice Session defers the new campaign, and stays put", async () => {
+  it("opens the new campaign even while a Voice Session is live in another one (#692)", async () => {
     const { moves } = renderScreen({ campaigns: TWO, activeId: "a", liveOn: "a" });
     await grid();
     fireEvent.click(screen.getByRole("button", { name: "New campaign" }));
@@ -407,12 +412,9 @@ describe("Campaigns: New campaign", () => {
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Gamma Saga" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create campaign" }));
 
-    expect(
-      await screen.findByText(
-        "Created Gamma Saga. A voice session is live — it becomes the active campaign when the session ends.",
-      ),
-    ).toBeInTheDocument();
-    expect(moves).toEqual([]);
+    expect(await screen.findByText("Created Gamma Saga — your Butler is ready")).toBeInTheDocument();
+    expect(screen.queryByText(/becomes the active campaign when the session ends/)).not.toBeInTheDocument();
+    await waitFor(() => expect(moves.map((m) => m.campaignId)).toEqual(["new-1"]));
   });
 });
 
@@ -529,6 +531,28 @@ describe("Campaigns: Archive", () => {
     );
     expect(await screen.findByText("Unarchived Alpha Quest — it is your active campaign again")).toBeInTheDocument();
     await waitFor(async () => expect(within(await cardOf("Alpha Quest")).getByText("Active")).toBeInTheDocument());
+  });
+
+  it("archiving the campaign this tab is on moves the tab to the one that becomes active (#692)", async () => {
+    const { callsOf, moves } = renderScreen({ campaigns: TWO, activeId: "a" }, { scope: "a" });
+    await waitFor(async () => expect(within(await cardOf("Alpha Quest")).getByText("Active")).toBeInTheDocument());
+    await openMenu("Alpha Quest");
+    choose("Archive…");
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "b" }]));
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "b", screen: "campaigns", view: undefined, search: {} }]));
+    expect(await screen.findByText("Archived Alpha Quest")).toBeInTheDocument();
+  });
+
+  it("archiving the last campaign in use takes the tab to the own Workspace's entry (#692)", async () => {
+    const { callsOf, moves, workspaces } = renderScreen({ campaigns: [TWO[0]], activeId: "a" }, { scope: "a" });
+    await waitFor(async () => expect(within(await cardOf("Alpha Quest")).getByText("Active")).toBeInTheDocument());
+    await openMenu("Alpha Quest");
+    choose("Archive…");
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(callsOf("archiveCampaign")).toHaveLength(1));
+    await waitFor(() => expect(workspaces).toEqual([null]));
+    expect(moves).toEqual([]);
   });
 
   it("says no campaign will be active when the last one in use is archived", async () => {
@@ -838,7 +862,9 @@ describe("Campaigns: Duplicate", () => {
     // "Open" on the toast is the guarded switch plus the Overview.
     fireEvent.click(screen.getByRole("button", { name: "Open" }));
     await waitFor(() => expect(h.callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "copy-1" }]));
-    await waitFor(() => expect(h.moves).toEqual([{ screen: "campaign", view: "overview", search: {} }]));
+    await waitFor(() =>
+      expect(h.moves).toEqual([{ campaignId: "copy-1", screen: "campaign", view: "overview", search: {} }]),
+    );
   });
 
   it("retries without the map images when the bundle is too large to upload, and says so", async () => {

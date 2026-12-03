@@ -197,8 +197,11 @@ describe("CampaignSettingsPanel: Danger zone", () => {
 
     fireEvent.click(within(question).getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(callsOf("archiveCampaign")).toEqual([{ method: "archiveCampaign", id: "c1" }]));
-    // This page is about a campaign that is no longer the active one.
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaigns", view: undefined, search: {} }]));
+    // This page's campaign is archived: the tab moves to the Campaigns page of
+    // the one that takes its place (#692).
+    await waitFor(() =>
+      expect(moves).toEqual([{ campaignId: "c2", screen: "campaigns", view: undefined, search: {} }]),
+    );
     // …and the archive can still be taken back.
     expect(await screen.findByText("Archived The Sunless Citadel")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
@@ -231,7 +234,9 @@ describe("CampaignSettingsPanel: Danger zone", () => {
     await waitFor(() => expect(callsOf("deleteCampaign")).toEqual([{ method: "deleteCampaign", id: "c1" }]));
     expect(callsOf("archiveCampaign")).toEqual([{ method: "archiveCampaign", id: "c1" }]);
     expect(await screen.findByText("Deleted The Sunless Citadel")).toBeInTheDocument();
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaigns", view: undefined, search: {} }]));
+    await waitFor(() =>
+      expect(moves).toEqual([{ campaignId: "c2", screen: "campaigns", view: undefined, search: {} }]),
+    );
   });
 
   it("leaves for the Campaigns page when the campaign got archived but the delete failed", async () => {
@@ -250,7 +255,9 @@ describe("CampaignSettingsPanel: Danger zone", () => {
     expect(callsOf("archiveCampaign")).toHaveLength(1);
     // It is no longer the Active Campaign: staying would show the next one's
     // settings under this campaign's Danger zone.
-    await waitFor(() => expect(moves).toEqual([{ screen: "campaigns", view: undefined, search: {} }]));
+    await waitFor(() =>
+      expect(moves).toEqual([{ campaignId: "c2", screen: "campaigns", view: undefined, search: {} }]),
+    );
   });
 
   it("reports the server's refusal while a Voice Session is live in the campaign, and stays", async () => {
