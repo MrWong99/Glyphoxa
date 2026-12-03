@@ -249,7 +249,12 @@ func (m replyMark) String() string {
 func (l *Loop) executeRound(ctx context.Context, asst AssistantMessage, marked map[string]bool) (results []ToolResult, allErrors bool, mark replyMark) {
 	results = make([]ToolResult, len(asst.ToolCalls))
 	allErrors = true
-	candidate := len(marked) > 0 && strings.TrimSpace(asst.Text) != ""
+	// candidate: a prose round whose calls are all proposal-mediated — the
+	// double-answer shape, classified whether or not the mark is declared so
+	// the residual is logged with the mark off too. allMarked: every call can
+	// carry the mark, which ending the turn needs (declared iff honored).
+	candidate := strings.TrimSpace(asst.Text) != ""
+	allMarked := len(marked) > 0
 	anyPresent, anyComplete := false, false
 	for i, call := range asst.ToolCalls {
 		exec := call
@@ -259,7 +264,10 @@ func (l *Loop) executeRound(ctx context.Context, asst AssistantMessage, marked m
 			anyPresent = anyPresent || present
 			anyComplete = anyComplete || complete
 		} else {
-			candidate = false
+			allMarked = false
+			if !l.proposalMediated(call.Name) {
+				candidate = false
+			}
 		}
 		results[i] = l.execute(ctx, exec)
 		l.fireToolResult(ctx, call.Name, results[i])
@@ -272,7 +280,7 @@ func (l *Loop) executeRound(ctx context.Context, asst AssistantMessage, marked m
 	switch {
 	case !candidate:
 		mark = markNone
-	case anyComplete:
+	case allMarked && anyComplete:
 		mark = markComplete
 	case anyPresent:
 		mark = markDeclined
@@ -280,6 +288,17 @@ func (l *Loop) executeRound(ctx context.Context, asst AssistantMessage, marked m
 		mark = markAbsent
 	}
 	return results, allErrors, mark
+}
+
+// proposalMediated reports whether name resolves to a granted
+// [ProposalMediated] Tool.
+func (l *Loop) proposalMediated(name string) bool {
+	t, _, ok := l.grants.resolve(name)
+	if !ok {
+		return false
+	}
+	pm, is := t.(ProposalMediated)
+	return is && pm.ProposalMediated()
 }
 
 // logReplyComplete records a Turn the model ended by mark. Never the text.

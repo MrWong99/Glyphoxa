@@ -1,8 +1,10 @@
 package planchat
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -920,5 +922,41 @@ func TestExchange_ProposalRoundKeepsFollowUpAnswer(t *testing.T) {
 	}
 	if writer.proposals != 1 {
 		t.Errorf("proposals = %d, want 1", writer.proposals)
+	}
+}
+
+// TestExchange_ProposalRoundLogsNoUnmarkedFollowUp — #687 review: the planning
+// chat's normal flow is prose + a proposal call, then the follow-up round that
+// IS the persisted answer (ADR-0062). The voice-only "follow-up round spoke"
+// INFO line reads as a double answer, so this flow must never log it.
+func TestExchange_ProposalRoundLogsNoUnmarkedFollowUp(t *testing.T) {
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+
+	campaignID := uuid.New()
+	st := newFakeStore(campaignID)
+	st.grants = []storage.ToolGrant{proposeGrant(st)}
+	provider := &scriptedProvider{scripts: [][]llm.StreamEvent{
+		{
+			{Type: llm.EventText, Text: "I'll note that."},
+			{Type: llm.EventToolCall, ToolCall: llm.ToolCall{ID: "c1", Name: "propose_knowledge",
+				Input: []byte(`{"kind":"fact","subject":"Bart","fact":"Bart owes the party two silver."}`)}},
+			{Type: llm.EventDone, StopReason: "tool_use"},
+		},
+		textDone("Proposed - it waits in the queue."),
+	}}
+	eng, _, writer := newTestEngine(t, st, provider)
+
+	if _, err := eng.Exchange(context.Background(), uuid.New(), storage.Campaign{ID: campaignID}, st.thread.ID,
+		"Bart owes the party two silver.", &collectEvents{}); err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if writer.proposals != 1 || provider.calls != 2 {
+		t.Fatalf("proposals = %d, provider calls = %d; want 1 and 2 (the flow under test ran)", writer.proposals, provider.calls)
+	}
+	if strings.Contains(buf.String(), "follow-up round spoke") {
+		t.Errorf("planning chat logged the voice double-answer line:\n%s", buf.String())
 	}
 }

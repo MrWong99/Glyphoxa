@@ -110,6 +110,15 @@ type Loop struct {
 	// planning chat never sets it (its follow-up round is the persisted answer,
 	// ADR-0062).
 	EndOnReplyComplete bool
+
+	// LogUnmarkedFollowUps makes [Loop.RunStream] log, at INFO, the #687
+	// double-answer shape the mark can remove: a round that spoke prose and
+	// filed only proposal calls with non-error results, without marking the
+	// reply complete, followed by a round that spoke again. Set at construction
+	// only, by the Voice Session Engine (agenttool), whether or not the mark is
+	// declared. false (the default) logs nothing: in the planning chat that
+	// follow-up round is the persisted answer (ADR-0062), not a second one.
+	LogUnmarkedFollowUps bool
 }
 
 // declarations returns the Decls the loop advertises and the names whose Decl
@@ -124,11 +133,7 @@ func (l *Loop) declarations() ([]Decl, map[string]bool) {
 	}
 	var marked map[string]bool
 	for i, d := range decls {
-		t, _, ok := l.grants.resolve(d.Name)
-		if !ok {
-			continue
-		}
-		if pm, is := t.(ProposalMediated); !is || !pm.ProposalMediated() {
+		if !l.proposalMediated(d.Name) {
 			continue
 		}
 		schema, ok := withReplyCompleteArg(d.InputSchema)
@@ -256,11 +261,14 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 		l.recoverPseudoCalls(ctx, round, maxRounds, &asst)
 
 		if len(asst.ToolCalls) == 0 {
-			if (prevMark == markAbsent || prevMark == markDeclined) && strings.TrimSpace(asst.Text) != "" {
-				// The #687 residual: an answer round whose proposal calls did not
-				// mark it complete, followed by a round that spoke again.
+			if l.LogUnmarkedFollowUps && (prevMark == markAbsent || prevMark == markDeclined) && strings.TrimSpace(asst.Text) != "" {
+				// The #687 shape on a Voice Session loop: a prose round whose
+				// proposal calls did not mark it complete, followed by a round
+				// that spoke again. Logged with the mark off too
+				// (mark_declared=false). Blind to a repeat after an errored or
+				// prose-less round in between: the mark cannot end those either.
 				slog.Info("tool: follow-up round spoke after a prose round whose proposal calls did not mark the reply complete",
-					"round", round, "mark", prevMark.String())
+					"round", round, "mark", prevMark.String(), "mark_declared", len(marked) > 0)
 			}
 			return asst.Text, nil
 		}

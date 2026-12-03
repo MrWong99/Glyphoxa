@@ -426,11 +426,12 @@ func rememberSchema(t *testing.T, req llm.Request) string {
 
 var rememberTurnLine = mira("Flo, merk dir bitte: Ich schulde dir zwei Silber.", TagRememberAccept).expect(toolRemember)
 
-// TestRunner_MarkedReplyEndsInOneRound pins the after arm (#687): the bench
-// runs the Engine with the mark, so a marked answer round is the whole turn.
+// TestRunner_MarkedReplyEndsInOneRound pins the after arm (#687): with
+// ReplyMark the bench runs the Engine with the mark, so a marked answer round
+// is the whole turn.
 func TestRunner_MarkedReplyEndsInOneRound(t *testing.T) {
 	f := &fakeLLM{preamble: "Gemerkt, meine Liebe. ", mark: "true"}
-	turn := runOne(t, f, rememberTurnLine)[0]
+	turn := runWith(t, Runner{ReplyMark: true}, f, rememberTurnLine)[0]
 
 	if turn.Rounds != 1 {
 		t.Errorf("Rounds = %d, want 1", turn.Rounds)
@@ -446,14 +447,16 @@ func TestRunner_MarkedReplyEndsInOneRound(t *testing.T) {
 	}
 }
 
-// TestRunner_NoReplyMarkRunsBaseline pins the before arm: NoReplyMark runs
-// the Engine without the mark, as production ran before #687.
-func TestRunner_NoReplyMarkRunsBaseline(t *testing.T) {
+// TestRunner_DefaultRunsWithoutMark pins the baseline arm: the zero Runner
+// runs the Engine without the mark, as production does by default
+// (GLYPHOXA_REPLY_COMPLETE_MARK unset), so a default bench run measures what
+// prod sends.
+func TestRunner_DefaultRunsWithoutMark(t *testing.T) {
 	f := &fakeLLM{preamble: "Gemerkt, meine Liebe. "}
-	turn := runWith(t, Runner{NoReplyMark: true}, f, rememberTurnLine)[0]
+	turn := runOne(t, f, rememberTurnLine)[0]
 
 	if strings.Contains(rememberSchema(t, f.request(t, 0)), tool.ReplyCompleteArg) {
-		t.Error("NoReplyMark run declared the mark")
+		t.Error("default run declared the mark; production does not")
 	}
 	if turn.Rounds != 2 || turn.ReplyMarks.UnmarkedFollowUps != 1 {
 		t.Errorf("Rounds = %d, ReplyMarks = %+v; want 2 rounds, one unmarked follow-up", turn.Rounds, turn.ReplyMarks)
@@ -463,7 +466,7 @@ func TestRunner_NoReplyMarkRunsBaseline(t *testing.T) {
 // TestRunner_WrongTypedMarkIsFlaggedAndKeepsFollowUp: a mark that is neither
 // boolean nor "true" breaks the declared schema and never ends the turn.
 func TestRunner_WrongTypedMarkIsFlaggedAndKeepsFollowUp(t *testing.T) {
-	turn := runOne(t, &fakeLLM{preamble: "Gemerkt, meine Liebe. ", mark: `"yes"`}, rememberTurnLine)[0]
+	turn := runWith(t, Runner{ReplyMark: true}, &fakeLLM{preamble: "Gemerkt, meine Liebe. ", mark: `"yes"`}, rememberTurnLine)[0]
 
 	if len(turn.ToolCalls) != 1 || turn.ToolCalls[0].SchemaValid {
 		t.Errorf("ToolCalls = %+v, want the call flagged schema-invalid", turn.ToolCalls)
