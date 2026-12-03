@@ -477,3 +477,26 @@ func TestProvisionSignup_YoungBudgetExhaustedStillAdmitsAgedAccount(t *testing.T
 		t.Fatalf("aged founding after the young budget ran out = %+v, %v; want founded", res, err)
 	}
 }
+
+// The young count reads the age back from each founder's snowflake: an aged
+// founder never counts, a non-snowflake id counts (unknown age), and a 19-digit
+// id past the bigint range neither errors nor escapes the count.
+func TestProvisionSignup_YoungCountUsesSnowflakeAndHandlesNonNumericID(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	g := func(young bool) storage.SignupGuards {
+		return storage.SignupGuards{MaxYoungFoundingsPerDay: 3, YoungerThan: 720 * time.Hour, Young: young}
+	}
+	for _, id := range []string{agedSnowflake(1), agedSnowflake(2)} {
+		if _, err := st.ProvisionSignup(ctx, throttled(id, g(false))); err != nil {
+			t.Fatalf("aged founding %s: %v", id, err)
+		}
+	}
+	for _, id := range []string{"not-a-snowflake", "9999999999999999999", youngSnowflake(3)} {
+		if _, err := st.ProvisionSignup(ctx, throttled(id, g(true))); err != nil {
+			t.Fatalf("young founding %s: %v (aged founders must not count)", id, err)
+		}
+	}
+	_, err := st.ProvisionSignup(ctx, throttled(youngSnowflake(4), g(true)))
+	wantPaused(t, err, "young_per_day")
+}
