@@ -679,3 +679,18 @@
     display: inline;
   }
 }
+
+/* The alpha contact line under a call to action (closed-signup deployments). */
+.gx-landing__alpha {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm) var(--spacing-md);
+  margin: var(--spacing-md) 0 0;
+  color: var(--text-default);
+  font-size: var(--body-sm);
+}
+
+.gx-landing__closing .gx-landing__alpha {
+  justify-content: center;
+}
