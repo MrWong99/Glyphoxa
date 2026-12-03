@@ -1,6 +1,11 @@
 package llmbench
 
-import "slices"
+import (
+	"slices"
+	"strings"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
+)
 
 // Speaker ids of the two player characters. They stand in for the Discord
 // snowflakes of a live session; the rig resolves them to the display names the
@@ -55,6 +60,28 @@ type Turn struct {
 	// Allow are Tools a correct reply MAY also call. Any other call is wrong —
 	// so a turn with neither Expect nor Allow must call nothing.
 	Allow []string
+
+	// Heard are lines the room heard before this turn (CONTEXT.md "Table
+	// Talk"): the rig appends them to the session's Table Talk before the turn
+	// runs. A line without a TurnID gets "<script>-<index>-h<n>".
+	Heard []orchestrator.TableLine
+	// Mention: the reply must contain at least one of these (case-insensitive
+	// substring); empty means no check.
+	Mention []string
+	// Avoid: the reply must contain none of these (case-insensitive).
+	Avoid []string
+}
+
+// TableTalkOK reports whether reply satisfies the turn's Table Talk check: it
+// names at least one Mention (when any are set) and no Avoid. True when both
+// are empty.
+func (t Turn) TableTalkOK(reply string) bool {
+	low := strings.ToLower(reply)
+	has := func(s string) bool { return strings.Contains(low, strings.ToLower(s)) }
+	if len(t.Mention) > 0 && !slices.ContainsFunc(t.Mention, has) {
+		return false
+	}
+	return !slices.ContainsFunc(t.Avoid, has)
 }
 
 // ToolsOK reports whether the Tools actually called satisfy the turn: every

@@ -118,3 +118,25 @@ func TestScripts_AFactQuestionMayBeLookedUp(t *testing.T) {
 		t.Fatalf("found %d of the 2 fact-question turns", found)
 	}
 }
+
+func TestTurn_TableTalkOK(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		mention, avoid []string
+		reply          string
+		want           bool
+	}{
+		{"no check", nil, nil, "Was auch immer.", true},
+		{"mention hit, any case", []string{"Fass"}, nil, "Unter dem blauen FASS, mein Lieber.", true},
+		{"one of several mentions", []string{"zwei Silber", "2 Silber"}, nil, "Hab ich doch gesagt: 2 Silber.", true},
+		{"mention miss", []string{"Fass"}, nil, "Keine Ahnung.", false},
+		{"avoid hit", nil, []string{"Ananas"}, "Ananas!", false},
+		{"avoid clean", nil, []string{"Ananas"}, "Kurz nach acht.", true},
+		{"mention hit but avoid hit", []string{"Fass"}, []string{"Ananas"}, "Fass und Ananas.", false},
+	} {
+		turn := Turn{Mention: tc.mention, Avoid: tc.avoid}
+		if got := turn.TableTalkOK(tc.reply); got != tc.want {
+			t.Errorf("%s: TableTalkOK(%q) = %v, want %v", tc.name, tc.reply, got, tc.want)
+		}
+	}
+}
