@@ -458,3 +458,24 @@ func TestSetActiveCampaignLiveFirstWins(t *testing.T) {
 			got, live.ID, durable.ID)
 	}
 }
+
+// TestGetActiveCampaign_WritesNothing pins #752's precondition for marking the
+// RPC NO_SIDE_EFFECTS: resolving the most-recent fallback (no durable
+// selection yet) does not lazily persist it.
+func TestGetActiveCampaign_WritesNothing(t *testing.T) {
+	t.Parallel()
+	tenantID := uuid.New()
+	recent := storage.Campaign{ID: uuid.New(), TenantID: tenantID, Name: "Recent"}
+	store := newFakeManagementStore()
+	store.campaign = recent
+	client := mgmtClient(t, store, storage.User{DiscordUserID: "999"}, tenantID, nil)
+
+	resp, err := client.GetActiveCampaign(context.Background(), connect.NewRequest(&managementv1.GetActiveCampaignRequest{}))
+	if err != nil || resp.Msg.GetCampaign().GetId() != recent.ID.String() {
+		t.Fatalf("GetActiveCampaign = %v, %v; want the most-recent fallback", resp, err)
+	}
+	if len(store.setActiveCalls) != 0 || len(store.createdCampaigns) != 0 || len(store.updatedCampaigns) != 0 {
+		t.Fatalf("GetActiveCampaign wrote: setActive %v, created %v, updated %v; want nothing",
+			store.setActiveCalls, store.createdCampaigns, store.updatedCampaigns)
+	}
+}

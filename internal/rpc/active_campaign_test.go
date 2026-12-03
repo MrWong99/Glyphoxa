@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -150,7 +151,8 @@ func TestErrCampaignArchived_IsNotFound(t *testing.T) {
 	if !errors.Is(errCampaignArchived, storage.ErrNotFound) {
 		t.Fatal("errCampaignArchived does not wrap ErrNotFound")
 	}
-	if errors.Is(storage.ErrNotFound, errCampaignArchived) {
+	plain := fmt.Errorf("storage: get campaign: %w", storage.ErrNotFound)
+	if errors.Is(plain, errCampaignArchived) {
 		t.Fatal("a plain ErrNotFound reads as archived")
 	}
 }
