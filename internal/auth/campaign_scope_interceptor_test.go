@@ -64,13 +64,24 @@ func (s *scopeChatService) ListPlanningThreads(ctx context.Context, _ *connect.R
 	return connect.NewResponse(&managementv1.ListPlanningThreadsResponse{}), nil
 }
 
+type scopeSessionService struct {
+	managementv1connect.UnimplementedSessionServiceHandler
+	seen *scopeSeen
+}
+
+func (s *scopeSessionService) ListSessions(ctx context.Context, _ *connect.Request[managementv1.ListSessionsRequest]) (*connect.Response[managementv1.ListSessionsResponse], error) {
+	s.seen.record(ctx)
+	return connect.NewResponse(&managementv1.ListSessionsResponse{}), nil
+}
+
 type scopeClients struct {
 	campaign managementv1connect.CampaignServiceClient
+	session  managementv1connect.SessionServiceClient
 	auth     managementv1connect.AuthServiceClient
 	chat     managementv1connect.ChatServiceClient
 }
 
-// scopeStack mounts recording Campaign, Auth and Chat services behind the
+// scopeStack mounts recording Campaign, Session, Auth and Chat services behind the
 // full policy stack for a GM of one Tenant.
 func scopeStack(t *testing.T) (scopeClients, *scopeSeen) {
 	t.Helper()
@@ -80,12 +91,14 @@ func scopeStack(t *testing.T) (scopeClients, *scopeSeen) {
 		WithWorkspaces(&fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}).Stack()
 	mux := http.NewServeMux()
 	mux.Handle(managementv1connect.NewCampaignServiceHandler(&scopeCampaignService{seen: seen}, stack.HandlerOptions()...))
+	mux.Handle(managementv1connect.NewSessionServiceHandler(&scopeSessionService{seen: seen}, stack.HandlerOptions()...))
 	mux.Handle(managementv1connect.NewAuthServiceHandler(&scopeAuthService{seen: seen}, stack.HandlerOptions()...))
 	mux.Handle(managementv1connect.NewChatServiceHandler(&scopeChatService{seen: seen}, stack.HandlerOptions()...))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return scopeClients{
 		campaign: managementv1connect.NewCampaignServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON()),
+		session:  managementv1connect.NewSessionServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON()),
 		auth:     managementv1connect.NewAuthServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON()),
 		chat:     managementv1connect.NewChatServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON()),
 	}, seen
@@ -100,6 +113,32 @@ func TestPolicyInterceptor_CampaignIDReachesHandler(t *testing.T) {
 	}
 	if !seen.explicit || seen.requested != want {
 		t.Fatalf("handler saw RequestedCampaign = %v, %v; want %v, true", seen.requested, seen.explicit, want)
+	}
+}
+
+// SessionService is the second campaign-scoped service: its requests carry a
+// Campaign Scope just like CampaignService's.
+func TestPolicyInterceptor_SessionServiceCampaignIDReachesHandler(t *testing.T) {
+	t.Parallel()
+	c, seen := scopeStack(t)
+	want := uuid.New()
+	if _, err := c.session.ListSessions(context.Background(), signedIn(&managementv1.ListSessionsRequest{CampaignId: want.String()})); err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if !seen.explicit || seen.requested != want {
+		t.Fatalf("handler saw RequestedCampaign = %v, %v; want %v, true", seen.requested, seen.explicit, want)
+	}
+}
+
+func TestPolicyInterceptor_SessionServiceInvalidCampaignID(t *testing.T) {
+	t.Parallel()
+	c, seen := scopeStack(t)
+	_, err := c.session.ListSessions(context.Background(), signedIn(&managementv1.ListSessionsRequest{CampaignId: "not-a-uuid"}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+	if seen.calls != 0 {
+		t.Fatalf("handler ran %d times, want 0", seen.calls)
 	}
 }
 
