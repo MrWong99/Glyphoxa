@@ -855,6 +855,19 @@ describe("Campaigns: the Active Campaign stays put", () => {
     expect(screen.queryByText(/Now working in/)).not.toBeInTheDocument();
   });
 
+  it("on another campaign's tab, unarchiving a newer campaign still keeps the GM's default (read without the tab's scope, #692)", async () => {
+    // No selection yet: the default resolves to Beta Tale (newest); the tab is on Alpha Quest.
+    const h = renderScreen(
+      { campaigns: [...TWO, { id: "z", name: "Zenith", archived: true, created: "2026-10-01T12:00:00Z" }] },
+      { scope: "a" },
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Archived (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unarchive Zenith" }));
+
+    expect(await screen.findByText("Unarchived Zenith")).toBeInTheDocument();
+    await waitFor(() => expect(h.callsOf("setActiveCampaign")).toEqual([{ method: "setActiveCampaign", id: "b" }]));
+  });
+
   it("unarchiving a newer campaign does not make it the active one", async () => {
     const h = renderScreen(
       { campaigns: [...TWO, { id: "z", name: "Zenith", archived: true, created: "2026-10-01T12:00:00Z" }] },
