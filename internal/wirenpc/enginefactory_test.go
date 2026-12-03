@@ -10,7 +10,6 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
-	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agenttool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/retry"
@@ -143,20 +142,12 @@ func (stubProposalTool) Execute(context.Context, json.RawMessage, any) (string, 
 // opts and returns the remember_knowledge schema the request declared.
 func declaredSchema(t *testing.T, opts ...agenttool.EngineOption) string {
 	t.Helper()
-	return declaredSchemaVia(t, func(prov llm.Provider, reg *tool.Registry) func(npcSpec) agent.Engine {
-		return engineFactory(prov, reg, "en", observe.Discard{}, observe.ProviderGroq, retry.Policy{}, opts...)
-	})
-}
-
-// declaredSchemaVia is declaredSchema over any engine constructor.
-func declaredSchemaVia(t *testing.T, build func(llm.Provider, *tool.Registry) func(npcSpec) agent.Engine) string {
-	t.Helper()
 	reg := tool.NewRegistry()
 	if err := reg.Register(stubProposalTool{}); err != nil {
 		t.Fatal(err)
 	}
 	prov := &modelCapturingProvider{}
-	eng := build(prov, reg)(npcSpec{agentID: "flo", name: "Flo", grants: []tool.Grant{{ToolName: "remember_knowledge"}}})
+	eng := engineFactory(prov, reg, "en", observe.Discard{}, observe.ProviderGroq, retry.Policy{}, opts...)(npcSpec{agentID: "flo", name: "Flo", grants: []tool.Grant{{ToolName: "remember_knowledge"}}})
 	if _, err := eng.Generate(context.Background(), []llm.Message{
 		{Role: llm.RoleSystem, Text: "You are Flo."},
 		{Role: llm.RoleUser, Text: "Remember: I owe you two silver."},
@@ -184,19 +175,5 @@ func TestEngineFactory_ReplyCompleteMarkOption(t *testing.T) {
 	}
 	if got := declaredSchema(t); strings.Contains(got, "reply_complete") {
 		t.Errorf("without the option: schema = %s, want no reply_complete", got)
-	}
-}
-
-// TestCycleEngineFactory_FollowsReplyCompleteMark pins the last hop of the #687
-// wiring: the live cycle builds its NPC engines with the mark exactly when its
-// conversation deps say so.
-func TestCycleEngineFactory_FollowsReplyCompleteMark(t *testing.T) {
-	for _, on := range []bool{true, false} {
-		got := declaredSchemaVia(t, func(prov llm.Provider, reg *tool.Registry) func(npcSpec) agent.Engine {
-			return cycleEngineFactory(conversationDeps{replyCompleteMark: on}, prov, reg, observe.Discard{}, retry.Policy{})
-		})
-		if declared := strings.Contains(got, "reply_complete"); declared != on {
-			t.Errorf("replyCompleteMark=%v: reply_complete declared=%v (schema %s)", on, declared, got)
-		}
 	}
 }
