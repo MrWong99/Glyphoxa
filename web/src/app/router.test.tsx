@@ -28,6 +28,7 @@ import {
   ListVoicesResponseSchema,
   NodeSchema,
   NodeType,
+  SetActiveCampaignResponseSchema,
   UserSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
@@ -148,6 +149,10 @@ function testTransport(access: Access = {}) {
         });
       },
       getCampaignTags: () => create(GetCampaignTagsResponseSchema, { entries: [] }),
+      setActiveCampaign: (req) => {
+        access.defaultCampaign = req.campaignId as "c1" | "c2";
+        return create(SetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId, access) });
+      },
     });
   });
 }
@@ -591,6 +596,21 @@ describe("campaign scope routes (#692)", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/campaigns"));
     await screen.findByRole("heading", { level: 1, name: "Campaigns" });
     expect(screen.queryByPlaceholderText("Search or jump to…")).not.toBeInTheDocument();
+  });
+
+  it("a switch over unsaved edits asks once, then moves the tab without the route guard asking again", async () => {
+    const router = renderAt("/c/c1/campaign/cast?agent=npc-1");
+    const persona = await screen.findByLabelText("Personality & backstory");
+    await waitFor(() => expect((persona as HTMLTextAreaElement).value).toBe("Grumbles."));
+    fireEvent.change(persona, { target: { value: "Grumbles louder." } });
+
+    fireEvent.click(screen.getByTestId("campaign-switcher-trigger"));
+    fireEvent.click(await screen.findByRole("button", { name: /Tides over Saltmarsh/ }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Discard changes" }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/campaign/cast"));
+    // The GM said yes once; the navigation must not ask a second time.
+    expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
   });
 
   it("links the sidebar within the campaign", async () => {
