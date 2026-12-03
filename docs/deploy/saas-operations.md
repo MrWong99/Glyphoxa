@@ -85,9 +85,12 @@ Field notes:
   on a spent allowance the job skips the image and the Highlight stays without
   one (it is not generated later). In `allowlist` mode the allowance stays
   reporting information and nothing is refused.
-- `limits` — a free-form bag for future per-tier knobs. Consumers read the
-  keys they know; unknown keys are inert, so you can annotate tiers ahead of
-  enforcement.
+- `limits` — the tier's **Plan Limits** (ADR-0069), enforced in both Admission
+  Modes: thirteen known keys, each a
+  per-Tenant maximum, `0` = unlimited, an absent key = the beta default
+  (see [The Plan Limits](#the-plan-limits-adr-0069) below). `plans-sync`
+  refuses a known key that is negative, fractional or `null`. Unknown keys are
+  still inert, so you can annotate tiers ahead of enforcement.
 
 Sync and inspect:
 
@@ -182,9 +185,147 @@ with "New signups are paused for today" on the login screen. You see it:
 kubectl -n glyphoxa exec deploy/glyphoxa-web -- /usr/local/bin/glyphoxa billing signups
 ```
 
-Lift a pause by raising the value in your values file and running
-`helm upgrade` (or `update.sh`). No Tenant can be deleted yet, so a slot is
-never freed: raising `maxTenants` is the lever.
+Lift a pause by raising the value in your values file and applying it as in
+§9 *Applying a values-only change* (a bare `update.sh` at the deployed
+version does nothing, and a bare `helm upgrade` without the image tag deploys
+the chart's default image). No Tenant can be deleted yet, so a slot is
+never freed: raising `maxTenants` is the lever. `GLYPHOXA_MAX_TENANTS` counts
+**every** row of `tenant`, the Tenants that existed before the flip included
+(`SELECT count(*) FROM tenant`, `internal/storage/signup.go`).
+
+### The Plan Limits (ADR-0069)
+
+A Tenant **with an active Plan** is held to that Plan's `limits` bag in
+**both** Admission Modes (`internal/limits/quota.go`, `cmd/glyphoxa/quota.go`);
+a key the bag leaves out takes the beta default. Only a Tenant with **no
+active Plan** (never subscribed, or ended by `billing cancel`) depends on the
+mode: beta defaults in `open`, unlimited in `allowlist`. The keys and the beta
+defaults:
+
+| Key | Beta default | Counted |
+|---|---|---|
+| `max_campaigns` | 5 | Campaigns, archived ones included |
+| `max_agents` | 40 | NPCs and Butlers |
+| `max_nodes` | 3000 | wiki entries |
+| `max_maps` | 40 | Maps |
+| `max_edges` | 20000 | connections between entries |
+| `max_pins` | 2000 | map pins |
+| `max_boards` | 200 | boards |
+| `max_planning_threads` | 200 | planning chats |
+| `max_characters` | 100 | Characters |
+| `max_guests` | 25 | Campaign Guests; live campaign invitations are compared on their own |
+| `max_blob_bytes` | 268435456 (256 MiB) | `SUM(blob.size)` |
+| `max_text_bytes` | 33554432 (32 MiB) | `octet_length` of Node bodies and Aspect values, plus each planning message + 256 |
+| `max_history_bytes` | 67108864 (64 MiB) | imported History: Transcript Line text + 256, Chunk content + 4096, 256 per Node Appearance, Journal Entry text + 256; checked on import only |
+
+The chart's `beta-trial` and `byok-free` carry these values explicitly
+(`deploy/charts/glyphoxa/values.yaml`, pinned to the code by
+`internal/billing/catalog_chart_test.go`). **A key you leave out takes the beta
+default**, so a Plan without `limits` is not unlimited: an unlimited Plan
+names all thirteen keys with `0`.
+
+> **Upgrading to the release that enforces Plan Limits, in `allowlist`
+> mode:** the limits apply on that upgrade, not at the open flip, to every
+> Tenant you bound with `billing subscribe`. A Tenant on a Plan with no
+> `limits` (the `byok-free` example above) gets the beta defaults for all
+> thirteen keys; one on `limits: {max_campaigns: 10}` (the `all-inclusive`
+> example) gets 10 Campaigns and the beta defaults for the other twelve. Before deploying it,
+> run `glyphoxa billing tenants` and the usage SQL below for every Tenant with
+> a Plan. A Tenant over a limit keeps everything it holds but cannot create
+> more of it; one over `max_blob_bytes` cannot upload, and its Highlight clips
+> are silently not stored. Give such a Tenant a Plan whose `limits` lift the
+> key (or name all thirteen with `0`), sync it, and `billing subscribe` the
+> Tenant to it first. Plan-less Tenants stay unlimited until the open flip.
+
+A refused write is `ResourceExhausted` with `Glyphoxa-Error-Reason:
+plan_limit_reached` and `Glyphoxa-Limit: <key>`; the GM sees "your plan allows
+N …". It is a handler error, so a refused mutation is an Audit Trail row with
+outcome `resource_exhausted`. An import is refused whole with `409` and the
+same sentence; a join link past `max_guests` lands on
+`/login?error=guest_limit` (audited as `login.rejected`,
+`denied_guest_limit`). A Highlight clip that does not fit `max_blob_bytes` is
+not stored (`glyphoxa_voice_highlight_persist_total{outcome="blob_failed"}`,
+on the pod that runs the voice loop, §9 *What to watch*). No metric counts
+Plan Limit refusals.
+
+**A Tenant's usage against its limits.** Every Tenant at a glance, through the
+Postgres pod (see §8 for why the SQL goes over stdin):
+
+```sh
+kubectl -n glyphoxa exec -i glyphoxa-postgres-0 -- \
+  sh -c 'psql -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-glyphoxa}' <<'SQL'
+SELECT t.name, t.id, COALESCE(s.plan_slug, '(none)') AS plan,
+       (SELECT count(*) FROM campaign c WHERE c.tenant_id = t.id)                       AS campaigns,
+       (SELECT count(*) FROM kg_node n JOIN campaign c ON c.id = n.campaign_id
+         WHERE c.tenant_id = t.id)                                                     AS nodes,
+       (SELECT count(*) FROM agents a JOIN campaign c ON c.id = a.campaign_id
+         WHERE c.tenant_id = t.id)                                                     AS agents,
+       pg_size_pretty((SELECT COALESCE(SUM(size), 0) FROM blob b
+                        WHERE b.tenant_id = t.id))                                     AS blob_bytes
+  FROM tenant t
+  LEFT JOIN tenant_subscription s ON s.tenant_id = t.id AND s.ended_at IS NULL
+ ORDER BY t.created_at;
+SQL
+```
+
+One Tenant, every key, counted the way the check counts it
+(`TenantResourceUsage` in `internal/storage/billing.go`); put the Tenant id
+from `glyphoxa billing tenants` in the first line:
+
+```sql
+\set tenant '<tenant uuid>'
+-- The active Plan's limits bag, in both modes (no row: no Plan, so the beta
+-- defaults in open mode and unlimited in allowlist mode)
+SELECT s.plan_slug, p.limits
+  FROM tenant_subscription s JOIN plan p ON p.id = s.plan_id
+ WHERE s.tenant_id = :'tenant' AND s.ended_at IS NULL;
+
+-- What the Tenant holds
+WITH c AS (SELECT id FROM campaign WHERE tenant_id = :'tenant')
+SELECT 'max_campaigns' AS key, (SELECT count(*) FROM c) AS used
+UNION ALL SELECT 'max_agents',  (SELECT count(*) FROM agents          WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_nodes',   (SELECT count(*) FROM kg_node         WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_maps',    (SELECT count(*) FROM campaign_map    WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_edges',   (SELECT count(*) FROM kg_edge         WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_pins',    (SELECT count(*) FROM map_pin         WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_boards',  (SELECT count(*) FROM kg_board        WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_planning_threads', (SELECT count(*) FROM planning_thread WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_characters', (SELECT count(*) FROM character    WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_guests',  (SELECT count(*) FROM campaign_guest  WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_guests (live invitations)', (SELECT count(*) FROM invitation
+           WHERE kind = 'campaign' AND campaign_id IN (SELECT id FROM c) AND revoked_at IS NULL
+             AND (expires_at IS NULL OR expires_at > now()) AND (max_uses IS NULL OR uses < max_uses))
+UNION ALL SELECT 'max_blob_bytes', (SELECT COALESCE(SUM(size), 0) FROM blob WHERE tenant_id = :'tenant')
+UNION ALL SELECT 'max_text_bytes',
+     (SELECT COALESCE(SUM(octet_length(body)), 0) FROM kg_node WHERE campaign_id IN (SELECT id FROM c))
+   + (SELECT COALESCE(SUM(octet_length(value)), 0) FROM kg_node_aspect WHERE campaign_id IN (SELECT id FROM c))
+   + (SELECT COALESCE(SUM(octet_length(content) + 256), 0) FROM planning_message WHERE campaign_id IN (SELECT id FROM c))
+UNION ALL SELECT 'max_history_bytes',
+     (SELECT COALESCE(SUM(octet_length(text) + 256), 0) FROM transcript_line WHERE campaign_id IN (SELECT id FROM c))
+   + (SELECT COALESCE(SUM(octet_length(content) + 4096), 0) FROM transcript_chunk WHERE campaign_id IN (SELECT id FROM c))
+   + (SELECT count(*) * 256 FROM node_appearance WHERE campaign_id IN (SELECT id FROM c))
+   + (SELECT COALESCE(SUM(octet_length(was_at) + octet_length(wanted) + octet_length(last_did) + 256), 0)
+        FROM character_journal WHERE campaign_id IN (SELECT id FROM c));
+```
+
+**Lifting a Tenant.** Two ways, both take effect on the Tenant's next write
+(the limits bag is read live, nothing is cached):
+
+- Raise the key on its Plan in `plans.catalog` and apply it as in §9
+  *Applying a values-only change* (or run
+  `glyphoxa billing plans-sync -file …`). This lifts **every** Tenant on that
+  Plan.
+- Bind just that Tenant to another Plan: add a tier with the higher (or `0`)
+  values to the catalog, sync it, then
+  `glyphoxa billing subscribe -tenant <uuid> -plan <slug>`. Mind the key
+  source: in `open` mode only a `key_source: "platform"` Plan keeps the
+  Tenant on your Platform Keys (§2), and such a Tenant is bound by the Platform
+  Spend Ceiling (§2) and the in-flight cap of 3 paid calls. A `byok` Plan
+  makes the Tenant bring its own keys.
+
+`billing cancel` does **not** lift anything in `open` mode: a Plan-less Tenant
+gets the beta defaults. In `allowlist` mode it does: a Plan-less Tenant is
+unlimited there.
 
 ## 2. Platform keys ("usage included")
 
@@ -219,8 +360,10 @@ always wins over the env fallback.
 > ADR-0055):** with `GLYPHOXA_ADMISSION_MODE=open`, a Tenant without an active
 > `key_source: "platform"` subscription is refused the env-fallback keys at
 > resolution — a BYOK-plan signup must save its own keys and can never silently
-> spend your platform pool. In the default `allowlist` mode there are no Plans;
-> the gate is the per-Tenant **Platform Keys switch** instead (ADR-0065): on
+> spend your platform pool. In the default `allowlist` mode the subscription
+> does not decide the keys (a Plan you bind there still carries its Plan
+> Limits, §1); the gate is the per-Tenant **Platform Keys switch** instead
+> (ADR-0065): on
 > for every Tenant that predates it, off by default for everyone you admit from
 > the Admin screen, and yours to flip there per Tenant. A Tenant with the
 > switch off is refused the env-fallback keys exactly like a BYOK-plan signup.
@@ -231,20 +374,77 @@ always wins over the env fallback.
 Per-session guardrails already exist today: set per-Tenant **spend caps**
 (soft/hard, ADR-0046) so a runaway Voice Session stops itself.
 
+### The Platform Spend Ceiling (ADR-0069)
+
+Each trial Tenant stays inside its own `included_usage_usd`, but nothing per
+Tenant bounds how many trials together spend your keys. The **Platform Spend
+Ceiling** does: `GLYPHOXA_PLATFORM_SPEND_CEILING_USD` (chart:
+`platformSpendCeilingUsd`, rendered on the web and the voice pods; a voice
+pod applies it only once it has booted after the open flip, §9 step 3), default
+**50** estimated USD per UTC calendar month, `open` mode only. Once this
+month's Platform Key spend reaches it, every Tenant on a platform-key Plan is
+refused new AI calls and session starts ("this deployment's AI budget for the
+month is used up", `Glyphoxa-Error-Reason: platform_budget_exhausted`) until
+the month turns;
+BYOK Tenants carry on. A live session is not cut off: its hard cap was set at
+start to the smaller of its allowance's and the ceiling's remainders
+(ADR-0046). `0` switches the ceiling off and the boot logs a WARN; an
+unparsable or negative value keeps 50 and logs a WARN
+(`cmd/glyphoxa/boot.go`).
+
+The ceiling's month sum counts a Usage Ledger row when its day falls inside a
+platform-key subscription of its Tenant, so a trial's spend stays counted
+after the Tenant moves to BYOK. There is no metric and no log line when the
+ceiling is reached: watch it with SQL (same `kubectl exec … psql` as §8):
+
+```sql
+-- This UTC month's Platform Key spend, counted as the Platform Spend Ceiling counts it
+SELECT round(COALESCE(SUM(ul.estimated_usd), 0)::numeric, 2) AS platform_usd_this_month
+  FROM usage_ledger ul
+ WHERE ul.day >= date_trunc('month', now() AT TIME ZONE 'UTC')::date
+   AND EXISTS (
+       SELECT 1 FROM tenant_subscription ts JOIN plan p ON p.id = ts.plan_id
+        WHERE ts.tenant_id = ul.tenant_id AND p.key_source = 'platform'
+          AND ul.day >= (ts.started_at AT TIME ZONE 'UTC')::date
+          AND ul.day <= (COALESCE(ts.ended_at, 'infinity') AT TIME ZONE 'UTC')::date);
+
+-- The same, per Tenant: who is spending it
+SELECT t.name, ul.tenant_id, round(SUM(ul.estimated_usd)::numeric, 2) AS usd
+  FROM usage_ledger ul JOIN tenant t ON t.id = ul.tenant_id
+ WHERE ul.day >= date_trunc('month', now() AT TIME ZONE 'UTC')::date
+   AND EXISTS (
+       SELECT 1 FROM tenant_subscription ts JOIN plan p ON p.id = ts.plan_id
+        WHERE ts.tenant_id = ul.tenant_id AND p.key_source = 'platform'
+          AND ul.day >= (ts.started_at AT TIME ZONE 'UTC')::date
+          AND ul.day <= (COALESCE(ts.ended_at, 'infinity') AT TIME ZONE 'UTC')::date)
+ GROUP BY 1, 2 ORDER BY 3 DESC;
+```
+
+The sum reads only what has reached the ledger (a live session flushes every
+60 seconds), and each process caches it for 10 seconds
+(`internal/spend/ceiling.go`), so the month can end a little over the ceiling. Raise the ceiling with `platformSpendCeilingUsd` and apply it as in §9
+*Applying a values-only change*.
+Your own Tenants count against it when they run on a platform-key Plan (see
+§9, step 2).
+
 ## 3. Cost: the Usage Ledger
 
 Every Voice Session started from the web tier accumulates its metered usage
 (LLM tokens, TTS characters, STT seconds — ADR-0045) into per-Tenant daily
-buckets and flushes them to the `usage_ledger` table at session end. This is
-automatic — no configuration. Notes:
+buckets and flushes them to the `usage_ledger` table every 60 seconds while
+it runs and at session end (`usageFlushInterval`, `internal/session/manager.go`).
+This is automatic — no configuration. Notes:
 
 - Buckets are `(tenant, day UTC, component, provider, model)` with raw
   quantities AND a USD estimate priced at capture time; price-map updates
   never rewrite history.
-- A crash loses the unflushed remainder of a live session (estimates-only
-  posture; the Prometheus counters still moved).
-- Off-session LLM spend (Recap, Highlight enrichment) is logged per call but
-  not yet in the ledger — a named follow-up.
+- A crash loses at most the last minute of a live session's usage
+  (estimates-only posture; the Prometheus counters still moved).
+- Off-session paid calls (recaps, Highlight images and sound, the content and
+  persona assistant, generated maps and portraits, pin suggestions, voice
+  previews, the planning chat) are written to the ledger by the one metering
+  seam they all pass through (`billing.OffSession`, #658), so they count
+  toward the allowance and the Platform Spend Ceiling.
 
 Ad-hoc SQL is fair game for anything the report doesn't cover, e.g. platform
 cost by provider for a month:
@@ -397,6 +597,358 @@ and look it up in the nightly dump from before the event (`/var/backups/glyphoxa
 Rows older than `GLYPHOXA_AUDIT_RETENTION` (default 180 days) are purged daily.
 Older activity is gone from the trail but may still show in the backups that
 remain.
+
+## 9. Flipping to `open` admission (runbook)
+
+What changes when `allowlist` becomes `open`, beyond "anyone can sign up"
+(ADR-0055, ADR-0069):
+
+- Plan-less Tenants go from unlimited to the beta defaults; Tenants with an
+  active Plan are limited by it already, in `allowlist` too (§1, *The Plan
+  Limits*).
+- The env-fallback provider keys follow the **subscription**, not the
+  Platform Keys switch: a Tenant without an active `key_source: "platform"`
+  Plan loses them (§2).
+- The monthly allowance gate, the Platform Spend Ceiling and the cap of 3 paid
+  calls in flight come on (§2). On the voice workers (`web.mode: web`) all of
+  this, the key rule above and the Plan-less default only come on once the
+  voice Deployment restarts after the flip (step 3).
+- The Signup Throttle bounds foundings (§1).
+
+Field Caps, Rate Limits and the memory bounds apply in both modes
+([configuration.md, *Request limits*](../configuration.md#request-limits-field-caps)).
+
+### Steps
+
+Two upgrades, not one: `billing subscribe` needs the Plan row, and the
+plans-sync hook writes it only when a `helm upgrade` runs
+(`deploy/charts/glyphoxa/templates/plans-sync-job.yaml`, pre-install and
+pre-upgrade). A single upgrade that also sets `open` boots the pod open while
+your own Tenants are still Plan-less: beta limits, no env-fallback keys (their
+sessions fail to start), Highlight clips over 256 MiB of blobs dropped. Binding
+in `allowlist` first is harmless: the allowance gate and the Platform Spend
+Ceiling are off there, and the keys still follow the Platform Keys switch.
+Work through the *Pre-flip checklist* below before step 3.
+
+1. **Sync the catalog, still in `allowlist`.** In the values file set
+   `plans.enabled: true` and `plans.catalog` to the **full** catalog below,
+   leave `web.admissionMode` at `allowlist`, and upgrade (`update.sh`, or
+   *Applying a values-only change* below when the version stays). Helm
+   **replaces** a list, it does not merge it: a values file whose `plans.catalog.plans` holds only the operator tier drops the chart's
+   `beta-trial` and `byok-free`, the hook syncs `operator` alone, and the open
+   boot in step 3 is fatal (`GLYPHOXA_SIGNUP_PLAN_SLUG "beta-trial" matches
+   no synced plan`). The chart's own list uses a YAML anchor (`&betaLimits`)
+   your values file cannot reference, so the thirteen limits are spelled out
+   twice. Adjust `included_usage_usd` to your budget; the two operator tiers
+   (`operator` on your Platform Keys, `operator-byok` on the Tenant's own
+   keys, see step 2) name **all thirteen** keys with `0` (a key left out takes
+   the beta default) and leave `included_usage_usd` out (no allowance gate):
+
+   <!-- runbook-catalog: pinned by internal/billing/catalog_runbook_test.go -->
+   ```yaml
+   plans:
+     enabled: true
+     catalog:
+       plans:
+         - slug: beta-trial
+           display_name: Beta Trial
+           description: >-
+             Try Glyphoxa on the platform's provider keys, up to a small monthly
+             usage allowance. No card, no charge — when the allowance is spent,
+             ask the operator to move you to the free bring-your-own-keys plan.
+           monthly_price_usd: 0
+           key_source: platform
+           included_usage_usd: 5
+           limits:
+             max_campaigns: 5
+             max_agents: 40
+             max_nodes: 3000
+             max_maps: 40
+             max_edges: 20000
+             max_pins: 2000
+             max_boards: 200
+             max_planning_threads: 200
+             max_characters: 100
+             max_guests: 25
+             max_blob_bytes: 268435456    # 256 MiB
+             max_text_bytes: 33554432     # 32 MiB
+             max_history_bytes: 67108864  # 64 MiB
+         - slug: byok-free
+           display_name: BYOK Free
+           description: >-
+             Bring your own provider keys (ElevenLabs, Groq, Gemini …). Unlimited
+             by us, billed to you by the providers you configure.
+           monthly_price_usd: 0
+           key_source: byok
+           limits:
+             max_campaigns: 5
+             max_agents: 40
+             max_nodes: 3000
+             max_maps: 40
+             max_edges: 20000
+             max_pins: 2000
+             max_boards: 200
+             max_planning_threads: 200
+             max_characters: 100
+             max_guests: 25
+             max_blob_bytes: 268435456
+             max_text_bytes: 33554432
+             max_history_bytes: 67108864
+         - slug: operator
+           display_name: Operator
+           monthly_price_usd: 0
+           key_source: platform     # keeps the Platform Keys; byok drops them
+           limits:
+             max_campaigns: 0
+             max_agents: 0
+             max_nodes: 0
+             max_maps: 0
+             max_edges: 0
+             max_pins: 0
+             max_boards: 0
+             max_planning_threads: 0
+             max_characters: 0
+             max_guests: 0
+             max_blob_bytes: 0
+             max_text_bytes: 0
+             max_history_bytes: 0
+         - slug: operator-byok
+           display_name: Operator (own keys)
+           monthly_price_usd: 0
+           key_source: byok         # for a Tenant whose Platform Keys switch is off
+           limits:
+             max_campaigns: 0
+             max_agents: 0
+             max_nodes: 0
+             max_maps: 0
+             max_edges: 0
+             max_pins: 0
+             max_boards: 0
+             max_planning_threads: 0
+             max_characters: 0
+             max_guests: 0
+             max_blob_bytes: 0
+             max_text_bytes: 0
+             max_history_bytes: 0
+   ```
+
+   Keep any tier you already sell in the same list: a slug missing from it is
+   left alone (archived only with `plans.archiveMissing`), but it is no longer
+   edited by the catalog.
+2. **Check the catalog and bind your own Tenants.**
+   `glyphoxa billing plans-list` must show `beta-trial`, `byok-free`,
+   `operator` and `operator-byok`, none archived. Then `glyphoxa billing
+   tenants` (Plan `-` = none) lists the Tenants to bind: every Platform
+   Admin's Tenant, the Tenant that holds the showcase Campaign, and any Tenant
+   you admitted with an Access Grant. In `open` mode the subscription decides
+   the env-fallback keys and the Platform Keys switch no longer counts
+   (`cmd/glyphoxa/boot.go` `entitlementForMode`), so pick the tier by the
+   switch (same `kubectl exec … psql` as §1):
+
+   ```sql
+   SELECT id, name, platform_keys FROM tenant ORDER BY created_at;
+   ```
+
+   - `platform_keys` **true**: `glyphoxa billing subscribe -tenant <uuid>
+     -plan operator`;
+   - `platform_keys` **false** (the Admin screen's default for a Tenant you
+     admit, §2): `glyphoxa billing subscribe -tenant <uuid> -plan
+     operator-byok`. On `operator` it would gain your Platform Keys for every
+     component it has no saved key for, with no allowance of its own.
+
+   Re-run `billing tenants` and the usage SQL in §1: no Tenant you care about
+   may show `(none)`.
+3. **Flip.** Second values edit: `web.admissionMode: open`,
+   `web.signupPlanSlug: beta-trial`, the rest of the table below, then apply
+   it (*Applying a values-only change* below). The web pod's log must show
+   `admission posture flipped allowlist -> open: self-signup is live`
+   (`cmd/glyphoxa/boot.go`).
+
+   **Then restart the voice workers** (`web.mode: web`, the chart default,
+   with `voice.enabled`): a voice pod reads the Admission Mode once, at its
+   boot, from the posture the web pod records (`cmd/glyphoxa/main.go`, voice
+   worker: `resolveAdmissionMode`, then `entitlementForMode`,
+   `newOffSessionMetering`, `newPlanQuota`), and the flip does not roll it
+   (the admission value lives in the Secret, and only the web Deployment
+   carries the Secret's checksum). Until it restarts, every Voice Session runs
+   on the `allowlist` gates: the keys follow the Platform Keys switch, which
+   is **on** for a signup's Tenant (`tenant.platform_keys` defaults to
+   `true`, `internal/storage/migrations/00062_instance_access.sql`), and
+   neither the allowance gate nor the Platform Spend Ceiling applies, so any
+   signup spends your Platform Keys unbounded. Once the web pod is Ready and
+   has logged the flip, pick a moment with no live Voice Session and run:
+
+   ```sh
+   kubectl -n glyphoxa rollout restart deploy/glyphoxa-voice
+   kubectl -n glyphoxa rollout status deploy/glyphoxa-voice
+   ```
+
+   With `web.mode: all` (what `install.sh` writes) the voice loop runs in the
+   web pod, which the flip restarts; there is no voice Deployment to restart.
+4. **Watch** (*What to watch* below).
+
+#### Applying a values-only change
+
+Step 3, and step 1 when it rides no version bump, change only the values file,
+so the deployed version stays the same:
+
+- `deploy/saas/update.sh` alone does **nothing** then: at the deployed version
+  it logs `Already up to date (…) — nothing to do` and exits 0
+  (`deploy/saas/update.sh`). Run `deploy/saas/update.sh --force --version
+  <deployed version>`.
+- A direct `helm upgrade` on an `install.sh` values file must pin the image:
+  that file does not carry `image.tag`, and without it the chart falls back to
+  its `appVersion`, which does not track releases
+  (`deploy/charts/glyphoxa/Chart.yaml`). Pass `--set-string
+  image.tag=<deployed version>`.
+
+The deployed version is the web Deployment's image tag:
+
+```sh
+kubectl -n glyphoxa get deploy glyphoxa-web \
+  -o jsonpath='{.spec.template.spec.containers[0].image}'
+```
+
+### What to set
+
+In the values file (applied as in *Applying a values-only change* above);
+everything not marked step 1 belongs to step 3:
+
+| Value | Env | Set to |
+|---|---|---|
+| `plans.enabled` | (the plans-sync hook) | `true` (step 1) |
+| `plans.catalog` | (synced by the hook) | the full catalog from step 1 (step 1; a list replaces the chart default) |
+| `web.admissionMode` | `GLYPHOXA_ADMISSION_MODE` | `open` (step 3) |
+| `web.signupPlanSlug` | `GLYPHOXA_SIGNUP_PLAN_SLUG` | `beta-trial` |
+| `web.signupFallbackPlanSlug` | `GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG` | `byok-free` (chart default) |
+| `web.signupThrottle.*` | `GLYPHOXA_MAX_TENANTS`, `_SIGNUPS_PER_DAY`, `_YOUNG_SIGNUPS_PER_DAY`, `_TRIAL_GRANTS_PER_DAY`, `_TRIAL_MIN_ACCOUNT_AGE` | defaults 150 / 25 / 5 / 10 / `720h` |
+| `platformSpendCeilingUsd` | `GLYPHOXA_PLATFORM_SPEND_CEILING_USD` | default `50`: what you are willing to spend on your Platform Keys in a month |
+| `web.extraEnv` | `GLYPHOXA_TRUSTED_CLIENT_IP_HEADER` | `CF-Connecting-IP` behind a Cloudflare Tunnel (`install.sh` asks for it as `GX_TRUSTED_CLIENT_IP_HEADER`) |
+
+`GLYPHOXA_RATE_LIMIT` is on by default and has no chart value; leave it unset.
+`GLYPHOXA_RATE_LIMIT_SCALE` (through `web.extraEnv`) multiplies every rate if
+the defaults prove too tight.
+
+### What the boot refuses
+
+The posture is recorded in the database only **after** these checks pass, so a
+refused flip leaves the deployment in `allowlist`: revert the values and the
+pod boots as before (`cmd/glyphoxa/main.go`). Until you do, the deployment may
+be **down**: with `web.mode: all` (what `install.sh` writes) the web
+Deployment uses the `Recreate` strategy, so the old pod is already gone when
+the new one dies at boot, and web and voice stay down until the revert. Only
+`web.mode: web` (`RollingUpdate`) keeps the old pod serving
+(`deploy/charts/glyphoxa/templates/web-deployment.yaml`).
+
+- **The chart render fails** when `web.admissionMode` is neither `allowlist`
+  nor `open`, or when it is `open` and `web.signupPlanSlug` is empty
+  (`deploy/charts/glyphoxa/templates/_helpers.tpl`).
+- **The boot is fatal** (`cmd/glyphoxa/boot.go`,
+  `cmd/glyphoxa/signup_throttle.go`) when:
+  - `GLYPHOXA_SIGNUP_PLAN_SLUG` is empty, names no synced Plan, or names an
+    archived one;
+  - behind a platform-keyed signup Plan, a set
+    `GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG` names no synced Plan, an archived
+    one, or one whose `key_source` is not `byok`;
+  - a Discord OAuth variable is missing (`DISCORD_OAUTH_CLIENT_ID`,
+    `DISCORD_OAUTH_CLIENT_SECRET`, `DISCORD_OAUTH_REDIRECT_URL`).
+    `GLYPHOXA_OPERATOR_IDS` may be empty in `open` mode.
+- **A WARN, and the pod boots:** an empty `GLYPHOXA_OPERATOR_IDS` (no
+  Platform Admins); no fallback Plan behind a platform-keyed signup Plan
+  (Young Accounts and over-budget signups are then refused); a bad fallback
+  behind a BYOK signup Plan (ignored); `GLYPHOXA_PLATFORM_SPEND_CEILING_USD`
+  set to `0` or to something unparsable; an empty
+  `GLYPHOXA_TRUSTED_CLIENT_IP_HEADER` while Rate Limits are on.
+
+The plans-sync hook runs before the upgrade rolls the pods and refuses a
+catalog with a known `limits` key that is negative, fractional or `null`
+(`internal/billing/catalog.go`); the upgrade then fails and nothing rolls.
+
+### What to watch
+
+The deployment keeps no metrics history, so read `/metrics` on the web pod's
+metrics port directly:
+
+```sh
+kubectl -n glyphoxa port-forward deploy/glyphoxa-web 9090:9090 &
+curl -s localhost:9090/metrics \
+  | grep -E 'glyphoxa_(rate_limited|audit_denials_suppressed|concurrency_refused|signups_refused|signup_trial_downgrades)_total'
+```
+
+| Metric | Labels | Means |
+|---|---|---|
+| `glyphoxa_rate_limited_total` | `class` (`read`, `write`, `search`, `paid`, `heavy`, `import`; `none` for the per-address guards; `slash` for slash commands), `scope` (`actor`, `actor_daily`, `guests`, `guests_daily`, `ip`, `auth`, `slash`) | requests refused by a Rate Limit. A steady `ip` or `auth` count nobody complains about is someone probing; `actor_daily` is one account past 5000 mutations in a day |
+| `glyphoxa_audit_denials_suppressed_total` | — | refusals not written to the Audit Trail because the actor's `deny` budget was spent |
+| `glyphoxa_concurrency_refused_total` | `kind` (`upload`, `sse`) | uploads or event streams refused by a memory Gate |
+| `glyphoxa_signups_refused_total` | `reason` (`max_tenants`, `per_day`, `young_per_day`, `no_fallback`) | foundings refused by the Signup Throttle |
+| `glyphoxa_signup_trial_downgrades_total` | `reason` (`young`, `budget`) | foundings put on the fallback Plan instead of a Trial Grant |
+
+The metric names are in `internal/observe/prometheus.go`, the scope names in
+`internal/limits/limiter.go`. The counters reset with every pod restart.
+Beside them:
+
+- the web pod's log at ERROR, `… signups paused by the Signup Throttle`
+  (the alert for a pause), and `glyphoxa billing signups` (§1);
+- the month's Platform Key spend against the ceiling, by SQL (§2): neither a
+  metric nor a log line says the ceiling was reached;
+- Plan Limit refusals in the Audit Trail (they also catch an exhausted
+  allowance or ceiling, and `paid_calls_busy`, on mutations), and per-Tenant
+  usage by the SQL in §1:
+
+  ```sql
+  SELECT at, actor_name, action, targets FROM audit_event
+   WHERE outcome = 'resource_exhausted' ORDER BY at DESC LIMIT 200;
+  ```
+
+- `glyphoxa_voice_highlight_persist_total{outcome="blob_failed"}`: Highlight
+  clips of a Tenant at `max_blob_bytes` are not stored. The Highlight Saver
+  runs with the voice loop, so with `web.mode: web` this counter is on the
+  voice pods, not the web pod: `kubectl -n glyphoxa port-forward
+  deploy/glyphoxa-voice 9091:9090` (`voice.metricsPort`), then
+  `curl -s localhost:9091/metrics | grep highlight_persist` (that reaches one
+  pod; with `voice.replicas` above 1, forward each `pod/<name>` in turn). With `web.mode: all` it is on the web pod.
+  The `slash` class of `glyphoxa_rate_limited_total` follows the same rule:
+  slash commands are limited in the process that runs the voice loop, so with
+  `web.mode: web` read it on the voice pods.
+
+### Pre-flip checklist
+
+Every number below is read from the code as merged; check each against
+**your** production before flipping.
+
+- [ ] **Your own Tenants bound to a Plan** (steps 1 and 2). In `open` mode a
+      Tenant with no Plan gets the beta limits (5 Campaigns, 3000 entries,
+      256 MiB of images and audio, …) and, without a `platform` Plan, loses
+      the Platform Keys. The `operator` tier still counts against, and is
+      stopped by, the Platform Spend Ceiling, and keeps the cap of 3 paid
+      calls in flight, so size `platformSpendCeilingUsd` for your own use plus
+      the trials.
+- [ ] **Longest stored text vs the Field Caps.** `SELECT max(char_length(name))
+      FROM kg_node;` (cap 200) and `SELECT max(char_length(persona)) FROM
+      agents;` (cap 8000). An entry over a cap still reads but cannot be saved
+      unchanged ([configuration.md](../configuration.md#request-limits-field-caps)).
+- [ ] **Disk.** Worst case per hostile Tenant ~0.4 GiB (256 MiB blobs +
+      32 MiB text + 64 MiB History + ~45 MiB rows): 150 Tenants ≈ 59 GiB,
+      25 foundings a day ≈ 10 GiB a day (ADR-0069). Compare with the free
+      space under the Postgres volume **and** the backups. The chart's
+      `postgres.persistence.size` is 8Gi and `install.sh` asks for 20Gi
+      (`GX_PG_DISK`), but k3s's default local-path storage does not enforce a
+      claim's size, so the VM's free disk is the real bound. Under ~80 GiB
+      free, halve `max_blob_bytes` or lower `maxTenants`.
+- [ ] **Trusted client IP header set** (`GLYPHOXA_TRUSTED_CLIENT_IP_HEADER`,
+      `CF-Connecting-IP` behind the tunnel). Without it, behind a proxy that
+      passes `X-Forwarded-For` through unappended, a client picks its own key
+      in the `ip` and `auth` buckets
+      ([configuration.md, *Rate Limits*](../configuration.md#request-limits-rate-limits)).
+- [ ] **Web pod memory limit.** Worst case held at once: 4 uploads × 48 MiB =
+      192 MiB (`internal/auth/memorybounds.go`) plus one Campaign Bundle
+      import or export of up to 256 MiB decoded (`internal/bundle/codec.go`,
+      one at a time), on top of the process itself. The chart's
+      `web.resources.limits.memory` is 512Mi; read yours with
+      `kubectl -n glyphoxa get deploy glyphoxa-web -o jsonpath='{..resources.limits.memory}'`
+      and raise it to at least 1Gi before the flip.
+- [ ] **Room under `GLYPHOXA_MAX_TENANTS`.** It counts the Tenants that exist
+      already: run `glyphoxa billing signups` before the flip.
 
 ## See also
 
