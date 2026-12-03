@@ -18,10 +18,15 @@ import (
 // inside [Policy.Evaluate] so both transports limit identically (the #446
 // no-drift rule):
 //
-//	session → actor bucket "u:<user>" by class (+ actor-daily on a mutation)
+//	session → actor bucket "u:<user>/<class>" (+ actor-daily "u:<user>" on a
+//	          mutation)
 //	        → CSRF → workspace / guest gate
 //	        → an ADMITTED guest also draws the host Tenant's guest bucket
-//	          "g:<tenant>" by class (+ guests-daily on a mutation).
+//	          "g:<tenant>/<class>" (+ guests-daily "g:<tenant>" on a mutation).
+//
+// The class is part of the bucket key, so two classes configured at the same
+// rate still keep separate buckets; the daily bucket is one per actor (or
+// Tenant) across all classes.
 //
 // An operator draws only on their own actor buckets. An anonymous caller
 // draws on nothing here: the per-address guard ([Policy.GuardIP]) in front of
@@ -72,7 +77,7 @@ func (p *Policy) limitActor(u storage.User, hasUser bool, c Check) (Verdict, boo
 	}
 	key := "u:" + u.ID.String()
 	class := c.class()
-	if after, ok := p.limits.draw(limits.ScopeActor, key, class, p.limits.cfg.Actor[class]); !ok {
+	if after, ok := p.limits.draw(limits.ScopeActor, key+"/"+class.String(), class, p.limits.cfg.Actor[class]); !ok {
 		return Verdict{Deny: DenyRateLimited, User: u, HasUser: true, RetryAfter: after}, true
 	}
 	if c.mutation() {
@@ -92,7 +97,7 @@ func (p *Policy) limitGuests(v Verdict, c Check) Verdict {
 	}
 	key := "g:" + v.hostTenant.String()
 	class := c.class()
-	if after, ok := p.limits.draw(limits.ScopeGuests, key, class, p.limits.cfg.Guests[class]); !ok {
+	if after, ok := p.limits.draw(limits.ScopeGuests, key+"/"+class.String(), class, p.limits.cfg.Guests[class]); !ok {
 		return Verdict{Deny: DenyRateLimited, User: v.User, HasUser: v.HasUser, RetryAfter: after}
 	}
 	if c.mutation() {

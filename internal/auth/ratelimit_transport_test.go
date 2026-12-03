@@ -74,23 +74,6 @@ func TestInterceptor_RateLimitedIsResourceExhausted(t *testing.T) {
 	}
 }
 
-// Each procedure draws from its class in the table: RenameTenant and
-// SwitchWorkspace are both write, so they share one bucket. Were the lookup
-// off, the unlisted-mutation fallback (paid) would give each its own.
-func TestInterceptor_ClassFromTable(t *testing.T) {
-	t.Parallel()
-	cfg := roomy()
-	cfg.Actor[limits.ClassWrite] = limits.Rate{PerMinute: 6, Burst: 1}
-	client := limitedAuthClient(t, operator(), &fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}, cfg, &recordingSink{})
-	ctx := context.Background()
-	if _, err := client.RenameTenant(ctx, signedIn(&managementv1.RenameTenantRequest{Name: "a"})); err != nil {
-		t.Fatalf("RenameTenant: %v", err)
-	}
-	if _, err := client.SwitchWorkspace(ctx, signedIn(&managementv1.SwitchWorkspaceRequest{})); connect.CodeOf(err) != connect.CodeResourceExhausted {
-		t.Fatalf("SwitchWorkspace after the write bucket drained = %v, want resource_exhausted", err)
-	}
-}
-
 func TestRateLimitedIsNeverAudited(t *testing.T) {
 	t.Parallel()
 	cfg := roomy()
@@ -297,6 +280,78 @@ func TestGuardIP_NoLimiterPassesThrough(t *testing.T) {
 	for range 3 {
 		if rec := serveFrom(h, "203.0.113.1:1", ""); rec.Code != http.StatusOK {
 			t.Fatalf("unlimited policy refused: %d", rec.Code)
+		}
+	}
+}
+
+// classStubCall mounts a stub unary handler at each of the REAL procedure
+// paths behind a limited policy stack (signed-in operator) and returns a
+// caller for them. The class each call draws is the table's, looked up by the
+// procedure the stack sees.
+func classStubCall(t *testing.T, cfg limits.Config, procs map[string]connect.IdempotencyLevel) func(proc string) error {
+	t.Helper()
+	authn := fakeAuthN{users: map[string]storage.User{validToken: operator()}}
+	stack := auth.NewPolicy(authn, fakeTenant{id: uuid.New()}).
+		WithLimits(limits.New(cfg, newRLClock().Now), cfg, auth.EdgeConfig{}).Stack()
+	mux := http.NewServeMux()
+	for proc, idem := range procs {
+		opts := append(stack.HandlerOptions(), connect.WithIdempotency(idem))
+		mux.Handle(proc, connect.NewUnaryHandler(proc,
+			func(_ context.Context, _ *connect.Request[managementv1.CreateMapRequest]) (*connect.Response[managementv1.CreateMapResponse], error) {
+				return connect.NewResponse(&managementv1.CreateMapResponse{}), nil
+			}, opts...))
+	}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return func(proc string) error {
+		c := connect.NewClient[managementv1.CreateMapRequest, managementv1.CreateMapResponse](srv.Client(), srv.URL+proc)
+		_, err := c.CallUnary(context.Background(), signedIn(&managementv1.CreateMapRequest{}))
+		return err
+	}
+}
+
+// The Connect stack draws each procedure's bucket from the Rate Limit Class
+// table, not from its CSRF default: a paid mutation spends the paid bucket
+// (a write does not), a search read spends the search bucket (a plain read
+// does not), and an unlisted mutation fails closed to paid. Were the table
+// lookup off, the paid calls would draw write and the search call read, and
+// every call here would pass.
+func TestInterceptor_ClassFromTable(t *testing.T) {
+	t.Parallel()
+	const unlisted = "/glyphoxa.test.Unlisted/Mutate"
+	cfg := roomy()
+	cfg.Actor[limits.ClassPaid] = limits.Rate{PerMinute: 6, Burst: 1}
+	cfg.Actor[limits.ClassSearch] = limits.Rate{PerMinute: 6, Burst: 1}
+	call := classStubCall(t, cfg, map[string]connect.IdempotencyLevel{
+		managementv1connect.VoiceServicePreviewVoiceProcedure:      connect.IdempotencyUnknown,
+		managementv1connect.CampaignServiceCreateCampaignProcedure: connect.IdempotencyUnknown,
+		managementv1connect.CampaignServiceSearchNodesProcedure:    connect.IdempotencyNoSideEffects,
+		managementv1connect.CampaignServiceListCampaignsProcedure:  connect.IdempotencyNoSideEffects,
+		unlisted: connect.IdempotencyUnknown,
+	})
+	if err := call(managementv1connect.VoiceServicePreviewVoiceProcedure); err != nil {
+		t.Fatalf("first PreviewVoice: %v", err)
+	}
+	if err := call(managementv1connect.VoiceServicePreviewVoiceProcedure); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("second PreviewVoice = %v, want resource_exhausted from the paid bucket", err)
+	}
+	if err := call(unlisted); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("unlisted mutation after the paid bucket drained = %v, want resource_exhausted (fails closed to paid)", err)
+	}
+	for i := range 3 {
+		if err := call(managementv1connect.CampaignServiceCreateCampaignProcedure); err != nil {
+			t.Fatalf("write %d after the paid bucket drained: %v", i+1, err)
+		}
+	}
+	if err := call(managementv1connect.CampaignServiceSearchNodesProcedure); err != nil {
+		t.Fatalf("first SearchNodes: %v", err)
+	}
+	if err := call(managementv1connect.CampaignServiceSearchNodesProcedure); connect.CodeOf(err) != connect.CodeResourceExhausted {
+		t.Fatalf("second SearchNodes = %v, want resource_exhausted from the search bucket", err)
+	}
+	for i := range 3 {
+		if err := call(managementv1connect.CampaignServiceListCampaignsProcedure); err != nil {
+			t.Fatalf("plain read %d after the search bucket drained: %v", i+1, err)
 		}
 	}
 }
