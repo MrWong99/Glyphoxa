@@ -459,9 +459,9 @@ func TestSetActiveCampaignLiveFirstWins(t *testing.T) {
 	}
 }
 
-// TestGetActiveCampaign_WritesNothing pins #752's precondition for marking the
-// RPC NO_SIDE_EFFECTS: resolving the most-recent fallback (no durable
-// selection yet) does not lazily persist it.
+// TestGetActiveCampaign_WritesNothing pins that the RPC is a pure read (the
+// premise of the audit skip list, #752): resolving the most-recent fallback
+// (no durable selection yet) does not lazily persist it.
 func TestGetActiveCampaign_WritesNothing(t *testing.T) {
 	t.Parallel()
 	tenantID := uuid.New()
