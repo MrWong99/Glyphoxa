@@ -267,6 +267,10 @@ func (s *SessionServer) StartSession(
 	}
 
 	campaign, err := s.startCampaign(ctx)
+	// errCampaignArchived wraps ErrNotFound: test it first (#692).
+	if errors.Is(err, errCampaignArchived) {
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCampaignArchived, "campaign is archived")
+	}
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no active campaign to start a session for"))
 	}
@@ -730,8 +734,14 @@ func (s *SessionServer) ResolveActiveCampaign(ctx context.Context) (uuid.UUID, b
 // A Campaign Guest (ADR-0065) never takes the live shortcut: the host Tenant's
 // live session may belong to ANOTHER of its Campaigns. startCampaign pins them
 // to the guest Campaign (resolveActiveCampaign).
+//
+// An explicit Campaign Scope (#692) takes the same path: the request named its
+// Campaign, so the live session's campaign must not override it. An archived
+// scope wraps ErrNotFound and lands in the never-run arm (ok=false).
 func (s *SessionServer) searchCampaign(ctx context.Context) (uuid.UUID, bool, error) {
-	if _, guest := auth.Guest(ctx); guest {
+	_, guest := auth.Guest(ctx)
+	_, scoped := auth.RequestedCampaign(ctx)
+	if guest || scoped {
 		campaign, err := s.startCampaign(ctx)
 		if errors.Is(err, storage.ErrNotFound) {
 			return uuid.Nil, false, nil

@@ -156,10 +156,14 @@ func newGuestGateWorld(t *testing.T) *guestGateWorld {
 	relay.SetTenantScope(store.VoiceSessionInTenant)
 	relay.SetCampaignScope(store.VoiceSessionInCampaign)
 
+	// These suites sweep every procedure as one actor to probe the guest gate;
+	// the paid and heavy Rate Limits (ADR-0069) would answer first. The limits
+	// have their own tests (ratelimit_test.go).
+	t.Setenv("GLYPHOXA_RATE_LIMIT", "off")
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(store, nil, nil, nil, log,
 		sessions, relay, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist,
-		auth.PlatformAdmins{Allowlist: auth.ParseOperatorAllowlist(guestGateHost)}, "", nil,
+		auth.PlatformAdmins{Allowlist: auth.ParseOperatorAllowlist(guestGateHost)}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
 	mux := http.NewServeMux()
 	for _, m := range mounts {

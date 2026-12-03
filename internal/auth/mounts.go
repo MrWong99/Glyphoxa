@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -41,6 +42,10 @@ type GuardedMount struct {
 	// unauthenticated caller never gets more than the default to hold a
 	// connection open. Zero keeps the default.
 	BodyReadTimeout time.Duration
+
+	// Class is the mount's Rate Limit Class (ADR-0069). Zero derives it from
+	// the method: write for a state-changing request, read otherwise.
+	Class limits.Class
 }
 
 // guardedMethods are the method verbs a guarded pattern must lead with. The
@@ -111,6 +116,7 @@ func MustGuardMounts(p *Policy, rows []GuardedMount) []GuardedMount {
 			Guest:           row.Guest,
 			Handler:         p.guard(row),
 			BodyReadTimeout: row.BodyReadTimeout,
+			Class:           row.Class,
 		})
 	}
 	return guarded
@@ -123,6 +129,7 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			CSRF:   !safeMethod(r.Method),
 			Tenant: row.Tenant,
 			Guest:  row.Guest,
+			Class:  row.Class,
 		})
 		audited := p.audit != nil && !safeMethod(r.Method)
 		if v.Deny != DenyNone {
@@ -132,7 +139,7 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 			// Refused before the handler read anything: do not sit draining a
 			// body the caller may never send.
 			abandonBody(w, r)
-			WriteDenial(w, v.Deny)
+			WriteVerdictDenial(w, v)
 			return
 		}
 		extendBodyDeadline(w, row.BodyReadTimeout)

@@ -136,6 +136,56 @@ wording — the SaaS-first launch decision, recorded as an amendment on ADR-0055
 - neither tier charges money, because the beta has no payment flow. Introduce a
   priced tier only alongside one.
 
+### The Signup Throttle (ADR-0069)
+
+In `open` mode every founding passes the **Signup Throttle**, inside the signup
+transaction (a returning user never does, nor a Platform Admin or an Access
+Grant holder):
+
+| Bound | Env (chart value) | Default | Past it |
+|-------|-------------------|---------|---------|
+| Tenants in total | `GLYPHOXA_MAX_TENANTS` (`web.signupThrottle.maxTenants`) | 150 | refused |
+| Young Account foundings / 24 h | `GLYPHOXA_YOUNG_SIGNUPS_PER_DAY` (`youngPerDay`) | 5 | refused |
+| Foundings / 24 h | `GLYPHOXA_SIGNUPS_PER_DAY` (`perDay`) | 25 | refused |
+| Trial Grants / 24 h | `GLYPHOXA_TRIAL_GRANTS_PER_DAY` (`trialGrantsPerDay`) | 10 | fallback Plan |
+
+A **Young Account** is a Discord account younger than
+`GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE` (`trialMinAccountAge`, 720h), read from its
+snowflake id. It never gets the `beta-trial`: it founds on the fallback Plan
+`GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG` (`web.signupFallbackPlanSlug`, the chart
+sets `byok-free`), as does any signup once the day's Trial Grants are spent.
+Behind a platform-keyed signup Plan the fallback must be a live `byok` Plan or
+the web pod refuses to boot; behind a BYOK signup Plan nothing is ever moved,
+so a bad fallback is only warned about and ignored. `update.sh` and an
+`install.sh` re-run deploy a pre-throttle open-mode values file whose own plan
+catalog lacks `byok-free` with an empty fallback, and say so. `0` disables a
+numeric bound.
+
+The throttle bounds Tenant *foundings*, never guest access: someone a GM added
+as a Campaign Guest whose own founding is paused signs in as that guest.
+
+**The throttle is a lockout lever.** Anyone with enough Discord accounts can
+fill a day's budget, or in time `MAX_TENANTS`, and then new signups are refused
+with "New signups are paused for today" on the login screen. You see it:
+
+- in the web pod's log, at ERROR: `oauth signup: signups paused by the Signup
+  Throttle` with `reason` = `max_tenants`, `per_day`, `young_per_day` or
+  `no_fallback` (the deployment keeps no metrics history, so this line is the
+  alert; scraped deployments also get `glyphoxa_signups_refused_total{reason}`
+  and `glyphoxa_signup_trial_downgrades_total{reason}`);
+- in the Audit Trail, as `login.rejected` with outcome `denied_signups_paused`;
+- with `glyphoxa billing signups` (run it in the web pod so it reads the same
+  env), which prints each bound's count against its cap and flags the one
+  pausing signups:
+
+```
+kubectl -n glyphoxa exec deploy/glyphoxa-web -- /usr/local/bin/glyphoxa billing signups
+```
+
+Lift a pause by raising the value in your values file and running
+`helm upgrade` (or `update.sh`). No Tenant can be deleted yet, so a slot is
+never freed: raising `maxTenants` is the lever.
+
 ## 2. Platform keys ("usage included")
 
 Mechanically, platform keys are the **env-fallback path** that already exists

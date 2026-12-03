@@ -23,6 +23,7 @@ const (
 	userKey ctxKey = iota
 	tenantKey
 	guestKey
+	campaignScopeKey
 )
 
 // WithUser returns a copy of ctx carrying the authenticated operator. The auth

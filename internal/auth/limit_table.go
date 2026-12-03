@@ -1,0 +1,148 @@
+package auth
+
+import (
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
+)
+
+// This file is the Rate Limit Class table (ADR-0069): which bucket of the
+// actor (and guest) bucket set each Connect procedure draws from. Like the
+// guest gate it fails closed. Every procedure that is not NO_SIDE_EFFECTS must
+// be listed — TestLimitTable_EveryMutationIsClassified fails otherwise — and
+// one that slips through anyway is limited as paid, the tightest class.
+
+// ProcedureLimit is one row of the table. Quota and Count are the Plan Limit
+// half (S3): which per-Tenant maximums a call counts against, and by how much.
+type ProcedureLimit struct {
+	Class limits.Class
+	Quota []limits.Resource
+	Count func(proto.Message) limits.Usage
+}
+
+// procedureLimits classifies every state-changing procedure, plus the reads
+// that are not plain reads (search). Anything else is a read.
+var procedureLimits = map[string]ProcedureLimit{
+	// ── paid: every call can spend provider money ──────────────────────────
+	managementv1connect.CampaignServiceGeneratePersonaProcedure:      {Class: limits.ClassPaid},
+	managementv1connect.CampaignServiceGenerateKnowledgeProcedure:    {Class: limits.ClassPaid},
+	managementv1connect.CampaignServiceSuggestMapPinsProcedure:       {Class: limits.ClassPaid},
+	managementv1connect.CampaignServiceGenerateMapImageProcedure:     {Class: limits.ClassPaid},
+	managementv1connect.CampaignServiceGenerateNodePortraitProcedure: {Class: limits.ClassPaid},
+	managementv1connect.VoiceServicePreviewVoiceProcedure:            {Class: limits.ClassPaid},
+	managementv1connect.SessionServiceGenerateRecapProcedure:         {Class: limits.ClassPaid},
+	managementv1connect.SessionServiceSetHighlightSoundProcedure:     {Class: limits.ClassPaid},
+	managementv1connect.SessionServicePromoteHighlightProcedure:      {Class: limits.ClassPaid},
+	managementv1connect.ChatServicePlanningExchangeProcedure:         {Class: limits.ClassPaid},
+
+	// ── heavy: a large upload or a media render ────────────────────────────
+	managementv1connect.CampaignServiceCreateMapProcedure:       {Class: limits.ClassHeavy},
+	managementv1connect.CampaignServiceReplaceMapImageProcedure: {Class: limits.ClassHeavy},
+	managementv1connect.CampaignServiceSetNodePortraitProcedure: {Class: limits.ClassHeavy},
+	managementv1connect.SessionServiceShareHighlightProcedure:   {Class: limits.ClassHeavy},
+
+	// ── search: reads that run full-text or vector search ──────────────────
+	managementv1connect.CampaignServiceSearchNodesProcedure:          {Class: limits.ClassSearch},
+	managementv1connect.CampaignServiceListSimilarKnowledgeProcedure: {Class: limits.ClassSearch},
+	managementv1connect.CampaignServiceFindDuplicateEntriesProcedure: {Class: limits.ClassSearch},
+	managementv1connect.SessionServiceSearchTranscriptLinesProcedure: {Class: limits.ClassSearch},
+	managementv1connect.SessionServiceSearchTranscriptsProcedure:     {Class: limits.ClassSearch},
+	managementv1connect.SessionServiceSearchHighlightsProcedure:      {Class: limits.ClassSearch},
+
+	// ── read: an unmarked read (audit.go unmarkedReads) ────────────────────
+	managementv1connect.CampaignServiceGetActiveCampaignProcedure: {Class: limits.ClassRead},
+
+	// ── write: every other mutation ────────────────────────────────────────
+	managementv1connect.CampaignServiceCreateCampaignProcedure:              {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateCampaignProcedure:              {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetActiveCampaignProcedure:           {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreateAgentProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateAgentProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteAgentProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreateNodeProcedure:                  {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateNodeProcedure:                  {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteNodeProcedure:                  {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreateEdgeProcedure:                  {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteEdgeProcedure:                  {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateEdgeDetailsProcedure:           {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetNodeAgentProcedure:                {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetNodeTagsProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceRenameTagProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreateBoardProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateBoardProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteBoardProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateMapProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteMapProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreatePinProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdatePinProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeletePinProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceClearNodePortraitProcedure:           {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceApplyGeneratedKnowledgeProcedure:     {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceApproveKnowledgeProposalProcedure:    {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceRejectKnowledgeProposalProcedure:     {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateToolGrantProcedure:             {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceArchiveCampaignProcedure:             {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUnarchiveCampaignProcedure:           {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteCampaignProcedure:              {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreateCharacterProcedure:             {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateCharacterProcedure:             {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteCharacterProcedure:             {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateMyCharacterProcedure:           {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetMyStandInConsentProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteMyJournalEntryProcedure:        {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetCharacterStandInProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetCharacterProfileProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetCharacterNodeProcedure:            {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceDeleteCharacterJournalEntryProcedure: {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceAddCampaignGuestProcedure:            {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceUpdateCampaignGuestProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceRemoveCampaignGuestProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreateCampaignInvitationProcedure:    {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceRevokeCampaignInvitationProcedure:    {Class: limits.ClassWrite},
+	managementv1connect.AuthServiceLogoutProcedure:                          {Class: limits.ClassWrite},
+	managementv1connect.AuthServiceRenameTenantProcedure:                    {Class: limits.ClassWrite},
+	managementv1connect.AuthServiceSwitchWorkspaceProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.AdminServiceGrantAccessProcedure:                    {Class: limits.ClassWrite},
+	managementv1connect.AdminServiceRevokeAccessProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.AdminServiceCreateAccessInvitationProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.AdminServiceRevokeAccessInvitationProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.AdminServiceSetUserSuspendedProcedure:               {Class: limits.ClassWrite},
+	managementv1connect.AdminServiceSetTenantPlatformKeysProcedure:          {Class: limits.ClassWrite},
+	managementv1connect.ProviderServiceSaveProviderConfigProcedure:          {Class: limits.ClassWrite},
+	managementv1connect.ProviderServiceDeleteProviderConfigProcedure:        {Class: limits.ClassWrite},
+	managementv1connect.ProviderServiceSaveDiscordSettingsProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.ProviderServiceReleaseDiscordGuildProcedure:         {Class: limits.ClassWrite},
+	managementv1connect.ProviderServiceSetSpendCapsProcedure:                {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceStartSessionProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceStopSessionProcedure:                  {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceSetAgentMuteProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceSetAllMuteProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceSetStandInProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceDeleteHighlightProcedure:              {Class: limits.ClassWrite},
+	managementv1connect.ChatServiceCreatePlanningThreadProcedure:            {Class: limits.ClassWrite},
+	managementv1connect.ChatServiceRenamePlanningThreadProcedure:            {Class: limits.ClassWrite},
+	managementv1connect.ChatServiceDeletePlanningThreadProcedure:            {Class: limits.ClassWrite},
+}
+
+// LimitFor returns a procedure's row. An unlisted NO_SIDE_EFFECTS procedure
+// is a read; an unlisted mutation is paid, the tightest class.
+func LimitFor(procedure string, idem connect.IdempotencyLevel) ProcedureLimit {
+	if pl, ok := procedureLimits[procedure]; ok {
+		return pl
+	}
+	if idem == connect.IdempotencyNoSideEffects {
+		return ProcedureLimit{Class: limits.ClassRead}
+	}
+	return ProcedureLimit{Class: limits.ClassPaid}
+}
+
+// ProcedureLimits returns a copy of the table (for the drift tests).
+func ProcedureLimits() map[string]ProcedureLimit {
+	out := make(map[string]ProcedureLimit, len(procedureLimits))
+	for k, v := range procedureLimits {
+		out[k] = v
+	}
+	return out
+}

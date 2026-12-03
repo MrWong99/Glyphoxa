@@ -47,7 +47,21 @@ type OAuth struct {
 	// audit, when wired ([OAuth.SetAudit]), records every sign-in outcome in
 	// the Audit Trail (ADR-0068).
 	audit *auditor
+	// signupMetrics, when wired ([OAuth.SetSignupMetrics]), counts Signup
+	// Throttle refusals and trial downgrades (ADR-0069).
+	signupMetrics SignupMetrics
 }
+
+// SignupMetrics counts the Signup Throttle's verdicts (ADR-0069). reason is a
+// closed set: max_tenants, per_day, young_per_day, no_fallback for a refusal;
+// young or budget for a downgrade to the fallback Plan.
+type SignupMetrics interface {
+	SignupRefused(reason string)
+	SignupTrialDowngraded(reason string)
+}
+
+// SetSignupMetrics wires the Signup Throttle counters. nil turns them off.
+func (o *OAuth) SetSignupMetrics(m SignupMetrics) { o.signupMetrics = m }
 
 // SetAudit records every sign-in — admitted or refused — in the Audit Trail
 // (ADR-0068), with the client address the session row would get. A nil sink
@@ -72,6 +86,11 @@ func auditRoute(what string) string {
 // with a non-leaky not_authorized signal. Bad-state/missing-code still fail
 // with http.Error.
 const notAuthorizedRedirect = "/login?error=not_authorized"
+
+// signupsPausedRedirect is where a founding the Signup Throttle refused lands
+// (ADR-0069): the login screen, saying new signups are paused for now. Nothing
+// was written. The value is a Go↔SPA contract with web/src/app/router.tsx.
+const signupsPausedRedirect = "/login?error=signups_paused"
 
 // Join-page error codes ([joinRedirect]). Like onboardingRedirect below, the
 // `/join/<token>` path and these codes are a Go↔SPA contract.
@@ -300,7 +319,7 @@ func (o *OAuth) Callback(w http.ResponseWriter, r *http.Request) {
 	case admitPlatformAdmin:
 		o.loginPlatformAdmin(w, r, du)
 	case admitOpenSignup:
-		o.signup(w, r, du, aupAccepted)
+		o.signup(w, r, du, aupAccepted, decision.pausedGuest)
 	case admitGranted:
 		o.admitGranted(w, r, du, decision.platformKeys, aupAccepted)
 	case admitCampaignJoin:
@@ -527,7 +546,11 @@ func (o *OAuth) loginPlatformAdmin(w http.ResponseWriter, r *http.Request, du Di
 // nothing and bounces. The acceptance time is recorded on the user row inside
 // the provisioning transaction (§305 BGB inclusion evidence), refreshed on
 // every returning open-mode login (the login screen re-asks each time).
-func (o *OAuth) signup(w http.ResponseWriter, r *http.Request, du DiscordUser, aupAccepted bool) {
+//
+// pausedGuest, when set, is the Campaign someone merely added as a guest was
+// added to: a founding the Signup Throttle pauses signs them in there as its
+// guest instead of refusing them (ADR-0069 bounds foundings, not guest access).
+func (o *OAuth) signup(w http.ResponseWriter, r *http.Request, du DiscordUser, aupAccepted bool, pausedGuest *uuid.UUID) {
 	if !aupAccepted {
 		o.audit.login(r.Context(), r, "rejected", "denied_aup_required", du.ID, du.DisplayName(), nil, nil)
 		o.log.Warn("oauth signup: refused open-mode signup without AUP acknowledgment", "discord_user_id", du.ID)
@@ -537,7 +560,8 @@ func (o *OAuth) signup(w http.ResponseWriter, r *http.Request, du DiscordUser, a
 	o.provision(w, r, du, "oauth signup", storage.SignupParams{
 		PlanSlug:      o.adm.SignupPlanSlug,
 		AUPAcceptedAt: o.now(),
-	})
+		Guards:        o.adm.Signups.guards(du.ID, o.now()),
+	}, pausedGuest)
 }
 
 // admitGranted admits an Access Grant holder on an allowlist deployment
@@ -556,14 +580,16 @@ func (o *OAuth) admitGranted(w http.ResponseWriter, r *http.Request, du DiscordU
 	if aupAccepted {
 		p.AUPAcceptedAt = o.now()
 	}
-	o.provision(w, r, du, "oauth access grant", p)
+	o.provision(w, r, du, "oauth access grant", p, nil)
 }
 
 // provision runs the signup transaction for an admitted Discord User and
 // finishes the login. The caller sets the fields that differ by admission
 // route (Plan, Platform Keys, acknowledgment time); the identity, the default
 // Tenant name and the session are filled in here. what prefixes the log lines.
-func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser, what string, p storage.SignupParams) {
+// pausedGuest, when set, is where a founding the Signup Throttle pauses signs
+// in as a guest instead of being refused.
+func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser, what string, p storage.SignupParams, pausedGuest *uuid.UUID) {
 	sessionToken, err := newToken()
 	if err != nil {
 		o.log.Error(what+": mint session token", "err", err)
@@ -591,6 +617,24 @@ func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser
 		UA:        auditUA(r),
 	}
 	res, err := o.adm.Signup.ProvisionSignup(r.Context(), p)
+	var paused *storage.SignupsPausedError
+	if errors.As(err, &paused) && pausedGuest != nil {
+		o.log.Info(what+": founding paused by the Signup Throttle; signing in as the guest they were added as",
+			"reason", paused.Reason, "discord_user_id", du.ID)
+		o.loginGuest(w, r, du, *pausedGuest)
+		return
+	}
+	if errors.As(err, &paused) {
+		// prod keeps no metrics history: this ERROR line is the alert that
+		// signups are paused and the operator must raise the bound (ADR-0069).
+		o.log.Error(what+": signups paused by the Signup Throttle", "reason", paused.Reason, "discord_user_id", du.ID)
+		o.audit.login(r.Context(), r, "rejected", "denied_signups_paused", du.ID, du.DisplayName(), nil, nil)
+		if o.signupMetrics != nil {
+			o.signupMetrics.SignupRefused(paused.Reason)
+		}
+		http.Redirect(w, r, signupsPausedRedirect, http.StatusFound)
+		return
+	}
 	if errors.Is(err, storage.ErrUserSuspended) {
 		o.audit.login(r.Context(), r, "rejected", "denied_suspended", du.ID, du.DisplayName(), nil, nil)
 		o.log.Warn(what+": rejected suspended Discord user", "discord_user_id", du.ID)
@@ -601,6 +645,16 @@ func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser
 		o.log.Error(what+": provision", "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
+	}
+	if res.TrialDenied {
+		reason := "budget"
+		if p.Guards != nil && p.Guards.Young {
+			reason = "young"
+		}
+		o.log.Info(what+": founding bound to the fallback Plan instead of a trial", "reason", reason, "plan", res.PlanSlug, "discord_user_id", du.ID)
+		if o.signupMetrics != nil {
+			o.signupMetrics.SignupTrialDowngraded(reason)
+		}
 	}
 	route := auditRoute(what)
 	if res.Created {

@@ -20,7 +20,7 @@ import (
 // revenue report. There is deliberately NO payment-processor integration here —
 // the operator collects money out of band and records the resulting plan
 // binding; automated billing is a later layer.
-const billingUsage = `usage: glyphoxa billing <plans-sync|plans-list|tenants|subscribe|cancel|report>
+const billingUsage = `usage: glyphoxa billing <plans-sync|plans-list|tenants|subscribe|cancel|report|signups>
 
   plans-sync -file <plans.json> [-archive-missing]
            sync the declarative plan catalog into the DB (upsert by slug;
@@ -37,6 +37,9 @@ const billingUsage = `usage: glyphoxa billing <plans-sync|plans-list|tenants|sub
            per-tenant revenue (subscription price snapshots, un-prorated) and
            estimated provider cost (usage ledger) for one calendar month (UTC);
            defaults to the current month
+  signups  the Signup Throttle (ADR-0069): Tenants, and the last 24 hours'
+           foundings, Young Account foundings and Trial Grants, against the
+           caps the GLYPHOXA_* env of this shell configures
 
 Connection string is read from $GLYPHOXA_DATABASE_URL (or $DATABASE_URL).
 Every cost figure is an ESTIMATE from the static price map (ADR-0046), never
@@ -79,6 +82,8 @@ func RunBilling(ctx context.Context, args []string) error {
 		return runCancel(ctx, st, args[1:])
 	case "report":
 		return runBillingReport(ctx, st, args[1:])
+	case "signups":
+		return runBillingSignups(ctx, st)
 	default:
 		fmt.Fprintln(os.Stderr, billingUsage)
 		return fmt.Errorf("billing: unknown subcommand %q", args[0])

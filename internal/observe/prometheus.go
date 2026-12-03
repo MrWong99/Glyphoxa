@@ -194,6 +194,18 @@ type PrometheusRecorder struct {
 	// says the classifier ran; this says whether a confirmed moment reached a
 	// durable row.
 	highlightPersist *prometheus.CounterVec // outcome
+
+	// #685 Signup Throttle (ADR-0069): open-mode foundings refused by a bound,
+	// and foundings bound to the BYOK fallback Plan instead of a trial.
+	// Process-level; reason is a closed set, never the Discord id (ADR-0032).
+	signupsRefused        *prometheus.CounterVec // reason
+	signupTrialDowngrades *prometheus.CounterVec // reason
+
+	// #685 (ADR-0069): Rate Limit refusals by class and scope, and audited
+	// denials skipped because the actor's deny budget was spent. Closed enums
+	// only; the tenant and user are never labels (ADR-0032).
+	rateLimited            *prometheus.CounterVec // class, scope
+	auditDenialsSuppressed prometheus.Counter
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -530,6 +542,20 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		"outcome")
 	reg.MustRegister(r.highlightPersist)
 
+	// #685 Signup Throttle. Prod keeps no metrics history, so the refusal's
+	// ERROR log line is the alert; these are for deployments that scrape.
+	r.signupsRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "signups_refused_total",
+		Help:      "Open-mode Tenant foundings refused by the Signup Throttle, by bound: max_tenants, per_day, young_per_day, no_fallback (#685, ADR-0069).",
+	}, []string{"reason"})
+	r.signupTrialDowngrades = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "signup_trial_downgrades_total",
+		Help:      "Open-mode foundings bound to the BYOK fallback Plan instead of a Trial Grant: young (Young Account) or budget (daily Trial Grant budget spent) (#685, ADR-0069).",
+	}, []string{"reason"})
+	reg.MustRegister(r.signupsRefused, r.signupTrialDowngrades)
+
 	// #633: voice UDP transport liveness. Discord's voice server stops routing
 	// inbound RTP to an outbound-silent peer after ~13-15 min, so pkg/voice's
 	// transport writes one keepalive datagram every ~5s per open connection.
@@ -552,6 +578,19 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "Media watchdog verdicts: participants kept announcing speech while no RTP arrived, so the cycle was torn down to rebuild the voice connection; ref #633.",
 	})
 	reg.MustRegister(r.udpKeepalives, r.udpKeepaliveSendErrs, r.mediaStallRebuilds)
+
+	// #685 (ADR-0069): Rate Limits.
+	r.rateLimited = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "rate_limited_total",
+		Help:      "Requests refused by a Rate Limit, by Rate Limit Class (none for the per-address guards) and bucket scope (ADR-0069).",
+	}, []string{"class", "scope"})
+	r.auditDenialsSuppressed = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "audit_denials_suppressed_total",
+		Help:      "Authenticated denials not written to the Audit Trail because the actor's deny budget was spent (ADR-0069, #737).",
+	})
+	reg.MustRegister(r.rateLimited, r.auditDenialsSuppressed)
 	return r
 }
 
@@ -890,4 +929,44 @@ func (r *PrometheusRecorder) STTFinal(p Provider, transport STTTransport, reason
 		reason = "other"
 	}
 	r.sttFinal.WithLabelValues(string(p), string(transport), string(reason)).Inc()
+}
+
+// --- #685 Signup Throttle (auth.SignupMetrics) ---
+
+// signupRefusedReasons and signupDowngradeReasons are the closed label sets;
+// anything else is clamped to "other" (ADR-0032).
+var (
+	signupRefusedReasons   = map[string]bool{"max_tenants": true, "per_day": true, "young_per_day": true, "no_fallback": true}
+	signupDowngradeReasons = map[string]bool{"young": true, "budget": true}
+)
+
+// SignupRefused counts one founding the Signup Throttle refused (#685).
+func (r *PrometheusRecorder) SignupRefused(reason string) {
+	if !signupRefusedReasons[reason] {
+		reason = "other"
+	}
+	r.signupsRefused.WithLabelValues(reason).Inc()
+}
+
+// SignupTrialDowngraded counts one founding bound to the fallback Plan instead
+// of a trial (#685).
+func (r *PrometheusRecorder) SignupTrialDowngraded(reason string) {
+	if !signupDowngradeReasons[reason] {
+		reason = "other"
+	}
+	r.signupTrialDowngrades.WithLabelValues(reason).Inc()
+}
+
+// --- #685 Rate Limits (limits.Metrics) ---
+
+// RateLimited counts one Rate Limit refusal (ADR-0069). class and scope are
+// closed enums from internal/limits.
+func (r *PrometheusRecorder) RateLimited(class, scope string) {
+	r.rateLimited.WithLabelValues(class, scope).Inc()
+}
+
+// AuditDenialSuppressed counts one authenticated denial not written to the
+// Audit Trail because the actor's deny budget was spent (ADR-0069).
+func (r *PrometheusRecorder) AuditDenialSuppressed() {
+	r.auditDenialsSuppressed.Inc()
 }

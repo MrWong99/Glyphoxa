@@ -23,6 +23,7 @@ require (
 	github.com/thomas-vilte/dave-go v0.5.1 // DAVE/MLS pure Go, used only under -tags dave
 	go.uber.org/goleak v1.3.0
 	golang.org/x/net v0.62.0 // Foundry import (ADR-0067): html tokenizer and tree builder for internal/foundry/htmlmd, the secrecy boundary
+	golang.org/x/time v0.14.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/Regis24GmbH/go-phonetics.v3 v3.0.2
 	gopkg.in/yaml.v3 v3.0.1

@@ -130,6 +130,11 @@ describe("loginRoute ?error=not_authorized contract", () => {
     );
   });
 
+  it("renders the signups-paused banner for /login?error=signups_paused (ADR-0069)", async () => {
+    renderAt("/login?error=signups_paused");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/new signups are paused/i);
+  });
+
   it("renders no banner on a plain /login visit", async () => {
     renderAt("/login");
     await screen.findByRole("link", { name: /continue with discord/i });

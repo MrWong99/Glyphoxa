@@ -560,6 +560,47 @@ is already longer than a cap a GM will save it through, for instance
 `SELECT max(char_length(persona)) FROM agents;` (cap 8000). An entry over a
 cap still reads fine, but saving it unchanged is refused until it is shortened.
 
+## Request limits: Rate Limits
+
+Every request is drawn from token buckets kept in the web process
+([ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)). Each Connect
+procedure has a **Rate Limit Class** (`read`, `write`, `search`, `paid`,
+`heavy`, `import`; `internal/auth/limit_table.go`), and the buckets are, per
+minute / burst:
+
+| Bucket | Key | Defaults |
+|---|---|---|
+| actor | signed-in user, by class | read 600/300, write 60/120, search 60/30, paid 10/5, heavy 6/6, import 0.1/3 (6 an hour) |
+| actor daily | signed-in user | 5000 mutations a day |
+| guests | host Tenant, by class: **all** its Campaign Guests together | read 1200/400, write 60/120, search 60/30, paid 10/5, heavy 6/6 |
+| guests daily | host Tenant | 5000 mutations a day |
+| ip | client address (IPv4 /32, IPv6 /64), every mount, before the body is read | 1200/600 |
+| auth | client address on the two OAuth mounts; the callback also process-wide | 20/10; callback 120/60 overall |
+| deny | signed-in user: refusals written to the Audit Trail | 1/10 |
+| slash | Discord user: slash commands | 20/10 |
+
+A call refused by an actor, guest or daily bucket is, on a Connect mount,
+`ResourceExhausted` with the metadata `Glyphoxa-Error-Reason: rate_limited`
+and `Retry-After: <seconds>`; a plain mount answers `429` with `Retry-After`.
+The per-address guard (`ip`, `auth`) runs before Connect sees the request, so
+it answers a plain-text `429` with `Retry-After` on **every** mount, Connect
+ones included (a Connect client reads that as `Unavailable`). Rate-limit refusals are never written
+to the Audit Trail, and other refusals only up to the `deny` budget
+(`glyphoxa_audit_denials_suppressed_total` counts the rest).
+`glyphoxa_rate_limited_total{class,scope}` counts refusals.
+
+The client address is the socket peer when that is a public address (a
+forged `X-Forwarded-For` sent straight to the pod is ignored), and the
+forwarded address (`GLYPHOXA_TRUSTED_CLIENT_IP_HEADER`, else the last
+`X-Forwarded-For` hop) only when the peer is the deployment's own proxy
+(loopback or private). Behind a proxy that passes a client's
+`X-Forwarded-For` through **without appending**, set the trusted header, or a
+client chooses its own address key; an `open` deployment without it logs a
+WARN at boot.
+
+The buckets reset on every restart of the web pod, which is every release, and
+are exact only because the web tier is one pod (ADR-0039).
+
 ## Environment variable reference
 
 Every variable the shipped binary reads. See `.env.example` for a copy-paste
@@ -592,11 +633,19 @@ CPU-starved pod cannot meet, degrading recall to no-memory on timeout.
 | `GLYPHOXA_ADMISSION_MODE` | optional | Who may complete the Discord login ([ADR-0055](adr/0055-self-signup-admission-modes.md)): `allowlist` (Platform Admins on `GLYPHOXA_OPERATOR_IDS`, plus whoever they admit from the Admin screen) or `open` (any Discord User; each signup founds its own Tenant). Unset ⇒ the posture recorded in the database, `allowlist` on a fresh one. Any other value ⇒ fatal. Flipping `open` → `allowlist` and restarting evicts every signup who holds no Access Grant. |
 | `GLYPHOXA_SIGNUP_PLAN_SLUG` | `open` mode | The Plan every open-mode signup is bound to. In `open` mode the boot fails unless it names a synced, non-archived Plan (`glyphoxa billing plans-sync`, [deploy/saas-operations.md](deploy/saas-operations.md)). Ignored in `allowlist` mode. |
 | `GLYPHOXA_PLATFORM_SPEND_CEILING_USD` | `open` mode | Platform Spend Ceiling ([ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)): the most every Tenant together may spend, in estimated USD per UTC calendar month, on the deployment's Platform Keys (a Tenant's spend counts on the days it holds a platform-key Plan, a trial's included). Once the month's sum reaches it, every platform-key Tenant's AI calls and session starts are refused until the month turns (BYOK Tenants are never bound). Default `50`; `0` switches it off (WARN at boot); an unparsable or negative value keeps the default. Ignored in `allowlist` mode. A Tenant bound by a plan allowance or this ceiling also has at most 3 AI calls in flight at once (Campaign Guests together: 1, so the GM keeps 2; background jobs exempt); BYOK Tenants and `allowlist` mode are not capped. |
+| `GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG` | `open` mode | The BYOK Plan a **Young Account**, or a signup past the daily Trial Grant budget, is bound to instead of the signup Plan (the Signup Throttle, [ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)). No default in the binary; the chart and `install.sh` set the BYOK tier they sync. When set behind a platform-keyed signup Plan, the `open`-mode boot fails unless it names a synced, non-archived Plan with `key_source` `byok`; behind a BYOK signup Plan a bad value is warned about and ignored. Unset with a platform-keyed signup Plan ⇒ a boot WARN, and those signups are refused rather than moved to BYOK. |
+| `GLYPHOXA_MAX_TENANTS` | optional (`open` mode) | Signup Throttle: total Tenants of the deployment; a founding past it is refused. Default `150`; `0` disables; blank, unparsable or negative ⇒ default. Returning users are never refused. |
+| `GLYPHOXA_SIGNUPS_PER_DAY` | optional (`open` mode) | Signup Throttle: Tenant foundings in any 24 hours. Default `25`; `0` disables. |
+| `GLYPHOXA_YOUNG_SIGNUPS_PER_DAY` | optional (`open` mode) | Signup Throttle: foundings by Young Accounts in any 24 hours, checked before `GLYPHOXA_SIGNUPS_PER_DAY` so throwaway accounts use up only their own budget. Default `5`; `0` disables. |
+| `GLYPHOXA_TRIAL_GRANTS_PER_DAY` | optional (`open` mode) | Signup Throttle: signups bound to a platform-keyed signup Plan (Trial Grants) in any 24 hours; past it a signup gets the fallback Plan. Default `10`; `0` disables. |
+| `GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE` | optional (`open` mode) | Signup Throttle: a Discord account younger than this (read from its snowflake id), or of unknown age, is a Young Account and never gets a trial. A Go duration; default `720h` (30 days); `0` makes only unknown-age accounts young. A refusal is logged at ERROR and audited (`login.rejected`, `denied_signups_paused`); `glyphoxa billing signups` prints today's counts against these caps. |
 | `GLYPHOXA_MAX_VOICE_SESSIONS` | optional | Process-wide cap on concurrent live Voice Sessions (one per Tenant); default `1`, values < 1 ⇒ 1. A start beyond it is refused with a user-visible error. Raising it is soak-gated for DAVE/central-token deployments (#493). |
 | `GLYPHOXA_DEV_MODE` | never in prod | Non-empty (except `0`/`false`/`no`/`off`) ⇒ OAuth-less local dev on `127.0.0.1` with auto-auth. |
 | `GLYPHOXA_LOG_FORMAT` | optional | `json`, or `text` (the default for any other value). |
 | `GLYPHOXA_GATEWAY_IDENTIFY_WARN_THRESHOLD` | optional | Per-application 24h Discord gateway IDENTIFY count above which a structured warning fires (token-reset early-warning, #486). Positive integer; blank/non-numeric/≤0 ⇒ default `500` (below Discord's 1000/token/24h limit). See [deploy/saas-operations.md §7](deploy/saas-operations.md). |
-| `GLYPHOXA_TRUSTED_CLIENT_IP_HEADER` | optional (`web`/`all`) | The one request header your reverse proxy sets to the real client address, **overwriting anything the client sent** — used only for the IP stored on the login session's audit record and on Audit Trail rows ([ADR-0068](adr/0068-audit-trail.md)). Set `CF-Connecting-IP` when the instance is reachable *only* through Cloudflare (e.g. a Cloudflare Tunnel); `deploy/saas/install.sh` asks for it (`GX_TRUSTED_CLIENT_IP_HEADER`) and writes it as `web.extraEnv`. Unset ⇒ no header is trusted: the last `X-Forwarded-For` hop (the one the nearest proxy appended), else the socket peer. Never name a header your proxy merely passes through — a client could then choose its own audit address. |
+| `GLYPHOXA_TRUSTED_CLIENT_IP_HEADER` | optional (`web`/`all`) | The one request header your reverse proxy sets to the real client address, **overwriting anything the client sent** — used for the IP stored on the login session's audit record and on Audit Trail rows ([ADR-0068](adr/0068-audit-trail.md)), and as the key of the per-address Rate Limits (`ip`, `auth`; [ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md)) when the socket peer is the deployment's own proxy. Set `CF-Connecting-IP` when the instance is reachable *only* through Cloudflare (e.g. a Cloudflare Tunnel); `deploy/saas/install.sh` asks for it (`GX_TRUSTED_CLIENT_IP_HEADER`) and writes it as `web.extraEnv`. Unset ⇒ no header is trusted: the last `X-Forwarded-For` hop (the one the nearest proxy appended), else the socket peer. Never name a header your proxy merely passes through — a client could then choose its own audit address and its own Rate Limit bucket. |
+| `GLYPHOXA_RATE_LIMIT` | optional (`web`/`all`, `voice`) | `on` (default) or `off`: the Rate Limits of [ADR-0069](adr/0069-tenant-limits-rate-limits-field-caps.md) (see *Request limits: Rate Limits*). Always off under `GLYPHOXA_DEV_MODE`. Any other value logs a WARN and leaves limiting on. Turn it off for load tests and e2e suites that are not in dev mode. |
+| `GLYPHOXA_RATE_LIMIT_SCALE` | optional | A number > 0 multiplying every rate and burst (`2` doubles them all, `0.5` halves them; a burst never drops below 1). Default `1`. Not a number, or ≤ 0 ⇒ WARN and `1`. |
 | `GLYPHOXA_AUDIT_RETENTION` | optional (`web`/`all`) | How long Audit Trail rows ([ADR-0068](adr/0068-audit-trail.md)) are kept before the daily housekeeping pass deletes them. A Go duration (`2160h` = 90 days); blank, unparsable or non-positive ⇒ the default `4320h` (180 days). The rows carry client IP addresses, so keep it no longer than your privacy policy states. |
 | `GLYPHOXA_OLLAMA_URL` | optional | Ollama embeddings endpoint override; default `http://127.0.0.1:11434`. v1.0 embeddings are **Ollama-only** (ADR-0011), so set it wherever the process has no local Ollama — containers and k8s pods (k3d: `http://host.k3d.internal:11434`). The server must serve `nomic-embed-text`. Unreachable ⇒ semantic memory (L2) stalls loudly; nothing else breaks. |
 | `GLYPHOXA_PRIVACY_POLICY_URL` | optional | The deployment's published privacy-policy page. The Bot links it from the transcription disclosure it posts in the voice channel at Voice Session start (#519) — the players at the table are data subjects who may never open the web app. Blank ⇒ the disclosure still posts, without a link. The Helm chart derives it from `ingress.host` + `/privacy` when `privacyPolicyUrl` is unset. |

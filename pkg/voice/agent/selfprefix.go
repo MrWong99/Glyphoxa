@@ -44,12 +44,29 @@ func stripSelfPrefix(name, text string) string {
 	if name == "" {
 		return text
 	}
-	for {
-		stripped, ok := cutSelfPrefix(name, text)
-		if !ok {
-			break
+	return stripSelfLabels([]string{name}, text)
+}
+
+// stripSelfLabels is [stripSelfPrefix] over a SET of the Agent's own labels:
+// leading "<label>:" labels are removed while any label in labels matches
+// (first match wins per round, repeated until none does), with the same
+// wrappers, the same colon rule and the same one-leading-audio-tag skip. The
+// Table Talk block (ADR-0059) shows the model "You: …", "NPC <name>: …" and
+// "Stand-in <name>: …" lines, so with it wired the set holds those shapes for
+// the Agent itself ([selfLabelsFor]); a label naming ANOTHER speaker is never
+// in it and stays — the guard removes the Agent's own label, never words.
+func stripSelfLabels(labels []string, text string) string {
+	if len(labels) == 0 {
+		return text
+	}
+	for cut := true; cut; {
+		cut = false
+		for _, label := range labels {
+			if stripped, ok := cutSelfPrefix(label, text); ok {
+				text, cut = stripped, true
+				break
+			}
 		}
-		text = stripped
 	}
 	// The label may sit BEHIND a leading audio tag ("[laughs] Mira: Good
 	// evening"): the TTS markup instruction (ADR-0022) actively teaches the model
@@ -57,11 +74,30 @@ func stripSelfPrefix(name, text string) string {
 	// not shield the label. Only ONE leading tag is skipped, and the tag is kept —
 	// the reply is exactly what it would have been without the mistake.
 	if tag, rest, ok := cutLeadingTag(text); ok {
-		if stripped := stripSelfPrefix(name, rest); stripped != rest {
+		if stripped := stripSelfLabels(labels, rest); stripped != rest {
 			return tag + " " + stripped
 		}
 	}
 	return text
+}
+
+// selfLabelsFor returns the labels the Agent named name may strip off its own
+// reply. Without Table Talk it is the own name alone (nil when empty) — the
+// pre-Table-Talk filter, byte for byte. With it, the role words the block
+// marks the Agent's own lines and its kind with, and, when the Agent has a
+// name, those role words before the name and the bare name.
+func selfLabelsFor(name string, tableTalk bool) []string {
+	if !tableTalk {
+		if name == "" {
+			return nil
+		}
+		return []string{name}
+	}
+	labels := []string{tableTalkYou, tableTalkNPC, tableTalkStandIn}
+	if name != "" {
+		labels = append(labels, tableTalkNPC+" "+name, tableTalkStandIn+" "+name, name)
+	}
+	return labels
 }
 
 // cutLeadingTag splits a leading bracketed audio tag ("[laughs] hello") into the

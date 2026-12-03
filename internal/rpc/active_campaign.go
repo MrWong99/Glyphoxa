@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"connectrpc.com/connect"
@@ -70,7 +71,45 @@ type activeCampaignResolver interface {
 // not the most-recent fallback. The read stays tenant-scoped, so a guest
 // scope that somehow named a Campaign outside the resolved host Tenant
 // resolves to nothing.
+//
+// AN EXPLICIT CAMPAIGN SCOPE BEATS ALL OF IT (#692): a request that names its
+// Campaign (campaign_id, extracted by the policy interceptor) resolves exactly
+// that Campaign with ONE tenant-scoped read, and the walk above is the
+// fallback for a request that names none. A guest may name only their own
+// Campaign (any other id is NotFound before a store read), and a GM's named
+// Campaign that is archived is [errCampaignArchived]. Either way the resolved
+// Campaign is noted on the scope holder for the Audit Trail.
 func resolveActiveCampaign(ctx context.Context, live func(context.Context) (uuid.UUID, bool), store activeCampaignResolver) (storage.Campaign, error) {
+	if id, ok := auth.RequestedCampaign(ctx); ok {
+		if guestCampaignMismatch(ctx, id) {
+			return storage.Campaign{}, storage.ErrNotFound
+		}
+		tenantID, _ := auth.TenantID(ctx)
+		c, err := store.GetCampaignInTenant(ctx, tenantID, id)
+		if err != nil {
+			return storage.Campaign{}, err
+		}
+		if _, guest := auth.Guest(ctx); !guest && c.ArchivedAt != nil {
+			return storage.Campaign{}, errCampaignArchived
+		}
+		auth.NoteResolvedCampaign(ctx, c.ID)
+		return c, nil
+	}
+	c, err := walkActiveCampaign(ctx, live, store)
+	if err == nil {
+		auth.NoteResolvedCampaign(ctx, c.ID)
+	}
+	return c, err
+}
+
+// errCampaignArchived wraps storage.ErrNotFound ON PURPOSE: a caller that does
+// not know it treats an archived scope as not found (idle / empty / 404).
+// Callers that word it differently MUST test it BEFORE ErrNotFound.
+var errCampaignArchived = fmt.Errorf("%w: campaign is archived", storage.ErrNotFound)
+
+// walkActiveCampaign is the ambient Active Campaign walk documented on
+// [resolveActiveCampaign]: guest pin, live, durable selection, most recent.
+func walkActiveCampaign(ctx context.Context, live func(context.Context) (uuid.UUID, bool), store activeCampaignResolver) (storage.Campaign, error) {
 	tenantID, _ := auth.TenantID(ctx)
 	if g, ok := auth.Guest(ctx); ok {
 		return store.GetCampaignInTenant(ctx, tenantID, g.CampaignID)
@@ -137,10 +176,11 @@ func (a *activeCampaignSource) resolve(ctx context.Context) (storage.Campaign, e
 	return resolveActiveCampaign(ctx, a.live, a.store)
 }
 
-// campaignFor resolves the operator's Active Campaign and maps the two failure
-// shapes onto the connect errors every handler returns for them: no resolvable
-// campaign → CodeNotFound "no active campaign", anything else → a logged
-// CodeInternal. op names the RPC for the log line ("CreateNode"); logArgs are
+// campaignFor resolves the operator's Active Campaign and maps the failure
+// shapes onto the connect errors every handler returns for them: an archived
+// explicit scope → CodeFailedPrecondition campaign_archived, no resolvable
+// campaign → CodeNotFound ("campaign not found" for an explicit scope, else "no
+// active campaign"), anything else → a logged CodeInternal. op names the RPC for the log line ("CreateNode"); logArgs are
 // extra slog key/value pairs. The returned error is ready to hand back to
 // connect as-is, so a handler reduces to
 //
@@ -149,7 +189,14 @@ func (a *activeCampaignSource) resolve(ctx context.Context) (storage.Campaign, e
 func (a *activeCampaignSource) campaignFor(ctx context.Context, op string, logArgs ...any) (storage.Campaign, error) {
 	c, err := a.resolve(ctx)
 	if err != nil {
+		// errCampaignArchived wraps ErrNotFound: test it first (#692).
+		if errors.Is(err, errCampaignArchived) {
+			return storage.Campaign{}, reasonErr(connect.CodeFailedPrecondition, reasonCampaignArchived, "campaign is archived")
+		}
 		if errors.Is(err, storage.ErrNotFound) {
+			if _, scoped := auth.RequestedCampaign(ctx); scoped {
+				return storage.Campaign{}, connect.NewError(connect.CodeNotFound, errors.New("campaign not found"))
+			}
 			return storage.Campaign{}, connect.NewError(connect.CodeNotFound, errors.New("no active campaign"))
 		}
 		a.logger().Error(op+": get active campaign failed", append(logArgs, "err", err)...)

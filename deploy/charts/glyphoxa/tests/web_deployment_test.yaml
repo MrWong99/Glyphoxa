@@ -257,6 +257,69 @@ tests:
                 name: RELEASE-NAME-glyphoxa-db
                 key: signup-plan-slug
 
+  - it: sets the Signup Throttle and its BYOK fallback Plan (ADR-0069)
+    # The launch defaults: 150 Tenants, 25 foundings a day of which 5 by Young
+    # Accounts, 10 Trial Grants a day, a 30-day account age floor, and the
+    # catalog's free BYOK tier as the fallback for signups that get no trial.
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG, value: byok-free}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_MAX_TENANTS, value: "150"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_SIGNUPS_PER_DAY, value: "25"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_YOUNG_SIGNUPS_PER_DAY, value: "5"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_TRIAL_GRANTS_PER_DAY, value: "10"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE, value: 720h}
+
+  - it: lets the operator lift a Signup Throttle bound, 0 disabling it
+    set:
+      web:
+        signupThrottle:
+          maxTenants: 0
+          perDay: 60
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_MAX_TENANTS, value: "0"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_SIGNUPS_PER_DAY, value: "60"}
+
+  - it: renders a large Signup Throttle bound as a plain integer
+    # A values-file number of a million or more reaches the template as a
+    # float; quoted as is it renders "1e+06", which the binary cannot parse and
+    # silently replaces with the default cap.
+    set:
+      web:
+        signupThrottle:
+          maxTenants: 1000000
+          perDay: 2500000
+          youngPerDay: 1000000
+          trialGrantsPerDay: 1000000
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_MAX_TENANTS, value: "1000000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_SIGNUPS_PER_DAY, value: "2500000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_YOUNG_SIGNUPS_PER_DAY, value: "1000000"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_TRIAL_GRANTS_PER_DAY, value: "1000000"}
+
   - it: emits JSON logs in the cluster
     asserts:
       - contains:

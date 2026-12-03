@@ -59,6 +59,14 @@ export function isAllowanceExhausted(error: unknown): boolean {
   return ce.code === Code.ResourceExhausted && errorReason(ce) === "allowance_exhausted";
 }
 
+// isRateLimited reports a Rate Limit refusal (ADR-0069): the caller sent too
+// many requests of one kind and should wait (the error's Retry-After metadata
+// says how long). Retrying at once only spends the bucket again.
+export function isRateLimited(error: unknown): boolean {
+  const ce = ConnectError.from(error);
+  return ce.code === Code.ResourceExhausted && errorReason(ce) === "rate_limited";
+}
+
 // FieldCapRefusal is a request refused at the RPC edge because one field broke
 // its Field Cap (ADR-0069, internal/fieldcap): a value too long, or a list with
 // too many entries. field is the dotted path ("aspects[3].value").

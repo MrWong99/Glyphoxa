@@ -3,7 +3,7 @@ import { createConnectQueryKey } from "@connectrpc/connect-query";
 import { MutationCache, QueryCache, QueryClient, type QueryKey } from "@tanstack/react-query";
 
 import { AuthService } from "@gen/glyphoxa/management/v1/management_pb";
-import { isPermissionDenied, isUnauthenticated } from "@/lib/connectError";
+import { isPermissionDenied, isRateLimited, isUnauthenticated } from "@/lib/connectError";
 import { connectionStore } from "@/lib/connectionStatus";
 
 // The session probe's cache key (every variant of it).
@@ -68,10 +68,12 @@ export function makeQueryClient(): QueryClient {
         refetchOnWindowFocus: true,
         // A refusal is an answer, not a blip: asking again cannot change it, and
         // three backed-off retries would hold the re-probe above (and the page
-        // that explains what happened) back for seven seconds. Everything else
-        // keeps React Query's three retries; a query that sets its own `retry`
-        // is not affected.
-        retry: (failureCount, error) => !isPermissionDenied(error) && failureCount < 3,
+        // that explains what happened) back for seven seconds. A Rate Limit
+        // refusal (ADR-0069) is the same: a retry only spends the bucket again.
+        // Everything else keeps React Query's three retries; a query that sets
+        // its own `retry` is not affected.
+        retry: (failureCount, error) =>
+          !isPermissionDenied(error) && !isRateLimited(error) && failureCount < 3,
       },
     },
   });
