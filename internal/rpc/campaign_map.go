@@ -14,6 +14,7 @@ import (
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -629,6 +630,8 @@ func (s *campaignMaps) putImage(ctx context.Context, key, contentType string, da
 	case errors.Is(err, blob.ErrTooLarge):
 		return connect.NewError(connect.CodeInvalidArgument,
 			fmt.Errorf("that image is too large (max %d MiB)", blob.MaxSize>>20))
+	case errors.Is(err, limits.ErrLimitReached):
+		return limitReachedErr(err)
 	case err != nil:
 		s.active.logger().Error("map image: blob put failed", "key", key, "err", err)
 		return connect.NewError(connect.CodeInternal, errors.New("internal error"))

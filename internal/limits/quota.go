@@ -67,11 +67,11 @@ func (r Resource) Noun() string {
 	case MaxGuests:
 		return "campaign guests"
 	case MaxBlobBytes:
-		return "bytes of images and audio"
+		return "of images and audio"
 	case MaxTextBytes:
-		return "bytes of written text"
+		return "of written text"
 	case MaxHistoryBytes:
-		return "bytes of imported session history"
+		return "of imported session history"
 	}
 	return string(r)
 }
@@ -208,6 +208,15 @@ func (u Usage) pairs() []struct {
 	}
 }
 
+// The wire spelling of a Plan Limit refusal (ADR-0069): ResourceExhausted with
+// these two error-metadata keys. The web matches on them: do not reword.
+const (
+	// ReasonPlanLimitReached is the Glyphoxa-Error-Reason value.
+	ReasonPlanLimitReached = "plan_limit_reached"
+	// LimitHeader carries the refused Resource (its limits-bag key).
+	LimitHeader = "Glyphoxa-Limit"
+)
+
 // ErrLimitReached is what every [ExceededError] is.
 var ErrLimitReached = errors.New("plan limit reached")
 
@@ -219,7 +228,19 @@ type ExceededError struct {
 }
 
 func (e *ExceededError) Error() string {
+	switch e.Resource {
+	case MaxBlobBytes, MaxTextBytes, MaxHistoryBytes:
+		return fmt.Sprintf("your plan allows %s %s", mib(e.Limit), e.Resource.Noun())
+	}
 	return fmt.Sprintf("your plan allows %d %s", e.Limit, e.Resource.Noun())
+}
+
+// mib renders a byte count in MiB, keeping small values exact.
+func mib(n int64) string {
+	if n < 1<<20 {
+		return fmt.Sprintf("%d bytes", n)
+	}
+	return fmt.Sprintf("%.4g MiB", float64(n)/(1<<20))
 }
 
 // Is makes every ExceededError match [ErrLimitReached].

@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"connectrpc.com/connect"
+
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 )
 
 // The plan-allowance refusal, said once.
@@ -70,6 +72,19 @@ func reasonErr(code connect.Code, reason, msg string) *connect.Error {
 	err := connect.NewError(code, errors.New(msg))
 	err.Meta().Set(errorReasonHeader, reason)
 	return err
+}
+
+// limitReachedErr is the refusal for a Plan Limit (ADR-0069): the blob seam's
+// max_blob_bytes check, and any other [limits.ExceededError]. It names the
+// limit in [limits.LimitHeader]. nil when err is not a Plan Limit refusal.
+func limitReachedErr(err error) *connect.Error {
+	var ex *limits.ExceededError
+	if !errors.As(err, &ex) {
+		return nil
+	}
+	ce := reasonErr(connect.CodeResourceExhausted, limits.ReasonPlanLimitReached, ex.Error())
+	ce.Meta().Set(limits.LimitHeader, string(ex.Resource))
+	return ce
 }
 
 // allowanceExhaustedErr is the refusal for billing.ErrAllowanceExhausted.
