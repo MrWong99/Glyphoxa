@@ -1,0 +1,176 @@
+package bundle
+
+import (
+	"fmt"
+	"unicode/utf8"
+
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	// The Field Caps are read from the management descriptors, registered by
+	// this import.
+	_ "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
+	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
+)
+
+// The import's text caps (ADR-0069 S3). Every field a write RPC also accepts
+// reads its cap from the proto declaration through [fieldcap.MustCap], so the
+// import and the RPC cannot drift. The History fields have no request field;
+// their structural caps are stated here.
+const (
+	maxLineRunes          = 16000
+	maxLineWhoRunes       = 128
+	maxChunkRunes         = 32000
+	maxJournalRunes       = 4096
+	maxSessionsPerBundle  = 500
+	maxUserMessageRunes   = 4096
+	maxAssistantMsgRunes  = 32000
+	maxVoiceJSONBytes     = 4096
+	managementPackageName = "glyphoxa.management.v1."
+)
+
+// capOf reads one request field's declared caps.
+func capOf(field string) textCap {
+	l, n := fieldcap.MustCap(protoreflect.FullName(managementPackageName + field))
+	return textCap{runes: l, items: n}
+}
+
+type textCap struct{ runes, items int }
+
+// The caps, read once at init: a missing declaration panics at boot.
+var (
+	capCampaignName     = capOf("CreateCampaignRequest.name")
+	capCampaignSystem   = capOf("CreateCampaignRequest.system")
+	capCampaignLanguage = capOf("CreateCampaignRequest.language")
+	capAgentName        = capOf("CreateAgentRequest.name")
+	capAgentTitle       = capOf("CreateAgentRequest.title")
+	capAgentPersona     = capOf("CreateAgentRequest.persona")
+	capAgentAliases     = capOf("CreateAgentRequest.aliases")
+	capNodeName         = capOf("CreateNodeRequest.name")
+	capNodeBody         = capOf("CreateNodeRequest.body")
+	capNodeAspects      = capOf("CreateNodeRequest.aspects")
+	capAspectKey        = capOf("NodeAspect.key")
+	capAspectValue      = capOf("NodeAspect.value")
+	capNodeTags         = capOf("SetNodeTagsRequest.tags")
+	capEdgeNote         = capOf("UpdateEdgeDetailsRequest.note")
+	capMapName          = capOf("CreateMapRequest.name")
+	capMapContentType   = capOf("CreateMapRequest.content_type")
+	capPinLabel         = capOf("CreatePinRequest.label_override")
+	capBoardName        = capOf("CreateBoardRequest.name")
+	capCharacterName    = capOf("CreateCharacterRequest.name")
+	capCharacterAliases = capOf("CreateCharacterRequest.aliases")
+	capThreadTitle      = capOf("CreatePlanningThreadRequest.title")
+)
+
+// capCheck collects the first violation.
+type capCheck struct{ err error }
+
+func (c *capCheck) text(path, v string, maxRunes int) {
+	if c.err == nil && maxRunes > 0 && utf8.RuneCountInString(v) > maxRunes {
+		c.err = fmt.Errorf("%w: %s is longer than %d characters", ErrInvalidBundle, path, maxRunes)
+	}
+}
+
+func (c *capCheck) bytes(path string, n, maxBytes int) {
+	if c.err == nil && n > maxBytes {
+		c.err = fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidBundle, path, maxBytes)
+	}
+}
+
+func (c *capCheck) count(path string, n, maxItems int) {
+	if c.err == nil && maxItems > 0 && n > maxItems {
+		c.err = fmt.Errorf("%w: %s has more than %d entries", ErrInvalidBundle, path, maxItems)
+	}
+}
+
+func (c *capCheck) list(path string, vs []string, tc textCap) {
+	c.count(path, len(vs), tc.items)
+	for i, v := range vs {
+		c.text(fmt.Sprintf("%s[%d]", path, i), v, tc.runes)
+	}
+}
+
+// ValidateCaps holds every text field of a bundle to the Field Cap of the
+// request field that writes it, and the History to its structural caps
+// (ADR-0069 S3). A violation is [ErrInvalidBundle] naming the entity and
+// field. It runs before anything is written, for bundle and Foundry-converted
+// uploads alike.
+func ValidateCaps(b *Bundle) error {
+	var c capCheck
+	cp := &b.Campaign
+	c.text("campaign.name", cp.Name, capCampaignName.runes)
+	c.text("campaign.system", cp.System, capCampaignSystem.runes)
+	c.text("campaign.language", cp.Language, capCampaignLanguage.runes)
+	for i, a := range cp.Agents {
+		p := fmt.Sprintf("agents[%d]", i)
+		c.text(p+".name", a.Name, capAgentName.runes)
+		c.text(p+".title", a.Title, capAgentTitle.runes)
+		c.text(p+".persona", a.Persona, capAgentPersona.runes)
+		c.bytes(p+".voice", len(a.Voice), maxVoiceJSONBytes)
+		c.list(p+".aliases", a.Aliases, capAgentAliases)
+	}
+	for i, n := range cp.Nodes {
+		p := fmt.Sprintf("nodes[%d]", i)
+		c.text(p+".name", n.Name, capNodeName.runes)
+		c.text(p+".body", n.Body, capNodeBody.runes)
+		c.count(p+".aspects", len(n.Aspects), capNodeAspects.items)
+		for j, a := range n.Aspects {
+			ap := fmt.Sprintf("%s.aspects[%d]", p, j)
+			c.text(ap+".key", a.Key, capAspectKey.runes)
+			c.text(ap+".value", a.Value, capAspectValue.runes)
+		}
+		c.list(p+".tags", n.Tags, capNodeTags)
+	}
+	for i, e := range cp.Edges {
+		c.text(fmt.Sprintf("edges[%d].note", i), e.Note, capEdgeNote.runes)
+	}
+	for i, m := range cp.Maps {
+		p := fmt.Sprintf("maps[%d]", i)
+		c.text(p+".name", m.Name, capMapName.runes)
+		c.text(p+".content_type", m.ContentType, capMapContentType.runes)
+		for j, pin := range m.Pins {
+			c.text(fmt.Sprintf("%s.pins[%d].label_override", p, j), pin.LabelOverride, capPinLabel.runes)
+		}
+	}
+	for i, bd := range cp.Boards {
+		c.text(fmt.Sprintf("boards[%d].name", i), bd.Name, capBoardName.runes)
+	}
+	for i, ch := range cp.Characters {
+		p := fmt.Sprintf("characters[%d]", i)
+		c.text(p+".name", ch.Name, capCharacterName.runes)
+		c.list(p+".aliases", ch.Aliases, capCharacterAliases)
+		c.bytes(p+".standin_voice", len(ch.StandInVoice), maxVoiceJSONBytes)
+	}
+	for i, th := range cp.PlanningThreads {
+		p := fmt.Sprintf("planning_threads[%d]", i)
+		c.text(p+".title", th.Title, capThreadTitle.runes)
+		for j, m := range th.Messages {
+			limit := maxUserMessageRunes
+			if m.Role == "assistant" {
+				limit = maxAssistantMsgRunes
+			}
+			c.text(fmt.Sprintf("%s.messages[%d].content", p, j), m.Content, limit)
+		}
+	}
+	if cp.History != nil {
+		c.count("history.sessions", len(cp.History.Sessions), maxSessionsPerBundle)
+		for i, s := range cp.History.Sessions {
+			p := fmt.Sprintf("history.sessions[%d]", i)
+			for j, l := range s.Lines {
+				lp := fmt.Sprintf("%s.lines[%d]", p, j)
+				c.text(lp+".text", l.Text, maxLineRunes)
+				c.text(lp+".who", l.Who, maxLineWhoRunes)
+				c.text(lp+".tag", l.Tag, maxLineWhoRunes)
+			}
+			for j, ch := range s.Chunks {
+				c.text(fmt.Sprintf("%s.chunks[%d].content", p, j), ch.Content, maxChunkRunes)
+			}
+			for j, je := range s.Journal {
+				jp := fmt.Sprintf("%s.journal[%d]", p, j)
+				c.text(jp+".was_at", je.WasAt, maxJournalRunes)
+				c.text(jp+".wanted", je.Wanted, maxJournalRunes)
+				c.text(jp+".last_did", je.LastDid, maxJournalRunes)
+			}
+		}
+	}
+	return c.err
+}
