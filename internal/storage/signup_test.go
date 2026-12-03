@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -382,13 +383,13 @@ func throttled(discordID string, g storage.SignupGuards) storage.SignupParams {
 	return p
 }
 
-func syncedStore(t *testing.T) *storage.Store {
+func syncedStore(t *testing.T) (*storage.Store, *pgxpool.Pool) {
 	t.Helper()
-	st := migrated(t)
+	st, pool := migratedWithPool(t)
 	if _, err := st.SyncPlans(context.Background(), billingSpecs(), false); err != nil {
 		t.Fatalf("SyncPlans: %v", err)
 	}
-	return st
+	return st, pool
 }
 
 // assertNothingWritten proves a refused founding left no user, Tenant or
@@ -413,7 +414,7 @@ func wantPaused(t *testing.T, err error, reason string) {
 }
 
 func TestProvisionSignup_MaxTenantsRefusesFounding(t *testing.T) {
-	st := syncedStore(t)
+	st, _ := syncedStore(t)
 	ctx := context.Background()
 	g := storage.SignupGuards{MaxTenants: 2}
 	for i := range 2 {
@@ -424,5 +425,27 @@ func TestProvisionSignup_MaxTenantsRefusesFounding(t *testing.T) {
 	p := throttled(agedSnowflake(9), g)
 	_, err := st.ProvisionSignup(ctx, p)
 	wantPaused(t, err, "max_tenants")
+	assertNothingWritten(t, st, p)
+}
+
+func TestProvisionSignup_PerDayThrottle(t *testing.T) {
+	st, pool := syncedStore(t)
+	ctx := context.Background()
+	// A Tenant founded before the window does not count toward today.
+	if _, err := st.CreateTenant(ctx, "Old Table"); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE tenant SET created_at = now() - interval '25 hours'`); err != nil {
+		t.Fatalf("age tenant: %v", err)
+	}
+	g := storage.SignupGuards{MaxTenants: 10, MaxFoundingsPerDay: 2}
+	for i := range 2 {
+		if _, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(i), g)); err != nil {
+			t.Fatalf("founding %d: %v", i, err)
+		}
+	}
+	p := throttled(agedSnowflake(9), g)
+	_, err := st.ProvisionSignup(ctx, p)
+	wantPaused(t, err, "per_day")
 	assertNothingWritten(t, st, p)
 }

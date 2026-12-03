@@ -220,5 +220,15 @@ func (s *Store) checkSignupGuards(ctx context.Context, g SignupGuards, planSlug 
 			return "", &SignupsPausedError{Reason: SignupsPausedMaxTenants}
 		}
 	}
+	if g.MaxFoundingsPerDay > 0 {
+		var n int
+		if err := s.db.QueryRow(ctx,
+			`SELECT count(*) FROM tenant WHERE created_at > now() - interval '24 hours'`).Scan(&n); err != nil {
+			return "", fmt.Errorf("storage: count foundings: %w", err)
+		}
+		if n >= g.MaxFoundingsPerDay {
+			return "", &SignupsPausedError{Reason: SignupsPausedPerDay}
+		}
+	}
 	return planSlug, nil
 }
