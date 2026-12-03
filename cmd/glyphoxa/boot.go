@@ -570,6 +570,22 @@ func sttLanguageHint(getenv func(string) string) bool {
 	return false
 }
 
+// replyCompleteMark reports whether a Voice Session's Agents may end a Turn on
+// the round that spoke the answer and filed a Knowledge Proposal (#687, ADR-0028
+// amendment 2026-12-03): their tool loops declare the optional reply_complete
+// mark on proposal-mediated Tools and honor it. ON by default;
+// GLYPHOXA_REPLY_COMPLETE_MARK is the off-switch, parsed like
+// GLYPHOXA_STT_KEYTERMS: only "0"/"false"/"no"/"off" (any case, trimmed) turns
+// it off. Off is the pre-#687 loop: a follow-up generation after every proposal
+// round, which some models answer a second time.
+func replyCompleteMark(getenv func(string) string) bool {
+	switch strings.ToLower(strings.TrimSpace(getenv("GLYPHOXA_REPLY_COMPLETE_MARK"))) {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
 // ttsTransport reads GLYPHOXA_TTS_TRANSPORT (#702): how the ElevenLabs adapter
 // synthesizes. Blank or "http" is the per-sentence HTTP stream (the default);
 // "ws" opts sentences of the v3/v4 model families into pooled Text-to-Dialogue
@@ -590,6 +606,9 @@ func ttsTransport(getenv func(string) string) (ttseleven.Transport, error) {
 //     Campaign Language ([sttLanguageHint]).
 //   - Table Talk (#696) is on by default; GLYPHOXA_TABLE_TALK=0 takes it out of
 //     every Character NPC's and Stand-in's prompt ([tableTalk]).
+//   - The reply_complete mark (#687) is on by default;
+//     GLYPHOXA_REPLY_COMPLETE_MARK=0 restores the follow-up generation after
+//     every proposal round ([replyCompleteMark]).
 //   - The synthesis transport (#702) is an opt-in; the default is the HTTP path,
 //     byte-for-byte. An unknown value is logged and ignored.
 func applyVoiceEnv(cfg *wirenpc.Config, getenv func(string) string, log *slog.Logger) {
@@ -597,6 +616,7 @@ func applyVoiceEnv(cfg *wirenpc.Config, getenv func(string) string, log *slog.Lo
 	cfg.STTKeyterms = sttKeyterms(getenv)
 	cfg.STTLanguageHint = sttLanguageHint(getenv)
 	cfg.TableTalk = tableTalk(getenv)
+	cfg.ReplyCompleteMark = replyCompleteMark(getenv)
 	transport, err := ttsTransport(getenv)
 	if err != nil {
 		log.Warn("ignoring GLYPHOXA_TTS_TRANSPORT, synthesizing over HTTP", "err", err)
