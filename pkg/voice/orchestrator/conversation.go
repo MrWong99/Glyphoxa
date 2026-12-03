@@ -55,6 +55,10 @@ type Conversation struct {
 	// gate — a replay spends no provider money.
 	clipReplayLoad ClipLoader
 	clipReplaySink ClipSink
+
+	// tableTalk is the session's Table Talk ring ([WithTableTalk]): nil = off.
+	// Register binds it FIRST, ahead of the segmenter and the detector.
+	tableTalk *TableTalk
 }
 
 // ReplyStrategy is the reply-mode choice: HOW the conversation answers a routed
@@ -240,6 +244,20 @@ func WithClipReplay(load ClipLoader, sink ClipSink) Option {
 	}
 }
 
+// WithTableTalk binds the Voice Session's Table Talk ring t to the
+// conversation's bus (ADR-0059): every utterance and every delivered Agent
+// sentence is recorded there for the session's Repliers to read. t is owned by
+// the caller and outlives the conversation — one ring is rebound to each
+// reconnect cycle's conversation. A nil t is the feature-off default.
+//
+// [Conversation.Register] binds the ring before every other reactor. The
+// order is load-bearing: the address detector publishes AddressRouted nested
+// inside its STTFinal handler, so a ring subscribed after it would see a
+// synchronous reply run before the utterance it answers was recorded.
+func WithTableTalk(t *TableTalk) Option {
+	return func(c *Conversation) { c.tableTalk = t }
+}
+
 // WithErrorHandler sets the [ErrorFunc] used to report failures from stage calls
 // the reactors fire inside bus callbacks (currently the replier's TTS dispatch).
 // Without it such failures are dropped silently.
@@ -307,7 +325,13 @@ func (c *Conversation) Register(ctx context.Context) (cancel func()) {
 	// have no caller to return to; route them to the same handler the replier uses.
 	c.seg.onError = c.onError
 
-	reactors := []Reactor{c.seg}
+	var reactors []Reactor
+	if c.tableTalk != nil {
+		// First, ahead of the detector that routes from inside its STTFinal
+		// handler ([WithTableTalk]).
+		reactors = append(reactors, c.tableTalk)
+	}
+	reactors = append(reactors, c.seg)
 	if c.detector != nil {
 		reactors = append(reactors, c.detector)
 	}
