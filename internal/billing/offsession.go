@@ -80,6 +80,17 @@ type OffSession struct {
 
 	mu   sync.Mutex
 	open map[uuid.UUID]map[*Call]reservation
+	// watches are the Tenant's attempts (Begin or Check) between their
+	// snapshot and their decision: an admitted call that closes in that window
+	// is handed to each, so it counts even when it was unadmitted (or not yet
+	// registered) at the snapshot and its ledger row postdates the read.
+	watches map[uuid.UUID]map[*watch]struct{}
+}
+
+// watch collects the admitted calls of its Tenant that settled since the
+// attempt's snapshot.
+type watch struct {
+	settled map[*Call]reservation
 }
 
 // reservation is one open call's claim on its Tenant's remaining allowance.
@@ -141,6 +152,7 @@ func NewOffSession(usage UsageWriter, allowance AllowanceChecker, log *slog.Logg
 		reserveUSD:  defaultReserveUSD,
 		now:         time.Now,
 		open:        map[uuid.UUID]map[*Call]reservation{},
+		watches:     map[uuid.UUID]map[*watch]struct{}{},
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -169,18 +181,20 @@ func (o *OffSession) Check(ctx context.Context, tenantID uuid.UUID) error {
 	if o.allowance == nil {
 		return nil
 	}
-	// Snapshot BEFORE the read, like Begin: a call that settles in between is
-	// then in the snapshot (and maybe the read too: counted twice is the
-	// fail-closed side), never in neither.
+	// Snapshot and watch BEFORE the read, like Begin: a call that settles in
+	// between is then in the snapshot or the watch (and maybe the read too:
+	// counted twice is the fail-closed side), never in neither.
 	o.mu.Lock()
 	before := o.snapshotLocked(tenantID)
+	w := o.watchLocked(tenantID)
 	o.mu.Unlock()
+	defer o.unwatch(tenantID, w)
 	state, err := o.allowance.AllowanceState(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("billing: allowance check: %w", err)
 	}
 	o.mu.Lock()
-	admitted := o.admittedLocked(tenantID, before, nil)
+	admitted := o.admittedLocked(tenantID, before, w, nil)
 	o.mu.Unlock()
 	return o.gate(state, o.pending(admitted))
 }
@@ -221,13 +235,14 @@ func (o *OffSession) Begin(ctx context.Context, tenantID uuid.UUID, base observe
 	}
 
 	res := reservation{at: o.now(), guest: isGuest(ctx), background: isBackground(ctx)}
-	before := o.register(tenantID, call, res)
+	before, w := o.register(tenantID, call, res)
+	defer o.unwatch(tenantID, w)
 	state, err := o.allowance.AllowanceState(ctx, tenantID)
 	if err != nil {
 		o.unregister(tenantID, call)
 		return nil, fmt.Errorf("billing: allowance check: %w", err)
 	}
-	if err := o.admit(tenantID, call, res, before, state); err != nil {
+	if err := o.admit(tenantID, call, res, before, w, state); err != nil {
 		return nil, err
 	}
 	return call, nil
@@ -237,13 +252,14 @@ func (o *OffSession) Begin(ctx context.Context, tenantID uuid.UUID, base observe
 // serialised and the slot cap is exact: it either marks the call admitted or
 // unregisters it and returns the refusal. Only admitted calls take a slot;
 // what is pending against the allowance is the admitted calls of the
-// pre-read snapshot (one that settled since may also be in the read: counted
-// twice is the fail-closed side) plus every call admitted since.
-func (o *OffSession) admit(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, state spend.AllowanceState) error {
+// pre-read snapshot, every call admitted now, and every admitted call that
+// settled since the snapshot (one that settled may also be in the read:
+// counted twice is the fail-closed side).
+func (o *OffSession) admit(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, w *watch, state spend.AllowanceState) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if state.IncludedUSD != nil || state.CeilingUSD != nil { // else nothing bounds this Tenant (BYOK pays itself)
-		if err := o.decideLocked(tenantID, call, res, before, state); err != nil {
+		if err := o.decideLocked(tenantID, call, res, before, w, state); err != nil {
 			o.unregisterLocked(tenantID, call)
 			return err
 		}
@@ -257,7 +273,7 @@ func (o *OffSession) admit(tenantID uuid.UUID, call *Call, res reservation, befo
 }
 
 // decideLocked applies the slot rule and the allowance gate to one attempt.
-func (o *OffSession) decideLocked(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, state spend.AllowanceState) error {
+func (o *OffSession) decideLocked(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, w *watch, state spend.AllowanceState) error {
 	if !res.background {
 		var open, guests int
 		for c, r := range o.snapshotLocked(tenantID) {
@@ -273,18 +289,22 @@ func (o *OffSession) decideLocked(tenantID uuid.UUID, call *Call, res reservatio
 			return ErrPaidCallsBusy
 		}
 	}
-	return o.gate(state, o.pending(o.admittedLocked(tenantID, before, call)))
+	return o.gate(state, o.pending(o.admittedLocked(tenantID, before, w, call)))
 }
 
 // admittedLocked is the set of the Tenant's calls that count against the
 // allowance for a decision whose read followed the snapshot before: those
-// admitted in it, plus those admitted now. self is left out.
-func (o *OffSession) admittedLocked(tenantID uuid.UUID, before map[*Call]reservation, self *Call) map[*Call]reservation {
-	out := make(map[*Call]reservation, len(before))
+// admitted in it, those that settled since (w), plus those admitted now. self
+// is left out.
+func (o *OffSession) admittedLocked(tenantID uuid.UUID, before map[*Call]reservation, w *watch, self *Call) map[*Call]reservation {
+	out := make(map[*Call]reservation, len(before)+len(w.settled))
 	for c, r := range before {
 		if r.admitted && c != self {
 			out[c] = r
 		}
+	}
+	for c, r := range w.settled {
+		out[c] = r
 	}
 	for c, r := range o.snapshotLocked(tenantID) {
 		if r.admitted && c != self {
@@ -295,8 +315,9 @@ func (o *OffSession) admittedLocked(tenantID uuid.UUID, before map[*Call]reserva
 }
 
 // register records call as open and returns a snapshot of the Tenant's OTHER
-// open calls. Stale reservations are dropped first.
-func (o *OffSession) register(tenantID uuid.UUID, call *Call, res reservation) map[*Call]reservation {
+// open calls plus a watch for those that settle before the decision. Stale
+// reservations are dropped first. The caller must unwatch.
+func (o *OffSession) register(tenantID uuid.UUID, call *Call, res reservation) (map[*Call]reservation, *watch) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	calls := o.snapshotLocked(tenantID)
@@ -304,7 +325,27 @@ func (o *OffSession) register(tenantID uuid.UUID, call *Call, res reservation) m
 		o.open[tenantID] = map[*Call]reservation{}
 	}
 	o.open[tenantID][call] = res
-	return calls
+	return calls, o.watchLocked(tenantID)
+}
+
+// watchLocked starts collecting the Tenant's admitted calls that settle from
+// now on.
+func (o *OffSession) watchLocked(tenantID uuid.UUID) *watch {
+	w := &watch{settled: map[*Call]reservation{}}
+	if o.watches[tenantID] == nil {
+		o.watches[tenantID] = map[*watch]struct{}{}
+	}
+	o.watches[tenantID][w] = struct{}{}
+	return w
+}
+
+func (o *OffSession) unwatch(tenantID uuid.UUID, w *watch) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.watches[tenantID], w)
+	if len(o.watches[tenantID]) == 0 {
+		delete(o.watches, tenantID)
+	}
 }
 
 // snapshotLocked prunes the Tenant's stale reservations and copies the rest.
@@ -338,6 +379,11 @@ func (o *OffSession) unregister(tenantID uuid.UUID, call *Call) {
 }
 
 func (o *OffSession) unregisterLocked(tenantID uuid.UUID, call *Call) {
+	if r, ok := o.open[tenantID][call]; ok && r.admitted {
+		for w := range o.watches[tenantID] {
+			w.settled[call] = r
+		}
+	}
 	delete(o.open[tenantID], call)
 	if len(o.open[tenantID]) == 0 {
 		delete(o.open, tenantID)

@@ -207,8 +207,10 @@ admitted calls count: each open one at `max(0.05 USD, its running estimate)`
 against the allowance, and against the slots below; an attempt still reading
 the allowance (maybe about to be refused) holds neither. Then:
 
-- **At most 3 paid calls in flight per Tenant**, of which Campaign Guests
-  together hold at most 1, so the GM always keeps 2. Over → the separate,
+- **At most 3 paid calls in flight per Tenant that a plan allowance or the
+  Platform Spend Ceiling binds** (BYOK Tenants and `allowlist` mode: no cap),
+  of which Campaign Guests together hold at most 1, so the GM always keeps 2.
+  Over → the separate,
   retryable sentinel `billing.ErrPaidCallsBusy` (`paid_calls_busy`,
   `Retry-After`). It does **not** wrap `ErrAllowanceExhausted`: a busy refusal
   is not a spent budget, and a job must retry it, not skip.
