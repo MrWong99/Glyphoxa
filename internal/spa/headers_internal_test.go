@@ -37,7 +37,7 @@ func serve(t *testing.T, h http.Handler, method, path string, header http.Header
 // none of them.
 func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 	h := newHandler(builtBundle())
-	for _, path := range []string{"/", "/t/foo/configuration", "/assets/index-C0ffee12.js", "/favicon.png", "/assets/nope.js"} {
+	for _, path := range []string{"/", "/t/foo/configuration", "/c/5b3f7c1e-0000-4000-8000-000000000001/campaign/overview", "/assets/index-C0ffee12.js", "/favicon.png", "/assets/nope.js"} {
 		resp := serve(t, h, http.MethodGet, path, nil)
 		for name, want := range map[string]string{
 			"Content-Security-Policy": ContentSecurityPolicy,
@@ -106,7 +106,9 @@ func TestCacheControl(t *testing.T) {
 		"/":                         "no-cache",
 		"/index.html":               "no-cache",
 		"/t/foo/configuration":      "no-cache",
-		"/favicon.png":              "no-cache",
+		// A campaign's deep link (#692) is the shell too.
+		"/c/5b3f7c1e-0000-4000-8000-000000000001/campaign/overview": "no-cache",
+		"/favicon.png": "no-cache",
 	} {
 		resp := serve(t, h, http.MethodGet, path, nil)
 		if resp.StatusCode != http.StatusOK {

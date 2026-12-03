@@ -24,7 +24,7 @@ import { useLiveSession } from "@/lib/useLiveSession";
 
 import "./campaigns.css";
 
-// The Campaigns screen (/t/:tenantSlug/campaigns, ADR-0063 amendment): the home
+// The Campaigns screen (/c/:campaignId/campaigns, ADR-0063 amendment): the home
 // of campaign management. One card per campaign — the ones in use, and the
 // archived ones in a section of their own — with everything that can be done
 // with a campaign on the card: Open, and a menu with Settings, Export,

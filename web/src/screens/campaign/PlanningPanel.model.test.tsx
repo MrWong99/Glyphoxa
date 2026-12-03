@@ -94,12 +94,19 @@ describe("PlanningPanel model footer", () => {
     expect(screen.queryByText(/has no ai model key yet/i)).not.toBeInTheDocument();
   });
 
-  it("links to the Setup screen's planning chat card of the current table", async () => {
-    window.history.replaceState(null, "", "/t/dev/campaign/planning");
+  it("links to the Setup screen's planning chat card of the current campaign (#692)", async () => {
+    window.history.replaceState(null, "", "/c/camp-a/campaign/planning");
     renderPanel({ provider: "groq", model: "openai/gpt-oss-120b" });
     const link = await screen.findByRole("link", { name: "Change the planning chat model in Setup" });
     expect(link).toHaveTextContent("Change");
-    expect(link).toHaveAttribute("href", "/t/dev/configuration#planning-chat");
+    expect(link).toHaveAttribute("href", "/c/camp-a/configuration#planning-chat");
+  });
+
+  it("links within the entry tree on a campaign-less shell", async () => {
+    window.history.replaceState(null, "", "/t/default/campaign/planning");
+    renderPanel({ provider: "groq", model: "openai/gpt-oss-120b" });
+    const link = await screen.findByRole("link", { name: "Change the planning chat model in Setup" });
+    expect(link).toHaveAttribute("href", "/t/default/configuration#planning-chat");
   });
 
   it("has no footer while the read is pending, and the composer still sends", async () => {

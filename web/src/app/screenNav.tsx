@@ -57,7 +57,7 @@ export const SCREEN_SEARCH_KEYS = [
 ] as const satisfies readonly (keyof ScreenSearch)[];
 
 /**
- * The top-level screens under /t/:tenantSlug/. `admin` exists only for a
+ * The top-level screens under /c/:campaignId/ (#692). `admin` exists only for a
  * Platform Admin (ADR-0065): app/destinations.ts marks it, and the route
  * renders the not-found page for everyone else.
  */
