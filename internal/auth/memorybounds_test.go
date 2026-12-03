@@ -314,6 +314,34 @@ func TestUploadHandler_CompletedUploadFreesItsSlot(t *testing.T) {
 	}
 }
 
+// TestUploadHandler_NonPostToUploadPathDrawsNothing: only a POST is an upload.
+// The session cookie is SameSite=Lax, so a cross-site top-level GET carries
+// it; that GET (which connect answers 405) must not spend the actor's upload
+// budget.
+func TestUploadHandler_NonPostToUploadPathDrawsNothing(t *testing.T) {
+	t.Parallel()
+	cfg := roomy()
+	cfg.Actor[limits.ClassPaid] = limits.Rate{PerMinute: 0.001, Burst: 1}
+	authn := fakeAuthN{users: map[string]storage.User{validToken: operator()}}
+	stack := auth.NewPolicy(authn, fakeTenant{id: uuid.New()}).
+		WithLimits(limits.New(cfg, newRLClock().Now), cfg, auth.EdgeConfig{}).Stack()
+	var reached atomic.Int64
+	_, h := stack.UploadHandler(twoProcHandler(&reached), uploadProc)
+
+	for range auth.UploadsInFlight + 1 {
+		req := httptest.NewRequest(http.MethodGet, uploadProc, nil)
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+validToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("GET upload procedure: status %d, want 405", rec.Code)
+		}
+	}
+	if err := twoProcClient(t, h, uploadProc)(16); err != nil {
+		t.Fatalf("upload after cookie-only GETs: %v, want success (the GETs spent the upload budget)", err)
+	}
+}
+
 // TestUploadHandler_RateLimitedBeforeBody: an upload draws the actor's Rate
 // Limit on its headers, before a body byte is read, and the policy
 // interceptor behind it does not draw the same bucket a second time.

@@ -416,7 +416,10 @@ func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http
 			return
 		}
 		ctx := withVerifiedSession(r.Context(), token, u)
-		if _, upload := uploads[r.URL.Path]; !upload {
+		// Only a POST is an upload: a cookie-only GET (SameSite=Lax lets a
+		// cross-site navigation carry the session) goes to the small build,
+		// which connect answers 405 without a draw or a Gate slot.
+		if _, upload := uploads[r.URL.Path]; !upload || r.Method != http.MethodPost {
 			small.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
