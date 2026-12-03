@@ -59,7 +59,7 @@ func TestManagementMounts_UnauthenticatedLargeBodyIsNeverBuffered(t *testing.T) 
 	// store or the nil engines: the table is built exactly as runWeb builds it.
 	store, log := storage.New(nil), slog.New(slog.DiscardHandler)
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
-	mounts := managementMounts(store, nil, nil, nil, log,
+	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
 	mux := http.NewServeMux()

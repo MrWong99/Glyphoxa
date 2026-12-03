@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -16,6 +22,10 @@ import (
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
+	"github.com/MrWong99/Glyphoxa/internal/observe"
+	"github.com/MrWong99/Glyphoxa/internal/session"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
 // The worst rune per codec. JSON: a control character, which JSON.stringify
@@ -239,4 +249,125 @@ func TestPlainMountMaxStreams(t *testing.T) {
 			t.Errorf("%s: MaxStreamsPerActor %d, want %d", row.Pattern, row.MaxStreamsPerActor, want)
 		}
 	}
+}
+
+// stageOnly is a recorder with none of the limit counters.
+type stageOnly struct{ observe.StageRecorder }
+
+// TestLimitMetricsOf_WarnsWhenRecorderCannotCount: a recorder that cannot
+// count Rate Limit and Gate refusals is said so at boot, not silently
+// dropped (a wrapper around the Prometheus recorder would do exactly that).
+func TestLimitMetricsOf_WarnsWhenRecorderCannotCount(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	if m := limitMetricsOf(stageOnly{}, log); m != nil {
+		t.Errorf("limitMetricsOf(stage-only recorder) = %T, want nil", m)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("no warning for a recorder that cannot count refusals; logs: %s", logs.String())
+	}
+	logs.Reset()
+	if m := limitMetricsOf(observe.NewPrometheusRecorder(), log); m == nil {
+		t.Error("the Prometheus recorder was not taken as the limit metrics")
+	}
+	if m := limitMetricsOf(nil, log); m != nil {
+		t.Errorf("limitMetricsOf(nil) = %T, want nil", m)
+	}
+	if logs.Len() != 0 {
+		t.Errorf("warned for a recorder that counts, or for none: %s", logs.String())
+	}
+}
+
+// TestManagementMounts_RateLimitRefusalsReachTheRecorder pins the wiring end
+// to end: a refusal at a real mount shows up in the process recorder's
+// glyphoxa_rate_limited_total.
+func TestManagementMounts_RateLimitRefusalsReachTheRecorder(t *testing.T) {
+	// Not parallel: t.Setenv.
+	t.Setenv("GLYPHOXA_RATE_LIMIT", "on")
+	t.Setenv("GLYPHOXA_DEV_MODE", "")
+	t.Setenv("GLYPHOXA_RATE_LIMIT_SCALE", "0.0001")
+	rec := observe.NewPrometheusRecorder()
+	store, log := storage.New(nil), slog.New(slog.DiscardHandler)
+	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
+	mounts := managementMounts(t.Context(), store, nil, nil, rec, log,
+		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+	var login http.Handler
+	for _, m := range mounts {
+		if m.Path == oauthLoginPath {
+			login = m.Handler
+		}
+	}
+	if login == nil {
+		t.Fatal("no login mount")
+	}
+	for range 2 {
+		req := httptest.NewRequest(http.MethodGet, oauthLoginPath, nil)
+		req.RemoteAddr = "203.0.113.9:4000"
+		login.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	families, err := rec.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused float64
+	for _, f := range families {
+		if f.GetName() == "glyphoxa_rate_limited_total" {
+			for _, m := range f.GetMetric() {
+				refused += m.GetCounter().GetValue()
+			}
+		}
+	}
+	if refused != 1 {
+		t.Errorf("glyphoxa_rate_limited_total = %v after one refusal, want 1: the limiter is not wired to the recorder", refused)
+	}
+}
+
+// TestNewRateLimiter_SweepEndsWithContext: the limiter's idle sweep lives as
+// long as the context it is given — the process context in production — and
+// not forever.
+func TestNewRateLimiter_SweepEndsWithContext(t *testing.T) {
+	t.Setenv("GLYPHOXA_RATE_LIMIT", "on")
+	t.Setenv("GLYPHOXA_DEV_MODE", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	l, _ := newRateLimiter(ctx, slog.New(slog.DiscardHandler), nil)
+	if l == nil {
+		t.Fatal("rate limiting is off")
+	}
+	// Goroutines this test goroutine started that are running the sweep.
+	mine := "created by github.com/MrWong99/Glyphoxa/cmd/glyphoxa.newRateLimiter in goroutine " + goroutineID()
+	sweeps := func() int {
+		buf := make([]byte, 1<<20)
+		buf = buf[:runtime.Stack(buf, true)]
+		n := 0
+		for _, g := range strings.Split(string(buf), "\n\n") {
+			if strings.Contains(g, "limits.(*Limiter).Run") && strings.Contains(g, mine) {
+				n++
+			}
+		}
+		return n
+	}
+	// A just-started goroutine may not show its entry frame yet: poll.
+	waitFor := func(want int, msg string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for sweeps() != want {
+			if time.Now().After(deadline) {
+				t.Fatal(msg)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	waitFor(1, "the sweep never started")
+	cancel()
+	waitFor(0, "the sweep outlived its context")
+}
+
+// goroutineID is the calling goroutine's id, as runtime stacks print it.
+func goroutineID() string {
+	buf := make([]byte, 64)
+	buf = buf[:runtime.Stack(buf, false)]
+	id, _, _ := strings.Cut(strings.TrimPrefix(string(buf), "goroutine "), " ")
+	return id
 }

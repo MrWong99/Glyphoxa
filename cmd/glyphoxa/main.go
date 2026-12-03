@@ -41,7 +41,6 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
-	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
@@ -523,7 +522,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// Audit Trail (ADR-0068): every slash command this Instance dispatches.
 	reg.SetAudit(audit.NewRecorder(store, log))
 	// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
-	slashLimiter, slashLimits := newRateLimiter(log, metrics)
+	slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 	reg.SetLimiter(slashLimiter, slashLimits.Slash)
 	reg.Register(presence.RollCommand(tool.NewDice()))
 	reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
@@ -1174,7 +1173,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		reg = presence.NewRegistry(gate, log)
 		reg.SetAudit(auditRec)
 		// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
-		slashLimiter, slashLimits := newRateLimiter(log, metrics)
+		slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 		reg.SetLimiter(slashLimiter, slashLimits.Slash)
 		reg.Register(presence.RollCommand(tool.NewDice()))
 		// Rollover-tape consent buttons (#306, ADR-0051): the disclosure message's
@@ -1457,7 +1456,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 			return clients.VoiceChannelMembers(ctx, tenantID, channelID)
 		}
 	}
-	mounts := managementMounts(store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
+	mounts := managementMounts(ctx, store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
 	root := spa.Handler()
 	// GLYPHOXA_DEV_MODE opt-out (ADR-0041): seed + auto-authenticate the synthetic
 	// operator on every request and pin the bind to loopback, so a dev instance
@@ -1849,7 +1848,7 @@ func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEn
 		planchat.WithKeyEntitlement(keyEnt), planchat.WithLLMDefault(llmDefault))
 }
 
-func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
+func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
 	// OAuth credentials are enforced at boot by requireWebEnv (ADR-0041, issue
 	// #112): a non-dev web/all Instance never reaches here without all three set,
 	// and GLYPHOXA_DEV_MODE serves an auto-authenticated session that never uses
@@ -1923,13 +1922,13 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// WithLimits adds the Rate Limits (ADR-0069): the actor and guest bucket
 	// sets inside the same evaluation, the per-actor audited-denial budget,
 	// and the per-address guard put in front of every mount below.
-	limitMetrics, _ := metrics.(limits.Metrics)
-	limiter, limitCfg := newRateLimiter(log, limitMetrics)
+	limitMetrics := limitMetricsOf(metrics, log)
+	limiter, limitCfg := newRateLimiter(ctx, log, limitMetrics)
 	if limiter != nil && admission == auth.AdmissionOpen && edge.ClientIPHeader == "" {
 		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
 	}
 	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge).
-		WithLimits(limiter, limitCfg, edge)
+		WithLimits(limiter, limitCfg, edge).WithGateMetrics(limitMetrics)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack

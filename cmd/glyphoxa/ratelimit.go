@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
+	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/web"
 )
 
@@ -45,9 +47,9 @@ func rateLimitConfigFromEnv(getenv func(string) string) (cfg limits.Config, on b
 }
 
 // newRateLimiter builds the process's limiter from the environment and starts
-// its idle sweep for the life of the process. It returns a nil limiter when
-// rate limiting is off. m may be nil.
-func newRateLimiter(log *slog.Logger, m limits.Metrics) (*limits.Limiter, limits.Config) {
+// its idle sweep until ctx ends (the process context). It returns a nil
+// limiter when rate limiting is off. m may be nil.
+func newRateLimiter(ctx context.Context, log *slog.Logger, m limits.Metrics) (*limits.Limiter, limits.Config) {
 	cfg, on, warnings := rateLimitConfigFromEnv(os.Getenv)
 	for _, w := range warnings {
 		log.Warn("rate limits: " + w)
@@ -60,10 +62,34 @@ func newRateLimiter(log *slog.Logger, m limits.Metrics) (*limits.Limiter, limits
 	if m != nil {
 		l.SetMetrics(m)
 	}
-	// The web process lives as long as its limiter; the sweep only drops
-	// idle, full buckets, so stopping it early would change nothing either.
-	go l.Run(context.Background())
+	go l.Run(ctx)
 	return l, cfg
+}
+
+// limitRecorder counts Rate Limit and Gate refusals (ADR-0069).
+type limitRecorder interface {
+	limits.Metrics
+	limits.GateMetrics
+}
+
+// The process recorder counts both; limitMetricsOf would otherwise drop it.
+var _ limitRecorder = (*observe.PrometheusRecorder)(nil)
+
+// limitMetricsOf is m's Rate Limit and Gate counters, or nil. A recorder that
+// cannot count them is warned about at boot rather than silently dropped: a
+// wrapper around the Prometheus recorder would leave both refusal series at
+// zero with no other sign.
+func limitMetricsOf(m observe.StageRecorder, log *slog.Logger) limitRecorder {
+	if m == nil {
+		return nil
+	}
+	lm, ok := m.(limitRecorder)
+	if !ok {
+		log.Warn("rate limits: the metrics recorder cannot count refusals; glyphoxa_rate_limited_total and glyphoxa_concurrency_refused_total stay at zero",
+			"recorder", fmt.Sprintf("%T", m))
+		return nil
+	}
+	return lm
 }
 
 // plainMountClass is a plain mount's Rate Limit Class (ADR-0069): the two
