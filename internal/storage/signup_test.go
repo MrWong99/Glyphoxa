@@ -449,3 +449,31 @@ func TestProvisionSignup_PerDayThrottle(t *testing.T) {
 	wantPaused(t, err, "per_day")
 	assertNothingWritten(t, st, p)
 }
+
+// youngGuards is the production shape: a 30-day floor, a 5/day young budget
+// inside a 25/day budget.
+func youngGuards(young bool) storage.SignupGuards {
+	return storage.SignupGuards{
+		MaxTenants: 150, MaxFoundingsPerDay: 25, MaxYoungFoundingsPerDay: 5,
+		MaxTrialGrantsPerDay: 10, YoungerThan: 720 * time.Hour, Young: young,
+	}
+}
+
+func TestProvisionSignup_YoungBudgetExhaustedStillAdmitsAgedAccount(t *testing.T) {
+	st, _ := syncedStore(t)
+	ctx := context.Background()
+	for i := range 5 {
+		if _, err := st.ProvisionSignup(ctx, throttled(youngSnowflake(i), youngGuards(true))); err != nil {
+			t.Fatalf("young founding %d: %v", i, err)
+		}
+	}
+	p := throttled(youngSnowflake(9), youngGuards(true))
+	_, err := st.ProvisionSignup(ctx, p)
+	wantPaused(t, err, "young_per_day")
+	assertNothingWritten(t, st, p)
+
+	res, err := st.ProvisionSignup(ctx, throttled(agedSnowflake(10), youngGuards(false)))
+	if err != nil || !res.Created {
+		t.Fatalf("aged founding after the young budget ran out = %+v, %v; want founded", res, err)
+	}
+}

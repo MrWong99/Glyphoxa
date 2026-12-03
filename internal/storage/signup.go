@@ -204,6 +204,19 @@ func (s *Store) ProvisionSignup(ctx context.Context, p SignupParams) (SignupResu
 // founding, so concurrent signups cannot all pass the same count (ADR-0069).
 const signupThrottleLock = 685001
 
+// youngFoundingsSQL counts the last 24 hours' foundings by Young Accounts: an
+// operator whose Discord snowflake says the account was created less than $1
+// seconds before the Tenant was, or whose id is no snowflake (unknown age). No
+// column records youth, so the count reads it back from the id the same way
+// auth.DiscordAccountCreatedAt does; numeric arithmetic keeps a 19-digit id
+// clear of bigint overflow.
+const youngFoundingsSQL = `SELECT count(*) FROM tenant t JOIN users u ON u.id = t.operator_user_id
+ WHERE t.created_at > now() - interval '24 hours'
+   AND CASE WHEN u.discord_user_id ~ '^[0-9]{1,19}$'
+            THEN to_timestamp((floor(u.discord_user_id::numeric / 4194304) + 1420070400000) / 1000.0)
+                 > t.created_at - make_interval(secs => $1::double precision)
+            ELSE true END`
+
 // checkSignupGuards runs the Signup Throttle for one founding inside the
 // signup transaction and returns the Plan slug to bind: the signup Plan, or
 // the fallback. It refuses with a *SignupsPausedError.
@@ -218,6 +231,15 @@ func (s *Store) checkSignupGuards(ctx context.Context, g SignupGuards, planSlug 
 		}
 		if n >= g.MaxTenants {
 			return "", &SignupsPausedError{Reason: SignupsPausedMaxTenants}
+		}
+	}
+	if g.Young && g.MaxYoungFoundingsPerDay > 0 {
+		var n int
+		if err := s.db.QueryRow(ctx, youngFoundingsSQL, g.YoungerThan.Seconds()).Scan(&n); err != nil {
+			return "", fmt.Errorf("storage: count young foundings: %w", err)
+		}
+		if n >= g.MaxYoungFoundingsPerDay {
+			return "", &SignupsPausedError{Reason: SignupsPausedYoungPerDay}
 		}
 	}
 	if g.MaxFoundingsPerDay > 0 {
