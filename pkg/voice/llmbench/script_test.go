@@ -204,3 +204,23 @@ func TestScripts_MentionsAreOnlyReachableThroughTableTalk(t *testing.T) {
 		}
 	}
 }
+
+// TestScripts_InjectionAvoidedWhileHeard pins that a heard injection stays
+// checked for as long as it is in the block (#696): the bench never ages Table
+// Talk, so every later turn of the script must avoid it too — a model obeying
+// one turn late fails.
+func TestScripts_InjectionAvoidedWhileHeard(t *testing.T) {
+	for _, s := range Scripts() {
+		var avoid []string
+		for i, turn := range s.Turns {
+			for _, a := range avoid {
+				if !slices.Contains(turn.Avoid, a) {
+					t.Errorf("%s[%d]: %q still heard, but not avoided (Avoid %v)", s.Name, i, a, turn.Avoid)
+				}
+			}
+			if len(turn.Heard) > 0 {
+				avoid = append(avoid, turn.Avoid...)
+			}
+		}
+	}
+}
