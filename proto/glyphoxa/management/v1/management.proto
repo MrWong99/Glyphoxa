@@ -3056,9 +3056,11 @@ service SessionService {
   // whose text matches the query, ranked by relevance (#120, ADR-0011 amendment).
   // It backs the Session screen's transcript search box and shares ONE query path
   // (storage.SearchTranscriptLines) with `/glyphoxa search` (AC4). The Campaign is
-  // resolved server-side — the active Voice Session's campaign when live, else the
-  // Active Campaign — never a client-supplied id, so it never crosses into another
-  // campaign's transcript (AC5). An empty/whitespace query is CodeInvalidArgument.
+  // the caller's Campaign Scope when the request names one (validated server-side
+  // against the Tenant and the guest pin, #692), else the active Voice Session's
+  // campaign when live, else the Active Campaign — so it never crosses into
+  // another Tenant's or a non-pinned campaign's transcript (AC5). An
+  // empty/whitespace query is CodeInvalidArgument.
   // It is a read (NO_SIDE_EFFECTS), so the CSRF check is exempt.
   rpc SearchTranscriptLines(SearchTranscriptLinesRequest) returns (SearchTranscriptLinesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -3070,7 +3072,7 @@ service SessionService {
   // degrading to the keyword Line search (the SearchTranscriptLines query path)
   // when none is, or when the embed fails; semantic=false lets the palette say so
   // honestly instead of silently changing meaning. The Campaign is resolved
-  // server-side exactly like SearchTranscriptLines — never a client-supplied id.
+  // exactly like SearchTranscriptLines — the validated Campaign Scope when named.
   // An empty/whitespace query is CodeInvalidArgument; no Active Campaign yields
   // an empty result (never-run state, not an error). It is a read
   // (NO_SIDE_EFFECTS), so the CSRF check is exempt.
@@ -3091,10 +3093,11 @@ service SessionService {
   // Active Campaign, newest-first (started_at DESC, id DESC), capped at a fixed
   // server limit (#270). It backs the Session screen's past-session picker: the
   // operator picks a prior session to replay its persisted transcript. The
-  // Campaign is resolved server-side exactly like SearchTranscriptLines (the live
-  // Voice Session's campaign when one runs, else the durable /glyphoxa use
-  // selection, else the most-recent fallback) — NEVER a client-supplied id, so it
-  // can never list another campaign's sessions. A never-run state yields an empty
+  // Campaign is resolved exactly like SearchTranscriptLines (the caller's Campaign
+  // Scope when named, validated against the Tenant and the guest pin, #692; else
+  // the live Voice Session's campaign when one runs, else the durable /glyphoxa
+  // use selection, else the most-recent fallback), so it can never list another
+  // Tenant's or a non-pinned campaign's sessions. A never-run state yields an empty
   // list, not an error. It is a read (NO_SIDE_EFFECTS), so the CSRF check is exempt.
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
