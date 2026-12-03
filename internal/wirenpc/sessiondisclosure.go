@@ -51,7 +51,9 @@ import (
 // captured, why it is kept, and who can read it back.
 const transcriptionDisclosureContent = "**This session is being transcribed.** " +
 	"Everything spoken in this voice channel is transcribed and stored for this campaign, so the GM can " +
-	"search it and get recaps later. Speak up if you would rather not be transcribed — the GM can end the session at any time. " +
+	"search it and get recaps later. " +
+	"It is also passed to the AI services that voice this campaign's characters, so they can follow the conversation. " +
+	"Speak up if you would rather not be transcribed — the GM can end the session at any time. " +
 	"After the session, short automatic notes on where each player character left off are written for the GM and that character's player."
 
 // transcriptionDisclosure renders the notice, appending the deployment's

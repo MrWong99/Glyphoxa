@@ -375,11 +375,13 @@ func TestPlatformMonthUsageUSD_CountsOnlyPlatformDaysOfTenantMovedToBYOK(t *test
 	before := platformSum(t, st)
 
 	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 4), 1.25) // trial day: counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 9), 0.5)  // switch day: counted whole
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 10), 7)   // day after: own key, not counted
 	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 19), 60)  // own key: not counted
 	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, -1, 0), 99)  // last month: outside
 
-	if got := platformSum(t, st) - before; got != 1.25 {
-		t.Fatalf("ceiling sum grew by %v, want 1.25 (trial days only)", got)
+	if got := platformSum(t, st) - before; got != 1.75 {
+		t.Fatalf("ceiling sum grew by %v, want 1.75 (trial days and the switch day only)", got)
 	}
 }
 
@@ -404,11 +406,44 @@ func TestPlatformMonthUsageUSD_CountsTenantJoiningPlatformFromItsStartDay(t *tes
 	setPlanInterval(t, pool, tenantID, "all-inclusive", joinAt, nil)
 	before := platformSum(t, st)
 
-	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 4), 3)  // own key: not counted
-	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 25), 2) // platform: counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 4), 3)    // own key: not counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 23), 5)   // day before joining: not counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 24), 0.5) // join day: counted whole
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 25), 2)   // platform: counted
 
-	if got := platformSum(t, st) - before; got != 2 {
-		t.Fatalf("ceiling sum grew by %v, want 2 (days on the platform Plan only)", got)
+	if got := platformSum(t, st) - before; got != 2.5 {
+		t.Fatalf("ceiling sum grew by %v, want 2.5 (join day on, platform Plan only)", got)
+	}
+}
+
+// A trial Tenant that subscribes and spends the same UTC day is counted that
+// day: the case the ceiling exists for (a same-day farming run), and no
+// backdating of started_at is needed for it.
+func TestPlatformMonthUsageUSD_CountsSpendOnTheSubscriptionDay(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	if _, err := st.SyncPlans(ctx, billingSpecs(), false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "all-inclusive"); err != nil {
+		t.Fatalf("subscribe platform: %v", err)
+	}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	month := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC)
+	sum := func() float64 {
+		t.Helper()
+		got, err := st.PlatformMonthUsageUSD(ctx, month, month.AddDate(0, 1, 0))
+		if err != nil {
+			t.Fatalf("PlatformMonthUsageUSD: %v", err)
+		}
+		return got
+	}
+	before := sum()
+	usageNow(t, st, tenantID, today, 0.75)
+	if got := sum() - before; got != 0.75 {
+		t.Fatalf("ceiling sum grew by %v, want 0.75 (the subscription day counts)", got)
 	}
 }
 

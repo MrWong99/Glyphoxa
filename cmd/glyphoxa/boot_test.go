@@ -1540,6 +1540,24 @@ func TestSTTKeyterms(t *testing.T) {
 	}
 }
 
+// TestTableTalkEnv_OffSwitchSpellings: Table Talk (#696) is ON by default.
+// GLYPHOXA_TABLE_TALK is the no-deploy rollback, parsed like
+// GLYPHOXA_STT_KEYTERMS: only an explicit falsy value turns it off.
+func TestTableTalkEnv_OffSwitchSpellings(t *testing.T) {
+	cases := []struct {
+		val  string
+		want bool
+	}{
+		{"", true}, {"   ", true}, {"1", true}, {"true", true}, {"on", true}, {"banana", true},
+		{"0", false}, {"false", false}, {"False", false}, {"OFF", false}, {" no ", false},
+	}
+	for _, c := range cases {
+		if got := tableTalk(envMap(map[string]string{"GLYPHOXA_TABLE_TALK": c.val})); got != c.want {
+			t.Errorf("tableTalk(%q) = %v, want %v", c.val, got, c.want)
+		}
+	}
+}
+
 // TestTTSTransport pins the GLYPHOXA_TTS_TRANSPORT parse (#702): unset or "http"
 // keeps the HTTP synthesis path, "ws" opts into the pooled Text-to-Dialogue
 // websocket, and a typo keeps HTTP while reporting itself.
@@ -1611,10 +1629,14 @@ func TestApplyVoiceEnv(t *testing.T) {
 		t.Errorf("unset env: streaming=%v keyterms=%v languageHint=%v, want on, on, off",
 			defaults.STTStreaming, defaults.STTKeyterms, defaults.STTLanguageHint)
 	}
+	if !defaults.TableTalk {
+		t.Error("unset env: TableTalk = false, want on by default (#696)")
+	}
 
 	// ... and each one flips when its variable says so.
-	flipped := wirenpc.Config{STTStreaming: true, STTKeyterms: true}
+	flipped := wirenpc.Config{STTStreaming: true, STTKeyterms: true, TableTalk: true}
 	applyVoiceEnv(&flipped, envMap(map[string]string{
+		"GLYPHOXA_TABLE_TALK":        "off",
 		"GLYPHOXA_STT_STREAMING":     "0",
 		"GLYPHOXA_STT_KEYTERMS":      "0",
 		"GLYPHOXA_STT_LANGUAGE_HINT": "1",
@@ -1622,6 +1644,9 @@ func TestApplyVoiceEnv(t *testing.T) {
 	if flipped.STTStreaming || flipped.STTKeyterms || !flipped.STTLanguageHint {
 		t.Errorf("all three set: streaming=%v keyterms=%v languageHint=%v, want off, off, on",
 			flipped.STTStreaming, flipped.STTKeyterms, flipped.STTLanguageHint)
+	}
+	if flipped.TableTalk {
+		t.Error("GLYPHOXA_TABLE_TALK=off: TableTalk = true, want off")
 	}
 }
 

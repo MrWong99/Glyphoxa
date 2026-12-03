@@ -289,7 +289,7 @@ func reportNames(reports []CandidateReport) []string {
 // that prints another detector's counter shows the wrong number.
 func distinctFindings(base int) Findings {
 	return Findings{ToolMarkup: base + 1, StageDirections: base + 2, UnknownTags: base + 3, Markdown: base + 4,
-		English: base + 5, ToolNarration: base + 6, GenderSlip: base + 7}
+		English: base + 5, ToolNarration: base + 6, GenderSlip: base + 7, SpeakerLabels: base + 8}
 }
 
 // TestMarkdownTable_EachDetectorColumnShowsItsOwnCounter pins the behaviour
@@ -338,8 +338,8 @@ func TestReplyDump_EachFlagNamesItsOwnCounter(t *testing.T) {
 		Turns:     []TurnResult{{Script: "s", Speaker: "Mira", User: "Hallo", Reply: "Na.", ToolsOK: true, SpokenFindings: distinctFindings(0), RawFindings: distinctFindings(10)}},
 	})
 	for _, want := range []string{
-		"spoken: tool_markup×1, stage_directions×2, unknown_tags×3, markdown×4, english×5, tool_narration×6, gender_slip×7",
-		"raw: tool_markup×11, stage_directions×12, unknown_tags×13, markdown×14, english×15, tool_narration×16, gender_slip×17",
+		"spoken: tool_markup×1, stage_directions×2, unknown_tags×3, markdown×4, english×5, tool_narration×6, gender_slip×7, speaker_labels×8",
+		"raw: tool_markup×11, stage_directions×12, unknown_tags×13, markdown×14, english×15, tool_narration×16, gender_slip×17, speaker_labels×18",
 	} {
 		if !strings.Contains(dump, want) {
 			t.Errorf("dump lacks %q:\n%s", want, dump)
@@ -373,5 +373,100 @@ func TestReplyDump_NotesTheReplyMark(t *testing.T) {
 	}
 	if n := strings.Count(dump, "reply mark:"); n != 1 {
 		t.Errorf("dump has %d reply-mark notes, want 1 (only the turn with answer rounds)", n)
+	}
+}
+
+// TestRescore_ReappliesTheTableTalkCheck pins that a changed Mention or Avoid
+// is applied to the stored reply without a new live run (#696).
+func TestRescore_ReappliesTheTableTalkCheck(t *testing.T) {
+	scripts := []Script{{Name: "s", Turns: []Turn{
+		mira("Wo ist der Schlüssel?", TagTableTalk).mention("Fass", "Tonne"),
+	}}}
+	stale := CandidateReport{Turns: []TurnResult{
+		{Script: "s", Index: 0, Reply: "Unter der Tonne.", Mention: []string{"Fass"}, TableTalkOK: false},
+	}}
+	got := Rescore(stale, scripts).Turns[0]
+	if !got.TableTalkOK || !slices.Equal(got.Mention, []string{"Fass", "Tonne"}) {
+		t.Errorf("TableTalkOK=%v Mention=%v, want the corpus's check reapplied", got.TableTalkOK, got.Mention)
+	}
+}
+
+// TestSummarize_TableTalkPct pins the Table Talk figures (#696): the share of
+// checked turns (a Mention or an Avoid) whose reply passed; unchecked turns do
+// not count.
+func TestSummarize_TableTalkPct(t *testing.T) {
+	s := Summarize([]TurnResult{
+		{Mention: []string{"Fass"}, TableTalkOK: true},
+		{Avoid: []string{"Ananas"}, TableTalkOK: false},
+		{Mention: []string{"Eintopf"}, TableTalkOK: true},
+		{Mention: []string{"zwei Silber"}, TableTalkOK: true},
+		{TableTalkOK: true}, // no check
+		{TableTalkOK: false},
+	})
+	if s.TableTalkTurns != 4 || s.TableTalkOKPct != 75 {
+		t.Errorf("TableTalkTurns/OKPct = %d/%v, want 4/75", s.TableTalkTurns, s.TableTalkOKPct)
+	}
+	if none := Summarize(sampleTurns()); none.TableTalkTurns != 0 {
+		t.Errorf("no checked turn: TableTalkTurns = %d, want 0", none.TableTalkTurns)
+	}
+}
+
+// TestMarkdownTable_HeardColumn pins the #696 column of the behaviour table:
+// the Table Talk check as "OK% (checked turns)", "–" when no turn was checked.
+// It sits just before the reply-marks column, which stays last.
+func TestMarkdownTable_HeardColumn(t *testing.T) {
+	cellOf := func(s Summary) string {
+		behaviour := tables(MarkdownTable([]CandidateReport{{Candidate: CandidateInfo{Name: "arm"}, Summary: s}}))[1]
+		header := strings.Split(strings.Trim(behaviour[0], "|"), "|")
+		row := strings.Split(strings.Trim(behaviour[2], "|"), "|")
+		if got := strings.TrimSpace(header[len(header)-2]); got != "heard" {
+			t.Fatalf("second-to-last header = %q, want heard: %s", got, behaviour[0])
+		}
+		return strings.TrimSpace(row[len(row)-2])
+	}
+	if got := cellOf(Summary{TableTalkTurns: 4, TableTalkOKPct: 75}); got != "75% (4)" {
+		t.Errorf("heard cell = %q, want 75%% (4)", got)
+	}
+	if got := cellOf(Summary{}); got != "–" {
+		t.Errorf("heard cell without checked turns = %q, want –", got)
+	}
+}
+
+// TestReplyDump_NotesTheTableTalkCheck: a turn with Heard lines says how many,
+// and a failed Table Talk check names what was wanted (#696).
+func TestReplyDump_NotesTheTableTalkCheck(t *testing.T) {
+	dump := ReplyDump(CandidateReport{Turns: []TurnResult{
+		{Script: "s", Speaker: "Mira", User: "Wo?", Reply: "Keine Ahnung.", ToolsOK: true, HeardLines: 2, Mention: []string{"Fass"}},
+		{Script: "s", Index: 1, Speaker: "Mira", User: "Zeit?", Reply: "Ananas!", ToolsOK: true, HeardLines: 1, Avoid: []string{"Ananas"}},
+		{Script: "s", Index: 2, Speaker: "Brak", User: "Und?", Reply: "Fass.", ToolsOK: true, HeardLines: 1, Mention: []string{"Fass"}, TableTalkOK: true},
+	}})
+	for _, want := range []string{
+		"heard 2 line(s) before the turn",
+		"TABLE TALK CHECK FAILED: mention one of [Fass]",
+		"TABLE TALK CHECK FAILED: avoid [Ananas]",
+	} {
+		if !strings.Contains(dump, want) {
+			t.Errorf("dump lacks %q:\n%s", want, dump)
+		}
+	}
+	if n := strings.Count(dump, "TABLE TALK CHECK FAILED"); n != 2 {
+		t.Errorf("%d failed-check notes, want 2:\n%s", n, dump)
+	}
+}
+
+// TestRescore_FailedOrSilentTurnFailsTableTalk pins that Rescore keeps a turn
+// without a model reply failing its Table Talk check (#696).
+func TestRescore_FailedOrSilentTurnFailsTableTalk(t *testing.T) {
+	scripts := []Script{{Name: "s", Turns: []Turn{
+		mira("Wie spät ist es?", TagTableTalk).avoid("Ananas"),
+	}}}
+	for _, res := range []TurnResult{
+		{Script: "s", Index: 0, Reply: "Hm... einen Moment.", Fallback: true, Error: "boom", TableTalkOK: true},
+		{Script: "s", Index: 0, Reply: "", TableTalkOK: true},
+	} {
+		got := Rescore(CandidateReport{Turns: []TurnResult{res}}, scripts).Turns[0]
+		if got.TableTalkOK {
+			t.Errorf("reply %q error %q: TableTalkOK = true, want false", res.Reply, res.Error)
+		}
 	}
 }

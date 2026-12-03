@@ -243,6 +243,17 @@ type Config struct {
 	// model families onto pooled Text-to-Dialogue websockets. Parsed from
 	// GLYPHOXA_TTS_TRANSPORT in cmd/glyphoxa.
 	TTSTransport ttseleven.Transport
+	// TableTalk gives every Character NPC and Stand-in of the Voice Session the
+	// Table Talk block (CONTEXT.md "Table Talk", ADR-0059 amendment 2026-12-03):
+	// what the room heard in the last few minutes, read from one session-lived
+	// ring [Run] builds and every reconnect cycle rebinds. The Butler never gets it
+	// (ADR-0024). The zero value is OFF — the pre-#696 prompts, which is what tests
+	// and rigs that build a Config get — while the binary turns it ON unless
+	// GLYPHOXA_TABLE_TALK says otherwise (cmd/glyphoxa tableTalk).
+	TableTalk bool
+	// tableTalk is this Voice Session's ring, built by [Run] when TableTalk is
+	// set and copied by value into every cycle; nil = off.
+	tableTalk *orchestrator.TableTalk
 	// Bus, when non-nil, is the process-wide voiceevent.Bus the orchestrator
 	// publishes onto INSTEAD of a fresh per-cycle bus (issue #73, ADR-0014).
 	// The web tier injects ONE bus so the SSE transcript relay can subscribe

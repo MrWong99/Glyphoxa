@@ -98,7 +98,7 @@ func TestManagementMounts_EveryMountIsIPGuarded(t *testing.T) {
 	t.Setenv("GLYPHOXA_RATE_LIMIT_SCALE", "0.0001")
 	store, log := storage.New(nil), slog.New(slog.DiscardHandler)
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
-	mounts := managementMounts(store, nil, nil, nil, log,
+	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
 
@@ -151,7 +151,7 @@ func TestManagementMounts_RateLimitOffIsUnguarded(t *testing.T) {
 	t.Setenv("GLYPHOXA_RATE_LIMIT_SCALE", "0.0001")
 	store, log := storage.New(nil), slog.New(slog.DiscardHandler)
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
-	mounts := managementMounts(store, nil, nil, nil, log,
+	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
 		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
 	for _, m := range mounts {

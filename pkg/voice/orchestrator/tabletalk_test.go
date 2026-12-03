@@ -428,3 +428,35 @@ func TestConversation_WithTableTalk_SeesFinalBeforeReplyRuns(t *testing.T) {
 		t.Fatalf("Recent() inside the reply = %q, want %q", got, want)
 	}
 }
+
+// TestTableTalk_NilRing_RecentAndForgetAreNoOps: a nil *TableTalk reached
+// through an interface is "off" — nothing recalled, nothing to forget, no panic.
+func TestTableTalk_NilRing_RecentAndForgetAreNoOps(t *testing.T) {
+	var ring *orchestrator.TableTalk
+	if got := ring.Recent(); got != nil {
+		t.Fatalf("nil ring Recent() = %+v, want nil", got)
+	}
+	ring.Forget()
+}
+
+// TestTableTalk_TwoPending_FirstAudioCommitsHeadFirst: a pipelined turn
+// announces two sentences before either is heard; each FirstAudio commits the
+// OLDEST pending one (FIFO, the Chunker's pairing rule), also across a
+// completed TurnEnded.
+func TestTableTalk_TwoPending_FirstAudioCommitsHeadFirst(t *testing.T) {
+	talk, h := boundTalk(t, orchestrator.TableTalkConfig{})
+	h.Bus.Publish(voiceevent.AddressRouted{At: time.Now(), Target: greta, TurnID: "T1"})
+	h.Bus.Publish(voiceevent.TTSInvoked{At: time.Now(), Sentence: "One.", TurnID: "T1"})
+	h.Bus.Publish(voiceevent.TTSInvoked{At: time.Now(), Sentence: "Two.", TurnID: "T1"})
+	h.Bus.Publish(voiceevent.FirstAudio{At: time.Now(), TurnID: "T1"})
+
+	if got, want := texts(talk.Recent()), []string{"One."}; !equalStrings(got, want) {
+		t.Fatalf("after first FirstAudio texts = %q, want %q", got, want)
+	}
+
+	h.Bus.Publish(voiceevent.TurnEnded{At: time.Now(), TurnID: "T1", Reason: voiceevent.TurnEndCompleted})
+	h.Bus.Publish(voiceevent.FirstAudio{At: time.Now(), TurnID: "T1"})
+	if got, want := texts(talk.Recent()), []string{"One. Two."}; !equalStrings(got, want) {
+		t.Fatalf("after second FirstAudio texts = %q, want %q", got, want)
+	}
+}

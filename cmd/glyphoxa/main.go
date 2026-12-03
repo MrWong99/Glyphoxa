@@ -41,7 +41,6 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
-	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
@@ -525,7 +524,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// Audit Trail (ADR-0068): every slash command this Instance dispatches.
 	reg.SetAudit(audit.NewRecorder(store, log))
 	// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
-	slashLimiter, slashLimits := newRateLimiter(log, metrics)
+	slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 	reg.SetLimiter(slashLimiter, slashLimits.Slash)
 	reg.Register(presence.RollCommand(tool.NewDice()))
 	reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
@@ -1180,7 +1179,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		reg = presence.NewRegistry(gate, log)
 		reg.SetAudit(auditRec)
 		// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
-		slashLimiter, slashLimits := newRateLimiter(log, metrics)
+		slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 		reg.SetLimiter(slashLimiter, slashLimits.Slash)
 		reg.Register(presence.RollCommand(tool.NewDice()))
 		// Rollover-tape consent buttons (#306, ADR-0051): the disclosure message's
@@ -1463,7 +1462,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 			return clients.VoiceChannelMembers(ctx, tenantID, channelID)
 		}
 	}
-	mounts := managementMounts(store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
+	mounts := managementMounts(ctx, store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
 	root := spa.Handler()
 	// GLYPHOXA_DEV_MODE opt-out (ADR-0041): seed + auto-authenticate the synthetic
 	// operator on every request and pin the bind to loopback, so a dev instance
@@ -1766,6 +1765,19 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.GuestWith(auth.RightWikiRead),
 }
 
+// plainMountCampaignScoped are the plain mounts whose handler resolves a
+// Campaign (#692): their guard reads ?campaign= into the request's Campaign
+// Scope, so a byte stream serves the Campaign the SPA names. Opt-in: the
+// imports and the SSE relay never read a Campaign and must not fail on a
+// stray parameter. TestPlainMountCampaignScoped pins the set.
+var plainMountCampaignScoped = map[string]bool{
+	"GET /api/v1/maps/{id}/image":               true,
+	"GET /api/v1/knowledge/nodes/{id}/portrait": true,
+	"GET /api/v1/highlights/{id}/clip":          true,
+	"GET /api/v1/highlights/{id}/image":         true,
+	"GET /api/v1/highlights/{id}/sound":         true,
+}
+
 // importMountPattern is the campaign bundle import route — named because two
 // tables key on it: its auth posture above and its post-auth upload body
 // deadline in managementMounts.
@@ -1797,6 +1809,10 @@ func plainMountRows(plainHandlers map[string]http.Handler) []auth.GuardedMount {
 			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
 			// The Rate Limit Class (ADR-0069); zero derives it from the method.
 			Class: plainMountClass(pattern),
+			// The open-stream bound (ADR-0069 S2b); zero for all but the relay.
+			MaxStreamsPerActor: plainMountMaxStreams(pattern),
+			// The Campaign Scope query parameter (#692), opt-in per mount.
+			CampaignScope: plainMountCampaignScoped[pattern],
 		})
 	}
 	return rows
@@ -1843,6 +1859,9 @@ type sessionControl interface {
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.
 	ActiveVoiceChannelID(tenantID uuid.UUID) (string, bool)
+	// BoundCampaign reports the Campaign of the Tenant's non-terminal session,
+	// the one Stop acts on: the Campaign Scope guard's read (#692).
+	BoundCampaign(ctx context.Context, tenantID uuid.UUID) (campaignID uuid.UUID, ok bool, err error)
 }
 
 // newAssistEngine builds the campaign-creation assist Engine runWeb serves. It
@@ -1869,7 +1888,7 @@ func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEn
 		planchat.WithKeyEntitlement(keyEnt), planchat.WithLLMDefault(llmDefault))
 }
 
-func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
+func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
 	// OAuth credentials are enforced at boot by requireWebEnv (ADR-0041, issue
 	// #112): a non-dev web/all Instance never reaches here without all three set,
 	// and GLYPHOXA_DEV_MODE serves an auto-authenticated session that never uses
@@ -1948,13 +1967,13 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// WithLimits adds the Rate Limits (ADR-0069): the actor and guest bucket
 	// sets inside the same evaluation, the per-actor audited-denial budget,
 	// and the per-address guard put in front of every mount below.
-	limitMetrics, _ := metrics.(limits.Metrics)
-	limiter, limitCfg := newRateLimiter(log, limitMetrics)
+	limitMetrics := limitMetricsOf(metrics, log)
+	limiter, limitCfg := newRateLimiter(ctx, log, limitMetrics)
 	if limiter != nil && admission == auth.AdmissionOpen && edge.ClientIPHeader == "" {
 		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
 	}
-	policy := auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge).
-		WithLimits(limiter, limitCfg, edge).WithQuota(quota)
+	policy := limitedPolicy(auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge),
+		limiter, limitCfg, edge, limitMetrics).WithQuota(quota)
 	stack := policy.Stack(publicProcedures...)
 
 	// The Platform Admin console (ADR-0065). Behind the same interceptor stack
@@ -2009,13 +2028,14 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// place for the hybrid key policy).
 	campaignSrv.SetPortraitGenerator(portraitgen.New(newImageFactory(store, cipher, keyEnt), store, offSession, metrics, log))
 	// CampaignService is the ONE Connect service that takes image uploads
-	// (CreateMap / ReplaceMapImage / SetNodePortrait), so it alone carries the
-	// 48 MiB read cap; every other service keeps the 1 MiB default. connect-go
+	// (CreateMap / ReplaceMapImage / SetNodePortrait), so those three alone
+	// carry the 48 MiB read cap; its other procedures read 2 MiB and every
+	// other service keeps the 1 MiB default (ADR-0069 S2b). connect-go
 	// buffers a request before any interceptor runs, so stack.UploadHandler
 	// returns the handler already behind a header-only session check: a caller
 	// without a valid session is refused before a body byte is read. The cap
 	// cannot be obtained without that check.
-	campaignPath, campaignHandler := stack.UploadHandler(campaignSrv.Handler)
+	campaignPath, campaignHandler := stack.UploadHandler(campaignSrv.Handler, campaignUploadProcedures...)
 	authPath, authHandler := stack.Handler(authServer.Handler)
 	// VoiceService (#70) serves the live provider data the Configuration +
 	// Campaign screens render — the ElevenLabs voice catalog + preview, the Groq
