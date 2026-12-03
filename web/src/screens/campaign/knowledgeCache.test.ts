@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { createConnectQueryKey } from "@connectrpc/connect-query";
+import { createRouterTransport } from "@connectrpc/connect";
 
 import { create } from "@bufbuild/protobuf";
 
@@ -10,6 +11,7 @@ import {
   NodeSchema,
   type ListNodesResponse,
 } from "@gen/glyphoxa/management/v1/management_pb";
+import { campaignTransport } from "@/lib/campaignTransport";
 import { invalidateKnowledgeReads, writeNodeToList } from "./knowledgeCache";
 
 // The wiki keeps a saved entry open and selects a created one at once; both
@@ -50,6 +52,25 @@ describe("writeNodeToList", () => {
     const qc = seed();
     writeNodeToList(qc, create(NodeSchema, { id: "n3", name: "The old harbor" }));
     expect(names(qc)).toEqual(["Bart", "Saltmarsh", "The old harbor"]);
+  });
+
+  it("writes only into the list of the campaign the entry was saved in (#692)", () => {
+    const qc = new QueryClient();
+    const base = createRouterTransport(() => {});
+    const keyOf = (campaignId: string) =>
+      createConnectQueryKey({
+        schema: CampaignService.method.listNodes,
+        cardinality: "finite",
+        input: {},
+        transport: campaignTransport(base, campaignId),
+      });
+    qc.setQueryData(keyOf("camp-a"), create(ListNodesResponseSchema, { nodes: [] }));
+    qc.setQueryData(keyOf("camp-b"), create(ListNodesResponseSchema, { nodes: [] }));
+
+    writeNodeToList(qc, create(NodeSchema, { id: "n3", name: "The old harbor" }), campaignTransport(base, "camp-a"));
+
+    expect(qc.getQueryData<ListNodesResponse>(keyOf("camp-a"))?.nodes.map((n) => n.name)).toEqual(["The old harbor"]);
+    expect(qc.getQueryData<ListNodesResponse>(keyOf("camp-b"))?.nodes).toEqual([]);
   });
 
   it("does not invent a list that was never loaded", () => {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useQuery, useMutation } from "@connectrpc/connect-query";
+import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -109,6 +109,9 @@ export function KnowledgePanel({
 } = {}) {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
+  // The Campaign Scope's transport (#692): a saved row goes into THIS
+  // campaign's cached list only.
+  const transport = useTransport();
   const nav = useScreenNav();
   const { openAgent, campaign } = useCampaignScreen();
   // What this principal may do here (ADR-0065). The GM: everything, as ever. A
@@ -542,7 +545,7 @@ export function KnowledgePanel({
           // selection effect above then takes it down): clearing it here, a
           // beat before an asynchronous navigation lands, left a frame with
           // no pane at all, which replayed the sheet's opening animation.
-          writeNodeToList(queryClient, node);
+          writeNodeToList(queryClient, node, transport);
           edits.markDirty(false);
           setEditFor(node.id);
           nav.setSearch({ node: node.id });
@@ -564,7 +567,7 @@ export function KnowledgePanel({
       {
         onSuccess: (res) => {
           if (res.node) {
-            writeNodeToList(queryClient, res.node);
+            writeNodeToList(queryClient, res.node, transport);
             setSaved({ id, seq: ++saveSeq.current, node: res.node });
           }
           toast.success(t("knowledge.entrySaved", { name: fields.name }));
