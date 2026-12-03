@@ -175,7 +175,10 @@ negative or fractional known key.
   bounds Chunk rows, vectors and embedding work with one number.
 - **Exact at the edge.** A per-Tenant in-process keyed lock wraps check +
   handler for unary procedures that check a Plan Limit, so concurrent creates
-  cannot each pass the check. Rejected: check-then-insert, whose overshoot
+  cannot each pass the check. A procedure that counts only `max_blob_bytes`
+  (uploads, image renders) is checked for headroom without the lock: `Put` is
+  exact by itself, and a render would hold the Tenant's writes across a
+  provider call. Rejected: check-then-insert, whose overshoot
   under a text budget is write burst × request size, more than the cap.
   Rejected: enforcement inside every storage Create, which has many
   transaction shapes.

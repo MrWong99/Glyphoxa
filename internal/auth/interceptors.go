@@ -104,13 +104,14 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 			ctx = WithCampaignScope(ctx, scope)
 		}
 		// The Plan Limits (ADR-0069 S3, quota.go): check + handler under the
-		// Tenant's lock when the procedure counts against one.
+		// Tenant's lock when the procedure counts against one (blob-only rows
+		// are checked without it).
 		// next is shared by every call: wrap a per-call copy, never next itself.
 		call := next
 		if row, ok := i.quotaRow(v, spec.Procedure, spec.IdempotencyLevel); ok {
 			call = func(ctx context.Context, req connect.AnyRequest) (resp connect.AnyResponse, err error) {
 				msg, _ := req.Any().(proto.Message)
-				err = guardQuota(ctx, i.p.quota, v.Tenant, quotaAdd(row, msg, false), func() error {
+				err = guardQuota(ctx, i.p.quota, row, v.Tenant, quotaAdd(row, msg, false), func() error {
 					var herr error
 					resp, herr = next(ctx, req)
 					return herr

@@ -19,7 +19,9 @@ import (
 // the Plan. Unary calls run check + handler under the Tenant's in-process
 // lock ([limits.Quota.Guard]), so concurrent creates cannot each pass the
 // check; a stream (PlanningExchange) is checked without the lock, because it
-// is long-lived and would stall the Tenant's other writes.
+// is long-lived and would stall the Tenant's other writes. So is a call that
+// counts only blob bytes (the uploads and the image renders): blob Put is
+// exact by itself, and a render holds a provider call of up to 90 s.
 
 // WithQuota makes the Connect adapter enforce the Plan Limits (ADR-0069). A
 // nil quota leaves the policy unlimited. Returns p for chaining.
@@ -65,9 +67,29 @@ func (i policyInterceptor) quotaRow(v Verdict, procedure string, idem connect.Id
 	return row, len(row.Quota) > 0
 }
 
+// needsTenantLock reports whether a row's check must hold the Tenant lock
+// across its handler. A row counting only blob bytes does not: Put is exact on
+// its own, and the generate procedures would otherwise hold every other gated
+// write of the Tenant across a provider call of up to 90 s.
+func needsTenantLock(row ProcedureLimit) bool {
+	for _, r := range row.Quota {
+		if r != limits.MaxBlobBytes {
+			return true
+		}
+	}
+	return false
+}
+
 // guardQuota runs next under the Tenant's Plan Limits and maps a refusal to
-// its connect error. Handler errors pass through untouched.
-func guardQuota(ctx context.Context, q *limits.Quota, tenant uuid.UUID, add limits.Usage, next func() error) error {
+// its connect error. Handler errors pass through untouched. A row that needs
+// no lock is checked (headroom) and then run.
+func guardQuota(ctx context.Context, q *limits.Quota, row ProcedureLimit, tenant uuid.UUID, add limits.Usage, next func() error) error {
+	if !needsTenantLock(row) {
+		if err := q.Check(ctx, tenant, add); err != nil {
+			return quotaError(tenant, err)
+		}
+		return next()
+	}
 	ran := false
 	err := q.Guard(ctx, tenant, add, func() error {
 		ran = true
