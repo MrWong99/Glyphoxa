@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -511,5 +513,52 @@ func TestRunStream_OverBudgetRoundIgnoresMark(t *testing.T) {
 	}
 	if p.calls != 3 || !p.seenFinal[len(p.seenFinal)-1] || final != "Final words." {
 		t.Errorf("calls = %d, last final-marked = %v, final = %q; want the final-answer round", p.calls, p.seenFinal[len(p.seenFinal)-1], final)
+	}
+}
+
+// residualLogs runs l.RunStream once with the default slog logger captured and
+// returns every "follow-up round spoke" record's attributes.
+func residualLogs(t *testing.T, l *Loop) []map[string]string {
+	t.Helper()
+	var buf bytes.Buffer
+	orig := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(orig) })
+	streamRun(t, l)
+	var out []map[string]string
+	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		var rec map[string]any
+		if json.Unmarshal(line, &rec) != nil || !strings.HasPrefix(fmt.Sprint(rec["msg"]), "tool: follow-up round spoke") {
+			continue
+		}
+		attrs := map[string]string{}
+		for k, v := range rec {
+			attrs[k] = fmt.Sprint(v)
+		}
+		out = append(out, attrs)
+	}
+	return out
+}
+
+// TestRunStream_ResidualLoggedWithMarkOff — #687 review: the mark ships off, so
+// the INFO line for the double answer (a prose round that filed a proposal,
+// then a round that spoke again) must fire with the mark off too, or an
+// operator has no production signal for when to turn it on. Off, it says the
+// mark was not declared; a non-proposal round followed by prose stays quiet.
+func TestRunStream_ResidualLoggedWithMarkOff(t *testing.T) {
+	off := proposalLoop(t, streamingScript(t, say(dukeAnswer, rememberCall("c1", "")), say(dukeRepeat)), proposalStub{}, false)
+	got := residualLogs(t, off)
+	if len(got) != 1 || got[0]["mark"] != "absent" || got[0]["mark_declared"] != "false" {
+		t.Errorf("mark off: residual records = %v; want one with mark=absent mark_declared=false", got)
+	}
+
+	on := proposalLoop(t, streamingScript(t, say(dukeAnswer, rememberCall("c1", "false")), say(dukeRepeat)), proposalStub{}, true)
+	if got := residualLogs(t, on); len(got) != 1 || got[0]["mark"] != "false" || got[0]["mark_declared"] != "true" {
+		t.Errorf("mark on: residual records = %v; want one with mark=false mark_declared=true", got)
+	}
+
+	dice := proposalLoop(t, streamingScript(t, say("Let me roll.", diceCall("d1")), say("A twelve.")), proposalStub{}, false)
+	if got := residualLogs(t, dice); len(got) != 0 {
+		t.Errorf("dice round: residual records = %v; want none", got)
 	}
 }

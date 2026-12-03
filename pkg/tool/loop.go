@@ -124,11 +124,7 @@ func (l *Loop) declarations() ([]Decl, map[string]bool) {
 	}
 	var marked map[string]bool
 	for i, d := range decls {
-		t, _, ok := l.grants.resolve(d.Name)
-		if !ok {
-			continue
-		}
-		if pm, is := t.(ProposalMediated); !is || !pm.ProposalMediated() {
+		if !l.proposalMediated(d.Name) {
 			continue
 		}
 		schema, ok := withReplyCompleteArg(d.InputSchema)
@@ -258,9 +254,11 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 		if len(asst.ToolCalls) == 0 {
 			if (prevMark == markAbsent || prevMark == markDeclined) && strings.TrimSpace(asst.Text) != "" {
 				// The #687 residual: an answer round whose proposal calls did not
-				// mark it complete, followed by a round that spoke again.
+				// mark it complete, followed by a round that spoke again. Logged
+				// with the mark off too (mark_declared=false): the production
+				// signal for whether a model needs it.
 				slog.Info("tool: follow-up round spoke after a prose round whose proposal calls did not mark the reply complete",
-					"round", round, "mark", prevMark.String())
+					"round", round, "mark", prevMark.String(), "mark_declared", len(marked) > 0)
 			}
 			return asst.Text, nil
 		}
