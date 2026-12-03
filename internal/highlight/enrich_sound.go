@@ -211,6 +211,11 @@ func EnrichSoundHandler(store SoundEnrichStore, blobs blob.Store, factory SoundG
 		if err != nil {
 			return fmt.Errorf("highlight sound enrich: open metered call: %w", err)
 		}
+		// Closed on every exit (#685), the clean no-ops included: an open call
+		// holds a reservation against the Tenant's allowance until it goes
+		// stale. The explicit Close after the generation flushes first; this
+		// one is then a no-op.
+		defer call.Close(ctx)
 
 		// Race-proof claim (the #406 pattern): two concurrent jobs for the SAME
 		// Highlight run Generate AT MOST once, and — because the blob name is

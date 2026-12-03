@@ -385,6 +385,9 @@ func (s *ChatServer) PlanningExchange(
 		ctx = planchat.WithoutTranscripts(ctx)
 	}
 
+	// The only guest-reachable paid procedure (guest_gate.go): a guest's
+	// exchange holds the guest share of the Tenant's paid slots (#685).
+	ctx = paidCtx(ctx)
 	res, err := s.engine.Exchange(ctx, tenantID, c, threadID, text, streamEvents{ctx: ctx, stream: stream})
 	if err != nil {
 		// The client went away (Stop, closed tab): the engine has already kept
@@ -428,9 +431,10 @@ const chatExchangeSubject = "the planning chat"
 //     rejected key, a provider outage) and does not send the GM to the
 //     provider settings for what may be a storage fault.
 func (s *ChatServer) chatExchangeErr(threadID uuid.UUID, err error) *connect.Error {
+	if ce, ok := paidRefusal(err); ok {
+		return ce
+	}
 	switch {
-	case errors.Is(err, planchat.ErrAllowanceExhausted):
-		return allowanceExhaustedErr()
 	case errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement):
 		return connect.NewError(connect.CodeFailedPrecondition,
 			errors.New("no LLM provider is available: save an API key in Configuration or choose a plan that includes usage"))

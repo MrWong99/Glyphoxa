@@ -19,6 +19,8 @@ const REASON_KEYS = new Map<string, MessageKey>([
   ["voice_unavailable", "session.errVoiceUnavailable"],
   // The plan-allowance refusal: the one sentence every paid surface shows.
   ["allowance_exhausted", "common.errAllowance"],
+  // The deployment's Platform Spend Ceiling (#685).
+  ["platform_budget_exhausted", "common.errPlatformBudget"],
   ["session_limit", "session.errSessionLimit"],
   ["shutting_down", "session.errShuttingDown"],
   ["worker_pending", "session.errWorkerPending"],

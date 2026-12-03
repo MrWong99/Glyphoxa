@@ -109,6 +109,7 @@ export const en = {
     "The session was cut off when the server restarted. The transcript up to that point is kept.",
   "session.reasonSpendCapHard": "It ended because the estimated spend reached your hard spending limit.",
   "session.reasonAllowanceExhausted": "It ended because this month's allowance of your plan is used up.",
+  "session.reasonPlatformBudgetExhausted": "It ended because this server's AI budget for the month is used up.",
   "session.reasonIdleNoAudio": "It ended by itself because nobody spoke for a while.",
   "session.reasonResourceCeiling":
     "It ended because the voice server ran out of headroom. Start it again to continue.",
@@ -463,6 +464,8 @@ export const de: Record<keyof typeof en, string> = {
     "Sie wurde beendet, weil die geschätzten Ausgaben dein hartes Ausgabenlimit erreicht haben.",
   "session.reasonAllowanceExhausted":
     "Sie wurde beendet, weil das Monatskontingent deines Tarifs aufgebraucht ist.",
+  "session.reasonPlatformBudgetExhausted":
+    "Sie wurde beendet, weil das KI-Budget dieses Servers für diesen Monat aufgebraucht ist.",
   "session.reasonIdleNoAudio": "Sie hat sich selbst beendet, weil eine Weile niemand gesprochen hat.",
   "session.reasonResourceCeiling":
     "Sie wurde beendet, weil dem Sprachserver die Reserven ausgingen. Starte sie neu, um weiterzuspielen.",

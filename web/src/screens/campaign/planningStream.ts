@@ -4,7 +4,7 @@ import { createQueryOptions } from "@connectrpc/connect-query";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { ChatService, type PlanningMessage } from "@gen/glyphoxa/management/v1/management_pb";
-import { errorMessage, isAllowanceExhausted } from "@/lib/connectError";
+import { errorMessage, isAllowanceExhausted, isPaidCallsBusy, isPlatformBudgetExhausted } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 
 // The Planning chat's in-flight exchanges (ADR-0062 amendment 2026-11-26).
@@ -37,7 +37,7 @@ export type ToolChip = { toolName: string; isError: boolean };
  *   gone       the conversation no longer exists
  *   generic    anything else (a dropped connection, an unexpected server error)
  */
-export type ExchangeErrorKind = "allowance" | "noKey" | "provider" | "gone" | "generic";
+export type ExchangeErrorKind = "allowance" | "platformBudget" | "busy" | "noKey" | "provider" | "gone" | "generic";
 
 export type ExchangeStatus = "streaming" | "done" | "stopped" | "failed";
 
@@ -176,6 +176,11 @@ export function classifyExchangeError(err: unknown): { kind: ExchangeErrorKind; 
   const ce = ConnectError.from(err);
   const message = errorMessage(ce);
   if (isAllowanceExhausted(ce)) return { kind: "allowance", message };
+  // The server's own paid-call refusals (#685) share ResourceExhausted with a
+  // provider's 429 but are no provider fault; each has its own kind, so the
+  // panel says it in the GM's language (the server's sentence is English).
+  if (isPlatformBudgetExhausted(ce)) return { kind: "platformBudget", message };
+  if (isPaidCallsBusy(ce)) return { kind: "busy", message };
   switch (ce.code) {
     case Code.FailedPrecondition:
       return { kind: "noKey", message };

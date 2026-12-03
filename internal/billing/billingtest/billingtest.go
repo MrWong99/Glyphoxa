@@ -99,3 +99,35 @@ func OneRow(t testing.TB, usage *Usage, tenant uuid.UUID, component storage.Comp
 	}
 	return r
 }
+
+// Gated is the seam a platform-key Tenant with allowance to spare meets in
+// `open` Admission Mode: the gate is wired, so reservations and the in-flight
+// cap apply (#685), but nothing is exhausted.
+func Gated(usage *Usage) *billing.OffSession {
+	included := 100.0
+	return billing.NewOffSession(usage, allowance{spend.AllowanceState{IncludedUSD: &included}}, nil)
+}
+
+// CeilingReached is the seam every platform-key Tenant meets once the
+// deployment's Platform Spend Ceiling is reached (#685): refused with an
+// error that is both [billing.ErrAllowanceExhausted] and
+// [spend.ErrPlatformCeiling].
+func CeilingReached(usage *Usage) *billing.OffSession {
+	included, ceiling := 5.0, 50.0
+	return billing.NewOffSession(usage, allowance{spend.AllowanceState{
+		IncludedUSD: &included, CeilingUSD: &ceiling, PlatformMonthUSD: 50,
+	}}, nil)
+}
+
+// HoldSlots opens n interactive paid calls for tenant on seam and leaves them
+// open, filling the Tenant's in-flight cap the way concurrent requests would.
+func HoldSlots(t testing.TB, seam *billing.OffSession, tenant uuid.UUID, n int) {
+	t.Helper()
+	for range n {
+		call, err := seam.Begin(context.Background(), tenant, nil)
+		if err != nil {
+			t.Fatalf("billingtest: holding a paid slot: %v", err)
+		}
+		t.Cleanup(func() { _ = call.Close(context.Background()) })
+	}
+}

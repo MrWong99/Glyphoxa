@@ -3,9 +3,11 @@ package session_test
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/MrWong99/Glyphoxa/internal/session"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
 )
 
 // TestControlFailureRoundtrip covers sequence (4): the three typed control
@@ -34,5 +36,22 @@ func TestControlFailureUnknown(t *testing.T) {
 	}
 	if got, ok := session.DecodeControlFailure(encoded); ok || got != nil {
 		t.Fatalf("decode unknown = (%v, %v), want (nil, false)", got, ok)
+	}
+}
+
+// TestStartFailure_PlatformBudget (#685): the ceiling refusal crosses the
+// claim plane under its own code, and the decoded value is still an exhausted
+// allowance AND the ceiling, so split mode maps it like all mode.
+func TestStartFailure_PlatformBudget(t *testing.T) {
+	encoded := session.EncodeStartFailure(session.ErrPlatformBudgetExhausted)
+	if !strings.HasPrefix(encoded, "code=platform_budget_exhausted:") {
+		t.Fatalf("encoded = %q, want the platform_budget_exhausted code", encoded)
+	}
+	got, ok := session.DecodeStartFailure(encoded)
+	if !ok || !errors.Is(got, session.ErrAllowanceExhausted) || !errors.Is(got, spend.ErrPlatformCeiling) {
+		t.Fatalf("decoded = (%v, %v), want both sentinels", got, ok)
+	}
+	if plain := session.EncodeStartFailure(session.ErrAllowanceExhausted); !strings.HasPrefix(plain, "code=allowance_exhausted:") {
+		t.Fatalf("plain allowance encoded = %q, want allowance_exhausted", plain)
 	}
 }

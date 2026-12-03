@@ -770,8 +770,10 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		StandInNotice: newStandInNotifier(clients),
 		StandInFacts:  standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
 		// Monthly plan-allowance gate (ADR-0055 gate (b)): store-backed only in
-		// `open` Admission Mode; nil (a no-op) in allowlist mode.
-		Allowance: allowanceForMode(admission, store),
+		// `open` Admission Mode; nil (a no-op) in allowlist mode. The SAME gate
+		// the off-session seam holds, so the Platform Spend Ceiling (#685) is one
+		// instance per process.
+		Allowance: offSession.Allowance(),
 		// NPC KG-facts recall (#126, ADR-0008): UNCONDITIONAL — needs only the
 		// process store, never the embeddings provider.
 		Facts: kgfacts.New(store.PromptKG(), metrics, log, kgfacts.Config{}),
@@ -1579,10 +1581,26 @@ type jobRegistrar interface {
 	Register(kind string, h jobs.HandlerFunc)
 }
 
+// backgroundJobs registers every handler with a [billing.Background] ctx
+// (#685): the job runner bounds its own concurrency, so its paid calls are
+// exempt from the per-Tenant in-flight cap interactive requests share, and a
+// job never burns an attempt on a busy Tenant. This is the ONE place that
+// marks them; this process registers no job handlers anywhere else.
+type backgroundJobs struct{ jobRegistrar }
+
+func (b backgroundJobs) Register(kind string, h jobs.HandlerFunc) {
+	b.jobRegistrar.Register(kind, func(ctx context.Context, payload json.RawMessage) error {
+		return h(billing.Background(ctx), payload)
+	})
+}
+
 // registerWebJobHandlers binds every production job kind to its handler. It
 // runs in web AND all Mode, never on a standalone voice worker: a worker only
 // enqueues.
 func registerWebJobHandlers(r jobRegistrar, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, metrics *observe.PrometheusRecorder, assistEngine *assist.Engine, log *slog.Logger) {
+	// Every job's paid calls are background ones (#685): exempt from the
+	// per-Tenant in-flight cap, still reserving against the allowance.
+	r = backgroundJobs{r}
 	// Session Highlights candidate purge (#308, ADR-0051/0049): the 7-day sweep of a
 	// session's still-candidate highlights. Idempotent + at-least-once — it drops
 	// each clip through the blob seam FIRST, then the rows. Registered in web AND all
@@ -2042,7 +2060,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// same monthly allowance the session and off-session gates read. Allowlist
 	// mode wires no allowance because none is enforced there, so the card
 	// shows none rather than a meter nothing acts on.
-	providerSrv.SetUsageSources(store, allowanceForMode(admission, store))
+	providerSrv.SetUsageSources(store, offSession.Allowance())
 	// Saving Discord settings also reconciles the standing presence so the new
 	// token / Guild registers the slash-command surface without a restart (#102).
 	if presenceRefresh != nil {

@@ -23,6 +23,7 @@ const FAILURE_KEYS: Record<string, MessageKey> = {
   // An "ended" session that stopped by itself.
   spend_cap_hard: "session.reasonSpendCapHard",
   allowance_exhausted: "session.reasonAllowanceExhausted",
+  platform_budget_exhausted: "session.reasonPlatformBudgetExhausted",
   idle_no_audio: "session.reasonIdleNoAudio",
   resource_ceiling: "session.reasonResourceCeiling",
   reconnect_churn: "session.reasonReconnectChurn",
