@@ -91,6 +91,10 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 		// the rpc tier's Active Campaign resolver.
 		scope, serr := campaignScopeFor(spec.Procedure, req.Any())
 		if serr != nil {
+			if audited {
+				i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(serr), v,
+					req.Header(), req.Peer().Addr, audit.Targets(req.Any()), 0)
+			}
 			return nil, serr
 		}
 		if scope != nil {
