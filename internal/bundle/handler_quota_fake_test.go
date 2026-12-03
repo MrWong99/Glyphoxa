@@ -98,6 +98,23 @@ func TestImport_RefusedWhenOverHistoryBytes(t *testing.T) {
 	}
 }
 
+// TestImport_AppearancesAndJournalWeighHistory pins that every History row an
+// import writes is weighed: an Appearance (a row and two index entries) and a
+// Journal Entry (its text) count as well as Lines and Chunks.
+func TestImport_AppearancesAndJournalWeighHistory(t *testing.T) {
+	st := newFakeStore()
+	b := smallConvertedBundle()
+	b.Campaign.History = &bundle.History{Sessions: []bundle.Session{{
+		ID: "s", Status: "ended",
+		Lines:       []bundle.Line{{LineID: "u:1", Kind: "gm", Text: "x"}},                // 1 + 256
+		Appearances: []bundle.Appearance{{NodeID: b.Campaign.Nodes[0].ID, LineID: "u:1"}}, // 256
+		Journal:     []bundle.JournalEntry{{DiscordUserID: "1", WasAt: "abc"}},            // 3 + 256
+	}}}
+	ps := &planStore{bag: `{"max_history_bytes": 700}`}
+	rec := serveQuota(st, ps, (&recordingConverter{bundle: b}).convert, quotaRequest(t))
+	assertRefusedNamingLimit(t, st, rec, "this import needs 772 bytes", "session history")
+}
+
 func TestImport_FieldCapViolationIsBadRequest(t *testing.T) {
 	st := newFakeStore()
 	b := smallConvertedBundle()

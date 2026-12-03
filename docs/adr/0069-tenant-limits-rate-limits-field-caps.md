@@ -167,7 +167,9 @@ negative or fractional known key.
   every planning message + 256 bytes. Checked on every authoring write and on
   import.
 - **History** = every Transcript Line's text + 256 bytes, plus every Chunk's
-  content + 4096 bytes (vector, tsvector and row). Checked on import only: a
+  content + 4096 bytes (vector, tsvector and row), plus 256 bytes per Node
+  Appearance and every Journal Entry's text + 256 bytes, so every row an import
+  writes is weighed. Checked on import only: a
   long-playing Tenant does not lose wiki writes because of real speech, and
   summing Lines on every Node write is the expensive part. The 4096 weight
   bounds Chunk rows, vectors and embedding work with one number.

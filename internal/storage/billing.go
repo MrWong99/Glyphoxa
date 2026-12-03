@@ -558,7 +558,8 @@ func (s *Store) TenantPlanLimits(ctx context.Context, tenantID uuid.UUID) (json.
 // TenantResourceUsage counts what a Tenant holds against its Plan Limits
 // (ADR-0069 S3), in one statement. Authored text is the octet length of every
 // Node body and Aspect value plus every planning message + 256 bytes. History
-// (Transcript Line text + 256, Chunk content + 4096) is summed only when
+// (Transcript Line text + 256, Chunk content + 4096, Node Appearance 256,
+// Journal Entry text + 256) is summed only when
 // withHistory: the import path is the only one that checks it.
 func (s *Store) TenantResourceUsage(ctx context.Context, tenantID uuid.UUID, withHistory bool) (limits.Usage, error) {
 	var u limits.Usage
@@ -585,6 +586,9 @@ SELECT
   CASE WHEN $2 THEN
     (SELECT COALESCE(SUM(octet_length(text) + 256), 0) FROM transcript_line WHERE campaign_id IN (SELECT id FROM c))
     + (SELECT COALESCE(SUM(octet_length(content) + 4096), 0) FROM transcript_chunk WHERE campaign_id IN (SELECT id FROM c))
+    + (SELECT count(*) * 256 FROM node_appearance WHERE campaign_id IN (SELECT id FROM c))
+    + (SELECT COALESCE(SUM(octet_length(was_at) + octet_length(wanted) + octet_length(last_did) + 256), 0)
+         FROM character_journal WHERE campaign_id IN (SELECT id FROM c))
   ELSE 0 END`, tenantID, withHistory).Scan(
 		&u.Campaigns, &u.Agents, &u.Nodes, &u.Maps, &u.Edges, &u.Pins, &u.Boards,
 		&u.PlanningThreads, &u.Characters, &u.Guests, &u.Invitations,

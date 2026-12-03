@@ -623,7 +623,7 @@ or fractional known key.
 | `max_guests` | 25 | Campaign Guests; live campaign invitations are compared separately |
 | `max_blob_bytes` | 256 MiB | stored images and audio (maps, portraits, Highlight clips) |
 | `max_text_bytes` | 32 MiB | Node bodies + Aspect values + planning messages (+256 bytes each) |
-| `max_history_bytes` | 64 MiB | imported Transcript Lines (+256 each) and Chunks (+4096 each) |
+| `max_history_bytes` | 64 MiB | imported Transcript Lines (+256 each), Chunks (+4096 each), Node Appearances (256 each) and Journal Entries (+256 each) |
 
 **Who is limited.** In `open` Admission Mode a Tenant with an active Plan gets
 its Plan's limits and a Tenant **without** one (no subscription, or one ended

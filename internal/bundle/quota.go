@@ -11,7 +11,8 @@ import (
 // usageOf is what importing b adds to a Tenant's Plan Limits (ADR-0069 S3):
 // one Campaign, every row it carries, the decoded map image bytes, and the
 // authored text and History bytes by the storage formulas
-// (storage.TenantResourceUsage).
+// (storage.TenantResourceUsage): History weighs every row it writes — Lines,
+// Chunks, Appearances (256 each) and Journal Entries (text + 256).
 func usageOf(b *Bundle) limits.Usage {
 	c := &b.Campaign
 	u := limits.Usage{
@@ -51,6 +52,10 @@ func usageOf(b *Bundle) limits.Usage {
 			}
 			for _, ch := range s.Chunks {
 				u.HistoryBytes += int64(len(ch.Content)) + 4096
+			}
+			u.HistoryBytes += int64(len(s.Appearances)) * 256
+			for _, je := range s.Journal {
+				u.HistoryBytes += int64(len(je.WasAt)+len(je.Wanted)+len(je.LastDid)) + 256
 			}
 		}
 	}

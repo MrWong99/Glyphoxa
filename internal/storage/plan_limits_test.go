@@ -45,7 +45,10 @@ func seedLimitRows(t *testing.T, pool *pgxpool.Pool, st *storage.Store, tenantID
 		t.Fatalf("thread: %v", err)
 	}
 	exec("message", `INSERT INTO planning_message (thread_id, campaign_id, seq, role, content) VALUES ($1, $2, 1, 'user', 'hey')`, threadID, campaignID)
-	exec("character", `INSERT INTO character (campaign_id, name, discord_user_id) VALUES ($1, 'Pc', $2)`, campaignID, "4"+strings.Repeat("0", 17))
+	var charID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO character (campaign_id, name, discord_user_id) VALUES ($1, 'Pc', $2) RETURNING id`, campaignID, "4"+strings.Repeat("0", 17)).Scan(&charID); err != nil {
+		t.Fatalf("character: %v", err)
+	}
 	guest, err := st.UpsertUser(ctx, storage.UpsertUserParams{DiscordUserID: uuid.NewString()[:18], Name: "G"})
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +63,9 @@ func seedLimitRows(t *testing.T, pool *pgxpool.Pool, st *storage.Store, tenantID
 	}
 	exec("line", `INSERT INTO transcript_line (voice_session_id, campaign_id, line_id, seq, who, kind, ts, text) VALUES ($1, $2, 'u:1', 1, 'P', 'player', now(), $3)`, vsID, campaignID, line)
 	exec("chunk", `INSERT INTO transcript_chunk (campaign_id, voice_session_id, content) VALUES ($1, $2, $3)`, campaignID, vsID, chunk)
+	// History rows weigh too (ADR-0069): an Appearance 256, a Journal Entry its text + 256.
+	exec("appearance", `INSERT INTO node_appearance (node_id, campaign_id, voice_session_id, line_id, at) VALUES ($1, $2, $3, 'u:1', now())`, a, campaignID, vsID)
+	exec("journal", `INSERT INTO character_journal (campaign_id, character_id, voice_session_id, discord_user_id, was_at) VALUES ($1, $2, $3, '4', 'ab')`, campaignID, charID, vsID)
 }
 
 func TestTenantResourceUsage_AllCountersTenantScoped(t *testing.T) {
@@ -88,7 +94,7 @@ func TestTenantResourceUsage_AllCountersTenantScoped(t *testing.T) {
 		Maps: 1, Edges: 1, Pins: 1, Boards: 1, PlanningThreads: 1, Characters: 1,
 		Guests: 1, Invitations: 1, BlobBytes: 1000,
 		TextBytes:    before.TextBytes + int64(len("grim")) + int64(len("hey")) + 256,
-		HistoryBytes: 256 + 4096,
+		HistoryBytes: 256 + 4096 + 256 + 2 + 256,
 	}
 	if got != want {
 		t.Fatalf("usage =\n %+v\nwant\n %+v", got, want)
@@ -135,7 +141,7 @@ func TestTenantResourceUsage_HistoryBytesOnlyWhenAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := int64(5 + 256 + 6 + 4096); with.HistoryBytes != want {
+	if want := int64(5 + 256 + 6 + 4096 + 256 + 2 + 256); with.HistoryBytes != want {
 		t.Fatalf("history bytes = %d, want %d", with.HistoryBytes, want)
 	}
 }
