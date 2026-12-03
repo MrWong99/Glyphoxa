@@ -239,11 +239,9 @@ func TestAudit_OAuthSignIns(t *testing.T) {
 	})
 }
 
-// GetActiveCampaign is fetched on nearly every screen and must not flood the
-// trail. It stays out because the proto marks it NO_SIDE_EFFECTS (#752): the
-// same marker that exempts it from CSRF, so it reaches its handler without a
-// token.
-func TestAudit_GetActiveCampaignIsNotRecorded(t *testing.T) {
+// GetActiveCampaign is a read the proto does not mark NO_SIDE_EFFECTS; it is
+// fetched on nearly every screen and must not flood the trail.
+func TestAudit_UnmarkedReadIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	u := storage.User{ID: uuid.New(), DiscordUserID: "777", Name: "Ilse Brandt", Role: "operator"}
 	sink := &recordingSink{}
@@ -256,11 +254,7 @@ func TestAudit_GetActiveCampaignIsNotRecorded(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client := managementv1connect.NewCampaignServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
 
-	read := connect.NewRequest(&managementv1.GetActiveCampaignRequest{})
-	read.Header().Set("Cookie", auth.SessionCookieName+"="+validToken) // no CSRF token
-	if _, err := client.GetActiveCampaign(context.Background(), read); connect.CodeOf(err) != connect.CodeUnimplemented {
-		t.Fatalf("GetActiveCampaign without a CSRF token: code = %v, want the handler reached (Unimplemented)", connect.CodeOf(err))
-	}
+	_, _ = client.GetActiveCampaign(context.Background(), signedIn(&managementv1.GetActiveCampaignRequest{}))
 	_, _ = client.DeleteMap(context.Background(), signedIn(&managementv1.DeleteMapRequest{Id: "m-1"}))
 	got := sink.all()
 	if len(got) != 1 || got[0].Action != managementv1connect.CampaignServiceDeleteMapProcedure || got[0].Targets["id"] != "m-1" {

@@ -39,11 +39,11 @@ service CampaignService {
   // Voice Session's campaign when one is running, else the durable selection
   // written by SetActiveCampaign / `/glyphoxa use`, else the most-recently-created
   // campaign (#222). It fails with CodeNotFound when no campaign exists. With
-  // campaign_id it is the web's Campaign Scope probe (#692). A pure read
-  // (NO_SIDE_EFFECTS, #752): nothing on the resolution path writes.
-  rpc GetActiveCampaign(GetActiveCampaignRequest) returns (GetActiveCampaignResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
+  // campaign_id it is the web's Campaign Scope probe (#692). It writes nothing,
+  // but stays unmarked: adding NO_SIDE_EFFECTS changes idempotency_level and
+  // fails buf breaking (RPC_SAME_IDEMPOTENCY_LEVEL), so the audit edge skips
+  // it by name instead.
+  rpc GetActiveCampaign(GetActiveCampaignRequest) returns (GetActiveCampaignResponse);
 
   // ListCampaigns returns the operator's campaigns in name order (#264). It backs
   // the web UI's campaign picker. It is a read (NO_SIDE_EFFECTS), so the CSRF

@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -21,12 +22,22 @@ import (
 // recorded: the trail answers "who changed this", and recording every read
 // RPC, SSE reconnect and image fetch would make it a traffic log.
 
-// auditedProcedure reports whether a Connect call belongs in the trail: every
-// procedure the proto does not mark NO_SIDE_EFFECTS. SuggestMapPins and
-// PreviewVoice are unmarked on purpose (they spend provider money) and stay
-// audited.
-func auditedProcedure(_ string, idem connect.IdempotencyLevel) bool {
-	return idem != connect.IdempotencyNoSideEffects
+// unmarkedReads are reads whose proto lacks the NO_SIDE_EFFECTS marker, so
+// the idempotency level alone would audit them as mutations. GetActiveCampaign
+// is fetched on nearly every screen; recording it would bury the trail.
+// SuggestMapPins and PreviewVoice are unmarked on purpose (they spend provider
+// money) and stay audited.
+var unmarkedReads = map[string]struct{}{
+	managementv1connect.CampaignServiceGetActiveCampaignProcedure: {},
+}
+
+// auditedProcedure reports whether a Connect call belongs in the trail.
+func auditedProcedure(procedure string, idem connect.IdempotencyLevel) bool {
+	if idem == connect.IdempotencyNoSideEffects {
+		return false
+	}
+	_, read := unmarkedReads[procedure]
+	return !read
 }
 
 // auditor is the policy's wired audit sink plus the edge configuration that
