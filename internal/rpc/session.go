@@ -59,6 +59,10 @@ type SessionManager interface {
 	// readable entry, an addressable name, the posted notice — is the
 	// Manager's; each refusal is its own session sentinel.
 	SetStandIn(ctx context.Context, tenantID uuid.UUID, characterID string, active bool) ([]string, error)
+	// BoundCampaign reports the Campaign of tenantID's non-terminal Voice
+	// Session — the SAME one Stop acts on (starting, live or winding down).
+	// ok=false when the Tenant has none. The Campaign Scope guard reads it (#692).
+	BoundCampaign(ctx context.Context, tenantID uuid.UUID) (campaignID uuid.UUID, ok bool, err error)
 }
 
 // SessionStore is the narrow storage surface SessionServer needs: the operator's
@@ -366,6 +370,33 @@ func (s *SessionServer) startError(err error) error {
 	}
 }
 
+// requireSessionInScope refuses a control call whose Campaign Scope is not the
+// Campaign of the Tenant's Voice Session (#692): the Session screen of
+// campaign B must never stop, mute or stand in on campaign A's session. An
+// unscoped (ambient) call is unchanged and costs no extra read. No bound
+// session lets the manager answer ErrNoActiveSession itself. The bound
+// Campaign is the Tenant's own, so the scope needs no store validation here;
+// all four callers are GM-only (guest gate).
+func (s *SessionServer) requireSessionInScope(ctx context.Context, tenantID uuid.UUID) error {
+	want, ok := auth.RequestedCampaign(ctx)
+	if !ok {
+		return nil
+	}
+	bound, has, err := s.mgr.BoundCampaign(ctx, tenantID)
+	if err != nil {
+		s.log.Error("session control: read bound campaign failed", "err", err)
+		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+	}
+	if !has {
+		return nil
+	}
+	if bound != want {
+		return reasonErr(connect.CodeFailedPrecondition, reasonNoActiveSession, "no active voice session in this campaign")
+	}
+	auth.NoteResolvedCampaign(ctx, bound)
+	return nil
+}
+
 // StopSession cancels the active voice loop and returns the ended session.
 func (s *SessionServer) StopSession(
 	ctx context.Context,
@@ -373,6 +404,9 @@ func (s *SessionServer) StopSession(
 ) (*connect.Response[managementv1.StopSessionResponse], error) {
 	tenantID, err := s.tenant(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireSessionInScope(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	vs, err := s.mgr.Stop(ctx, tenantID)
@@ -411,6 +445,9 @@ func (s *SessionServer) SetAgentMute(
 	}
 	tenantID, err := s.tenant(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireSessionInScope(ctx, tenantID); err != nil {
 		return nil, err
 	}
 
@@ -467,6 +504,9 @@ func (s *SessionServer) SetStandIn(
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireSessionInScope(ctx, tenantID); err != nil {
+		return nil, err
+	}
 
 	// The canonical lower-case form: it is the Stand-in's id on the voice plane.
 	ids, err := s.mgr.SetStandIn(ctx, tenantID, characterID.String(), req.Msg.GetActive())
@@ -511,6 +551,9 @@ func (s *SessionServer) SetAllMute(
 ) (*connect.Response[managementv1.SetAllMuteResponse], error) {
 	tenantID, err := s.tenant(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireSessionInScope(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	ids, err := s.mgr.SetAllMute(ctx, tenantID, req.Msg.GetMuted())

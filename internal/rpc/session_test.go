@@ -53,6 +53,28 @@ type fakeSessionManager struct {
 	standInErr   error
 	standIns     map[string]struct{}
 	standInCalls []standInCall
+
+	// The Campaign Scope guard's seam (#692): hasBound/bound pin the Campaign
+	// of a non-terminal session the guard compares against (a pending or
+	// claimed start Active does not report). Unset derives it from
+	// active/current; boundCalls and stopCalls count what reached the fake.
+	bound      uuid.UUID
+	hasBound   bool
+	boundCalls int
+	stopCalls  int
+}
+
+func (f *fakeSessionManager) BoundCampaign(_ context.Context, tenantID uuid.UUID) (uuid.UUID, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.boundCalls++
+	if !f.matchesTenant(tenantID) {
+		return uuid.Nil, false, nil
+	}
+	if f.hasBound {
+		return f.bound, true, nil
+	}
+	return f.current.CampaignID, f.active, nil
 }
 
 // standInCall is one recorded SetStandIn invocation.
@@ -120,10 +142,11 @@ func (f *fakeSessionManager) Start(_ context.Context, tenantID, campaignID uuid.
 func (f *fakeSessionManager) Stop(_ context.Context, tenantID uuid.UUID) (storage.VoiceSession, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.stopCalls++
 	if f.stopErr != nil {
 		return storage.VoiceSession{}, f.stopErr
 	}
-	if !f.active || !f.matchesTenant(tenantID) {
+	if !(f.active || f.hasBound) || !f.matchesTenant(tenantID) {
 		return storage.VoiceSession{}, session.ErrNoActiveSession
 	}
 	end := time.Date(2026, 6, 27, 19, 0, 0, 0, time.UTC)

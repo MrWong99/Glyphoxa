@@ -1821,6 +1821,9 @@ type sessionControl interface {
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.
 	ActiveVoiceChannelID(tenantID uuid.UUID) (string, bool)
+	// BoundCampaign reports the Campaign of the Tenant's non-terminal session,
+	// the one Stop acts on: the Campaign Scope guard's read (#692).
+	BoundCampaign(ctx context.Context, tenantID uuid.UUID) (campaignID uuid.UUID, ok bool, err error)
 }
 
 // newAssistEngine builds the campaign-creation assist Engine runWeb serves. It
