@@ -2,9 +2,14 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync/atomic"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
+
+	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 )
 
 // CampaignScope is the Campaign a request acts on (#692). A request to a
@@ -61,6 +66,49 @@ func RequestedCampaign(ctx context.Context) (uuid.UUID, bool) {
 		return uuid.Nil, false
 	}
 	return s.requested, true
+}
+
+// campaignScopedPrefixes are the services whose requests carry a Campaign
+// Scope. ChatService is explicit already (ADR-0062) and AuthService's
+// campaign_id is a target, so neither is listed.
+var campaignScopedPrefixes = []string{
+	"/" + managementv1connect.CampaignServiceName + "/",
+	"/" + managementv1connect.SessionServiceName + "/",
+}
+
+// campaignIDGetter is what every scoped request message implements; the proto
+// contract test (campaign_scope_proto_test.go) pins that each one does.
+type campaignIDGetter interface{ GetCampaignId() string }
+
+// campaignScopeFor extracts the Campaign Scope of one request. It returns nil,
+// nil for a procedure that is not campaign-scoped (another service,
+// SetActiveCampaign whose campaign_id is the write target, or a message with
+// no campaign_id), an ambient holder for an empty campaign_id, and
+// CodeInvalidArgument for one that is not a UUID.
+func campaignScopeFor(procedure string, msg any) (*CampaignScope, *connect.Error) {
+	if procedure == managementv1connect.CampaignServiceSetActiveCampaignProcedure {
+		return nil, nil
+	}
+	scoped := false
+	for _, p := range campaignScopedPrefixes {
+		if strings.HasPrefix(procedure, p) {
+			scoped = true
+			break
+		}
+	}
+	g, ok := msg.(campaignIDGetter)
+	if !scoped || !ok {
+		return nil, nil
+	}
+	raw := g.GetCampaignId()
+	if raw == "" {
+		return NewCampaignScope(uuid.Nil), nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || id == uuid.Nil {
+		return &CampaignScope{explicit: true}, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid campaign id"))
+	}
+	return NewCampaignScope(id), nil
 }
 
 // NoteResolvedCampaign records the Campaign the resolver settled on for this
