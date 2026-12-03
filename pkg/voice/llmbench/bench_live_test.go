@@ -22,9 +22,10 @@ import (
 //	GX_LLMBENCH_REPEAT      passes over the corpus (default 1)
 //	GX_LLMBENCH_DELAY       pause before every turn (default 400ms)
 //	GX_LLMBENCH_OUT         output directory (default: a temp dir, logged)
-//	GX_LLMBENCH_REPLY_MARK  "0"/"false"/"no"/"off" (any case) runs without the
-//	                        reply_complete mark (#687), the baseline arm;
-//	                        default on (production opts in with GLYPHOXA_REPLY_COMPLETE_MARK=1)
+//	GX_LLMBENCH_REPLY_MARK  "1"/"true"/"yes"/"on" (any case) runs with the
+//	                        reply_complete mark (#687), the arm that measures
+//	                        GLYPHOXA_REPLY_COMPLETE_MARK=1; default off, as in
+//	                        production
 func TestLLMBench_Live(t *testing.T) {
 	selected, err := SelectCandidates(Candidates(), os.Getenv("GX_LLMBENCH_CANDIDATES"))
 	if err != nil {
@@ -70,13 +71,13 @@ func TestLLMBench_Live(t *testing.T) {
 		out = t.TempDir()
 	}
 
-	noMark := false
+	mark := false
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("GX_LLMBENCH_REPLY_MARK"))) {
-	case "0", "false", "no", "off":
-		noMark = true
+	case "1", "true", "yes", "on":
+		mark = true
 	}
 
-	reports := Runner{Candidates: selected, Scripts: scripts, Delay: delay, Logf: t.Logf, NoReplyMark: noMark}.Run(t.Context())
+	reports := Runner{Candidates: selected, Scripts: scripts, Delay: delay, Logf: t.Logf, ReplyMark: mark}.Run(t.Context())
 
 	if err := WriteReports(out, reports); err != nil {
 		t.Fatalf("llmbench: write reports: %v", err)

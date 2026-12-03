@@ -441,9 +441,11 @@ type Runner struct {
 	TurnTimeout time.Duration
 	// Logf, when set, receives one progress line per turn.
 	Logf func(format string, args ...any)
-	// NoReplyMark runs the Engine without the reply_complete mark (#687): the
-	// baseline arm. The zero value is the production default, mark on.
-	NoReplyMark bool
+	// ReplyMark runs the Engine with the reply_complete mark (#687): the arm
+	// that measures what GLYPHOXA_REPLY_COMPLETE_MARK=1 would do. The zero value
+	// is the production default, mark off, so a default run declares exactly
+	// the Tool schemas production sends.
+	ReplyMark bool
 }
 
 // Run plays every script against every candidate and returns one report per
@@ -475,7 +477,7 @@ func (r Runner) Run(ctx context.Context) []CandidateReport {
 	for _, script := range r.Scripts {
 		sessions := make([]*session, n)
 		for i, c := range r.Candidates {
-			sessions[i] = newSession(c, script.Name, r.TurnTimeout, !r.NoReplyMark)
+			sessions[i] = newSession(c, script.Name, r.TurnTimeout, r.ReplyMark)
 		}
 		for ti, turn := range script.Turns {
 			for k := 0; k < n; k++ {
