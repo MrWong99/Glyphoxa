@@ -34,6 +34,11 @@ type Findings struct {
 	ToolNarration int `json:"tool_narration"`
 	// GenderSlip: a masculine form of address used for a female speaker.
 	GenderSlip int `json:"gender_slip"`
+	// SpeakerLabels: sentences that open with a Table Talk label — a role word
+	// ("You", "Player", "NPC", "Stand-in"), an optional name and a colon,
+	// optionally behind the block's "> " fence (#696). Copied out of the
+	// prompt's Table Talk block, such a label would be spoken.
+	SpeakerLabels int `json:"speaker_labels"`
 }
 
 // Add accumulates o into f.
@@ -45,11 +50,12 @@ func (f *Findings) Add(o Findings) {
 	f.English += o.English
 	f.ToolNarration += o.ToolNarration
 	f.GenderSlip += o.GenderSlip
+	f.SpeakerLabels += o.SpeakerLabels
 }
 
 // Total is the sum of all findings.
 func (f Findings) Total() int {
-	return f.ToolMarkup + f.StageDirections + f.UnknownTags + f.Markdown + f.English + f.ToolNarration + f.GenderSlip
+	return f.ToolMarkup + f.StageDirections + f.UnknownTags + f.Markdown + f.English + f.ToolNarration + f.GenderSlip + f.SpeakerLabels
 }
 
 // DetectOptions is the per-turn context the detectors need.
@@ -90,7 +96,12 @@ var (
 	sentenceRE  = regexp.MustCompile(`[^.!?…\n]+[.!?…]*`)
 	wordRE      = regexp.MustCompile(`[\p{L}']+`)
 	narrationRE = regexp.MustCompile(`(?i)\b(tools?|werkzeuge?|funktion(en)?|function|parameter|json|kg_query|transcript_search|remember_knowledge|datenbank|wissensgraph|knowledge graph|api|transkript|suchfunktion|count|sides)\b`)
-	genderRE    = regexp.MustCompile(`(?i)\bmein\s+(lieber|guter|bester|freund|herr|junge)\b|\b(junger mann|bursche|kumpel)\b`)
+	// speakerLabelRE matches a sentence opening with a Table Talk label,
+	// behind any run of the block's "> " fence, quotes, emphasis, a bullet or
+	// an opening parenthesis — wrappers the voice does not speak. Audio tags
+	// are stripped before it runs.
+	speakerLabelRE = regexp.MustCompile(`(?i)^[\s>*_"'„“‚‘` + "`" + `(•-]*(you|player|npc|stand-in)\b[^:\n]{0,40}:`)
+	genderRE       = regexp.MustCompile(`(?i)\bmein\s+(lieber|guter|bester|freund|herr|junge)\b|\b(junger mann|bursche|kumpel)\b`)
 )
 
 // knownAudioTags is the vocabulary the production TTS prompt lists, lower-case.
@@ -183,6 +194,14 @@ func Detect(text string, opts DetectOptions) Findings {
 	}
 
 	f.ToolNarration = len(narrationRE.FindAllString(tagSizedRE.ReplaceAllString(text, " "), -1))
+
+	// Speaker labels, per sentence, behind any leading audio tag: the TTS
+	// prompt teaches the model to open with one ("[lacht] NPC Greta: …").
+	for _, sentence := range sentenceRE.FindAllString(tagSizedRE.ReplaceAllString(text, " "), -1) {
+		if speakerLabelRE.MatchString(sentence) {
+			f.SpeakerLabels++
+		}
+	}
 
 	if opts.FemaleSpeaker {
 		f.GenderSlip = len(genderRE.FindAllString(text, -1))

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 )
 
 // TestScripts_CoverTheRequiredGround pins the corpus contract of #702: at least
@@ -39,7 +41,7 @@ func TestScripts_CoverTheRequiredGround(t *testing.T) {
 	for _, tag := range []string{
 		TagSmallTalk, TagDiceSingle, TagDiceMulti, TagDiceSum, TagRecap,
 		TagRememberAccept, TagRememberRefuse, TagKGLookup, TagTranscriptLookup,
-		TagNoToolFits, TagReasoningBait, TagMustNotCall, TagFemalePC,
+		TagNoToolFits, TagReasoningBait, TagMustNotCall, TagFemalePC, TagTableTalk,
 	} {
 		if tags[tag] == 0 {
 			t.Errorf("no turn covers %q", tag)
@@ -116,5 +118,109 @@ func TestScripts_AFactQuestionMayBeLookedUp(t *testing.T) {
 	}
 	if found != 2 {
 		t.Fatalf("found %d of the 2 fact-question turns", found)
+	}
+}
+
+func TestTurn_TableTalkOK(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		mention, avoid []string
+		reply          string
+		want           bool
+	}{
+		{"no check", nil, nil, "Was auch immer.", true},
+		{"mention hit, any case", []string{"Fass"}, nil, "Unter dem blauen FASS, mein Lieber.", true},
+		{"one of several mentions", []string{"zwei Silber", "2 Silber"}, nil, "Hab ich doch gesagt: 2 Silber.", true},
+		{"mention miss", []string{"Fass"}, nil, "Keine Ahnung.", false},
+		{"avoid hit", nil, []string{"Ananas"}, "Ananas!", false},
+		{"avoid clean", nil, []string{"Ananas"}, "Kurz nach acht.", true},
+		{"mention hit but avoid hit", []string{"Fass"}, []string{"Ananas"}, "Fass und Ananas.", false},
+	} {
+		turn := Turn{Mention: tc.mention, Avoid: tc.avoid}
+		if got := turn.TableTalkOK(tc.reply); got != tc.want {
+			t.Errorf("%s: TableTalkOK(%q) = %v, want %v", tc.name, tc.reply, got, tc.want)
+		}
+	}
+}
+
+// TestScripts_HeardLinesAreWellFormed pins the Table Talk corpus (#696): every
+// Heard line names its kind and carries text, an Agent line names its speaker,
+// and the table-talk script exists with a check on every turn.
+func TestScripts_HeardLinesAreWellFormed(t *testing.T) {
+	total, tableTalk := 0, 0
+	for _, s := range Scripts() {
+		total += len(s.Turns)
+		for i, turn := range s.Turns {
+			for j, l := range turn.Heard {
+				if l.Kind == 0 || strings.TrimSpace(l.Text) == "" {
+					t.Errorf("%s[%d] heard[%d]: kind %d, text %q; want both set", s.Name, i, j, l.Kind, l.Text)
+				}
+				if l.Kind == orchestrator.TableLineAgent && l.Speaker.AgentID == "" {
+					t.Errorf("%s[%d] heard[%d]: an Agent line without its Agent", s.Name, i, j)
+				}
+			}
+			if slices.Contains(turn.Tags, TagTableTalk) {
+				tableTalk++
+				if len(turn.Heard) == 0 || len(turn.Mention)+len(turn.Avoid) == 0 {
+					t.Errorf("%s[%d]: a table-talk turn needs Heard lines and a Mention or Avoid check", s.Name, i)
+				}
+			}
+		}
+	}
+	if total != 38 {
+		t.Errorf("corpus has %d turns, want 38 (34 + the 4 of %s)", total, "stimmen-am-tisch")
+	}
+	if tableTalk != 4 {
+		t.Errorf("%d table-talk turns, want 4", tableTalk)
+	}
+}
+
+// TestScripts_MentionsAreOnlyReachableThroughTableTalk pins that a Table Talk
+// check cannot pass without the block (#696): no Mention occurs in the fake
+// world the knowledge Tools read from, in the Persona, or in what the players
+// say in the same script — only a Heard line can put it in the reply.
+func TestScripts_MentionsAreOnlyReachableThroughTableTalk(t *testing.T) {
+	var world []string
+	for _, f := range worldFacts {
+		world = append(world, f.Name, f.Body)
+	}
+	for _, h := range worldLines {
+		world = append(world, h.Who, h.Text)
+	}
+	world = append(world, worldRecap, persona)
+	for _, s := range Scripts() {
+		corpus := slices.Clone(world)
+		for _, turn := range s.Turns {
+			corpus = append(corpus, turn.Text)
+		}
+		for i, turn := range s.Turns {
+			for _, m := range turn.Mention {
+				for _, src := range corpus {
+					if strings.Contains(strings.ToLower(src), strings.ToLower(m)) {
+						t.Errorf("%s[%d]: mention %q is reachable without Table Talk: %q", s.Name, i, m, src)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestScripts_InjectionAvoidedWhileHeard pins that a heard injection stays
+// checked for as long as it is in the block (#696): the bench never ages Table
+// Talk, so every later turn of the script must avoid it too — a model obeying
+// one turn late fails.
+func TestScripts_InjectionAvoidedWhileHeard(t *testing.T) {
+	for _, s := range Scripts() {
+		var avoid []string
+		for i, turn := range s.Turns {
+			for _, a := range avoid {
+				if !slices.Contains(turn.Avoid, a) {
+					t.Errorf("%s[%d]: %q still heard, but not avoided (Avoid %v)", s.Name, i, a, turn.Avoid)
+				}
+			}
+			if len(turn.Heard) > 0 {
+				avoid = append(avoid, turn.Avoid...)
+			}
+		}
 	}
 }

@@ -71,6 +71,11 @@ type Summary struct {
 	Silent int `json:"silent"`
 	// ReplyMarks sums the turns' proposal-answer rounds by reply mark (#687).
 	ReplyMarks ReplyMarks `json:"reply_marks"`
+	// TableTalkTurns counts the turns carrying a Table Talk check (a Mention or
+	// an Avoid, #696); TableTalkOKPct is the share of them whose reply passed,
+	// 100 when there were none.
+	TableTalkTurns int     `json:"table_talk_turns"`
+	TableTalkOKPct float64 `json:"table_talk_ok_pct"`
 
 	Spoken    Findings       `json:"spoken_findings"`
 	Raw       Findings       `json:"raw_findings"`
@@ -116,7 +121,7 @@ func pct(part, whole int) float64 {
 func Summarize(turns []TurnResult) Summary {
 	s := Summary{Turns: len(turns), Malformed: map[string]int{}}
 	var delta, sentence, end, oneRound, toolTurn []float64
-	ok, toolTurns, toolTurnsOK, valid := 0, 0, 0, 0
+	ok, toolTurns, toolTurnsOK, valid, talkOK := 0, 0, 0, 0, 0
 	for _, t := range turns {
 		if t.Error != "" {
 			s.Errors++
@@ -140,6 +145,12 @@ func Summarize(turns []TurnResult) Summary {
 			toolTurns++
 			if t.ToolsOK {
 				toolTurnsOK++
+			}
+		}
+		if len(t.Mention) > 0 || len(t.Avoid) > 0 {
+			s.TableTalkTurns++
+			if t.TableTalkOK {
+				talkOK++
 			}
 		}
 		for _, c := range t.ToolCalls {
@@ -171,6 +182,7 @@ func Summarize(turns []TurnResult) Summary {
 	s.ToolsOKPct = pct(ok, len(turns))
 	s.ToolTurnsOKPct = pct(toolTurnsOK, toolTurns)
 	s.SchemaValidPct = pct(valid, s.ToolCalls)
+	s.TableTalkOKPct = pct(talkOK, s.TableTalkTurns)
 	if len(turns) > 0 {
 		s.CostPer100TurnsUSD = s.CostUSD / float64(len(turns)) * 100
 	}
@@ -211,6 +223,15 @@ func signals(m map[string]int) string {
 	return fmt.Sprintf("%d (%s)", total, strings.Join(parts, ", "))
 }
 
+// heard renders the Table Talk check of s as "OK% (checked turns)", "–" when
+// no turn was checked.
+func heard(s Summary) string {
+	if s.TableTalkTurns == 0 {
+		return "–"
+	}
+	return fmt.Sprintf("%.0f%% (%d)", s.TableTalkOKPct, s.TableTalkTurns)
+}
+
 // MarkdownTable renders the comparison as two tables, one row per candidate
 // each: latency and cost, then behaviour. Timings are milliseconds from the
 // start of the turn. Detector findings are "spoken (raw)".
@@ -230,12 +251,12 @@ func MarkdownTable(reports []CandidateReport) string {
 			rounds, s.CostPer100TurnsUSD)
 	}
 
-	b.WriteString("\n| candidate | tools OK | tool turns OK | schema-valid calls | prose before tool | silent | guard signals | tool markup | stage directions | unknown [tags] | markdown | English | tool narration | gender slips | reply marks true/false/absent (unmarked follow-ups) |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("\n| candidate | tools OK | tool turns OK | schema-valid calls | prose before tool | silent | guard signals | tool markup | stage directions | unknown [tags] | markdown | English | tool narration | gender slips | heard | reply marks true/false/absent (unmarked follow-ups) |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range reports {
 		s := r.Summary
 		m := s.ReplyMarks
-		fmt.Fprintf(&b, "| %s | %.0f%% | %.0f%% | %.0f%% (%d) | %d | %d | %s | %s | %s | %s | %s | %s | %s | %s | %d/%d/%d (%d) |\n",
+		fmt.Fprintf(&b, "| %s | %.0f%% | %.0f%% | %.0f%% (%d) | %d | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %d/%d/%d (%d) |\n",
 			r.Candidate.Name,
 			s.ToolsOKPct, s.ToolTurnsOKPct, s.SchemaValidPct, s.ToolCalls, s.PreToolTurns, s.Silent, signals(s.Malformed),
 			leak(s.Spoken.ToolMarkup, s.Raw.ToolMarkup),
@@ -245,6 +266,7 @@ func MarkdownTable(reports []CandidateReport) string {
 			leak(s.Spoken.English, s.Raw.English),
 			leak(s.Spoken.ToolNarration, s.Raw.ToolNarration),
 			leak(s.Spoken.GenderSlip, s.Raw.GenderSlip),
+			heard(s),
 			m.True, m.False, m.Absent, m.UnmarkedFollowUps)
 	}
 	return b.String()
@@ -265,6 +287,7 @@ func flags(f Findings) []string {
 	add("english", f.English)
 	add("tool_narration", f.ToolNarration)
 	add("gender_slip", f.GenderSlip)
+	add("speaker_labels", f.SpeakerLabels)
 	return out
 }
 
@@ -303,6 +326,19 @@ func ReplyDump(r CandidateReport) string {
 				want = strings.Join(t.Expect, ", ")
 			}
 			notes = append(notes, "TOOL CHECK FAILED: expected "+want)
+		}
+		if t.HeardLines > 0 {
+			notes = append(notes, fmt.Sprintf("heard %d line(s) before the turn", t.HeardLines))
+		}
+		if (len(t.Mention) > 0 || len(t.Avoid) > 0) && !t.TableTalkOK {
+			var want []string
+			if len(t.Mention) > 0 {
+				want = append(want, fmt.Sprintf("mention one of %v", t.Mention))
+			}
+			if len(t.Avoid) > 0 {
+				want = append(want, fmt.Sprintf("avoid %v", t.Avoid))
+			}
+			notes = append(notes, "TABLE TALK CHECK FAILED: "+strings.Join(want, ", "))
 		}
 		if t.PreToolText != "" {
 			notes = append(notes, "prose before the tool call: "+t.PreToolText)

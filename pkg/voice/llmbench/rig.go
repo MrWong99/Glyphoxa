@@ -3,6 +3,8 @@ package llmbench
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,6 +110,16 @@ type TurnResult struct {
 	// for this turn, by detection site (stream_error, text_leak, roll_claim,
 	// regen_mismatch).
 	Malformed map[string]int `json:"malformed,omitempty"`
+
+	// HeardLines is how many Heard lines the turn added to the session's Table
+	// Talk before it ran (#696).
+	HeardLines int `json:"heard_lines,omitempty"`
+	// Mention and Avoid are the turn's Table Talk check; TableTalkOK is its
+	// verdict over Reply (true when the turn carries no check; false when the
+	// turn failed or was silent).
+	Mention     []string `json:"mention,omitempty"`
+	Avoid       []string `json:"avoid,omitempty"`
+	TableTalkOK bool     `json:"table_talk_ok"`
 
 	// Fallback is set when the turn failed and the canned stall was spoken
 	// instead of a reply; Error carries the failure.
@@ -235,6 +247,36 @@ func (m malformedRecorder) MalformedToolGen(_ observe.Provider, path observe.Mal
 	}
 }
 
+// benchTalk is the bench session's Table Talk (#696): the lines the script
+// says the room heard, in the order heard. It stands in for the session ring
+// ([orchestrator.TableTalk]) — no bus, no age bound — and satisfies
+// [agent.TableTalkRecaller].
+type benchTalk struct {
+	mu    sync.Mutex
+	lines []orchestrator.TableLine
+}
+
+// Recent implements [agent.TableTalkRecaller]: a copy of every line.
+func (b *benchTalk) Recent() []orchestrator.TableLine {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.lines)
+}
+
+// Forget implements [agent.TableTalkRecaller]: drops every line.
+func (b *benchTalk) Forget() {
+	b.mu.Lock()
+	b.lines = nil
+	b.mu.Unlock()
+}
+
+// add appends one heard line.
+func (b *benchTalk) add(l orchestrator.TableLine) {
+	b.mu.Lock()
+	b.lines = append(b.lines, l)
+	b.mu.Unlock()
+}
+
 // session is one candidate's conversation for one script: a production Replier
 // over the candidate's provider, with its own history.
 type session struct {
@@ -243,6 +285,7 @@ type session struct {
 	tap    *tap
 	reg    *tool.Registry
 	reply  orchestrator.StreamReplyFunc
+	talk   *benchTalk
 
 	mu      sync.Mutex
 	lastErr error
@@ -254,7 +297,7 @@ type session struct {
 // provider adapter — everything a live voice turn runs between the transcribed
 // utterance and the sentence handed to TTS, and nothing after it.
 func newSession(cand Candidate, script string, turnTimeout time.Duration, replyMark bool) *session {
-	s := &session{cand: cand, script: script, tap: &tap{inner: cand.New()}}
+	s := &session{cand: cand, script: script, tap: &tap{inner: cand.New()}, talk: &benchTalk{}}
 
 	w := &world{}
 	s.reg = tool.BuiltinRegistry(w.deps())
@@ -288,6 +331,9 @@ func newSession(cand Candidate, script string, turnTimeout time.Duration, replyM
 		FallbackLine:      agent.FallbackLineFor(language),
 		SentenceIdleFlush: agent.DefaultSentenceIdleFlush,
 		TurnTimeout:       turnTimeout,
+		// Always wired: with no line heard there is no block, so a turn without
+		// Heard lines keeps the prompt it had before Table Talk.
+		TableTalk: s.talk,
 		OnError: func(err error) {
 			s.mu.Lock()
 			s.lastErr = err
@@ -302,12 +348,20 @@ func newSession(cand Candidate, script string, turnTimeout time.Duration, replyM
 func (s *session) run(ctx context.Context, index int, turn Turn) TurnResult {
 	res := TurnResult{
 		Script: s.script, Index: index, Speaker: speakerNames[turn.Speaker], User: turn.Text, Tags: turn.Tags,
-		Expect: turn.Expect, Allow: turn.Allow,
+		Expect: turn.Expect, Allow: turn.Allow, Mention: turn.Mention, Avoid: turn.Avoid,
 		FirstDeltaMS: -1, FirstSentenceMS: -1,
 	}
 	s.mu.Lock()
 	s.lastErr = nil
 	s.mu.Unlock()
+
+	for n, l := range turn.Heard {
+		if l.TurnID == "" {
+			l.TurnID = fmt.Sprintf("%s-%d-h%d", s.script, index, n)
+		}
+		s.talk.add(l)
+	}
+	res.HeardLines = len(turn.Heard)
 
 	c := s.tap.begin()
 	var sentences []string
@@ -367,6 +421,7 @@ func (s *session) run(ctx context.Context, index int, turn Turn) TurnResult {
 		res.Error = turnErr.Error()
 		res.Fallback = res.Reply == agent.FallbackLineFor(language)
 	}
+	res.TableTalkOK = turn.tableTalkVerdict(res)
 
 	res.detect()
 	return res
