@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 )
 
 // SaaS billing foundation (ADR-0054): the Plan catalog, per-Tenant Subscriptions
@@ -503,4 +505,63 @@ type TenantPlanRow struct {
 	Name      string
 	CreatedAt time.Time
 	PlanSlug  string // empty: no active subscription
+}
+
+// TenantPlanLimits returns the limits bag of the Tenant's ACTIVE subscription's
+// Plan, joined live (ADR-0069 S3). false when the Tenant has no active
+// subscription: an ended (cancelled) one is no Plan.
+func (s *Store) TenantPlanLimits(ctx context.Context, tenantID uuid.UUID) (json.RawMessage, bool, error) {
+	var raw json.RawMessage
+	err := s.db.QueryRow(ctx,
+		`SELECT p.limits
+		   FROM tenant_subscription ts
+		   JOIN plan p ON p.id = ts.plan_id
+		  WHERE ts.tenant_id = $1 AND ts.ended_at IS NULL`, tenantID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("storage: plan limits for tenant %s: %w", tenantID, err)
+	}
+	return raw, true, nil
+}
+
+// TenantResourceUsage counts what a Tenant holds against its Plan Limits
+// (ADR-0069 S3), in one statement. Authored text is the octet length of every
+// Node body and Aspect value plus every planning message + 256 bytes. History
+// (Transcript Line text + 256, Chunk content + 4096) is summed only when
+// withHistory: the import path is the only one that checks it.
+func (s *Store) TenantResourceUsage(ctx context.Context, tenantID uuid.UUID, withHistory bool) (limits.Usage, error) {
+	var u limits.Usage
+	err := s.db.QueryRow(ctx, `
+WITH c AS (SELECT id FROM campaign WHERE tenant_id = $1)
+SELECT
+  (SELECT count(*) FROM c),
+  (SELECT count(*) FROM agents WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM kg_node WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM campaign_map WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM kg_edge WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM map_pin WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM kg_board WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM planning_thread WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM character WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM campaign_guest WHERE campaign_id IN (SELECT id FROM c)),
+  (SELECT count(*) FROM invitation WHERE kind = 'campaign' AND campaign_id IN (SELECT id FROM c)
+      AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+      AND (max_uses IS NULL OR uses < max_uses)),
+  (SELECT COALESCE(SUM(size), 0) FROM blob WHERE tenant_id = $1),
+  (SELECT COALESCE(SUM(octet_length(body)), 0) FROM kg_node WHERE campaign_id IN (SELECT id FROM c))
+  + (SELECT COALESCE(SUM(octet_length(value)), 0) FROM kg_node_aspect WHERE campaign_id IN (SELECT id FROM c))
+  + (SELECT COALESCE(SUM(octet_length(content) + 256), 0) FROM planning_message WHERE campaign_id IN (SELECT id FROM c)),
+  CASE WHEN $2 THEN
+    (SELECT COALESCE(SUM(octet_length(text) + 256), 0) FROM transcript_line WHERE campaign_id IN (SELECT id FROM c))
+    + (SELECT COALESCE(SUM(octet_length(content) + 4096), 0) FROM transcript_chunk WHERE campaign_id IN (SELECT id FROM c))
+  ELSE 0 END`, tenantID, withHistory).Scan(
+		&u.Campaigns, &u.Agents, &u.Nodes, &u.Maps, &u.Edges, &u.Pins, &u.Boards,
+		&u.PlanningThreads, &u.Characters, &u.Guests, &u.Invitations,
+		&u.BlobBytes, &u.TextBytes, &u.HistoryBytes)
+	if err != nil {
+		return limits.Usage{}, fmt.Errorf("storage: resource usage for tenant %s: %w", tenantID, err)
+	}
+	return u, nil
 }
