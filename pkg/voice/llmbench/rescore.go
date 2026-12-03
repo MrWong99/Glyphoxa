@@ -24,9 +24,9 @@ func (res *TurnResult) detect() {
 // Rescore re-applies the detectors, the corpus's tool expectations and its
 // Table Talk checks to a finished run. A report keeps every reply and every
 // tool call, so a detector that was added or corrected afterwards, or a changed
-// Expect/Allow/Mention/Avoid, can be
-// applied without calling a provider again. What was measured — timings,
-// rounds, tokens, cost, the production guards' signals — stays as recorded.
+// Expect/Allow/Mention/Avoid, can be applied without calling a provider again.
+// What was measured — timings, rounds, tokens, cost, the production guards'
+// signals — stays as recorded.
 //
 // A turn is matched to scripts by script name (a repeat pass "name#2" is the
 // script "name") and index; a turn the corpus no longer has keeps its recorded
