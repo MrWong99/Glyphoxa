@@ -35,8 +35,10 @@ type AuditEvent struct {
 	ActorDiscordID string
 	ActorName      string
 	TenantID       *uuid.UUID
-	// CampaignID is the guest Campaign for a Campaign Guest. Left nil for an
-	// operator, the insert fills in the actor's Active Campaign at the time.
+	// CampaignID is the guest Campaign for a Campaign Guest, else the Campaign
+	// the handler resolved (the request's Campaign Scope or the ambient Active
+	// Campaign walk, #692). Left nil, the insert fills in the actor's Active
+	// Campaign at the time unless NoCampaignFallback is set.
 	CampaignID *uuid.UUID
 	// NoCampaignFallback: CampaignID is final as given (nil stays NULL); the
 	// insert must not fill in the actor's Active Campaign. Set for a request
