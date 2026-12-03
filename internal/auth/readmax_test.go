@@ -78,7 +78,7 @@ func TestHandlerOptions_BoundRequestBodies(t *testing.T) {
 		// The large cap exists only behind the pre-body session check, so the
 		// upload is made by a signed-in caller.
 		stack := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: operator()}}, fakeTenant{id: uuid.New()}).Stack()
-		_, h := stack.UploadHandler(echoHandler)
+		_, h := stack.UploadHandler(echoHandler, echoProc)
 		client := echoClient(t, h)
 		signedIn := func(size int) *connect.Request[managementv1.CreateMapRequest] {
 			req := connect.NewRequest(&managementv1.CreateMapRequest{ImageBytes: make([]byte, size)})
@@ -179,7 +179,7 @@ func TestUploadHandler_RejectsWithoutReadingBody(t *testing.T) {
 			handlerRan := false
 			_, h := stack.UploadHandler(func(...connect.HandlerOption) (string, http.Handler) {
 				return echoProc, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { handlerRan = true })
-			})
+			}, echoProc)
 
 			body := &readSpy{Reader: bytes.NewReader(make([]byte, 1<<20))}
 			req := httptest.NewRequest(http.MethodPost, echoProc, body)
@@ -220,7 +220,7 @@ func TestUploadHandler_ValidSessionAuthenticatesOnce(t *testing.T) {
 	op := operator()
 	authn := &countingAuthN{inner: fakeAuthN{users: map[string]storage.User{validToken: op}}}
 	stack := auth.NewPolicy(authn, fakeTenant{id: uuid.New()}).Stack()
-	_, h := stack.UploadHandler(echoHandler)
+	_, h := stack.UploadHandler(echoHandler, echoProc)
 	client := echoClient(t, h)
 
 	req := connect.NewRequest(&managementv1.CreateMapRequest{ImageBytes: make([]byte, 2<<20)})
@@ -325,7 +325,7 @@ func TestUploadRoutes_LongDeadlineOnlyAfterAuth(t *testing.T) {
 	const listenerDefault = 150 * time.Millisecond
 	policy := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: operator()}}, fakeTenant{id: uuid.New()})
 
-	_, upload := policy.Stack().UploadHandler(echoHandler)
+	_, upload := policy.Stack().UploadHandler(echoHandler, echoProc)
 	importHit := make(chan string, 4)
 	guarded := auth.MustGuardMounts(policy, []auth.GuardedMount{{
 		Pattern:         "POST /import",

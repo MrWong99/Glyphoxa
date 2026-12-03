@@ -1982,13 +1982,14 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 	// place for the hybrid key policy).
 	campaignSrv.SetPortraitGenerator(portraitgen.New(newImageFactory(store, cipher, keyEnt), store, offSession, metrics, log))
 	// CampaignService is the ONE Connect service that takes image uploads
-	// (CreateMap / ReplaceMapImage / SetNodePortrait), so it alone carries the
-	// 48 MiB read cap; every other service keeps the 1 MiB default. connect-go
+	// (CreateMap / ReplaceMapImage / SetNodePortrait), so those three alone
+	// carry the 48 MiB read cap; its other procedures read 2 MiB and every
+	// other service keeps the 1 MiB default (ADR-0069 S2b). connect-go
 	// buffers a request before any interceptor runs, so stack.UploadHandler
 	// returns the handler already behind a header-only session check: a caller
 	// without a valid session is refused before a body byte is read. The cap
 	// cannot be obtained without that check.
-	campaignPath, campaignHandler := stack.UploadHandler(campaignSrv.Handler)
+	campaignPath, campaignHandler := stack.UploadHandler(campaignSrv.Handler, campaignUploadProcedures...)
 	authPath, authHandler := stack.Handler(authServer.Handler)
 	// VoiceService (#70) serves the live provider data the Configuration +
 	// Campaign screens render — the ElevenLabs voice catalog + preview, the Groq
