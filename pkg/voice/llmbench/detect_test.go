@@ -179,3 +179,43 @@ func TestFindings_AddAndTotal(t *testing.T) {
 		t.Errorf("Total = %d, want 10", a.Total())
 	}
 }
+
+// TestDetect_SpeakerLabels pins the Table Talk label detector (#696): a
+// sentence that opens with a Table Talk role word, an optional name and a
+// colon is a label the model copied out of the block — it would be spoken.
+func TestDetect_SpeakerLabels(t *testing.T) {
+	for text, want := range map[string]int{
+		"You: Hallo.":                        1,
+		"NPC Flo: Hallo.":                    1,
+		"> Player Mira: ja":                  1,
+		"Stand-in Brak: Moment. You: ja.":    2,
+		"Du: nein":                           0,
+		"Hör zu: lauf":                       0,
+		"Na, meine Liebe, was darf's sein?":  0,
+		"Der Spieler sagte: Ich nehme Bier.": 0,
+		// Behind an audio tag (the TTS prompt teaches tags up front) or a
+		// wrapper the label is still spoken.
+		"[lacht] NPC Greta: Der Schlüssel liegt im Keller.": 1,
+		"[warmly] You: Hallo.":                              1,
+		"Na klar. [lacht] Player Brak: Ich nehme Bier.":     1,
+		"**NPC Greta:** Im Keller.":                         1,
+		"*NPC Greta:* Im Keller.":                           1,
+		"„Player Brak: Ich nehme Bier.“":                    1,
+		"\"Player Brak: Ich nehme Bier.\"":                  1,
+		"- NPC Greta: Im Keller.":                           1,
+		"(Player Brak: ja)":                                 1,
+		"[lacht] Na klar.":                                  0,
+	} {
+		if got := Detect(text, DetectOptions{NPCName: "Flo"}).SpeakerLabels; got != want {
+			t.Errorf("Detect(%q).SpeakerLabels = %d, want %d", text, got, want)
+		}
+	}
+}
+
+func TestFindings_AddAndTotalCountSpeakerLabels(t *testing.T) {
+	a := Findings{SpeakerLabels: 1}
+	a.Add(Findings{SpeakerLabels: 2, English: 1})
+	if a.SpeakerLabels != 3 || a.Total() != 4 {
+		t.Errorf("Add/Total = %+v / %d, want SpeakerLabels 3, Total 4", a, a.Total())
+	}
+}

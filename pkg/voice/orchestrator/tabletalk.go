@@ -236,8 +236,12 @@ func (t *TableTalk) appendLocked(l TableLine) *talkEntry {
 }
 
 // Recent returns value copies of the stored lines, oldest first. A line whose
-// last update is older than the ring's MaxAge is dropped first.
+// last update is older than the ring's MaxAge is dropped first. A nil ring
+// recalls nothing.
 func (t *TableTalk) Recent() []TableLine {
+	if t == nil {
+		return nil
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.pruneLocked()
@@ -308,8 +312,11 @@ func (t *TableTalk) pruneLocked() {
 
 // Forget drops every stored line — the reader saw the ring poison a turn (a
 // provider refusal). A turn still speaking opens a fresh line with its next
-// delivered sentence.
+// delivered sentence. A nil ring has nothing to forget.
 func (t *TableTalk) Forget() {
+	if t == nil {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, en := range t.lines {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/billing/billingtest"
+	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/presence"
@@ -540,21 +543,24 @@ func TestPostureWiringHelpers(t *testing.T) {
 		t.Error("open mode must gate the env fallback on the store-backed subscription check")
 	}
 
-	if got := allowanceForMode(auth.AdmissionAllowlist, st); got != nil {
+	ceiling := &spend.Ceiling{USD: 50, Reader: st}
+	if got := allowanceForMode(auth.AdmissionAllowlist, st, ceiling); got != nil {
 		t.Errorf("allowlist mode allowance = %v, want nil (no gate)", got)
 	}
-	pa, ok := allowanceForMode(auth.AdmissionOpen, st).(spend.PlanAllowance)
-	if !ok || pa.Reader != spend.AllowanceReader(st) {
-		t.Error("open mode must wire the store-backed PlanAllowance")
+	pa, ok := allowanceForMode(auth.AdmissionOpen, st, ceiling).(spend.PlanAllowance)
+	if !ok || pa.Reader != spend.AllowanceReader(st) || pa.Ceiling != ceiling {
+		t.Error("open mode must wire the store-backed PlanAllowance with the shared ceiling")
 	}
 }
 
 // offSessionFake is the storage the off-session metering seam reads and
 // writes: a plan allowance, a month-to-date total, and the ledger.
 type offSessionFake struct {
-	included *float64
-	monthUSD float64
-	rows     []storage.UsageRow
+	included    *float64
+	monthUSD    float64
+	platform    bool
+	platformUSD float64
+	rows        []storage.UsageRow
 }
 
 func (f *offSessionFake) TenantIncludedUsageUSD(context.Context, uuid.UUID) (*float64, error) {
@@ -568,6 +574,14 @@ func (f *offSessionFake) TenantMonthUsageUSD(context.Context, uuid.UUID, time.Ti
 func (f *offSessionFake) AddUsage(_ context.Context, rows []storage.UsageRow) error {
 	f.rows = append(f.rows, rows...)
 	return nil
+}
+
+func (f *offSessionFake) PlatformMonthUsageUSD(context.Context, time.Time, time.Time) (float64, error) {
+	return f.platformUSD, nil
+}
+
+func (f *offSessionFake) TenantHasPlatformKeySource(context.Context, uuid.UUID) (bool, error) {
+	return f.platform, nil
 }
 
 // TestOffSessionMeteringPosture pins the seam every off-session paid call runs
@@ -1526,6 +1540,24 @@ func TestSTTKeyterms(t *testing.T) {
 	}
 }
 
+// TestTableTalkEnv_OffSwitchSpellings: Table Talk (#696) is ON by default.
+// GLYPHOXA_TABLE_TALK is the no-deploy rollback, parsed like
+// GLYPHOXA_STT_KEYTERMS: only an explicit falsy value turns it off.
+func TestTableTalkEnv_OffSwitchSpellings(t *testing.T) {
+	cases := []struct {
+		val  string
+		want bool
+	}{
+		{"", true}, {"   ", true}, {"1", true}, {"true", true}, {"on", true}, {"banana", true},
+		{"0", false}, {"false", false}, {"False", false}, {"OFF", false}, {" no ", false},
+	}
+	for _, c := range cases {
+		if got := tableTalk(envMap(map[string]string{"GLYPHOXA_TABLE_TALK": c.val})); got != c.want {
+			t.Errorf("tableTalk(%q) = %v, want %v", c.val, got, c.want)
+		}
+	}
+}
+
 // TestTTSTransport pins the GLYPHOXA_TTS_TRANSPORT parse (#702): unset or "http"
 // keeps the HTTP synthesis path, "ws" opts into the pooled Text-to-Dialogue
 // websocket, and a typo keeps HTTP while reporting itself.
@@ -1597,10 +1629,14 @@ func TestApplyVoiceEnv(t *testing.T) {
 		t.Errorf("unset env: streaming=%v keyterms=%v languageHint=%v, want on, on, off",
 			defaults.STTStreaming, defaults.STTKeyterms, defaults.STTLanguageHint)
 	}
+	if !defaults.TableTalk {
+		t.Error("unset env: TableTalk = false, want on by default (#696)")
+	}
 
 	// ... and each one flips when its variable says so.
-	flipped := wirenpc.Config{STTStreaming: true, STTKeyterms: true}
+	flipped := wirenpc.Config{STTStreaming: true, STTKeyterms: true, TableTalk: true}
 	applyVoiceEnv(&flipped, envMap(map[string]string{
+		"GLYPHOXA_TABLE_TALK":        "off",
 		"GLYPHOXA_STT_STREAMING":     "0",
 		"GLYPHOXA_STT_KEYTERMS":      "0",
 		"GLYPHOXA_STT_LANGUAGE_HINT": "1",
@@ -1608,6 +1644,9 @@ func TestApplyVoiceEnv(t *testing.T) {
 	if flipped.STTStreaming || flipped.STTKeyterms || !flipped.STTLanguageHint {
 		t.Errorf("all three set: streaming=%v keyterms=%v languageHint=%v, want off, off, on",
 			flipped.STTStreaming, flipped.STTKeyterms, flipped.STTLanguageHint)
+	}
+	if flipped.TableTalk {
+		t.Error("GLYPHOXA_TABLE_TALK=off: TableTalk = true, want off")
 	}
 }
 
@@ -1749,5 +1788,117 @@ func TestAccessPolicies(t *testing.T) {
 		if got.OperatorsNeedGrant == dev || !got.RecordedAdmins || !slices.Equal(got.PlatformAdmins, []string{"111", "222"}) {
 			t.Errorf("worker, dev=%v: policy = %+v, want OperatorsNeedGrant=%v, RecordedAdmins and the env list", dev, got, !dev)
 		}
+	}
+}
+
+// TestPlatformSpendCeilingFromEnv pins GLYPHOXA_PLATFORM_SPEND_CEILING_USD
+// (#685): open mode defaults to $50, an explicit 0 switches it off, a bad
+// value keeps the default, and allowlist mode has no ceiling at all.
+func TestPlatformSpendCeilingFromEnv(t *testing.T) {
+	t.Parallel()
+	st := &storage.Store{}
+	cases := []struct {
+		name      string
+		admission auth.AdmissionMode
+		val       string
+		want      float64 // 0 = no ceiling
+	}{
+		{"open, unset", auth.AdmissionOpen, "", 50},
+		{"open, explicit", auth.AdmissionOpen, "120.5", 120.5},
+		{"open, zero switches it off", auth.AdmissionOpen, "0", 0},
+		{"open, garbage keeps the default", auth.AdmissionOpen, "lots", 50},
+		{"open, negative keeps the default", auth.AdmissionOpen, "-3", 50},
+		{"allowlist ignores it", auth.AdmissionAllowlist, "120", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := platformSpendCeiling(c.admission, envMap(map[string]string{"GLYPHOXA_PLATFORM_SPEND_CEILING_USD": c.val}), st, nil)
+			switch {
+			case c.want == 0 && got != nil:
+				t.Fatalf("ceiling = %+v, want none", got)
+			case c.want != 0 && (got == nil || got.USD != c.want || got.Reader != spend.CeilingReader(st)):
+				t.Fatalf("ceiling = %+v, want $%v over the store", got, c.want)
+			}
+		})
+	}
+}
+
+// The off-session seam and every other reader of the allowance share ONE
+// ceiling (#685): its 10 s cache is one per process, and the seam refuses a
+// platform-key Tenant once the deployment-wide month sum reaches it.
+func TestOffSessionMetering_SharesOneCeiling(t *testing.T) {
+	t.Parallel()
+	five := 5.0
+	st := &offSessionFake{included: &five, platformUSD: 50}
+	seam := newOffSessionMeteringEnv(auth.AdmissionOpen, st, envMap(nil), nil)
+	pa, ok := seam.Allowance().(spend.PlanAllowance)
+	if !ok || pa.Ceiling == nil || pa.Ceiling.USD != 50 {
+		t.Fatalf("seam allowance = %#v, want PlanAllowance with the $50 default ceiling", seam.Allowance())
+	}
+	_, err := seam.Begin(context.Background(), uuid.New(), nil)
+	if !errors.Is(err, spend.ErrPlatformCeiling) {
+		t.Fatalf("Begin at the ceiling = %v, want spend.ErrPlatformCeiling", err)
+	}
+	if newOffSessionMeteringEnv(auth.AdmissionAllowlist, st, envMap(nil), nil).Allowance() != nil {
+		t.Error("allowlist mode: the seam must carry no allowance gate")
+	}
+}
+
+// Every job handler runs under billing.Background (#685): a job is exempt from
+// the per-Tenant in-flight cap that interactive requests fill.
+func TestBackgroundJobs_MarksHandlerContext(t *testing.T) {
+	t.Parallel()
+	seam := billingtest.Gated(&billingtest.Usage{})
+	tenant := uuid.New()
+	billingtest.HoldSlots(t, seam, tenant, 3)
+
+	got := recordingRegistrar{}
+	backgroundJobs{got}.Register("k", func(ctx context.Context, _ json.RawMessage) error {
+		call, err := seam.Begin(ctx, tenant, nil)
+		if err != nil {
+			return err
+		}
+		return call.Close(ctx)
+	})
+	if err := got["k"](context.Background(), nil); err != nil {
+		t.Fatalf("job handler = %v, want it exempt from the in-flight cap", err)
+	}
+}
+
+// beginOnDelete is a blob store whose Delete opens a paid call on the ctx the
+// handler hands it: a probe for what a real job handler's paid call meets.
+type beginOnDelete struct {
+	blob.Store
+	seam   *billing.OffSession
+	tenant uuid.UUID
+}
+
+func (b beginOnDelete) Delete(ctx context.Context, _ string) error {
+	call, err := b.seam.Begin(ctx, b.tenant, nil)
+	if err != nil {
+		return err
+	}
+	return call.Close(ctx)
+}
+
+// The production registration marks every handler Background, not just the
+// wrapper type: a job registered by registerWebJobHandlers still gets a paid
+// call while the Tenant's interactive slots are all held.
+func TestWebJobHandlers_RunUnderBackground(t *testing.T) {
+	t.Parallel()
+	seam := billingtest.Gated(&billingtest.Usage{})
+	tenant := uuid.New()
+	billingtest.HoldSlots(t, seam, tenant, 3)
+	store := storage.New(nil)
+	log := slog.New(slog.DiscardHandler)
+	metrics := observe.NewPrometheusRecorder()
+	assistEngine := newAssistEngine(store, nil, seam, metrics, log, nil, llmbuild.DeploymentDefault{})
+
+	got := recordingRegistrar{}
+	registerWebJobHandlers(got, store, beginOnDelete{seam: seam, tenant: tenant}, nil, nil, seam, metrics, assistEngine, log)
+	payload, _ := json.Marshal(map[string][]string{"clip_keys": {"k"}})
+	if err := got[highlight.JobKindSweepCampaignClips](context.Background(), payload); err != nil {
+		t.Fatalf("job handler = %v, want it exempt from the in-flight cap", err)
 	}
 }

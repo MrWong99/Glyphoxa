@@ -247,11 +247,19 @@ func (e *Engine) CallText(ctx context.Context, campaign storage.Campaign, featur
 // BEFORE anything else), resolves the campaign's LLM provider (Butler config →
 // tenant 'llm' config → gated env default) and wires the shared caller onto the
 // call's recorder — the recap engine's exact posture.
-func (e *Engine) newCaller(ctx context.Context, campaign storage.Campaign) (*llmcall.Caller, *billing.Call, error) {
+//
+// On error the call is already closed (#685): nothing was spent, and an open
+// call would hold the Tenant's slot and reservation until it went stale.
+func (e *Engine) newCaller(ctx context.Context, campaign storage.Campaign) (_ *llmcall.Caller, _ *billing.Call, err error) {
 	call, err := e.metering.Begin(ctx, campaign.TenantID, e.metrics)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer func() {
+		if err != nil {
+			_ = call.Close(ctx)
+		}
+	}()
 	butler, err := e.st.GetButler(ctx, campaign.ID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("assist: load butler for campaign %s: %w", campaign.ID, err)

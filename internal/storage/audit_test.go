@@ -112,3 +112,56 @@ func TestAuditEvents_UnusualTargetValues(t *testing.T) {
 		t.Fatalf("AppendAuditEvent: %v", err)
 	}
 }
+
+// A request that named a Campaign Scope records exactly the Campaign it
+// resolved, or none (#692): NoCampaignFallback keeps a nil CampaignID NULL
+// instead of filling in the actor's Active Campaign, which the request did
+// not act on. Without the flag the fallback is unchanged.
+func TestAppendAuditEvent_NoCampaignFallback(t *testing.T) {
+	dsn := startPostgres(t)
+	if err := storage.MigrateUp(context.Background(), openSQL(t, dsn)); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+	st := storage.New(openPool(t, dsn))
+	ctx := context.Background()
+
+	u, err := st.UpsertUser(ctx, storage.UpsertUserParams{DiscordUserID: "4242", Name: "Bo Fenn"})
+	if err != nil {
+		t.Fatalf("UpsertUser: %v", err)
+	}
+	tenant, err := st.ResolveOperatorTenant(ctx, u.ID)
+	if err != nil {
+		t.Fatalf("ResolveOperatorTenant: %v", err)
+	}
+	campaign, err := st.CreateCampaign(ctx, storage.NewCampaign{TenantID: tenant.ID, Name: "Saltmarsh", System: "dnd5e", Language: "en"})
+	if err != nil {
+		t.Fatalf("CreateCampaign: %v", err)
+	}
+	if err := st.SetActiveCampaign(ctx, "4242", campaign); err != nil {
+		t.Fatalf("SetActiveCampaign: %v", err)
+	}
+
+	for _, noFallback := range []bool{true, false} {
+		if err := st.AppendAuditEvent(ctx, storage.AuditEvent{
+			Source: storage.AuditSourceWeb, Action: "/scoped", Outcome: "not_found",
+			ActorUserID: &u.ID, TenantID: &tenant.ID, NoCampaignFallback: noFallback,
+			Targets: map[string]string{"campaign_id": uuid.NewString()},
+		}); err != nil {
+			t.Fatalf("AppendAuditEvent (noFallback %v): %v", noFallback, err)
+		}
+	}
+	got, err := st.ListAuditEvents(ctx, storage.AuditFilter{})
+	if err != nil {
+		t.Fatalf("ListAuditEvents: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("rows = %d, want 2", len(got))
+	}
+	// Newest first: the fallback row, then the scoped one.
+	if got[0].CampaignID == nil || *got[0].CampaignID != campaign {
+		t.Errorf("fallback row campaign = %v, want the actor's Active Campaign %s", got[0].CampaignID, campaign)
+	}
+	if got[1].CampaignID != nil {
+		t.Errorf("scoped row campaign = %v, want NULL", *got[1].CampaignID)
+	}
+}

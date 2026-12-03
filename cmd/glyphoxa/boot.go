@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -339,31 +340,80 @@ func entitlementForMode(admission auth.AdmissionMode, store keyEntitlementStore)
 
 // allowanceForMode picks the monthly plan-allowance gate for the posture
 // (ADR-0055 gate (b)): nil in allowlist mode (a no-op for self-hosts),
-// store-backed in open mode.
-func allowanceForMode(admission auth.AdmissionMode, reader spend.AllowanceReader) session.AllowanceChecker {
+// store-backed in open mode, carrying the deployment's Platform Spend Ceiling
+// (#685; nil = off).
+func allowanceForMode(admission auth.AdmissionMode, reader spend.AllowanceReader, ceiling *spend.Ceiling) session.AllowanceChecker {
 	if admission == auth.AdmissionOpen {
-		return spend.PlanAllowance{Reader: reader}
+		return spend.PlanAllowance{Reader: reader, Ceiling: ceiling}
 	}
 	return nil
 }
 
+// defaultPlatformSpendCeilingUSD is the Platform Spend Ceiling (#685) of an
+// `open` deployment that does not set GLYPHOXA_PLATFORM_SPEND_CEILING_USD: the
+// operator's monthly Platform Key spend across every Tenant together.
+const defaultPlatformSpendCeilingUSD = 50.0
+
+// platformSpendCeiling reads GLYPHOXA_PLATFORM_SPEND_CEILING_USD (#685). In
+// `open` mode: unset (or unparsable, or negative) = the $50 default, an
+// explicit 0 = no ceiling (logged at WARN: nothing bounds the operator's
+// total Platform Key spend then). In `allowlist` mode there is no allowance
+// gate at all, so no ceiling either (nil). Parsed HERE in the composition
+// root; build it ONCE per process so its cached month sum is shared.
+func platformSpendCeiling(admission auth.AdmissionMode, getenv func(string) string, reader spend.CeilingReader, log *slog.Logger) *spend.Ceiling {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	if admission != auth.AdmissionOpen {
+		return nil
+	}
+	usd := defaultPlatformSpendCeilingUSD
+	if v := strings.TrimSpace(getenv("GLYPHOXA_PLATFORM_SPEND_CEILING_USD")); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		switch {
+		case err != nil || f < 0 || math.IsNaN(f) || math.IsInf(f, 0):
+			log.Warn("GLYPHOXA_PLATFORM_SPEND_CEILING_USD is not a non-negative number; using the default",
+				"value", v, "default_usd", defaultPlatformSpendCeilingUSD)
+		case f == 0:
+			log.Warn("Platform Spend Ceiling is OFF (GLYPHOXA_PLATFORM_SPEND_CEILING_USD=0): " +
+				"nothing bounds the deployment's total monthly Platform Key spend")
+			return nil
+		default:
+			usd = f
+		}
+	}
+	log.Info("Platform Spend Ceiling", "monthly_usd", usd)
+	return &spend.Ceiling{USD: usd, Reader: reader}
+}
+
 // offSessionStore is what the off-session metering seam needs from storage:
-// the Usage Ledger write and the two allowance reads. *storage.Store satisfies
-// it.
+// the Usage Ledger write, the two allowance reads and the two Platform Spend
+// Ceiling reads. *storage.Store satisfies it.
 type offSessionStore interface {
 	billing.UsageWriter
 	spend.AllowanceReader
+	spend.CeilingReader
 }
 
 // newOffSessionMetering builds the ONE seam every off-session paid provider
 // call runs through (#658, ADR-0054 amendment 2026-11-20): usage always
 // reaches the Usage Ledger, and in `open` Admission Mode the monthly
 // plan-allowance gate ([allowanceForMode]) refuses a Tenant whose allowance is
-// spent before the provider is reached. In `allowlist` mode there is no gate —
-// the same posture the live session start has.
+// spent, or once the deployment's Platform Spend Ceiling is reached (#685),
+// before the provider is reached. In `allowlist` mode there is no gate — the
+// same posture the live session start has.
+//
+// The seam owns the process's ONE gate: the session Manager and the usage
+// card read it back through [billing.OffSession.Allowance], so the ceiling's
+// cache is shared.
 func newOffSessionMetering(admission auth.AdmissionMode, store offSessionStore, log *slog.Logger) *billing.OffSession {
+	return newOffSessionMeteringEnv(admission, store, os.Getenv, log)
+}
+
+// newOffSessionMeteringEnv is [newOffSessionMetering] over an injected env.
+func newOffSessionMeteringEnv(admission auth.AdmissionMode, store offSessionStore, getenv func(string) string, log *slog.Logger) *billing.OffSession {
 	var gate billing.AllowanceChecker
-	if a := allowanceForMode(admission, store); a != nil {
+	if a := allowanceForMode(admission, store, platformSpendCeiling(admission, getenv, store, log)); a != nil {
 		gate = a
 	}
 	return billing.NewOffSession(store, gate, log)
@@ -493,6 +543,19 @@ func sttKeyterms(getenv func(string) string) bool {
 	return true
 }
 
+// tableTalk reports whether Character NPCs and Stand-ins hear Table Talk (#696,
+// ADR-0059 amendment 2026-12-03): the last few minutes of what the room heard,
+// in the volatile Hot Context tail. ON by default; GLYPHOXA_TABLE_TALK is the
+// no-deploy rollback, parsed like GLYPHOXA_STT_KEYTERMS — only an explicit falsy
+// spelling turns it off.
+func tableTalk(getenv func(string) string) bool {
+	switch strings.ToLower(strings.TrimSpace(getenv("GLYPHOXA_TABLE_TALK"))) {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
 // sttLanguageHint reports whether the recognizer is pinned to the Campaign
 // Language (language_code on both STT transports) instead of detecting the
 // language per utterance. OFF by default — a table may mix languages — and only
@@ -525,12 +588,15 @@ func ttsTransport(getenv func(string) string) (ttseleven.Transport, error) {
 //     sending the names at the table to the recognizer ([sttKeyterms]).
 //   - GLYPHOXA_STT_LANGUAGE_HINT=1 opts into pinning the recognizer to the
 //     Campaign Language ([sttLanguageHint]).
+//   - Table Talk (#696) is on by default; GLYPHOXA_TABLE_TALK=0 takes it out of
+//     every Character NPC's and Stand-in's prompt ([tableTalk]).
 //   - The synthesis transport (#702) is an opt-in; the default is the HTTP path,
 //     byte-for-byte. An unknown value is logged and ignored.
 func applyVoiceEnv(cfg *wirenpc.Config, getenv func(string) string, log *slog.Logger) {
 	cfg.STTStreaming = sttStreaming(getenv)
 	cfg.STTKeyterms = sttKeyterms(getenv)
 	cfg.STTLanguageHint = sttLanguageHint(getenv)
+	cfg.TableTalk = tableTalk(getenv)
 	transport, err := ttsTransport(getenv)
 	if err != nil {
 		log.Warn("ignoring GLYPHOXA_TTS_TRANSPORT, synthesizing over HTTP", "err", err)

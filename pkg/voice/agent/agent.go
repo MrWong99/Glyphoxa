@@ -359,7 +359,8 @@ type Config struct {
 	// and the directive blocks. With it wired the reply-side label guard also
 	// strips the block's labels for this Agent ([selfLabelsFor]). nil disables
 	// both — the prompt and the output filter are byte-identical to the
-	// pre-Table-Talk path.
+	// pre-Table-Talk path; so does a nil *orchestrator.TableTalk (NewReplier
+	// normalises the typed nil).
 	TableTalk TableTalkRecaller
 }
 
@@ -480,6 +481,9 @@ func NewReplier(cfg Config) *Replier {
 			panic("agent.NewReplier: one of Engine or Provider must be set")
 		}
 		engine = providerEngine{provider: cfg.Provider, model: cfg.Model, maxTokens: cfg.MaxTokens, retry: cfg.Retry}
+	}
+	if ring, ok := cfg.TableTalk.(*orchestrator.TableTalk); ok && ring == nil {
+		cfg.TableTalk = nil // a typed-nil ring is "off", exactly like an untyped nil
 	}
 	return &Replier{cfg: cfg, engine: engine, selfLabels: selfLabelsFor(cfg.Persona.Name, cfg.TableTalk != nil)}
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -310,5 +311,158 @@ func TestTenantHasPlatformKeySource(t *testing.T) {
 	}
 	if ok, err := st.TenantHasPlatformKeySource(ctx, tenantID); err != nil || ok {
 		t.Fatalf("ended platform plan = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+// usageNow writes one ledger row for tenant on day with usd.
+func usageNow(t *testing.T, st *storage.Store, tenant uuid.UUID, day time.Time, usd float64) {
+	t.Helper()
+	if err := st.AddUsage(context.Background(), []storage.UsageRow{{
+		TenantID: tenant, Day: day, Component: storage.ComponentLLM, Provider: "groq",
+		Model: "openai/gpt-oss-120b", LLMInputTokens: 10, LLMOutputTokens: 10, EstimatedUSD: usd,
+	}}); err != nil {
+		t.Fatalf("add usage: %v", err)
+	}
+}
+
+// ceilingMonth is a fixed past month the Platform Spend Ceiling tests sum
+// over, so subscription intervals can be laid out day by day.
+var ceilingMonth = time.Date(2001, time.March, 1, 0, 0, 0, 0, time.UTC)
+
+// setPlanInterval moves the tenant's subscription to slug onto [start, end)
+// (end nil = still active): SetTenantPlan always stamps now().
+func setPlanInterval(t *testing.T, pool *pgxpool.Pool, tenant uuid.UUID, slug string, start time.Time, end *time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE tenant_subscription SET started_at = $3, ended_at = $4 WHERE tenant_id = $1 AND plan_slug = $2`,
+		tenant, slug, start, end); err != nil {
+		t.Fatalf("set %s interval: %v", slug, err)
+	}
+}
+
+// platformSum reads the ceiling sum over ceilingMonth.
+func platformSum(t *testing.T, st *storage.Store) float64 {
+	t.Helper()
+	got, err := st.PlatformMonthUsageUSD(context.Background(), ceilingMonth, ceilingMonth.AddDate(0, 1, 0))
+	if err != nil {
+		t.Fatalf("PlatformMonthUsageUSD: %v", err)
+	}
+	return got
+}
+
+// The Platform Spend Ceiling (#685) keeps counting a Tenant's trial spend
+// after it moved to BYOK mid-month, but not what it spends on its own key
+// afterwards: a ledger row counts only on a day inside a platform
+// subscription. Asserted as a delta so a shared GLYPHOXA_TEST_DSN database
+// does not break it.
+func TestPlatformMonthUsageUSD_CountsOnlyPlatformDaysOfTenantMovedToBYOK(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	if _, err := st.SyncPlans(ctx, billingSpecs(), false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "all-inclusive"); err != nil {
+		t.Fatalf("subscribe platform: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "byok-free"); err != nil {
+		t.Fatalf("move to byok: %v", err)
+	}
+	switchAt := ceilingMonth.AddDate(0, 0, 9).Add(12 * time.Hour) // the 10th, noon
+	setPlanInterval(t, pool, tenantID, "all-inclusive", ceilingMonth, &switchAt)
+	setPlanInterval(t, pool, tenantID, "byok-free", switchAt, nil)
+	before := platformSum(t, st)
+
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 4), 1.25) // trial day: counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 9), 0.5)  // switch day: counted whole
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 10), 7)   // day after: own key, not counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 19), 60)  // own key: not counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, -1, 0), 99)  // last month: outside
+
+	if got := platformSum(t, st) - before; got != 1.75 {
+		t.Fatalf("ceiling sum grew by %v, want 1.75 (trial days and the switch day only)", got)
+	}
+}
+
+// A BYOK Tenant that joins a platform Plan late in the month is counted from
+// that day on, not for the days it paid its own provider.
+func TestPlatformMonthUsageUSD_CountsTenantJoiningPlatformFromItsStartDay(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	if _, err := st.SyncPlans(ctx, billingSpecs(), false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "byok-free"); err != nil {
+		t.Fatalf("subscribe byok: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "all-inclusive"); err != nil {
+		t.Fatalf("join platform: %v", err)
+	}
+	joinAt := ceilingMonth.AddDate(0, 0, 24).Add(9 * time.Hour) // the 25th
+	setPlanInterval(t, pool, tenantID, "byok-free", ceilingMonth.AddDate(0, -2, 0), &joinAt)
+	setPlanInterval(t, pool, tenantID, "all-inclusive", joinAt, nil)
+	before := platformSum(t, st)
+
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 4), 3)    // own key: not counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 23), 5)   // day before joining: not counted
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 24), 0.5) // join day: counted whole
+	usageNow(t, st, tenantID, ceilingMonth.AddDate(0, 0, 25), 2)   // platform: counted
+
+	if got := platformSum(t, st) - before; got != 2.5 {
+		t.Fatalf("ceiling sum grew by %v, want 2.5 (join day on, platform Plan only)", got)
+	}
+}
+
+// A trial Tenant that subscribes and spends the same UTC day is counted that
+// day: the case the ceiling exists for (a same-day farming run), and no
+// backdating of started_at is needed for it.
+func TestPlatformMonthUsageUSD_CountsSpendOnTheSubscriptionDay(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	if _, err := st.SyncPlans(ctx, billingSpecs(), false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "all-inclusive"); err != nil {
+		t.Fatalf("subscribe platform: %v", err)
+	}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	month := time.Date(today.Year(), today.Month(), 1, 0, 0, 0, 0, time.UTC)
+	sum := func() float64 {
+		t.Helper()
+		got, err := st.PlatformMonthUsageUSD(ctx, month, month.AddDate(0, 1, 0))
+		if err != nil {
+			t.Fatalf("PlatformMonthUsageUSD: %v", err)
+		}
+		return got
+	}
+	before := sum()
+	usageNow(t, st, tenantID, today, 0.75)
+	if got := sum() - before; got != 0.75 {
+		t.Fatalf("ceiling sum grew by %v, want 0.75 (the subscription day counts)", got)
+	}
+}
+
+// A Tenant that only ever had a BYOK Plan pays its own provider: not counted.
+func TestPlatformMonthUsageUSD_IgnoresPureBYOKTenant(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	if _, err := st.SyncPlans(ctx, billingSpecs(), false); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if _, err := st.SetTenantPlan(ctx, tenantID, "byok-free"); err != nil {
+		t.Fatalf("subscribe byok: %v", err)
+	}
+	setPlanInterval(t, pool, tenantID, "byok-free", ceilingMonth.AddDate(0, -1, 0), nil)
+	before := platformSum(t, st)
+	usageNow(t, st, tenantID, ceilingMonth, 3)
+	if got := platformSum(t, st) - before; got != 0 {
+		t.Fatalf("ceiling sum grew by %v, want 0", got)
 	}
 }

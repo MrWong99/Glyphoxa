@@ -769,8 +769,10 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		StandInNotice: newStandInNotifier(clients),
 		StandInFacts:  standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
 		// Monthly plan-allowance gate (ADR-0055 gate (b)): store-backed only in
-		// `open` Admission Mode; nil (a no-op) in allowlist mode.
-		Allowance: allowanceForMode(admission, store),
+		// `open` Admission Mode; nil (a no-op) in allowlist mode. The SAME gate
+		// the off-session seam holds, so the Platform Spend Ceiling (#685) is one
+		// instance per process.
+		Allowance: offSession.Allowance(),
 		// NPC KG-facts recall (#126, ADR-0008): UNCONDITIONAL — needs only the
 		// process store, never the embeddings provider.
 		Facts: kgfacts.New(store.PromptKG(), metrics, log, kgfacts.Config{}),
@@ -1578,10 +1580,26 @@ type jobRegistrar interface {
 	Register(kind string, h jobs.HandlerFunc)
 }
 
+// backgroundJobs registers every handler with a [billing.Background] ctx
+// (#685): the job runner bounds its own concurrency, so its paid calls are
+// exempt from the per-Tenant in-flight cap interactive requests share, and a
+// job never burns an attempt on a busy Tenant. This is the ONE place that
+// marks them; this process registers no job handlers anywhere else.
+type backgroundJobs struct{ jobRegistrar }
+
+func (b backgroundJobs) Register(kind string, h jobs.HandlerFunc) {
+	b.jobRegistrar.Register(kind, func(ctx context.Context, payload json.RawMessage) error {
+		return h(billing.Background(ctx), payload)
+	})
+}
+
 // registerWebJobHandlers binds every production job kind to its handler. It
 // runs in web AND all Mode, never on a standalone voice worker: a worker only
 // enqueues.
 func registerWebJobHandlers(r jobRegistrar, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, metrics *observe.PrometheusRecorder, assistEngine *assist.Engine, log *slog.Logger) {
+	// Every job's paid calls are background ones (#685): exempt from the
+	// per-Tenant in-flight cap, still reserving against the allowance.
+	r = backgroundJobs{r}
 	// Session Highlights candidate purge (#308, ADR-0051/0049): the 7-day sweep of a
 	// session's still-candidate highlights. Idempotent + at-least-once — it drops
 	// each clip through the blob seam FIRST, then the rows. Registered in web AND all
@@ -1743,6 +1761,19 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.GuestWith(auth.RightWikiRead),
 }
 
+// plainMountCampaignScoped are the plain mounts whose handler resolves a
+// Campaign (#692): their guard reads ?campaign= into the request's Campaign
+// Scope, so a byte stream serves the Campaign the SPA names. Opt-in: the
+// imports and the SSE relay never read a Campaign and must not fail on a
+// stray parameter. TestPlainMountCampaignScoped pins the set.
+var plainMountCampaignScoped = map[string]bool{
+	"GET /api/v1/maps/{id}/image":               true,
+	"GET /api/v1/knowledge/nodes/{id}/portrait": true,
+	"GET /api/v1/highlights/{id}/clip":          true,
+	"GET /api/v1/highlights/{id}/image":         true,
+	"GET /api/v1/highlights/{id}/sound":         true,
+}
+
 // importMountPattern is the campaign bundle import route — named because two
 // tables key on it: its auth posture above and its post-auth upload body
 // deadline in managementMounts.
@@ -1776,6 +1807,8 @@ func plainMountRows(plainHandlers map[string]http.Handler) []auth.GuardedMount {
 			Class: plainMountClass(pattern),
 			// The open-stream bound (ADR-0069 S2b); zero for all but the relay.
 			MaxStreamsPerActor: plainMountMaxStreams(pattern),
+			// The Campaign Scope query parameter (#692), opt-in per mount.
+			CampaignScope: plainMountCampaignScoped[pattern],
 		})
 	}
 	return rows
@@ -1822,6 +1855,9 @@ type sessionControl interface {
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.
 	ActiveVoiceChannelID(tenantID uuid.UUID) (string, bool)
+	// BoundCampaign reports the Campaign of the Tenant's non-terminal session,
+	// the one Stop acts on: the Campaign Scope guard's read (#692).
+	BoundCampaign(ctx context.Context, tenantID uuid.UUID) (campaignID uuid.UUID, ok bool, err error)
 }
 
 // newAssistEngine builds the campaign-creation assist Engine runWeb serves. It
@@ -2026,7 +2062,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// same monthly allowance the session and off-session gates read. Allowlist
 	// mode wires no allowance because none is enforced there, so the card
 	// shows none rather than a meter nothing acts on.
-	providerSrv.SetUsageSources(store, allowanceForMode(admission, store))
+	providerSrv.SetUsageSources(store, offSession.Allowance())
 	// Saving Discord settings also reconciles the standing presence so the new
 	// token / Guild registers the slash-command surface without a restart (#102).
 	if presenceRefresh != nil {

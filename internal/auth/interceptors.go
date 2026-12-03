@@ -95,7 +95,7 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 		scope, serr := campaignScopeFor(spec.Procedure, req.Any())
 		if serr != nil {
 			if audited {
-				i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(serr), v,
+				i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(serr), v, scope,
 					req.Header(), req.Peer().Addr, audit.Targets(req.Any()), 0)
 			}
 			return nil, serr
@@ -108,7 +108,7 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 		}
 		start := time.Now()
 		resp, err := next(v.Context(ctx), req)
-		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v,
+		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v, scope,
 			req.Header(), req.Peer().Addr, audit.Targets(req.Any()), time.Since(start))
 		return resp, err
 	}
@@ -142,7 +142,7 @@ func (i policyInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFun
 		// are not known here; the procedure, actor and outcome are.
 		start := time.Now()
 		err := next(v.Context(ctx), conn)
-		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v,
+		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v, nil,
 			conn.RequestHeader(), conn.Peer().Addr, nil, time.Since(start))
 		return err
 	}

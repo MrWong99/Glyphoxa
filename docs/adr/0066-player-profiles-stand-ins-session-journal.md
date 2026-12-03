@@ -235,6 +235,11 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   carry "Kira (stand-in): …". It is never recalled as the Character's own
   memory, never read by the Journal job, and never recorded as an Agent's
   participation.
+- **It follows the live scene through Table Talk** (ADR-0059 amendment
+  2026-12-03, #696): what the room heard in the last few minutes, in its
+  volatile tail like a Character NPC's. That is the scene, not memory — the
+  memory rule above stands. Its own lines appear there to others as
+  `Stand-in <name>`, consistent with Line kind `standin` and the chunk mark.
 
 ### The Session Journal
 
@@ -431,5 +436,7 @@ the Players panel.
   model the web tier needs.
 - **ADR-0059** — the Stand-in's prompt keeps the stable-prefix / volatile-tail
   split; other Agents' prefixes are not rewritten on activation.
+  Since 2026-12-03 a Stand-in also receives Table Talk, and its lines are
+  labelled `Stand-in` in every Agent's Table Talk.
 - **ADR-0065** — the own-character slice is built: guest-reachable RPCs that
   resolve the Character from the caller and take no id.

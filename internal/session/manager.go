@@ -77,6 +77,12 @@ var (
 	// has already spent it. Mapped to CodeResourceExhausted. A deliberate policy
 	// refusal, not a fault — and an estimate, never billing truth (ADR-0046).
 	ErrAllowanceExhausted = errors.New("session: the plan's monthly usage allowance is exhausted")
+	// ErrPlatformBudgetExhausted is returned by Start when the deployment's
+	// monthly Platform Spend Ceiling (#685) is reached. It wraps BOTH
+	// ErrAllowanceExhausted and spend.ErrPlatformCeiling, and is the very value
+	// the start fail-code table decodes to, so a split-mode refusal satisfies
+	// the same errors.Is checks as an all-mode one.
+	ErrPlatformBudgetExhausted = fmt.Errorf("%w: %w", ErrAllowanceExhausted, spend.ErrPlatformCeiling)
 	// ErrDiscordTokenUndecryptable is returned by Start when a real saved Bot token
 	// cannot be decrypted — booted without $GLYPHOXA_SECRET (nil cipher) or a
 	// ciphertext the cipher won't open (#87). The underlying actionable detail is
@@ -364,6 +370,11 @@ const spendHardReason = "spend_cap_hard: estimated spend crossed the hard cap"
 // than a tenant-set cap — a distinct prefix so operators can tell the two
 // policy stops apart.
 const allowanceHardReason = "allowance_exhausted: estimated spend crossed the plan's monthly allowance"
+
+// ceilingHardReason is the end_reason when the deployment's Platform Spend
+// Ceiling (#685), not the plan allowance, was the tighter bound that ended
+// the session.
+const ceilingHardReason = "platform_budget_exhausted: estimated spend crossed the deployment's monthly platform ceiling"
 
 // Manager owns up to MaxSessions concurrent live Voice Sessions, at most one per
 // Tenant (the per-Tenant single-active guard, #488). It is safe for concurrent use.
@@ -778,15 +789,20 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	// hard-stops this session at its own snapshot, and the estimate resets monthly
 	// (ADR-0046/0055).
 	var allowanceRemaining *float64
+	var ceilingTighter bool
 	if m.allowance != nil {
 		state, err := m.allowance.AllowanceState(ctx, tenantID)
 		if err != nil {
 			return storage.VoiceSession{}, fmt.Errorf("session: load plan allowance: %w", err)
 		}
+		if state.CeilingReached() {
+			return storage.VoiceSession{}, ErrPlatformBudgetExhausted
+		}
 		if state.Exhausted() {
 			return storage.VoiceSession{}, ErrAllowanceExhausted
 		}
 		allowanceRemaining = state.RemainingUSD()
+		ceilingTighter = state.CeilingTighter()
 	}
 
 	vs, err := m.store.CreateVoiceSession(ctx, campaignID)
@@ -909,6 +925,9 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	if allowanceRemaining != nil && (caps.HardUSD == nil || *allowanceRemaining < *caps.HardUSD) {
 		caps.HardUSD = allowanceRemaining
 		hardReason = allowanceHardReason
+		if ceilingTighter {
+			hardReason = ceilingHardReason
+		}
 	}
 	if caps.SoftUSD != nil || caps.HardUSD != nil {
 		meter := spend.NewMeter(caps, m.log, m.softCapTrip(as), m.hardCapTrip(as, hardReason))
@@ -1439,6 +1458,20 @@ func (m *Manager) Active(_ context.Context, tenantID uuid.UUID) (storage.VoiceSe
 		return storage.VoiceSession{}, false, nil
 	}
 	return as.session, true, nil
+}
+
+// BoundCampaign reports the Campaign of tenantID's non-terminal Voice Session
+// — the SAME active entry Stop acts on (starting, live or winding down; the
+// ended tombstone included, unlike Active). ok is false when the Tenant has
+// none. It backs the web's Campaign Scope guard on session control (#692).
+func (m *Manager) BoundCampaign(_ context.Context, tenantID uuid.UUID) (uuid.UUID, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	as := m.active[tenantID]
+	if as == nil {
+		return uuid.Nil, false, nil
+	}
+	return as.campaignID, true, nil
 }
 
 // ActiveVoiceChannelID reports the voice channel tenantID's live Voice Session

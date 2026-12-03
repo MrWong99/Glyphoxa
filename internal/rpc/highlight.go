@@ -448,8 +448,8 @@ func (s *SessionServer) SetHighlightSound(
 		// does not run. Skipped for "" — removing a sound spends nothing.
 		if s.metering != nil {
 			if aerr := s.metering.Check(ctx, tenantID); aerr != nil {
-				if errors.Is(aerr, billing.ErrAllowanceExhausted) {
-					return nil, allowanceExhaustedErr()
+				if ce, ok := paidRefusal(aerr); ok {
+					return nil, ce
 				}
 				s.log.Error("SetHighlightSound: allowance check failed", "err", aerr)
 				return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))

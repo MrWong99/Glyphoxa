@@ -16,6 +16,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/presence"
 	"github.com/MrWong99/Glyphoxa/internal/recall"
 	"github.com/MrWong99/Glyphoxa/internal/session"
+	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
@@ -193,5 +194,24 @@ func TestWithMemoryRecall_WiresTheStandInsMemoryToo(t *testing.T) {
 	}
 	if deps.StandInMemory("") != nil {
 		t.Error("StandInMemory returned a recaller for a Character bound to nobody")
+	}
+}
+
+// In `open` Admission Mode the voice session start is bound by the Platform
+// Spend Ceiling too (#685): the Manager's allowance gate is the off-session
+// seam's own PlanAllowance, carrying the one shared ceiling instance.
+func TestBuildVoiceDeps_OpenModeSessionStartSharesTheCeiling(t *testing.T) {
+	t.Setenv("GLYPHOXA_PLATFORM_SPEND_CEILING_USD", "")
+	store := storage.New(nil)
+	vd := buildVoiceDeps(store, nil, observe.NewPrometheusRecorder(), slog.New(slog.DiscardHandler), nil, auth.AdmissionOpen,
+		voiceevent.NewBus(), session.NewRegistry(), nil, nil, nil, false, llmbuild.DeploymentDefault{})
+
+	got, ok := vd.deps.Allowance.(spend.PlanAllowance)
+	if !ok || got.Ceiling == nil {
+		t.Fatalf("session start allowance = %#v, want a spend.PlanAllowance with a ceiling", vd.deps.Allowance)
+	}
+	seam, _ := vd.offSession.Allowance().(spend.PlanAllowance)
+	if got.Ceiling != seam.Ceiling {
+		t.Error("session start and off-session calls must share ONE ceiling instance (one cache)")
 	}
 }

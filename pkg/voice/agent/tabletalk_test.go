@@ -634,3 +634,56 @@ func TestTableTalk_SpeakerNames_Bounded(t *testing.T) {
 		t.Errorf("rendered %q, want %q", got, want)
 	}
 }
+
+// TestTableTalk_TypedNilRing_IsOff: a nil *orchestrator.TableTalk handed to the
+// interface seam is "off", exactly like an untyped nil — the turn runs, the
+// request has no tail, and the output filter leaves "You:" alone.
+func TestTableTalk_TypedNilRing_IsOff(t *testing.T) {
+	var ring *orchestrator.TableTalk
+	eng := &captureStreamEngine{reply: "You: Aye."}
+	r := agent.NewReplier(agent.Config{
+		Persona:     agent.Persona{AgentID: "bart", Name: "Bart", Markdown: "You are Bart.", Voice: testVoice()},
+		Engine:      eng,
+		Synthesizer: stubSynth{},
+		TableTalk:   ring,
+	})
+	got := sentences(speak(t, r, routedTurn("U1", "", "Hello?")))
+
+	if len(eng.captured) != 2 {
+		t.Fatalf("message count = %d, want 2 (system + user, no tail)", len(eng.captured))
+	}
+	if want := []string{"You: Aye."}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("dispatched %q, want %q verbatim (label guard off)", got, want)
+	}
+}
+
+// TestTableTalk_HeardButNotSpokenOwnTurn_ShownAsYou: on the SAME Replier, a
+// turn cut before any sentence reached history leaves only its user line
+// there. The ring still holds what the room heard Bart say in that turn (its
+// first sentence got audio before the cut): the block shows that line as
+// "You:" and leaves out the utterance history already holds.
+func TestTableTalk_HeardButNotSpokenOwnTurn_ShownAsYou(t *testing.T) {
+	eng := &captureStreamEngine{reply: "Plenty of ale in the cellar."}
+	talk := &fakeTalk{}
+	r := talkReplier(eng, talk, nil)
+
+	cut := func(orchestrator.Reply) error { return context.Canceled }
+	_ = r.ReplyStream()(t.Context(), routedTurn("U2", "", "Is there ale?"), cut)
+	if got := assistantText(t, r); got != "" {
+		t.Fatalf("committed reply = %q, want nothing (the cut turn's history is its user line only)", got)
+	}
+
+	talk.lines = []orchestrator.TableLine{
+		humanLine("U2", "", "Is there ale?"),
+		agentLine("U2", bartSelf, "Plenty of ale in the"),
+	}
+	speak(t, r, routedTurn("U3", "", "Go on."))
+
+	tail := volatileTail(t, eng.captured)
+	if !strings.Contains(tail, "> You: Plenty of ale in the") {
+		t.Errorf("tail missing the heard own line as You:\n%s", tail)
+	}
+	if strings.Contains(tail, "Is there ale?") {
+		t.Errorf("utterance already in history repeated:\n%s", tail)
+	}
+}

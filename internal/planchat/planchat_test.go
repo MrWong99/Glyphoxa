@@ -821,6 +821,38 @@ func TestStablePrefix_IsStableAcrossExchanges(t *testing.T) {
 	}
 }
 
+// roomyAllowance has plenty left: only the in-flight cap can refuse.
+type roomyAllowance struct{}
+
+func (roomyAllowance) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
+	included := 100.0
+	return spend.AllowanceState{IncludedUSD: &included}, nil
+}
+
+// A Tenant with its maximum of paid calls in flight gets the busy sentinel
+// itself, unwrapped like the exhausted one (#685): the RPC tier maps it to a
+// retryable refusal, and nothing is spent or persisted.
+func TestExchange_BusyPassesThrough(t *testing.T) {
+	campaignID, tenantID := uuid.New(), uuid.New()
+	st := newFakeStore(campaignID)
+	provider := &scriptedProvider{scripts: [][]llm.StreamEvent{textDone("never reached")}}
+	eng, _, _ := newTestEngine(t, st, provider, withAllowance(roomyAllowance{}))
+	for range 3 {
+		if _, err := eng.metering.Begin(context.Background(), tenantID, nil); err != nil {
+			t.Fatalf("holding a slot: %v", err)
+		}
+	}
+
+	var ev collectEvents
+	_, err := eng.Exchange(context.Background(), tenantID, storage.Campaign{ID: campaignID}, st.thread.ID, "hi", &ev)
+	if err != billing.ErrPaidCallsBusy { //nolint:errorlint // identity: passed through unwrapped
+		t.Fatalf("err = %v, want billing.ErrPaidCallsBusy itself", err)
+	}
+	if provider.calls != 0 || len(st.messages) != 0 {
+		t.Errorf("provider calls = %d, messages = %d; want nothing spent or persisted", provider.calls, len(st.messages))
+	}
+}
+
 // proposeGrant is the Butler's campaign-wide chat grant of propose_knowledge.
 func proposeGrant(st *fakeStore) storage.ToolGrant {
 	return storage.ToolGrant{AgentID: st.butler.ID, ToolName: "propose_knowledge", Surface: storage.GrantSurfaceChat,

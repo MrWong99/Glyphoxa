@@ -548,3 +548,16 @@ not operator free-text, and stay unescaped.
 {{- printf "postgres://%s:%s@%s:%d/%s?sslmode=%s" $user $password $host $port .Values.database.name .Values.database.sslmode -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+Platform Spend Ceiling env (#685), shared by the web and voice pods. Rendered
+whenever the value is set, 0 included: 0 switches the ceiling off, so it must
+reach the binary rather than fall back to the binary's $50 default.
+*/}}
+{{- define "glyphoxa.platformSpendCeilingEnv" -}}
+{{- if not (kindIs "invalid" .Values.platformSpendCeilingUsd) }}
+# Monthly bound on the deployment's total Platform Key spend (open mode).
+- name: GLYPHOXA_PLATFORM_SPEND_CEILING_USD
+  value: {{ .Values.platformSpendCeilingUsd | toString | quote }}
+{{- end }}
+{{- end }}

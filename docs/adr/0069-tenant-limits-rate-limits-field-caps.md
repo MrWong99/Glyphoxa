@@ -204,11 +204,16 @@ mode.
 ### Allowance: reserve-then-settle, busy is not exhausted (S4)
 
 `billing.OffSession.Begin` registers the call **before** reading the
-allowance, so concurrent callers see each other, and counts every open call
-of the Tenant at `max(0.05 USD, its running estimate)`. Then:
+allowance, so concurrent callers see each other, and admits or refuses it
+**after** the read under one lock, so admissions are serialised. Only
+admitted calls count: each open one at `max(0.05 USD, its running estimate)`
+against the allowance, and against the slots below; an attempt still reading
+the allowance (maybe about to be refused) holds neither. Then:
 
-- **At most 3 paid calls in flight per Tenant**, of which Campaign Guests
-  together hold at most 1, so the GM always keeps 2. Over → the separate,
+- **At most 3 paid calls in flight per Tenant that a plan allowance or the
+  Platform Spend Ceiling binds** (BYOK Tenants and `allowlist` mode: no cap),
+  of which Campaign Guests together hold at most 1, so the GM always keeps 2.
+  Over → the separate,
   retryable sentinel `billing.ErrPaidCallsBusy` (`paid_calls_busy`,
   `Retry-After`). It does **not** wrap `ErrAllowanceExhausted`: a busy refusal
   is not a spent budget, and a job must retry it, not skip.
@@ -228,9 +233,13 @@ across all Tenants: `GLYPHOXA_PLATFORM_SPEND_CEILING_USD`, default 50 in
 `open` mode, explicit 0 turns it off (with a WARN). It is part of
 `spend.PlanAllowance`, so both decision points (session Start and every
 off-session call) inherit it. It binds a Tenant whose Plan carries an included
-allowance or uses Platform Keys; BYOK is never bound. The month sum joins
-subscriptions by **overlap with the month**, so a trial's spend stays counted
-after the Tenant moves to BYOK, and is cached 10 s in one shared instance. A
+allowance or uses Platform Keys; BYOK is never bound. The month sum counts a
+Usage Ledger row only when its **day lies inside one of the Tenant's
+platform subscriptions** (UTC days, both ends inclusive), so a trial's spend
+stays counted after the Tenant moves to BYOK while its own-key days before
+joining or after leaving are not; the ledger carries no key source, so the
+switch day itself counts whole (the one over-count, on the safe side). The
+sum is cached 10 s in one shared instance. A
 read error fails closed. The refusal travels wrapped with
 `ErrAllowanceExhausted` (jobs skip quietly as for an exhausted allowance) and
 is reported as `platform_budget_exhausted`; in split mode the session start

@@ -490,12 +490,18 @@ func (s *VoiceServer) PreviewVoice(
 
 	call, err := s.metering.Begin(ctx, tenantID, nil)
 	if err != nil {
-		if errors.Is(err, billing.ErrAllowanceExhausted) {
-			return nil, allowanceExhaustedErr()
+		if ce, ok := paidRefusal(err); ok {
+			return nil, ce
 		}
 		s.log.Error("PreviewVoice: allowance check failed", "tenant_id", tenantID, "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
+	// Closed on every path out (#685), a refusal before the provider included:
+	// an open call holds the Tenant's paid slot and reservation. The flush is
+	// detached from the request context (a caller who hung up still used the
+	// characters) and a failed write logs without failing a preview that
+	// already played.
+	defer call.Close(ctx)
 
 	key, err := s.resolveComponentKey(ctx, tenantID, storage.ComponentTTS)
 	if err != nil {
@@ -520,11 +526,8 @@ func (s *VoiceServer) PreviewVoice(
 	}
 	// The request was accepted by the provider, which bills the characters
 	// SUBMITTED whether or not the stream completes: meter now, priced like
-	// session TTS, and flush on every path out. The flush is detached from the
-	// request context (a caller who hung up still used the characters) and a
-	// failed write logs without failing a preview that already played.
+	// session TTS; the deferred Close above flushes it on every path out.
 	call.Recorder().TTSCharacters(observe.ProviderElevenLabs, elevenlabs.ModelOf(voice), chars)
-	defer call.Close(ctx)
 
 	var (
 		pcm        []byte
