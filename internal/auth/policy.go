@@ -245,9 +245,10 @@ func (v Verdict) Context(ctx context.Context) context.Context {
 	return ctx
 }
 
-// Evaluate runs the full gate in the canonical order — session (who) → CSRF
-// (anti-forgery) → workspace (which Tenant, and as whom) → guest gate — and
-// returns the verdict. It is the ONLY decision path: the Connect interceptor
+// Evaluate runs the full gate in the canonical order — session (who) → the
+// actor's Rate Limits (ADR-0069, ratelimit.go) → CSRF (anti-forgery) →
+// workspace (which Tenant, and as whom) → guest gate → an admitted guest's
+// host-Tenant Rate Limits — and returns the verdict. It is the ONLY decision path: the Connect interceptor
 // and the plain-mount guard both call it per request, so a check cannot exist
 // on one transport and not the other (the #408 drift class).
 func (p *Policy) Evaluate(ctx context.Context, in Input, c Check) Verdict {
