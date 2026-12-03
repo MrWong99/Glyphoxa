@@ -73,7 +73,7 @@ func plainMountClass(pattern string) limits.Class {
 	switch pattern {
 	case importMountPattern, foundryImportMountPattern:
 		return limits.ClassImport
-	case "GET /api/v1/campaigns/{id}/export":
+	case exportMountPattern:
 		return limits.ClassHeavy
 	}
 	return 0

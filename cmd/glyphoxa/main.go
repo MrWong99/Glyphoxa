@@ -1697,7 +1697,7 @@ var plainMountPolicy = map[string]auth.TenantMode{
 	"GET /api/v1/highlights/{id}/sound":         auth.TenantRequired,
 	"GET /api/v1/maps/{id}/image":               auth.TenantRequired,
 	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.TenantRequired,
-	"GET /api/v1/campaigns/{id}/export":         auth.TenantRequired,
+	exportMountPattern:                          auth.TenantRequired,
 	// TenantRequired since ADR-0065 (it was TenantNone: ServeImport resolved
 	// the tenant off the session itself, #291). "The Tenant this user operates"
 	// is no longer the same as "the Tenant this session may act in" — on an
@@ -1743,9 +1743,36 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 // deadline in managementMounts.
 const importMountPattern = "POST /api/v1/campaigns/import"
 
+// exportMountPattern is the campaign bundle export route — named because its
+// auth posture and its Rate Limit Class (plainMountClass) key on it.
+const exportMountPattern = "GET /api/v1/campaigns/{id}/export"
+
 // foundryImportMountPattern is the Foundry VTT import route (#289): a
 // converting sibling of the bundle import, keyed by the same two tables.
 const foundryImportMountPattern = "POST /api/v1/campaigns/import/foundry"
+
+// plainMountRows builds the guarded plain-mount rows from the handlers, the
+// policy tables, the upload deadlines and the Rate Limit Classes.
+func plainMountRows(plainHandlers map[string]http.Handler) []auth.GuardedMount {
+	rows := make([]auth.GuardedMount, 0, len(plainHandlers))
+	for _, pattern := range slices.Sorted(maps.Keys(plainHandlers)) {
+		// A handler missing from plainMountPolicy yields the zero TenantMode,
+		// which MustGuardMounts rejects loudly.
+		rows = append(rows, auth.GuardedMount{
+			Pattern: pattern,
+			Tenant:  plainMountPolicy[pattern],
+			// A pattern missing from plainMountGuestPolicy yields the zero
+			// posture: GM-only.
+			Guest:   plainMountGuestPolicy[pattern],
+			Handler: plainHandlers[pattern],
+			// Zero (the listener default) for all but the upload mounts.
+			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
+			// The Rate Limit Class (ADR-0069); zero derives it from the method.
+			Class: plainMountClass(pattern),
+		})
+	}
+	return rows
+}
 
 // plainMountBodyReadTimeout is the post-auth body read deadline a plain mount
 // gets, zero meaning the listener default. Only the two mounts that receive a
@@ -2129,7 +2156,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		"GET /api/v1/knowledge/nodes/{id}/portrait": http.HandlerFunc(portraits.ServePortrait),
 		// Campaign bundle export (#290): streamed gzip download, operator-gated,
 		// session AND tenant (#439) — a foreign-tenant campaign id is 404.
-		"GET /api/v1/campaigns/{id}/export": http.HandlerFunc(bundleHandler.ServeExport),
+		exportMountPattern: http.HandlerFunc(bundleHandler.ServeExport),
 		// Campaign bundle import (#291): multipart upload, operator-gated; the
 		// POST method makes the guard demand the CSRF double-submit (ADR-0016)
 		// the SPA satisfies with the script-readable glyphoxa_csrf cookie.
@@ -2145,24 +2172,7 @@ func managementMounts(store *storage.Store, blobStore blob.Store, cipher *crypto
 		panic(fmt.Sprintf("plain mounts and plainMountPolicy disagree: %d handlers, %d policy rows — every plain mount must declare its posture (#446)",
 			len(plainHandlers), len(plainMountPolicy)))
 	}
-	rows := make([]auth.GuardedMount, 0, len(plainHandlers))
-	for _, pattern := range slices.Sorted(maps.Keys(plainHandlers)) {
-		// A handler missing from plainMountPolicy yields the zero TenantMode,
-		// which MustGuardMounts rejects loudly.
-		row := auth.GuardedMount{
-			Pattern: pattern,
-			Tenant:  plainMountPolicy[pattern],
-			// A pattern missing from plainMountGuestPolicy yields the zero
-			// posture: GM-only.
-			Guest:   plainMountGuestPolicy[pattern],
-			Handler: plainHandlers[pattern],
-			// Zero (the listener default) for all but the upload mounts.
-			BodyReadTimeout: plainMountBodyReadTimeout(pattern),
-			// The Rate Limit Class (ADR-0069); zero derives it from the method.
-			Class: plainMountClass(pattern),
-		}
-		rows = append(rows, row)
-	}
+	rows := plainMountRows(plainHandlers)
 	guarded := auth.MustGuardMounts(policy, rows)
 
 	mounts := []web.Mount{

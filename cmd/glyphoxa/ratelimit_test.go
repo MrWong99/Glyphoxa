@@ -56,18 +56,33 @@ func TestRateLimitConfigFromEnv(t *testing.T) {
 }
 
 // TestPlainMountClass pins the Rate Limit Class of the plain mounts
-// (ADR-0069): the two imports are import, the export heavy, the rest by
-// method.
+// (ADR-0069) on the rows handed to the guard: the two imports are import, the
+// export heavy, the rest by method (zero). The three named patterns must be
+// real mounts, so a renamed route cannot silently fall back to zero on both
+// sides.
 func TestPlainMountClass(t *testing.T) {
 	t.Parallel()
 	want := map[string]limits.Class{
-		importMountPattern:                  limits.ClassImport,
-		foundryImportMountPattern:           limits.ClassImport,
-		"GET /api/v1/campaigns/{id}/export": limits.ClassHeavy,
+		importMountPattern:        limits.ClassImport,
+		foundryImportMountPattern: limits.ClassImport,
+		exportMountPattern:        limits.ClassHeavy,
 	}
+	for pattern := range want {
+		if _, ok := plainMountPolicy[pattern]; !ok {
+			t.Errorf("%s is not a plain mount", pattern)
+		}
+	}
+	handlers := make(map[string]http.Handler, len(plainMountPolicy))
 	for pattern := range plainMountPolicy {
-		if got := plainMountClass(pattern); got != want[pattern] {
-			t.Errorf("%s: class %v, want %v", pattern, got, want[pattern])
+		handlers[pattern] = http.NotFoundHandler()
+	}
+	rows := plainMountRows(handlers)
+	if len(rows) != len(plainMountPolicy) {
+		t.Fatalf("%d rows, want %d", len(rows), len(plainMountPolicy))
+	}
+	for _, row := range rows {
+		if row.Class != want[row.Pattern] {
+			t.Errorf("%s: class %v, want %v", row.Pattern, row.Class, want[row.Pattern])
 		}
 	}
 }

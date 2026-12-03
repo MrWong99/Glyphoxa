@@ -355,3 +355,39 @@ func TestInterceptor_ClassFromTable(t *testing.T) {
 		}
 	}
 }
+
+// A guarded plain mount draws the bucket of its declared Class, not the
+// method's default: an import mount spends the import bucket while the write
+// bucket stays roomy.
+func TestGuardedMount_ClassReachesTheBucket(t *testing.T) {
+	t.Parallel()
+	cfg := roomy()
+	cfg.Actor[limits.ClassImport] = limits.Rate{PerMinute: 0.1, Burst: 1}
+	authn := fakeAuthN{users: map[string]storage.User{validToken: operator()}}
+	p := auth.NewPolicy(authn, fakeTenant{id: uuid.New()}).
+		WithLimits(limits.New(cfg, newRLClock().Now), cfg, auth.EdgeConfig{})
+	mounts := auth.MustGuardMounts(p, []auth.GuardedMount{
+		{Pattern: "POST /import", Tenant: auth.TenantRequired, Class: limits.ClassImport, Handler: okHandler()},
+		{Pattern: "POST /write", Tenant: auth.TenantRequired, Handler: okHandler()},
+	})
+	post := func(h http.Handler, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
+		req.Header.Set("X-CSRF-Token", csrfValue)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post(mounts[0].Handler, "/import"); rec.Code != http.StatusOK {
+		t.Fatalf("first import = %d", rec.Code)
+	}
+	rec := post(mounts[0].Handler, "/import")
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("second import = %d (Retry-After %q), want 429 from the import bucket", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	for i := range 3 {
+		if rec := post(mounts[1].Handler, "/write"); rec.Code != http.StatusOK {
+			t.Fatalf("write %d after the import bucket drained = %d", i+1, rec.Code)
+		}
+	}
+}
