@@ -662,6 +662,9 @@ type engineConfig struct {
 	provName observe.Provider
 	language string
 	retry    retry.Policy
+	// replyMark is [WithReplyCompleteMark]: the Engine's loops declare and
+	// honor the reply_complete mark (#687). Off by default.
+	replyMark bool
 }
 
 // WithMetrics injects the A3 per-round instrumentation: rec receives one
@@ -701,6 +704,15 @@ func WithLanguage(lang string) EngineOption {
 	}
 }
 
+// WithReplyCompleteMark makes the Engine's tool loops declare and honor the
+// reply_complete mark (#687, [tool.Loop.EndOnReplyComplete]): a round whose
+// prose is the complete reply and whose proposal calls say so ends the Turn
+// without a follow-up generation that would answer a second time. Off without
+// it. Ignored by [NewToolProvider], which builds no Loop.
+func WithReplyCompleteMark() EngineOption {
+	return func(c *engineConfig) { c.replyMark = true }
+}
+
 // NewToolProvider exposes the battle-tested [llm.Provider] → [tool.Provider]
 // bridge (retry policy, ADR-0044/0045 metering rules, tool-syntax fallback,
 // stream-drain discipline) for consumers that drive a [tool.Loop] directly
@@ -708,8 +720,8 @@ func WithLanguage(lang string) EngineOption {
 // ADR-0062) is the first. The returned provider implements
 // [tool.StreamingProvider], so [tool.Loop.RunStream] streams prose deltas
 // through it. Options are the same as [NewEngine]'s ([WithMetrics],
-// [WithRetry]); the voice-only dice gate and invented-roll guard live on the
-// Engine, not here.
+// [WithRetry]); the voice-only dice gate, invented-roll guard and
+// [WithReplyCompleteMark] live on the Engine, not here.
 func NewToolProvider(provider llm.Provider, model string, maxTokens int, opts ...EngineOption) tool.StreamingProvider {
 	cfg := engineConfig{rec: observe.Discard{}}
 	for _, o := range opts {
@@ -730,7 +742,8 @@ func NewToolProvider(provider llm.Provider, model string, maxTokens int, opts ..
 // generation step. provider and grants must be non-nil ([tool.NewLoop] panics
 // otherwise) — they are wiring requirements. maxRounds caps tool-call rounds;
 // zero uses [tool.DefaultMaxRounds]. Pass [WithMetrics] to enable the A3 per-
-// round instrumentation; without it the adapter records nothing.
+// round instrumentation; without it the adapter records nothing. Pass
+// [WithReplyCompleteMark] to let a proposal round end the Turn (#687).
 func NewEngine(provider llm.Provider, grants *tool.GrantSet, agentID, model string, maxTokens, maxRounds int, opts ...EngineOption) *Engine {
 	cfg := engineConfig{rec: observe.Discard{}}
 	for _, o := range opts {
@@ -747,6 +760,7 @@ func NewEngine(provider llm.Provider, grants *tool.GrantSet, agentID, model stri
 	newLoop := func(g *tool.GrantSet) *tool.Loop {
 		l := tool.NewLoop(adapter, g)
 		l.MaxRounds = maxRounds
+		l.EndOnReplyComplete = cfg.replyMark
 		// #410: every pseudo-XML tool call the model emitted as plain text —
 		// recovered or stripped — is a malformed generation. Count it on the same
 		// counter family as #398 with the text_leak path so provider flake stays

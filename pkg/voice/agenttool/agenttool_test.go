@@ -2425,3 +2425,327 @@ func TestEngine_ProseBeforeAToolRound_IsNotGluedToTheNextRound(t *testing.T) {
 		t.Errorf("spoken %q, want %q", spoken, want)
 	}
 }
+
+// proposalTool is a [tool.ProposalMediated] stand-in for remember_knowledge:
+// it counts runs, captures the args its handler saw, and fails when err is set.
+type proposalTool struct {
+	mu   *sync.Mutex
+	ran  *int
+	args *[]string
+	err  error
+}
+
+func newProposalTool() proposalTool {
+	return proposalTool{mu: &sync.Mutex{}, ran: new(int), args: new([]string)}
+}
+
+func (proposalTool) Name() string        { return "remember_knowledge" }
+func (proposalTool) Description() string { return "Remember a fact." }
+func (proposalTool) InputSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"}},"required":["kind"]}`)
+}
+func (proposalTool) ReadOnly() bool         { return false }
+func (proposalTool) SupportsScope() bool    { return false }
+func (proposalTool) ProposalMediated() bool { return true }
+func (p proposalTool) Execute(_ context.Context, args json.RawMessage, _ any) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	*p.ran++
+	*p.args = append(*p.args, string(args))
+	if p.err != nil {
+		return "", p.err
+	}
+	return "proposal recorded", nil
+}
+
+func (p proposalTool) runs() (int, []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return *p.ran, append([]string(nil), *p.args...)
+}
+
+// rememberDiceGrants grants pt (as remember_knowledge) and the seeded dice Tool.
+func rememberDiceGrants(t *testing.T, pt proposalTool) *tool.GrantSet {
+	t.Helper()
+	reg := tool.NewRegistry()
+	reg.MustRegister(pt)
+	reg.MustRegister(tool.NewDiceWithRand(rand.New(rand.NewPCG(1, 2))))
+	return tool.NewGrantSet(reg, tool.Grant{ToolName: "remember_knowledge"}, tool.Grant{ToolName: "dice"})
+}
+
+func markedRemember(id, mark string) llm.ToolCall {
+	in := `{"kind":"fact"`
+	if mark != "" {
+		in += `,"reply_complete":` + mark
+	}
+	return llm.ToolCall{ID: id, Name: "remember_knowledge", Input: json.RawMessage(in + `}`)}
+}
+
+const (
+	dukeAnswer = "The Duke owes you a favour, friend."
+	dukeRepeat = "As I said, the Duke owes you."
+)
+
+func rememberTurn() []llm.Message {
+	return []llm.Message{
+		{Role: llm.RoleSystem, Text: "You are Bart."},
+		{Role: llm.RoleUser, Text: "Remember that I owe you two silver."},
+	}
+}
+
+// streamTurn drives GenerateStream and returns the streamed text.
+func streamTurn(t *testing.T, eng *agenttool.Engine, msgs []llm.Message) string {
+	t.Helper()
+	var sb strings.Builder
+	if _, err := eng.GenerateStream(context.Background(), msgs, func(d string) error { sb.WriteString(d); return nil }); err != nil {
+		t.Fatalf("GenerateStream: %v", err)
+	}
+	return sb.String()
+}
+
+func declaredTool(req llm.Request, name string) (llm.ToolDef, bool) {
+	for _, d := range req.Tools {
+		if d.Name == name {
+			return d, true
+		}
+	}
+	return llm.ToolDef{}, false
+}
+
+// TestEngine_GenerateStream_ReplyCompleteSpeaksOnce — #687: with the option,
+// the round that spoke the answer and filed the proposal marked complete ends
+// the Turn; the follow-up generation that answered twice never happens.
+func TestEngine_GenerateStream_ReplyCompleteSpeaksOnce(t *testing.T) {
+	pt := newProposalTool()
+	prov := &scriptedProvider{steps: []step{
+		{text: dukeAnswer, calls: []llm.ToolCall{markedRemember("c1", "true")}, stop: "tool_use"},
+		{text: dukeRepeat},
+	}}
+	eng := agenttool.NewEngine(prov, rememberDiceGrants(t, pt), "", "m", 0, 0, agenttool.WithReplyCompleteMark())
+
+	streamed := streamTurn(t, eng, rememberTurn())
+
+	if n := len(prov.requests()); n != 1 {
+		t.Errorf("requests = %d, want 1 (no follow-up generation)", n)
+	}
+	if strings.TrimSpace(streamed) != dukeAnswer {
+		t.Errorf("streamed = %q, want only %q", streamed, dukeAnswer)
+	}
+	if ran, args := pt.runs(); ran != 1 || strings.Contains(args[0], "reply_complete") {
+		t.Errorf("tool ran %d times with args %q; want once, without the mark", ran, args)
+	}
+}
+
+// TestEngine_WithoutOption_KeepsFollowUpAndDeclaresNoMark: the Engine default
+// is pre-#687 — no arg declared, the follow-up round runs.
+func TestEngine_WithoutOption_KeepsFollowUpAndDeclaresNoMark(t *testing.T) {
+	prov := &scriptedProvider{steps: []step{
+		{text: dukeAnswer, calls: []llm.ToolCall{markedRemember("c1", "true")}, stop: "tool_use"},
+		{text: dukeRepeat},
+	}}
+	eng := agenttool.NewEngine(prov, rememberDiceGrants(t, newProposalTool()), "", "m", 0, 0)
+
+	streamTurn(t, eng, rememberTurn())
+
+	reqs := prov.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	if d, _ := declaredTool(reqs[0], "remember_knowledge"); strings.Contains(string(d.InputSchema), "reply_complete") {
+		t.Errorf("declared schema carries the mark without the option: %s", d.InputSchema)
+	}
+}
+
+// TestEngine_GenerateStream_ToolErrorIsStillSpoken: a failed proposal is
+// load-bearing for the reply, so an error result keeps the follow-up round
+// even when the call was marked complete.
+func TestEngine_GenerateStream_ToolErrorIsStillSpoken(t *testing.T) {
+	pt := newProposalTool()
+	pt.err = errors.New("proposal store down")
+	prov := &scriptedProvider{steps: []step{
+		{text: "Noted.", calls: []llm.ToolCall{markedRemember("c1", "true")}, stop: "tool_use"},
+		{text: "I could not write that down."},
+	}}
+	eng := agenttool.NewEngine(prov, rememberDiceGrants(t, pt), "", "m", 0, 0, agenttool.WithReplyCompleteMark())
+
+	streamed := streamTurn(t, eng, rememberTurn())
+
+	reqs := prov.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d, want 2", len(reqs))
+	}
+	if !strings.Contains(streamed, "Noted.") || !strings.Contains(streamed, "I could not write that down.") {
+		t.Errorf("streamed = %q, want both rounds", streamed)
+	}
+	last := reqs[1].Messages[len(reqs[1].Messages)-1]
+	if len(last.ToolResults) != 1 || !last.ToolResults[0].IsError {
+		t.Errorf("follow-up request did not carry the error result: %+v", last)
+	}
+}
+
+// TestEngine_GenerateStream_FillerPreambleKeepsAnswer: "Moment." plus a call
+// marked false or not marked is a filler; the answer round still runs.
+func TestEngine_GenerateStream_FillerPreambleKeepsAnswer(t *testing.T) {
+	for _, tc := range []struct{ name, mark string }{{"marked false", "false"}, {"no key", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &scriptedProvider{steps: []step{
+				{text: "Moment.", calls: []llm.ToolCall{markedRemember("c1", tc.mark)}, stop: "tool_use"},
+				{text: dukeAnswer},
+			}}
+			eng := agenttool.NewEngine(prov, rememberDiceGrants(t, newProposalTool()), "", "m", 0, 0, agenttool.WithReplyCompleteMark())
+
+			streamed := streamTurn(t, eng, rememberTurn())
+
+			if n := len(prov.requests()); n != 2 {
+				t.Errorf("requests = %d, want 2", n)
+			}
+			if !strings.Contains(streamed, dukeAnswer) {
+				t.Errorf("streamed = %q, want the answer after the filler", streamed)
+			}
+		})
+	}
+}
+
+// TestEngine_Generate_ReplyCompleteReturnsRoundText: the batch path honors the
+// mark too and returns the marked round's text.
+func TestEngine_Generate_ReplyCompleteReturnsRoundText(t *testing.T) {
+	prov := &scriptedProvider{steps: []step{
+		{text: dukeAnswer, calls: []llm.ToolCall{markedRemember("c1", "true")}, stop: "tool_use"},
+		{text: dukeRepeat},
+	}}
+	eng := agenttool.NewEngine(prov, rememberDiceGrants(t, newProposalTool()), "", "m", 0, 0, agenttool.WithReplyCompleteMark())
+
+	got, err := eng.Generate(context.Background(), rememberTurn())
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if strings.TrimSpace(got) != dukeAnswer {
+		t.Errorf("Generate = %q, want %q", got, dukeAnswer)
+	}
+	if n := len(prov.requests()); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+}
+
+// TestEngine_DeclaresMarkOnProposalToolOnly pins the declarations with the
+// option: the mark lands on remember_knowledge only, optional, with the hint;
+// dice keeps its exact bytes on both the gated and the armed loop, and a
+// dice-only Agent is byte-identical to the pre-#687 declaration (ADR-0021).
+func TestEngine_DeclaresMarkOnProposalToolOnly(t *testing.T) {
+	assertMarked := func(t *testing.T, d llm.ToolDef) {
+		t.Helper()
+		var s struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		if err := json.Unmarshal(d.InputSchema, &s); err != nil {
+			t.Fatalf("schema: %v", err)
+		}
+		if _, ok := s.Properties["reply_complete"]; !ok {
+			t.Errorf("remember_knowledge schema lacks reply_complete: %s", d.InputSchema)
+		}
+		for _, r := range s.Required {
+			if r == "reply_complete" {
+				t.Errorf("reply_complete is required: %s", d.InputSchema)
+			}
+		}
+		if !strings.HasSuffix(d.Description, " Always set reply_complete on this call.") {
+			t.Errorf("Description = %q, want the hint suffix", d.Description)
+		}
+	}
+	assertDiceUntouched := func(t *testing.T, req llm.Request) {
+		t.Helper()
+		d, ok := declaredTool(req, "dice")
+		if !ok {
+			t.Fatal("dice not declared on an armed turn")
+		}
+		dice := tool.NewDice()
+		if string(d.InputSchema) != string(dice.InputSchema()) || d.Description != dice.Description() {
+			t.Errorf("dice declaration changed: %s / %q", d.InputSchema, d.Description)
+		}
+	}
+	armed := []llm.Message{{Role: llm.RoleSystem, Text: "You are Bart."}, {Role: llm.RoleUser, Text: "Roll a d20 for me."}}
+
+	t.Run("gated loop", func(t *testing.T) {
+		prov := &scriptedProvider{steps: []step{{text: "Sure."}}}
+		eng := agenttool.NewEngine(prov, rememberDiceGrants(t, newProposalTool()), "", "m", 0, 0, agenttool.WithReplyCompleteMark())
+		streamTurn(t, eng, rememberTurn())
+		req := prov.requests()[0]
+		if len(req.Tools) != 1 || req.Tools[0].Name != "remember_knowledge" {
+			t.Fatalf("tools = %+v, want remember_knowledge only (dice gated out)", req.Tools)
+		}
+		assertMarked(t, req.Tools[0])
+	})
+	t.Run("armed loop", func(t *testing.T) {
+		prov := &scriptedProvider{steps: []step{{text: "Sure."}}}
+		eng := agenttool.NewEngine(prov, rememberDiceGrants(t, newProposalTool()), "", "m", 0, 0, agenttool.WithReplyCompleteMark())
+		if _, err := eng.Generate(context.Background(), armed); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		req := prov.requests()[0]
+		assertDiceUntouched(t, req)
+		rk, ok := declaredTool(req, "remember_knowledge")
+		if !ok {
+			t.Fatal("remember_knowledge not declared")
+		}
+		assertMarked(t, rk)
+	})
+	t.Run("dice-only agent", func(t *testing.T) {
+		prov := &scriptedProvider{steps: []step{{text: "Sure."}}}
+		eng := agenttool.NewEngine(prov, diceGrants(t), "", "m", 0, 0, agenttool.WithReplyCompleteMark())
+		if _, err := eng.Generate(context.Background(), armed); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		assertDiceUntouched(t, prov.requests()[0])
+	})
+}
+
+// proseThenToolSyntaxProvider streams prose, then fails the round with an
+// in-stream tool_use_failed frame — what a validating provider sends when it
+// rejects a call the model emitted after speaking.
+type proseThenToolSyntaxProvider struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (p *proseThenToolSyntaxProvider) Complete(context.Context, llm.Request) (<-chan llm.StreamEvent, error) {
+	p.mu.Lock()
+	p.calls++
+	p.mu.Unlock()
+	ch := make(chan llm.StreamEvent, 2)
+	ch <- llm.StreamEvent{Type: llm.EventText, Text: "Noted, friend. "}
+	ch <- llm.StreamEvent{Type: llm.EventError, Err: "test: read stream: tool_use_failed", ErrClass: llm.ErrClassToolSyntax}
+	close(ch)
+	return ch, nil
+}
+
+// TestEngine_GenerateStream_ToolSyntaxAfterProseFailsTurnWithoutRetry is a
+// CHARACTERIZATION test (green before #687, no red phase): it pins what the
+// room hears when a validating provider rejects a tool call after prose was
+// already forwarded — the Turn fails, one request, no retry (ADR-0044's
+// mid-stream rule) and the proposal never runs. This is why reply_complete is
+// OPTIONAL in the declared schema: a required arg would push exactly this
+// failure onto every call that omits it.
+func TestEngine_GenerateStream_ToolSyntaxAfterProseFailsTurnWithoutRetry(t *testing.T) {
+	pt := newProposalTool()
+	prov := &proseThenToolSyntaxProvider{}
+	eng := agenttool.NewEngine(prov, rememberDiceGrants(t, pt), "", "m", 0, 0,
+		agenttool.WithReplyCompleteMark(), agenttool.WithRetry(instantAgentRetry()))
+
+	var sb strings.Builder
+	_, err := eng.GenerateStream(context.Background(), rememberTurn(), func(d string) error { sb.WriteString(d); return nil })
+
+	var tse *providererr.ToolSyntaxError
+	if !errors.As(err, &tse) {
+		t.Fatalf("err = %v, want a *providererr.ToolSyntaxError", err)
+	}
+	if prov.calls != 1 {
+		t.Errorf("requests = %d, want 1 (no retry after forwarded prose)", prov.calls)
+	}
+	if sb.String() != "Noted, friend. " {
+		t.Errorf("streamed = %q, want only the prose before the failure", sb.String())
+	}
+	if ran, _ := pt.runs(); ran != 0 {
+		t.Errorf("tool ran %d times, want 0", ran)
+	}
+}

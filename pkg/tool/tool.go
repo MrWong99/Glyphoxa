@@ -79,6 +79,10 @@ type Tool interface {
 // anything malformed. A Tool that is not read-only AND not proposal-mediated is
 // still refused inline (the ADR-0030 machinery is unbuilt). remember_knowledge is
 // the sole v1 implementor.
+//
+// A [Loop] with [Loop.EndOnReplyComplete] set declares the optional
+// [ReplyCompleteArg] on every granted ProposalMediated Tool and strips it
+// before Execute, so the handler never sees it (#687).
 type ProposalMediated interface {
 	Tool
 	// ProposalMediated reports that this Tool's effect is a GM-reviewed proposal,
