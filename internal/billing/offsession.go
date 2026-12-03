@@ -83,10 +83,14 @@ type OffSession struct {
 }
 
 // reservation is one open call's claim on its Tenant's remaining allowance.
+// It holds a slot and counts against the allowance only once admitted: an
+// attempt still reading the allowance (and maybe about to be refused) takes
+// nothing from anyone else.
 type reservation struct {
 	at         time.Time
 	guest      bool
 	background bool
+	admitted   bool
 }
 
 // Reserve-then-settle defaults (#685): at most three paid calls of one Tenant
@@ -169,13 +173,16 @@ func (o *OffSession) Check(ctx context.Context, tenantID uuid.UUID) error {
 	// then in the snapshot (and maybe the read too: counted twice is the
 	// fail-closed side), never in neither.
 	o.mu.Lock()
-	others := o.snapshotLocked(tenantID)
+	before := o.snapshotLocked(tenantID)
 	o.mu.Unlock()
 	state, err := o.allowance.AllowanceState(ctx, tenantID)
 	if err != nil {
 		return fmt.Errorf("billing: allowance check: %w", err)
 	}
-	return o.gate(state, o.pending(others))
+	o.mu.Lock()
+	admitted := o.admittedLocked(tenantID, before, nil)
+	o.mu.Unlock()
+	return o.gate(state, o.pending(admitted))
 }
 
 // Begin opens one paid off-session call for the Tenant, BEFORE the provider
@@ -183,9 +190,11 @@ func (o *OffSession) Check(ctx context.Context, tenantID uuid.UUID) error {
 // (nil discards).
 //
 // With the allowance gate wired, Begin reserves (#685, reserve-then-settle):
-// the call is registered BEFORE the allowance read, so concurrent callers see
-// each other, and every other open call of the Tenant counts against the
-// allowance at max(reserve, its running estimate) until it closes. A Tenant
+// the call is registered BEFORE the allowance read and admitted or refused
+// after it under one lock, so concurrent callers see each other; every other
+// ADMITTED open call of the Tenant counts against the allowance at
+// max(reserve, its running estimate) until it closes, while attempts still
+// reading hold neither money nor a slot. A Tenant
 // bound by an allowance or the Platform Spend Ceiling also has at most
 // maxInFlight calls open ([ErrPaidCallsBusy] past that); calls under
 // [Background] are exempt from that count but still reserve, and Campaign
@@ -212,35 +221,77 @@ func (o *OffSession) Begin(ctx context.Context, tenantID uuid.UUID, base observe
 	}
 
 	res := reservation{at: o.now(), guest: isGuest(ctx), background: isBackground(ctx)}
-	others := o.register(tenantID, call, res)
+	before := o.register(tenantID, call, res)
 	state, err := o.allowance.AllowanceState(ctx, tenantID)
 	if err != nil {
 		o.unregister(tenantID, call)
 		return nil, fmt.Errorf("billing: allowance check: %w", err)
 	}
-	if state.IncludedUSD == nil && state.CeilingUSD == nil {
-		return call, nil // nothing bounds this Tenant (BYOK pays itself)
-	}
-	if !res.background {
-		var open, guests int
-		for _, r := range others {
-			if !r.background {
-				open++
-				if r.guest {
-					guests++
-				}
-			}
-		}
-		if open+1 > o.maxInFlight || (res.guest && guests+1 > o.guestMax) {
-			o.unregister(tenantID, call)
-			return nil, ErrPaidCallsBusy
-		}
-	}
-	if err := o.gate(state, o.pending(others)); err != nil {
-		o.unregister(tenantID, call)
+	if err := o.admit(tenantID, call, res, before, state); err != nil {
 		return nil, err
 	}
 	return call, nil
+}
+
+// admit decides a registered attempt under the lock, so admissions are
+// serialised and the slot cap is exact: it either marks the call admitted or
+// unregisters it and returns the refusal. Only admitted calls take a slot;
+// what is pending against the allowance is the admitted calls of the
+// pre-read snapshot (one that settled since may also be in the read: counted
+// twice is the fail-closed side) plus every call admitted since.
+func (o *OffSession) admit(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, state spend.AllowanceState) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if state.IncludedUSD != nil || state.CeilingUSD != nil { // else nothing bounds this Tenant (BYOK pays itself)
+		if err := o.decideLocked(tenantID, call, res, before, state); err != nil {
+			o.unregisterLocked(tenantID, call)
+			return err
+		}
+	}
+	res.admitted = true
+	if o.open[tenantID] == nil {
+		o.open[tenantID] = map[*Call]reservation{}
+	}
+	o.open[tenantID][call] = res
+	return nil
+}
+
+// decideLocked applies the slot rule and the allowance gate to one attempt.
+func (o *OffSession) decideLocked(tenantID uuid.UUID, call *Call, res reservation, before map[*Call]reservation, state spend.AllowanceState) error {
+	if !res.background {
+		var open, guests int
+		for c, r := range o.snapshotLocked(tenantID) {
+			if c == call || !r.admitted || r.background {
+				continue
+			}
+			open++
+			if r.guest {
+				guests++
+			}
+		}
+		if open+1 > o.maxInFlight || (res.guest && guests+1 > o.guestMax) {
+			return ErrPaidCallsBusy
+		}
+	}
+	return o.gate(state, o.pending(o.admittedLocked(tenantID, before, call)))
+}
+
+// admittedLocked is the set of the Tenant's calls that count against the
+// allowance for a decision whose read followed the snapshot before: those
+// admitted in it, plus those admitted now. self is left out.
+func (o *OffSession) admittedLocked(tenantID uuid.UUID, before map[*Call]reservation, self *Call) map[*Call]reservation {
+	out := make(map[*Call]reservation, len(before))
+	for c, r := range before {
+		if r.admitted && c != self {
+			out[c] = r
+		}
+	}
+	for c, r := range o.snapshotLocked(tenantID) {
+		if r.admitted && c != self {
+			out[c] = r
+		}
+	}
+	return out
 }
 
 // register records call as open and returns a snapshot of the Tenant's OTHER
@@ -283,6 +334,10 @@ func (o *OffSession) InFlight(tenantID uuid.UUID) int {
 func (o *OffSession) unregister(tenantID uuid.UUID, call *Call) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.unregisterLocked(tenantID, call)
+}
+
+func (o *OffSession) unregisterLocked(tenantID uuid.UUID, call *Call) {
 	delete(o.open[tenantID], call)
 	if len(o.open[tenantID]) == 0 {
 		delete(o.open, tenantID)

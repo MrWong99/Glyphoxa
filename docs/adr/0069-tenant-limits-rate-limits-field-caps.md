@@ -201,8 +201,11 @@ mode.
 ### Allowance: reserve-then-settle, busy is not exhausted (S4)
 
 `billing.OffSession.Begin` registers the call **before** reading the
-allowance, so concurrent callers see each other, and counts every open call
-of the Tenant at `max(0.05 USD, its running estimate)`. Then:
+allowance, so concurrent callers see each other, and admits or refuses it
+**after** the read under one lock, so admissions are serialised. Only
+admitted calls count: each open one at `max(0.05 USD, its running estimate)`
+against the allowance, and against the slots below; an attempt still reading
+the allowance (maybe about to be refused) holds neither. Then:
 
 - **At most 3 paid calls in flight per Tenant**, of which Campaign Guests
   together hold at most 1, so the GM always keeps 2. Over → the separate,

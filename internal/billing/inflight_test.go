@@ -290,3 +290,89 @@ func TestCheck_CallSettlingDuringTheReadIsCounted(t *testing.T) {
 		t.Fatalf("Check = %v, want ErrAllowanceExhausted (the settling call counted)", err)
 	}
 }
+
+// parkingAllowance parks every Campaign Guest's allowance read once parking
+// is on, until release is closed: attempts that will be refused sit between
+// registering and deciding.
+type parkingAllowance struct {
+	state   spend.AllowanceState
+	mu      sync.Mutex
+	parking bool
+	parked  chan struct{}
+	release chan struct{}
+}
+
+func newParkingAllowance(state spend.AllowanceState) *parkingAllowance {
+	return &parkingAllowance{state: state, parked: make(chan struct{}, 16), release: make(chan struct{})}
+}
+
+func (p *parkingAllowance) park() { p.mu.Lock(); p.parking = true; p.mu.Unlock() }
+
+func (p *parkingAllowance) AllowanceState(ctx context.Context, _ uuid.UUID) (spend.AllowanceState, error) {
+	p.mu.Lock()
+	parking := p.parking
+	p.mu.Unlock()
+	if parking && isGuest(ctx) {
+		p.parked <- struct{}{}
+		<-p.release
+	}
+	return p.state, nil
+}
+
+// parkGuestAttempts opens one real guest call, then starts n more guest
+// attempts and waits until all are parked in the allowance read; the returned
+// func releases them and reports their errors.
+func parkGuestAttempts(t *testing.T, seam *OffSession, gate *parkingAllowance, tenant uuid.UUID, n int) func() []error {
+	t.Helper()
+	guest := AsGuest(context.Background())
+	mustBegin(t, seam, guest, tenant)
+	gate.park()
+	errs := make(chan error, n)
+	for range n {
+		go func() { _, err := seam.Begin(guest, tenant, nil); errs <- err }()
+	}
+	for range n {
+		<-gate.parked
+	}
+	return func() []error {
+		close(gate.release)
+		out := make([]error, 0, n)
+		for range n {
+			out = append(out, <-errs)
+		}
+		return out
+	}
+}
+
+// Guest attempts that are still reading the allowance (and will be refused
+// busy) take no slot from the GM: the GM keeps two while a guest call runs.
+func TestBegin_PendingGuestAttemptsTakeNoGMSlot(t *testing.T) {
+	gate := newParkingAllowance(roomy().state)
+	seam := NewOffSession(&usageRecorder{}, gate, nil)
+	tenant := uuid.New()
+	finish := parkGuestAttempts(t, seam, gate, tenant, 3)
+
+	mustBegin(t, seam, context.Background(), tenant)
+	mustBegin(t, seam, context.Background(), tenant)
+	for _, err := range finish() {
+		if !errors.Is(err, ErrPaidCallsBusy) {
+			t.Errorf("parked guest Begin = %v, want ErrPaidCallsBusy", err)
+		}
+	}
+	if n := seam.InFlight(tenant); n != 3 {
+		t.Errorf("InFlight = %d, want 3 (one guest, two GM)", n)
+	}
+}
+
+// Attempts still reading the allowance reserve nothing: a job next to one
+// real call is not refused for money that is not being spent.
+func TestBegin_PendingAttemptsReserveNothing(t *testing.T) {
+	gate := newParkingAllowance(allowanceAt(1.00, 0.80).state)
+	seam := NewOffSession(&usageRecorder{}, gate, nil)
+	tenant := uuid.New()
+	finish := parkGuestAttempts(t, seam, gate, tenant, 3)
+
+	// 0.80 + one real call's 0.05 = 0.85: room for a background reservation.
+	mustBegin(t, seam, Background(context.Background()), tenant)
+	finish()
+}
