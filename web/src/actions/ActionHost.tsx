@@ -12,6 +12,7 @@ import {
 import type {
   Character,
   GetCampaignRosterResponse,
+  ListShareChannelsResponse,
   VoiceChannel,
   VoiceSession,
 } from "@gen/glyphoxa/management/v1/management_pb";
@@ -482,6 +483,13 @@ function Host({ children }: { children: ReactNode }) {
       const recap = await text();
       reporter.pending(t("actions.recapPosting"));
       const res = await postRecap.mutateAsync({ text: recap, channelId: channel.id });
+      // The server remembers the channel for the campaign; so does the list
+      // this tab holds, so the next post (and the Highlight share dialog,
+      // which reads the same entry) starts on it without asking again.
+      queryClient.setQueryData<ListShareChannelsResponse>(
+        createQueryOptions(SessionService.method.listShareChannels, {}, { transport }).queryKey,
+        (prev) => (prev ? { ...prev, lastShareChannelId: channel.id } : prev),
+      );
       return done(postedSentence(channel.name, res.messages, t));
     }
 

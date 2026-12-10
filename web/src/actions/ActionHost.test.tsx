@@ -784,6 +784,29 @@ describe("recap", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("post: the channel just posted to is the one the next post starts on", async () => {
+    // The server has no remembered channel for this campaign yet.
+    const h = mountHost();
+    const first = start(h, recap("post", "", "t-recaps"));
+    const dialog = await screen.findByRole("dialog", { name: "Post the recap to Discord" });
+    await waitFor(() => expect(dialog).toHaveTextContent("Everyone in #recaps can read it."));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Post recap" }));
+    await act(async () => {
+      await first.promise;
+    });
+    expect(h.of("postRecap")).toEqual([{ text: `Recap of ${SESSION_NEW.id}`, channelId: "t-recaps" }]);
+
+    // No channel typed this time: the dialog starts on #recaps, not on the first of the list.
+    const second = start(h, recap("post"));
+    const again = await screen.findByRole("dialog", { name: "Post the recap to Discord" });
+    await waitFor(() => expect(again).toHaveTextContent("Everyone in #recaps can read it."));
+    fireEvent.click(within(again).getByRole("button", { name: "Cancel" }));
+    await act(async () => {
+      await second.promise;
+    });
+    expect(h.of("postRecap")).toHaveLength(1);
+  });
+
   it("post: cancelling posts nothing", async () => {
     const h = mountHost();
     const { promise } = start(h, recap("post", "", "t-general"));
