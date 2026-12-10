@@ -333,7 +333,7 @@ describe("campaign view path (ADR-0063)", () => {
     expect(screen.queryByRole("heading", { name: "Not found" })).not.toBeInTheDocument();
   });
 
-  it.each(["overview", "cast", "knowledge", "maps", "players", "proposals", "planning", "settings"])(
+  it.each(["overview", "cast", "scenes", "knowledge", "maps", "players", "proposals", "planning", "settings"])(
     "serves /campaign/%s as itself",
     async (view) => {
       const router = renderAt(`/c/c1/campaign/${view}`);

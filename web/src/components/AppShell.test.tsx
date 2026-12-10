@@ -238,7 +238,7 @@ describe("AppShell chrome", () => {
     expect(await screen.findByText("Select campaign")).toBeInTheDocument();
     // Every destination is still there to click; no count, no live marker.
     const nav = screen.getByRole("navigation", { name: "Main navigation" });
-    expect(within(nav).getAllByRole("link")).toHaveLength(12);
+    expect(within(nav).getAllByRole("link")).toHaveLength(13);
     expect(screen.queryByTestId("nav-live")).not.toBeInTheDocument();
     expect(container.querySelector(".gx-nav__count")).not.toBeInTheDocument();
   });
@@ -636,6 +636,7 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
   const VIEWS: [string, string][] = [
     ["Overview", "/c/c1/campaign/overview"],
     ["Cast", "/c/c1/campaign/cast"],
+    ["Scenes", "/c/c1/campaign/scenes"],
     ["World wiki", "/c/c1/campaign/knowledge"],
     ["Maps", "/c/c1/campaign/maps"],
     ["Players", "/c/c1/campaign/players"],
@@ -645,7 +646,7 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
     ["Settings", "/c/c1/campaign/settings"],
   ];
 
-  it("labels the campaign section with the Active Campaign and lists its nine views", async () => {
+  it("labels the campaign section with the Active Campaign and lists its ten views", async () => {
     const { container } = renderShell();
     await settled(container);
 
@@ -693,7 +694,7 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
 
     const main = nav.querySelector(".gx-nav__main") as HTMLElement;
     const foot = nav.querySelector(".gx-nav__foot") as HTMLElement;
-    // The scrolling list: the nine views, then Session.
+    // The scrolling list: the ten views, then Session.
     expect(within(main).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual([
       ...VIEWS.map(([, href]) => href),
       "/c/c1/session",
@@ -767,7 +768,7 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
     expect(await within(sidebar(container)).findByText("No campaign yet")).toBeInTheDocument();
     // The views are still listed: each leads to the create-first-campaign card.
     const section = screen.getByRole("group", { name: /campaign.*no campaign yet/i });
-    expect(within(section).getAllByRole("link")).toHaveLength(9);
+    expect(within(section).getAllByRole("link")).toHaveLength(10);
   });
 
   it("is localized", async () => {

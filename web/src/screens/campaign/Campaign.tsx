@@ -25,6 +25,7 @@ import { PlanningPanel } from "./PlanningPanel";
 import { stopExchangesOutside } from "./planningStream";
 import { PlayersPanel } from "./PlayersPanel";
 import { ProposalsPanel } from "./ProposalsPanel";
+import { ScenesPanel } from "./ScenesPanel";
 import { SharingPanel } from "./SharingPanel";
 import { DEFAULT_CAMPAIGN_VIEW, type CampaignView } from "./views";
 
@@ -49,7 +50,7 @@ const NARROW_VIEWS: ReadonlySet<CampaignView> = new Set(["proposals", "settings"
 //      campaign, its roster and the cross-view jumps.
 //
 // Everything a view does lives in its own panel file (OverviewPanel, CastPanel,
-// KnowledgePanel, MapsPanel, PlayersPanel, ProposalsPanel, PlanningPanel,
+// ScenesPanel, KnowledgePanel, MapsPanel, PlayersPanel, ProposalsPanel, PlanningPanel,
 // SharingPanel, CampaignSettingsPanel, and MyCharacterPanel — the one view that
 // is a Campaign Guest's alone, ADR-0066). The host takes no callbacks from the route: it reaches
 // navigation through useScreenNav(), so it — and every panel — stays router-free.
@@ -203,6 +204,8 @@ function CampaignHost({ view }: { view: CampaignView }) {
           <OverviewPanel />
         ) : view === "cast" ? (
           <CastPanel />
+        ) : view === "scenes" ? (
+          <ScenesPanel />
         ) : view === "knowledge" ? (
           <KnowledgePanel
             onOpenCast={screen.openAgent}

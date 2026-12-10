@@ -1,0 +1,78 @@
+/* ── Scenes (ADR-0072) ───────────────────────────────────────────────────────
+ * The Campaign view where the GM prepares Scenes. Built from the boards'
+ * framed-card shape and the roster's speaker dot; every selector carries the
+ * .gx-scenes root.
+ */
+
+.gx-scenes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+}
+
+.gx-scenes .gx-scenes__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: var(--spacing-md);
+}
+
+.gx-scenes .gx-scenes__list > li {
+  display: flex;
+  min-width: 0;
+}
+
+.gx-scenes .gx-scenes__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  width: 100%;
+  min-width: 0;
+  padding: var(--spacing-md);
+}
+
+.gx-scenes .gx-scenes__name {
+  margin: 0;
+  font-size: var(--body-md);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.gx-scenes .gx-scenes__note {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-muted);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.gx-scenes .gx-scenes__npcs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.gx-scenes .gx-scenes__npc {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 3px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
+  line-height: var(--body-line-tight);
+  color: var(--text-default);
+}
+
+.gx-scenes .gx-scenes__npc .gx-roster__dot {
+  width: 8px;
+  height: 8px;
+}
