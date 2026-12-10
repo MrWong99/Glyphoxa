@@ -68,7 +68,7 @@ func sceneSessionClient(t *testing.T, mgr rpc.SessionManager, ctl rpc.SceneContr
 
 func pubState() session.SceneState {
 	return session.SceneState{
-		Active: &session.ActiveScene{ID: "s-1", Name: "The pub", Members: []session.SceneMember{{ID: "a-1", Name: "Bart"}}},
+		Active:      &session.ActiveScene{ID: "s-1", Name: "The pub", Members: []session.SceneMember{{ID: "a-1", Name: "Bart"}}},
 		OffAgentIDs: []string{"a-2"},
 	}
 }

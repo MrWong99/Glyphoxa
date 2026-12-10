@@ -772,8 +772,8 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		StandIns:      standInStore{store},
 		StandInNotice: newStandInNotifier(clients),
 		// The Scene a live switch snapshots (ADR-0072).
-		Scenes: store,
-		StandInFacts:  standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
+		Scenes:       store,
+		StandInFacts: standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
 		// Monthly plan-allowance gate (ADR-0055 gate (b)): store-backed only in
 		// `open` Admission Mode; nil (a no-op) in allowlist mode. The SAME gate
 		// the off-session seam holds, so the Platform Spend Ceiling (#685) is one
