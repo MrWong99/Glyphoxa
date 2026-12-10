@@ -24,8 +24,9 @@ import {
   screenDestinationsFor,
 } from "@/app/destinations";
 import { useI18n } from "@/i18n";
-import { isAtMost, watchBreakpoint, type Breakpoint } from "@/lib/breakpoints";
+import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { isNotFound } from "@/lib/connectError";
+import { useAtMost } from "@/lib/useAtMost";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
 import { isCampaignView } from "@/screens/campaign/views";
@@ -78,15 +79,6 @@ function writeDesktopCollapsed(collapsed: boolean): void {
   } catch {
     // not persisted; the toggle still works for this visit
   }
-}
-
-// useAtMost follows one of the app's breakpoints (lib/breakpoints.ts — the
-// same numbers the stylesheets use). False where matchMedia is absent (jsdom),
-// which is the desktop layout.
-function useAtMost(breakpoint: Breakpoint): boolean {
-  const [atMost, setAtMost] = useState(() => isAtMost(breakpoint));
-  useEffect(() => watchBreakpoint(breakpoint, setAtMost), [breakpoint]);
-  return atMost;
 }
 
 // What Tab may land on inside the open drawer.

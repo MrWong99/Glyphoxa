@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@connectrpc/connect-query";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 
-import { SessionService, type VoiceSession } from "@gen/glyphoxa/management/v1/management_pb";
+import {
+  SessionService,
+  type PartyMarker,
+  type VoiceSession,
+} from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 
 // useLiveSession is the app-wide "is a Voice Session live right now" signal.
@@ -58,6 +62,11 @@ export type LiveSession = {
   session: VoiceSession | undefined;
   /** When the live session started, in epoch milliseconds; null unless `live`. */
   startedMs: number | null;
+  /**
+   * Where the party is in the live session (ADR-0060); undefined unless `live`
+   * and a Party Marker is placed.
+   */
+  partyMarker: PartyMarker | undefined;
 };
 
 export function useLiveSession(): LiveSession {
@@ -76,7 +85,8 @@ export function useLiveSession(): LiveSession {
   const liveCampaignId = data?.liveCampaignId ?? "";
   const session = live ? data?.session : undefined;
   const startedMs = session?.startedAt ? Number(timestampMs(session.startedAt)) : null;
-  return { live, liveCampaignId, liveAnywhere: live || liveCampaignId !== "", session, startedMs };
+  const partyMarker = live ? data?.partyMarker : undefined;
+  return { live, liveCampaignId, liveAnywhere: live || liveCampaignId !== "", session, startedMs, partyMarker };
 }
 
 // useElapsedSeconds ticks once a second from a start instant (epoch ms) and

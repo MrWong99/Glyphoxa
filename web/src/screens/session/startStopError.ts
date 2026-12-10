@@ -10,7 +10,11 @@ import { errorMessage, errorReason } from "@/lib/connectError";
 // failure, a reason this build does not know yet — is shown exactly as the
 // server wrote it, so an unknown cause stays readable.
 
-const REASON_KEYS = new Map<string, MessageKey>([
+/**
+ * The refusal reasons with a translated sentence. Exported for the Table
+ * Actions, whose Start and End say the same thing the buttons do.
+ */
+export const REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   // StartSession.
   ["session_active", "session.errSessionActive"],
   ["discord_not_configured", "session.errDiscordNotConfigured"],

@@ -29,6 +29,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { stripMarkdown } from "@/components/ui/Markdown";
 import { useI18n, type Lang, type TFunc } from "@/i18n";
 import { errorMessage, isNotFound } from "@/lib/connectError";
+import { matches } from "@/lib/fold";
 import { hasUnsavedEdits } from "@/lib/navigationGuard";
 import { useLiveSession } from "@/lib/useLiveSession";
 import { metaOf, alphaBg } from "@/screens/campaign/knowledgeVocab";
@@ -122,24 +123,6 @@ function groupError(t: TFunc, group: string, err: Error | null) {
       {t("palette.searchFailed", { group, message: errorMessage(err) })}
     </div>
   );
-}
-
-// fold lowercases and strips diacritics, so "ubersicht" finds "Übersicht" and
-// "zoe" finds "Zoë".
-function fold(text: string): string {
-  return text
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase();
-}
-
-// matches: every word of the query appears somewhere in the haystack. An empty
-// query matches everything (that is how the full "Go to" list shows).
-function matches(query: string, ...haystack: (string | undefined)[]): boolean {
-  const words = fold(query).split(/\s+/).filter(Boolean);
-  if (words.length === 0) return true;
-  const hay = fold(haystack.filter(Boolean).join(" "));
-  return words.every((word) => hay.includes(word));
 }
 
 // The roster is ONE cache entry shared with the Cast view, and React Query

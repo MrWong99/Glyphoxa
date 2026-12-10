@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@connectrpc/connect-query";
-import { Code, ConnectError } from "@connectrpc/connect";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Copy, Download, Mic, Play, ScrollText, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -27,7 +26,6 @@ import { formatElapsed, useElapsedSeconds } from "@/lib/useLiveSession";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { failureText, reasonNeedsSetup } from "./failureText";
 import { HighlightsStrip } from "./HighlightsStrip";
-import { readLastVoiceChannel, rememberVoiceChannel } from "./lastVoiceChannel";
 import { Preflight, discordCheck } from "./Preflight";
 import { RecapCard, copyText } from "./RecapCard";
 import { SessionBindAffordance, type BindPrefill } from "./SessionBindAffordance";
@@ -43,6 +41,7 @@ import { TranscriptSearch } from "./TranscriptSearch";
 import { UnlinkedVoiceNotice } from "./UnlinkedVoiceNotice";
 import { useHighlights } from "./useHighlights";
 import { useGenerateRecap, useRecapResult, useRecapsInFlight } from "./useRecap";
+import { STOP_CONFIRM_AFTER_S, useSessionControls } from "./useSessionControls";
 import { useSessionEvents } from "./useSessionEvents";
 import { VoicePanel } from "./VoicePanel";
 
@@ -70,7 +69,7 @@ import "./session.css";
 // restores the view. ?line= and ?highlight= are one-shot deep links into that
 // session, applied once and stripped.
 
-export { formatElapsed };
+export { formatElapsed, STOP_CONFIRM_AFTER_S };
 
 // SESSION_REFETCH_MS is the getSession poll cadence while a session is live —
 // belt and suspenders for #144: even if the SSE terminal frame is missed, a
@@ -83,11 +82,6 @@ export const SESSION_REFETCH_MS = 5000;
 export function sessionRefetchInterval(query: { state: { data?: { active?: boolean } } }): number | false {
   return query.state.data?.active ? SESSION_REFETCH_MS : false;
 }
-
-// STOP_CONFIRM_AFTER_S is how long a session must have run before Stop asks
-// first. Under a minute a Stop is a false start being corrected; after it, the
-// button ends an evening for a whole table, so a slip must not.
-export const STOP_CONFIRM_AFTER_S = 60;
 
 type Tab = "transcript" | "highlights" | "board";
 
@@ -181,90 +175,41 @@ export function Session() {
   const spendCapState = active ? data?.spendCapState : undefined;
   const estimatedSpendUsd = data?.estimatedSpendUsd ?? 0;
 
-  const invalidate = () => invalidateMethodQueries(queryClient, SessionService.method.getSession);
-  // The history list goes stale on a Start: the new running row must appear
-  // without waiting for a window refocus. Stop's stale is covered by the
-  // end-sweep (campaignCache watchVoiceSessionEnd).
-  const invalidateSessions = () => invalidateMethodQueries(queryClient, SessionService.method.listSessions);
-
-  // A failing Start/Stop must not be swallowed (#144): surface it (ADR-0017:
-  // sonner) and invalidate — a Stop that hits "no active session" means the
-  // loop already died server-side, and the refetch snaps the badge off Live.
+  // Start, Stop and the voice channel a Start joins live in useSessionControls,
+  // shared with the Start / End Table Actions. A failing Start/Stop must not be
+  // swallowed (#144): surface it (ADR-0017: sonner); the hook invalidates the
+  // read, so a Stop that hits "no active session" snaps the badge off Live.
   // The reasons the server marks are translated (startStopError.ts); any other
   // message stays verbatim, interpolated into the localized template.
-  const guildIdRef = useRef("");
   const onError = (key: MessageKey) => (err: Error) => {
     toast.error(t(key, { message: sessionActionErrorMessage(err, t) }));
-    void invalidate();
   };
-  const start = useMutation(SessionService.method.startSession, {
-    onSuccess: (_res, req) => {
-      // Remember where this session joined, so the next visit pre-selects it.
-      // Only on success: a channel the Bot could not join is not worth keeping.
-      rememberVoiceChannel(guildIdRef.current, req.voiceChannelId ?? "");
-      void invalidate();
-      void invalidateSessions();
-    },
-    onError: onError("session.couldntStart"),
-  });
-  const stop = useMutation(SessionService.method.stopSession, {
-    onSuccess: () => void invalidate(),
-    onError: onError("session.couldntStop"),
-  });
-  const [confirmingStop, setConfirmingStop] = useState(false);
   const startedMs = active ? tsMs(session?.startedAt) : null;
-  const requestStop = () => {
-    const ranSeconds = startedMs != null ? (Date.now() - startedMs) / 1000 : 0;
-    if (ranSeconds < STOP_CONFIRM_AFTER_S) stop.mutate({});
-    else setConfirmingStop(true);
-  };
-
-  // ---- voice channel ---------------------------------------------------------
-  //
-  // The session joins the picked channel; the last-used channel, else the
-  // stored Default Voice Channel, pre-selects it. retry:false keeps the read
-  // cheap — a precondition (unlinked guild / missing Bot token) fails once and
-  // becomes the pre-flight's Discord row. Fetched while idle: the pick is a
-  // START-time input, and a live session's channel can't change.
-  const channelsQ = useQuery(
-    SessionService.method.listSessionVoiceChannels,
-    {},
-    { retry: false, enabled: !active },
-  );
-  const channels = useMemo(() => channelsQ.data?.channels ?? [], [channelsQ.data]);
-  const defaultChannelId = channelsQ.data?.defaultChannelId ?? "";
-  const channelsUnsupported =
-    channelsQ.error != null && ConnectError.from(channelsQ.error).code === Code.Unimplemented;
-  // The raw server message without the "[failed_precondition]" prefix; null
-  // when there is nothing to surface (loaded fine, or no such RPC).
-  const channelsError =
-    channelsQ.error != null && !channelsUnsupported ? ConnectError.from(channelsQ.error).rawMessage : null;
-  const [pickedChannelId, setPickedChannelId] = useState<string | null>(null);
-  // Selection precedence: what the GM picked on this visit → the channel the
-  // last session was started in (remembered per Discord server in this
-  // browser, lastVoiceChannel.ts) → the Tenant's Default Voice Channel → none.
-  // The guild id keys the memory; it rides the Tenant's provider config read
-  // (shared with Configuration, campaign-invariant). retry:false: without it
-  // the memory is simply skipped.
-  const guildId =
-    useQuery(ProviderService.method.listProviderConfigs, {}, { retry: false }).data?.guildId ?? "";
-  guildIdRef.current = guildId;
-  const lastChannelId = useMemo(() => readLastVoiceChannel(guildId), [guildId]);
-  // A remembered or default id that is no longer among the guild's channels
-  // (deleted in Discord) must not ride a Start invisibly, so each rung only
-  // counts when the list still has it. With nothing known the Select shows its
-  // placeholder and Start waits for a pick — silently joining whichever channel
-  // Discord happens to list first put the Bot in the wrong room.
-  const inList = (id: string | null | undefined) => !!id && channels.some((c) => c.id === id);
-  const selectedChannelId =
-    pickedChannelId ?? (inList(lastChannelId) ? lastChannelId! : inList(defaultChannelId) ? defaultChannelId : "");
-  // Only a LOADED, non-empty list can demand a pick: an empty list still starts
-  // with no channel and lets the server report its precondition.
-  const channelPickNeeded = channels.length > 0 && selectedChannelId === "";
+  const {
+    start,
+    stop,
+    requestStop,
+    confirmingStop,
+    setConfirmingStop,
+    channelsLoading,
+    channels,
+    defaultChannelId,
+    channelsUnsupported,
+    channelsError,
+    setPickedChannelId,
+    selectedChannelId,
+    channelPickNeeded,
+  } = useSessionControls({
+    readsEnabled: true,
+    active,
+    startedMs,
+    onStartError: onError("session.couldntStart"),
+    onStopError: onError("session.couldntStop"),
+  });
 
   const discord = discordCheck(
     {
-      loading: channelsQ.isLoading,
+      loading: channelsLoading,
       error: channelsError,
       unsupported: channelsUnsupported,
       channelCount: channels.length,
@@ -729,7 +674,7 @@ export function Session() {
                     // set up at all — the pre-flight row below says which, and
                     // where to fix it.
                     disabled={
-                      sessionPending || channelsQ.isLoading || channelPickNeeded || discord.tone === "block"
+                      sessionPending || channelsLoading || channelPickNeeded || discord.tone === "block"
                     }
                   >
                     {start.isPending ? t("session.starting") : t("session.startSession")}
