@@ -777,6 +777,10 @@ How Table Actions differ from the Slash Commands:
   Guild. A recap already written in this browser tab is reused, so reading it
   aloud after showing it costs no second AI call. The recap card on the Session
   screen has **Read aloud** and **Post to Discord…** buttons that do the same.
+  Posting needs your own Discord account to be a member of the linked server:
+  the post goes out under the Bot's name, so Glyphoxa checks each time that
+  you still belong there, and refuses if you have left or were removed. The
+  post pings nobody, and a link in it shows no preview.
 - **A `/direct` note is never kept, and what you type for `/say` is never
   logged.** The note goes to the voice loop and nowhere else: no log, no Audit
   Trail row, no Transcript, and the browser's history of typed lines keeps

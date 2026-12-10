@@ -72,7 +72,9 @@ web alike: `SessionService.SetAgentMute`, `SetAllMute`, `SetStandIn`, `Say`,
 answers `Unavailable` (`Say`, `Direct` and `SpeakRecap` mark it with the reason
 `control_pending`): it may still take effect, so nothing retries it. A row that
 carries text (a Say line, a Recap, a GM Directive note) holds it only while the
-control is in flight: the write that settles the row blanks it. Only the
+control is in flight: the write that settles the row blanks it, and the claim
+loop blanks any settled row that still has text (one an earlier release
+settled) at start and every ten minutes. Only the
 Highlight replay has no relay and is refused on a `web` replica
 (`session.ErrSplitMode`).
 
@@ -697,6 +699,11 @@ procedures sit in `internal/rpc/session_actions.go`; all six are State-changing,
 audited and rate-limited, and all six are in the guest gate's GM-only set, the
 dice roll included. What a `Say` speaks and what a `Direct` note reads are never
 logged, never echoed in an error and never part of an Audit Trail row.
+`PostRecap` posts text the browser sends back, under the Bot's name, so it
+checks on every call that the caller's Discord account is a member of the
+linked Guild (`discordguild.CheckMember`; `PermissionDenied`, reason
+`not_guild_member` otherwise), that the channel is a text channel of that
+Guild, and it posts with every mention and every link embed suppressed.
 
 **Tree vs ADR.** `mute`/`muteall`, `recap`, `/say`'s final shape, `/direct`,
 `/where` and `/standin` postdate ADR-0010, and so does the web surface (its

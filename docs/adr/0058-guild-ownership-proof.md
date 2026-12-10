@@ -73,6 +73,22 @@ transfer between tenants is possible without DB surgery.
   forever for marginal gain. The victim's recourse is Discord-side (kick the
   Bot) plus release/rebind, which the proof now protects.
 
+  *Amended 2026-12-10 ([ADR-0070](0070-table-actions.md)): what the accepted
+  TOCTOU permits.* A Tenant whose saver lost Manage Server can still drive the
+  Bot in that guild: start Voice Sessions in its voice channels, share
+  Highlights (an excerpt and clip the server derived) and, since ADR-0070,
+  post text of its own choosing through `SessionService.PostRecap`, as the Bot
+  and unattributed, into any text channel of the guild the Bot may write in.
+  The last one is the widest, so it alone is checked again on every call:
+  the caller's Discord account must be a **member** of the guild at that
+  moment, or the post is refused (`not_guild_member`). That is one REST read
+  per post, not the standing poll rejected above, and it closes the case of a
+  saver who left or was banned. It does not close the case of a saver who was
+  demoted but stayed: a member without Manage Server keeps everything in this
+  list, and the post is not bound by that member's own channel permissions.
+  The recourse is unchanged: Discord-side (kick the Bot, or deny it the
+  channel) plus release/rebind.
+
 ## Considered and rejected
 
 - **Proof via the saver's OAuth access token** (`GET /users/@me/guilds`) — the
