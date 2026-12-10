@@ -25,6 +25,9 @@ export const en = {
   // ── Scene cards ──────────────────────────────────────────────────────────
   "scenes.npcsInAria": "NPCs in {name}",
   "scenes.goneNpc": "Removed NPC",
+  "scenes.activeNow": "Active now",
+  "scenes.switchTo": "Switch to this scene",
+  "scenes.endScene": "End scene",
   "scenes.emptyRoom": "Nobody here: no NPC answers in this scene.",
   "scenes.editAria": "Edit {name}",
   "scenes.deleteAria": "Delete {name}",
@@ -83,6 +86,9 @@ export const de: Record<keyof typeof en, string> = {
 
   "scenes.npcsInAria": "NPCs in {name}",
   "scenes.goneNpc": "Entfernter NPC",
+  "scenes.activeNow": "Gerade aktiv",
+  "scenes.switchTo": "Zu dieser Szene wechseln",
+  "scenes.endScene": "Szene beenden",
   "scenes.emptyRoom": "Niemand da: In dieser Szene antwortet kein NPC.",
   "scenes.editAria": "{name} bearbeiten",
   "scenes.deleteAria": "{name} löschen",

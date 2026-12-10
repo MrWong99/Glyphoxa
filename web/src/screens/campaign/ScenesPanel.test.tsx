@@ -303,6 +303,51 @@ describe("ScenesPanel create", () => {
   });
 });
 
+describe("ScenesPanel with a live session", () => {
+  it("marks the active Scene and switches to another from its card", async () => {
+    const s = mount(store({ live: { sceneId: "s1" } }));
+    const shop = await card("The Shop");
+    await waitFor(() => expect(shop).toHaveAttribute("data-active", "true"));
+    expect(within(shop).getByText("Active now")).toBeInTheDocument();
+    expect(within(shop).queryByRole("button", { name: "Switch to this scene" })).not.toBeInTheDocument();
+
+    const pub = await card("The Pub");
+    fireEvent.click(within(pub).getByRole("button", { name: "Switch to this scene" }));
+    await waitFor(() => expect(pub).toHaveAttribute("data-active", "true"));
+    expect(shop).not.toHaveAttribute("data-active");
+    expect(s.switches).toEqual(["s2"]);
+  });
+
+  it("ends the active Scene from its card", async () => {
+    const s = mount(store({ live: { sceneId: "s1" } }));
+    const shop = await card("The Shop");
+    fireEvent.click(await within(shop).findByRole("button", { name: "End scene" }));
+    await waitFor(() => expect(shop).not.toHaveAttribute("data-active"));
+    expect(s.switches).toEqual([""]);
+  });
+
+  it("offers no switch while no session is live", async () => {
+    mount();
+    const pub = await card("The Pub");
+    await act(async () => {});
+    expect(within(pub).queryByRole("button", { name: "Switch to this scene" })).not.toBeInTheDocument();
+  });
+
+  it("says when a switch was refused", async () => {
+    const errSpy = vi.spyOn(toast, "error");
+    mount(
+      store({
+        live: { sceneId: "" },
+        failSetScene: new ConnectError("not confirmed", Code.Unavailable, { "Glyphoxa-Error-Reason": "control_pending" }),
+      }),
+    );
+    const pub = await card("The Pub");
+    fireEvent.click(await within(pub).findByRole("button", { name: "Switch to this scene" }));
+    await waitFor(() => expect(errSpy).toHaveBeenCalledWith("The scene switch was not confirmed yet. It may still take effect."));
+    errSpy.mockRestore();
+  });
+});
+
 describe("ScenesPanel edit and delete", () => {
   it("edits a Scene's name, note and line-up", async () => {
     const s = mount();

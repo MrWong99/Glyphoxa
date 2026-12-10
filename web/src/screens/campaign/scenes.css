@@ -98,6 +98,17 @@
   gap: 2px;
 }
 
+/* The live switch sits at the foot of the card, under the line-up. */
+.gx-scenes .gx-scenes__live {
+  display: flex;
+  margin-top: auto;
+  padding-top: var(--spacing-xs);
+}
+.gx-scenes .gx-scenes__live [aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .gx-scenes .gx-scenes__empty {
   margin: 0;
   font-size: var(--body-sm);

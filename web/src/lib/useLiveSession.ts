@@ -4,6 +4,7 @@ import { timestampMs } from "@bufbuild/protobuf/wkt";
 
 import {
   SessionService,
+  type ActiveScene,
   type PartyMarker,
   type VoiceSession,
 } from "@gen/glyphoxa/management/v1/management_pb";
@@ -71,6 +72,10 @@ export type LiveSession = {
   mutedAgentIds: readonly string[];
   /** The Characters an AI Stand-in speaks for in the live session (ADR-0066); empty unless `live`. */
   standinCharacterIds: readonly string[];
+  /** The Scene the live session is switched to (ADR-0072); undefined unless `live` with a Scene. */
+  activeScene: ActiveScene | undefined;
+  /** The Character NPCs the active Scene leaves out; empty unless `live` with a Scene. */
+  offSceneAgentIds: readonly string[];
 };
 
 const NO_IDS: readonly string[] = [];
@@ -101,6 +106,8 @@ export function useLiveSession(): LiveSession {
     partyMarker,
     mutedAgentIds: (live && data?.mutedAgentIds) || NO_IDS,
     standinCharacterIds: (live && data?.standinCharacterIds) || NO_IDS,
+    activeScene: live ? data?.activeScene : undefined,
+    offSceneAgentIds: (live && data?.offSceneAgentIds) || NO_IDS,
   };
 }
 
