@@ -78,7 +78,8 @@ webSearch:
   # GLYPHOXA_WEB_SEARCH_BACKEND: "" or "auto" (on wherever an Anthropic key
   # resolves), "anthropic" (the same backend, named), or "off" (no Butler
   # searches the web on this deployment, whatever its Tool Grant says). The
-  # render fails on any other value. Empty emits no env var.
+  # render fails on any other value. Empty emits no env var. `off` works quoted
+  # or not: YAML reads an unquoted off as false, and the chart renders "off".
   #
   # The release that introduced this grants web search to every Butler in its
   # migration. Set "off" BEFORE that upgrade to keep the feature dark.

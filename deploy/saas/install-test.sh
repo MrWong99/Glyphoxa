@@ -138,6 +138,18 @@ if command -v helm >/dev/null 2>&1; then
   # binary's default (auto) applies; only an operator's choice reaches the env.
   grep -q 'GLYPHOXA_WEB_SEARCH_BACKEND' "$workdir/render.yaml" \
     && fail "the default render sets GLYPHOXA_WEB_SEARCH_BACKEND although no backend was named"
+  # The kill switch written the natural YAML way. An unquoted `off` is the
+  # boolean false to Helm's parser; it must still reach both pods as "off" and
+  # not vanish as "unset", which would leave web search on.
+  printf 'webSearch:\n  backend: off\n' >"$workdir/websearch-off.yaml"
+  helm template gx-selftest "$CHART" --values "$d/values.yaml" --values "$workdir/websearch-off.yaml" \
+    --set-string image.tag=v9.9.9-selftest >"$workdir/render-ws-off.yaml" \
+    || fail "the chart does not render with an unquoted webSearch.backend: off"
+  ws_pods="$(grep -c 'kind: Deployment' "$workdir/render-ws-off.yaml")"
+  [ "$ws_pods" -ge 1 ] || fail "the webSearch.backend: off render has no Deployment"
+  [ "$(grep -A1 'name: GLYPHOXA_WEB_SEARCH_BACKEND' "$workdir/render-ws-off.yaml" | grep -c 'value: "off"')" -eq "$ws_pods" ] \
+    || fail "an unquoted webSearch.backend: off does not reach every pod as GLYPHOXA_WEB_SEARCH_BACKEND=off"
+  pass "an unquoted webSearch.backend: off switches web search off in every pod"
   dllm="$workdir/llm-default"; mkdir -p "$dllm"
   run_dry "$dllm" GX_ANTHROPIC_API_KEY=selftest-not-a-real-key \
     GX_LLM_DEFAULT_PROVIDER=anthropic GX_LLM_DEFAULT_MODEL=claude-haiku-4-5 >/dev/null 2>&1 \

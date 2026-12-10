@@ -765,6 +765,38 @@ tests:
       - failedTemplate:
           errorPattern: "webSearch.backend"
 
+  - it: reads an unquoted off as the kill switch, not as unset
+    # YAML turns `backend: off` (and `no`, `false`) into the boolean false. That
+    # must render "off": read as unset it would emit no env var and leave web
+    # search ON for an operator who switched it off.
+    set:
+      webSearch:
+        backend: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_WEB_SEARCH_BACKEND
+            value: "off"
+
+  - it: refuses a boolean true as a web search backend
+    # An unquoted `on` or `yes` is the boolean true, which names no backend.
+    set:
+      webSearch:
+        backend: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "webSearch.backend true"
+
+  - it: refuses a number as a web search backend
+    # 0 is empty to `default`; it must not pass for "unset" either.
+    set:
+      webSearch:
+        backend: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "webSearch.backend"
+
   - it: renders without a webSearch block at all
     # A release upgraded with --reuse-values from before ADR-0071 has no
     # webSearch key; that must render, with no env var.
