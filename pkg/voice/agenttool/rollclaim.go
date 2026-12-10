@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/MrWong99/Glyphoxa/pkg/tool"
 )
 
 // diceHardeningInstructions hold the instruction appended to the system prompt
@@ -159,6 +161,60 @@ func claimedRollValues(text, userText string) []int {
 		}
 	}
 	return vals
+}
+
+// anyNumberWord matches a spelled-out number word in any context: the loose
+// extraction for web-sourced text ([webSourcedNumbers]), where "eight plus your
+// Strength modifier" must vouch for a relayed "8".
+var anyNumberWord = regexp.MustCompile(`(?i)\b(` + enNumberWord + `|` + deNumberWord + `)\b`)
+
+// webSourcedNumbers returns every number the turn's executed web_search results
+// hold (ADR-0071): digit runs and spelled-out number words in the QUOTED web
+// lines of each result ([tool.WebSearchQuotedText]). Die notation is stripped
+// first, as in [rollClaimConsistent], so a page saying "roll a d20" never
+// vouches for a narrated 20. The frame line is not read: it echoes the query,
+// which is the model's own text, and a notice quotes nothing, so a search that
+// returned no web text vouches for no number.
+func webSourcedNumbers(webResults []string) map[int]bool {
+	if len(webResults) == 0 {
+		return nil
+	}
+	sourced := map[int]bool{}
+	for _, r := range webResults {
+		quoted := diceNotation.ReplaceAllString(tool.WebSearchQuotedText(r), " ")
+		for _, m := range integerToken.FindAllString(quoted, -1) {
+			if n, err := strconv.Atoi(m); err == nil {
+				sourced[n] = true
+			}
+		}
+		for _, m := range anyNumberWord.FindAllString(quoted, -1) {
+			if v, ok := numberWordValues[strings.Join(strings.Fields(strings.ToLower(m)), " ")]; ok {
+				sourced[v] = true
+			}
+		}
+	}
+	return sourced
+}
+
+// claimsInventedRoll is the invented-roll guard's question on a turn where no
+// dice roll executed: does text narrate a die result ([claimedRollValues]) that
+// nothing this turn can account for?
+//
+// A number the turn's web search returned is accounted for (ADR-0071). A rules
+// lookup about a roll arms both gates ("look up how death saving throws work"),
+// and its answer names numbers ("you succeed on a 10 or higher"): relaying one
+// is the feature working, not the model rolling in its head. Only the numbers
+// the web result itself holds are excused; any other claimed value on the same
+// turn is still an invented roll. webResults is empty on every turn that did
+// not search, and the guard is then exactly [claimsRollResult].
+func claimsInventedRoll(text, userText string, webResults []string) bool {
+	sourced := webSourcedNumbers(webResults)
+	for _, v := range claimedRollValues(text, userText) {
+		if !sourced[v] {
+			return true
+		}
+	}
+	return false
 }
 
 // integerToken matches any run of digits — the loose extraction for the dice

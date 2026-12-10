@@ -14,16 +14,21 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 )
 
-// countingSearcher is a tool.WebSearcher that counts its calls.
+// countingSearcher is a tool.WebSearcher that counts its calls. A non-nil
+// result replaces the default grappling answer.
 type countingSearcher struct {
 	mu      sync.Mutex
 	queries []string
+	result  *tool.WebSearchResult
 }
 
 func (s *countingSearcher) SearchWeb(_ context.Context, query string) (tool.WebSearchResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.queries = append(s.queries, query)
+	if s.result != nil {
+		return *s.result, nil
+	}
 	return tool.WebSearchResult{
 		Answer:  "Grappling is part of the Unarmed Strike.",
 		Sources: []tool.WebSearchSource{{Title: "Grapple 5e", URL: "https://arcaneeye.com/x"}},
@@ -238,4 +243,178 @@ func TestEngine_NoWebSearchGrantIsByteIdentical(t *testing.T) {
 			t.Errorf("%q: an ungranted web_search ran", utterance)
 		}
 	}
+}
+
+// TestEngine_SearchedAnswerSurvivesTheDiceGuard pins the turn on which BOTH
+// gates arm (ADR-0071): a rules lookup about a roll ("look up how death saving
+// throws work"). The searched answer names numbers, and the invented-roll guard
+// counts a bare 1..100 integer as a narrated die. A number the web result itself
+// holds is not an invented roll: the reply must reach the table unchanged, with
+// no forced-dice regeneration throwing away a search the table waited and paid
+// for.
+func TestEngine_SearchedAnswerSurvivesTheDiceGuard(t *testing.T) {
+	for _, tc := range []struct {
+		name, lang, utterance, answer, reply string
+	}{
+		{
+			"death saving throws", "en",
+			"GM: Glyphoxa, look up how death saving throws work.",
+			"You succeed on a 10 or higher. Three successes make you stable.",
+			"Per dndbeyond.com, you succeed on a 10 or higher, and three successes make you stable.",
+		},
+		{
+			"concentration DC", "en",
+			"GM: Glyphoxa, look up the DC for a concentration saving throw.",
+			"The DC is 10 or half the damage taken, whichever is higher.",
+			"Per dndbeyond.com, the DC is 10 or half the damage taken.",
+		},
+		{
+			// The page spells the number, the Butler says the digit.
+			"spelled on the page, digit in the reply", "en",
+			"GM: search what you roll for grappling.",
+			"The target makes a saving throw against eight plus your Strength modifier.",
+			"Per dndbeyond.com, the save DC is 8 plus your Strength modifier.",
+		},
+		{
+			"german", "de",
+			"SL: Glyphoxa, schlag nach, wie Initiative funktioniert.",
+			"Jeder würfelt einen W20 und addiert seinen Geschicklichkeitsmodifikator; bei Gleichstand ab 15 entscheidet die SL.",
+			"Laut dndbeyond.com würfelt jeder einen W20 plus Geschicklichkeit; ab 15 entscheidet bei Gleichstand die SL.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &countingSearcher{result: &tool.WebSearchResult{
+				Answer:  tc.answer,
+				Sources: []tool.WebSearchSource{{Title: "Rules", URL: "https://www.dndbeyond.com/x"}},
+			}}
+			prov := &scriptedProvider{steps: []step{
+				{calls: []llm.ToolCall{{ID: "t1", Name: "web_search", Input: json.RawMessage(`{"query":"rules question"}`)}}, stop: "tool_use"},
+				{text: tc.reply, stop: "end_turn"},
+				// Only reached if the guard regenerates: the forced dice round.
+				{calls: []llm.ToolCall{{ID: "t2", Name: "dice", Input: json.RawMessage(`{"count":1,"sides":20}`)}}, stop: "tool_use"},
+				{text: "You rolled it.", stop: "end_turn"},
+			}}
+			eng := agenttool.NewEngine(prov, butlerGrants(t, src, true), "butler", "m", 256, 0, agenttool.WithLanguage(tc.lang))
+			var streamed strings.Builder
+			got, err := eng.GenerateStream(context.Background(), []llm.Message{
+				{Role: llm.RoleSystem, Text: "You are Glyphoxa."},
+				{Role: llm.RoleUser, Text: tc.utterance},
+			}, func(d string) error { streamed.WriteString(d); return nil })
+			if err != nil {
+				t.Fatalf("GenerateStream: %v", err)
+			}
+			if strings.TrimSpace(got) != tc.reply {
+				t.Errorf("reply = %q, want the searched answer %q", got, tc.reply)
+			}
+			if strings.TrimSpace(streamed.String()) != tc.reply {
+				t.Errorf("spoken = %q, want the searched answer", streamed.String())
+			}
+			reqs := prov.requests()
+			if len(reqs) != 2 {
+				t.Fatalf("provider requests = %d, want 2 (search round, answer round): the guard regenerated", len(reqs))
+			}
+			// Both gates did arm: this is the turn the guard runs on.
+			if names := toolNames(reqs[0]); !reflect.DeepEqual(names, []string{"dice", "recap", "web_search"}) {
+				t.Fatalf("declared tools = %v, want dice, recap and web_search", names)
+			}
+			if src.count() != 1 {
+				t.Errorf("searches = %d, want 1", src.count())
+			}
+		})
+	}
+}
+
+// TestEngine_DiceGuardStillCatchesAnInventedRollAfterASearch pins the other
+// side: a search does not switch the invented-roll guard off. Only numbers the
+// web result holds are excused; a roll the model made up on a turn that also
+// searched is still regenerated with the dice Tool forced.
+func TestEngine_DiceGuardStillCatchesAnInventedRollAfterASearch(t *testing.T) {
+	forcedDice := func(t *testing.T, reqs []llm.Request) {
+		t.Helper()
+		if len(reqs) != 4 {
+			t.Fatalf("provider requests = %d, want 4 (search, invented answer, forced dice, narration)", len(reqs))
+		}
+		if tc := reqs[2].ToolChoice; tc.Mode != llm.ToolChoiceTool || tc.Tool != "dice" {
+			t.Errorf("regeneration tool choice = %+v, want dice forced", tc)
+		}
+		// A retry about a die never searches (and bills) again.
+		if names := toolNames(reqs[2]); !reflect.DeepEqual(names, []string{"dice", "recap"}) {
+			t.Errorf("regeneration declared %v, want [dice recap]", names)
+		}
+	}
+	// The seeded dice Tool's d20 result, so the regenerated narration can name it.
+	rolled := func(t *testing.T) string {
+		t.Helper()
+		out, err := tool.NewDiceWithRand(rand.New(rand.NewPCG(1, 2))).Execute(context.Background(), json.RawMessage(`{"count":1,"sides":20}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	t.Run("a number the web result does not hold", func(t *testing.T) {
+		src := &countingSearcher{result: &tool.WebSearchResult{
+			Answer:  "Fall damage is 1d6 for every 10 feet fallen.",
+			Sources: []tool.WebSearchSource{{Title: "Falling", URL: "https://www.dndbeyond.com/x"}},
+		}}
+		prov := &scriptedProvider{steps: []step{
+			{calls: []llm.ToolCall{{ID: "t1", Name: "web_search", Input: json.RawMessage(`{"query":"fall damage rules"}`)}}, stop: "tool_use"},
+			{text: "Fall damage is 1d6 for every 10 feet. You rolled a 4.", stop: "end_turn"},
+			{calls: []llm.ToolCall{{ID: "t2", Name: "dice", Input: json.RawMessage(`{"count":1,"sides":20}`)}}, stop: "tool_use"},
+			{text: "The dice say: " + rolled(t), stop: "end_turn"},
+		}}
+		eng := agenttool.NewEngine(prov, butlerGrants(t, src, true), "butler", "m", 256, 0)
+		got, err := eng.Generate(context.Background(), []llm.Message{
+			{Role: llm.RoleUser, Text: "GM: look up fall damage and roll a d20."},
+		})
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		forcedDice(t, prov.requests())
+		if strings.Contains(got, "rolled a 4") {
+			t.Errorf("the invented roll was spoken: %q", got)
+		}
+		if src.count() != 1 {
+			t.Errorf("searches = %d, want 1", src.count())
+		}
+	})
+
+	t.Run("a number the model put into its own query", func(t *testing.T) {
+		// The query is echoed in the result's frame line. It is the model's own
+		// text, not the web's, so it excuses nothing.
+		src := &countingSearcher{result: &tool.WebSearchResult{
+			Answer:  "Initiative is a Dexterity check.",
+			Sources: []tool.WebSearchSource{{Title: "Initiative", URL: "https://www.dndbeyond.com/x"}},
+		}}
+		prov := &scriptedProvider{steps: []step{
+			{calls: []llm.ToolCall{{ID: "t1", Name: "web_search", Input: json.RawMessage(`{"query":"initiative roll 17"}`)}}, stop: "tool_use"},
+			{text: "Initiative is a Dexterity check. You got a 17.", stop: "end_turn"},
+			{calls: []llm.ToolCall{{ID: "t2", Name: "dice", Input: json.RawMessage(`{"count":1,"sides":20}`)}}, stop: "tool_use"},
+			{text: "The dice say: " + rolled(t), stop: "end_turn"},
+		}}
+		eng := agenttool.NewEngine(prov, butlerGrants(t, src, true), "butler", "m", 256, 0)
+		if _, err := eng.Generate(context.Background(), []llm.Message{
+			{Role: llm.RoleUser, Text: "GM: look up how initiative works."},
+		}); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		forcedDice(t, prov.requests())
+	})
+
+	t.Run("a search that came back with a notice excuses nothing", func(t *testing.T) {
+		src := &countingSearcher{result: &tool.WebSearchResult{Notice: "I've reached the web search limit for this session, after 30 searches."}}
+		prov := &scriptedProvider{steps: []step{
+			{calls: []llm.ToolCall{{ID: "t1", Name: "web_search", Input: json.RawMessage(`{"query":"initiative rules"}`)}}, stop: "tool_use"},
+			{text: "I could not search, but your initiative is 30.", stop: "end_turn"},
+			{calls: []llm.ToolCall{{ID: "t2", Name: "dice", Input: json.RawMessage(`{"count":1,"sides":20}`)}}, stop: "tool_use"},
+			{text: "The dice say: " + rolled(t), stop: "end_turn"},
+		}}
+		eng := agenttool.NewEngine(prov, butlerGrants(t, src, true), "butler", "m", 256, 0)
+		if _, err := eng.Generate(context.Background(), []llm.Message{
+			{Role: llm.RoleUser, Text: "GM: look up how initiative works."},
+		}); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		forcedDice(t, prov.requests())
+	})
 }

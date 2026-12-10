@@ -930,8 +930,13 @@ func (e *Engine) generate(ctx context.Context, messages []llm.Message, onText fu
 	// rather than speak the invented number (ADR-0030: a discarded draft must not
 	// surface). The armed user utterance rides along so a quantity the user asked
 	// a roll of ("wie viel Gold") is not waved through as a unit noun (#690).
+	//
+	// A number this turn's web search returned is not an invented roll
+	// (ADR-0071, [claimsInventedRoll]): on a turn where the lookup gate armed too
+	// and the search ran, relaying "the DC is 10" must not discard the answer the
+	// table waited and paid for in favour of a die nobody asked to roll.
 	userText := stripSpeakerPrefix(latestUserText(messages))
-	if len(called.resultsFor(diceToolName)) == 0 && claimsRollResult(text, userText) {
+	if len(called.resultsFor(diceToolName)) == 0 && claimsInventedRoll(text, userText, called.resultsFor(tool.WebSearchName)) {
 		e.rec.MalformedToolGen(e.provName, observe.MalformedRollClaim)
 		slog.Warn("agenttool: dice armed but model narrated an unrolled result; regenerating with forced dice tool",
 			"provider", string(e.provName), "dice_requested", called.has(diceToolName))
