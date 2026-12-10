@@ -87,7 +87,7 @@ func TestIntentControlSetScene_RelaysToWorker(t *testing.T) {
 	}
 	scenes := &fakeScenes{scenes: map[uuid.UUID]storage.Scene{}}
 	var campaignID uuid.UUID
-	for _, i := range store.fakeIntentStore.intents {
+	for _, i := range store.intents {
 		campaignID = i.CampaignID
 	}
 	pub := storage.Scene{ID: uuid.New(), CampaignID: campaignID, Name: "Pub", AgentIDs: []uuid.UUID{bart}}
