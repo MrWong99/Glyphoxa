@@ -427,6 +427,60 @@ The sum reads only what has reached the ledger (a live session flushes every
 Your own Tenants count against it when they run on a platform-key Plan (see
 §9, step 2).
 
+### The Butler's web search (ADR-0071)
+
+Every Butler can search the web when its Game Master asks it to ("Glyphoxa,
+look up how grappling works"). The search is Anthropic's server-side web
+search, called once per request on `claude-haiku-5-5`. It has **no key of its
+own**:
+
+- A Tenant on the Platform Keys searches on your `anthropicApiKey`
+  (`ANTHROPIC_API_KEY`), **whatever LLM its sessions speak with**. A deployment
+  whose default LLM is Groq needs the Anthropic key set too, or no
+  platform-key Butler is offered web search.
+- A Tenant with its own Anthropic LLM key searches on that key, on its own
+  bill.
+- A Tenant with its own Groq or Gemini key and no Platform Keys is not offered
+  web search.
+
+**What it costs you** on the platform key: \$0.01 per search (Anthropic's fee)
+plus the sub-request's Haiku tokens, typically \$0.01–\$0.02, since each
+search reads 5k–20k input tokens. Bounds per Tenant: one search per Butler
+reply, 4 per minute, **30 per Voice Session**, plus the session's spend cap
+and the monthly allowance like any other LLM call. Thirty searches are about
+\$0.60 to \$0.90 against a trial allowance.
+
+**How it reads in the ledger and in `billing report`:** as two `llm` /
+`anthropic` rows per day. The model `web_search` carries the number of
+searches in `llm_output_tokens` (input is 0) and \$0.01 per unit; the Haiku
+tokens are added to the `claude-haiku-5-5` row.
+
+```sql
+SELECT tenant_id, SUM(llm_output_tokens) AS searches, SUM(estimated_usd) AS fee_usd
+  FROM usage_ledger
+ WHERE component = 'llm' AND provider = 'anthropic' AND model = 'web_search'
+   AND day >= '2026-12-01' AND day < '2027-01-01'
+ GROUP BY 1 ORDER BY 2 DESC;
+```
+
+`/metrics` counts every search by outcome:
+`glyphoxa_voice_provider_calls_total{stage="web_search"}`. The query text is
+never logged; one log line per search carries its length, duration and
+outcome.
+
+**Before you rely on it**, check in the Anthropic Console that web search is
+enabled for the organisation behind the key (it is by default; an admin can
+disable it or restrict domains). With it disabled every search fails with a
+400 and the Butler says web search is not switched on for the account. The
+searches share the key's Haiku input-token rate limit with every platform-key
+voice turn on Haiku.
+
+**Switching it off.** Per Campaign: the Game Master unticks **Web search** in
+the Butler's editor. For the whole deployment: `webSearch.backend: "off"`
+(`GLYPHOXA_WEB_SEARCH_BACKEND=off`), applied as in §9 *Applying a values-only
+change*. The release that introduced web search grants it to every Butler in
+migration `00067`; set `off` **before** that upgrade if it must stay dark.
+
 ## 3. Cost: the Usage Ledger
 
 Every Voice Session started from the web tier accumulates its metered usage

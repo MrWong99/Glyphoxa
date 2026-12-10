@@ -68,7 +68,10 @@ unfinished Impressum is meant to be impossible to miss.
    (Discord, ElevenLabs, Groq, Anthropic, Google Gemini, OpenAI-compatible
    endpoints) plus whatever `edgeProvider` you declared — cross-check against
    your configured providers, and remember an "OpenAI-compatible endpoint" is
-   whatever vendor you point it at.
+   whatever vendor you point it at. §5 also carries a bullet for the **Butler's
+   web search** (ADR-0071), which sends search queries to Anthropic even when
+   your LLM is another provider's: remove it only if you run with
+   `webSearch.backend: "off"` (`GLYPHOXA_WEB_SEARCH_BACKEND=off`).
 3. Rebuild the SPA (`npm run build` in `web/`, or rebuild the container image —
    the pages are compiled into the bundle) and deploy.
 4. Verify before you publish DNS. Ask the identity itself, from `web/`:
@@ -124,6 +127,10 @@ the text has to change with them:
 - **The Rollover Tape** — consent model, 120 s window, 7-day candidate purge
   (ADR-0051) — §4.
 - **Providers** (ADR-0004) — §5. Adding a provider means adding a subprocessor.
+- **The Butler's web search** (ADR-0071) — §5. No new vendor (Anthropic is
+  listed), but its own purpose and data flow: the search query goes to
+  Anthropic, which runs the search through its own search providers. A second
+  Search Backend would be a new recipient to name here.
 - **Retention** — §7.
 
 `web/src/screens/legal/legal.test.tsx` pins the topics the Datenschutzerklärung

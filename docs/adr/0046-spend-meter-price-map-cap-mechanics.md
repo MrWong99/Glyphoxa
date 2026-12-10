@@ -84,3 +84,11 @@ unchanged.
 ## Relationship to other ADRs
 
 ADR-0004 (amendment is the spec this implements), ADR-0045 (usage capture points), ADR-0043 (close seam + end_reason prefixes), ADR-0032 (no session labels), ADR-0020/0014/0039 (event + SSE + screen surface).
+
+## Amendment (2026-12-10, ADR-0071 Butler web search)
+
+The web search fee is a **unit fee outside the model price map**. `spend.unitFeePrices` holds `{anthropic, "web_search"}` at $0.01 per unit; `llmCostUSD` consults it first and multiplies by the unit count carried in the output-token column. It is deliberately not a row in `llmPrices`: `LLMPriced` must stay false for `web_search`, or every surface that asks "is this a priced model on the platform key" would accept it as a storable model.
+
+The sub-request's Haiku tokens are priced by the ordinary `claude-haiku-5-5` row. Both count against the session spend cap, and the web search asks the session's gate before it runs; a capped session gets a spoken notice instead of a search. Mid-session enforcement is the session meter only; a Tenant with no cap and no allowance has no meter, and for it the per-session search limit (30) is the bound.
+
+One accepted imprecision: the Prometheus token counter has no model label, so each search also adds 1 to the `anthropic` output-token series.
