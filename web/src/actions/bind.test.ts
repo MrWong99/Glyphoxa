@@ -10,6 +10,7 @@ import {
   MUTE_NPC,
   NONE_MAP,
   OLD_BART,
+  PUB,
   SALTMARSH,
   SESSION_OLD,
   TAVERN,
@@ -331,6 +332,15 @@ describe("the other shapes", () => {
     expect(ready("/where The Undercity at:The Wicker Goat")).toMatchObject({ mapId: "m-under", pinId: "p-inn" });
     expect(problem("/where Saltmarsh Pier")).toBe("No pin called “Pier” on this map.");
     expect(incomplete("/where ").missing.name).toBe("map");
+  });
+
+  // ADR-0072: like /where, `none` ends the Scene; a Scene called none is quoted.
+  it("/scene switches to a Scene by name, and ends it with none", () => {
+    expect(ready("/scene The Pub")).toEqual({ action: "scene", sceneId: PUB.id, name: "The Pub" });
+    expect(ready("/scene the pub")).toMatchObject({ sceneId: PUB.id });
+    expect(ready("/scene none")).toEqual({ action: "scene", sceneId: "", name: "" });
+    expect(problem("/scene The Moon")).toBe("No scene called “The Moon”.");
+    expect(incomplete("/scene ").missing.name).toBe("scene");
   });
 
   it("/standin switches on, and off with the flag", () => {

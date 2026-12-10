@@ -48,6 +48,7 @@ const ENTITY_KINDS: ReadonlySet<ArgKind> = new Set<ArgKind>([
   "campaign",
   "map",
   "pin",
+  "scene",
   "voiceChannel",
   "textChannel",
   "session",
@@ -64,6 +65,7 @@ const NO_MATCH: Record<EntityKind, MessageKey> = {
   campaign: "actions.noMatchCampaign",
   map: "actions.noMatchMap",
   pin: "actions.noMatchPin",
+  scene: "actions.noMatchScene",
   voiceChannel: "actions.noMatchVoiceChannel",
   textChannel: "actions.noMatchTextChannel",
   session: "actions.noMatchSession",
@@ -76,6 +78,7 @@ const AMBIGUOUS: Record<EntityKind, MessageKey> = {
   campaign: "actions.ambiguousCampaign",
   map: "actions.ambiguousMap",
   pin: "actions.ambiguousPin",
+  scene: "actions.ambiguousScene",
   voiceChannel: "actions.ambiguousVoiceChannel",
   textChannel: "actions.ambiguousTextChannel",
   session: "actions.ambiguousSession",
@@ -89,6 +92,7 @@ export const KIND_PLURAL: Record<EntityKind, MessageKey> = {
   campaign: "actions.kindCampaigns",
   map: "actions.kindMaps",
   pin: "actions.kindPins",
+  scene: "actions.kindScenes",
   voiceChannel: "actions.kindVoiceChannels",
   textChannel: "actions.kindTextChannels",
   session: "actions.kindSessions",
@@ -539,6 +543,11 @@ function build(def: ActionDef, values: Record<string, Value>, t: TFunc): Invocat
       }
       const map = entity("map")!;
       return { action: "where", mapId: map.id, mapName: map.label, pinId: pin?.id ?? "", pinLabel: pin?.label ?? "" };
+    }
+    case "scene": {
+      if (keyword("scene") === "none") return { action: "scene", sceneId: "", name: "" };
+      const scene = entity("scene")!;
+      return { action: "scene", sceneId: scene.id, name: scene.label };
     }
     case "standin": {
       const character = entity("character")!;

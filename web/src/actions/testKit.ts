@@ -32,6 +32,9 @@ export const UNDERCITY: Entity = { id: "m-under", label: "The Undercity", hint: 
 export const NONE_MAP: Entity = { id: "m-none", label: "none" };
 export const DOCKS: Entity = { id: "p-docks", label: "Docks" };
 
+export const PUB: Entity = { id: "sc-pub", label: "The Pub" };
+export const SHOP: Entity = { id: "sc-shop", label: "The Shop", hint: "Active now" };
+
 export const MIRA: Entity = { id: "c-mira", label: "Mira" };
 export const THORN: Entity = { id: "c-thorn", label: "Thorn", blocked: "No consent" };
 
@@ -52,6 +55,7 @@ export const WORLD: Lookup = {
   voiceChannel: ready(TAVERN, { id: "v-war", label: "War-Room" }),
   textChannel: ready(GENERAL, { id: "t-recaps", label: "#recaps", aliases: ["recaps"] }),
   session: ready(SESSION_OLD),
+  scene: ready(PUB, SHOP),
 };
 
 const GM = { guest: false, manage: true } as const;

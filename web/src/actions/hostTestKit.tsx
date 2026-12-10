@@ -41,6 +41,10 @@ import {
   type Agent,
   type Character,
   type VoiceSession,
+  ActiveSceneSchema,
+  ListScenesResponseSchema,
+  SceneSchema,
+  SetSceneResponseSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
@@ -106,6 +110,12 @@ export const SESSION_NEW = ended("vs-new", "2025-08-10T19:30:00Z", 7);
 /** Finished, but nobody said anything: nothing to recap. */
 export const SESSION_EMPTY = ended("vs-empty", "2025-08-17T19:30:00Z", 0);
 
+/** The campaign's Scenes (ADR-0072): Bart alone in the pub, nobody in the cellar. */
+export const HOST_SCENES = [
+  { id: "sc-pub", name: "The Pub", note: "", agentIds: ["a-bart"] },
+  { id: "sc-cellar", name: "The Cellar", note: "", agentIds: [] as string[] },
+];
+
 export type HostOpts = {
   /** A Voice Session runs in this campaign. */
   live?: boolean;
@@ -115,6 +125,8 @@ export type HostOpts = {
   liveElsewhere?: boolean;
   muted?: string[];
   standins?: string[];
+  /** The Scene GetSession says the live session is in (ADR-0072); none by default. */
+  sceneId?: string;
   /** Where GetSession says the party is (as after a reload: no SetPartyMarker was made). */
   partyMarker?: { mapId: string; mapName: string; pinId?: string; pinLabel?: string };
   /** The campaign's agents; by default the Butler, Bart, Zoë and the voiceless Whisper. */
@@ -174,6 +186,16 @@ export function mountHost(opts: HostOpts = {}): Harness {
     live: opts.live ?? false,
     muted: opts.muted ?? [],
     standins: opts.standins ?? [],
+    sceneId: opts.sceneId ?? "",
+  };
+  // The campaign's Scenes (ADR-0072) and the session's Scene as the server holds it.
+  const sceneOf = () => {
+    const s = HOST_SCENES.find((x) => x.id === state.sceneId);
+    return s ? create(ActiveSceneSchema, { id: s.id, name: s.name, agentIds: s.agentIds }) : undefined;
+  };
+  const offSceneOf = () => {
+    const s = sceneOf();
+    return s ? [BART.id, ZOE.id, WHISPER.id].filter((id) => !s.agentIds.includes(id)) : [];
   };
   const running = create(VoiceSessionSchema, {
     id: "vs-live",
@@ -202,7 +224,14 @@ export function mountHost(opts: HostOpts = {}): Harness {
             mutedAgentIds: state.muted,
             standinCharacterIds: state.standins,
             partyMarker: opts.partyMarker ? create(PartyMarkerSchema, opts.partyMarker) : undefined,
+            activeScene: state.live ? sceneOf() : undefined,
+            offSceneAgentIds: state.live ? offSceneOf() : [],
           });
+        },
+        setScene: async (req) => {
+          await on("setScene", { sceneId: req.sceneId });
+          state.sceneId = req.sceneId;
+          return create(SetSceneResponseSchema, { activeScene: sceneOf(), offSceneAgentIds: offSceneOf() });
         },
         rollDice: async (req) => {
           await on("rollDice", { expression: req.expression });
@@ -337,6 +366,10 @@ export function mountHost(opts: HostOpts = {}): Harness {
         listCharacters: async () => {
           await on("listCharacters", {});
           return create(ListCharactersResponseSchema, { characters: opts.characters ?? [KIRA, THORN] });
+        },
+        listScenes: async () => {
+          await on("listScenes", {});
+          return create(ListScenesResponseSchema, { scenes: HOST_SCENES.map((s) => create(SceneSchema, s)) });
         },
         listMaps: async () => {
           await on("listMaps", {});

@@ -14,6 +14,7 @@ export type ActionId =
   | "say"
   | "direct"
   | "where"
+  | "scene"
   | "standin"
   | "use"
   | "start"
@@ -34,6 +35,7 @@ export type ArgKind =
   | "campaign"
   | "map"
   | "pin"
+  | "scene"
   | "voiceChannel"
   | "textChannel"
   | "session"
@@ -42,7 +44,16 @@ export type ArgKind =
 /** The argument kinds whose value is picked from a list the server holds. */
 export type EntityKind = Extract<
   ArgKind,
-  "puppet" | "muteTarget" | "character" | "campaign" | "map" | "pin" | "voiceChannel" | "textChannel" | "session"
+  | "puppet"
+  | "muteTarget"
+  | "character"
+  | "campaign"
+  | "map"
+  | "pin"
+  | "scene"
+  | "voiceChannel"
+  | "textChannel"
+  | "session"
 >;
 
 export type ArgSpec = {
@@ -139,6 +150,8 @@ export type Invocation =
   | { action: "direct"; agentId: string; name: string; note: string; turns: number }
   /** mapId "" = nowhere. */
   | { action: "where"; mapId: string; mapName: string; pinId: string; pinLabel: string }
+  /** sceneId "" = no Scene: every NPC is present again (ADR-0072). */
+  | { action: "scene"; sceneId: string; name: string }
   | { action: "standin"; characterId: string; name: string; active: boolean }
   | { action: "use"; campaignId: string; name: string }
   /** channelId "" = the Session screen's precedence. */
