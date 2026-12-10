@@ -77,6 +77,13 @@ func RunFromDB(ctx context.Context, cfg Config, pool *pgxpool.Pool, cipher *cryp
 		return err
 	}
 
+	// Narrow the hydrated grants to what each Agent may be offered (ADR-0071):
+	// Butler-only Tools off every other Agent, and web_search off everyone when
+	// no Search Backend resolves for this Tenant. Asked once per session start,
+	// like keys and grants; a change applies on the next Voice Session.
+	webSearchOffered := cfg.WebSearchAvailable != nil && cfg.WebSearchAvailable(ctx, campaign.TenantID)
+	npcs = scopeGrants(npcs, webSearchOffered)
+
 	cfg.npcs = npcs
 	cfg.keys = keys
 	// The EFFECTIVE LLM config (Agent-bound, else the tenant's 'llm' row, else

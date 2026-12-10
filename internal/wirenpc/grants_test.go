@@ -66,3 +66,87 @@ func TestGrantsFromRows_PreservesConfig(t *testing.T) {
 		t.Errorf("scoped Config = %q, want %q", got, cfg)
 	}
 }
+
+// The scopeGrants tests pin the hard half of the Butler-only rule (ADR-0071):
+// whatever rows sit in tool_agent_grant, a session's Roster only ever carries
+// the grants its Agents may be offered.
+
+func grantNames(spec npcSpec) []string {
+	names := make([]string, 0, len(spec.grants))
+	for _, g := range spec.grants {
+		names = append(names, g.ToolName)
+	}
+	return names
+}
+
+func webSearchRoster() []npcSpec {
+	return []npcSpec{
+		{agentID: "bart", name: "Bart", role: "character", grants: []tool.Grant{
+			{ToolName: "dice"}, {ToolName: tool.WebSearchName}, {ToolName: "kg_query", Config: json.RawMessage(`{"scope":"own_node"}`)},
+		}},
+		{agentID: "flo", name: "Flo", grants: []tool.Grant{{ToolName: tool.WebSearchName}}}, // role "" = character
+		{agentID: "butler", name: "Glyphoxa", role: "butler", grants: []tool.Grant{
+			{ToolName: "dice"}, {ToolName: "recap"}, {ToolName: tool.WebSearchName},
+		}},
+	}
+}
+
+// TestScopeGrants_StripsButlerOnlyFromCharacter: a stale web_search row on a
+// Character NPC (and on an Agent with no role, which is a Character) never
+// reaches its GrantSet, backend or no backend; its other grants are untouched.
+func TestScopeGrants_StripsButlerOnlyFromCharacter(t *testing.T) {
+	for _, offered := range []bool{true, false} {
+		got := scopeGrants(webSearchRoster(), offered)
+		if names := grantNames(got[0]); len(names) != 2 || names[0] != "dice" || names[1] != "kg_query" {
+			t.Errorf("offered=%v: Character grants = %v, want [dice kg_query]", offered, names)
+		}
+		if string(got[0].grants[1].Config.(json.RawMessage)) != `{"scope":"own_node"}` {
+			t.Errorf("offered=%v: a kept grant lost its config", offered)
+		}
+		if names := grantNames(got[1]); len(names) != 0 {
+			t.Errorf("offered=%v: role-less Agent grants = %v, want none", offered, names)
+		}
+	}
+
+	// The stripped grant is not declarable: this is what makes the guard hard.
+	reg := tool.BuiltinRegistry(tool.Deps{})
+	spec := scopeGrants(webSearchRoster(), true)[0]
+	for _, d := range tool.NewGrantSet(reg, spec.grants...).Declarations() {
+		if d.Name == tool.WebSearchName {
+			t.Error("web_search is still declared to a Character NPC")
+		}
+	}
+}
+
+// TestScopeGrants_StripsWebSearchWhenNotOffered: with no Search Backend for the
+// Tenant the Butler's grant is dropped too, so the model is never shown a Tool
+// that could only answer "isn't set up".
+func TestScopeGrants_StripsWebSearchWhenNotOffered(t *testing.T) {
+	got := scopeGrants(webSearchRoster(), false)
+	if names := grantNames(got[2]); len(names) != 2 || names[0] != "dice" || names[1] != "recap" {
+		t.Errorf("Butler grants = %v, want [dice recap]", names)
+	}
+}
+
+// TestScopeGrants_KeepsButlerGrantWhenOffered: the Butler keeps web_search when
+// a backend resolves, and the function never touches its input.
+func TestScopeGrants_KeepsButlerGrantWhenOffered(t *testing.T) {
+	in := webSearchRoster()
+	got := scopeGrants(in, true)
+	if names := grantNames(got[2]); len(names) != 3 || names[2] != tool.WebSearchName {
+		t.Errorf("Butler grants = %v, want web_search kept", names)
+	}
+	if got[2].role != "butler" || got[2].agentID != "butler" || got[0].name != "Bart" {
+		t.Error("scopeGrants changed something other than grants")
+	}
+	// Pure: the caller's specs still hold every original grant.
+	if len(in[0].grants) != 3 || len(in[1].grants) != 1 || len(in[2].grants) != 3 {
+		t.Errorf("scopeGrants modified its input: %v %v %v", grantNames(in[0]), grantNames(in[1]), grantNames(in[2]))
+	}
+	if again := scopeGrants(in, false); len(grantNames(again[2])) != 2 || len(in[2].grants) != 3 {
+		t.Error("a second narrowing must not see or cause changes in the input")
+	}
+	if empty := scopeGrants(nil, true); len(empty) != 0 {
+		t.Errorf("scopeGrants(nil) = %v", empty)
+	}
+}

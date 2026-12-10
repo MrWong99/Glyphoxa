@@ -63,11 +63,12 @@ func (s *toolGrants) ListToolGrants(
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireAgentInCampaign(ctx, c.ID, agentID); err != nil {
+	agent, err := s.requireAgentInCampaign(ctx, c.ID, agentID)
+	if err != nil {
 		return nil, err
 	}
 
-	grants, err := s.toolGrantsFor(ctx, agentID)
+	grants, err := s.toolGrantsFor(ctx, agent)
 	if err != nil {
 		s.active.logger().Error("ListToolGrants: read grants failed", "agent_id", agentID, "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
@@ -81,6 +82,11 @@ func (s *toolGrants) ListToolGrants(
 // registered and any config is valid JSON, then reads the resulting state back so
 // the response is the persisted truth. An unparsable agent_id, an unknown Tool, or
 // invalid config is CodeInvalidArgument.
+//
+// Granting a Butler-only Tool ([tool.IsButlerOnly], ADR-0071) to any Agent that
+// is not the Butler is CodeFailedPrecondition. REVOKING one stays allowed on
+// every Agent, so a stale row (written by hand, or imported by an older build)
+// can always be cleared.
 func (s *toolGrants) UpdateToolGrant(
 	ctx context.Context,
 	req *connect.Request[managementv1.UpdateToolGrantRequest],
@@ -106,11 +112,19 @@ func (s *toolGrants) UpdateToolGrant(
 	if err != nil {
 		return nil, err
 	}
-	if err := s.requireAgentInCampaign(ctx, c.ID, agentID); err != nil {
+	agent, err := s.requireAgentInCampaign(ctx, c.ID, agentID)
+	if err != nil {
 		return nil, err
 	}
+	hidden := butlerOnlyHidden(registered.Name(), agent)
 
 	if m.GetGranted() {
+		// The Butler-only rule (ADR-0071). This is the polite refusal; the hard
+		// guarantee is the session's own grant narrowing, which drops such a row
+		// even if one exists.
+		if hidden {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("this tool is available to the Butler only"))
+		}
 		var config json.RawMessage
 		if raw := m.GetConfig(); raw != "" {
 			if !json.Valid([]byte(raw)) {
@@ -134,8 +148,18 @@ func (s *toolGrants) UpdateToolGrant(
 		}
 	}
 
+	// A revoked Butler-only Tool on a non-Butler is not in that Agent's catalog,
+	// so there is no entry to read back: answer with the state the revoke left.
+	if hidden {
+		return connect.NewResponse(&managementv1.UpdateToolGrantResponse{Grant: &managementv1.ToolGrant{
+			ToolName:      registered.Name(),
+			Description:   registered.Description(),
+			SupportsScope: registered.SupportsScope(),
+		}}), nil
+	}
+
 	// Read the state back so the client renders persisted truth (jsonb reformats).
-	grants, err := s.toolGrantsFor(ctx, agentID)
+	grants, err := s.toolGrantsFor(ctx, agent)
 	if err != nil {
 		s.active.logger().Error("UpdateToolGrant: read-back failed", "agent_id", agentID, "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
@@ -145,40 +169,54 @@ func (s *toolGrants) UpdateToolGrant(
 			return connect.NewResponse(&managementv1.UpdateToolGrantResponse{Grant: g}), nil
 		}
 	}
-	// The Tool is registered, so toolGrantsFor always emits an entry for it.
+	// The Tool is registered and not hidden from this Agent, so toolGrantsFor
+	// always emits an entry for it.
 	s.active.logger().Error("UpdateToolGrant: toggled tool missing from catalog", "tool", registered.Name())
 	return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 }
 
-// requireAgentInCampaign requires an Agent both to exist AND belong to
+// butlerOnlyHidden reports whether a Tool is off-limits to an Agent under the
+// Butler-only rule (ADR-0071): the Tool is Butler-only and the Agent is not the
+// Butler. Such a Tool is neither listed for nor grantable to that Agent.
+func butlerOnlyHidden(toolName string, a storage.Agent) bool {
+	return tool.IsButlerOnly(toolName) && a.Role != storage.AgentRoleButler
+}
+
+// requireAgentInCampaign returns an Agent, requiring it both to exist AND belong to
 // campaignID, else CodeNotFound (a missing Agent maps the same way, issue #215).
 // Agents never move between Campaigns (campaign_id is immutable), so the
 // read-then-compare is race-free — it verifies ownership before a Tool Grant read
 // or mutation keyed on agent_id alone can reach another campaign's Agent. Any
 // other lookup failure is CodeInternal. Shared by ListToolGrants (#356) and
 // UpdateToolGrant (#342).
-func (s *toolGrants) requireAgentInCampaign(ctx context.Context, campaignID, agentID uuid.UUID) error {
+func (s *toolGrants) requireAgentInCampaign(ctx context.Context, campaignID, agentID uuid.UUID) (storage.Agent, error) {
 	a, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return connect.NewError(connect.CodeNotFound, errors.New("agent not found"))
+			return storage.Agent{}, connect.NewError(connect.CodeNotFound, errors.New("agent not found"))
 		}
 		s.active.logger().Error("tool grant: agent lookup failed", "agent_id", agentID, "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return storage.Agent{}, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
 	if a.CampaignID != campaignID {
 		// The Agent is in another Campaign — invisible to this operator's session.
-		return connect.NewError(connect.CodeNotFound, errors.New("agent not found"))
+		return storage.Agent{}, connect.NewError(connect.CodeNotFound, errors.New("agent not found"))
 	}
-	return nil
+	return a, nil
 }
 
 // toolGrantsFor joins the built-in Tool catalog with an Agent's persisted grant
-// rows into the wire list: one entry per registered Tool (Name order), each
-// carrying its description, the Agent's granted bit + scope config, and whether
-// the Tool supports a scope. It is the shared body of both grant handlers.
-func (s *toolGrants) toolGrantsFor(ctx context.Context, agentID uuid.UUID) ([]*managementv1.ToolGrant, error) {
-	rows, err := s.store.ListToolGrants(ctx, agentID)
+// rows into the wire list: one entry per registered Tool the Agent may hold
+// (Name order), each carrying its description, the Agent's granted bit + scope
+// config, and whether the Tool supports a scope. It is the shared body of both
+// grant handlers.
+//
+// The catalog is mode-independent but ROLE-filtered (ADR-0071): a Butler-only
+// Tool is omitted for every Agent that is not the Butler, granted row or not,
+// so the web editor lists exactly the toggles that can take effect and needs no
+// role logic of its own.
+func (s *toolGrants) toolGrantsFor(ctx context.Context, agent storage.Agent) ([]*managementv1.ToolGrant, error) {
+	rows, err := s.store.ListToolGrants(ctx, agent.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +228,9 @@ func (s *toolGrants) toolGrantsFor(ctx context.Context, agentID uuid.UUID) ([]*m
 	tools := s.tools.Tools()
 	out := make([]*managementv1.ToolGrant, 0, len(tools))
 	for _, t := range tools {
+		if butlerOnlyHidden(t.Name(), agent) {
+			continue
+		}
 		entry := &managementv1.ToolGrant{
 			ToolName:      t.Name(),
 			Description:   t.Description(),
