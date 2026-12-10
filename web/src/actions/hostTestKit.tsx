@@ -28,12 +28,14 @@ import {
   PostRecapResponseSchema,
   ProviderService,
   RollDiceResponseSchema,
+  SearchTranscriptLinesResponseSchema,
   SessionService,
   SetAgentMuteResponseSchema,
   SetAllMuteResponseSchema,
   SetPartyMarkerResponseSchema,
   SetStandInResponseSchema,
   TextChannelSchema,
+  TranscriptLineMatchSchema,
   VoiceChannelSchema,
   VoiceSessionSchema,
   type Character,
@@ -118,6 +120,8 @@ export type HostOpts = {
   defaultChannelId?: string;
   textChannels?: { id: string; name: string }[];
   lastShareChannelId?: string;
+  /** The lines SearchTranscriptLines finds, whatever is asked for. */
+  lineHits?: { sessionId: string; lineId: string; who: string; kind: string; text: string }[];
   /** What RollDice answers; by default every die shows 3. */
   roll?: (expression: string) => { count: number; sides: number; rolls: number[]; total: number };
   /** Makes the named RPC fail. */
@@ -273,6 +277,12 @@ export function mountHost(opts: HostOpts = {}): Harness {
               ]
             ).map((c) => create(TextChannelSchema, c)),
             lastShareChannelId: opts.lastShareChannelId ?? "",
+          });
+        },
+        searchTranscriptLines: async (req) => {
+          await on("searchTranscriptLines", { query: req.query });
+          return create(SearchTranscriptLinesResponseSchema, {
+            lines: (opts.lineHits ?? []).map((hit) => create(TranscriptLineMatchSchema, hit)),
           });
         },
         listSessionVoiceChannels: async () => {
