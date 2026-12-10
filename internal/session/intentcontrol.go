@@ -88,7 +88,14 @@ type IntentControl struct {
 	store IntentControlStore
 	log   *slog.Logger
 	cfg   IntentControlConfig
+	// scenes names a relayed Scene switch's result (ADR-0072); nil reports the
+	// Scene by id and off-scene ids only.
+	scenes SceneStore
 }
+
+// SetScenes wires the Scene read SetScene names its result with. Called once
+// at boot, before the control serves.
+func (c *IntentControl) SetScenes(s SceneStore) { c.scenes = s }
 
 // NewIntentControl builds the web tier's split-mode session control over the
 // claim-plane store. A non-positive config duration takes its default.
@@ -429,6 +436,49 @@ func (c *IntentControl) SetStandIn(ctx context.Context, tenantID uuid.UUID, char
 	return c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
 		Kind: storage.VoiceControlStandIn, AgentID: characterID, Muted: active,
 	})
+}
+
+// SetScene relays a Scene switch to the hosting worker (ADR-0072): the row
+// carries the Scene id in AgentID ('' ends the Scene) and comes back with the
+// off-scene ids. The worker holds the snapshot; this side names the result
+// from the Scene as stored now, which can differ from the snapshot only if the
+// Scene was edited in the same instant. A worker that predates the verb fails
+// it as an unknown control kind.
+func (c *IntentControl) SetScene(ctx context.Context, tenantID uuid.UUID, sceneID string) (SceneState, error) {
+	off, err := c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
+		Kind: storage.VoiceControlScene, AgentID: sceneID,
+	})
+	if err != nil {
+		return SceneState{}, err
+	}
+	if sceneID == "" {
+		return SceneState{}, nil
+	}
+	st := SceneState{Active: &ActiveScene{ID: sceneID, Members: []SceneMember{}}, OffAgentIDs: off}
+	if c.scenes == nil {
+		return st, nil
+	}
+	id, perr := uuid.Parse(sceneID)
+	live, lerr := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	if perr != nil || lerr != nil {
+		return st, nil
+	}
+	sc, err := c.scenes.GetScene(ctx, live.CampaignID, id)
+	if err != nil {
+		c.log.Warn("intent control: name the relayed scene", "scene", sceneID, "err", err)
+		return st, nil
+	}
+	st.Active.Name, st.Active.Note = sc.Name, sc.Note
+	offSet := make(map[string]struct{}, len(off))
+	for _, o := range off {
+		offSet[o] = struct{}{}
+	}
+	for _, a := range sc.AgentIDs {
+		if _, gone := offSet[a.String()]; !gone {
+			st.Active.Members = append(st.Active.Members, SceneMember{ID: a.String()})
+		}
+	}
+	return st, nil
 }
 
 // relayControl runs one control through the claim plane: find the Tenant's LIVE

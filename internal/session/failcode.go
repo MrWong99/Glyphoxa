@@ -67,6 +67,8 @@ var controlFailCodes = []struct {
 	{"standin_no_entry", ErrStandInNoEntry},
 	{"standin_name_collision", ErrStandInNameCollision},
 	{"standin_notice_failed", ErrStandInNoticeFailed},
+	// The Scene switch (ADR-0072).
+	{"scene_not_found", ErrSceneNotFound},
 }
 
 // EncodeControlFailure renders a Manager live-control refusal for

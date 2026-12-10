@@ -56,6 +56,11 @@ const (
 	// ADR-0066): AgentID carries the CHARACTER id, Muted the requested state
 	// (true = active), and ResultIDs the resulting active Character id set.
 	VoiceControlStandIn VoiceSessionControlKind = "standin"
+	// VoiceControlScene switches the live session's Scene (Manager.SetScene,
+	// ADR-0072): AgentID carries the SCENE id ('' ends the Scene), and
+	// ResultIDs the resulting off-scene Agent ids. The hosting worker loads the
+	// Scene itself. The kind column is free text, so no migration.
+	VoiceControlScene VoiceSessionControlKind = "scene"
 )
 
 // VoiceSessionControlStatus is a control row's lifecycle state.

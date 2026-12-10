@@ -511,6 +511,11 @@ func (l *ClaimLoop) executeControl(ctx context.Context, tenantID uuid.UUID, c st
 		// budget covers the checks and the notice; the writes after the notice run
 		// detached from it (ADR-0066).
 		return l.mgr.SetStandIn(execCtx, tenantID, c.AgentID, c.Muted)
+	case storage.VoiceControlScene:
+		// AgentID carries the Scene id ('' ends the Scene); the worker loads the
+		// Scene itself and returns the off-scene ids (ADR-0072).
+		st, err := l.mgr.SetScene(execCtx, tenantID, c.AgentID)
+		return st.OffAgentIDs, err
 	default:
 		// A future verb this binary does not know: fail it honestly rather than
 		// leave it pending forever (the requester surfaces the message verbatim).
