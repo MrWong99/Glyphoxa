@@ -56,6 +56,40 @@ func TestNeedsLookup(t *testing.T) {
 		{"en cup", "en", "Look at the cup on the table.", false},
 		{"en website word alone", "en", "The spider spins a web.", false},
 
+		// --- English: recall of what happened in the CAMPAIGN is not a lookup. A
+		// cue word governed by "did we", "was the party", "our" tells of the past
+		// at the table; the campaign Tools answer it. Arming here would let a
+		// kg_query miss send an NPC's name to the Search Backend.
+		{"en did we find out", "en", "Glyphoxa, what did we find out about Lady Veyra last session?", false},
+		{"en did the party find out", "en", "Did the party find out who killed the Duke?", false},
+		{"en have we found out", "en", "Have we ever found out who she works for?", false},
+		{"en we find out", "en", "When do we find out who killed the Duke?", false},
+		{"en our research", "en", "What did our research in the library turn up?", false},
+		{"en their research", "en", "Where did their research lead?", false},
+		{"en was the party searching", "en", "Who was the party searching for in Saltmarsh?", false},
+		{"en were we searching", "en", "What were we searching for in the crypt?", false},
+		{"en did we search", "en", "Did we search the crypt already?", false},
+		{"en we searched", "en", "We searched the whole crypt, what did we find?", false},
+		{"en the rogue searches", "en", "The rogue searches the room, what does she see?", false},
+		{"en we researched", "en", "What have we researched so far?", false},
+		{"en look up in the transcript", "en", "Look up Lady Veyra in the transcript.", false},
+		{"en look up in our notes", "en", "Look up what the Duke said in our notes.", false},
+		{"en look it up in the wiki", "en", "Can you look it up in the wiki?", false},
+		{"en find out from the transcript", "en", "Find out from the transcript what the Duke promised.", false},
+		{"en check in our notes", "en", "Check in our notes who owns the tavern.", false},
+		// ...but the same words as an ask TO the Butler still arm.
+		{"en can you find out", "en", "Can you find out how much a warhorse costs?", true},
+		{"en we need to find out", "en", "We need to find out how grappling works, please.", true},
+		{"en searching as an ask", "en", "Would you mind searching for the fall damage rules?", true},
+		{"en try researching", "en", "Try researching how a trebuchet is loaded.", true},
+		{"en wikipedia is not the wiki", "en", "Look it up in Wikipedia.", true},
+		{"en recall then a real ask", "en", "We searched the crypt. Now look up the trap rules.", true},
+		// Asking what the rules say is asking to consult them.
+		{"en what do the rules say", "en", "Glyphoxa, what do the rules say about grappling?", true},
+		{"en check the players handbook", "en", "Check the Player's Handbook for the exhaustion table.", true},
+		{"en check the phb", "en", "Check the PHB on that.", true},
+		{"en house rules are the campaign's", "en", "What do the house rules say about crits?", false},
+
 		// --- German: an explicit ask. ---
 		{"de nachschlagen", "de", "Glyphoxa, kannst du nachschlagen, wie Ringen funktioniert?", true},
 		{"de schlag nach", "de", "Schlag das bitte mal nach.", true},
@@ -77,6 +111,34 @@ func TestNeedsLookup(t *testing.T) {
 		{"de herausfinden", "de", "Kannst du das herausfinden?", true},
 		{"de online", "de", "Schau online nach den Regeln.", true},
 		{"de region tag", "de-DE", "Schlag das bitte nach.", true},
+
+		{"de schau nach den regeln", "de", "Glyphoxa, schau nach den Regeln für Ringen.", true},
+		{"de guck im regelwerk nach", "de", "Guck mal im Regelwerk nach.", true},
+		{"de durchsuche das netz", "de", "Glyphoxa, durchsuche das Netz nach den Ringen-Regeln.", true},
+		{"de pruef in den regeln", "de", "Glyphoxa, prüf das mal in den Regeln.", true},
+		{"de was sagen die regeln", "de", "Glyphoxa, was sagen die Regeln zum Ringen?", true},
+		{"de was steht im regelwerk", "de", "Was steht im Regelwerk zu Erschöpfung?", true},
+		{"de kannst du suchen", "de", "Kannst du bitte nach den Sturzschaden-Regeln suchen?", true},
+		{"de in der wikipedia", "de", "Such in der Wikipedia nach Trebuchets.", true},
+		// An English ask in a German campaign: the English cues are a fallback
+		// for every other table language.
+		{"de campaign, english look up", "de", "Glyphoxa, look that up please.", true},
+		{"de campaign, english search", "de", "Search for the grappling rules.", true},
+		{"de campaign, english recall stays out", "de", "What did we find out about Lady Veyra?", false},
+
+		// --- German: recall of what happened in the CAMPAIGN is not a lookup. ---
+		{"de wen sucht die stadtwache", "de", "Wen sucht die Stadtwache?", false},
+		{"de haben wir gesucht", "de", "Wonach haben wir in der Gruft gesucht?", false},
+		{"de wir suchen", "de", "Was suchen wir eigentlich in der Gruft?", false},
+		{"de die suche nach", "de", "Wie lief die Suche nach dem Herzog?", false},
+		{"de schlag im transkript nach", "de", "Schlag das im Transkript nach.", false},
+		{"de schau im wiki nach", "de", "Schau im Wiki nach, wer Lady Veyra ist.", false},
+		{"de im transkript nachschlagen", "de", "Kannst du im Transkript nachschlagen, was der Herzog sagte?", false},
+		{"de in den notizen nachsehen", "de", "Bitte in unseren Notizen nachsehen, wem die Taverne gehört.", false},
+		{"de haben wir nachgelesen", "de", "Was haben wir nachgelesen über den Herzog?", false},
+		{"de die nachlese", "de", "Die Nachlese der letzten Sitzung bitte.", false},
+		{"de hausregeln", "de", "Was sagen die Hausregeln zu kritischen Treffern?", false},
+		{"de das netz der spinne", "de", "Die Spinne zieht das Netz enger.", false},
 
 		// --- German: plain Butler questions — must NOT arm the search. ---
 		{"de wer ist", "de", "Glyphoxa, wer ist Lady Veyra?", false},
