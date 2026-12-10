@@ -38,6 +38,7 @@ import {
   TranscriptLineMatchSchema,
   VoiceChannelSchema,
   VoiceSessionSchema,
+  type Agent,
   type Character,
   type VoiceSession,
 } from "@gen/glyphoxa/management/v1/management_pb";
@@ -114,6 +115,8 @@ export type HostOpts = {
   liveElsewhere?: boolean;
   muted?: string[];
   standins?: string[];
+  /** The campaign's agents; by default the Butler, Bart, Zoë and the voiceless Whisper. */
+  roster?: readonly Agent[];
   characters?: Character[];
   sessions?: VoiceSession[];
   voiceChannels?: { id: string; name: string }[];
@@ -128,6 +131,12 @@ export type HostOpts = {
   fail?: Partial<Record<string, ConnectError>>;
   /** Holds the named RPC until the promise resolves. */
   hold?: Partial<Record<string, Promise<void>>>;
+  /**
+   * The answer of the named RPCs never arrives: the server handles the call,
+   * and the page gets what a browser makes of a dropped connection (fetch's
+   * TypeError).
+   */
+  lost?: string[];
   initial?: Partial<ScreenLocation>;
   /** Rendered inside the host, beside the probe. */
   children?: ReactNode;
@@ -319,7 +328,7 @@ export function mountHost(opts: HostOpts = {}): Harness {
           await on("getCampaignRoster", {});
           return create(GetCampaignRosterResponseSchema, {
             campaign: create(CampaignSchema, { id: "c1", name: "Citadel" }),
-            roster: [BUTLER, BART, ZOE, WHISPER],
+            roster: [...(opts.roster ?? [BUTLER, BART, ZOE, WHISPER])],
           });
         },
         listCharacters: async () => {
@@ -348,9 +357,11 @@ export function mountHost(opts: HostOpts = {}): Harness {
     {
       transport: {
         interceptors: [
-          (next) => (req) => {
+          (next) => async (req) => {
             wire.push(req.method.name);
-            return next(req);
+            const res = await next(req);
+            if (opts.lost?.includes(req.method.localName)) throw new TypeError("Failed to fetch");
+            return res;
           },
         ],
       },

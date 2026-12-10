@@ -3,6 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import type { PartyMarker } from "@gen/glyphoxa/management/v1/management_pb";
 import type { MessageKey, TFunc } from "@/i18n";
 import { apiErrorMessage, errorReason, isNotFound } from "@/lib/connectError";
+import { isUnreachableError } from "@/lib/connectionStatus";
 import { standInError } from "@/screens/session/standIn";
 import { REASON_KEYS } from "@/screens/session/startStopError";
 import type { ActionId, Invocation, Outcome, RollEntry } from "./types";
@@ -112,6 +113,7 @@ const REASONS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   ["dice_out_of_range", "actions.errDiceRange"],
   ["butler_voiceless", "actions.errButlerVoiceless"],
   ["channel_not_linked", "actions.errChannelNotLinked"],
+  ["not_guild_member", "actions.errNotGuildMember"],
   ["discord_post_failed", "actions.errPostFailed"],
   ["discord_post_partial", "actions.errPostPartial"],
 ]);
@@ -128,6 +130,12 @@ const TARGETED: ReadonlySet<ActionId> = new Set<ActionId>(["say", "direct", "mut
  * in the live session (a recap read aloud): like Say and Direct, a call nobody
  * answered may still take effect, so it is reported as unconfirmed and no
  * retry is offered — a second try could say it twice.
+ *
+ * "Nobody answered" is not one code: the server's own Unavailable (the control
+ * relay gave up waiting), a deadline, and everything the browser makes of a
+ * connection that dropped or a tunnel that answered in the server's place —
+ * Unknown around fetch's TypeError, Unknown with a bare HTTP 520
+ * (isUnreachableError). An error the server itself worded stays a refusal.
  */
 export function errorOutcome(
   err: unknown,
@@ -140,6 +148,8 @@ export function errorOutcome(
   const code = ConnectError.from(err).code;
   const refused = (message: string): Outcome => ({ kind: "refused", message });
   const unconfirmed: Outcome = { kind: "unconfirmed", message: t("actions.unconfirmed") };
+  const unanswered =
+    reason === "" && (code === Code.Unavailable || code === Code.DeadlineExceeded || isUnreachableError(err));
 
   if (reason === "control_pending") return unconfirmed;
   if (reason === "agent_voiceless") return refused(t("actions.errVoiceless", { name }));
@@ -150,14 +160,14 @@ export function errorOutcome(
   if (shared) return refused(t(shared));
 
   if (action === "standin") {
-    // standInError knows the Stand-in refusals; its unmarked Unavailable is the
-    // "not confirmed" case.
+    // standInError knows the Stand-in refusals; a switch nobody answered is
+    // the Voice panel's own "not confirmed" case.
     if (reason === "" && isNotFound(err)) return refused(t("actions.errTargetGone", { name }));
-    const message = standInError(err, name, t);
-    return reason === "" && code === Code.Unavailable ? { kind: "unconfirmed", message } : refused(message);
+    if (unanswered) return { kind: "unconfirmed", message: t("session.standinErrUnconfirmed") };
+    return refused(standInError(err, name, t));
   }
 
-  if (code === Code.Unavailable && (action === "say" || action === "direct" || opts.voice)) return unconfirmed;
+  if (unanswered && (action === "say" || action === "direct" || opts.voice)) return unconfirmed;
   if (isNotFound(err)) {
     if (TARGETED.has(action)) return refused(t("actions.errTargetGone", { name }));
     if (action === "where") return refused(t("actions.errPlaceGone"));

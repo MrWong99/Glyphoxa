@@ -258,6 +258,15 @@ describe("say", () => {
     expect(h.of("say")).toHaveLength(1);
   });
 
+  it("a Say whose answer was lost on the way is unconfirmed too: Bart may have spoken", async () => {
+    // What a dropped connection looks like in a browser: the server handled
+    // the call, fetch rejected. Not a failure to retry.
+    const h = await liveHost({ lost: ["say"] });
+    const { outcome } = await run(h, say());
+    expect(outcome).toEqual({ kind: "unconfirmed", message: "That is not confirmed yet. It may still take effect." });
+    expect(h.of("say")).toEqual([{ agentId: BART.id, text: "Hello there" }]);
+  });
+
   it("says when the session is already over", async () => {
     const h = await liveHost({ fail: { say: reason("no_active_session") } });
     expect((await run(h, say())).outcome).toEqual({ kind: "refused", message: "No Voice Session is running." });

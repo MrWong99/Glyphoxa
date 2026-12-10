@@ -64,6 +64,7 @@ describe("errorOutcome", () => {
       "refused",
       "session.errDiscordNotConfigured",
     ],
+    ["PostRecap", Code.PermissionDenied, "not_guild_member", "recap", "", "refused", "actions.errNotGuildMember"],
     ["PostRecap", Code.Unavailable, "discord_post_failed", "recap", "", "refused", "actions.errPostFailed"],
     ["PostRecap", Code.Unavailable, "discord_post_partial", "recap", "", "refused", "actions.errPostPartial"],
   ] as const;
@@ -120,6 +121,49 @@ describe("errorOutcome", () => {
       kind: "unconfirmed",
       message: tEn("session.standinErrUnconfirmed"),
     });
+  });
+
+  // "Nobody answered" is not one code. A dropped connection reaches the page
+  // as Unknown wrapping fetch's TypeError, a tunnel's error page as Unknown
+  // with a bare HTTP status, a deadline as DeadlineExceeded — and in every one
+  // of them the NPC may have spoken already.
+  it("a spoken call that got no answer at all is unconfirmed, whatever the code", () => {
+    const unanswered = [
+      ConnectError.from(new TypeError("Failed to fetch")),
+      ConnectError.from(new TypeError("NetworkError when attempting to fetch resource.")),
+      new ConnectError("HTTP 520", Code.Unknown),
+      new ConnectError("HTTP 502", Code.Unavailable),
+      new ConnectError("the deadline passed", Code.DeadlineExceeded),
+    ];
+    for (const lost of unanswered) {
+      const label = `${Code[lost.code]} ${lost.rawMessage}`;
+      const unconfirmed = { kind: "unconfirmed", message: tEn("actions.unconfirmed") };
+      expect(errorOutcome(lost, "say", "Bart", tEn), label).toEqual(unconfirmed);
+      expect(errorOutcome(lost, "direct", "Bart", tEn), label).toEqual(unconfirmed);
+      expect(errorOutcome(lost, "recap", "", tEn, { voice: true }), label).toEqual(unconfirmed);
+      // Nothing spoken, nothing to say twice: an ordinary failure.
+      expect(errorOutcome(lost, "mute", "Bart", tEn).kind, label).toBe("refused");
+      expect(errorOutcome(lost, "recap", "", tEn).kind, label).toBe("refused");
+    }
+    // A Stand-in that was switched while the line dropped is the same case.
+    expect(errorOutcome(ConnectError.from(new TypeError("Failed to fetch")), "standin", "Kira", tEn)).toEqual({
+      kind: "unconfirmed",
+      message: tEn("session.standinErrUnconfirmed"),
+    });
+  });
+
+  it("an error the server itself answered with stays a refusal", () => {
+    const answered = (code: Code) => new ConnectError("boom", code, { "Content-Type": "application/json" });
+    for (const code of [Code.Unknown, Code.Internal, Code.InvalidArgument]) {
+      expect(errorOutcome(answered(code), "say", "Bart", tEn), Code[code]).toEqual({
+        kind: "refused",
+        message: "Couldn't say that: boom",
+      });
+    }
+    // A bug in the page is not an outage either.
+    expect(errorOutcome(new TypeError("x is not a function"), "say", "Bart", tEn).kind).toBe("refused");
+    // The server's own Unavailable keeps meaning "not confirmed" (the control relay).
+    expect(errorOutcome(answered(Code.Unavailable), "say", "Bart", tEn).kind).toBe("unconfirmed");
   });
 
   it("speaks German", () => {
