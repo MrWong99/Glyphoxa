@@ -173,6 +173,28 @@ type standinFrame struct {
 	Reason      string `json:"reason"`
 }
 
+// sceneFrame is the payload of a "scene" SSE frame (ADR-0072): the Scene the
+// live session is switched to ("" scene_id when it ended), the Character NPCs
+// present and the ones off scene. The web codes against exactly these keys;
+// the lists are always arrays, never null.
+type sceneFrame struct {
+	SceneID          string   `json:"scene_id"`
+	Name             string   `json:"name"`
+	AgentIDs         []string `json:"agent_ids"`
+	OffSceneAgentIDs []string `json:"off_scene_agent_ids"`
+}
+
+func newSceneFrame(ev voiceevent.SceneChanged) sceneFrame {
+	f := sceneFrame{SceneID: ev.SceneID, Name: ev.Name, AgentIDs: ev.AgentIDs, OffSceneAgentIDs: ev.OffAgentIDs}
+	if f.AgentIDs == nil {
+		f.AgentIDs = []string{}
+	}
+	if f.OffSceneAgentIDs == nil {
+		f.OffSceneAgentIDs = []string{}
+	}
+	return f
+}
+
 // spendcapFrame is the payload of a "spendcap" SSE frame (#130): the session's
 // estimated spend crossed a cap, so the Session screen renders the spend-cap-reached
 // state without a reload. Deliberately minimal (which cap) — the authoritative
@@ -684,6 +706,12 @@ func (r *Relay) fold(e voiceevent.Event) {
 		r.emit(st, sid, Frame{Event: "standin", Data: mustJSON(standinFrame{
 			CharacterID: ev.CharacterID, Name: ev.Name, Active: ev.Active, Reason: ev.Reason,
 		})})
+	case voiceevent.SceneChanged:
+		// The GM switched the Scene or ended it (ADR-0072): forward a "scene" frame
+		// so the Session screen's switcher and off-scene markers follow live. It
+		// rides the ring for Last-Event-ID replay with NO transcript-line change; a
+		// reload reads the scene layer from GetSession.
+		r.emit(st, sid, Frame{Event: "scene", Data: mustJSON(newSceneFrame(ev))})
 	case voiceevent.SpendCapReached:
 		// The session's estimated spend crossed a cap (#130): forward a "spendcap"
 		// frame so the Session screen shows the spend-cap-reached state live. It rides

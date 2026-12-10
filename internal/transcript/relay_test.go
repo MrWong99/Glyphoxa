@@ -235,6 +235,54 @@ func TestProjection_MuteFrame(t *testing.T) {
 	}
 }
 
+// TestProjection_SceneFrame pins the Scene relay (ADR-0072): a SceneChanged
+// projects a "scene" frame with exactly the keys scene_id, name, agent_ids and
+// off_scene_agent_ids, the lists always arrays (never null), and no
+// transcript line.
+func TestProjection_SceneFrame(t *testing.T) {
+	bus, r, _, id := liveRelay(t)
+
+	bus.Publish(voiceevent.SceneChanged{At: at(1), SceneID: "s1", Name: "The pub",
+		AgentIDs: []string{"bart"}, OffAgentIDs: []string{"greta", "oz"}})
+	bus.Publish(voiceevent.SceneChanged{At: at(2)}) // ended, nil slices
+
+	var scenes []map[string]json.RawMessage
+	for _, f := range r.Frames(id, 0) {
+		if f.Event != "scene" {
+			continue
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(f.Data, &m); err != nil {
+			t.Fatalf("scene frame payload: %v", err)
+		}
+		scenes = append(scenes, m)
+	}
+	if len(scenes) != 2 {
+		t.Fatalf("scene frames = %d, want 2", len(scenes))
+	}
+	want := `{"agent_ids":["bart"],"name":"The pub","off_scene_agent_ids":["greta","oz"],"scene_id":"s1"}`
+	if got := mustCanon(t, scenes[0]); got != want {
+		t.Fatalf("scene frame = %s, want %s", got, want)
+	}
+	wantEnded := `{"agent_ids":[],"name":"","off_scene_agent_ids":[],"scene_id":""}`
+	if got := mustCanon(t, scenes[1]); got != wantEnded {
+		t.Fatalf("ended scene frame = %s, want %s", got, wantEnded)
+	}
+	if v := r.View(id); len(v.Lines) != 0 {
+		t.Fatalf("scene frame added %d transcript lines, want 0", len(v.Lines))
+	}
+}
+
+// mustCanon re-marshals a decoded object with sorted keys.
+func mustCanon(t *testing.T, m map[string]json.RawMessage) string {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return string(b)
+}
+
 // TestProjection_SpendCapFrame pins the spend-cap relay (#130): a SpendCapReached
 // projects a "spendcap" frame carrying the level, the frame rides the ring for a
 // Last-Event-ID reconnect, and it does NOT change the transcript snapshot lines
