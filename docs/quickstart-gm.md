@@ -351,11 +351,15 @@ The editor pane on the right holds:
   sentences and names the site it came from. A few things to know:
 
   - **Say that you want a search.** The Butler searches only when you ask for
-    one: "look it up", "search for …", "check online", "google …" (in a German
-    campaign: „schlag nach", „such mal …", „im Internet"). A plain question
-    ("how does grappling work?") is answered from what the Butler knows, with
-    no search. If it did not search and you wanted it to, ask again with one of
-    those phrases.
+    one: "look it up", "search for …", "check online", "google …", "what do the
+    rules say about …" (in a German campaign: „schlag nach", „such mal …", „im
+    Internet", „was sagen die Regeln zu …"; the English phrases work there
+    too). A plain question ("how does grappling work?") is answered from what
+    the Butler knows, with no search. If it did not search and you wanted it
+    to, ask again with one of those phrases.
+  - **Asking about your own sessions is not a search.** "What did we find out
+    about Lady Veyra?" or "look it up in the transcript" goes to your
+    campaign's records, never to the web.
   - **It takes a few seconds**, and the Butler is silent while it searches.
   - **The answer is a pointer, not a ruling.** It is a short summary of what a
     search returned. You decide what holds at your table.
