@@ -614,12 +614,26 @@ func sentRunes(msgs []tool.Message) int {
 // round, removing the empty tool-call round before first audio (latency
 // investigation baseline finding #4). If the grants never included dice the two
 // loops are identical and the pick is a no-op.
+//
+// web_search is gated the same way, by lookup intent ([needsLookup], ADR-0071):
+// full and gated NEVER declare it, and an Agent granted it gets a second pair,
+// fullSearch and gatedSearch, that do. A turn uses that pair only when the
+// latest utterance asks for a lookup. Without the grant the second pair does
+// not exist and full is built from the grants as given, so such an Engine
+// behaves exactly as it did before the gate existed.
 type Engine struct {
-	full  *tool.Loop // every granted Tool declared
-	gated *tool.Loop // grants minus the dice Tool
+	full  *tool.Loop // every granted Tool declared, except web_search
+	gated *tool.Loop // full minus the dice Tool
+	// fullSearch and gatedSearch are full and gated WITH web_search declared;
+	// nil unless webSearchGranted.
+	fullSearch  *tool.Loop
+	gatedSearch *tool.Loop
 	// diceGranted records whether the dice Tool is among the grants at all; the
 	// dice gate only arms the hardened path when it is (see [Engine.generate]).
 	diceGranted bool
+	// webSearchGranted records whether web_search is among the grants; the
+	// lookup gate is consulted only then.
+	webSearchGranted bool
 
 	// agentID is this Agent's stable identity, stamped onto the turn ctx once per
 	// Generate/GenerateStream via [tool.WithCaller] (S2, #296). A scope-narrowing
@@ -797,17 +811,30 @@ func NewEngine(provider llm.Provider, grants *tool.GrantSet, agentID, model stri
 	// Two loops over the same adapter: full grants, and grants with dice dropped.
 	// Per turn (Generate/GenerateStream) the dice gate picks between them so a
 	// non-dice utterance never declares the dice Tool — one round, not two.
-	return &Engine{
-		full:  newLoop(grants),
-		gated: newLoop(grants.Without(diceToolName)),
-		diceGranted: slices.ContainsFunc(grants.Declarations(), func(d tool.Decl) bool {
-			return d.Name == diceToolName
-		}),
-		agentID:  agentID,
-		language: cfg.language,
-		rec:      cfg.rec,
-		provName: cfg.provName,
+	decls := grants.Declarations()
+	granted := func(name string) bool {
+		return slices.ContainsFunc(decls, func(d tool.Decl) bool { return d.Name == name })
 	}
+	e := &Engine{
+		diceGranted:      granted(diceToolName),
+		webSearchGranted: granted(tool.WebSearchName),
+		agentID:          agentID,
+		language:         cfg.language,
+		rec:              cfg.rec,
+		provName:         cfg.provName,
+	}
+	// The lookup gate (ADR-0071): the everyday pair never declares web_search.
+	// base is the caller's own GrantSet when web_search is not granted, so that
+	// Engine's loops are built from exactly what they were built from before.
+	base := grants
+	if e.webSearchGranted {
+		base = grants.Without(tool.WebSearchName)
+		e.fullSearch = newLoop(grants)
+		e.gatedSearch = newLoop(grants.Without(diceToolName))
+	}
+	e.full = newLoop(base)
+	e.gated = newLoop(base.Without(diceToolName))
+	return e
 }
 
 // Generate implements [agent.Engine]. It converts the assembled Hot Context to
@@ -857,6 +884,14 @@ func (e *Engine) generate(ctx context.Context, messages []llm.Message, onText fu
 	// resolves the Agent from ctx, never the LLM args.
 	ctx = tool.WithCaller(ctx, e.agentID)
 
+	// The lookup gate (ADR-0071): web_search is declared on this turn only when
+	// the Agent is granted it AND the latest utterance asks for a lookup. On
+	// every other turn the model cannot search, whatever it decides.
+	full, gated := e.full, e.gated
+	if e.webSearchGranted && needsLookup(e.language, messages) {
+		full, gated = e.fullSearch, e.gatedSearch
+	}
+
 	if !e.diceGranted || !needsDice(e.language, messages) {
 		// Plain turn: dice-less loop, no hardening, stream straight through. This
 		// path is byte-identical to the pre-#399 behaviour. An Agent WITHOUT the
@@ -867,16 +902,16 @@ func (e *Engine) generate(ctx context.Context, messages []llm.Message, onText fu
 		// calls for narrating a number the Agent was never able to roll.
 		msgs := toToolMessages(messages)
 		if onText != nil {
-			return e.gated.RunStream(withRoundCounter(ctx), msgs, onText)
+			return gated.RunStream(withRoundCounter(ctx), msgs, onText)
 		}
-		return e.gated.Run(withRoundCounter(ctx), msgs)
+		return gated.Run(withRoundCounter(ctx), msgs)
 	}
 
 	// Armed turn: harden the system prompt (copied slice) and run BUFFERED so the
 	// guard can rewrite the whole reply before a single number is spoken.
 	msgs := toToolMessages(withDiceHardening(e.language, messages))
 	called := newCalledTools()
-	text, err := e.full.Run(withCalledTools(withRoundCounter(ctx), called), msgs)
+	text, err := full.Run(withCalledTools(withRoundCounter(ctx), called), msgs)
 	if err != nil {
 		return "", err
 	}
@@ -933,6 +968,11 @@ const maxForcedRegens = 2
 // [calledTools] recorder so the consistency check sees only THAT attempt's rolls,
 // and each mismatch is counted on the bounded regen_mismatch label. userText is
 // the armed user utterance the claim extraction needs for quantity rolls (#690).
+//
+// A regeneration always runs the loop WITHOUT web_search, even on a turn the
+// lookup gate armed (ADR-0071): each attempt is a fresh loop run with its own
+// one-search allowance, and a turn that has already searched must not wait and
+// pay again for a retry that is about a die.
 func (e *Engine) regenWithForcedDice(ctx context.Context, msgs []tool.Message, userText string) (string, error) {
 	for attempt := 1; ; attempt++ {
 		called := newCalledTools()
