@@ -257,4 +257,23 @@ describe("VoicePanel scenes (ADR-0072)", () => {
     expect(screen.queryByRole("group", { name: "Scene" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Prepare scenes" })).not.toBeInTheDocument();
   });
+
+  // The live Scene is a snapshot taken at the switch: deleted since, it is
+  // still the Scene the session is in, and the switcher still says so.
+  it("still shows a live Scene that was deleted since the switch", async () => {
+    mount();
+    const group = await screen.findByRole("group", { name: "Scene" });
+    const es = await stream();
+    act(() =>
+      es.emit("scene", {
+        scene_id: "s-gone",
+        name: "The Crypt",
+        agent_ids: [],
+        off_scene_agent_ids: ["bart-1", "greta-1"],
+      }),
+    );
+    const crypt = await within(group).findByRole("button", { name: "The Crypt" });
+    expect(crypt).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "Everyone" })).toHaveAttribute("aria-pressed", "false");
+  });
 });

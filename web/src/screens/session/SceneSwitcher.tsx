@@ -18,7 +18,17 @@ import { useVoiceControls } from "./useVoiceControls";
 // With no Scene prepared it is one quiet line that leads to the Scenes view,
 // not an empty control. Idle, it is nothing: a Scene is a live-session switch.
 
-export function SceneSwitcher({ active, activeSceneId }: { active: boolean; activeSceneId: string }) {
+export function SceneSwitcher({
+  active,
+  activeSceneId,
+  activeSceneName = "",
+}: {
+  active: boolean;
+  /** The Scene the live session is in; "" for none (everyone present). */
+  activeSceneId: string;
+  /** Its name as switched to — the snapshot, which outlives an edit or a delete. */
+  activeSceneName?: string;
+}) {
   const { t } = useI18n();
   const nav = useScreenNav();
   const labelId = useId();
@@ -30,7 +40,7 @@ export function SceneSwitcher({ active, activeSceneId }: { active: boolean; acti
   if (!active || !scenesQuery.data) return null;
   const scenes = scenesQuery.data.scenes;
 
-  if (scenes.length === 0) {
+  if (scenes.length === 0 && activeSceneId === "") {
     return (
       <p className="gx-voice-panel__hint gx-scene-switch__none">
         {t("scenes.switchNone")}{" "}
@@ -45,6 +55,11 @@ export function SceneSwitcher({ active, activeSceneId }: { active: boolean; acti
   // The one being asked for shows as on its way; the rest wait for the answer.
   const asked = busy ? (setScene.variables?.sceneId ?? "") : null;
   const options = [{ id: "", name: t("scenes.everyone") }, ...scenes.map((s) => ({ id: s.id, name: s.name }))];
+  // The live Scene is a snapshot taken at the switch (ADR-0072): one deleted
+  // since is still the Scene the session is in, so it stays on the switcher.
+  if (activeSceneId !== "" && !scenes.some((s) => s.id === activeSceneId)) {
+    options.push({ id: activeSceneId, name: activeSceneName || activeSceneId });
+  }
 
   return (
     <section className="gx-scene-switch" aria-labelledby={labelId}>

@@ -89,6 +89,7 @@ export function VoicePanel({
   standinIds = NO_STANDINS,
   offSceneIds = NO_OFF_SCENE,
   activeSceneId = "",
+  activeSceneName = "",
   speakingName = "",
 }: {
   active: boolean;
@@ -102,6 +103,8 @@ export function VoicePanel({
   offSceneIds?: string[];
   /** The Scene the live session is in (GetSessionResponse.active_scene); "" for none. */
   activeSceneId?: string;
+  /** Its name as switched to (a snapshot: it outlives an edit or a delete). */
+  activeSceneName?: string;
   /** The name the relay says is speaking right now ("" when nobody is). */
   speakingName?: string;
 }) {
@@ -283,7 +286,7 @@ export function VoicePanel({
           </div>
         )}
 
-        <SceneSwitcher active={active} activeSceneId={activeSceneId} />
+        <SceneSwitcher active={active} activeSceneId={activeSceneId} activeSceneName={activeSceneName} />
 
         <ul className="gx-voice-panel__rows">
           {roster.map((a) => {
