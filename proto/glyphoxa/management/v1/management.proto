@@ -2114,7 +2114,8 @@ enum GuestRight {
   GUEST_RIGHT_WIKI_EDIT = 3;
   // View maps and their pins.
   GUEST_RIGHT_MAPS_READ = 4;
-  // Add, move and delete pins and move the Party Marker.
+  // Add, move and delete pins. It does not cover the Party Marker: that is
+  // moved by `/where` and SessionService.SetPartyMarker, both GM-only.
   GUEST_RIGHT_MAPS_EDIT = 5;
   // Read past sessions' transcripts and search them.
   GUEST_RIGHT_TRANSCRIPTS_READ = 6;
@@ -3013,7 +3014,8 @@ service SessionService {
   // GetSession returns the current Voice Session for the active campaign — the
   // running session when one is live, otherwise the most recent ended one (for
   // the screen's last-session summary) — and whether voice is active. It is a
-  // read (NO_SIDE_EFFECTS), so the CSRF check is skipped.
+  // read (NO_SIDE_EFFECTS), so the CSRF check is skipped. While live it also
+  // carries the Party Marker (party_marker), when one is placed.
   rpc GetSession(GetSessionRequest) returns (GetSessionResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
@@ -3054,6 +3056,67 @@ service SessionService {
   // standin_name_collision, standin_notice_failed) — and CodeNotFound when
   // character_id is not a Character of the Active Campaign. State-changing.
   rpc SetStandIn(SetStandInRequest) returns (SetStandInResponse);
+  // RollDice rolls dice with the Dice Tool (ADR-0028): the same roller, bounds
+  // and expression grammar as `/roll`: `NdM` with N optional (`2d6`, `d20`),
+  // 1..100 dice of 2..1000 sides. It is the Roll Table Action (ADR-0070): the
+  // result goes to the caller only. Nothing is posted to Discord, written to a
+  // Transcript or shown to an Agent, and neither a Voice Session nor a Campaign
+  // is needed. It fails with CodeInvalidArgument when the expression is not
+  // `NdM` (Glyphoxa-Error-Reason dice_invalid) or is out of bounds
+  // (dice_out_of_range). Every call rolls anew, so it is never cached or
+  // retried. State-changing.
+  rpc RollDice(RollDiceRequest) returns (RollDiceResponse);
+  // Say makes one Agent, or the Stand-in of one Character, speak the given
+  // text verbatim in the live Voice Session: the web form of `/say` (ADR-0010,
+  // ADR-0070). The Address-Only Butler is not a target. It fails with
+  // CodeInvalidArgument when text is blank, CodeNotFound when agent_id is not a
+  // puppet target of the session's Campaign, CodeFailedPrecondition when no
+  // Voice Session is active (Glyphoxa-Error-Reason no_active_session) or the
+  // target has no voice (agent_voiceless), and CodeUnavailable
+  // (control_pending) when the voice worker has not confirmed in time: the
+  // line may still be spoken, so a client must not retry on its own. The text
+  // is never logged. State-changing.
+  rpc Say(SayRequest) returns (SayResponse);
+  // Direct sets or clears the GM Directive of one Agent, or of the Stand-in of
+  // one Character, in the live Voice Session: the web form of `/direct`
+  // (ADR-0059, ADR-0070). An empty note clears it. The note is never persisted,
+  // never logged and never part of a Transcript or an Audit Trail row. It
+  // fails with CodeInvalidArgument when turns is outside 0..25, CodeNotFound
+  // when agent_id is not a directable target of the session's Campaign (the
+  // Butler is none), CodeFailedPrecondition when no Voice Session is active
+  // (no_active_session), and CodeUnavailable (control_pending) when the voice
+  // worker has not confirmed in time. State-changing.
+  rpc Direct(DirectRequest) returns (DirectResponse);
+  // SetPartyMarker places the Party Marker of the live Voice Session on a Map,
+  // optionally at one of its Pins, or takes the party off the map (ADR-0060):
+  // the web form of `/where`. It returns the marker as it now stands. It fails
+  // with CodeInvalidArgument when pin_id is given without map_id,
+  // CodeNotFound when the Map or the Pin is not in the session's Campaign (or
+  // the Pin is not on that Map), and CodeFailedPrecondition when no Voice
+  // Session is active (no_active_session). State-changing.
+  rpc SetPartyMarker(SetPartyMarkerRequest) returns (SetPartyMarkerResponse);
+  // SpeakRecap has the Butler read a Recap aloud in the live Voice Session:
+  // the voiced delivery of `/glyphoxa recap` (ADR-0010 amendment, ADR-0070).
+  // The text is the caller's (a Recap is never persisted, so the server holds
+  // none) and is never logged. It fails with CodeInvalidArgument when text is
+  // blank, CodeFailedPrecondition when no Voice Session is active
+  // (no_active_session) or the Butler has no voice (butler_voiceless), and
+  // CodeUnavailable (control_pending) when the voice worker has not confirmed
+  // in time. State-changing.
+  rpc SpeakRecap(SpeakRecapRequest) returns (SpeakRecapResponse);
+  // PostRecap posts a Recap as text to a text channel of the linked Discord
+  // server: the public delivery of `/glyphoxa recap` (ADR-0010 amendment,
+  // ADR-0070). The channel must be one ListShareChannels offers; it is
+  // remembered per Campaign like a Highlight share. A long Recap is split into
+  // several messages, and no message pings anyone. It needs no Voice Session.
+  // It fails with CodeInvalidArgument when text is blank or the channel is not
+  // in the linked server (channel_not_linked), CodeFailedPrecondition when no
+  // Bot token is saved (bot_token_missing) or no server is linked
+  // (discord_not_configured), CodeUnavailable when Discord refused
+  // (discord_post_failed; discord_post_partial when some messages were already
+  // posted), and CodeUnimplemented when sharing is not enabled on this server.
+  // State-changing.
+  rpc PostRecap(PostRecapRequest) returns (PostRecapResponse);
   // SearchTranscriptLines returns the operator's Active Campaign transcript Lines
   // whose text matches the query, ranked by relevance (#120, ADR-0011 amendment).
   // It backs the Session screen's transcript search box and shares ONE query path
@@ -3147,7 +3210,8 @@ service SessionService {
   // Highlight file into, plus the Active Campaign's last-chosen channel so the share
   // dialog pre-selects it (#310, Epic 8, ADR-0051). A read (NO_SIDE_EFFECTS); a
   // missing saved Bot token is CodeFailedPrecondition ("save a Discord Bot token
-  // first"), mirroring ResolveGuildInvite.
+  // first"), mirroring ResolveGuildInvite. It also lists the channels PostRecap
+  // may post to, and needs only Discord sharing to be enabled.
   rpc ListShareChannels(ListShareChannelsRequest) returns (ListShareChannelsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
@@ -3567,6 +3631,9 @@ message GetSessionResponse {
   // of its Campaigns, empty when none is live (#692). The Tenant-wide live cue
   // (sidebar pill, logout confirm) reads it; active is per Campaign Scope.
   string live_campaign_id = 7;
+  // party_marker is where the party is in the live Voice Session (ADR-0060);
+  // unset when idle, when the party is off the map, or when the read failed.
+  PartyMarker party_marker = 8;
 }
 
 // SetAgentMuteRequest toggles one Agent's mute in the live Voice Session (#211).
@@ -3619,6 +3686,131 @@ message SetStandInResponse {
   // standin_character_ids are the Characters with a live Stand-in after the
   // toggle.
   repeated string standin_character_ids = 1;
+}
+
+// RollDiceRequest carries one dice expression.
+message RollDiceRequest {
+  // expression is the dice to roll, as `/roll` takes it: `NdM` with N optional
+  // (`2d6`, `d20`). Case and surrounding space are ignored.
+  string expression = 1 [(limit) = {max_len: 32}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// RollDiceResponse is one roll of the Dice Tool.
+message RollDiceResponse {
+  // count is the number of dice rolled (1..100).
+  int32 count = 1;
+  // sides is the number of sides of each die (2..1000).
+  int32 sides = 2;
+  // rolls are the individual results, in roll order; len(rolls) == count.
+  repeated int32 rolls = 3;
+  // total is the sum of rolls.
+  int32 total = 4;
+}
+
+// SayRequest names the speaker and the line.
+message SayRequest {
+  // agent_id is an Agent of the session's Campaign, or the Character of an
+  // active Stand-in. Never the Butler.
+  string agent_id = 1 [(limit) = {max_len: 64}];
+  // text is spoken verbatim. Surrounding space is trimmed; blank is refused.
+  string text = 2 [(limit) = {max_len: 1000}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
+}
+
+// SayResponse is empty: success means the line was handed to the voice loop.
+message SayResponse {}
+
+// DirectRequest names the target and its GM Directive.
+message DirectRequest {
+  // agent_id is an Agent of the session's Campaign, or the Character of an
+  // active Stand-in. Never the Butler.
+  string agent_id = 1 [(limit) = {max_len: 64}];
+  // note is the private stage note. Surrounding space is trimmed; empty
+  // clears the target's GM Directive.
+  string note = 2 [(limit) = {max_len: 1000}];
+  // turns is how many committed replies the note lasts, 1..25; 0 = until
+  // cleared or the session ends. Ignored when note is empty.
+  int32 turns = 3;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
+}
+
+// DirectResponse is empty: success means the directive was set or cleared.
+message DirectResponse {}
+
+// PartyMarker is where the party is during a Voice Session (ADR-0060).
+message PartyMarker {
+  // map_id is the Map the party is on.
+  string map_id = 1;
+  // map_name is that Map's name.
+  string map_name = 2;
+  // pin_id is the Pin the party is at; empty when on the Map at no Pin.
+  string pin_id = 3;
+  // pin_label is that Pin's label (its override, else its entry's name).
+  string pin_label = 4;
+  // map_gm_private is true when the Map is GM-only: the Agents are then not
+  // told where the party is.
+  bool map_gm_private = 5;
+  // pin_hidden is true when the Pin or its entry is GM-only: the Agents are
+  // then not told where the party is.
+  bool pin_hidden = 6;
+}
+
+// SetPartyMarkerRequest places or clears the Party Marker.
+message SetPartyMarkerRequest {
+  // map_id is the Map to place the party on. Empty takes the party off the
+  // map (`/where none`).
+  string map_id = 1 [(limit) = {max_len: 64}];
+  // pin_id is a Pin of that Map to place the party at. Empty = on the Map at
+  // no Pin. Must be empty when map_id is empty.
+  string pin_id = 2 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
+}
+
+// SetPartyMarkerResponse carries the marker after the change.
+message SetPartyMarkerResponse {
+  // party_marker is the marker as it now stands; unset when the party is off
+  // the map.
+  PartyMarker party_marker = 1;
+}
+
+// SpeakRecapRequest carries the Recap text for the Butler to read aloud.
+message SpeakRecapRequest {
+  // text is the Recap, as GenerateRecap returned it.
+  string text = 1 [(limit) = {max_len: 8000}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// SpeakRecapResponse is empty: success means the Recap was handed to the
+// Butler's voice.
+message SpeakRecapResponse {}
+
+// PostRecapRequest carries the Recap text and the channel to post it to.
+message PostRecapRequest {
+  // text is the Recap, as GenerateRecap returned it.
+  string text = 1 [(limit) = {max_len: 8000}];
+  // channel_id is a text channel of the linked Discord server, as
+  // ListShareChannels lists them.
+  string channel_id = 2 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
+}
+
+// PostRecapResponse says how the Recap was posted.
+message PostRecapResponse {
+  // messages is the number of Discord messages the Recap was split into.
+  int32 messages = 1;
 }
 
 // StartSessionRequest names the voice channel to join; the active campaign is
