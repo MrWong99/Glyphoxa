@@ -205,7 +205,7 @@ func TestExportFake_RefsAreSourceUUIDs(t *testing.T) {
 	if b.Campaign.Agents[0].ID != butler.ID.String() {
 		t.Errorf("butler ref = %q, want source uuid %s", b.Campaign.Agents[0].ID, butler.ID)
 	}
-	wantDefaults := []string{"dice", "kg_query", "recap", "transcript_search"}
+	wantDefaults := []string{"dice", "kg_query", "recap", "transcript_search", "web_search"}
 	if got := b.Campaign.Agents[0].Grants; len(got) != len(wantDefaults) {
 		t.Errorf("butler grants = %+v, want the trigger defaults %v", got, wantDefaults)
 	} else {

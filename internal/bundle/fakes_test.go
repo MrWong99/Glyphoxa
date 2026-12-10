@@ -445,10 +445,10 @@ func (f *fakeStore) InTx(_ context.Context, fn func(tx bundle.ImportStore) error
 	return fn(f)
 }
 
-// butlerDefaultGrants is the auto-Butler trigger's default grant set as of
-// migration 00027 (dice + the two knowledge tools + recap), tool names only —
-// every default grant carries a NULL config.
-var butlerDefaultGrants = []string{"dice", "transcript_search", "kg_query", "recap"}
+// butlerDefaultGrants is the auto-Butler trigger's default voice grant set as of
+// migration 00067 (dice + the two knowledge tools + recap + web_search), tool
+// names only — every default grant carries a NULL config.
+var butlerDefaultGrants = []string{"dice", "transcript_search", "kg_query", "recap", "web_search"}
 
 // CreateCampaign mints the campaign row and emulates the ADR-0009 auto-Butler
 // trigger: the campaign's 'Glyphoxa' Butler (address_only true, voice at the
