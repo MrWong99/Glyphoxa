@@ -1568,6 +1568,7 @@ func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentContr
 		presence.DirectCommand(mgr, puppetTargets(store), intentControl),
 		presence.WhereCommand(mgr, store),
 		presence.StandInCommand(mgr, store, intentControl),
+		presence.SceneCommand(mgr, store, intentControl),
 	}
 }
 
@@ -1616,6 +1617,11 @@ func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *re
 		// for an absent player's Character, or switches it off. The nil pool is the
 		// same statement as on mute: this process hosts every session.
 		presence.StandInCommand(mgr, store, nil),
+		// /scene scene:<name> (ADR-0072): the GM switches the live session to a
+		// prepared Scene, so only its Character NPCs answer, or ends it with
+		// "none". GM-only and ephemeral, like /where. The nil pool: this process
+		// hosts every session.
+		presence.SceneCommand(mgr, store, nil),
 	}
 }
 

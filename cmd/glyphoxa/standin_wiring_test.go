@@ -64,7 +64,7 @@ func TestStandInCommand_RegisteredOnBothCommandSurfaces(t *testing.T) {
 	}
 	for name, cmds := range surfaces {
 		paths := commandPaths(cmds)
-		for _, want := range []string{"standin", "say", "direct"} {
+		for _, want := range []string{"standin", "say", "direct", "scene"} {
 			if !paths[want] {
 				t.Errorf("%s command surface has no /%s; got %v", name, want, paths)
 			}
