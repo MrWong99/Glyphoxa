@@ -3756,6 +3756,13 @@ message GetSessionResponse {
   // set ONLY while a Voice Session is active with a Scene. Separate from
   // muted_agent_ids: an NPC can be both.
   repeated string off_scene_agent_ids = 10;
+  // scene_known is true when this answer carries the live Scene layer:
+  // active_scene and off_scene_agent_ids are then the truth, an unset
+  // active_scene meaning no Scene. It is false when idle, and on a web tier
+  // split from the voice worker, which cannot read the worker's Scene
+  // (ADR-0072): a client then keeps what the last SetScene answer or `scene`
+  // frame told it for this session instead of reading "no Scene" from here.
+  bool scene_known = 11;
 }
 
 // SetAgentMuteRequest toggles one Agent's mute in the live Voice Session (#211).
