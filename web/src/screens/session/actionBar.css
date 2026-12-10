@@ -33,12 +33,19 @@
   min-width: 0;
 }
 
-/* Where the party is right now, beside the Where tile's name. */
+/* Where the party is right now, beside the Where tile's name: a glance, not
+ * the whole place. A long map name is cut with an ellipsis (the tile's title
+ * and the Where panel say it in full) — at the old 192px cap one long place
+ * took a fifth of the bar from the line. The button is a flex row, so the note
+ * is a flex item: the cap and the ellipsis apply to it as to a block. */
 .gx-actionbar__tile-note {
-  max-width: var(--layout-2xl);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-inline-size: 16ch;
   margin-inline-start: 0.5ch;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: var(--weight-regular);
   color: var(--text-subtle);
 }
@@ -47,10 +54,15 @@
 /* position: relative makes the line — not the field inside it — the containing
  * block of the list, so the list is as wide as the field and the Run button
  * together. */
+/* The line is never squeezed: it takes what the tiles leave, and when that is
+ * less than a command's worth (20rem: "/direct Bartholomew be evasive" and the
+ * Run button) the bar wraps it onto a row of its own, where it grows to the
+ * full width. flex-wrap breaks on the hypothetical size, which this minimum
+ * clamps — so the break comes before the squeeze, at any viewport. */
 .gx-actionbar__line {
   position: relative;
   flex: 1 1 0;
-  min-width: var(--content-xs);
+  min-width: max(var(--content-xs), 20rem);
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);
@@ -132,7 +144,15 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   box-shadow: var(--shadow-md);
-  animation: gx-fade-in var(--duration-fast) var(--ease-standard);
+  /* Opaque from the first frame, like the Select and Combobox lists on this
+   * same surface (--surface-overlay is a solid ink). It used to fade in from
+   * opacity 0 — and unlike a popover it is not mounted once: it is shown and
+   * hidden with `hidden` every time the rows come and go while the GM types,
+   * and each time the whole surface, fill included, started again from
+   * transparent over the transcript. Wherever frames are late (a busy live
+   * session, a throttled tab) that is not a blink but a see-through list. */
+  animation: none;
+  opacity: 1;
 }
 
 .gx-actionbar__list[hidden] {
@@ -182,8 +202,19 @@
   color: var(--text-default);
 }
 
+/* Empty, it takes no room — but it is NOT display: none. This is the live
+ * region: one that is taken out of the accessibility tree while empty is, to
+ * a screen reader, inserted together with its first sentence, and an inserted
+ * region is not announced. Clipped and out of flow instead (no flex item, no
+ * gap), it stays there to be listened to. */
 .gx-actionbar__status-text:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .gx-actionbar__said {
@@ -240,9 +271,17 @@
 /* ---- A tile's panel --------------------------------------------------------- */
 /* Two classes: the panel's own .gx-popover rule caps the width, and this must
  * win over it whatever order the two stylesheets load in. */
+/* And it does not clip: the Say and Direct forms pick their NPC from a
+ * Combobox whose list opens in place, under its trigger, and is taller than
+ * what is left of the panel below it. .gx-popover scrolls its overflow, which
+ * cut the list at the panel's edge and turned the panel into a second
+ * scroller around it. The forms are short and the Roll history bounds itself
+ * (actions.css), so there is nothing here for the panel to scroll. */
 .gx-popover.gx-actionbar__popover {
   width: min(var(--content-sm), calc(100vw - 2 * var(--spacing-md)));
   max-width: none;
+  max-height: none;
+  overflow: visible;
 }
 
 /* Why the action cannot run right now, and the way out. */
@@ -316,6 +355,14 @@
 /* The forms ask for a minimum width a narrow phone does not have. */
 .gx-actionbar__inline-form .gx-action-form {
   min-width: 0;
+}
+
+/* The NPC picker opens in the flow here, as the suggestion list does: hung
+ * under its trigger it would end below the sheet's scrolling body, reachable
+ * only by scrolling the sheet with a list open over it. */
+.gx-actionbar__inline-form .gx-combobox__content {
+  position: static;
+  margin-top: var(--spacing-xs);
 }
 
 /* ---- Motion ----------------------------------------------------------------- */

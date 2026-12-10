@@ -196,7 +196,16 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
   const tileLabel = (name: FormName): ReactNode => (
     <>
       {t(actionById(name).title)}
-      {name === "where" && place && <span className="gx-actionbar__tile-note">{place}</span>}
+      {name === "where" && place && (
+        <>
+          {/* For the tile's name as it is read out ("Where Saltmarsh"); on
+              screen the gap is the note's margin. */}{" "}
+          {/* Cut short on the tile (actionBar.css); the title has it in full. */}
+          <span className="gx-actionbar__tile-note" title={place}>
+            {place}
+          </span>
+        </>
+      )}
     </>
   );
 

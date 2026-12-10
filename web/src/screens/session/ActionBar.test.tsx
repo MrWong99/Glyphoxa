@@ -607,6 +607,27 @@ describe("ActionBar", () => {
       key("Enter");
       await waitFor(() => expect(h.of("setPartyMarker")).toEqual([{ mapId: "m-salt", pinId: "p-docks" }]));
       await waitFor(() => expect(said()).toHaveTextContent("The party is on Saltmarsh, at Docks."));
+      expect(within(screen.getByRole("button", { name: /^Where/ })).getByText("Saltmarsh · Docks")).toBeInTheDocument();
+    });
+
+    // After a reload nothing was set from here: the place comes with GetSession.
+    it("the Where tile names the place the session already has, in full in its title", async () => {
+      const place = "The Rusty Anchor — ground floor";
+      const h = await mountLive({ partyMarker: { mapId: "m-anchor", mapName: place } });
+      const tile = await screen.findByRole("button", { name: `Where ${place}` });
+      // The tile cuts a long place short (actionBar.css); the title does not.
+      expect(within(tile).getByText(place)).toHaveAttribute("title", place);
+      expect(h.of("setPartyMarker")).toHaveLength(0);
+
+      fireEvent.click(tile);
+      const panel = await screen.findByRole("dialog", { name: "Where" });
+      expect(await within(panel).findByText(`The party is on ${place}.`)).toBeInTheDocument();
+      expect(h.of("setPartyMarker")).toHaveLength(0);
+    });
+
+    it("the Where tile is only its name while the party is nowhere", async () => {
+      await mountLive();
+      expect(screen.getByRole("button", { name: "Where" }).querySelector(".gx-actionbar__tile-note")).toBeNull();
     });
 
     it("More runs an action with nothing to fill in at once", async () => {

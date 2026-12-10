@@ -68,8 +68,36 @@
   color: var(--text-muted);
 }
 
+/* And the reason outlasts the hint (which, not shrinking itself, it leaves to
+   give way first): "‹NPC› ‹text›" is no use on a row that cannot run, "Needs
+   a live session." is the whole point of it. */
 .gx-action-row[data-unavailable="true"] .gx-action-row__meta {
+  flex-shrink: 0;
   color: var(--status-warning);
+}
+
+/* What running the line will cost ("Uses your AI allowance") is never the
+   part that is cut. */
+.gx-action-row[data-kind="run"] .gx-action-row__meta {
+  flex-shrink: 0;
+}
+
+/* In a narrow list a row is two lines: the name and its hint (which takes
+   what is left of the first line, and is cut there), then the note in full. */
+@media (max-width: 640px) {
+  .gx-action-row {
+    flex-wrap: wrap;
+  }
+
+  .gx-action-row .gx-action-row__usage {
+    flex: 1 1 0;
+  }
+
+  .gx-action-row .gx-action-row__meta {
+    flex: 1 1 100%;
+    margin-inline-start: 0;
+    white-space: normal;
+  }
 }
 
 .gx-action-row[data-problem="true"] .gx-action-row__label {
@@ -87,6 +115,12 @@
   display: grid;
   gap: var(--spacing-sm);
   min-width: var(--content-xs);
+}
+
+/* In a dialog the dialog sets the width (it is narrower than this minimum on
+   a phone, and the form would hang out of it). */
+.gx-dialog .gx-action-form {
+  min-width: 0;
 }
 
 .gx-action-form__dice {
@@ -123,8 +157,17 @@
   animation: gx-action-status-in var(--duration-base) var(--ease-out);
 }
 
+/* Empty, it takes no room, but it stays in the accessibility tree (clipped,
+   out of flow — not display: none): a live region has to be there before the
+   sentence it is to announce. */
 .gx-action-form__status:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .gx-action-form__now,
@@ -188,8 +231,10 @@
   animation-delay: calc(var(--gx-roll-i, 0) * var(--duration-fast) / 3);
 }
 
-/* A natural 20 is gold and glows, a natural 1 is red; the badge beside either
-   says so in words. */
+/* A natural 20 is gold and glows, a natural 1 is red with its own dimmer
+   glow — on every d20 that shows one, in a 4d20 as in a d20. The number on
+   the tile is the fact; the tint only makes it jump out, and for a single d20
+   the badge beside it says so in words. */
 .gx-roll__die[data-crit="nat20"] {
   border-color: var(--gold);
   color: var(--gold);
@@ -197,8 +242,10 @@
 }
 
 .gx-roll__die[data-crit="nat1"] {
+  background: var(--status-danger-bg);
   border-color: var(--status-danger);
   color: var(--status-danger);
+  box-shadow: 0 0 var(--spacing-md) var(--status-danger-bg);
 }
 
 .gx-roll__more {
@@ -234,11 +281,17 @@
   color: var(--text-strong);
 }
 
+/* Twenty rolls are kept; about six are in view and the rest scroll here, in
+   the list — the panel around the form does not scroll (it must not clip the
+   forms' pickers). */
 .gx-roll-history {
   display: grid;
   gap: var(--spacing-xs);
+  max-height: var(--layout-2xl);
   margin: 0;
   padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   list-style: none;
 }
 

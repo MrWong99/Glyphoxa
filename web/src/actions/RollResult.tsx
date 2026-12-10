@@ -7,8 +7,8 @@ import type { RollEntry } from "./types";
 
 import "./actions.css";
 
-// One dice result: a tile per die, the total, and — for a single d20 — the
-// table's two favourite words. The same component in the Roll form, the Action
+// One dice result: a tile per die (every d20 showing a 20 or a 1 marked as
+// such), the total, and — for a single d20 — the table's two favourite words. The same component in the Roll form, the Action
 // bar's status and the palette's result panel.
 //
 // The status region is rendered even before anything was rolled and stays
@@ -20,9 +20,19 @@ import "./actions.css";
 /** How many dice get a tile; the rest are summarised as "+N more". */
 export const ROLL_TILES_MAX = 20;
 
-function critOf(entry: RollEntry): "nat20" | "nat1" | null {
-  if (entry.count !== 1 || entry.sides !== 20) return null;
-  return entry.total === 20 ? "nat20" : entry.total === 1 ? "nat1" : null;
+type Crit = "nat20" | "nat1";
+
+/** A d20 that shows its highest or its lowest face — any d20 of the roll. */
+function critOfDie(entry: RollEntry, value: number): Crit | null {
+  if (entry.sides !== 20) return null;
+  return value === 20 ? "nat20" : value === 1 ? "nat1" : null;
+}
+
+/** The roll as a whole is one only when it is a single d20: that is what the
+ * table calls a natural 20, and what gets the badge and the words. */
+function critOf(entry: RollEntry): Crit | null {
+  if (entry.count !== 1 || entry.rolls.length !== 1) return null;
+  return critOfDie(entry, entry.rolls[0]!);
 }
 
 export function RollResult({ entry }: { entry: RollEntry | undefined }) {
@@ -48,7 +58,8 @@ export function RollResult({ entry }: { entry: RollEntry | undefined }) {
               <li
                 key={i}
                 className="gx-roll__die"
-                data-crit={crit ?? undefined}
+                // Per die: the 1 among four d20s is marked like a lone one.
+                data-crit={critOfDie(entry, value) ?? undefined}
                 style={{ "--gx-roll-i": i } as CSSProperties}
               >
                 {value}

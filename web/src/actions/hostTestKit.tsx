@@ -115,6 +115,8 @@ export type HostOpts = {
   liveElsewhere?: boolean;
   muted?: string[];
   standins?: string[];
+  /** Where GetSession says the party is (as after a reload: no SetPartyMarker was made). */
+  partyMarker?: { mapId: string; mapName: string; pinId?: string; pinLabel?: string };
   /** The campaign's agents; by default the Butler, Bart, Zoë and the voiceless Whisper. */
   roster?: readonly Agent[];
   characters?: Character[];
@@ -199,6 +201,7 @@ export function mountHost(opts: HostOpts = {}): Harness {
             liveCampaignId: opts.liveElsewhere ? "c2" : state.live ? "c1" : "",
             mutedAgentIds: state.muted,
             standinCharacterIds: state.standins,
+            partyMarker: opts.partyMarker ? create(PartyMarkerSchema, opts.partyMarker) : undefined,
           });
         },
         rollDice: async (req) => {

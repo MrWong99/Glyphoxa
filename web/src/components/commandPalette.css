@@ -94,8 +94,17 @@
   font-size: var(--body-sm);
 }
 
+/* Empty, it takes no room, but it stays in the accessibility tree (clipped,
+   out of flow — not display: none): a live region has to be there before the
+   sentence it is to announce. */
 .gx-palette__result-text:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .gx-palette__result[data-kind="refused"] .gx-palette__result-text {

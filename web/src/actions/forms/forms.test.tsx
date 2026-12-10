@@ -126,6 +126,41 @@ describe("RollForm", () => {
     expect(screen.queryByText("Natural 1")).not.toBeInTheDocument();
   });
 
+  // The badge is for a single d20; the tile is not. A 1 among four d20s was
+  // shown like any other number.
+  it("marks every d20 that shows a 20 or a 1, in a roll of several too", async () => {
+    mountHost({
+      roll: (expr) =>
+        expr === "4d20"
+          ? { count: 4, sides: 20, rolls: [1, 13, 20, 7], total: 41 }
+          : { count: 3, sides: 6, rolls: [1, 6, 1], total: 8 },
+      children: <RollForm />,
+    });
+    const tiles = () =>
+      [...document.querySelectorAll(".gx-action-form__result .gx-roll__die")].map((die) => [
+        die.textContent,
+        die.getAttribute("data-crit"),
+      ]);
+    fireEvent.change(screen.getByLabelText("Dice"), { target: { value: "4d20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Roll" }));
+    await waitFor(() =>
+      expect(tiles()).toEqual([
+        ["1", "nat1"],
+        ["13", null],
+        ["20", "nat20"],
+        ["7", null],
+      ]),
+    );
+    // No badge, and the roll as a whole is not a crit.
+    expect(screen.queryByText("Natural 1")).not.toBeInTheDocument();
+    expect(document.querySelector(".gx-action-form__result .gx-roll")).not.toHaveAttribute("data-crit");
+
+    // Only a d20 has a natural 1.
+    fireEvent.change(screen.getByLabelText("Dice"), { target: { value: "3d6" } });
+    fireEvent.click(screen.getByRole("button", { name: "Roll" }));
+    await waitFor(() => expect(tiles()).toEqual([["1", null], ["6", null], ["1", null]]));
+  });
+
   it("shows twenty dice and counts the rest", async () => {
     mountHost({
       roll: () => ({ count: 25, sides: 6, rolls: Array(25).fill(2), total: 50 }),
