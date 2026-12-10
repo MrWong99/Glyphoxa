@@ -292,7 +292,7 @@ export function analyze(
     }
 
     // 4. The longest run that is exactly one thing.
-    let ambiguous: string | null = null;
+    let ambiguous: { text: string; count: number } | null = null;
     for (let count = run; count >= 1; count--) {
       const candidate = runText(count);
       const found = exactMatches(source.items, candidate);
@@ -300,16 +300,27 @@ export function analyze(
         done({ kind: "entity", entity: found[0] }, count, candidate);
         return;
       }
-      if (found.length > 1 && ambiguous === null) ambiguous = candidate;
+      if (found.length > 1 && ambiguous === null) ambiguous = { text: candidate, count };
     }
 
-    // 5. Reported. Before a free-text argument only the first word can be
-    // blamed (where the name ends is unknown); otherwise the whole run, less
-    // a trailing word a later slot would take (`/mute Old Brt off`).
+    // 5. Reported. A name several things share is known exactly — where it
+    // starts and where it ends — so that, and not the text after it, is what
+    // a pick replaces: "pick one" comes with the ones to pick from, wherever
+    // in the line the name stands (`/say Bart hello` with two Barts).
     if (ambiguous !== null) {
-      failed(t(AMBIGUOUS[kind], { text: ambiguous }));
+      problem = t(AMBIGUOUS[kind], { text: ambiguous.text });
+      end = {
+        arg,
+        typed: ambiguous.text,
+        start,
+        end: toks[idx + ambiguous.count - 1].end,
+        unresolved: true,
+      };
       return;
     }
+    // Before a free-text argument only the first word can be blamed (where
+    // the name ends is unknown); otherwise the whole run, less a trailing
+    // word a later slot would take (`/mute Old Brt off`).
     let blamed = run;
     if (laterPositional(arg).some((a) => a.kind === "rest")) blamed = 1;
     else while (blamed > 1 && laterTakes(arg, plain(toks[idx + blamed - 1]))) blamed--;

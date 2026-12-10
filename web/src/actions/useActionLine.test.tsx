@@ -201,6 +201,28 @@ describe("useActionLine", () => {
       });
     });
 
+    // "Pick one." with nothing to pick was a dead end: the list was matched
+    // against the name AND the text after it.
+    it("a name two NPCs share is still offered for picking once text follows it", async () => {
+      const line = await mountLine("/say Bart hi there", twins);
+      await waitFor(() =>
+        expect(line.probe().line.runRow).toMatchObject({
+          bound: { state: "problem", message: "More than one NPC matches “Bart”: pick one." },
+        }),
+      );
+      const rows = line.probe().line.rows;
+      expect(labels(rows)).toEqual(["Bart", "Bart"]);
+      // The choices first, the line that cannot run yet after them.
+      expect(kinds(rows)).toEqual(["completion", "completion", "run"]);
+
+      // Picking one replaces the name only — no second space before the text.
+      line.accept(rows[1]);
+      expect(line.probe().text).toBe("/say Bart hi there");
+      expect(line.probe().line.runRow).toMatchObject({
+        bound: { state: "ready", invocation: { agentId: "a-bart-2", text: "hi there" } },
+      });
+    });
+
     it("is dropped with the line: a later line typed by hand asks again", async () => {
       const line = await mountLine("/say ", twins);
       await pickSecondBart(line);

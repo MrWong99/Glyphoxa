@@ -85,6 +85,18 @@ describe("binding names to ids", () => {
     expect(problem("/mute Bart", twins)).toBe("More than one NPC matches “Bart”: pick one.");
   });
 
+  it("marks the shared name — not the text after it — as what a pick replaces", () => {
+    const twins: Lookup = {
+      ...WORLD,
+      puppet: { state: "ready", items: [BART, { id: "a-bart-2", label: "Bart" }] },
+    };
+    const text = "/say Bart hello there";
+    const { analysis } = read(text, twins);
+    expect(analysis.bound).toMatchObject({ state: "problem", message: "More than one NPC matches “Bart”: pick one." });
+    expect(analysis.end).toMatchObject({ typed: "Bart", unresolved: true });
+    expect(text.slice(analysis.end!.start, analysis.end!.end)).toBe("Bart");
+  });
+
   it("says so in German", () => {
     const parsed = parseLine("/mute Bort");
     expect(bindArgs(parsed.def!, parsed, WORLD, {}, tDe)).toMatchObject({

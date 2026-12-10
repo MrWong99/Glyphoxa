@@ -189,7 +189,10 @@ export function useActionLine(
           [row.arg.name]: { id: row.entity.id, label: row.entity.label, text: row.insert.trimEnd(), before },
         }));
       }
-      return before + row.insert + text.slice(row.end);
+      // The insert ends on the space the next argument starts after — which
+      // is already there when the completion replaces a name in mid-line.
+      const after = text.slice(row.end);
+      return before + (/^\s/.test(after) ? row.insert.trimEnd() : row.insert) + after;
     },
     [text, parsed.glyphoxa, parsed.nameComplete, parsed.rest],
   );
