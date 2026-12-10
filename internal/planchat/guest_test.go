@@ -33,7 +33,7 @@ func TestChatTools_WithoutTranscriptsDropsEveryTranscriptReader(t *testing.T) {
 	eng, _, _ := newTestEngine(t, newFakeStore(uuid.New()), &scriptedProvider{})
 
 	full := toolNames(t, eng, context.Background())
-	want := []string{"appearances_of", "find_node", "propose_knowledge", "recap", "search_transcripts"}
+	want := []string{"appearances_of", "find_node", "list_scenes", "prepare_scene", "propose_knowledge", "recap", "search_transcripts"}
 	if !slices.Equal(full, want) {
 		t.Fatalf("the GM's belt = %v, want %v", full, want)
 	}
@@ -46,7 +46,7 @@ func TestChatTools_WithoutTranscriptsDropsEveryTranscriptReader(t *testing.T) {
 		t.Fatal("WithoutTranscripts did not mark the context")
 	}
 	// What is left reads the wiki and proposes; nothing reads a transcript.
-	if got := toolNames(t, eng, ctx); !slices.Equal(got, []string{"find_node", "propose_knowledge"}) {
+	if got := toolNames(t, eng, WithoutScenes(ctx)); !slices.Equal(got, []string{"find_node", "propose_knowledge"}) {
 		t.Fatalf("belt without transcripts = %v, want only find_node and propose_knowledge", got)
 	}
 }

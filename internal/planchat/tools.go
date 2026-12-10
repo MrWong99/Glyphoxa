@@ -429,6 +429,12 @@ func (e *Engine) chatTools(ctx context.Context, campaignID uuid.UUID) (*tool.Reg
 			chatRecapTool{tool.NewRecap(e.recapper)},
 		)
 	}
+	if !ScenesWithheld(ctx) {
+		belt = append(belt,
+			listScenesTool{store: e.store, campaignID: campaignID},
+			prepareSceneTool{store: e.store, campaignID: campaignID},
+		)
+	}
 	for _, t := range belt {
 		if err := reg.Register(t); err != nil {
 			return nil, fmt.Errorf("planchat: register %s: %w", t.Name(), err)

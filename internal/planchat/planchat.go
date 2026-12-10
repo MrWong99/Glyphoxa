@@ -124,6 +124,8 @@ type Store interface {
 	AppendPlanningMessage(ctx context.Context, campaignID, threadID uuid.UUID, role, content string) (storage.PlanningMessage, error)
 	RenamePlanningThread(ctx context.Context, campaignID, id uuid.UUID, title string) (storage.PlanningThread, error)
 	ListNodeAppearances(ctx context.Context, campaignID, nodeID uuid.UUID, limit int) ([]storage.AppearanceHit, error)
+	// The Scene tools (ADR-0072).
+	sceneStore
 }
 
 // Searcher is the #591 retrieval surface the tool belt reads; *search.Engine

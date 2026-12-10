@@ -1,0 +1,194 @@
+package planchat
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/MrWong99/Glyphoxa/internal/storage"
+)
+
+// The Scene tools of the chat belt (ADR-0072): list_scenes reads the prepared
+// Scenes and the cast, prepare_scene creates a Scene or replaces the one of
+// the same name.
+
+func (f *fakeStore) ListAgents(_ context.Context, campaignID uuid.UUID) ([]storage.Agent, error) {
+	var out []storage.Agent
+	for _, a := range f.agents {
+		if a.CampaignID == campaignID {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) ListScenes(_ context.Context, campaignID uuid.UUID) ([]storage.Scene, error) {
+	var out []storage.Scene
+	for _, s := range f.scenes {
+		if s.CampaignID == campaignID {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) SceneByName(_ context.Context, campaignID uuid.UUID, name string) (storage.Scene, error) {
+	for _, s := range f.scenes {
+		if s.CampaignID == campaignID && strings.EqualFold(s.Name, strings.TrimSpace(name)) {
+			return s, nil
+		}
+	}
+	return storage.Scene{}, storage.ErrNotFound
+}
+
+func (f *fakeStore) CreateScene(_ context.Context, campaignID uuid.UUID, in storage.SceneInput) (storage.Scene, error) {
+	if f.sceneErr != nil {
+		return storage.Scene{}, f.sceneErr
+	}
+	s := storage.Scene{ID: uuid.New(), CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+	f.scenes = append(f.scenes, s)
+	return s, nil
+}
+
+func (f *fakeStore) UpdateScene(_ context.Context, campaignID, id uuid.UUID, in storage.SceneInput) (storage.Scene, error) {
+	if f.sceneErr != nil {
+		return storage.Scene{}, f.sceneErr
+	}
+	for i, s := range f.scenes {
+		if s.ID == id && s.CampaignID == campaignID {
+			f.scenes[i] = storage.Scene{ID: id, CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+			return f.scenes[i], nil
+		}
+	}
+	return storage.Scene{}, storage.ErrNotFound
+}
+
+type sceneCast struct {
+	st                      *fakeStore
+	campaignID              uuid.UUID
+	butler, bart, greta, oz storage.Agent
+}
+
+func newSceneCast() sceneCast {
+	campaignID := uuid.New()
+	st := newFakeStore(campaignID)
+	c := sceneCast{st: st, campaignID: campaignID, butler: st.butler}
+	mk := func(name string) storage.Agent {
+		return storage.Agent{ID: uuid.New(), CampaignID: campaignID, Role: storage.AgentRoleCharacter, Name: name}
+	}
+	c.bart, c.greta, c.oz = mk("Bart"), mk("Greta"), mk("Oz")
+	st.agents = []storage.Agent{st.butler, c.bart, c.greta, c.oz, {ID: uuid.New(), CampaignID: uuid.New(), Role: storage.AgentRoleCharacter, Name: "Stranger"}}
+	return c
+}
+
+func runTool(t *testing.T, e *Engine, ctx context.Context, campaignID uuid.UUID, name, args string) (string, error) {
+	t.Helper()
+	reg, err := e.chatTools(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("chatTools: %v", err)
+	}
+	tl, ok := reg.Get(name)
+	if !ok {
+		t.Fatalf("%s is not on the belt", name)
+	}
+	return tl.Execute(ctx, json.RawMessage(args), nil)
+}
+
+// TestPrepareScene_CreatesWithResolvedNames: NPC names resolve
+// case-insensitively against the Campaign's Character NPCs; an unknown name,
+// the Butler and another Campaign's NPC are reported back, not saved.
+func TestPrepareScene_CreatesWithResolvedNames(t *testing.T) {
+	c := newSceneCast()
+	eng, _, _ := newTestEngine(t, c.st, &scriptedProvider{})
+
+	out, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene",
+		`{"name":" The pub ","note":"Smoky.","npcs":["bart"," GRETA ","Glyphoxa","Stranger","Nobody","Bart"]}`)
+	if err != nil {
+		t.Fatalf("prepare_scene: %v", err)
+	}
+	if len(c.st.scenes) != 1 {
+		t.Fatalf("scenes = %+v", c.st.scenes)
+	}
+	sc := c.st.scenes[0]
+	if sc.Name != "The pub" || sc.Note != "Smoky." || !slices.Equal(sc.AgentIDs, []uuid.UUID{c.bart.ID, c.greta.ID}) {
+		t.Fatalf("saved = %+v", sc)
+	}
+	for _, want := range []string{`"The pub"`, "Bart, Greta", "Glyphoxa", "Stranger", "Nobody"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("reply %q lacks %q", out, want)
+		}
+	}
+}
+
+// TestPrepareScene_ReplacesTheSceneOfTheSameName.
+func TestPrepareScene_ReplacesTheSceneOfTheSameName(t *testing.T) {
+	c := newSceneCast()
+	id := uuid.New()
+	c.st.scenes = []storage.Scene{{ID: id, CampaignID: c.campaignID, Name: "The Pub", Note: "old", AgentIDs: []uuid.UUID{c.bart.ID}}}
+	eng, _, _ := newTestEngine(t, c.st, &scriptedProvider{})
+
+	out, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"the pub","npcs":["Oz"]}`)
+	if err != nil {
+		t.Fatalf("prepare_scene: %v", err)
+	}
+	if len(c.st.scenes) != 1 || c.st.scenes[0].ID != id || c.st.scenes[0].Note != "" ||
+		!slices.Equal(c.st.scenes[0].AgentIDs, []uuid.UUID{c.oz.ID}) {
+		t.Fatalf("scenes = %+v", c.st.scenes)
+	}
+	if !strings.Contains(out, "Updated") {
+		t.Errorf("reply %q does not say it replaced the Scene", out)
+	}
+}
+
+// TestPrepareScene_Refusals: a blank name and a store refusal reach the model
+// as an error, worded for it.
+func TestPrepareScene_Refusals(t *testing.T) {
+	c := newSceneCast()
+	eng, _, _ := newTestEngine(t, c.st, &scriptedProvider{})
+	if _, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"  "}`); err == nil {
+		t.Error("a blank name was accepted")
+	}
+	c.st.sceneErr = storage.ErrSceneLimit
+	if _, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"Docks"}`); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Errorf("limit err = %v", err)
+	}
+}
+
+// TestListScenes_ReadsScenesAndTheCast.
+func TestListScenes_ReadsScenesAndTheCast(t *testing.T) {
+	c := newSceneCast()
+	eng, _, _ := newTestEngine(t, c.st, &scriptedProvider{})
+
+	out, err := runTool(t, eng, context.Background(), c.campaignID, "list_scenes", `{}`)
+	if err != nil {
+		t.Fatalf("list_scenes: %v", err)
+	}
+	if !strings.Contains(out, "No scenes") || !strings.Contains(out, "Bart, Greta, Oz") || strings.Contains(out, "Glyphoxa") || strings.Contains(out, "Stranger") {
+		t.Fatalf("empty list = %q", out)
+	}
+
+	c.st.scenes = []storage.Scene{{ID: uuid.New(), CampaignID: c.campaignID, Name: "The pub", Note: "Smoky.", AgentIDs: []uuid.UUID{c.greta.ID}}}
+	out, _ = runTool(t, eng, context.Background(), c.campaignID, "list_scenes", `{}`)
+	if !strings.Contains(out, "The pub") || !strings.Contains(out, "Smoky.") || !strings.Contains(out, "Greta") {
+		t.Fatalf("list = %q", out)
+	}
+}
+
+// TestSceneTools_LeftOutForAGuest: Scenes are GM-only (the guest gate), so a
+// guest's exchange is offered neither tool.
+func TestSceneTools_LeftOutForAGuest(t *testing.T) {
+	eng, _, _ := newTestEngine(t, newFakeStore(uuid.New()), &scriptedProvider{})
+	if got := toolNames(t, eng, context.Background()); !slices.Contains(got, "prepare_scene") || !slices.Contains(got, "list_scenes") {
+		t.Fatalf("the GM's belt = %v, want the Scene tools", got)
+	}
+	ctx := WithoutScenes(context.Background())
+	for _, n := range toolNames(t, eng, ctx) {
+		if n == "prepare_scene" || n == "list_scenes" {
+			t.Fatalf("a guest's belt carries %s", n)
+		}
+	}
+}

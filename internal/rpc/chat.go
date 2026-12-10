@@ -384,6 +384,11 @@ func (s *ChatServer) PlanningExchange(
 	if auth.GuestLacks(ctx, auth.RightTranscriptsRead) {
 		ctx = planchat.WithoutTranscripts(ctx)
 	}
+	// Scenes are GM-only (ADR-0072, the guest gate), and prepare_scene writes
+	// without a review queue: no guest exchange carries the Scene tools.
+	if _, guest := auth.Guest(ctx); guest {
+		ctx = planchat.WithoutScenes(ctx)
+	}
 
 	// The only guest-reachable paid procedure (guest_gate.go): a guest's
 	// exchange holds the guest share of the Tenant's paid slots (#685).
