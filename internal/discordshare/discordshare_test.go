@@ -225,7 +225,8 @@ func TestPostFile_ErrorIsReadable(t *testing.T) {
 
 // TestPostMessage_JSONShape proves PostMessage sends the content as a JSON
 // message to the channel-messages endpoint with the Bot auth header, and
-// suppresses every mention: the text is LLM prose and the post is public.
+// suppresses every mention and every link embed: the text is the caller's and
+// the post is public.
 func TestPostMessage_JSONShape(t *testing.T) {
 	var (
 		gotAuth, gotPath, gotMethod, gotCT string
@@ -268,8 +269,14 @@ func TestPostMessage_JSONShape(t *testing.T) {
 	if got := strings.Join(strings.Fields(string(body["allowed_mentions"])), ""); got != `{"parse":[]}` {
 		t.Errorf("allowed_mentions = %s, want {\"parse\":[]} (all mentions suppressed)", body["allowed_mentions"])
 	}
-	if len(body) != 2 {
-		t.Errorf("body has %d fields, want content and allowed_mentions only", len(body))
+	// flags MUST be SUPPRESS_EMBEDS (1 << 2): the text is supplied by the
+	// caller, and a link in it must not unfurl into a preview card under the
+	// Bot's name.
+	if got := string(body["flags"]); got != "4" {
+		t.Errorf("flags = %s, want 4 (SUPPRESS_EMBEDS)", body["flags"])
+	}
+	if len(body) != 3 {
+		t.Errorf("body has %d fields, want content, allowed_mentions and flags only", len(body))
 	}
 }
 

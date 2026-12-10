@@ -40,6 +40,11 @@ const guildTextType = 0
 // text (0), category (4), announcement (5), and stage (13) are excluded.
 const guildVoiceType = 2
 
+// flagSuppressEmbeds is Discord's SUPPRESS_EMBEDS message flag (1 << 2): the
+// message is stored and shown without any embed, so a URL in its content stays
+// a plain link.
+const flagSuppressEmbeds = 1 << 2
+
 // MaxUploadBytes is the clip-size ceiling a share refuses above (#310 decision:
 // refuse, never re-encode). It is the Discord unboosted attachment floor (8 MiB),
 // a single deliberately conservative named constant so every layer — the RPC's
@@ -241,11 +246,13 @@ func postFile(ctx context.Context, token, channelID, caption, filename, contentT
 // PostMessage posts content as one plain text message to channelID, using token.
 // The caller keeps content within Discord's per-message cap (discordmsg.Split);
 // nothing is truncated here. Every mention is suppressed, exactly as [PostFile]
-// does: the content is LLM prose over a transcript, and a public post must not
-// ping the guild. An empty token or channel fails fast (no dial). A non-2xx
-// response is an *APIError, the same mapping PostFile gives, so the RPC renders
-// one readable CodeUnavailable for both. The content is never logged. log may
-// be nil.
+// does: a public post must not ping the guild. Link embeds are suppressed too
+// ([flagSuppressEmbeds]): the content reaches this call from a web client (a
+// Recap the browser sends back, ADR-0070), so it is the caller's text, and a
+// link in it must not unfurl into a preview card under the Bot's name. An
+// empty token or channel fails fast (no dial). A non-2xx response is an
+// *APIError, the same mapping PostFile gives, so the RPC renders one readable
+// CodeUnavailable for both. The content is never logged. log may be nil.
 func PostMessage(ctx context.Context, token, channelID, content string, log *slog.Logger) error {
 	return postMessage(ctx, token, channelID, content, "", log)
 }
@@ -267,6 +274,7 @@ func postMessage(ctx context.Context, token, channelID, content, baseURL string,
 	payload, err := json.Marshal(map[string]any{
 		"content":          content,
 		"allowed_mentions": map[string]any{"parse": []string{}},
+		"flags":            flagSuppressEmbeds,
 	})
 	if err != nil {
 		return fmt.Errorf("discordshare: marshal payload: %w", err)
