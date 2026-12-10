@@ -439,7 +439,7 @@ func (c *IntentControl) SetStandIn(ctx context.Context, tenantID uuid.UUID, char
 }
 
 // SetScene relays a Scene switch to the hosting worker (ADR-0072): the row
-// carries the Scene id in AgentID ('' ends the Scene) and comes back with the
+// carries the Scene id in AgentID (” ends the Scene) and comes back with the
 // off-scene ids. The worker holds the snapshot; this side names the result
 // from the Scene as stored now, which can differ from the snapshot only if the
 // Scene was edited in the same instant. A worker that predates the verb fails

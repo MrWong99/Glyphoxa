@@ -659,7 +659,9 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 	m.base.Directives = m
 	m.base.Memory = deps.Memory
 	m.base.Facts = deps.Facts
-	m.base.Location = deps.Location
+	// The location slot carries the scene clause of the live Scene (ADR-0072)
+	// ahead of the Party Marker clause.
+	m.base.Location = sceneLocation{m: m, marker: deps.Location}
 	m.appearances = deps.Appearances
 	// The Manager IS the live Stand-in view (ADR-0066, the MuteView pattern): it
 	// owns the session-local set the roster is reconciled to.

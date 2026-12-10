@@ -18,7 +18,7 @@ import (
 // TestClaimLoop_DispatchesSceneControl: in the split deployment a Scene switch
 // relays as control kind scene, the row's AgentID carrying the scene id. The
 // hosting worker loads the Scene itself, and the row comes back done with the
-// off-scene ids; '' ends the Scene; an unknown Scene fails decodably.
+// off-scene ids; ” ends the Scene; an unknown Scene fails decodably.
 func TestClaimLoop_DispatchesSceneControl(t *testing.T) {
 	mstore := newFakeStore()
 	bart := storage.Agent{ID: uuid.New(), Role: storage.AgentRoleCharacter, Name: "Bart"}

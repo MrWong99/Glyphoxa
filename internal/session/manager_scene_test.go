@@ -43,6 +43,14 @@ type sceneFixture struct {
 	scenes                  *fakeScenes
 	tenantID, campaignID    uuid.UUID
 	butler, bart, greta, oz storage.Agent
+	store                   *fakeStore
+}
+
+// setAgents replaces the roster ListAgents returns.
+func (f *sceneFixture) setAgents(agents []storage.Agent) {
+	f.store.mu.Lock()
+	defer f.store.mu.Unlock()
+	f.store.agents = agents
 }
 
 // sceneManager starts a session over a Butler and three Character NPCs.
@@ -50,6 +58,7 @@ func sceneManager(t *testing.T) *sceneFixture {
 	t.Helper()
 	store := newFakeStore()
 	f := &sceneFixture{
+		store:  store,
 		butler: storage.Agent{ID: uuid.New(), Role: storage.AgentRoleButler, Name: "Glyphoxa"},
 		bart:   storage.Agent{ID: uuid.New(), Role: storage.AgentRoleCharacter, Name: "Bart"},
 		greta:  storage.Agent{ID: uuid.New(), Role: storage.AgentRoleCharacter, Name: "Greta"},
