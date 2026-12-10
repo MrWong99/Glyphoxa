@@ -92,7 +92,7 @@ describe("CommandPalette action mode", () => {
     type("/");
     await option(/^\/roll/);
     expect(headings()).toEqual(["Table actions"]);
-    expect(within(dialog()).getAllByRole("option")).toHaveLength(12);
+    expect(within(dialog()).getAllByRole("option")).toHaveLength(13);
     expect(highlighted()).toHaveTextContent("/roll");
     expect(within(dialog()).queryByText(/Type to search/)).toBeNull();
     // The keys this mode answers to.

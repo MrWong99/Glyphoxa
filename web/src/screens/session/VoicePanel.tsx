@@ -7,11 +7,13 @@ import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { Agent, AgentReadiness, Character } from "@gen/glyphoxa/management/v1/management_pb";
 import { useScreenNav } from "@/app/screenNav";
 import { Avatar } from "@/components/ui/Avatar";
+import { Badge } from "@/components/ui/Badge";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Switch } from "@/components/ui/Switch";
 import { errorMessage } from "@/lib/connectError";
 import { useI18n, type TFunc } from "@/i18n";
 import { useMuteCache } from "./muteCache";
+import { SceneSwitcher } from "./SceneSwitcher";
 import { agentIndex, speakerVar } from "./speakers";
 import { standInBlocker, standInError, standInNotice } from "./standIn";
 import { useVoiceControls } from "./useVoiceControls";
@@ -79,17 +81,30 @@ function idleState(
 }
 
 const NO_STANDINS: string[] = [];
+const NO_OFF_SCENE: string[] = [];
 
 export function VoicePanel({
   active,
   mutedIds,
   standinIds = NO_STANDINS,
+  offSceneIds = NO_OFF_SCENE,
+  activeSceneId = "",
+  activeSceneName = "",
   speakingName = "",
 }: {
   active: boolean;
   mutedIds: string[];
   /** The Characters with a live Stand-in (GetSessionResponse.standin_character_ids). */
   standinIds?: string[];
+  /**
+   * The Character NPCs the active Scene leaves out (ADR-0072,
+   * GetSessionResponse.off_scene_agent_ids). A layer apart from the mute.
+   */
+  offSceneIds?: string[];
+  /** The Scene the live session is in (GetSessionResponse.active_scene); "" for none. */
+  activeSceneId?: string;
+  /** Its name as switched to (a snapshot: it outlives an edit or a delete). */
+  activeSceneName?: string;
   /** The name the relay says is speaking right now ("" when nobody is). */
   speakingName?: string;
 }) {
@@ -100,6 +115,7 @@ export function VoicePanel({
   const rosterQuery = useQuery(CampaignService.method.getCampaignRoster, {});
   const roster = useMemo(() => rosterQuery.data?.roster ?? [], [rosterQuery.data]);
   const muted = useMemo(() => new Set(mutedIds), [mutedIds]);
+  const offScene = useMemo(() => new Set(offSceneIds), [offSceneIds]);
 
   // Readiness is a pre-session question; while live the rows show mute state.
   // A soft read: retry:false, and a failure only costs the detail.
@@ -270,10 +286,15 @@ export function VoicePanel({
           </div>
         )}
 
+        <SceneSwitcher active={active} activeSceneId={activeSceneId} activeSceneName={activeSceneName} />
+
         <ul className="gx-voice-panel__rows">
           {roster.map((a) => {
             const butler = isButler(a);
             const isMuted = active && !butler && muted.has(a.id);
+            // Off scene (ADR-0072): silent when named while the Scene lasts.
+            // Not the mute — its toggle stays usable, and an NPC can be both.
+            const isOffScene = active && !butler && offScene.has(a.id);
             const isSpeaking = speaking?.id === a.id;
             // The Butler is Address-Only: it never voices, so it carries a neutral
             // state and no mute toggle (muting it would hit ErrAgentNotInCampaign →
@@ -296,6 +317,7 @@ export function VoicePanel({
                 key={a.id}
                 className="gx-voice-row"
                 data-muted={isMuted || undefined}
+                data-off-scene={isOffScene || undefined}
                 data-speaking={isSpeaking || undefined}
                 data-testid="voice-row"
                 style={butler ? undefined : ({ "--gx-speaker": speakerVar(a.speakerColor) } as CSSProperties)}
@@ -306,7 +328,14 @@ export function VoicePanel({
                   <span className="gx-voice-row__dot" data-speaking={isSpeaking || undefined} aria-hidden />
                 )}
                 <span className="gx-voice-row__meta">
-                  <span className="gx-voice-row__name">{a.name}</span>
+                  <span className="gx-voice-row__name">
+                    {a.name}
+                    {isOffScene && (
+                      <Badge variant="neutral" size="sm" className="gx-voice-row__tag">
+                        {t("scenes.offScene")}
+                      </Badge>
+                    )}
+                  </span>
                   <span
                     className="gx-voice-row__state"
                     data-warn={idle?.warn || undefined}

@@ -50,6 +50,7 @@ describe("Placeholder (unknown screen)", () => {
       // The campaign's views, in sidebar order…
       ["Overview", "/t/acme/campaign/overview"],
       ["Cast", "/t/acme/campaign/cast"],
+      ["Scenes", "/t/acme/campaign/scenes"],
       ["World wiki", "/t/acme/campaign/knowledge"],
       ["Maps", "/t/acme/campaign/maps"],
       ["Players", "/t/acme/campaign/players"],

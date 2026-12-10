@@ -2,8 +2,18 @@ import { useCallback, useMemo } from "react";
 import { createConnectQueryKey, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
-import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
-import type { GetSessionResponse, PartyMarker } from "@gen/glyphoxa/management/v1/management_pb";
+import { create } from "@bufbuild/protobuf";
+
+import { ActiveSceneSchema, SessionService } from "@gen/glyphoxa/management/v1/management_pb";
+import type { ActiveScene, GetSessionResponse, PartyMarker } from "@gen/glyphoxa/management/v1/management_pb";
+
+/** The live session's `scene` SSE frame (ADR-0072): scene_id "" = the Scene ended. */
+export type SceneFrame = {
+  scene_id: string;
+  name: string;
+  agent_ids: string[];
+  off_scene_agent_ids: string[];
+};
 
 // The Stand-ins whose leaving the live set is already accounted for: the GM
 // switched it off here, or an SSE frame said why. The Voice panel tells the GM
@@ -123,9 +133,34 @@ export function useMuteCache() {
     [queryClient, key],
   );
 
+  // The live Scene (ADR-0072) lives on the same getSession entry too:
+  // replaceScene takes a SetScene response's authoritative state (undefined =
+  // no Scene, everyone present), patchScene the relay's `scene` frame — a
+  // `/scene` run in Discord — and the interval refetch reconciles.
+  const replaceScene = useCallback(
+    (activeScene: ActiveScene | undefined, offSceneAgentIds: string[]) =>
+      queryClient.setQueryData<GetSessionResponse>(key, (prev) =>
+        prev ? { ...prev, activeScene, offSceneAgentIds } : prev,
+      ),
+    [queryClient, key],
+  );
+
+  const patchScene = useCallback(
+    (frame: SceneFrame) =>
+      replaceScene(
+        frame.scene_id
+          ? create(ActiveSceneSchema, { id: frame.scene_id, name: frame.name, agentIds: frame.agent_ids ?? [] })
+          : undefined,
+        frame.scene_id ? (frame.off_scene_agent_ids ?? []) : [],
+      ),
+    [replaceScene],
+  );
+
   return {
     replace,
     patchOne,
+    replaceScene,
+    patchScene,
     patchSpendCap,
     replaceStandIns,
     patchStandIn,

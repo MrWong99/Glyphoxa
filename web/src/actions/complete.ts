@@ -35,6 +35,7 @@ export const KEYWORD_ID = "keyword:";
 // when typed but not offered (`clear` is `off` by another name).
 const KEYWORD_HINTS: Partial<Record<string, MessageKey>> = {
   "where.none": "actions.kwWhereNone",
+  "scene.none": "actions.kwSceneNone",
   "direct.off": "actions.kwDirectOff",
   "standin.off": "actions.kwStandinOff",
   "mute.off": "actions.kwMuteOff",
@@ -174,6 +175,8 @@ function readyLabel(inv: Invocation, lookup: Lookup, t: TFunc): string {
       return inv.pinId === ""
         ? t("actions.runWhere", { map: inv.mapName })
         : t("actions.runWhereAt", { map: inv.mapName, pin: inv.pinLabel });
+    case "scene":
+      return inv.sceneId === "" ? t("actions.runSceneNone") : t("actions.runScene", { name: inv.name });
     case "standin":
       return t(inv.active ? "actions.runStandinOn" : "actions.runStandinOff", { name: inv.name });
     case "use":

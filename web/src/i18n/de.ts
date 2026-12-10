@@ -30,6 +30,7 @@ import { de as home } from "./messages/home?de";
 import { de as knowledge } from "./messages/knowledge?de";
 import { de as maps } from "./messages/maps?de";
 import { de as palette } from "./messages/palette?de";
+import { de as scenes } from "./messages/scenes?de";
 import { de as session } from "./messages/session?de";
 import { de as shell } from "./messages/shell?de";
 
@@ -50,4 +51,5 @@ export const de: Record<string, string> = {
   ...auth,
   ...access,
   ...actions,
+  ...scenes,
 };

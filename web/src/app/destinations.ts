@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Drama,
   LayoutDashboard,
   Library,
   Lightbulb,
@@ -64,6 +65,8 @@ export type CampaignDestination = {
 export const CAMPAIGN_DESTINATIONS: readonly CampaignDestination[] = [
   { view: "overview", label: "shell.navOverview", lede: "shell.ledeOverview", icon: LayoutDashboard },
   { view: "cast", label: "campaign.tabCast", lede: "campaign.ledeCast", icon: Users },
+  // Scenes (ADR-0072): the line-ups of the cast, so right after it. GM-only.
+  { view: "scenes", label: "scenes.tab", lede: "scenes.lede", icon: Drama },
   {
     view: "knowledge",
     label: "campaign.tabWiki",

@@ -818,6 +818,9 @@ export function Session() {
           active={active}
           mutedIds={data?.mutedAgentIds ?? []}
           standinIds={data?.standinCharacterIds ?? []}
+          offSceneIds={data?.offSceneAgentIds ?? []}
+          activeSceneId={data?.activeScene?.id ?? ""}
+          activeSceneName={data?.activeScene?.name ?? ""}
           speakingName={speakingAgentName(transcript.typing, renderedLive)}
         />
 

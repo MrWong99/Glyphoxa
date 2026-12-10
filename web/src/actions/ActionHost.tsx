@@ -136,7 +136,7 @@ function Host({ children }: { children: ReactNode }) {
   const sessionId = live.session?.id ?? "";
 
   // ---- the calls -------------------------------------------------------------
-  const { setAgentMute, setAllMute, setStandIn } = useVoiceControls();
+  const { setAgentMute, setAllMute, setStandIn, setScene } = useVoiceControls();
   const controls = useSessionControls({ readsEnabled: false, active: live.live, startedMs: live.startedMs });
   const generateRecap = useGenerateRecapAsync();
   const { patchPartyMarker } = useMuteCache();
@@ -371,6 +371,15 @@ function Host({ children }: { children: ReactNode }) {
     return done(whereSentence(res.partyMarker, t));
   }
 
+  // The live Scene switch (ADR-0072): the Voice panel's call, whose response
+  // patches the shared getSession cache. Reported from the Scene as the server
+  // now holds it.
+  async function runScene(inv: Extract<Invocation, { action: "scene" }>): Promise<Outcome> {
+    const res = await setScene.mutateAsync({ sceneId: inv.sceneId });
+    const now = res.activeScene;
+    return done(now ? t("actions.sceneOn", { name: now.name }) : t("actions.sceneOff"));
+  }
+
   async function runStandIn(inv: Extract<Invocation, { action: "standin" }>): Promise<Outcome> {
     if (inv.active) {
       const character = (await read.characters()).characters.find((c) => c.id === inv.characterId);
@@ -568,6 +577,8 @@ function Host({ children }: { children: ReactNode }) {
           return await runDirect(inv);
         case "where":
           return await runWhere(inv);
+        case "scene":
+          return await runScene(inv);
         case "standin":
           return await runStandIn(inv);
         case "use":
@@ -592,6 +603,8 @@ function Host({ children }: { children: ReactNode }) {
       if (isNotFound(err)) {
         if (inv.action === "where") {
           void invalidateMethodQueries(queryClient, CampaignService.method.listMaps, CampaignService.method.getMapView);
+        } else if (inv.action === "scene") {
+          void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
         } else {
           void invalidateMethodQueries(
             queryClient,

@@ -3,8 +3,8 @@ import { useMutation } from "@connectrpc/connect-query";
 import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
 import { useMuteCache } from "./muteCache";
 
-// The three live voice controls — mute one Agent, mute them all, switch a
-// Stand-in — as the Voice panel and the Table Actions both run them.
+// The live voice controls — mute one Agent, mute them all, switch a
+// Stand-in, switch the Scene — as the Voice panel and the Table Actions both run them.
 //
 // Each mutation patches the SHARED getSession cache from its authoritative
 // response (useMuteCache), so the panel, the Action bar and any other reader
@@ -19,10 +19,12 @@ export type VoiceControlErrors = {
   onMuteError?: (err: Error) => void;
   /** A SetStandIn call failed; `characterId` is the Character it was for. */
   onStandInError?: (err: Error, characterId: string) => void;
+  /** A SetScene call failed. */
+  onSceneError?: (err: Error) => void;
 };
 
-export function useVoiceControls({ onMuteError, onStandInError }: VoiceControlErrors = {}) {
-  const { replace, replaceStandIns } = useMuteCache();
+export function useVoiceControls({ onMuteError, onStandInError, onSceneError }: VoiceControlErrors = {}) {
+  const { replace, replaceStandIns, replaceScene } = useMuteCache();
 
   const setAgentMute = useMutation(SessionService.method.setAgentMute, {
     onSuccess: (res) => replace(res.mutedAgentIds),
@@ -37,5 +39,11 @@ export function useVoiceControls({ onMuteError, onStandInError }: VoiceControlEr
     onError: (err, vars) => onStandInError?.(err, vars.characterId ?? ""),
   });
 
-  return { setAgentMute, setAllMute, setStandIn };
+  // The live Scene switch (ADR-0072). An empty scene_id ends the Scene.
+  const setScene = useMutation(SessionService.method.setScene, {
+    onSuccess: (res) => replaceScene(res.activeScene, res.offSceneAgentIds),
+    onError: (err) => onSceneError?.(err),
+  });
+
+  return { setAgentMute, setAllMute, setStandIn, setScene };
 }

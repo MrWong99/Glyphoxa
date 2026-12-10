@@ -468,6 +468,48 @@ describe("direct", () => {
   });
 });
 
+describe("scene", () => {
+  it("switches the live session to a Scene and patches who is off scene", async () => {
+    const h = await liveHost();
+    const { outcome } = await run(h, { action: "scene", sceneId: "sc-pub", name: "The Pub" });
+    expect(h.of("setScene")).toEqual([{ sceneId: "sc-pub" }]);
+    expect(outcome).toEqual({ kind: "done", message: "The scene is now The Pub. Only its NPCs answer." });
+    await waitFor(() => expect(h.live().activeScene?.id).toBe("sc-pub"));
+    expect(h.live().offSceneAgentIds).toContain("a-zoe");
+  });
+
+  it("ends the Scene with none", async () => {
+    const h = await liveHost({ sceneId: "sc-pub" });
+    await waitFor(() => expect(h.live().activeScene?.id).toBe("sc-pub"));
+    const { outcome } = await run(h, { action: "scene", sceneId: "", name: "" });
+    expect(h.of("setScene")).toEqual([{ sceneId: "" }]);
+    expect(outcome).toEqual({ kind: "done", message: "The scene has ended. Every NPC is present again." });
+    await waitFor(() => expect(h.live().activeScene).toBeUndefined());
+    expect(h.live().offSceneAgentIds).toEqual([]);
+  });
+
+  it("says when the Scene is gone, and reads the Scenes again", async () => {
+    const h = await liveHost({ fail: { setScene: new ConnectError("scene not found", Code.NotFound) } });
+    const before = h.of("listScenes").length;
+    expect((await run(h, { action: "scene", sceneId: "sc-x", name: "X" })).outcome).toEqual({
+      kind: "refused",
+      message: "That scene is no longer in this campaign.",
+    });
+    expect(h.of("listScenes").length).toBeGreaterThanOrEqual(before);
+  });
+
+  it("reports a switch the voice worker has not confirmed as unconfirmed", async () => {
+    const h = await liveHost({
+      fail: {
+        setScene: new ConnectError("pending", Code.Unavailable, { "Glyphoxa-Error-Reason": "control_pending" }),
+      },
+    });
+    expect((await run(h, { action: "scene", sceneId: "sc-pub", name: "The Pub" })).outcome).toMatchObject({
+      kind: "unconfirmed",
+    });
+  });
+});
+
 describe("where", () => {
   it("moves the Party Marker and patches where the party is", async () => {
     const h = await liveHost();

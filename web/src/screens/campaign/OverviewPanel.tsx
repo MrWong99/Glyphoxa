@@ -603,6 +603,7 @@ function StatTiles({ campaignId }: { campaignId: string | undefined }) {
   const rosterQ = useQuery(CampaignService.method.getCampaignRoster, {}, { retry: rosterRetry });
   const graphQ = useQuery(CampaignService.method.getKnowledgeGraph, {});
   const mapsQ = useQuery(CampaignService.method.listMaps, {});
+  const scenesQ = useQuery(CampaignService.method.listScenes, {});
   const charactersQ = useQuery(CampaignService.method.listCharacters, {});
   const proposalsQ = useQuery(
     CampaignService.method.listKnowledgeProposals,
@@ -627,6 +628,13 @@ function StatTiles({ campaignId }: { campaignId: string | undefined }) {
       loading: loading(rosterQ),
       unitOne: "home.tileNpcOne",
       unitMany: "home.tileNpcs",
+    },
+    {
+      view: "scenes",
+      count: scenesQ.data?.scenes.length,
+      loading: loading(scenesQ),
+      unitOne: "scenes.tileOne",
+      unitMany: "scenes.tileMany",
     },
     {
       view: "knowledge",

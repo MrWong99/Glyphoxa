@@ -312,6 +312,20 @@
 .gx-voice-row[data-muted] .gx-voice-row__dot {
   opacity: 0.5;
 }
+/* Off scene (ADR-0072): the active Scene leaves this NPC out. Dimmed like a
+ * muted row but further, and named by its tag — the mute toggle stays as it is,
+ * so the two layers read apart. */
+.gx-voice-row[data-off-scene] .gx-voice-row__dot {
+  opacity: 0.35;
+}
+.gx-voice-row[data-off-scene] .gx-voice-row__name,
+.gx-voice-row[data-off-scene] .gx-voice-row__state {
+  color: var(--text-subtle);
+}
+.gx-voice-row__tag {
+  margin-inline-start: var(--spacing-xs);
+  vertical-align: middle;
+}
 /* The Agent that is speaking right now: tinted in its own colour, so the mute
  * target is the row that is lit. */
 .gx-voice-row[data-speaking] {
@@ -422,6 +436,54 @@
   margin: 0;
   font-size: var(--body-xs);
   color: var(--text-subtle);
+}
+
+/* The Scene switcher (ADR-0072): above the NPC rows while live. One pill per
+ * Scene plus Everyone; the pressed one is the Scene the session is in. The
+ * pills are the wiki editor's board chips (boards.css), restated here: the
+ * Session chunk does not load the campaign sheets. */
+.gx-scene-switch {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+.gx-scene-switch__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+.gx-scene-switch__option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-height: 32px;
+  padding: 3px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font: inherit;
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
+  line-height: var(--body-line-tight);
+  color: var(--text-default);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.gx-scene-switch__option:hover {
+  border-color: var(--border-strong);
+}
+.gx-scene-switch__option[aria-pressed="true"] {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--arcane) 26%, var(--surface-card));
+  color: var(--text-strong);
+}
+.gx-scene-switch__option[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+.gx-scene-switch__option[aria-busy="true"] {
+  opacity: 1;
+  border-style: dashed;
 }
 
 /* Stand-ins (ADR-0066): the Characters an AI voice can speak for, under the

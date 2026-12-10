@@ -22,6 +22,16 @@ describe("destinations", () => {
     for (const view of CAMPAIGN_VIEWS) expect(campaignDestination(view).view).toBe(view);
   });
 
+  // ADR-0072: Scenes are prepared beside the cast they line up, and are the
+  // GM's alone — no Guest Right opens them.
+  it("offers Scenes right after Cast, to the GM only", () => {
+    const views = CAMPAIGN_DESTINATIONS.map((d) => d.view);
+    expect(views.indexOf("scenes")).toBe(views.indexOf("cast") + 1);
+    const scenes = campaignDestination("scenes");
+    expect(en[scenes.label]).toBe("Scenes");
+    expect(scenes.guestNeeds).toBeUndefined();
+  });
+
   it("has exactly one destination per screen other than the campaign itself", () => {
     expect(SCREEN_DESTINATIONS.map((d) => d.screen).sort()).toEqual(
       SCREENS.filter((s) => s !== "campaign").sort(),
