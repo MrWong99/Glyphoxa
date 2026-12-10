@@ -61,6 +61,32 @@ func TestMuteCut_CutsHolderWithMuteReason(t *testing.T) {
 	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
 }
 
+// TestMuteCut_SceneSwitchCutsAnOffSceneHolder pins the Scene switch (ADR-0072):
+// an NPC that just left the scene stops talking, with the mute reason, and a
+// holder that stays in the scene keeps its floor.
+func TestMuteCut_SceneSwitchCutsAnOffSceneHolder(t *testing.T) {
+	h := voicetest.New(t)
+	floor := orchestrator.NewFloor()
+	parent := voiceevent.WithTurnID(context.Background(), "Ts")
+	turnCtx, release, _ := floor.Take(parent, "greta")
+	defer release()
+
+	t.Cleanup(orchestrator.NewMuteCut(floor).Bind(t.Context(), h.Bus))
+	h.Bus.Publish(voiceevent.SceneChanged{SceneID: "pub", AgentIDs: []string{"greta"}, OffAgentIDs: []string{"bart"}})
+	if turnCtx.Err() != nil {
+		t.Fatal("a Scene that keeps the holder present must not cut it")
+	}
+	h.Bus.Publish(voiceevent.SceneChanged{SceneID: "shop", AgentIDs: []string{"bart"}, OffAgentIDs: []string{"greta"}})
+	if turnCtx.Err() == nil || floor.Active() {
+		t.Fatal("an NPC that left the scene must lose the floor")
+	}
+	voicetest.AssertEvent(t, h,
+		func(e voiceevent.TurnEnded) bool { return e.TurnID == "Ts" && e.Reason == voiceevent.TurnEndMute },
+		"turn.ended (mute) for the off-scene speaker",
+	)
+	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+}
+
 // TestMuteCut_IgnoresNonHolder proves muting an Agent that is NOT speaking never
 // disturbs whoever holds the floor (AC3): no cut, no TurnEnded.
 func TestMuteCut_IgnoresNonHolder(t *testing.T) {

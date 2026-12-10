@@ -151,7 +151,7 @@ func TestScenesErrorCodes(t *testing.T) {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
 			return err
 		}, connect.CodeResourceExhausted},
-		{"duplicate on update",storage.ErrConflict, func(c managementv1connect.CampaignServiceClient) error {
+		{"duplicate on update", storage.ErrConflict, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: id, Name: "Pub"}))
 			return err
 		}, connect.CodeAlreadyExists},

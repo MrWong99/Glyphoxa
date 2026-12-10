@@ -56,15 +56,29 @@ func (m *MuteCut) Bind(_ context.Context, bus *voiceevent.Bus) (cancel func()) {
 	if bus == nil {
 		panic("orchestrator.MuteCut.Bind: bus must not be nil")
 	}
-	return voiceevent.On(bus, func(e voiceevent.MuteChanged) {
-		if !e.Muted {
-			return // an unmute never cuts a turn
-		}
-		if turnID, ok := m.floor.YieldAgent(e.AgentID); ok {
+	cut := func(agentID string) {
+		if turnID, ok := m.floor.YieldAgent(agentID); ok {
 			// The mute cut the Agent's turn — announce it with the distinct mute
 			// reason so the transcript/history commit as a barge would (delivered
 			// sentences only, ADR-0012) while the cause stays a mute, never a barge.
 			bus.Publish(voiceevent.TurnEnded{At: time.Now(), TurnID: turnID, Reason: voiceevent.TurnEndMute})
 		}
+	}
+	unsubMute := voiceevent.On(bus, func(e voiceevent.MuteChanged) {
+		if !e.Muted {
+			return // an unmute never cuts a turn
+		}
+		cut(e.AgentID)
 	})
+	// A Scene switch (ADR-0072) takes the NPCs it leaves out off scene: one
+	// that is speaking stops, exactly as if it had been muted.
+	unsubScene := voiceevent.On(bus, func(e voiceevent.SceneChanged) {
+		for _, id := range e.OffAgentIDs {
+			cut(id)
+		}
+	})
+	return func() {
+		unsubMute()
+		unsubScene()
+	}
 }

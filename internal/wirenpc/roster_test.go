@@ -599,6 +599,51 @@ func TestWireMutes_ReReadsAuthoritativeViewNotPayload(t *testing.T) {
 	}
 }
 
+// TestWireMutes_SceneChangedReconcilesFromView pins the Scene switch
+// (ADR-0072): a SceneChanged carries no per-Agent mute, so the wiring
+// reconciles the whole roster from the authoritative view, which reads an
+// off-scene NPC as muted.
+func TestWireMutes_SceneChangedReconcilesFromView(t *testing.T) {
+	bus := voiceevent.NewBus()
+	synth := &recordingSynth{}
+	specs := []npcSpec{specFor("aldra", "Aldra", ""), specFor("bram", "Bram", "")}
+	roster := newAmbientRosterFor(specs, []*agent.Replier{
+		replierFor(specs[0], "Aldra here.", synth),
+		replierFor(specs[1], "Bram here.", synth),
+	}, synth)
+
+	view := fixedMutes{}
+	t.Cleanup(wireMutes(bus, roster, view))
+
+	view["bram"] = true // Bram is now off scene
+	bus.Publish(voiceevent.SceneChanged{SceneID: "pub", AgentIDs: []string{"aldra"}, OffAgentIDs: []string{"bram"}})
+	if got := routedTo(roster, "is anyone about?"); got != "aldra" {
+		t.Fatalf("after a SceneChanged, unnamed speech routed to %q, want aldra (off-scene Bram gated)", got)
+	}
+
+}
+
+// TestWireMutes_SceneEndedRestoresFromView: ending the Scene reconciles the
+// off-scene NPCs back in.
+func TestWireMutes_SceneEndedRestoresFromView(t *testing.T) {
+	bus := voiceevent.NewBus()
+	synth := &recordingSynth{}
+	specs := []npcSpec{specFor("aldra", "Aldra", ""), specFor("bram", "Bram", "")}
+	roster := newAmbientRosterFor(specs, []*agent.Replier{
+		replierFor(specs[0], "Aldra here.", synth),
+		replierFor(specs[1], "Bram here.", synth),
+	}, synth)
+
+	view := fixedMutes{"bram": true} // seeded off scene
+	t.Cleanup(wireMutes(bus, roster, view))
+
+	delete(view, "bram") // the Scene ended
+	bus.Publish(voiceevent.SceneChanged{})
+	if got := routedTo(roster, "is anyone about?"); got != "" {
+		t.Fatalf("after the Scene ended, unnamed speech routed to %q, want nobody (two NPCs present)", got)
+	}
+}
+
 // TestWireMutes_SeedsFromView pins the reconnect re-apply (#211, AC5): on connect
 // a freshly-rebuilt roster seeds the current mute state from the view, so an NPC
 // muted before a Discord reconnect stays muted after it — with no bus event.
