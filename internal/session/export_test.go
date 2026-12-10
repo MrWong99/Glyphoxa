@@ -25,9 +25,13 @@ func (l *ClaimLoop) DrainForTest() { l.wg.Wait() }
 // NewClaimLoop's defaulting (#509 review residual 2). Test-only.
 func (l *ClaimLoop) DrainBeatCapForTest() time.Duration { return l.cfg.DrainBeatCap }
 
-// SetClockForTest swaps the clock the per-tick control-drain budget reads (#503
-// FIX2), so a test drives the aggregate-budget cutoff deterministically without
-// wall-clock sleeps. Test-only.
+// SettledTextScrubEvery exposes the settled-control-text scrub cadence so a
+// test steps the clock across it. Test-only.
+const SettledTextScrubEvery = settledTextScrubEvery
+
+// SetClockForTest swaps the clock the per-tick control-drain budget (#503 FIX2)
+// and the settled-text scrub cadence read, so a test drives both
+// deterministically without wall-clock sleeps. Test-only.
 func (l *ClaimLoop) SetClockForTest(now func() time.Time) { l.now = now }
 
 // DispatchControlsForTest runs one control-drain pass synchronously against the

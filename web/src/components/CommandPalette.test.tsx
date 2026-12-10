@@ -596,3 +596,25 @@ describe("CommandPalette campaign search (#591)", () => {
     await waitFor(() => expect(screen.queryByText(/no results for/i)).not.toBeInTheDocument());
   });
 });
+
+describe("CommandPalette without Table Actions (ADR-0070)", () => {
+  // No Table Action host is mounted here — as in a Campaign Guest's shell.
+  it("treats a slash as ordinary text: it searches, and offers no Table Action", async () => {
+    const { state } = renderPalette();
+    await searchFor("/roll");
+    await waitFor(() => expect(state.calls).toContain("nodes:/roll"));
+    expect(state.calls).toContain("transcripts:/roll");
+    expect(state.calls).toContain("highlights:/roll");
+    expect(palette().queryByText("Table actions")).not.toBeInTheDocument();
+    expect(palette().queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("does not advertise Table Actions in the idle hint or the footer", () => {
+    renderPalette();
+    openPalette();
+    expect(palette().queryByText(/Type \/ for table actions/)).not.toBeInTheDocument();
+    expect(input()).toHaveAttribute("placeholder", "Search or jump to…");
+    type("/");
+    expect(palette().queryByText("complete")).not.toBeInTheDocument();
+  });
+});

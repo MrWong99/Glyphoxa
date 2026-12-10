@@ -34,6 +34,12 @@ type PopoverProps = {
   side?: "top" | "right" | "bottom" | "left";
   align?: "start" | "center" | "end";
   className?: string;
+  /**
+   * Runs as the panel closes, before focus goes back to the trigger. Call
+   * `event.preventDefault()` to send focus somewhere else instead (a panel
+   * that was opened from a text line returns to that line).
+   */
+  onCloseAutoFocus?: (event: Event) => void;
 };
 
 export function Popover({
@@ -46,6 +52,7 @@ export function Popover({
   side = "bottom",
   align = "start",
   className = "",
+  onCloseAutoFocus,
 }: PopoverProps) {
   const content = useRef<HTMLDivElement | null>(null);
   return (
@@ -61,6 +68,7 @@ export function Popover({
           sideOffset={6}
           collisionPadding={8}
           ref={content}
+          onCloseAutoFocus={onCloseAutoFocus}
           // A picker open inside the panel (a Combobox) takes this Escape for
           // itself; the panel closes on the next one.
           onEscapeKeyDown={(event) => {

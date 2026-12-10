@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useMutation } from "@connectrpc/connect-query";
 import { skipToken, useMutationState, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -82,4 +83,62 @@ export function useGenerateRecap(): (sessionId: string) => void {
       toast.error(t("session.couldntGenerateRecap", { message: apiErrorMessage(err, t) })),
   });
   return (sessionId: string) => generate.mutate({ sessionIds: [sessionId] });
+}
+
+/**
+ * Starts a recap for one session and resolves with it, for a caller that
+ * reports the outcome itself (a Table Action): the SAME mutation key and the
+ * same cache write as useGenerateRecap — so the Session screen shows it
+ * generating and the result lands where useRecapResult reads it — but no
+ * toast. A failure rejects.
+ */
+export function useGenerateRecapAsync(): (sessionId: string) => Promise<Recap> {
+  const queryClient = useQueryClient();
+  const { mutateAsync } = useMutation(SessionService.method.generateRecap, {
+    mutationKey: RECAP_MUTATION_KEY,
+    onSuccess: (res, req) => {
+      const sessionId = req.sessionIds?.[0];
+      if (sessionId) storeRecap(queryClient, sessionId, { text: res.text, generatedAt: Date.now() });
+    },
+  });
+  return useCallback(
+    async (sessionId: string) => {
+      const res = await mutateAsync({ sessionIds: [sessionId] });
+      // The entry onSuccess just wrote; the fallback only covers a cache that
+      // was cleared in between.
+      return queryClient.getQueryData<Recap>(recapKey(sessionId)) ?? { text: res.text, generatedAt: Date.now() };
+    },
+    [mutateAsync, queryClient],
+  );
+}
+
+function recapInFlight(queryClient: QueryClient, sessionId: string): boolean {
+  return queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: RECAP_MUTATION_KEY, status: "pending" })
+    .some((m) => (m.state.variables as GenerateRecapRequest | undefined)?.sessionIds?.includes(sessionId));
+}
+
+/**
+ * Resolves once no recap is being generated for the session any more — at
+ * once when none is. For a caller that wants the recap and must not start a
+ * second generation beside one that is under way (whoever started it: the
+ * recap card's button or a Table Action); it then reads the result with
+ * readRecap, which is empty if that generation failed.
+ */
+export function recapSettled(queryClient: QueryClient, sessionId: string): Promise<void> {
+  if (!recapInFlight(queryClient, sessionId)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const cache = queryClient.getMutationCache();
+    const unsubscribe = cache.subscribe(() => {
+      if (recapInFlight(queryClient, sessionId)) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/** The recap held for one session, read once (no subscription); undefined when none was generated in this tab. */
+export function readRecap(queryClient: QueryClient, sessionId: string): Recap | undefined {
+  return queryClient.getQueryData<Recap>(recapKey(sessionId));
 }

@@ -114,11 +114,13 @@ var (
 	// may still be running, so it is surfaced as an error (→ CodeUnavailable, retry)
 	// rather than a false success carrying a still-'running' row.
 	ErrStopPending = errors.New("session: the voice worker has not confirmed the stop yet")
-	// ErrSplitMode is returned by the IntentControl methods that only the in-process
-	// Manager can serve — live mute/say/replay/spend reads (#491): in a split
-	// (-mode web + -mode voice) deployment the web tier holds no live session state,
-	// so these degrade rather than lie. The RPC layer maps it to
-	// CodeFailedPrecondition ("not available in a split deployment").
+	// ErrSplitMode is returned by an IntentControl method only the in-process
+	// Manager can serve and that has no relay to the hosting worker (#491): today
+	// the Highlight replay. In a split (-mode web + -mode voice) deployment the web
+	// tier holds no live session state, so such a method degrades rather than
+	// lies; mute, say, direct, the voiced Recap and Stand-in relay instead (#503).
+	// The RPC layer maps it to CodeFailedPrecondition ("not available in a split
+	// deployment").
 	ErrSplitMode = errors.New("session: not available in a split deployment")
 
 	// ErrButlerVoiceless is returned by SpeakAsButler when the Active Campaign's

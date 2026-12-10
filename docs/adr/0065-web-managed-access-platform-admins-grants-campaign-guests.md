@@ -196,6 +196,9 @@ spell out. None changes what was decided; each says how it holds.
 - **Pins show their entry's name and type to a `maps.read`-only guest**; the
   unpinned-entries tray carries entry bodies and needs `wiki.read`.
 - **The Party Marker has no RPC**, so `maps.edit` is the three Pin writes.
+  *Amended by ADR-0070 (2026-12-10): the Party Marker now has one,
+  `SessionService.SetPartyMarker`, and it is GM-only. `maps.edit` is still the
+  three Pin writes.*
 - **The live SSE transcript relay is GM-only**; a guest reads a session, live
   or finished, through the snapshot.
 

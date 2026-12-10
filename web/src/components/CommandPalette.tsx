@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Command } from "cmdk";
 import { useQuery } from "@connectrpc/connect-query";
 import { keepPreviousData } from "@tanstack/react-query";
@@ -18,20 +18,32 @@ import {
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
 import { CampaignService, SessionService } from "@gen/glyphoxa/management/v1/management_pb";
+import { useActionHost } from "@/actions/ActionHost";
+import { ActionRowView, rowReason, rowValue } from "@/actions/ActionRowView";
+import { parseLine } from "@/actions/parse";
+import { inlineReporter, toastReporter, type InlineStatus } from "@/actions/reporters";
+import { RollResult } from "@/actions/RollResult";
+import type { ActionRow } from "@/actions/types";
+import { useActionLine } from "@/actions/useActionLine";
+import { useActiveOption } from "@/actions/useActiveOption";
 import { useCan } from "@/app/capabilities";
 import { useCurrentUser } from "@/app/currentUser";
 import { campaignDestinationsFor, screenDestinationsFor } from "@/app/destinations";
 import { useScreenNav, type ScreenNav } from "@/app/screenNav";
 import { CreateCampaignForm, useCreateCampaign } from "@/components/CreateCampaignForm";
 import { useCampaignSwitch } from "@/components/useCampaignSwitch";
+import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Dialog } from "@/components/ui/Dialog";
 import { stripMarkdown } from "@/components/ui/Markdown";
+import { Spinner } from "@/components/ui/Spinner";
 import { useI18n, type Lang, type TFunc } from "@/i18n";
 import { errorMessage, isNotFound } from "@/lib/connectError";
+import { matches } from "@/lib/fold";
 import { hasUnsavedEdits } from "@/lib/navigationGuard";
 import { useLiveSession } from "@/lib/useLiveSession";
 import { metaOf, alphaBg } from "@/screens/campaign/knowledgeVocab";
+import { speakerName } from "@/screens/session/speakers";
 
 import "./commandPalette.css";
 
@@ -60,6 +72,14 @@ import "./commandPalette.css";
 // are read by the screen that owns them. Switching campaign
 // goes through useCampaignSwitch — the one guarded way to change the Active
 // Campaign — and so asks before unsaved edits are discarded.
+//
+// A query that starts with "/" is ACTION MODE (ADR-0070): the palette stops
+// being a search and becomes a line a Table Action is typed on — `/roll 2d6`,
+// `/mute Bart` — over the same engine as the Session screen's Action bar
+// (useActionLine). Everything else in the list gives way to one group, "Table
+// actions", and none of the three searches runs: "/say" is not something to
+// look for in a transcript. A Campaign Guest gets no Table Action, so for
+// them "/" is just a character to search for.
 //
 // The overlay is hand-rolled on the modal layer tokens rather than a Radix
 // Dialog: cmdk owns the input's focus and keyboard model.
@@ -122,24 +142,6 @@ function groupError(t: TFunc, group: string, err: Error | null) {
       {t("palette.searchFailed", { group, message: errorMessage(err) })}
     </div>
   );
-}
-
-// fold lowercases and strips diacritics, so "ubersicht" finds "Übersicht" and
-// "zoe" finds "Zoë".
-function fold(text: string): string {
-  return text
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase();
-}
-
-// matches: every word of the query appears somewhere in the haystack. An empty
-// query matches everything (that is how the full "Go to" list shows).
-function matches(query: string, ...haystack: (string | undefined)[]): boolean {
-  const words = fold(query).split(/\s+/).filter(Boolean);
-  if (words.length === 0) return true;
-  const hay = fold(haystack.filter(Boolean).join(" "));
-  return words.every((word) => hay.includes(word));
 }
 
 // The roster is ONE cache entry shared with the Cast view, and React Query
@@ -252,6 +254,7 @@ export function CommandPalette({
         <PaletteDialog
           platformAdmin={platformAdmin}
           onClose={() => closeThen()}
+          onCloseThen={closeThen}
           onSwitchCampaign={(campaign) => closeThen(() => campaignSwitch.switchTo(campaign))}
           onNewCampaign={() => closeThen(startCreate)}
         />
@@ -279,11 +282,14 @@ export function CommandPalette({
 function PaletteDialog({
   platformAdmin,
   onClose,
+  onCloseThen,
   onSwitchCampaign,
   onNewCampaign,
 }: {
   platformAdmin: boolean;
   onClose: () => void;
+  /** Closes the palette, hands focus back, and only then runs `next`. */
+  onCloseThen: (next: () => void) => void;
   onSwitchCampaign: (campaign: { id: string; name: string }) => void;
   onNewCampaign: () => void;
 }) {
@@ -291,17 +297,6 @@ function PaletteDialog({
   const nav = useScreenNav();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
-
-  // The 200ms debounce is the KnowledgePanel search convention; the search
-  // queries fire only with a non-empty query (the server rejects empty with
-  // InvalidArgument). retry:false — a typeahead re-fires on the next keystroke
-  // anyway; keepPreviousData — no empty flash between keystrokes.
-  useEffect(() => {
-    const id = setTimeout(() => setDebounced(q), 200);
-    return () => clearTimeout(id);
-  }, [q]);
-  const searching = debounced.trim() !== "";
-  const queryOpts = { placeholderData: keepPreviousData, retry: false } as const;
 
   // What this principal may search and reach (ADR-0065). For the GM every
   // capability is true and the palette is what it always was; a Campaign Guest
@@ -311,20 +306,163 @@ function PaletteDialog({
   const user = useCurrentUser();
   const viewer = { isPlatformAdmin: platformAdmin, guest: user?.guest };
 
+  // ── Action mode (ADR-0070) ────────────────────────────────────────────────
+  //
+  // From the LIVE field, not the debounced one: the list must be the Table
+  // Actions on the very keystroke that types the "/". No host means no Table
+  // Action at all (a Campaign Guest), and the slash is then ordinary text.
+  const host = useActionHost();
+  const slash = host !== null && !can.guest && q.trimStart().startsWith("/");
+
+  // The 200ms debounce is the KnowledgePanel search convention; the search
+  // queries fire only with a non-empty query (the server rejects empty with
+  // InvalidArgument). retry:false — a typeahead re-fires on the next keystroke
+  // anyway; keepPreviousData — no empty flash between keystrokes.
+  //
+  // A Table Action line is never searched for, and never becomes the debounced
+  // text at all: that text is a query's key, and what an NPC is made to say
+  // (`/say Bart …`) must not end up in one — not even in the moment after the
+  // line is cleared, when the debounced copy would still hold it.
+  const searchable = slash ? "" : q;
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(searchable), 200);
+    return () => clearTimeout(id);
+  }, [searchable]);
+  const searching = debounced.trim() !== "";
+  const queryOpts = { placeholderData: keepPreviousData, retry: false } as const;
+
+  const line = useActionLine(q, "palette", { active: slash });
+  const actionRows = slash ? line.rows : [];
+
+  // What a run that keeps the palette open says, in the palette's own status
+  // region. A run that closes it reports as a toast instead (the surface is
+  // gone by then) — never both.
+  const [actionStatus, setActionStatus] = useState<InlineStatus | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const report = () => inlineReporter(setActionStatus, mounted);
+  const edit = (next: string) => {
+    setQ(next);
+    // A refusal was about the line as it stood. A dice result stays for as
+    // long as the line is still a roll (Enter rolls again, `2d6` may become
+    // `3d6`), and goes once the GM moves on to something else.
+    const sameAction = parseLine(next).def?.id === line.parsed.def?.id;
+    setActionStatus((prev) =>
+      prev !== null && (prev.kind === "refused" || prev.kind === "cancelled" || !sameAction) ? null : prev,
+    );
+  };
+
+  // Enter on the run row. A run whose result is worth reading HERE keeps the
+  // palette open (a dice roll; anything that did not run, with the reason);
+  // everything else closes it first and reports as a toast.
+  const runLine = () => {
+    const run = line.runRow;
+    if (!host || !run) {
+      void line.submit(report());
+      return;
+    }
+    const { bound, def } = run;
+    if (!run.availability.ok || bound.state === "problem") {
+      void line.submit(report());
+      return;
+    }
+    if (bound.state === "incomplete") {
+      // The forms live on the Session screen's Action bar; without a campaign
+      // there is no such screen to open one on.
+      const form = host.env.hasCampaign ? def.form : undefined;
+      if (!form) {
+        report().settle({ kind: "refused", message: run.label });
+        return;
+      }
+      onCloseThen(() => {
+        if (nav.screen !== "session") nav.goScreen("session");
+        host.openForm(form, bound.partial);
+      });
+      return;
+    }
+    // A search is handed to the Session screen's transcript search, which the
+    // palette would only cover; the hits listed below open one line directly.
+    if (def.keepsOpen && def.id !== "search") void line.submit(report());
+    else onCloseThen(() => void line.submit(toastReporter()));
+  };
+
+  // In action mode the highlighted row is held here (cmdk is controlled for as
+  // long as the query starts with "/", and left to itself otherwise). Whenever
+  // the rows themselves change the highlight goes back to the first: by typing
+  // (cmdk does that on its own) and also when a list arrives after the last
+  // keystroke — `/mute Ba`, then the NPCs load — so that Enter takes "Bart"
+  // and not the "No NPC called Ba" that stood there before.
+  const [selected, setSelected] = useState("");
+  const rowValues = actionRows.map(rowValue);
+  const firstValue = rowValues.find((_, i) => actionRows[i].kind !== "state") ?? "";
+  const rowsKey = rowValues.join("\n");
+  useLayoutEffect(() => {
+    if (slash) setSelected(firstValue);
+    // firstValue is derived from the rows the key stands for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slash, rowsKey]);
+
+  // The highlighted row is what Enter and Tab take, so it is also what
+  // aria-activedescendant names. cmdk refreshes that only on its own moves,
+  // not when the highlight is put back on the first row from here.
+  const inputRef = useRef<HTMLInputElement>(null);
+  useActiveOption(inputRef);
+
+  const pickActionRow = (row: ActionRow) => {
+    if (row.kind === "run") runLine();
+    else edit(line.accept(row));
+  };
+
+  // Tab completes — but only when a name or a value is highlighted. The key is
+  // taken HERE, on the field, and stopped: neither cmdk nor the dialog's own
+  // Tab trap sees it. In every other case Tab is left alone and cycles inside
+  // the dialog as it always did; Shift+Tab is never taken.
+  const completeOnTab = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!slash || e.key !== "Tab" || e.shiftKey) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const row = actionRows.find((r, i) => rowValue(r, i) === selected);
+    if (!row || (row.kind !== "action" && row.kind !== "completion")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    edit(line.accept(row));
+  };
+
+  // `/search dragon`: the lines that match, listed as they are typed (the
+  // Session screen's own search, debounced like the others).
+  const runBound = slash && line.runRow?.availability.ok ? line.runRow.bound : null;
+  const lineQueryNow =
+    runBound?.state === "ready" && runBound.invocation.action === "search" ? runBound.invocation.query.trim() : "";
+  const [lineQuery, setLineQuery] = useState("");
+  useEffect(() => {
+    const id = setTimeout(() => setLineQuery(lineQueryNow), 200);
+    return () => clearTimeout(id);
+  }, [lineQueryNow]);
+  const linesQ = useQuery(
+    SessionService.method.searchTranscriptLines,
+    { query: lineQuery },
+    { ...queryOpts, enabled: lineQueryNow !== "" && lineQuery !== "" },
+  );
+  const lineHits = lineQueryNow !== "" && lineQuery !== "" ? (linesQ.data?.lines ?? []) : [];
+
   const nodesQ = useQuery(
     CampaignService.method.searchNodes,
     { query: debounced },
-    { ...queryOpts, enabled: searching && can.wikiRead },
+    { ...queryOpts, enabled: searching && can.wikiRead && !slash },
   );
   const transcriptsQ = useQuery(
     SessionService.method.searchTranscripts,
     { query: debounced },
-    { ...queryOpts, enabled: searching && can.transcriptsRead },
+    { ...queryOpts, enabled: searching && can.transcriptsRead && !slash },
   );
   const highlightsQ = useQuery(
     SessionService.method.searchHighlights,
     { query: debounced },
-    { ...queryOpts, enabled: searching && can.highlightsRead },
+    { ...queryOpts, enabled: searching && can.highlightsRead && !slash },
   );
 
   // The navigation layer's data: three reads the app already holds in its
@@ -354,6 +492,30 @@ function PaletteDialog({
   // Tab must cycle INSIDE the dialog — without a trap it walks the inert page
   // behind the overlay.
   const dialogRef = useRef<HTMLDivElement>(null);
+
+  // And focus must STAY inside it, whoever moves it: the palette is modal, and
+  // a key typed while it is open belongs to it. Something behind it can take
+  // focus without any Tab — another cmdk instance does (the Action bar's line:
+  // closing its list as the palette opens makes cmdk focus "its" input again),
+  // and from there Enter would run a line the GM cannot see while Escape no
+  // longer reaches the palette. Whatever lands outside is sent back to the
+  // field. Not re-entrant: if something else insists on the focus (a focus
+  // trap of its own), the two must not take turns for ever.
+  useEffect(() => {
+    let returning = false;
+    const onFocusIn = (e: FocusEvent) => {
+      const dialog = dialogRef.current;
+      if (returning || !dialog || !(e.target instanceof Node) || dialog.contains(e.target)) return;
+      returning = true;
+      try {
+        inputRef.current?.focus();
+      } finally {
+        returning = false;
+      }
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
   const trapTab = (e: React.KeyboardEvent) => {
     if (e.key !== "Tab") return;
     const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
@@ -455,6 +617,8 @@ function PaletteDialog({
         <Command
           shouldFilter={false}
           label={t("palette.title")}
+          value={slash ? selected : undefined}
+          onValueChange={setSelected}
           onKeyDown={(e) => {
             if (e.key !== "Escape") return;
             // Marked as handled: a layer underneath that also listens for
@@ -466,15 +630,85 @@ function PaletteDialog({
           <div className="gx-palette__search">
             <Search size={16} className="gx-palette__search-icon" aria-hidden="true" />
             <Command.Input
+              ref={inputRef}
               className="gx-palette__input"
               placeholder={t("palette.placeholder")}
               value={q}
-              onValueChange={setQ}
+              onValueChange={edit}
+              onKeyDown={completeOnTab}
               autoFocus
             />
           </div>
+          {/* Always there for somebody who has Table Actions: a live region
+              announces what changes inside it, so it exists before the first
+              result does. Empty, it takes no room. */}
+          {host !== null && <PaletteResult status={slash ? actionStatus : null} onRemedy={onCloseThen} />}
           <Command.List className="gx-palette__list">
-            {(views.length > 0 || screens.length > 0) && (
+            {slash && (
+              <>
+                {actionRows.length > 0 && (
+                  <Command.Group heading={t("actions.groupHeading")}>
+                    {actionRows.map((row, i) =>
+                      row.kind === "state" ? (
+                        <div key={rowValue(row, i)} className="gx-palette__hint">
+                          {row.text}
+                        </div>
+                      ) : (
+                        <Command.Item
+                          key={rowValue(row, i)}
+                          value={rowValue(row, i)}
+                          className="gx-palette__item"
+                          data-action-row=""
+                          // Listed, never disabled: cmdk skips a disabled item,
+                          // and the reason on the row is the point of it.
+                          data-unavailable={rowReason(row) !== null ? "true" : undefined}
+                          onSelect={() => pickActionRow(row)}
+                        >
+                          <ActionRowView row={row} />
+                        </Command.Item>
+                      ),
+                    )}
+                  </Command.Group>
+                )}
+
+                {lineQueryNow !== "" && groupError(t, t("palette.groupTranscripts"), linesQ.error)}
+                {lineHits.length > 0 && (
+                  <Command.Group heading={t("palette.groupTranscripts")}>
+                    {lineHits.map((m, i) => {
+                      const when = stamp(m.ts, lang);
+                      return (
+                        <Command.Item
+                          key={`${m.sessionId}:${m.lineId}:${i}`}
+                          value={`line:${m.sessionId}:${m.lineId}:${i}`}
+                          className="gx-palette__item"
+                          // Opens the line in its session, like a transcript
+                          // hit of the ordinary search.
+                          onSelect={() => go((nv) => nv.goScreen("session", { session: m.sessionId, line: m.lineId }))}
+                        >
+                          <span className="gx-palette__type-icon gx-palette__type-icon--plain" aria-hidden="true">
+                            <ScrollText size={13} />
+                          </span>
+                          <span className="gx-palette__item-body">
+                            <span className="gx-palette__item-title">{speakerName(m.who, m.kind, t)}</span>
+                            <span className="gx-palette__snippet">{stripMarkdown(m.text)}</span>
+                          </span>
+                          {when != null && <span className="gx-palette__item-meta">{when}</span>}
+                        </Command.Item>
+                      );
+                    })}
+                  </Command.Group>
+                )}
+                {lineQueryNow !== "" &&
+                  lineQueryNow === lineQuery &&
+                  linesQ.isSuccess &&
+                  !linesQ.isPlaceholderData &&
+                  lineHits.length === 0 && (
+                    <div className="gx-palette__empty">{t("palette.noResults", { query: lineQuery })}</div>
+                  )}
+              </>
+            )}
+
+            {!slash && (views.length > 0 || screens.length > 0) && (
               <Command.Group heading={goToLabel}>
                 {views.map((d) => (
                   <Row
@@ -497,7 +731,7 @@ function PaletteDialog({
               </Command.Group>
             )}
 
-            {cast.length > 0 && (
+            {!slash && cast.length > 0 && (
               <Command.Group heading={t("campaign.tabCast")}>
                 {cast.map((a) => (
                   <Row
@@ -513,7 +747,7 @@ function PaletteDialog({
               </Command.Group>
             )}
 
-            {otherCampaigns.length > 0 && (
+            {!slash && otherCampaigns.length > 0 && (
               <Command.Group heading={t("shell.navCampaigns")}>
                 {otherCampaigns.map((c) => (
                   <Row
@@ -528,7 +762,7 @@ function PaletteDialog({
               </Command.Group>
             )}
 
-            {(ownWorkspace || sharedWorkspaces.length > 0) && (
+            {!slash && (ownWorkspace || sharedWorkspaces.length > 0) && (
               <Command.Group heading={workspacesLabel}>
                 {ownWorkspace && (
                   <Row
@@ -551,7 +785,7 @@ function PaletteDialog({
               </Command.Group>
             )}
 
-            {(showNewCampaign || showLiveSession) && (
+            {!slash && (showNewCampaign || showLiveSession) && (
               <Command.Group heading={t("palette.groupActions")}>
                 {showLiveSession && (
                   <Row
@@ -575,10 +809,13 @@ function PaletteDialog({
             )}
 
             {!typed && (
-              <div className="gx-palette__hint">{t(can.guest ? "access.paletteHint" : "palette.hint")}</div>
+              <div className="gx-palette__hint">
+                {t(can.guest ? "access.paletteHint" : "palette.hint")}
+                {host !== null && <span className="gx-palette__hint-line">{t("actions.paletteHint")}</span>}
+              </div>
             )}
 
-            {searching && (
+            {searching && !slash && (
               <>
                 {groupError(t, t("palette.groupEntries"), nodesQ.error)}
                 {groupError(t, t("palette.groupTranscripts"), transcriptsQ.error)}
@@ -697,7 +934,7 @@ function PaletteDialog({
               </>
             )}
 
-            {searching && caughtUp && settled && !anyResult && !anyError && !anyLocal && (
+            {searching && !slash && caughtUp && settled && !anyResult && !anyError && !anyLocal && (
               <div className="gx-palette__empty">{t("palette.noResults", { query: debounced })}</div>
             )}
           </Command.List>
@@ -712,8 +949,14 @@ function PaletteDialog({
             </span>
             <span>
               <kbd className="gx-palette-kbd">↵</kbd>
-              {t("palette.keyHintOpen")}
+              {slash ? t("actions.keyHintRun") : t("palette.keyHintOpen")}
             </span>
+            {slash && (
+              <span>
+                <kbd className="gx-palette-kbd">Tab</kbd>
+                {t("actions.keyHintComplete")}
+              </span>
+            )}
             <span>
               <kbd className="gx-palette-kbd">Esc</kbd>
               {t("palette.keyHintClose")}
@@ -721,6 +964,39 @@ function PaletteDialog({
           </div>
         </Command>
       </div>
+    </div>
+  );
+}
+
+// PaletteResult is the palette's status region in action mode: the dice a
+// `/roll` showed (the field keeps the line, so Enter rolls again), a run that
+// is under way, and why a line did not run. The sentence is in a role=status
+// element that is always in the document; the dice tiles are decoration for it.
+function PaletteResult({
+  status,
+  onRemedy,
+}: {
+  status: InlineStatus | null;
+  /** A remedy leaves the palette: close first, then act. */
+  onRemedy: (next: () => void) => void;
+}) {
+  const roll = status?.kind === "done" ? status.roll : undefined;
+  const said =
+    status === null || status.kind === "handoff" || (status.kind === "done" && roll) ? null : (status.message ?? null);
+  const remedy = status?.kind === "refused" ? status.remedy : undefined;
+  const empty = said === null && !roll;
+  return (
+    <div className={empty ? "gx-visually-hidden" : "gx-palette__result"} data-kind={status?.kind}>
+      <p className="gx-palette__result-text" role="status">
+        {status?.kind === "pending" && <Spinner size={14} />}
+        {said}
+      </p>
+      <RollResult entry={roll} />
+      {remedy && (
+        <Button variant="secondary" size="sm" onClick={() => onRemedy(remedy.run)}>
+          {remedy.label}
+        </Button>
+      )}
     </div>
   );
 }

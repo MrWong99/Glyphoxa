@@ -1364,10 +1364,16 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// in-process Manager directly (byte-identical to today — NO intent rows). A
 	// split -mode web tier instead drives the Postgres claim plane through
 	// IntentControl: its StartSession writes a voice_session_intents row a -mode
-	// voice worker claims and runs, and the live-only controls (mute/say/replay/
-	// spend) degrade with CodeFailedPrecondition because that state lives in the
-	// worker, not here (the ADR-0057 consequence). The choice pivots on withVoice:
-	// an all-mode process owns the loop; a web-only one delegates to the plane.
+	// voice worker claims and runs, and the live controls (mute, Stand-in, and the
+	// Say, Direct and SpeakRecap Table Actions, ADR-0070) relay to that worker
+	// through voice_session_controls (#503). A control the worker does not confirm
+	// in time answers CodeUnavailable: Say, Direct and SpeakRecap with the reason
+	// control_pending, mute and Stand-in without a reason. What has no relay
+	// degrades, because that state lives in the worker, not here (the ADR-0057
+	// consequence): the Highlight replay is refused with CodeFailedPrecondition,
+	// and the muted-set and spend-meter reads answer empty (GetSession shows no
+	// muted Agent and a zero spend). The choice pivots on withVoice: an all-mode
+	// process owns the loop; a web-only one delegates to the plane.
 	var sessionCtl sessionControl = mgr
 	if !withVoice {
 		sessionCtl = session.NewIntentControl(store, log, voiceIntentControlConfig(os.Getenv))
@@ -1596,9 +1602,10 @@ func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *re
 		// Agent's Hot Context tail — steering, not the /say puppet takeover.
 		presence.DirectCommand(mgr, puppetTargets(store), nil),
 		// /where map:<map> [at:<pin>] (#540, ADR-0060): the Party Marker's Discord
-		// half. The web Maps tab sets the same state by dragging, but a GM mid-scene
-		// is in Discord, not in a browser tab. GM-only and ephemeral — where the party
-		// is going next is the GM's information until they say it out loud.
+		// half. The web sets the same state with the Where Table Action
+		// (SessionService.SetPartyMarker), but a GM mid-scene is often in Discord,
+		// not in a browser tab. GM-only and ephemeral — where the party is going
+		// next is the GM's information until they say it out loud.
 		presence.WhereCommand(mgr, store),
 		// /standin character:<name> [off] (ADR-0066): the GM lets an AI Stand-in speak
 		// for an absent player's Character, or switches it off. The nil pool is the
@@ -1884,6 +1891,12 @@ type sessionControl interface {
 	// SetStandIn switches a Character's Stand-in on or off in the Tenant's live
 	// session (ADR-0066) and returns the resulting active set.
 	SetStandIn(ctx context.Context, tenantID uuid.UUID, characterID string, active bool) ([]string, error)
+	// SayAs, DirectAs and SpeakAsButler are rpc.PuppetControl: the live-session
+	// half of the Say, Direct and SpeakRecap Table Actions (ADR-0070). The
+	// Manager acts on its own session; IntentControl relays to the hosting worker.
+	SayAs(ctx context.Context, tenantID uuid.UUID, agentID, text string) error
+	DirectAs(ctx context.Context, tenantID uuid.UUID, agentID, text string, turns int) error
+	SpeakAsButler(ctx context.Context, tenantID uuid.UUID, text string) error
 	// ActiveVoiceChannelID reports the channel the Tenant's LIVE session joined
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.
@@ -2158,6 +2171,11 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// guild-proof ladder precedent.
 	deploymentSharer.SetEnvBotToken(os.Getenv("DISCORD_BOT_TOKEN"))
 	sessionSrv.SetSharing(deploymentSharer, mgr, store)
+	// Table Actions (ADR-0070): the web form of /roll, /say, /direct, /where and
+	// the voiced and public delivery of /glyphoxa recap. The sharer that posts
+	// Highlights also posts the Recap text; PostRecap remembers its channel
+	// through the share store SetSharing wired just above.
+	wireTableActions(sessionSrv, mgr, store, deploymentSharer)
 	// The Session screen's voice-channel picker (ListSessionVoiceChannels): the
 	// SAME sharer instance lists the linked guild's voice channels, and the store
 	// carries the linked guild + Default Voice Channel it pre-selects.

@@ -1,0 +1,378 @@
+/* Table Actions (ADR-0070): what the command palette's action mode and the
+   Session screen's Action bar share — the rows they list, the forms, and a
+   dice result. Tokens only; state lives in data attributes. The surfaces own
+   their own layout (commandPalette.css, actionBar.css). */
+
+/* ── A row ──────────────────────────────────────────────────────────────── */
+
+.gx-action-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gx-action-row__icon {
+  display: inline-flex;
+  align-self: center;
+  flex: none;
+  color: var(--text-subtle);
+}
+
+.gx-action-row__title {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-strong);
+}
+
+.gx-action-row__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+}
+
+/* The hint and the note give way before the name does, the note first: in a
+   narrow list (the Action bar on a small screen) a row is cut short with an
+   ellipsis instead of pushing the list sideways. */
+.gx-action-row__usage {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-subtle);
+}
+
+.gx-action-row__meta {
+  flex: 0 4 auto;
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+/* A row that cannot be used right now is listed, never disabled. It reads
+   quieter AND says why in words (the meta holds the reason): never opacity
+   alone. */
+.gx-action-row[data-unavailable="true"] .gx-action-row__title,
+.gx-action-row[data-unavailable="true"] .gx-action-row__label {
+  color: var(--text-muted);
+}
+
+/* And the reason outlasts the hint (which, not shrinking itself, it leaves to
+   give way first): "‹NPC› ‹text›" is no use on a row that cannot run, "Needs
+   a live session." is the whole point of it. */
+.gx-action-row[data-unavailable="true"] .gx-action-row__meta {
+  flex-shrink: 0;
+  color: var(--status-warning);
+}
+
+/* What running the line will cost ("Uses your AI allowance") is never the
+   part that is cut. */
+.gx-action-row[data-kind="run"] .gx-action-row__meta {
+  flex-shrink: 0;
+}
+
+/* In a narrow list a row is two lines: the name and its hint (which takes
+   what is left of the first line, and is cut there), then the note in full. */
+@media (max-width: 640px) {
+  .gx-action-row {
+    flex-wrap: wrap;
+  }
+
+  .gx-action-row .gx-action-row__usage {
+    flex: 1 1 0;
+  }
+
+  .gx-action-row .gx-action-row__meta {
+    flex: 1 1 100%;
+    margin-inline-start: 0;
+    white-space: normal;
+  }
+}
+
+.gx-action-row[data-problem="true"] .gx-action-row__label {
+  color: var(--status-danger);
+}
+
+.gx-action-row[data-kind="state"] .gx-action-row__meta {
+  margin-inline-start: 0;
+  color: var(--text-muted);
+}
+
+/* ── A form ─────────────────────────────────────────────────────────────── */
+
+.gx-action-form {
+  display: grid;
+  gap: var(--spacing-sm);
+  min-width: var(--content-xs);
+}
+
+/* In a dialog the dialog sets the width (it is narrower than this minimum on
+   a phone, and the form would hang out of it). */
+.gx-dialog .gx-action-form {
+  min-width: 0;
+}
+
+.gx-action-form__dice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.gx-action-form__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: var(--spacing-sm);
+  align-items: start;
+}
+
+/* The Roll button lines up with the two inputs, not with their labels. */
+.gx-action-form__row > .gx-btn {
+  align-self: center;
+}
+
+.gx-action-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.gx-action-form__status {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+  animation: gx-action-status-in var(--duration-base) var(--ease-out);
+}
+
+/* Empty, it takes no room, but it stays in the accessibility tree (clipped,
+   out of flow — not display: none): a live region has to be there before the
+   sentence it is to announce. */
+.gx-action-form__status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.gx-action-form__now,
+.gx-action-form__last,
+.gx-action-form__empty {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+.gx-action-form__heading {
+  margin: 0 0 var(--spacing-xs);
+  font-size: var(--body-sm);
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+.gx-action-form__counter[data-tone="warning"] {
+  color: var(--status-warning);
+}
+
+/* ── A dice result ──────────────────────────────────────────────────────── */
+
+.gx-roll__visual {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.gx-roll__dice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* One die: a small tile with a rune edge that tumbles onto the table, each a
+   beat after the one before it (--gx-roll-i, set per tile). */
+.gx-roll__die {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.25em;
+  min-height: 2.25em;
+  padding: 0 var(--spacing-xs);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-rune);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text-strong);
+  animation: gx-roll-die-in var(--duration-slow) var(--ease-out) both;
+  animation-delay: calc(var(--gx-roll-i, 0) * var(--duration-fast) / 3);
+}
+
+/* A natural 20 is gold and glows, a natural 1 is red with its own dimmer
+   glow — on every d20 that shows one, in a 4d20 as in a d20. The number on
+   the tile is the fact; the tint only makes it jump out, and for a single d20
+   the badge beside it says so in words. */
+.gx-roll__die[data-crit="nat20"] {
+  border-color: var(--gold);
+  color: var(--gold);
+  box-shadow: var(--glow-gold);
+}
+
+.gx-roll__die[data-crit="nat1"] {
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+  box-shadow: 0 0 var(--spacing-md) var(--status-danger-bg);
+}
+
+.gx-roll__more {
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+/* The total — and the crit badge — arrive once the last die has landed
+   (--gx-roll-n, the number of tiles, set on the visual). */
+.gx-roll__sum,
+.gx-roll__visual > .gx-badge {
+  animation: gx-action-status-in var(--duration-slow) var(--ease-out) both;
+  animation-delay: calc(var(--gx-roll-n, 0) * var(--duration-fast) / 3);
+}
+
+.gx-roll__sum {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--spacing-xs);
+}
+
+.gx-roll__sum-label {
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+.gx-roll__total {
+  font-family: var(--font-display);
+  font-size: var(--display-xs);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text-strong);
+}
+
+/* Twenty rolls are kept; about six are in view and the rest scroll here, in
+   the list — the panel around the form does not scroll (it must not clip the
+   forms' pickers). */
+.gx-roll-history {
+  display: grid;
+  gap: var(--spacing-xs);
+  max-height: var(--layout-2xl);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.gx-roll-history__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-size: var(--body-sm);
+}
+
+.gx-roll-history__expr,
+.gx-roll-history__total {
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-strong);
+}
+
+.gx-roll-history__rolls {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-subtle);
+}
+
+.gx-roll-history__time {
+  color: var(--text-muted);
+}
+
+/* ── Motion ─────────────────────────────────────────────────────────────── */
+
+/* Nothing waits for either animation to finish. The global reduced-motion
+   rule (base.css) cuts a duration to an instant but leaves a delay standing,
+   so the staggered ones are switched off outright below. */
+@keyframes gx-roll-die-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.4em) rotate(-20deg) scale(0.6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-roll__die,
+  .gx-roll__sum,
+  .gx-roll__visual > .gx-badge {
+    animation: none;
+  }
+}
+
+@keyframes gx-action-status-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ── Touch and forced colours ───────────────────────────────────────────── */
+
+@media (pointer: coarse) {
+  .gx-action-row,
+  .gx-roll__die {
+    min-height: var(--target-coarse);
+  }
+
+  .gx-action-row {
+    align-items: center;
+  }
+
+  .gx-roll__die {
+    min-width: var(--target-coarse);
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-roll__die {
+    border-color: CanvasText;
+  }
+
+  .gx-action-row[data-unavailable="true"] .gx-action-row__title,
+  .gx-action-row[data-unavailable="true"] .gx-action-row__label,
+  .gx-action-row[data-unavailable="true"] .gx-action-row__meta {
+    color: GrayText;
+  }
+}

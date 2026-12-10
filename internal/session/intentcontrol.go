@@ -19,8 +19,11 @@ import (
 // claim plane until a -mode voice worker claims and drives it live; Stop flags
 // the intent and polls until the worker winds the session down; Active reads the
 // Tenant's live intent. It is a drop-in for *Manager on the web tier's RPC
-// surface: the mgr-only live controls (mute/say/replay/spend) degrade with
-// ErrSplitMode because the live session state lives in the worker, not here.
+// surface. The live session state lives in the worker, not here, so the live
+// controls (mute, say, direct, the Butler's voiced Recap, Stand-in) relay to it
+// through the voice_session_controls queue (#503). What has no relay degrades:
+// the Highlight replay answers ErrSplitMode, and the muted-set and spend reads
+// answer empty.
 
 // IntentControlStore is the claim-plane + voice_sessions surface IntentControl
 // needs. *storage.Store satisfies it; tests use a fake.

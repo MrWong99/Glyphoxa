@@ -26,3 +26,12 @@ Spatial questions reach Agents through a read-only **Tool** (#539), never by wid
 - The Campaign Bundle (ADR-0053) must carry Maps and Pins or an export silently stops being true; that is #547, and until it lands a bundle is lossy for this data.
 - `campaign_map.parent_map_id` is self-referential and `ON DELETE SET NULL`, so deleting a middle map orphans its children into the top level rather than cascading a subtree away.
 - Generated maps (#541) reuse this table through the existing draft-review flow; nothing is written until the GM applies.
+
+## Amendment: The Party Marker is writable from the web (2026-12-10)
+
+Until now the Party Marker (#540) was moved only by `/where`. The Where Table Action ([ADR-0070](0070-table-actions.md)) adds a web writer and a web read:
+
+- **`SessionService.SetPartyMarker`** places the party on a Map, optionally at one of its Pins, or takes it off the map. It takes ids, not names, so the duplicate-name refusals of `/where` cannot occur. A live Voice Session is required (`no_active_session` otherwise). The Map and the Pin must belong to the session's Campaign and the Pin must be on that Map, else `NotFound`. A free `(x, y)` position is not offered from the web.
+- **GM-only.** The procedure is in the guest gate's GM-only set. `GUEST_RIGHT_MAPS_EDIT` does not cover it: that right is the three Pin writes (ADR-0065).
+- **`GetSessionResponse.party_marker`** carries the marker while the session is live, with the Map's and the Pin's names and two flags, `map_gm_private` and `pin_hidden`. The flags let the console say that the Agents will not be told where the party is: the prompt clause is dropped for a GM-only Map or a hidden Pin, as decided for #540 (ADR-0059 amendment).
+- **Nothing changes for the Agents.** The marker is the same session-scoped row; the one bounded clause in the volatile tail is built from it as before.

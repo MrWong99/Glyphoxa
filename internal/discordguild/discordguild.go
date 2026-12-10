@@ -7,6 +7,9 @@
 // means: guild owner, or any held role (the @everyone role included) carrying
 // ADMINISTRATOR (0x8) or MANAGE_GUILD (0x20).
 //
+// [CheckMember] is the lighter question, whether a Discord User is in the Guild
+// at all: one member read, asked on every Recap post from the web (ADR-0070).
+//
 // The calls go through internal/discordrest (plain net/http GETs, never
 // disgo's leaking rest client, ADR-0047).
 //
@@ -63,6 +66,79 @@ func CheckAdmin(ctx context.Context, token, guildID, userID string, log *slog.Lo
 // error is not nil.
 func CheckAdminGuild(ctx context.Context, token, guildID, userID string, log *slog.Logger) (string, error) {
 	return checkAdmin(ctx, token, guildID, userID, "", log)
+}
+
+// CheckMember reports whether userID is a member of guildID right now, using
+// token (a Discord Bot token): nil when it is, [ErrUserNotInGuild] when it is
+// not, [ErrBotNotInGuild] when the Bot may not read the guild's members. It is
+// one REST call, `GET /guilds/{id}/members/{userID}`, and asks nothing about
+// roles: it is the liveness check behind an action that needs the caller to
+// still belong to the linked guild (PostRecap, ADR-0070), not the ownership
+// proof [CheckAdmin] is.
+//
+// A userID that is not a Discord id is [ErrUserNotInGuild] without a dial (the
+// GLYPHOXA_DEV_MODE operator has none, ADR-0041). The guard is load-bearing:
+// with an empty id the path would be the guild's member LIST, and its 200
+// would read as membership.
+//
+// Discord answers 404 both for a user who is not in the guild and for a guild
+// the Bot is not in. This call reads 404 as the former; a caller that must
+// tell them apart establishes the Bot's access first (PostRecap lists the
+// guild's channels before it asks). Any other status is a
+// [*discordrest.StatusError]. An empty token or guild id fails fast. A ctx
+// deadline bounds the call. log may be nil.
+func CheckMember(ctx context.Context, token, guildID, userID string, log *slog.Logger) error {
+	return checkMember(ctx, token, guildID, userID, "", log)
+}
+
+// checkMember is CheckMember with a base-URL seam: "" means the live Discord
+// API, tests point it at a fake HTTP server.
+func checkMember(ctx context.Context, token, guildID, userID, baseURL string, log *slog.Logger) error {
+	if token == "" {
+		return errors.New("discordguild: empty bot token")
+	}
+	if guildID == "" {
+		return errors.New("discordguild: empty guild id")
+	}
+	if !isSnowflake(userID) {
+		return ErrUserNotInGuild
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	baseURL = discordrest.BaseURL(baseURL)
+
+	var member struct{}
+	status, err := discordrest.GetJSON(ctx, token,
+		baseURL+"/guilds/"+url.PathEscape(guildID)+"/members/"+url.PathEscape(userID), &member)
+	if err != nil {
+		return fmt.Errorf("discordguild: GET /guilds/members: %w", err)
+	}
+	switch status {
+	case http.StatusOK:
+		log.Debug("guild-member check: user is a member", "guild", guildID)
+		return nil
+	case http.StatusNotFound:
+		return ErrUserNotInGuild
+	case http.StatusForbidden:
+		return ErrBotNotInGuild
+	default:
+		return &discordrest.StatusError{Op: "discordguild: GET /guilds/members", Status: status}
+	}
+}
+
+// isSnowflake reports whether s has the shape of a Discord id: 1 to 20 decimal
+// digits (a uint64).
+func isSnowflake(s string) bool {
+	if s == "" || len(s) > 20 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // checkAdmin is CheckAdminGuild with a base-URL seam: "" means the live

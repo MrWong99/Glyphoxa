@@ -65,6 +65,56 @@
   text-align: center;
 }
 
+/* The second line of the idle hint: how to get to the Table Actions. */
+.gx-palette__hint-line {
+  display: block;
+  margin-top: var(--spacing-xs);
+  color: var(--text-subtle);
+}
+
+/* Action mode (ADR-0070): what a Table Action that keeps the palette open has
+   to say — the dice a /roll showed, a run under way, why a line did not run.
+   Between the field and the list; empty, it is not there at all. */
+.gx-palette__result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.gx-palette__result-text {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  margin: 0;
+  color: var(--text-default);
+  font-size: var(--body-sm);
+}
+
+/* Empty, it takes no room, but it stays in the accessibility tree (clipped,
+   out of flow — not display: none): a live region has to be there before the
+   sentence it is to announce. */
+.gx-palette__result-text:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.gx-palette__result[data-kind="refused"] .gx-palette__result-text {
+  color: var(--status-danger);
+}
+
+.gx-palette__result[data-kind="unconfirmed"] .gx-palette__result-text {
+  color: var(--status-warning);
+}
+
 .gx-palette__error {
   margin: 4px 6px;
   padding: 6px 8px;
@@ -219,6 +269,25 @@
   }
   .gx-palette__list {
     max-height: min(60dvh, 460px);
+  }
+}
+
+/* A forced-colours theme drops the tint that marks the row the keyboard is
+   on; the system's own selection colours take its place. The Table Action
+   rows also get an edge, as they have in the Action bar. */
+@media (forced-colors: active) {
+  .gx-palette__item[data-action-row] {
+    border: 1px solid CanvasText;
+  }
+
+  .gx-palette__item[data-selected="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .gx-palette__item[data-selected="true"] * {
+    color: HighlightText;
   }
 }
 

@@ -16,10 +16,11 @@ import (
 // ADR-0010 GM-only surface).
 //
 // The marker is per Voice Session, and it is the one piece of world state that
-// changes constantly WHILE the GM's hands are busy. The web Maps tab can set it by
-// dragging, but a GM mid-scene is in Discord, not in a browser tab — so the same
-// state gets a slash command, resolving Map and Pin by NAME with autocomplete over
-// what the campaign actually has.
+// changes constantly WHILE the GM's hands are busy. The web can set it too (the
+// Where Table Action, SessionService.SetPartyMarker), but a GM mid-scene is often
+// in Discord, not in a browser tab — so the same state gets a slash command,
+// resolving Map and Pin by NAME with autocomplete over what the campaign actually
+// has.
 //
 // It is GM-only, and answered ephemerally: where the party is going next is the
 // GM's information until they say it out loud.

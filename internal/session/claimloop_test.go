@@ -44,6 +44,10 @@ type fakeIntentStore struct {
 	// successive calls (a nil entry, or an exhausted queue, is a normal finish) —
 	// models a transient terminal-write blip (#503 FIX1).
 	finishControlErrs []error
+	// scrubs counts ScrubSettledVoiceSessionControlText calls; scrubErr is what
+	// each one answers.
+	scrubs   int
+	scrubErr error
 }
 
 // timelineEvent is one recorded claim-plane call: kind "hb" (heartbeat) or
@@ -171,6 +175,32 @@ func (f *fakeIntentStore) FinishVoiceSessionControl(_ context.Context, id uuid.U
 	c.LastError = lastError
 	c.EndedAt = &now
 	return *c, nil
+}
+
+// ScrubSettledVoiceSessionControlText blanks the text of settled rows, like the
+// store: rows in flight keep theirs.
+func (f *fakeIntentStore) ScrubSettledVoiceSessionControlText(context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scrubs++
+	if f.scrubErr != nil {
+		return 0, f.scrubErr
+	}
+	var n int64
+	for _, c := range f.controls {
+		settled := c.Status == storage.VoiceControlDone || c.Status == storage.VoiceControlFailed
+		if settled && c.SayText != "" {
+			c.SayText = ""
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeIntentStore) scrubCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.scrubs
 }
 
 func (f *fakeIntentStore) SweepOrphanedVoiceSessionControls(_ context.Context, executingStale time.Duration) (int64, error) {
@@ -527,6 +557,75 @@ func TestClaimLoop_ReconcileEveryTick(t *testing.T) {
 	}
 }
 
+// TestClaimLoop_ScrubsSettledControlText pins the backstop of the relay's
+// privacy rule: the first tick blanks the text of control rows that settled
+// without it (a release before the rule, or a worker still on one), so an
+// upgraded worker cleans up at boot; after that the scrub runs at its slow
+// cadence, not per tick, because it scans the whole table. A row in flight
+// keeps its text.
+func TestClaimLoop_ScrubsSettledControlText(t *testing.T) {
+	mstore := newFakeStore()
+	mgr := newManager(t, mstore, newBlockingRunner().run, true)
+	istore := newFakeIntentStore()
+	loop := newClaimLoop(t, istore, mgr)
+	clock := time.Unix(1_700_000_000, 0)
+	loop.SetClockForTest(func() time.Time { return clock })
+
+	intentID := uuid.New()
+	leftover := istore.addControl(storage.VoiceSessionControl{IntentID: intentID, Kind: storage.VoiceControlDirect, SayText: "a private stage note"})
+	istore.mu.Lock()
+	leftover.Status = storage.VoiceControlDone // settled the old way: the text stayed
+	istore.mu.Unlock()
+	queued := istore.addControl(storage.VoiceSessionControl{IntentID: intentID, Kind: storage.VoiceControlSay, SayText: "a line still queued"})
+
+	loop.TickForTest(context.Background())
+	if got := istore.scrubCount(); got != 1 {
+		t.Fatalf("the first tick scrubbed %d times, want 1", got)
+	}
+	if got := istore.getControl(leftover.ID).SayText; got != "" {
+		t.Errorf("settled row say_text = %q after the first tick, want it blank", got)
+	}
+	if got := istore.getControl(queued.ID).SayText; got != "a line still queued" {
+		t.Errorf("pending row say_text = %q, want it kept while in flight", got)
+	}
+
+	// Not per tick: the scrub is a whole-table scan.
+	loop.TickForTest(context.Background())
+	clock = clock.Add(session.SettledTextScrubEvery - time.Second)
+	loop.TickForTest(context.Background())
+	if got := istore.scrubCount(); got != 1 {
+		t.Fatalf("scrubbed %d times within one interval, want 1", got)
+	}
+	clock = clock.Add(time.Second)
+	loop.TickForTest(context.Background())
+	if got := istore.scrubCount(); got != 2 {
+		t.Fatalf("scrubbed %d times after a full interval, want 2", got)
+	}
+}
+
+// TestClaimLoop_FailedScrubWaitsForTheNextInterval: a scrub that fails is not
+// retried on the next tick (every 2s in production), only at the next interval.
+func TestClaimLoop_FailedScrubWaitsForTheNextInterval(t *testing.T) {
+	mstore := newFakeStore()
+	mgr := newManager(t, mstore, newBlockingRunner().run, true)
+	istore := newFakeIntentStore()
+	istore.scrubErr = errors.New("statement timeout")
+	loop := newClaimLoop(t, istore, mgr)
+	clock := time.Unix(1_700_000_000, 0)
+	loop.SetClockForTest(func() time.Time { return clock })
+
+	loop.TickForTest(context.Background())
+	loop.TickForTest(context.Background())
+	if got := istore.scrubCount(); got != 1 {
+		t.Fatalf("a failed scrub ran %d times in two ticks, want 1", got)
+	}
+	clock = clock.Add(session.SettledTextScrubEvery)
+	loop.TickForTest(context.Background())
+	if got := istore.scrubCount(); got != 2 {
+		t.Fatalf("scrub count after the interval = %d, want 2 (the retry)", got)
+	}
+}
+
 // blackholeIntentStore models a black-holed DB connection (#483 M1): every
 // claim-plane call parks until its ctx is cancelled. Without a per-op timeout a
 // tick would block for the kernel TCP timeout (minutes) — the zombie window where
@@ -539,6 +638,11 @@ func (b blackholeIntentStore) ReapDeadVoiceSessionIntents(ctx context.Context, _
 }
 
 func (b blackholeIntentStore) ReconcileWorkerOrphanedVoiceSessions(ctx context.Context) (int64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+func (b blackholeIntentStore) ScrubSettledVoiceSessionControlText(ctx context.Context) (int64, error) {
 	<-ctx.Done()
 	return 0, ctx.Err()
 }

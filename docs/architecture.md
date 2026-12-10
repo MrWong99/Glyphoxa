@@ -62,7 +62,21 @@ In `all` Mode the web handler starts and stops the loop through an in-process
 `voice_session_intents` row and polls until a worker's claim loop
 (`internal/session/claimloop.go`) claims it and reports it live; `StopSession`
 flags the intent and polls for the wind-down. The live controls that need the
-in-memory session (mute, `/say`, replay) degrade in that split.
+in-memory session do not degrade in that split, they relay: mute, Say, Direct,
+the Butler reading a Recap aloud and Stand-in activation are written as rows of
+`voice_session_controls`, the hosting worker's claim loop executes them against
+its local Manager, and the caller waits for the confirmation (up to
+`GLYPHOXA_VOICE_CONTROL_BUDGET`). That holds for the Slash Commands and for the
+web alike: `SessionService.SetAgentMute`, `SetAllMute`, `SetStandIn`, `Say`,
+`Direct` and `SpeakRecap` (§5). A control the worker has not confirmed in time
+answers `Unavailable` (`Say`, `Direct` and `SpeakRecap` mark it with the reason
+`control_pending`): it may still take effect, so nothing retries it. A row that
+carries text (a Say line, a Recap, a GM Directive note) holds it only while the
+control is in flight: the write that settles the row blanks it, and the claim
+loop blanks any settled row that still has text (one an earlier release
+settled) at start and every ten minutes. Only the
+Highlight replay has no relay and is refused on a `web` replica
+(`session.ErrSplitMode`).
 
 Other subcommands sit beside the Modes: `glyphoxa migrate` (ADR-0031), `seed`,
 `export`, `billing` (ADR-0054), `user`, and `version` (the stamped release and
@@ -466,7 +480,8 @@ Grants. The loop loads it alongside the Campaign's Character NPCs
 (`butlerSpec`, `internal/wirenpc/agentspec.go`) as an Address-Only Agent that
 only the GM can voice-address (§2.2). It also answers the Butler planning chat
 in the console (ADR-0062, `ChatService`). `/roll` stays a Bot-binary command
-that runs the built-in `dice` Tool directly, never a Butler turn (§5).
+that runs the built-in `dice` Tool directly, never a Butler turn, and the Roll
+Table Action reaches the same Tool through `SessionService.RollDice` (§5).
 
 **Tool** is the domain term (`pkg/tool`). A Tool is `{name, input JSON schema,
 handler}`; its *backing* — built-in Go function or an out-of-process MCP Server —
@@ -549,7 +564,7 @@ shape survives. The screens (`web/src/screens/`):
 | `configuration` | Provider Configs (BYOK), Discord settings, bot-authorization link, spend caps |
 | `campaigns` | Campaign management: one card per Campaign, archived ones apart; open, settings, export, duplicate, archive, delete, new, import |
 | `campaign` | sub-views in the sidebar, addressed by path (ADR-0063): cast/Agents + Tool Grants, the Knowledge Graph wiki and graph view, Maps, Players |
-| `session` | Start/Stop the Voice Session, live Transcript feed, NPC roster + mute, Highlights |
+| `session` | Start/Stop the Voice Session, live Transcript feed, NPC roster + mute, Highlights, and the Action bar that runs Table Actions (§5) |
 | `admin` | Platform Admins only (ADR-0065): people and Access Grants, access Invitation links, suspension, per-Tenant Platform Keys |
 
 There is no separate transcripts screen — the live Transcript feed and its search
@@ -574,7 +589,7 @@ serves both Go (`connect-go`) and TypeScript. Shipped services, all under
 - `AuthService` — `GetCurrentUser`, `GetAdmissionMode` and `GetInvitation` (the unauthenticated procedures), `Logout`, `RenameTenant`, `SwitchWorkspace`
 - `AdminService` — Platform-Admin-only (ADR-0065): access overview, Access Grants, access Invitations, user suspension, the per-Tenant Platform Keys switch
 - `ProviderService` — Provider Configs, Discord settings, invite resolution, spend caps
-- `SessionService` — session snapshot, Start/Stop, mute, `SetStandIn`, transcript search
+- `SessionService` — session snapshot (with the Party Marker while live), Start/Stop, mute, `SetStandIn`, transcript search, recap, and the six Table Action procedures `RollDice`, `Say`, `Direct`, `SetPartyMarker`, `SpeakRecap` and `PostRecap` (ADR-0070, §5)
 - `VoiceService` — ElevenLabs voice catalog + preview, Groq model catalog, provider health
 - `ChatService` — Butler Planning Threads (ADR-0062): list/get/create/rename/delete, `PlanningExchange`
 
@@ -660,6 +675,7 @@ Setup runbook: [docs/configuration.md](configuration.md).
 ## 5. Discord surface: standing presence and Slash Commands
 
 > ADR-0010 ([slash command surface](adr/0010-slash-command-surface.md)) ·
+> ADR-0070 ([Table Actions: the web surface of the Slash Commands](adr/0070-table-actions.md)) ·
 > ADR-0047 ([invite resolver + bot authorization](adr/0047-discord-invite-resolver-bot-authorization.md)) ·
 > ADR-0043 ([gateway fatal-vs-transient classification](adr/0043-gateway-fatal-transient-classification.md))
 
@@ -676,23 +692,46 @@ rebuilds only its own client. Commands register per-Guild, idempotently, and
 survive with no Voice Session active. In the split shape only the
 `presence_owner` election winner dispatches interactions.
 
-Shipped commands (`internal/presence`):
+Shipped commands (`internal/presence`), and the procedure the same control
+calls when it is run from the browser as a Table Action:
 
-| Command | Who | Handled by |
-|---------|-----|------------|
-| `/roll <dice>` | anyone in the Guild | the Bot binary, directly, via the built-in `dice` Tool |
-| `/glyphoxa use <campaign>` | GM only | sets the durable Active Campaign |
-| `/glyphoxa start` / `end` | GM only | the Session Manager (in-process) or a claim-plane intent (split) |
-| `/glyphoxa search <query>` | GM only | tsvector search over the Active Campaign's Transcript Lines |
-| `/glyphoxa recap` | GM only | a recap of the session so far |
-| `/glyphoxa mute <npc>` / `muteall` | GM only | matcher-internal mute state |
-| `/say <text>` | GM only | an NPC speaks the given text in the live session |
-| `/direct as:<npc>` | GM only | a hidden GM note steering that NPC's next replies (ADR-0059) |
-| `/standin character:<name> [off]` | GM only | activates or deactivates a Stand-in for an absent player's Character, after a public notice (ADR-0066, §2.8) |
-| `/where map:<map>` | GM only | sets the Party Marker so NPCs know their surroundings (ADR-0060) |
+| Command | Who | Handled by | From the web (RPC) |
+|---------|-----|------------|--------------------|
+| `/roll <dice>` | anyone in the Guild | the Bot binary, directly, via the built-in `dice` Tool | `SessionService.RollDice` (GM only) |
+| `/glyphoxa use <campaign>` | GM only | sets the durable Active Campaign | `CampaignService.SetActiveCampaign` |
+| `/glyphoxa start` / `end` | GM only | the Session Manager (in-process) or a claim-plane intent (split) | `SessionService.StartSession` / `StopSession` |
+| `/glyphoxa search <query>` | GM only | tsvector search over the Active Campaign's Transcript Lines | `SessionService.SearchTranscriptLines` |
+| `/glyphoxa recap [session] [delivery]` | GM only | a recap of a Voice Session (by default the latest ended one with a transcript), delivered to the GM only, as public text, or voiced by the Butler | `SessionService.GenerateRecap`, then `SpeakRecap` (read aloud) or `PostRecap` (posted to a text channel) |
+| `/glyphoxa mute <npc>` / `muteall` | GM only | matcher-internal mute state | `SessionService.SetAgentMute` / `SetAllMute` (which also un-mute) |
+| `/say text:<text> as:<npc>` | GM only | an NPC speaks the given text in the live session | `SessionService.Say` |
+| `/direct as:<npc> [note] [turns]` | GM only | a hidden GM note steering that NPC's next replies (ADR-0059) | `SessionService.Direct` |
+| `/standin character:<name> [off]` | GM only | activates or deactivates a Stand-in for an absent player's Character, after a public notice (ADR-0066, §2.8) | `SessionService.SetStandIn` |
+| `/where map:<map> [at:<pin>]` | GM only | sets the Party Marker so NPCs know their surroundings (ADR-0060) | `SessionService.SetPartyMarker` |
+
+**Table Actions** (ADR-0070) are the web form of these commands. One engine in
+`web/src/actions/` serves two surfaces: a registry of the twelve actions, a
+tokenizer for the typed line (`/say Old Bart Hello there`), a binder that turns
+names into ids, lazily fetched completion sources, and the executors. The
+executors live in `ActionHost`, a provider the shell mounts for the GM and
+never for a Campaign Guest; it is the only place a Table Action calls the API, and it
+does so through the same hooks and caches the Session screen's own buttons use,
+so a mute typed and a mute clicked converge on one cache entry. The two
+surfaces are the command palette's action mode (a query starting with `/`) and
+the Action bar on the Session screen (`web/src/screens/session/ActionBar.tsx`).
+The host issues no request by being mounted. On the server the six new
+procedures sit in `internal/rpc/session_actions.go`; all six are State-changing,
+audited and rate-limited, and all six are in the guest gate's GM-only set, the
+dice roll included. What a `Say` speaks and what a `Direct` note reads are never
+logged, never echoed in an error and never part of an Audit Trail row.
+`PostRecap` posts text the browser sends back, under the Bot's name, so it
+checks on every call that the caller's Discord account is a member of the
+linked Guild (`discordguild.CheckMember`; `PermissionDenied`, reason
+`not_guild_member` otherwise), that the channel is a text channel of that
+Guild, and it posts with every mention and every link embed suppressed.
 
 **Tree vs ADR.** `mute`/`muteall`, `recap`, `/say`'s final shape, `/direct`,
-`/where` and `/standin` postdate ADR-0010. ADR-0010 says the Butler handles a command "when
+`/where` and `/standin` postdate ADR-0010, and so does the web surface (its
+"Web surface (Table Actions)" amendment). ADR-0010 says the Butler handles a command "when
 reasoning is required" — no command reaches the Butler today; `/roll` is answered by
 the Bot binary running the built-in `dice` Tool directly (§3). Per the ADR's #102
 amendment, "GM only" in v1.0 means *the invoking Discord User's snowflake is on the
@@ -974,7 +1013,7 @@ disagreement is documented rather than discovered.
 | ADR-0005: `voice_sessions` claim table with `voice_instance_id` / heartbeat / `LISTEN/NOTIFY` | a separate, polled `voice_session_intents` claim plane | ADR-0057 superseded the mechanism (§1) |
 | ADR-0015: `TenantService`, `glyphoxa.voice.v1.VoiceControlService` | seven services, all `management.v1` | Tenants are provisioned by OAuth signup (ADR-0055); cross-process session control is the Postgres claim plane, not an RPC |
 | ADR-0010: permissions from `tenant_members.role` | operator allowlist membership | `tenant_members` does not exist (ADR-0010 #102 amendment, ADR-0041) |
-| ADR-0010: the Butler answers reasoning commands | no Slash Command reaches the Butler; it answers GM voice-address and the console planning chat | `/roll` runs the `dice` Tool directly (§3, §5) |
+| ADR-0010: the Butler answers reasoning commands | no Slash Command and no Table Action is answered by a Butler turn (a voiced Recap only borrows its voice); it answers GM voice-address and the console planning chat | `/roll` and `SessionService.RollDice` run the `dice` Tool directly (§3, §5) |
 | ADR-0027: per-Agent barge-in confirm window | `bargeConfirmWindow` package const, 250 ms, armed per speaker | `internal/wirenpc/wirenpc.go` (§2.4) |
 | ADR-0012/0027: `was_interrupted`, `interrupted_by_user_id` | neither field is persisted | `BargeDetected` carries the speaker; no column stores it (§2.3) |
 | ADR-0023: TTS matrix is ElevenLabs + OpenAI | ElevenLabs only | OpenAI TTS adapter not built |

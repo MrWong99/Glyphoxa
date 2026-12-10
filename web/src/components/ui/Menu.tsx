@@ -34,6 +34,12 @@ type MenuProps = {
   side?: "top" | "right" | "bottom" | "left";
   align?: "start" | "center" | "end";
   className?: string;
+  /**
+   * Runs as the menu closes, before focus goes back to the trigger. Call
+   * `event.preventDefault()` when the chosen item moved focus somewhere else
+   * on purpose (an item that puts the caret into a text field).
+   */
+  onCloseAutoFocus?: (event: Event) => void;
 };
 
 export function Menu({
@@ -45,6 +51,7 @@ export function Menu({
   side = "bottom",
   align = "end",
   className = "",
+  onCloseAutoFocus,
 }: MenuProps) {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   return (
@@ -61,6 +68,7 @@ export function Menu({
           align={align}
           sideOffset={6}
           collisionPadding={8}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           <TriggerContext.Provider value={triggerRef}>{children}</TriggerContext.Provider>
         </RMenu.Content>

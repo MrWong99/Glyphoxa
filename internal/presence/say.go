@@ -85,7 +85,7 @@ func SayCommand(mgr SayControl, agents AgentLister, pool PoolControl) Command {
 			if !ok {
 				return err
 			}
-			if !hasVoice(agent) {
+			if !HasVoice(agent) {
 				return ic.ReplyEphemeral(voicelessReply(agent.Name))
 			}
 			if err := mgr.SayAs(ctx, ic.TenantID(), agent.ID.String(), text); err != nil {
@@ -96,9 +96,10 @@ func SayCommand(mgr SayControl, agents AgentLister, pool PoolControl) Command {
 	}
 }
 
-// hasVoice reports whether an NPC can be heard: an empty VoiceID never reaches
-// TTS, so a /say for it would be silently dropped.
-func hasVoice(a storage.Agent) bool {
+// HasVoice reports whether an NPC can be heard: an empty VoiceID never reaches
+// TTS, so a /say for it would be silently dropped. The Say Table Action
+// (rpc.SessionServer.Say) refuses a target on the same test.
+func HasVoice(a storage.Agent) bool {
 	v, err := storage.VoiceFromJSON(a.Voice)
 	return err == nil && v.VoiceID != ""
 }
@@ -124,7 +125,7 @@ func handleCrossPodSay(ctx context.Context, ic *Interaction, agents AgentLister,
 	if !ok {
 		return err
 	}
-	if !hasVoice(agent) {
+	if !HasVoice(agent) {
 		return ic.ReplyEphemeral(voicelessReply(agent.Name))
 	}
 	err = pool.SayAs(ctx, ic.TenantID(), agent.ID.String(), text)

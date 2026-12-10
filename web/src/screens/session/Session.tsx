@@ -1,6 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@connectrpc/connect-query";
-import { Code, ConnectError } from "@connectrpc/connect";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Copy, Download, Mic, Play, ScrollText, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -19,15 +18,21 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { FirstCampaignCTA } from "@/components/FirstCampaignCTA";
+import { useActionHost } from "@/actions/ActionHost";
+import { invocationAvailability } from "@/actions/availability";
+import { pendingKey } from "@/actions/executors";
+import { actionById } from "@/actions/registry";
+import { toastReporter } from "@/actions/reporters";
+import type { Invocation } from "@/actions/types";
 import { useScreenNav, type ScreenSearch } from "@/app/screenNav";
 import { errorMessage, isNotFound } from "@/lib/connectError";
 import { downloadBlob } from "@/lib/download";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { formatElapsed, useElapsedSeconds } from "@/lib/useLiveSession";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
+import { ActionBar } from "./ActionBar";
 import { failureText, reasonNeedsSetup } from "./failureText";
 import { HighlightsStrip } from "./HighlightsStrip";
-import { readLastVoiceChannel, rememberVoiceChannel } from "./lastVoiceChannel";
 import { Preflight, discordCheck } from "./Preflight";
 import { RecapCard, copyText } from "./RecapCard";
 import { SessionBindAffordance, type BindPrefill } from "./SessionBindAffordance";
@@ -43,6 +48,7 @@ import { TranscriptSearch } from "./TranscriptSearch";
 import { UnlinkedVoiceNotice } from "./UnlinkedVoiceNotice";
 import { useHighlights } from "./useHighlights";
 import { useGenerateRecap, useRecapResult, useRecapsInFlight } from "./useRecap";
+import { STOP_CONFIRM_AFTER_S, useSessionControls } from "./useSessionControls";
 import { useSessionEvents } from "./useSessionEvents";
 import { VoicePanel } from "./VoicePanel";
 
@@ -63,14 +69,18 @@ import "./session.css";
 //   - Transcript, Highlights and the prep Board are tabs over one pane instead
 //     of three sections stacked down a page;
 //   - idle, the control card answers "will tonight work?" before Start is
-//     pressed (pre-flight), and afterwards says why a session ended.
+//     pressed (pre-flight), and afterwards says why a session ended;
+//   - under the control card sits the Action bar (ADR-0070): the Table Actions
+//     as tiles and as a typed line. It is part of the sticky top, so it stays
+//     in reach while live. Only where there is a Table Action host — a
+//     Campaign Guest, and a screen under test without one, get none.
 //
 // Which session is on screen is the URL's ?session= (useScreenNav, ADR-0063
 // amendment): Back steps through the sessions the GM looked at and a reload
 // restores the view. ?line= and ?highlight= are one-shot deep links into that
 // session, applied once and stripped.
 
-export { formatElapsed };
+export { formatElapsed, STOP_CONFIRM_AFTER_S };
 
 // SESSION_REFETCH_MS is the getSession poll cadence while a session is live —
 // belt and suspenders for #144: even if the SSE terminal frame is missed, a
@@ -83,11 +93,6 @@ export const SESSION_REFETCH_MS = 5000;
 export function sessionRefetchInterval(query: { state: { data?: { active?: boolean } } }): number | false {
   return query.state.data?.active ? SESSION_REFETCH_MS : false;
 }
-
-// STOP_CONFIRM_AFTER_S is how long a session must have run before Stop asks
-// first. Under a minute a Stop is a false start being corrected; after it, the
-// button ends an evening for a whole table, so a slip must not.
-export const STOP_CONFIRM_AFTER_S = 60;
 
 type Tab = "transcript" | "highlights" | "board";
 
@@ -181,90 +186,41 @@ export function Session() {
   const spendCapState = active ? data?.spendCapState : undefined;
   const estimatedSpendUsd = data?.estimatedSpendUsd ?? 0;
 
-  const invalidate = () => invalidateMethodQueries(queryClient, SessionService.method.getSession);
-  // The history list goes stale on a Start: the new running row must appear
-  // without waiting for a window refocus. Stop's stale is covered by the
-  // end-sweep (campaignCache watchVoiceSessionEnd).
-  const invalidateSessions = () => invalidateMethodQueries(queryClient, SessionService.method.listSessions);
-
-  // A failing Start/Stop must not be swallowed (#144): surface it (ADR-0017:
-  // sonner) and invalidate — a Stop that hits "no active session" means the
-  // loop already died server-side, and the refetch snaps the badge off Live.
+  // Start, Stop and the voice channel a Start joins live in useSessionControls,
+  // shared with the Start / End Table Actions. A failing Start/Stop must not be
+  // swallowed (#144): surface it (ADR-0017: sonner); the hook invalidates the
+  // read, so a Stop that hits "no active session" snaps the badge off Live.
   // The reasons the server marks are translated (startStopError.ts); any other
   // message stays verbatim, interpolated into the localized template.
-  const guildIdRef = useRef("");
   const onError = (key: MessageKey) => (err: Error) => {
     toast.error(t(key, { message: sessionActionErrorMessage(err, t) }));
-    void invalidate();
   };
-  const start = useMutation(SessionService.method.startSession, {
-    onSuccess: (_res, req) => {
-      // Remember where this session joined, so the next visit pre-selects it.
-      // Only on success: a channel the Bot could not join is not worth keeping.
-      rememberVoiceChannel(guildIdRef.current, req.voiceChannelId ?? "");
-      void invalidate();
-      void invalidateSessions();
-    },
-    onError: onError("session.couldntStart"),
-  });
-  const stop = useMutation(SessionService.method.stopSession, {
-    onSuccess: () => void invalidate(),
-    onError: onError("session.couldntStop"),
-  });
-  const [confirmingStop, setConfirmingStop] = useState(false);
   const startedMs = active ? tsMs(session?.startedAt) : null;
-  const requestStop = () => {
-    const ranSeconds = startedMs != null ? (Date.now() - startedMs) / 1000 : 0;
-    if (ranSeconds < STOP_CONFIRM_AFTER_S) stop.mutate({});
-    else setConfirmingStop(true);
-  };
-
-  // ---- voice channel ---------------------------------------------------------
-  //
-  // The session joins the picked channel; the last-used channel, else the
-  // stored Default Voice Channel, pre-selects it. retry:false keeps the read
-  // cheap — a precondition (unlinked guild / missing Bot token) fails once and
-  // becomes the pre-flight's Discord row. Fetched while idle: the pick is a
-  // START-time input, and a live session's channel can't change.
-  const channelsQ = useQuery(
-    SessionService.method.listSessionVoiceChannels,
-    {},
-    { retry: false, enabled: !active },
-  );
-  const channels = useMemo(() => channelsQ.data?.channels ?? [], [channelsQ.data]);
-  const defaultChannelId = channelsQ.data?.defaultChannelId ?? "";
-  const channelsUnsupported =
-    channelsQ.error != null && ConnectError.from(channelsQ.error).code === Code.Unimplemented;
-  // The raw server message without the "[failed_precondition]" prefix; null
-  // when there is nothing to surface (loaded fine, or no such RPC).
-  const channelsError =
-    channelsQ.error != null && !channelsUnsupported ? ConnectError.from(channelsQ.error).rawMessage : null;
-  const [pickedChannelId, setPickedChannelId] = useState<string | null>(null);
-  // Selection precedence: what the GM picked on this visit → the channel the
-  // last session was started in (remembered per Discord server in this
-  // browser, lastVoiceChannel.ts) → the Tenant's Default Voice Channel → none.
-  // The guild id keys the memory; it rides the Tenant's provider config read
-  // (shared with Configuration, campaign-invariant). retry:false: without it
-  // the memory is simply skipped.
-  const guildId =
-    useQuery(ProviderService.method.listProviderConfigs, {}, { retry: false }).data?.guildId ?? "";
-  guildIdRef.current = guildId;
-  const lastChannelId = useMemo(() => readLastVoiceChannel(guildId), [guildId]);
-  // A remembered or default id that is no longer among the guild's channels
-  // (deleted in Discord) must not ride a Start invisibly, so each rung only
-  // counts when the list still has it. With nothing known the Select shows its
-  // placeholder and Start waits for a pick — silently joining whichever channel
-  // Discord happens to list first put the Bot in the wrong room.
-  const inList = (id: string | null | undefined) => !!id && channels.some((c) => c.id === id);
-  const selectedChannelId =
-    pickedChannelId ?? (inList(lastChannelId) ? lastChannelId! : inList(defaultChannelId) ? defaultChannelId : "");
-  // Only a LOADED, non-empty list can demand a pick: an empty list still starts
-  // with no channel and lets the server report its precondition.
-  const channelPickNeeded = channels.length > 0 && selectedChannelId === "";
+  const {
+    start,
+    stop,
+    requestStop,
+    confirmingStop,
+    setConfirmingStop,
+    channelsLoading,
+    channels,
+    defaultChannelId,
+    channelsUnsupported,
+    channelsError,
+    setPickedChannelId,
+    selectedChannelId,
+    channelPickNeeded,
+  } = useSessionControls({
+    readsEnabled: true,
+    active,
+    startedMs,
+    onStartError: onError("session.couldntStart"),
+    onStopError: onError("session.couldntStop"),
+  });
 
   const discord = discordCheck(
     {
-      loading: channelsQ.isLoading,
+      loading: channelsLoading,
       error: channelsError,
       unsupported: channelsUnsupported,
       channelCount: channels.length,
@@ -564,6 +520,102 @@ export function Session() {
     return () => observer.disconnect();
   }, [bar]);
 
+  // ---- the Action bar (ADR-0070) ------------------------------------------------
+  //
+  // Its height is measured too, into a second variable: the transcript pane's
+  // height is "the viewport minus the chrome above it", that chrome is a
+  // literal in session.css, and the bar (which grows by a row when it has a
+  // result to show) is added to it there. Without a bar the variable is unset
+  // and the pane is exactly as tall as it always was.
+  const host = useActionHost();
+  const [actionBar, setActionBar] = useState<HTMLDivElement | null>(null);
+  const [actionBarHeight, setActionBarHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!actionBar || typeof ResizeObserver === "undefined") {
+      setActionBarHeight(null);
+      return;
+    }
+    const measure = () => {
+      // The bar's block size plus the gap that separates it from the card.
+      const gap = parseFloat(getComputedStyle(actionBar).marginTop) || 0;
+      setActionBarHeight(Math.round(actionBar.getBoundingClientRect().height + gap));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(actionBar);
+    return () => observer.disconnect();
+  }, [actionBar]);
+  // While the bar's suggestion list is open the sticky top is lifted above the
+  // sticky voice strip (session.css, data-popup-open).
+  const [actionListOpen, setActionListOpen] = useState(false);
+
+  // While idle the picker beside the Start button says which voice channel a
+  // session would join. The host is told (and told again whenever it changes),
+  // so a Start with no channel typed — on the bar's line, in the palette, or
+  // from the "Start session" button a live-only tile offers — joins the one
+  // the GM sees here; one that still needs a pick puts focus on the picker.
+  const channelPicker = useRef<HTMLDivElement | null>(null);
+  const focusChannelPicker = useCallback(() => {
+    channelPicker.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+  }, []);
+  const registerStartChannel = host?.registerStartChannel;
+  useEffect(() => {
+    if (!registerStartChannel || active) return;
+    return registerStartChannel(selectedChannelId, focusChannelPicker);
+  }, [registerStartChannel, active, selectedChannelId, focusChannelPicker]);
+
+  // The Search Table Action fills the transcript search box: the screen holds
+  // the box's text and announces itself to the host, which hands a `/search`
+  // here — also one run from the palette on another screen, which is delivered
+  // as soon as this one has mounted.
+  const [searchText, setSearchText] = useState("");
+  const searchInput = useRef<HTMLInputElement | null>(null);
+  const focusSearch = useRef(false);
+  const registerSearch = host?.registerSearch;
+  useEffect(() => {
+    if (!registerSearch) return;
+    return registerSearch((query) => {
+      setSearchText(query);
+      showTab("transcript");
+      focusSearch.current = true;
+    });
+    // showTab only calls state setters, so the one captured here never goes stale.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registerSearch]);
+  useEffect(() => {
+    const input = searchInput.current;
+    if (!focusSearch.current || !input) return;
+    focusSearch.current = false;
+    input.scrollIntoView?.({ block: "nearest" });
+    input.focus();
+  });
+
+  // ---- the recap's deliveries (ADR-0070) ---------------------------------------
+  //
+  // "Read aloud" and "Post to Discord…" on the recap card are the Recap Table
+  // Action run for the session on screen: the same run a typed `/recap aloud`
+  // makes, so the recap already written is reused, posting asks first (the
+  // host's dialog), and one run at a time is in flight. The card has no status
+  // region of its own and the post dialog closes before anything is posted, so
+  // the outcome is a toast, like the card's Copy.
+  const recapInvocation = (delivery: "aloud" | "post"): Invocation => ({
+    action: "recap",
+    sessionId: renderedSessionId ?? "",
+    delivery,
+    channelId: "",
+  });
+  const deliverRecap = (delivery: "aloud" | "post") => {
+    if (!host || !renderedSessionId) return;
+    void host.run(recapInvocation(delivery), toastReporter(), "form");
+  };
+  const recapDelivering = (delivery: "aloud" | "post") =>
+    host != null && renderedSessionId != null && host.isPending(pendingKey(recapInvocation(delivery)));
+  // Reading aloud needs the live session the Butler speaks in; the card's
+  // button gives the action's own reason while there is none.
+  const speakAvailability = host
+    ? invocationAvailability(actionById("recap"), recapInvocation("aloud"), host.env, t)
+    : null;
+  const speakBlocked = speakAvailability && !speakAvailability.ok ? speakAvailability.reason : undefined;
+
   // ---- in-flight player bind ---------------------------------------------------
   const [bindOpen, setBindOpen] = useState(false);
   const [bindPrefill, setBindPrefill] = useState<BindPrefill | null>(null);
@@ -633,7 +685,14 @@ export function Session() {
     <Page
       className="gx-session-screen"
       data-live={active || undefined}
-      style={barHeight != null ? ({ "--gx-session-bar-h": `${barHeight}px` } as CSSProperties) : undefined}
+      style={
+        barHeight != null || actionBarHeight != null
+          ? ({
+              ...(barHeight != null ? { "--gx-session-bar-h": `${barHeight}px` } : {}),
+              ...(actionBarHeight != null ? { "--gx-session-actionbar-h": `${actionBarHeight}px` } : {}),
+            } as CSSProperties)
+          : undefined
+      }
     >
       <PageHeader
         eyebrow={campaignName}
@@ -649,7 +708,7 @@ export function Session() {
         {/* The sticky element is this wrapper, not the card: its page-coloured
             padding is what keeps a scrolling line from showing above the card
             or around its rounded corners. */}
-        <div className="gx-session__top" ref={setBar}>
+        <div className="gx-session__top" ref={setBar} data-popup-open={actionListOpen ? "true" : undefined}>
         <Card accent className="gx-session__control">
           <div className="gx-session__bar">
             <div className="gx-session__status">
@@ -696,7 +755,7 @@ export function Session() {
               ) : (
                 <>
                   {channels.length > 0 && (
-                    <div className="gx-session__channel" data-testid="channel-picker">
+                    <div className="gx-session__channel" data-testid="channel-picker" ref={channelPicker}>
                       <Select
                         aria-label={t("session.voiceChannel")}
                         placeholder={t("session.voiceChannelPlaceholder")}
@@ -729,7 +788,7 @@ export function Session() {
                     // set up at all — the pre-flight row below says which, and
                     // where to fix it.
                     disabled={
-                      sessionPending || channelsQ.isLoading || channelPickNeeded || discord.tone === "block"
+                      sessionPending || channelsLoading || channelPickNeeded || discord.tone === "block"
                     }
                   >
                     {start.isPending ? t("session.starting") : t("session.startSession")}
@@ -748,6 +807,11 @@ export function Session() {
             />
           )}
         </Card>
+        {/* The last child of the sticky top: outside the control card and the
+            pre-flight, and so in reach for as long as the session is live. */}
+        {host && (
+          <ActionBar ref={setActionBar} onListOpenChange={setActionListOpen} />
+        )}
         </div>
 
         <VoicePanel
@@ -865,6 +929,12 @@ export function Session() {
               pending={recapPending}
               sessionStartedMs={renderedStartedMs}
               onRegenerate={() => generateRecap(renderedSessionId)}
+              // The Recap Table Action's two deliveries, where there is a host.
+              onSpeak={host ? () => deliverRecap("aloud") : undefined}
+              speakDisabledReason={speakBlocked}
+              speakPending={recapDelivering("aloud")}
+              onPost={host ? () => deliverRecap("post") : undefined}
+              postPending={recapDelivering("post")}
             />
           )}
 
@@ -922,7 +992,14 @@ export function Session() {
                 </div>
               )}
             </div>
-            <TranscriptSearch sessions={pastSessions} currentSessionId={renderedSessionId} onOpen={openHit} />
+            <TranscriptSearch
+              sessions={pastSessions}
+              currentSessionId={renderedSessionId}
+              onOpen={openHit}
+              query={searchText}
+              onQueryChange={setSearchText}
+              inputRef={searchInput}
+            />
             {snapshotFailed ? (
               <div data-testid="snapshot-error">
                 <ErrorState

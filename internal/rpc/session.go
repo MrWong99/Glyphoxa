@@ -21,6 +21,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/tool"
 )
 
 // SessionManager is the in-process voice-loop control surface SessionServer
@@ -99,10 +100,12 @@ type RecapEngine interface {
 	Recap(ctx context.Context, sessionIDs []uuid.UUID) (recap.Result, error)
 }
 
-// errSplitMode is the static client message for a live-session control invoked on
-// the web tier of a split (-mode web + -mode voice) deployment (#491): the live
-// state lives in the worker, so mute/say/replay/spend degrade with
-// CodeFailedPrecondition rather than lie (ADR-0057 consequence).
+// errSplitMode is the static client message for a live-session control the web
+// tier of a split (-mode web + -mode voice) deployment cannot serve (#491): the
+// live state lives in the worker, so a control with no relay (the Highlight
+// replay) degrades with CodeFailedPrecondition rather than lie (ADR-0057
+// consequence). Mute, Stand-in, Say, Direct and SpeakRecap relay through the
+// claim plane instead (#503).
 var errSplitMode = errors.New("not available in a split deployment (the voice worker holds the live session)")
 
 // errControlPending is the static client message for a relayed live control
@@ -167,6 +170,16 @@ type SessionServer struct {
 	// SearchHighlights RPCs (#591); wired via SetSearch after construction. Nil
 	// (unwired) makes them report CodeUnimplemented rather than panic.
 	search *search.Engine
+
+	// The Table Action seams (ADR-0070, session_actions.go), each wired by its
+	// own setter after construction. Nil (unwired) makes the RPCs that need it
+	// report CodeUnimplemented rather than panic; GetSession then reports no
+	// Party Marker.
+	dice         *tool.Dice       // RollDice (SetDice)
+	puppets      PuppetControl    // Say, Direct, SpeakRecap (SetPuppetry)
+	puppetRoster PuppetRoster     // Say's target check (SetPuppetry)
+	partyMarkers PartyMarkerStore // SetPartyMarker, GetSession (SetPartyMarkers)
+	recapPoster  RecapPoster      // PostRecap (SetRecapPoster)
 }
 
 var _ managementv1connect.SessionServiceHandler = (*SessionServer)(nil)
@@ -194,9 +207,9 @@ func (s *SessionServer) tenant(ctx context.Context) (uuid.UUID, error) { return 
 //
 // With a Campaign Scope (#692) the answer is per Campaign: the Session screen
 // of campaign B never carries campaign A's live session or its controls
-// (mutes, spend, Stand-ins) — it gets B's own last session, idle. The scope is
-// validated (Tenant, guest pin, archive) before any session of it is read.
-// live_campaign_id is the Tenant-wide live cue either way.
+// (mutes, spend, Stand-ins, Party Marker) — it gets B's own last session, idle.
+// The scope is validated (Tenant, guest pin, archive) before any session of it
+// is read. live_campaign_id is the Tenant-wide live cue either way.
 func (s *SessionServer) GetSession(
 	ctx context.Context,
 	_ *connect.Request[managementv1.GetSessionRequest],
@@ -221,6 +234,7 @@ func (s *SessionServer) GetSession(
 				EstimatedSpendUsd:   sp.EstimatedUSD,
 				StandinCharacterIds: s.standInIDs(ctx, vs.ID),
 				LiveCampaignId:      liveCampaignID,
+				PartyMarker:         s.partyMarker(ctx, vs),
 			}), nil
 		}
 	}
@@ -386,12 +400,14 @@ func (s *SessionServer) startError(err error) error {
 
 // requireSessionInScope refuses a control call whose Campaign Scope is not the
 // Campaign of the Tenant's Voice Session (#692): the Session screen of
-// campaign B must never stop, mute, stand in on or replay a Highlight into
-// campaign A's session. An
+// campaign B must never stop, mute, stand in on, puppet, direct, move the
+// party of or replay a Highlight into campaign A's session. An
 // unscoped (ambient) call is unchanged and costs no extra read. No bound
 // session lets the manager answer ErrNoActiveSession itself. The bound
-// Campaign is the Tenant's own, so the scope needs no store validation here;
-// all five callers are GM-only (guest gate).
+// Campaign is the Tenant's own, so the scope needs no store validation here.
+// Its callers are StopSession, SetAgentMute, SetAllMute, SetStandIn, the
+// Highlight voice replay, Say, Direct, SetPartyMarker and SpeakRecap; every
+// caller is GM-only (guest gate).
 func (s *SessionServer) requireSessionInScope(ctx context.Context, tenantID uuid.UUID) error {
 	want, ok := auth.RequestedCampaign(ctx)
 	if !ok {

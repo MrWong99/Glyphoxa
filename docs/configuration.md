@@ -579,6 +579,14 @@ minute / burst:
 | deny | signed-in user: refusals written to the Audit Trail | 1/10 |
 | slash | Discord user: slash commands | 20/10 |
 
+The Table Actions (the Slash Commands run from the browser,
+[ADR-0070](adr/0070-table-actions.md)) draw from the same buckets, not from
+`slash`: `RollDice`, `Say`, `Direct` and `SetPartyMarker` are `write`;
+`SpeakRecap` and `PostRecap` are `heavy`, because a Recap read aloud is minutes
+of speech and a posted one is several Discord messages. At the defaults one GM
+can have six Recaps a minute read or posted, a budget shared with the other
+`heavy` procedures.
+
 A call refused by an actor, guest or daily bucket is, on a Connect mount,
 `ResourceExhausted` with the metadata `Glyphoxa-Error-Reason: rate_limited`
 and `Retry-After: <seconds>`; a plain mount answers `429` with `Retry-After`.
@@ -791,7 +799,7 @@ CPU-starved pod cannot meet, degrading recall to no-memory on timeout.
 | `GLYPHOXA_VOICE_HEARTBEAT_INTERVAL` | optional | `voice` worker: heartbeat cadence for each claimed intent. Go duration; default `5s`. Must sit well under the expiry. |
 | `GLYPHOXA_VOICE_HEARTBEAT_EXPIRY` | optional | When a claimed intent's heartbeat is this stale, its worker is presumed dead and the intent is reaped (worker and web tier use the same horizon). Go duration; default `30s`. |
 | `GLYPHOXA_VOICE_DRAIN_BEAT_CAP` | optional | `voice` worker: how long a session wind-down keeps heartbeating before the worker stops beating for it (bounds a wedged drain). Go duration; default `0` ⇒ 10 × the heartbeat expiry (`300s` at defaults). |
-| `GLYPHOXA_VOICE_CONTROL_BUDGET` | optional | Split deployment (`web` + `voice`): how long a live control relayed to the hosting worker (mute, `/say`, Butler say, #503) waits for its confirmation. Go duration; default `15s` — keep it above the heartbeat interval plus one execution. |
+| `GLYPHOXA_VOICE_CONTROL_BUDGET` | optional | Split deployment (`web` + `voice`): how long a live control relayed to the hosting worker (mute, `/say`, `/direct`, Butler say, Stand-in activation, #503) waits for its confirmation. It bounds the web's Table Actions the same way: `Say`, `Direct` and `SpeakRecap` ([ADR-0070](adr/0070-table-actions.md)) answer `Unavailable` with the reason `control_pending` when it runs out, which the console shows as "not confirmed yet" and does not retry, because the line may still be spoken. Go duration; default `15s` — keep it above the heartbeat interval plus one execution. |
 | `GLYPHOXA_PPROF` | optional | `1` mounts `/debug/pprof` on the observability listener (#586) — including `/debug/pprof/goroutineleak` (Go 1.27+), which reports goroutines blocked on unreachable primitives, i.e. leaks a live pod can name without a rebuild. Off by default: profiles expose goroutine stacks (argument values included) and on-demand CPU profiling burns CPU. The metrics port is cluster-internal (ADR-0032), so this is an operator switch, not a security boundary. |
 | `GLYPHOXA_PPROF_BLOCK_RATE` | optional | With `GLYPHOXA_PPROF=1`: nanoseconds of goroutine blocking per sampled event (`runtime.SetBlockProfileRate`) so `/debug/pprof/block` carries data; e.g. `10000000` ≈ one sample per 10ms blocked. Default off — sampling costs the realtime voice path. Non-numeric/≤0 ⇒ ignored. |
 | `GLYPHOXA_PPROF_MUTEX_FRACTION` | optional | With `GLYPHOXA_PPROF=1`: sample 1/n of mutex contention events (`runtime.SetMutexProfileFraction`) so `/debug/pprof/mutex` carries data. Default off; non-numeric/≤0 ⇒ ignored. |

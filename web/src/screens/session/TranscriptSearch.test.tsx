@@ -1,5 +1,6 @@
+import { createRef, useState } from "react";
 import { describe, it, expect } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { createRouterTransport } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
@@ -87,5 +88,63 @@ describe("TranscriptSearch empty state", () => {
 
     release(response([]));
     expect(await screen.findByText("No lines match “dragon”.")).toBeInTheDocument();
+  });
+});
+
+// The Session screen holds the box's text so the Search Table Action can fill
+// it (ADR-0070). Held by a parent or by the box itself, it searches the same.
+describe("TranscriptSearch with its text held by the parent", () => {
+  function renderHeld() {
+    const calls: string[] = [];
+    const transport = createRouterTransport(({ service }) => {
+      service(SessionService, {
+        searchTranscriptLines: (req) => {
+          calls.push(req.query);
+          return response(req.query === "dragon" ? [dragonHit] : []);
+        },
+      });
+    });
+    const input = createRef<HTMLInputElement>();
+    let fill!: (text: string) => void;
+    function Parent() {
+      const [query, setQuery] = useState("");
+      fill = setQuery;
+      return (
+        <TranscriptSearch
+          sessions={[]}
+          currentSessionId={null}
+          onOpen={() => {}}
+          query={query}
+          onQueryChange={setQuery}
+          inputRef={input}
+        />
+      );
+    }
+    render(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <Parent />
+      </Providers>,
+    );
+    return { calls, input, fill: (text: string) => act(() => fill(text)) };
+  }
+
+  it("searches for a text it was handed, as if it had been typed", async () => {
+    const { calls, fill } = renderHeld();
+    fill("dragon");
+    expect(screen.getByRole("searchbox")).toHaveValue("dragon");
+    expect(await screen.findByText("Where is the dragon?")).toBeInTheDocument();
+    expect(calls).toEqual(["dragon"]);
+  });
+
+  it("reports what is typed and cleared to the parent, and hands out the field itself", async () => {
+    const { calls, input } = renderHeld();
+    const box = screen.getByRole("searchbox");
+    expect(input.current).toBe(box);
+    fireEvent.change(box, { target: { value: "xdragon" } });
+    expect(box).toHaveValue("xdragon");
+    expect(await screen.findByText("No lines match “xdragon”.")).toBeInTheDocument();
+    expect(calls).toEqual(["xdragon"]);
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(box).toHaveValue("");
   });
 });

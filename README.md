@@ -26,10 +26,10 @@ storyteller; Glyphoxa plays the characters you hand it and keeps the notes.
   and whether they wait to be addressed. In a session they hear the table and
   answer out loud when they are called by name or when the scene is pointing at
   them. Players can interrupt them like they would interrupt a person.
-- **You stay in charge.** Mute any NPC mid-scene. From Discord, type `/say` to
-  put exact words in an NPC's mouth, or `/direct` to steer its next replies
-  with a note only it sees. Nothing an NPC or the Butler learns enters your
-  world's wiki without your approval.
+- **You stay in charge.** Mute any NPC mid-scene. From Discord or from the
+  browser, type `/say` to put exact words in an NPC's mouth, or `/direct` to
+  steer its next replies with a note only it sees. Nothing an NPC or the Butler
+  learns enters your world's wiki without your approval.
 - **The session, written down.** Every session is transcribed and searchable
   afterwards, across the whole campaign. A recap is one command away. If you
   switch highlights on for a campaign, the table's best moments are kept as
@@ -77,7 +77,9 @@ the Butler. Real captures of a staged demo campaign.*
    own voice, and the transcript scrolls by on your screen.
 4. **Steer.** Mute an NPC, speak through one with `/say`, nudge one with
    `/direct`, tell the NPCs where the party is with `/where`, roll with
-   `/roll`.
+   `/roll`. Every one of these works in Discord and in the browser, where they
+   are called Table Actions: press Ctrl+K (Cmd+K on a Mac) and type `/`, or use
+   the Action bar on the Session screen.
 5. **Wrap up.** Stop the session. The transcript is searchable, a recap is
    available, and the wiki suggestions from the evening wait for your review.
 
@@ -233,7 +235,7 @@ says which are wired into the live loop.
 | Feature | Specified in |
 |---------|--------------|
 | Live Character NPCs: streaming VAD → STT → Address Detection → LLM → TTS, with barge-in | [architecture §2](docs/architecture.md#2-the-voice-pipeline) |
-| Slash Commands: `/roll`, and GM-only `/glyphoxa …`, `/say`, `/direct`, `/where`, `/standin` | [architecture §5](docs/architecture.md#5-discord-surface-standing-presence-and-slash-commands) |
+| Slash Commands and Table Actions: `/roll`, and GM-only `/glyphoxa …`, `/say`, `/direct`, `/where`, `/standin`, in Discord and in the browser | [architecture §5](docs/architecture.md#5-discord-surface-standing-presence-and-slash-commands), [ADR-0070](docs/adr/0070-table-actions.md) |
 | Web console and its API | [architecture §4](docs/architecture.md#4-the-web-tier) |
 | Knowledge Graph wiki and Knowledge Proposals | [ADR-0008](docs/adr/0008-postgres-knowledge-graph-layered.md), [ADR-0052](docs/adr/0052-kg-write-proposals.md) |
 | Maps, Pins and the Party Marker | [ADR-0060](docs/adr/0060-maps-and-pins.md) |

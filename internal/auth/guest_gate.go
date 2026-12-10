@@ -137,8 +137,9 @@ var guestProcedures = map[string]GuestPosture{
 	// ── maps.read / maps.edit ───────────────────────────────────────────────
 	// NOT here: CreateMap, UpdateMap, DeleteMap, ReplaceMapImage (the map
 	// itself is the GM's) and GenerateMapImage / SuggestMapPins (they spend).
-	// The Party Marker has no RPC — it moves through the Butler's tools and
-	// slash commands only — so maps.edit is the three Pin writes.
+	// The Party Marker is moved by `/where` and by
+	// SessionService.SetPartyMarker, both GM-only: GUEST_RIGHT_MAPS_EDIT does
+	// not cover it, so maps.edit is the three Pin writes.
 	managementv1connect.CampaignServiceListMapsProcedure:   GuestWith(RightMapsRead),
 	managementv1connect.CampaignServiceGetMapViewProcedure: GuestWith(RightMapsRead),
 	managementv1connect.CampaignServiceCreatePinProcedure:  GuestWith(RightMapsEdit),
@@ -264,6 +265,14 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.SessionServiceSetAllMuteProcedure:               {},
 	managementv1connect.SessionServiceSetStandInProcedure:               {},
 	managementv1connect.SessionServiceGenerateRecapProcedure:            {},
+	// The Table Actions (ADR-0070). RollDice is here too: `/roll` is anyone's
+	// on Discord (ADR-0010), but the web roll is the GM's.
+	managementv1connect.SessionServiceRollDiceProcedure:       {},
+	managementv1connect.SessionServiceSayProcedure:            {},
+	managementv1connect.SessionServiceDirectProcedure:         {},
+	managementv1connect.SessionServiceSetPartyMarkerProcedure: {},
+	managementv1connect.SessionServiceSpeakRecapProcedure:     {},
+	managementv1connect.SessionServicePostRecapProcedure:      {},
 
 	// Curating and sharing Highlights.
 	managementv1connect.SessionServicePromoteHighlightProcedure:  {},

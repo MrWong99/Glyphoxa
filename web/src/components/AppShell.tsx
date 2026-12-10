@@ -16,6 +16,7 @@ import { CommandPalette, PaletteShortcut, isApplePlatform, paletteShortcut } fro
 import { ConnectionBanner } from "./ConnectionBanner";
 import type { CurrentUser } from "@/app/currentUser";
 import { ScreenLink, type ShellScope } from "@/app/shellPaths";
+import { ActionHost } from "@/actions/ActionHost";
 import { capabilitiesFor } from "@/app/capabilities";
 import {
   campaignDestination,
@@ -24,8 +25,9 @@ import {
   screenDestinationsFor,
 } from "@/app/destinations";
 import { useI18n } from "@/i18n";
-import { isAtMost, watchBreakpoint, type Breakpoint } from "@/lib/breakpoints";
+import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { isNotFound } from "@/lib/connectError";
+import { useAtMost } from "@/lib/useAtMost";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
 import { isCampaignView } from "@/screens/campaign/views";
@@ -78,15 +80,6 @@ function writeDesktopCollapsed(collapsed: boolean): void {
   } catch {
     // not persisted; the toggle still works for this visit
   }
-}
-
-// useAtMost follows one of the app's breakpoints (lib/breakpoints.ts — the
-// same numbers the stylesheets use). False where matchMedia is absent (jsdom),
-// which is the desktop layout.
-function useAtMost(breakpoint: Breakpoint): boolean {
-  const [atMost, setAtMost] = useState(() => isAtMost(breakpoint));
-  useEffect(() => watchBreakpoint(breakpoint, setAtMost), [breakpoint]);
-  return atMost;
 }
 
 // What Tab may land on inside the open drawer.
@@ -298,7 +291,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   const sectionLabelId = useId();
   const sidebarId = useId();
 
-  return (
+  const shell = (
     <div
       className="gx-shell"
       data-collapsed={collapsed ? "true" : undefined}
@@ -566,6 +559,11 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
       />
     </div>
   );
+  // Table Actions (ADR-0070) are the GM's: the host wraps the screen and the
+  // palette, the two places one can be run from. A Campaign Guest gets none —
+  // no host, so neither surface offers any. Mounting it reads nothing: it
+  // shares the live-session entry this shell already polls.
+  return guest ? shell : <ActionHost>{shell}</ActionHost>;
 }
 
 // The clocks are their own components on purpose: useElapsedSeconds re-renders

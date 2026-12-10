@@ -3,7 +3,7 @@ import { createConnectQueryKey, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
-import type { GetSessionResponse } from "@gen/glyphoxa/management/v1/management_pb";
+import type { GetSessionResponse, PartyMarker } from "@gen/glyphoxa/management/v1/management_pb";
 
 // The Stand-ins whose leaving the live set is already accounted for: the GM
 // switched it off here, or an SSE frame said why. The Voice panel tells the GM
@@ -113,5 +113,23 @@ export function useMuteCache() {
     [queryClient],
   );
 
-  return { replace, patchOne, patchSpendCap, replaceStandIns, patchStandIn, takeStandInExplained };
+  // patchPartyMarker sets where the party is (ADR-0060) on the same getSession
+  // entry, from a SetPartyMarker response: the marker as it now stands, or
+  // undefined when the party was taken off the map. The interval refetch
+  // reconciles a move made from Discord's /where.
+  const patchPartyMarker = useCallback(
+    (partyMarker: PartyMarker | undefined) =>
+      queryClient.setQueryData<GetSessionResponse>(key, (prev) => (prev ? { ...prev, partyMarker } : prev)),
+    [queryClient, key],
+  );
+
+  return {
+    replace,
+    patchOne,
+    patchSpendCap,
+    replaceStandIns,
+    patchStandIn,
+    takeStandInExplained,
+    patchPartyMarker,
+  };
 }

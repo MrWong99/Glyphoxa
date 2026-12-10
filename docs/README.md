@@ -134,4 +134,5 @@ decisions are recorded as dated amendments inside the original ADR.
 | [0067](adr/0067-foundry-file-import-converter-to-campaign-bundle.md) | Foundry VTT file import: a converter that emits a Campaign Bundle |
 | [0068](adr/0068-audit-trail.md) | Audit Trail: one append-only row per state-changing request (Connect mutations, plain mounts, sign-ins, slash commands), identifiers never payloads, 180-day retention |
 | [0069](adr/0069-tenant-limits-rate-limits-field-caps.md) | Tenant limits, request rate limits and Field Caps: caps in the proto at the edge, rate limits in the Policy, Plan Limits, reserve-then-settle allowance, Platform Spend Ceiling, Signup Throttle |
+| [0070](adr/0070-table-actions.md) | Table Actions: the web surface of the Slash Commands (one engine behind the command palette and the Session screen's Action bar; six additive SessionService procedures; GM-only) |
 | [0071](adr/0071-butler-web-search.md) | Butler web search: a Butler-only `web_search` Tool over a Search Backend (Anthropic server-side search as a sub-request), declared only on a lookup ask, one search per turn, untrusted results, unit-fee metering |

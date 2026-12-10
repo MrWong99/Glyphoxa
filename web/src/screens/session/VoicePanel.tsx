@@ -1,19 +1,20 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useQuery, useMutation } from "@connectrpc/connect-query";
-import { Code, ConnectError } from "@connectrpc/connect";
+import { useQuery } from "@connectrpc/connect-query";
 import { toast } from "sonner";
 import { ChevronDown, ChevronUp, Volume2, VolumeX } from "lucide-react";
 
-import { SessionService, CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { Agent, AgentReadiness, Character } from "@gen/glyphoxa/management/v1/management_pb";
 import { useScreenNav } from "@/app/screenNav";
 import { Avatar } from "@/components/ui/Avatar";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Switch } from "@/components/ui/Switch";
-import { errorMessage, errorReason } from "@/lib/connectError";
+import { errorMessage } from "@/lib/connectError";
 import { useI18n, type TFunc } from "@/i18n";
 import { useMuteCache } from "./muteCache";
 import { agentIndex, speakerVar } from "./speakers";
+import { standInBlocker, standInError, standInNotice } from "./standIn";
+import { useVoiceControls } from "./useVoiceControls";
 
 // The Voice control panel (#211): the Session screen's rail listing every
 // Agent of the Active Campaign (Butler first, then Character NPCs, from the
@@ -44,52 +45,6 @@ import { agentIndex, speakerVar } from "./speakers";
 // stand-in can read — linked and not GM-only) — the server holds those rails; a row that is not ready says which one is missing
 // and opens Players, where it is fixed. Switching ON asks first and quotes the
 // notice the whole channel will read; switching off never asks.
-
-// standInNotice is the public notice an activation posts in the voice
-// channel's chat, as internal/standin NoticeOnFor writes it — which says WHO
-// allowed it: the player, or the GM on behalf of a player without an account.
-// It is quoted, not translated: the table reads it in English whatever language
-// the GM's UI is in.
-function standInNotice(name: string, consentByGm: boolean): string {
-  const who = consentByGm ? "the GM has allowed it on their behalf" : "has allowed it";
-  return `${name} is voiced by an AI stand-in for this session — ${name}'s player is away and ${who}. Say ${name}'s name to talk to them. Stand-in lines are marked in the transcript.`;
-}
-
-/**
- * The first thing a Character still needs before it can have a Stand-in, or
- * null when ready. The server counts a linked entry only if a stand-in may
- * read it (entry_readable — linked AND NOT gm_private), so a hidden one is not
- * "ready" here either. A Character bound to no Discord user (only an import
- * can make one) has nobody who could have consented.
- */
-function standInBlocker(c: Character, t: TFunc): string | null {
-  if (c.discordUserId === "") return t("session.standinUnbound");
-  if (!c.standinAllowed) return t("session.standinNoConsent");
-  if (c.standinVoice === "") return t("session.standinNoVoice");
-  if (c.nodeId === "") return t("session.standinNoEntry");
-  if (!c.entryReadable) return t("session.standinEntryPrivate");
-  return null;
-}
-
-// standInError turns a refused SetStandIn into a sentence with its remedy. The
-// server names the refusal in the reason header; an Unavailable is a change
-// the voice worker has not confirmed (the mute handler's mapping), not a no.
-function standInError(err: unknown, name: string, t: TFunc): string {
-  switch (errorReason(err)) {
-    case "standin_no_consent":
-      return t("session.standinErrNoConsent", { name });
-    case "standin_voiceless":
-      return t("session.standinErrVoiceless", { name });
-    case "standin_no_entry":
-      return t("session.standinErrNoEntry", { name });
-    case "standin_name_collision":
-      return t("session.standinErrNameCollision", { name });
-    case "standin_notice_failed":
-      return t("session.standinErrNoticeFailed");
-  }
-  if (ConnectError.from(err).code === Code.Unavailable) return t("session.standinErrUnconfirmed");
-  return t("session.couldntSetStandIn", { message: errorMessage(err) });
-}
 
 function isButler(a: Agent): boolean {
   return a.role === "butler";
@@ -140,7 +95,7 @@ export function VoicePanel({
 }) {
   const { t } = useI18n();
   const nav = useScreenNav();
-  const { replace, replaceStandIns, takeStandInExplained } = useMuteCache();
+  const { takeStandInExplained } = useMuteCache();
   const bodyId = useId();
   const rosterQuery = useQuery(CampaignService.method.getCampaignRoster, {});
   const roster = useMemo(() => rosterQuery.data?.roster ?? [], [rosterQuery.data]);
@@ -164,17 +119,22 @@ export function VoicePanel({
   // wide screen the rail is always open and this state is not consulted.
   const [collapsed, setCollapsed] = useState(true);
 
-  // Both mutations patch the SHARED getSession cache from their authoritative
-  // response, so the panel (and any other reader) reflects the new set instantly.
+  // The mute and Stand-in mutations (useVoiceControls) patch the SHARED
+  // getSession cache from their authoritative response, so the panel (and any
+  // other reader) reflects the new set instantly.
   // A failed flip surfaces (ADR-0017: sonner) — a GM muting an NPC mid-scene
   // must know the NPC is still speaking, not read silence as success.
-  const setAgentMute = useMutation(SessionService.method.setAgentMute, {
-    onSuccess: (res) => replace(res.mutedAgentIds),
-    onError: (err) => toast.error(t("session.couldntSetMute", { message: errorMessage(err) })),
-  });
-  const setAllMute = useMutation(SessionService.method.setAllMute, {
-    onSuccess: (res) => replace(res.mutedAgentIds),
-    onError: (err) => toast.error(t("session.couldntSetMute", { message: errorMessage(err) })),
+  //
+  // The Stand-in section's read is a soft one: it is the GM's (a guest is
+  // refused it), and a failure only costs the section.
+  const charactersQuery = useQuery(CampaignService.method.listCharacters, {}, { retry: false });
+  const characters = useMemo(() => charactersQuery.data?.characters ?? [], [charactersQuery.data]);
+  const { setAgentMute, setAllMute, setStandIn } = useVoiceControls({
+    onMuteError: (err) => toast.error(t("session.couldntSetMute", { message: errorMessage(err) })),
+    onStandInError: (err, characterId) => {
+      const name = characters.find((c) => c.id === characterId)?.name ?? "";
+      toast.error(standInError(err, name, t));
+    },
   });
 
   // The Address-Only Butler is never voiced and never a mute target (ADR-0009); the
@@ -191,22 +151,9 @@ export function VoicePanel({
   const pending = setAgentMute.isPending || setAllMute.isPending;
 
   // ---- Stand-ins ---------------------------------------------------------------
-  //
-  // A soft read: it is the GM's (a guest is refused it), and a failure only
-  // costs the section.
-  const charactersQuery = useQuery(CampaignService.method.listCharacters, {}, { retry: false });
-  const characters = useMemo(() => charactersQuery.data?.characters ?? [], [charactersQuery.data]);
   const standins = useMemo(() => new Set(standinIds), [standinIds]);
   // The Character whose activation is waiting on the confirm dialog.
   const [confirming, setConfirming] = useState<Character | null>(null);
-
-  const setStandIn = useMutation(SessionService.method.setStandIn, {
-    onSuccess: (res, vars) => replaceStandIns(res.standinCharacterIds, vars.characterId ?? ""),
-    onError: (err, vars) => {
-      const name = characters.find((c) => c.id === vars.characterId)?.name ?? "";
-      toast.error(standInError(err, name, t));
-    },
-  });
 
   // A Stand-in can leave without the GM's doing — the player spoke, or the
   // consent was withdrawn. Where the relay's frame reaches this browser it says
