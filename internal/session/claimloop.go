@@ -57,7 +57,18 @@ type IntentStore interface {
 	StartVoiceSessionControl(ctx context.Context, id uuid.UUID) (storage.VoiceSessionControl, error)
 	FinishVoiceSessionControl(ctx context.Context, id uuid.UUID, status storage.VoiceSessionControlStatus, resultIDs []string, lastError string) (storage.VoiceSessionControl, error)
 	SweepOrphanedVoiceSessionControls(ctx context.Context, executingStale time.Duration) (int64, error)
+	// ScrubSettledVoiceSessionControlText blanks the text of settled control
+	// rows that still hold it: the backstop of the relay's privacy rule for
+	// rows the blanking terminal writes never touched (see [ClaimLoop.scrubSettledText]).
+	ScrubSettledVoiceSessionControlText(ctx context.Context) (int64, error)
 }
+
+// settledTextScrubEvery is how often a worker re-runs the settled-control-text
+// scrub after the one at its first tick. The scrub scans the whole control
+// table (no index covers settled rows), so it must not run per tick; ten
+// minutes bounds how long a row settled by a worker still on an older release
+// keeps its text during a rolling upgrade.
+const settledTextScrubEvery = 10 * time.Minute
 
 // dbOpCap caps a single claim-plane DB call (#483 M1), mirroring the presence
 // elector's per-op posture: a black-holed connection otherwise blocks the loop
@@ -104,9 +115,15 @@ type ClaimLoop struct {
 	log        *slog.Logger
 	cfg        ClaimLoopConfig
 
-	// now is the clock the per-tick control-drain budget reads; time.Now in
-	// production, a deterministic stub in tests (#503 FIX2).
+	// now is the clock the per-tick control-drain budget and the settled-text
+	// scrub cadence read; time.Now in production, a deterministic stub in tests
+	// (#503 FIX2).
 	now func() time.Time
+
+	// lastTextScrub is when the settled-control-text scrub last ran (zero =
+	// never: the first tick runs it). Only tick reads and writes it, and ticks
+	// never overlap.
+	lastTextScrub time.Time
 
 	wg sync.WaitGroup // tracks live per-session goroutines for the graceful drain
 }
@@ -205,6 +222,8 @@ func (l *ClaimLoop) tick(ctx context.Context) {
 	}
 	cancelSw()
 
+	l.scrubSettledText(ctx)
+
 	// Stop claiming once shutdown begins: a claim made now could only be
 	// released straight back (startClaimed), and claimed again.
 	for ctx.Err() == nil && l.mgr.HasCapacity() {
@@ -219,6 +238,35 @@ func (l *ClaimLoop) tick(ctx context.Context) {
 			return
 		}
 		l.startClaimed(ctx, intent)
+	}
+}
+
+// scrubSettledText blanks the text of settled control rows that still hold it,
+// on the first tick and then every settledTextScrubEvery. The relay's terminal
+// writes blank say_text themselves (storage/voicecontrol.go PRIVACY), so on a
+// fleet that is fully on this release the scrub finds nothing. It exists for
+// the rows those writes never touched: every row settled before the rule, which
+// the first upgraded worker blanks at boot, and a row an older worker settles
+// while a rolling upgrade is still under way.
+//
+// A failed scrub waits for the next interval like a successful one: retrying a
+// whole-table scan on every tick would hammer a struggling database. Only the
+// count is logged, never the text.
+func (l *ClaimLoop) scrubSettledText(ctx context.Context) {
+	now := l.now()
+	if !l.lastTextScrub.IsZero() && now.Sub(l.lastTextScrub) < settledTextScrubEvery {
+		return
+	}
+	l.lastTextScrub = now
+	scrubCtx, cancel := context.WithTimeout(ctx, dbOpTimeout(l.cfg.Poll))
+	defer cancel()
+	n, err := l.store.ScrubSettledVoiceSessionControlText(scrubCtx)
+	if err != nil {
+		l.log.Warn("claim loop: scrub settled control text", "err", err)
+		return
+	}
+	if n > 0 {
+		l.log.Info("claim loop: blanked the text of settled voice session controls", "count", n)
 	}
 }
 

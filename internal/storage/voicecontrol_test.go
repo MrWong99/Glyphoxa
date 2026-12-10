@@ -234,6 +234,77 @@ func TestVoiceSessionControl_TextGoesWhenTheControlSettles(t *testing.T) {
 	wantGone("sweep of a pending row of an ended session", keepPending)
 }
 
+// TestVoiceSessionControl_ScrubSettledText pins the backstop behind the privacy
+// rule: a row that settled WITHOUT the blanking terminal write (a release
+// before the rule existed, or a worker still on that release during a rolling
+// upgrade) keeps its text until the scrub, which blanks every settled row and
+// touches nothing still in flight. It is idempotent: a second run finds
+// nothing.
+func TestVoiceSessionControl_ScrubSettledText(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, campaignID := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	intent := seedControlIntent(t, st, tenantID, campaignID)
+
+	create := func(text string) uuid.UUID {
+		t.Helper()
+		c, err := st.CreateVoiceSessionControl(ctx, storage.VoiceSessionControl{
+			IntentID: intent.ID, TenantID: tenantID, Kind: storage.VoiceControlDirect, AgentID: "a", SayText: text,
+		})
+		if err != nil {
+			t.Fatalf("create control: %v", err)
+		}
+		return c.ID
+	}
+	// settleTheOldWay writes the terminal state the way the previous release
+	// did: status, last_error and ended_at, with say_text left alone.
+	settleTheOldWay := func(id uuid.UUID, status storage.VoiceSessionControlStatus) {
+		t.Helper()
+		if _, err := pool.Exec(ctx,
+			`UPDATE voice_session_controls SET status = $2, ended_at = now() WHERE id = $1`, id, status); err != nil {
+			t.Fatalf("settle %s the old way: %v", id, err)
+		}
+	}
+	stored := func(id uuid.UUID) string {
+		t.Helper()
+		var text string
+		if err := pool.QueryRow(ctx, `SELECT say_text FROM voice_session_controls WHERE id = $1`, id).Scan(&text); err != nil {
+			t.Fatalf("read say_text of %s: %v", id, err)
+		}
+		return text
+	}
+
+	oldDone := create("a note an old worker finished")
+	oldFailed := create("a note an old worker failed")
+	executing := create("a note being applied")
+	pending := create("a note still queued")
+	settleTheOldWay(oldDone, storage.VoiceControlDone)
+	settleTheOldWay(oldFailed, storage.VoiceControlFailed)
+	if _, err := st.StartVoiceSessionControl(ctx, executing); err != nil {
+		t.Fatalf("start control: %v", err)
+	}
+
+	n, err := st.ScrubSettledVoiceSessionControlText(ctx)
+	if err != nil || n != 2 {
+		t.Fatalf("scrub = (%d, %v), want (2, nil): the two settled rows that still held text", n, err)
+	}
+	for what, id := range map[string]uuid.UUID{"done": oldDone, "failed": oldFailed} {
+		if got := stored(id); got != "" {
+			t.Errorf("settled (%s) row say_text = %q after the scrub, want it blank", what, got)
+		}
+	}
+	if got := stored(executing); got != "a note being applied" {
+		t.Errorf("executing row say_text = %q, want it kept while in flight", got)
+	}
+	if got := stored(pending); got != "a note still queued" {
+		t.Errorf("pending row say_text = %q, want it kept while in flight", got)
+	}
+	if n, err := st.ScrubSettledVoiceSessionControlText(ctx); err != nil || n != 0 {
+		t.Fatalf("second scrub = (%d, %v), want (0, nil)", n, err)
+	}
+}
+
 // TestVoiceSessionControl_CancelPendingOnly covers sequence (2): the requester's
 // timeout cancel takes a PENDING row to failed 'requester timed out', but leaves
 // an already-done row untouched (returns false — the worker won the race).

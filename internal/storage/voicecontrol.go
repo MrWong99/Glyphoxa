@@ -27,6 +27,13 @@ import (
 // every terminal write (Finish, Cancel, the sweep) blanks say_text in the same
 // statement. The hosting worker has the text from its pending→executing claim
 // (StartVoiceSessionControl) and nothing reads it from a settled row.
+//
+// The terminal writes only cover rows THIS binary settles. A row settled by a
+// release before the rule (the relay has carried text since #503), or by a
+// worker still on that release during a rolling upgrade, keeps its text; there
+// is no migration for it. ScrubSettledVoiceSessionControlText is the backstop:
+// the claim loop runs it at start and then periodically, so such a row is
+// blanked by the first upgraded voice worker.
 
 // VoiceSessionControlKind names one control verb.
 type VoiceSessionControlKind string
@@ -285,6 +292,30 @@ func (s *Store) SweepOrphanedVoiceSessionControls(ctx context.Context, executing
 		voiceControlNoSessionCause, executingStale.Seconds())
 	if err != nil {
 		return 0, fmt.Errorf("storage: sweep orphaned voice session controls: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ScrubSettledVoiceSessionControlText blanks say_text on every settled
+// (done/failed) control row that still holds text, and returns how many it
+// blanked. It is the backstop of the PRIVACY rule above for rows the blanking
+// terminal writes never touched: rows settled by a release before the rule, or
+// by a worker still running one during a rolling upgrade. Rows in flight
+// (pending/executing) are left alone: their text is the payload the hosting
+// worker has yet to execute.
+//
+// Idempotent and safe to run from every worker at once. No index covers
+// settled rows (the sweep index is partial over pending/executing), so this is
+// a scan of the whole table: the claim loop runs it at start and at a slow
+// cadence, never per tick.
+func (s *Store) ScrubSettledVoiceSessionControlText(ctx context.Context) (int64, error) {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE voice_session_controls
+		    SET say_text = ''
+		  WHERE status IN ('done', 'failed')
+		    AND say_text <> ''`)
+	if err != nil {
+		return 0, fmt.Errorf("storage: scrub settled voice session control text: %w", err)
 	}
 	return tag.RowsAffected(), nil
 }
