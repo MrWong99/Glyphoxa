@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useI18n } from "@/i18n";
-import { useMuteCache } from "./muteCache";
+import { useMuteCache, type SceneFrame } from "./muteCache";
 
 // useSessionEvents is the SSE transcript client (#73, ADR-0014 Hop-B). When a
 // voice session is live it seeds a TanStack query from the JSON snapshot
@@ -145,7 +145,7 @@ export function useSessionEvents(
   // The SSE "mute" frame patches the SHARED getSession cache (not the transcript
   // cache), so the Voice panel reflects a mute from EITHER surface without a
   // reload (#211, AC5). patchOne is referentially stable, so it is a safe effect dep.
-  const { patchOne, patchSpendCap, patchStandIn } = useMuteCache();
+  const { patchOne, patchSpendCap, patchStandIn, patchScene } = useMuteCache();
   // The standin frame raises a toast; a ref keeps the stream from being torn
   // down and reopened when the display language changes.
   const { t } = useI18n();
@@ -325,6 +325,14 @@ export function useSessionEvents(
         if (s.reason === "player_spoke") toast(tRef.current("session.standinPlayerSpoke", { name: s.name }));
         else if (s.reason === "withdrawn") toast(tRef.current("session.standinWithdrawn", { name: s.name }));
       });
+      source.addEventListener("scene", (e) => {
+        seen(e);
+        // The GM switched the Scene (ADR-0072) — here, in another tab, or with
+        // `/scene` in Discord: the switcher and the off-scene rows follow on
+        // the shared getSession cache, like a mute. A replay lands on the same
+        // state again.
+        patchScene(JSON.parse((e as MessageEvent).data) as SceneFrame);
+      });
       source.addEventListener("spendcap", (e) => {
         seen(e);
         // The session's estimated spend crossed a cap (#130): flip the spend-cap
@@ -353,7 +361,7 @@ export function useSessionEvents(
       clearTimeout(retryTimer);
       es?.close();
     };
-  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap, patchStandIn]);
+  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap, patchStandIn, patchScene]);
 
   // snapshotFailed only counts for a session that exists — a null id is the
   // never-run state, not a failure — and only when the snapshot NEVER landed (no

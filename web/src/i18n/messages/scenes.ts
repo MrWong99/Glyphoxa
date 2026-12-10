@@ -33,6 +33,17 @@ export const en = {
   "scenes.deleteConfirm": "Delete scene",
   "scenes.deleteError": "Couldn't delete the scene: {message}",
 
+  // ── The live switch (Session screen) ─────────────────────────────────────
+  "scenes.offScene": "Off scene",
+  "scenes.switchTitle": "Scene",
+  "scenes.everyone": "Everyone",
+  "scenes.switchHint": "In a scene only its NPCs answer. Everyone: no scene, every NPC is present.",
+  "scenes.switchNone": "No scenes prepared.",
+  "scenes.prepare": "Prepare scenes",
+  "scenes.couldntSwitch": "Couldn't switch the scene: {message}",
+  "scenes.errUnconfirmed": "The scene switch was not confirmed yet. It may still take effect.",
+  "scenes.errSceneGone": "That scene no longer exists.",
+
   // ── The dialog ───────────────────────────────────────────────────────────
   "scenes.newTitle": "New scene",
   "scenes.editTitle": "Edit scene",
@@ -80,6 +91,16 @@ export const de: Record<keyof typeof en, string> = {
     "Ihre NPCs bleiben in deiner Besetzung. Eine laufende Session in dieser Szene behält sie, bis du wechselst.",
   "scenes.deleteConfirm": "Szene löschen",
   "scenes.deleteError": "Die Szene konnte nicht gelöscht werden: {message}",
+
+  "scenes.offScene": "Nicht in der Szene",
+  "scenes.switchTitle": "Szene",
+  "scenes.everyone": "Alle",
+  "scenes.switchHint": "In einer Szene antworten nur ihre NPCs. Alle: keine Szene, jeder NPC ist anwesend.",
+  "scenes.switchNone": "Keine Szenen vorbereitet.",
+  "scenes.prepare": "Szenen vorbereiten",
+  "scenes.couldntSwitch": "Die Szene konnte nicht gewechselt werden: {message}",
+  "scenes.errUnconfirmed": "Der Szenenwechsel wurde noch nicht bestätigt. Er kann trotzdem noch wirksam werden.",
+  "scenes.errSceneGone": "Diese Szene gibt es nicht mehr.",
 
   "scenes.newTitle": "Neue Szene",
   "scenes.editTitle": "Szene bearbeiten",
