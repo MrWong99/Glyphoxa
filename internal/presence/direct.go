@@ -28,10 +28,11 @@ type DirectControl interface {
 	DirectAs(ctx context.Context, tenantID uuid.UUID, agentID, text string, turns int) error
 }
 
-// directMaxTurns caps the turns option: a directive is a scene-scoped nudge,
+// DirectMaxTurns caps the turns option: a directive is a scene-scoped nudge,
 // not a persona edit — past ~25 turns the GM wants the sticky default (omit
-// turns) or a Persona change instead.
-const directMaxTurns = 25
+// turns) or a Persona change instead. The Direct Table Action
+// (rpc.SessionServer.Direct) enforces the same cap.
+const DirectMaxTurns = 25
 
 // DirectCommand builds the FLAT /direct as:<agent> [note] [turns] command
 // (ADR-0059, extending the ADR-0010 GM-only surface): the Regie track. Where
@@ -70,7 +71,7 @@ func DirectCommand(mgr DirectControl, agents AgentLister, pool PoolControl) Comm
 				Name:        "turns",
 				Description: "How many of the NPC's replies the note steers (omit: until cleared).",
 				MinValue:    intPtr(1),
-				MaxValue:    intPtr(directMaxTurns),
+				MaxValue:    intPtr(DirectMaxTurns),
 			},
 		},
 		Autocomplete: npcAutocomplete(mgr, agents, pool),

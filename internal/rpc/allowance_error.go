@@ -74,6 +74,20 @@ const (
 	reasonStandInNameCollision = "standin_name_collision"
 	reasonStandInNoticeFailed  = "standin_notice_failed"
 
+	// The Table Action refusals (session_actions.go, ADR-0070): the dice roll,
+	// the relayed live controls (Say, Direct, SpeakRecap) and the posted Recap.
+	// reasonControlPending is not a failure: the voice worker has not confirmed
+	// in time and the control may still happen, so the web shows it once and
+	// never retries. The web matches on them (web/src/actions): do not reword.
+	reasonDiceInvalid        = "dice_invalid"
+	reasonDiceOutOfRange     = "dice_out_of_range"
+	reasonAgentVoiceless     = "agent_voiceless"
+	reasonButlerVoiceless    = "butler_voiceless"
+	reasonControlPending     = "control_pending"
+	reasonChannelNotLinked   = "channel_not_linked"
+	reasonDiscordPostFailed  = "discord_post_failed"
+	reasonDiscordPostPartial = "discord_post_partial"
+
 	// reasonCampaignArchived refuses a request whose explicit Campaign Scope
 	// names an archived Campaign (#692, active_campaign.go). The web matches
 	// on it: do not reword.

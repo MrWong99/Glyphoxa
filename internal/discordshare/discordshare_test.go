@@ -222,3 +222,100 @@ func TestPostFile_ErrorIsReadable(t *testing.T) {
 		}
 	}
 }
+
+// TestPostMessage_JSONShape proves PostMessage sends the content as a JSON
+// message to the channel-messages endpoint with the Bot auth header, and
+// suppresses every mention: the text is LLM prose and the post is public.
+func TestPostMessage_JSONShape(t *testing.T) {
+	var (
+		gotAuth, gotPath, gotMethod, gotCT string
+		body                               map[string]json.RawMessage
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		gotMethod = r.Method
+		gotCT = r.Header.Get("Content-Type")
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const content = "Last time, @everyone met <@123> at the docks."
+	if err := discordshare.PostMessageAt(context.Background(), "tok", "chan99", content, srv.URL, nil); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if gotMethod != http.MethodPost {
+		t.Errorf("method = %q, want POST", gotMethod)
+	}
+	if gotAuth != "Bot tok" {
+		t.Errorf("auth = %q, want Bot tok", gotAuth)
+	}
+	if !strings.HasSuffix(gotPath, "/channels/chan99/messages") {
+		t.Errorf("path = %q, want .../channels/chan99/messages", gotPath)
+	}
+	if gotCT != "application/json" {
+		t.Errorf("content-type = %q, want application/json", gotCT)
+	}
+	var gotContent string
+	if err := json.Unmarshal(body["content"], &gotContent); err != nil || gotContent != content {
+		t.Errorf("content = %q (%v), want the text verbatim", gotContent, err)
+	}
+	// allowed_mentions.parse MUST be present and EMPTY: absent, Discord parses
+	// every mention in the content.
+	if got := strings.Join(strings.Fields(string(body["allowed_mentions"])), ""); got != `{"parse":[]}` {
+		t.Errorf("allowed_mentions = %s, want {\"parse\":[]} (all mentions suppressed)", body["allowed_mentions"])
+	}
+	if len(body) != 2 {
+		t.Errorf("body has %d fields, want content and allowed_mentions only", len(body))
+	}
+}
+
+// TestPostMessage_ErrorIsReadable proves a non-2xx surfaces as an *APIError
+// carrying the status and the operation. A 403 (the Bot may not write in that
+// channel) maps exactly as PostFile maps it: an APIError, not ErrNoAccess,
+// which is the guild-level read refusal.
+func TestPostMessage_ErrorIsReadable(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests, http.StatusInternalServerError} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+		}))
+		err := discordshare.PostMessageAt(context.Background(), "tok", "c", "text", srv.URL, nil)
+		fileErr := discordshare.PostFileAt(context.Background(), "tok", "c", "cap", "highlight.wav", "audio/wav", []byte("x"), srv.URL, nil)
+		srv.Close()
+		var apiErr *discordshare.APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("status %d: err = %v, want *APIError", status, err)
+		}
+		if apiErr.Status != status || apiErr.Op != "post message" {
+			t.Errorf("status %d: APIError = %+v, want that status for post message", status, apiErr)
+		}
+		if errors.Is(err, discordshare.ErrNoAccess) {
+			t.Errorf("status %d: err matches ErrNoAccess", status)
+		}
+		var fileAPIErr *discordshare.APIError
+		if !errors.As(fileErr, &fileAPIErr) || fileAPIErr.Status != apiErr.Status {
+			t.Errorf("status %d: PostFile = %v, PostMessage = %v, want the same status mapping", status, fileErr, err)
+		}
+	}
+}
+
+// TestPostMessage_RefusesWithoutDialing proves an empty token or channel fails
+// before any request is made.
+func TestPostMessage_RefusesWithoutDialing(t *testing.T) {
+	dialed := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { dialed = true }))
+	defer srv.Close()
+
+	if err := discordshare.PostMessageAt(context.Background(), "", "c", "text", srv.URL, nil); err == nil {
+		t.Error("empty token: no error")
+	}
+	if err := discordshare.PostMessageAt(context.Background(), "tok", "", "text", srv.URL, nil); err == nil {
+		t.Error("empty channel: no error")
+	}
+	if dialed {
+		t.Error("a refused post reached the server")
+	}
+}

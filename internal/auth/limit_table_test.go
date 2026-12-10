@@ -93,7 +93,9 @@ var wantByClass = map[limits.Class][]string{
 		"/glyphoxa.management.v1.CampaignService/CreateMap",
 		"/glyphoxa.management.v1.CampaignService/ReplaceMapImage",
 		"/glyphoxa.management.v1.CampaignService/SetNodePortrait",
+		"/glyphoxa.management.v1.SessionService/PostRecap",
 		"/glyphoxa.management.v1.SessionService/ShareHighlight",
+		"/glyphoxa.management.v1.SessionService/SpeakRecap",
 	},
 	limits.ClassSearch: {
 		"/glyphoxa.management.v1.CampaignService/FindDuplicateEntries",

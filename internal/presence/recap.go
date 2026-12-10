@@ -33,10 +33,11 @@ var recapOpTimeout = 120 * time.Second
 // that a pageful of running/failed/empty rows can't hide a real recappable one.
 const recapListLimit = 50
 
-// Delivery choice values for /glyphoxa recap (#271 decision 6). They live HERE, in
-// the presence tier that owns the slash surface — deliberately NOT in proto, since
-// the RPC recap (#274) is a separate surface that does not share this Discord-only
-// delivery vocabulary.
+// Delivery choice values for /glyphoxa recap (#271 decision 6). They are Discord's
+// vocabulary and live HERE, in the presence tier that owns the slash surface, not
+// in proto: the web has no delivery option on GenerateRecap (#274). It delivers a
+// Recap with two explicit RPCs instead, SessionService.SpeakRecap (voiced) and
+// PostRecap (public text), and shows the text itself (ADR-0070).
 const (
 	deliveryVoiced    = "voiced"    // Butler voices it in the voice channel (degrades to public text in v1)
 	deliveryPublic    = "public"    // public in-channel text

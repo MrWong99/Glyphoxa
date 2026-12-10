@@ -1,15 +1,16 @@
 // Package discordshare posts a Session Highlight into Discord with the deployment
 // Bot token (#310, Epic 8, ADR-0051 GM-only sharing): it lists a guild's text
 // channels for the share dialog and uploads a clip as a message attachment — the
-// codebase's first file-attachment path.
+// codebase's first file-attachment path. It also posts a plain text message
+// ([PostMessage]), which is how a Recap is posted from the web (ADR-0070).
 //
 // The calls go through internal/discordrest (plain net/http against Discord's
 // REST API, never disgo's leaking rest client, ADR-0047).
 //
 // These are LIVE network calls. The RPC layer hides them behind a seam so unit
 // tests fake the sharer and never touch the network; offline tests drive the
-// package-private base-URL seam ([ListTextChannelsAt] / [PostFileAt]) at a fake
-// HTTP server.
+// package-private base-URL seam ([ListTextChannelsAt] / [PostFileAt] /
+// [PostMessageAt]) at a fake HTTP server.
 package discordshare
 
 import (
@@ -234,5 +235,62 @@ func postFile(ctx context.Context, token, channelID, caption, filename, contentT
 		return &APIError{Op: "post file", Status: resp.StatusCode}
 	}
 	log.Debug("posted Discord highlight file", "channel", channelID, "bytes", len(data))
+	return nil
+}
+
+// PostMessage posts content as one plain text message to channelID, using token.
+// The caller keeps content within Discord's per-message cap (discordmsg.Split);
+// nothing is truncated here. Every mention is suppressed, exactly as [PostFile]
+// does: the content is LLM prose over a transcript, and a public post must not
+// ping the guild. An empty token or channel fails fast (no dial). A non-2xx
+// response is an *APIError, the same mapping PostFile gives, so the RPC renders
+// one readable CodeUnavailable for both. The content is never logged. log may
+// be nil.
+func PostMessage(ctx context.Context, token, channelID, content string, log *slog.Logger) error {
+	return postMessage(ctx, token, channelID, content, "", log)
+}
+
+// postMessage is PostMessage with a base-URL seam.
+func postMessage(ctx context.Context, token, channelID, content, baseURL string, log *slog.Logger) error {
+	if token == "" {
+		return errors.New("discordshare: empty bot token")
+	}
+	if channelID == "" {
+		return errors.New("discordshare: empty channel id")
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	baseURL = discordrest.BaseURL(baseURL)
+
+	// An empty parse list disables all four mention types (see postFile).
+	payload, err := json.Marshal(map[string]any{
+		"content":          content,
+		"allowed_mentions": map[string]any{"parse": []string{}},
+	})
+	if err != nil {
+		return fmt.Errorf("discordshare: marshal payload: %w", err)
+	}
+
+	req, err := discordrest.NewRequest(ctx, http.MethodPost,
+		baseURL+"/channels/"+url.PathEscape(channelID)+"/messages", token, bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("discordshare: build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := discordrest.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("discordshare: POST /channels/messages: %w", err)
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &APIError{Op: "post message", Status: resp.StatusCode}
+	}
+	log.Debug("posted Discord message", "channel", channelID, "bytes", len(content))
 	return nil
 }

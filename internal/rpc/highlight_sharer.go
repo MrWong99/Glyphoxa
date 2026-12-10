@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/discordmsg"
 	"github.com/MrWong99/Glyphoxa/internal/discordshare"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
@@ -30,11 +31,13 @@ type DeploymentSharer struct {
 	// central Bot-token mode); wired via SetEnvBotToken. Empty = no fallback.
 	envToken string
 
-	// listFn / listVoiceFn / postFn are seams so tests point the Discord calls at
-	// a fake server; they default to the live discordshare functions.
+	// listFn / listVoiceFn / postFn / postTextFn are seams so tests point the
+	// Discord calls at a fake server; they default to the live discordshare
+	// functions.
 	listFn      func(ctx context.Context, token, guildID string, log *slog.Logger) ([]discordshare.Channel, error)
 	listVoiceFn func(ctx context.Context, token, guildID string, log *slog.Logger) ([]discordshare.Channel, error)
 	postFn      func(ctx context.Context, token, channelID, caption, filename, contentType string, data []byte, log *slog.Logger) error
+	postTextFn  func(ctx context.Context, token, channelID, content string, log *slog.Logger) error
 }
 
 // deploymentReader is the narrow store surface DeploymentSharer needs; *storage.Store
@@ -57,6 +60,7 @@ func NewDeploymentSharer(deps deploymentReader, cipher *crypto.Cipher, log *slog
 		listFn:      discordshare.ListTextChannels,
 		listVoiceFn: discordshare.ListVoiceChannels,
 		postFn:      discordshare.PostFile,
+		postTextFn:  discordshare.PostMessage,
 	}
 }
 
@@ -153,4 +157,41 @@ func (d *DeploymentSharer) PostClip(ctx context.Context, channelID, caption, fil
 		return ErrChannelNotLinked
 	}
 	return d.postFn(ctx, token, channelID, caption, filename, contentType, data, d.log)
+}
+
+// PostText implements [RecapPoster]: it posts text to channelID as plain
+// messages, the body `/glyphoxa recap` posts for its public delivery (the Recap
+// itself, no header). A text over Discord's per-message cap is split into
+// ordered messages (discordmsg.Split), never truncated. It returns how many
+// messages were posted; on a failure that count says how much of the text is
+// already in the channel, and nothing further is sent.
+//
+// The destination is re-validated against the linked guild exactly as
+// [DeploymentSharer.PostClip] does, for the same reason: on a central-token
+// deployment (ADR-0057) the one Bot can write in every Tenant's server, so a
+// channel id that is not one of THIS Tenant's text channels is
+// [ErrChannelNotLinked], and a Tenant that never linked a server is
+// [ErrNoGuildLinked]. The text is never logged.
+func (d *DeploymentSharer) PostText(ctx context.Context, channelID, text string) (posted int, err error) {
+	token, guildID, err := d.resolve(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if guildID == "" {
+		return 0, ErrNoGuildLinked
+	}
+	channels, err := d.listFn(ctx, token, guildID, d.log)
+	if err != nil {
+		return 0, err
+	}
+	if !slices.ContainsFunc(channels, func(c discordshare.Channel) bool { return c.ID == channelID }) {
+		return 0, ErrChannelNotLinked
+	}
+	for _, part := range discordmsg.Split(text, discordmsg.Limit) {
+		if err := d.postTextFn(ctx, token, channelID, part, d.log); err != nil {
+			return posted, err
+		}
+		posted++
+	}
+	return posted, nil
 }

@@ -3,10 +3,12 @@ package auth_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -285,4 +287,101 @@ func TestAudit_InvalidCampaignScopeIsRecorded(t *testing.T) {
 	if len(got) != 1 || got[0].Action != managementv1connect.CampaignServiceDeleteMapProcedure || got[0].Outcome != "invalid_argument" {
 		t.Fatalf("events = %+v, want one DeleteMap invalid_argument", got)
 	}
+}
+
+// tableActionService stands in for the rpc tier's Table Actions (ADR-0070):
+// Say and Direct succeed.
+type tableActionService struct {
+	managementv1connect.UnimplementedSessionServiceHandler
+}
+
+func (tableActionService) Say(context.Context, *connect.Request[managementv1.SayRequest]) (*connect.Response[managementv1.SayResponse], error) {
+	return connect.NewResponse(&managementv1.SayResponse{}), nil
+}
+
+func (tableActionService) Direct(context.Context, *connect.Request[managementv1.DirectRequest]) (*connect.Response[managementv1.DirectResponse], error) {
+	return connect.NewResponse(&managementv1.DirectResponse{}), nil
+}
+
+// tableActionClient mounts tableActionService behind an audited stack whose
+// session resolves to workspace ws.
+func tableActionClient(t *testing.T, ws auth.WorkspaceResolver, sink *recordingSink) managementv1connect.SessionServiceClient {
+	t.Helper()
+	u := storage.User{ID: uuid.New(), DiscordUserID: "777", Name: "Ilse Brandt", Role: "operator"}
+	stack := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: u}}, nil).
+		WithWorkspaces(ws).WithAudit(sink, auth.EdgeConfig{}).Stack()
+	mux := http.NewServeMux()
+	mux.Handle(managementv1connect.NewSessionServiceHandler(tableActionService{}, stack.HandlerOptions()...))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return managementv1connect.NewSessionServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
+}
+
+// A Direct and a Say are audited like any mutation: who, which Agent, which
+// Campaign. The GM Directive's note and the spoken line are payload, never
+// identity, so neither reaches the row (ADR-0059: the note is never
+// persisted). The same holds for the row of a Campaign Guest's refused call.
+func TestAudit_TableActionsRecordNoNoteAndNoText(t *testing.T) {
+	t.Parallel()
+	const (
+		note = "bart-secretly-works-for-the-baron"
+		line = "the-vault-code-is-4471"
+	)
+	agent, campaign := uuid.NewString(), uuid.New()
+	direct := &managementv1.DirectRequest{AgentId: agent, Note: note, Turns: 3, CampaignId: campaign.String()}
+	say := &managementv1.SayRequest{AgentId: agent, Text: line, CampaignId: campaign.String()}
+
+	// wantClean asserts the row names the Agent and carries neither secret in
+	// any field.
+	wantClean := func(t *testing.T, e storage.AuditEvent, action, outcome string) {
+		t.Helper()
+		if e.Action != action || e.Outcome != outcome {
+			t.Errorf("event = %s %s, want %s %s", e.Action, e.Outcome, action, outcome)
+		}
+		if e.Targets["agent_id"] != agent || e.Targets["campaign_id"] != campaign.String() {
+			t.Errorf("targets = %v, want the Agent and the Campaign the call named", e.Targets)
+		}
+		if len(e.Targets) != 2 {
+			t.Errorf("targets = %v, want the two id fields only", e.Targets)
+		}
+		if row := fmt.Sprintf("%+v", e); strings.Contains(row, note) || strings.Contains(row, line) {
+			t.Errorf("the audit row carries the note or the line: %s", row)
+		}
+	}
+
+	t.Run("gm", func(t *testing.T) {
+		t.Parallel()
+		sink := &recordingSink{}
+		client := tableActionClient(t, gm(), sink)
+		if _, err := client.Direct(context.Background(), signedIn(direct)); err != nil {
+			t.Fatalf("Direct: %v", err)
+		}
+		if _, err := client.Say(context.Background(), signedIn(say)); err != nil {
+			t.Fatalf("Say: %v", err)
+		}
+		got := sink.all()
+		if len(got) != 2 {
+			t.Fatalf("events = %+v, want the Direct and the Say", got)
+		}
+		wantClean(t, got[0], managementv1connect.SessionServiceDirectProcedure, storage.AuditOutcomeOK)
+		wantClean(t, got[1], managementv1connect.SessionServiceSayProcedure, storage.AuditOutcomeOK)
+	})
+
+	t.Run("refused guest", func(t *testing.T) {
+		t.Parallel()
+		sink := &recordingSink{}
+		client := tableActionClient(t, guestOf(uuid.New(), campaign, auth.RightWikiEdit, auth.RightMapsEdit), sink)
+		if _, err := client.Direct(context.Background(), signedIn(direct)); connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("Direct as guest = %v, want permission_denied", err)
+		}
+		if _, err := client.Say(context.Background(), signedIn(say)); connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("Say as guest = %v, want permission_denied", err)
+		}
+		got := sink.all()
+		if len(got) != 2 {
+			t.Fatalf("events = %+v, want both refusals", got)
+		}
+		wantClean(t, got[0], managementv1connect.SessionServiceDirectProcedure, "denied_guest")
+		wantClean(t, got[1], managementv1connect.SessionServiceSayProcedure, "denied_guest")
+	})
 }

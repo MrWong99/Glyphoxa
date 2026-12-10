@@ -221,6 +221,30 @@ func TestGuestGate_StandInProceduresAreGMOnly(t *testing.T) {
 	}
 }
 
+// TestGuestGate_TableActionsAreGMOnly pins ADR-0070 decision 4: a Campaign
+// Guest gets none of the Table Actions, whatever rights they hold. That
+// includes the dice roll (anyone's on Discord, the GM's on the web) and the
+// Party Marker, which maps.edit does not cover.
+func TestGuestGate_TableActionsAreGMOnly(t *testing.T) {
+	t.Parallel()
+	everyRight := auth.NewRightSet(auth.GuestRights()...)
+	for _, proc := range []string{
+		"/glyphoxa.management.v1.SessionService/RollDice",
+		"/glyphoxa.management.v1.SessionService/Say",
+		"/glyphoxa.management.v1.SessionService/Direct",
+		"/glyphoxa.management.v1.SessionService/SetPartyMarker",
+		"/glyphoxa.management.v1.SessionService/SpeakRecap",
+		"/glyphoxa.management.v1.SessionService/PostRecap",
+	} {
+		if !auth.GMOnlyProcedure(proc) {
+			t.Errorf("%s is not classified GM-only", proc)
+		}
+		if posture := auth.GuestProcedurePosture(proc); posture.Reachable() || posture.Admits(everyRight) {
+			t.Errorf("%s is guest-reachable", proc)
+		}
+	}
+}
+
 // TestGuestGate_AdminServiceIgnoresTheWorkspace: a Platform Admin who is
 // acting as someone's guest must still be able to administer the instance, so
 // the gate lets every AdminService procedure through for any guest. (Its

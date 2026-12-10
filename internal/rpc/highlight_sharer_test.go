@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -240,5 +241,179 @@ func TestDeploymentSharer_PostClipRefusesForeignChannel(t *testing.T) {
 	}
 	if posted {
 		t.Fatal("the clip was posted to a channel outside the linked guild")
+	}
+}
+
+// textSharer is a DeploymentSharer for the PostText tests: a central-token
+// Tenant linked to guild-42, whose text channels are "1" and "2". It records
+// every text message it is asked to post and fails the failAt-th one (1-based;
+// 0 = never).
+type textSharer struct {
+	*rpc.DeploymentSharer
+	listed    int
+	gotTokens []string
+	gotChans  []string
+	parts     []string
+	failAt    int
+	failWith  error
+}
+
+func newTextSharer(t *testing.T) *textSharer {
+	t.Helper()
+	ts := &textSharer{}
+	ts.DeploymentSharer = rpc.NewDeploymentSharer(
+		fakeDeploymentReader{dep: storage.DeploymentConfig{GuildID: "guild-42"}}, testCipher(t), slog.Default())
+	ts.SetEnvBotToken("central-env-token")
+	ts.SetShareSeamsForTest(
+		func(_ context.Context, _, guildID string, _ *slog.Logger) ([]discordshare.Channel, error) {
+			ts.listed++
+			if guildID != "guild-42" {
+				t.Errorf("channels listed for guild %q, want the linked guild-42", guildID)
+			}
+			return []discordshare.Channel{{ID: "1", Name: "general"}, {ID: "2", Name: "recaps"}}, nil
+		},
+		func(context.Context, string, string, string, string, string, []byte, *slog.Logger) error {
+			t.Error("PostText uploaded a file")
+			return nil
+		},
+	)
+	ts.SetPostTextSeamForTest(func(_ context.Context, token, channelID, content string, _ *slog.Logger) error {
+		if ts.failAt > 0 && len(ts.parts)+1 == ts.failAt {
+			return ts.failWith
+		}
+		ts.gotTokens = append(ts.gotTokens, token)
+		ts.gotChans = append(ts.gotChans, channelID)
+		ts.parts = append(ts.parts, content)
+		return nil
+	})
+	return ts
+}
+
+// TestDeploymentSharer_PostText_PostsOneMessage: a Recap under Discord's cap is
+// one message, the text as given (no header), to the chosen channel of the
+// linked guild, with the Tenant's resolved token.
+func TestDeploymentSharer_PostText_PostsOneMessage(t *testing.T) {
+	ts := newTextSharer(t)
+	const recap = "Last time, the party met Bart at the docks."
+	posted, err := ts.PostText(shareCtx(), "2", recap)
+	if err != nil {
+		t.Fatalf("PostText: %v", err)
+	}
+	if posted != 1 || len(ts.parts) != 1 || ts.parts[0] != recap {
+		t.Fatalf("posted %d, parts %q: want the recap as one message", posted, ts.parts)
+	}
+	if ts.gotChans[0] != "2" || ts.gotTokens[0] != "central-env-token" {
+		t.Errorf("posted to %q with %q, want channel 2 with the resolved token", ts.gotChans[0], ts.gotTokens[0])
+	}
+	if ts.listed != 1 {
+		t.Errorf("the linked guild's channels were listed %d times, want once (the destination check)", ts.listed)
+	}
+}
+
+// TestDeploymentSharer_PostText_SplitsAt2000Runes: a long Recap becomes several
+// ordered messages, none over Discord's cap counted in RUNES (a German recap is
+// many multi-byte characters), and no rune is lost.
+func TestDeploymentSharer_PostText_SplitsAt2000Runes(t *testing.T) {
+	ts := newTextSharer(t)
+	// 5000 runes with no break at all: the hard cut, 2000 + 2000 + 1000.
+	unbroken := strings.Repeat("ä", 5000)
+	posted, err := ts.PostText(shareCtx(), "1", unbroken)
+	if err != nil {
+		t.Fatalf("PostText: %v", err)
+	}
+	if posted != 3 || len(ts.parts) != 3 {
+		t.Fatalf("posted %d in %d parts, want 3", posted, len(ts.parts))
+	}
+	for i, want := range []int{2000, 2000, 1000} {
+		if got := utf8.RuneCountInString(ts.parts[i]); got != want {
+			t.Errorf("part %d has %d runes, want %d", i, got, want)
+		}
+	}
+	if strings.Join(ts.parts, "") != unbroken {
+		t.Error("the parts do not add up to the text")
+	}
+
+	// Prose breaks at a paragraph boundary, in order, each part within the cap.
+	ts = newTextSharer(t)
+	paragraph := strings.TrimSpace(strings.Repeat("Die Gruppe zog weiter über das Moor. ", 40))
+	prose := strings.Join([]string{paragraph, paragraph, paragraph}, "\n")
+	posted, err = ts.PostText(shareCtx(), "1", prose)
+	if err != nil {
+		t.Fatalf("PostText: %v", err)
+	}
+	if posted != len(ts.parts) || posted < 2 {
+		t.Fatalf("posted %d in %d parts, want several", posted, len(ts.parts))
+	}
+	for i, part := range ts.parts {
+		if n := utf8.RuneCountInString(part); n > 2000 {
+			t.Errorf("part %d has %d runes, over Discord's cap", i, n)
+		}
+		if !strings.HasPrefix(part, "Die Gruppe") || !strings.HasSuffix(part, "Moor.") {
+			t.Errorf("part %d was cut inside a sentence: %q … %q", i, part[:20], part[len(part)-20:])
+		}
+	}
+	if strings.Join(ts.parts, "\n") != prose {
+		t.Error("the parts, rejoined on the break they were split at, are not the text")
+	}
+}
+
+// TestDeploymentSharer_PostText_StopsAtTheFirstFailure: the count says how many
+// messages are already in the channel, and nothing is sent after the failure.
+func TestDeploymentSharer_PostText_StopsAtTheFirstFailure(t *testing.T) {
+	long := strings.Repeat("x", 7000) // four messages
+	refused := &discordshare.APIError{Op: "post message", Status: 429}
+
+	for failAt, wantPosted := range map[int]int{1: 0, 2: 1, 4: 3} {
+		ts := newTextSharer(t)
+		ts.failAt, ts.failWith = failAt, refused
+		posted, err := ts.PostText(shareCtx(), "1", long)
+		if !errors.Is(err, refused) {
+			t.Fatalf("fail at %d: err = %v, want Discord's refusal", failAt, err)
+		}
+		if posted != wantPosted || len(ts.parts) != wantPosted {
+			t.Errorf("fail at %d: posted %d (seam saw %d), want %d and nothing after the failure", failAt, posted, len(ts.parts), wantPosted)
+		}
+	}
+}
+
+// TestDeploymentSharer_PostText_RefusesForeignChannel pins the destination
+// check PostClip makes, for text: with a central Bot token (ADR-0057) the Bot
+// can write in every Tenant's server, so a channel id outside THIS Tenant's
+// linked guild is refused before anything is posted.
+func TestDeploymentSharer_PostText_RefusesForeignChannel(t *testing.T) {
+	ts := newTextSharer(t)
+	posted, err := ts.PostText(shareCtx(), "9999", "Last time.")
+	if !errors.Is(err, rpc.ErrChannelNotLinked) {
+		t.Fatalf("PostText err = %v, want ErrChannelNotLinked", err)
+	}
+	if posted != 0 || len(ts.parts) != 0 {
+		t.Fatalf("posted %d (seam saw %d) to a channel outside the linked guild", posted, len(ts.parts))
+	}
+}
+
+// TestDeploymentSharer_PostText_Preconditions: no token and no linked server
+// are the sentinels the list paths give, and a failed channel list is returned
+// as is. Nothing is posted in any of them.
+func TestDeploymentSharer_PostText_Preconditions(t *testing.T) {
+	noToken := rpc.NewDeploymentSharer(fakeDeploymentReader{err: storage.ErrNotFound}, testCipher(t), slog.Default())
+	if posted, err := noToken.PostText(shareCtx(), "1", "Last time."); !errors.Is(err, rpc.ErrNoDiscordToken) || posted != 0 {
+		t.Errorf("no token: posted %d, err = %v, want ErrNoDiscordToken", posted, err)
+	}
+
+	noGuild := rpc.NewDeploymentSharer(fakeDeploymentReader{dep: storage.DeploymentConfig{}}, testCipher(t), slog.Default())
+	noGuild.SetEnvBotToken("central-env-token")
+	if posted, err := noGuild.PostText(shareCtx(), "1", "Last time."); !errors.Is(err, rpc.ErrNoGuildLinked) || posted != 0 {
+		t.Errorf("no guild: posted %d, err = %v, want ErrNoGuildLinked", posted, err)
+	}
+
+	ts := newTextSharer(t)
+	ts.SetShareSeamsForTest(
+		func(context.Context, string, string, *slog.Logger) ([]discordshare.Channel, error) {
+			return nil, discordshare.ErrNoAccess
+		},
+		func(context.Context, string, string, string, string, string, []byte, *slog.Logger) error { return nil },
+	)
+	if posted, err := ts.PostText(shareCtx(), "1", "Last time."); !errors.Is(err, discordshare.ErrNoAccess) || posted != 0 || len(ts.parts) != 0 {
+		t.Errorf("list refused: posted %d (seam saw %d), err = %v, want ErrNoAccess and no post", posted, len(ts.parts), err)
 	}
 }

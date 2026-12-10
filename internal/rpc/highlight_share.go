@@ -84,7 +84,7 @@ func (s *SessionServer) SetSharing(sharer HighlightSharer, replayer HighlightRep
 // (web-standalone tests, keyless boots), mirroring highlightsEnabled.
 func (s *SessionServer) sharingEnabled() error {
 	if s.sharer == nil || s.shareStore == nil {
-		return connect.NewError(connect.CodeUnimplemented, errors.New("highlight sharing is not enabled on this server"))
+		return connect.NewError(connect.CodeUnimplemented, errors.New("sharing to Discord is not enabled on this server"))
 	}
 	return nil
 }
@@ -92,13 +92,15 @@ func (s *SessionServer) sharingEnabled() error {
 // ListShareChannels lists the deployment guild's text channels for the share dialog
 // plus the Active Campaign's last-chosen channel (#310). A read. A missing saved Bot
 // token is CodeFailedPrecondition ("save a Discord Bot token first").
+//
+// It is also the channel list PostRecap posts to (ADR-0070), so it needs only
+// the sharing seam: it reads nothing from Highlights, and a server without them
+// can still post a Recap. Its two preconditions carry a reason the web
+// translates on.
 func (s *SessionServer) ListShareChannels(
 	ctx context.Context,
 	_ *connect.Request[managementv1.ListShareChannelsRequest],
 ) (*connect.Response[managementv1.ListShareChannelsResponse], error) {
-	if err := s.highlightsEnabled(); err != nil {
-		return nil, err
-	}
 	if err := s.sharingEnabled(); err != nil {
 		return nil, err
 	}
@@ -108,10 +110,10 @@ func (s *SessionServer) ListShareChannels(
 
 	channels, err := s.sharer.ListTextChannels(ctx)
 	if errors.Is(err, ErrNoDiscordToken) {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("save a Discord Bot token first"))
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonBotTokenMissing, "save a Discord Bot token first")
 	}
 	if errors.Is(err, ErrNoGuildLinked) {
-		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("link a Discord server first"))
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonDiscordNotConfigured, "link a Discord server first")
 	}
 	if err != nil {
 		return nil, s.discordError("ListShareChannels", err)

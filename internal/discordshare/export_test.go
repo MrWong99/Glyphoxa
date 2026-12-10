@@ -6,4 +6,5 @@ var (
 	ListTextChannelsAt  = listTextChannels
 	ListVoiceChannelsAt = listVoiceChannels
 	PostFileAt          = postFile
+	PostMessageAt       = postMessage
 )

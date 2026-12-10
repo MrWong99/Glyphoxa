@@ -22,6 +22,14 @@ func (d *DeploymentSharer) SetShareSeamsForTest(
 	d.postFn = post
 }
 
+// SetPostTextSeamForTest overrides the text-message REST seam so a test drives
+// PostText against a fake instead of the live Discord API.
+func (d *DeploymentSharer) SetPostTextSeamForTest(
+	post func(ctx context.Context, token, channelID, content string, log *slog.Logger) error,
+) {
+	d.postTextFn = post
+}
+
 // SetVoiceListSeamForTest overrides the voice-channel REST seam so a test
 // drives ListVoiceChannels against a fake instead of the live Discord API.
 func (d *DeploymentSharer) SetVoiceListSeamForTest(

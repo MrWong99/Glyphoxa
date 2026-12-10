@@ -46,6 +46,10 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.CampaignServiceReplaceMapImageProcedure: {Class: limits.ClassHeavy, Quota: []limits.Resource{limits.MaxBlobBytes}},
 	managementv1connect.CampaignServiceSetNodePortraitProcedure: {Class: limits.ClassHeavy, Quota: []limits.Resource{limits.MaxBlobBytes}},
 	managementv1connect.SessionServiceShareHighlightProcedure:   {Class: limits.ClassHeavy},
+	// A Recap read aloud is minutes of TTS; a posted one is several Discord
+	// messages (ADR-0070).
+	managementv1connect.SessionServiceSpeakRecapProcedure: {Class: limits.ClassHeavy},
+	managementv1connect.SessionServicePostRecapProcedure:  {Class: limits.ClassHeavy},
 
 	// ── search: reads that run full-text or vector search ──────────────────
 	managementv1connect.CampaignServiceSearchNodesProcedure:          {Class: limits.ClassSearch},
@@ -121,6 +125,10 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.SessionServiceSetAgentMuteProcedure:                 {Class: limits.ClassWrite},
 	managementv1connect.SessionServiceSetAllMuteProcedure:                   {Class: limits.ClassWrite},
 	managementv1connect.SessionServiceSetStandInProcedure:                   {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceRollDiceProcedure:                     {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceSayProcedure:                          {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceDirectProcedure:                       {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceSetPartyMarkerProcedure:               {Class: limits.ClassWrite},
 	managementv1connect.SessionServiceDeleteHighlightProcedure:              {Class: limits.ClassWrite},
 	managementv1connect.ChatServiceCreatePlanningThreadProcedure:            {Class: limits.ClassWrite, Quota: []limits.Resource{limits.MaxPlanningThreads}},
 	managementv1connect.ChatServiceRenamePlanningThreadProcedure:            {Class: limits.ClassWrite},
