@@ -553,6 +553,14 @@
   gap: var(--spacing-xs);
 }
 
+/* Read aloud while there is no live session to speak in: dimmed like a
+   disabled button but still focusable and pressable — pressing it writes the
+   reason out under the head (RecapCard). */
+.gx-session__recap-actions .gx-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  transform: none;
+}
+
 /* Pending row: a spinner + label that must survive a two-minute LLM call. */
 .gx-session__recap-pending {
   display: flex;

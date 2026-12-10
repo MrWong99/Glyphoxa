@@ -59,9 +59,10 @@ import type {
 // The Table Action host (ADR-0070): the one place a Table Action runs.
 //
 // Both surfaces — the command palette's action mode and the Session screen's
-// Action bar — and every form build an Invocation and hand it to `run`. The
-// host makes the call through the same hooks the dedicated controls use
-// (useVoiceControls, useSessionControls, the recap mutation, useMuteCache), so
+// Action bar — every form, and the recap card's two delivery buttons build an
+// Invocation and hand it to `run`. The host makes the call through the same
+// hooks the dedicated controls use (useVoiceControls, useSessionControls, the
+// recap mutation, useMuteCache), so
 // a mute typed here and a mute clicked in the Voice panel patch one cache; it
 // owns the dialogs an action has to ask through (a Stand-in's notice, ending a
 // long session, posting a recap), and it keeps what must survive a surface

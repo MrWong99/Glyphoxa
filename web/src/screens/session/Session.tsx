@@ -19,6 +19,11 @@ import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { FirstCampaignCTA } from "@/components/FirstCampaignCTA";
 import { useActionHost } from "@/actions/ActionHost";
+import { invocationAvailability } from "@/actions/availability";
+import { pendingKey } from "@/actions/executors";
+import { actionById } from "@/actions/registry";
+import { toastReporter } from "@/actions/reporters";
+import type { Invocation } from "@/actions/types";
 import { useScreenNav, type ScreenSearch } from "@/app/screenNav";
 import { errorMessage, isNotFound } from "@/lib/connectError";
 import { downloadBlob } from "@/lib/download";
@@ -576,6 +581,33 @@ export function Session() {
     input.focus();
   });
 
+  // ---- the recap's deliveries (ADR-0070) ---------------------------------------
+  //
+  // "Read aloud" and "Post to Discord…" on the recap card are the Recap Table
+  // Action run for the session on screen: the same run a typed `/recap aloud`
+  // makes, so the recap already written is reused, posting asks first (the
+  // host's dialog), and one run at a time is in flight. The card has no status
+  // region of its own and the post dialog closes before anything is posted, so
+  // the outcome is a toast, like the card's Copy.
+  const recapInvocation = (delivery: "aloud" | "post"): Invocation => ({
+    action: "recap",
+    sessionId: renderedSessionId ?? "",
+    delivery,
+    channelId: "",
+  });
+  const deliverRecap = (delivery: "aloud" | "post") => {
+    if (!host || !renderedSessionId) return;
+    void host.run(recapInvocation(delivery), toastReporter(), "form");
+  };
+  const recapDelivering = (delivery: "aloud" | "post") =>
+    host != null && renderedSessionId != null && host.isPending(pendingKey(recapInvocation(delivery)));
+  // Reading aloud needs the live session the Butler speaks in; the card's
+  // button gives the action's own reason while there is none.
+  const speakAvailability = host
+    ? invocationAvailability(actionById("recap"), recapInvocation("aloud"), host.env, t)
+    : null;
+  const speakBlocked = speakAvailability && !speakAvailability.ok ? speakAvailability.reason : undefined;
+
   // ---- in-flight player bind ---------------------------------------------------
   const [bindOpen, setBindOpen] = useState(false);
   const [bindPrefill, setBindPrefill] = useState<BindPrefill | null>(null);
@@ -895,6 +927,12 @@ export function Session() {
               pending={recapPending}
               sessionStartedMs={renderedStartedMs}
               onRegenerate={() => generateRecap(renderedSessionId)}
+              // The Recap Table Action's two deliveries, where there is a host.
+              onSpeak={host ? () => deliverRecap("aloud") : undefined}
+              speakDisabledReason={speakBlocked}
+              speakPending={recapDelivering("aloud")}
+              onPost={host ? () => deliverRecap("post") : undefined}
+              postPending={recapDelivering("post")}
             />
           )}
 

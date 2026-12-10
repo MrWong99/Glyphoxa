@@ -2867,4 +2867,25 @@ describe("Session without Table Actions (ADR-0070)", () => {
     expect(screen.queryByRole("combobox", { name: "Table action" })).toBeNull();
     expect(document.querySelector(".gx-session__top")).not.toHaveAttribute("data-popup-open");
   });
+
+  it("the recap card offers no delivery where there is no Table Action host", async () => {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ lines: [], status: "idle", typing: { active: false, label: "" } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    const { transport } = recapTransport(async () =>
+      create(GenerateRecapResponseSchema, { text: "The party bested the goblin warren.", sessionIds: ["vs1"] }),
+    );
+    render(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <Screen />
+      </Providers>,
+    );
+    fireEvent.click(await screen.findByTestId("recap-button"));
+    const card = await screen.findByTestId("recap-result");
+    // The card as it was before Table Actions: Copy and Regenerate only.
+    expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy", "Regenerate"]);
+    expect(screen.queryByTestId("recap-speak-reason")).toBeNull();
+  });
 });
