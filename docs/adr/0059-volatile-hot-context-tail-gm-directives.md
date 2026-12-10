@@ -199,3 +199,13 @@ An NPC heard only what was addressed to it: its history holds its own exchanges,
 - **The stable prefix is untouched.** The party list still says each Character is "played by a human"; the tail's frame says a `Stand-in` label holds even there. Never committed to history (section 1's history discipline).
 - **Who gets it:** every Character NPC and Stand-in of the session. **Not the Butler** (ADR-0024): its voice address is GM-only, and a non-GM line in its system-role tail would reach it on the GM's next turn. The Butler's own voiced lines still enter the ring and show to others as `NPC <name>`.
 - **Off-switch.** `GLYPHOXA_TABLE_TALK` (binary default on; `wirenpc.Config.TableTalk` zero value off, so tests, bench and cassette prompts are unchanged, ADR-0021). Off builds no ring and wires no recaller.
+
+## Amendment: Settable from the web (2026-12-10)
+
+A GM Directive can now be set and cleared from the console: the Direct Table Action calls `SessionService.Direct` ([ADR-0070](0070-table-actions.md)). It reaches the same `Manager.DirectAs` as `/direct`, and in the split deployment the same `voice_session_controls` relay (kind `direct`). Section 2's rules hold unchanged for it:
+
+- **Never persisted, never logged, never in the Transcript.** The handler passes the note to the session Manager and nowhere else; it is in no log line and no error message.
+- **Never in the Audit Trail.** The call is audited like any mutation, and the row records the Agent id only (ADR-0068 copies identifier fields, never payloads).
+- **Bounds are enforced at the RPC.** The note is at most 1000 runes (a Field Cap, ADR-0069). `turns` is 0 to 25: 1 to 25 as on Discord, and 0 for "until cleared", which Discord expresses by omitting the option. An empty note clears the Directive.
+- **Same targets.** A Character NPC of the live session's Campaign, or the Character of an active Stand-in. The Butler is refused (`NotFound`).
+- **The browser holds the note in memory only**: in the form's component state while it is being written, in no storage, URL, history of typed lines, toast or query key.

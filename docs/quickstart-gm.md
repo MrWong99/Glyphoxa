@@ -548,11 +548,13 @@ Bot joins the channel you picked, and it needs someone to talk to.
 
 ### 5a. Start and stop
 
-Two equivalent surfaces. They drive the same in-process session manager and share
+Three equivalent surfaces. They drive the same in-process session manager and share
 one session record, so they can never diverge:
 
 - **Session** screen → **Start session** / **Stop session**.
 - In Discord: `/glyphoxa start` and `/glyphoxa end`.
+- In the browser, as a Table Action (§6): `/start` and `/end`. `/start` joins
+  the channel the picker shows; `/start <channel>` names another.
 
 The Campaign a Voice Session binds to is the **Active Campaign**. The Session
 screen resolves it from the topbar switcher; the Slash Commands resolve it in this
@@ -584,7 +586,8 @@ build, so the Transcript cannot tell your players apart. Between an utterance an
 shows which Agent is thinking. Lines are persisted, so reloading the page mid-
 session replays them.
 
-Above it, a **search box** searches the Active Campaign's transcript. Clicking a
+Above it, a **search box** searches the Active Campaign's transcript (the Table
+Action `/search <query>` fills the same box). Clicking a
 hit highlights and scrolls to that line — unless the hit belongs to an earlier
 Voice Session, in which case the result carries an inline *"From an earlier
 session — not in the view"* note rather than jumping to an unrelated line.
@@ -599,13 +602,16 @@ all** depending on whether anything is currently unmuted.
 A muted Character NPC **stays in the scene but doesn't speak aloud** — it is still
 part of the Campaign, it just produces no audio. Unmute mid-session at any time.
 
-> The **Butler** row mutes the Butler like any other Agent; remember it only
-> ever speaks when the GM names it (§4a).
+> The **Butler** row has no mute toggle: it only ever speaks when the GM names
+> it (§4a), so there is nothing to mute.
 
 The toggles are only actionable while a Voice Session is live; with no session
 every row shows unmuted and disabled. The `/glyphoxa mute` and `/glyphoxa muteall`
 Slash Commands mute the same Agents — **but there is no un-mute Slash Command**.
-Un-muting is the web panel's job.
+Un-muting is done in the browser: with the panel's toggles, or with the Table
+Actions `/mute <npc> off` and `/muteall off` (§6). `/mute <npc>` and `/muteall`
+typed in the browser mute exactly as the Slash Commands do, and the panel
+follows at once.
 
 ### 5d. Barge-in, from the player's perspective
 
@@ -639,9 +645,10 @@ the table:
 ### 5e. Stand-ins — voicing an absent player's Character
 
 When a player is away and their Character is *Stand-in ready* (§4d), the **Voice
-control** panel lists it under **Stand-ins**. Flip the switch — or run
-`/standin character:<name>` — and confirm. Before the Stand-in can speak, the
-Bot posts a notice in the voice channel's chat:
+control** panel lists it under **Stand-ins**. Flip the switch and confirm — or
+run `/standin character:<name>` in Discord, or the Table Action
+`/standin <name>` in the browser, which asks the same question first. Before
+the Stand-in can speak, the Bot posts a notice in the voice channel's chat:
 
 > **Kira** is voiced by an AI stand-in for this session — Kira's player is away
 > and has allowed it. Say Kira's name to talk to them. Stand-in lines are marked
@@ -664,8 +671,9 @@ How it behaves:
   never rolls dice, uses no Tools and defers to you.
 - **It never answers its own player.** The first time that player speaks in the
   session, the Stand-in switches itself off and says so in the channel.
-- **`/say` and `/direct` work on it**; there is no mute for it. Switching it off
-  (`/standin character:<name> off:True`, or the switch) is the off switch and
+- **`/say` and `/direct` work on it**, in Discord and as Table Actions; there
+  is no mute for it. Switching it off (`/standin character:<name> off:True`,
+  the Table Action `/standin <name> off`, or the switch) is the off switch and
   cuts a sentence in progress.
 - **Its lines are marked** with a *Stand-in* pill in the Transcript, under the
   Character's name.
@@ -679,9 +687,10 @@ the names it started with. If the player withdraws consent mid-session, the
 Stand-in stops within about five seconds — and so does one you allowed on a
 player's behalf, when that player gets an account.
 
-To steer a Stand-in, use `/direct`. It takes your authority from that private
-note only, never from who is speaking: a correction you say out loud is heard
-like any other player's line.
+To steer a Stand-in, use `/direct` (in Discord, or the Direct Table Action in
+the browser). It takes your authority from that private note only, never from
+who is speaking: a correction you say out loud is heard like any other player's
+line.
 
 ---
 
@@ -702,28 +711,83 @@ owns the Guild*: that Tenant's operator binding, or a snowflake on
 [ADR-0055](adr/0055-self-signup-admission-modes.md)). Interactions from a Guild
 no Tenant owns — and DMs — are refused.
 
-| Command | Option | Who | Reply | What it does |
-|---|---|---|---|---|
-| `/roll <dice>` | `dice` (string, **required**) | anyone in the Guild | public | Rolls an `NdM` expression (`2d6`, `d20` — `N` defaults to 1) with the same built-in `dice` Tool the Agents use. A malformed or out-of-bounds expression gets an ephemeral hint. |
-| `/glyphoxa use <campaign>` | `campaign` (string, **required**, autocompletes) | GM only | ephemeral | Durably sets your **Active Campaign**. Pick from the autocomplete (which carries the campaign id) or type an exact name. |
-| `/glyphoxa start` | — | GM only | ephemeral | Starts the Voice Session for the Active Campaign. Same manager as the Session screen's **Start session**. |
-| `/glyphoxa end` | — | GM only | ephemeral | Ends the active Voice Session. Says so plainly if none is running. |
-| `/glyphoxa search <query>` | `query` (string, **required**) | GM only | ephemeral | Searches the Active Campaign's Transcript and quotes the top 5 matching Transcript Lines with speaker and UTC timestamp. Same search path as the Session screen's box. |
-| `/glyphoxa mute <npc>` | `npc` (string, **required**, autocompletes) | GM only | ephemeral | Mutes one Agent's voice in the live Voice Session. Despite the option name it accepts **any** Agent, the Butler included; it resolves the autocomplete value, then an exact name, then an alias. Refused when no Voice Session is active. |
-| `/glyphoxa muteall` | — | GM only | ephemeral | Mutes every Agent's voice in the live Voice Session. Refused when no Voice Session is active. |
-| `/glyphoxa recap` | — | GM only | ephemeral | Summarises the session so far from the Transcript. |
-| `/say <text>` | `text` (string, **required**) | GM only | ephemeral | Makes an NPC — or an active Stand-in — speak the given text verbatim in the live Voice Session. |
-| `/direct as:<npc>` | `as` (string, **required**, autocompletes) + the note | GM only | ephemeral | A hidden GM note that steers that NPC's next replies; never heard, never in the Transcript ([ADR-0059](adr/0059-volatile-hot-context-tail-gm-directives.md)). |
-| `/standin character:<name>` | `character` (string, **required**, autocompletes), `off` (boolean, optional) | GM only | ephemeral | Lets an AI **Stand-in** voice an absent player's Character for this Voice Session, after posting a public notice in the channel; `off:True` switches it off again. `character` takes the autocomplete value or the Character's whole name (not an alias). Refused, with the reason, when the player has not consented, no stand-in voice or wiki entry is set, or the name cannot be used as a call ([ADR-0066](adr/0066-player-profiles-stand-ins-session-journal.md), §5e). |
-| `/where map:<map>` | `map` (required), `at` (a Pin, optional) | GM only | ephemeral | Sets where the party is, so NPCs know their surroundings ([ADR-0060](adr/0060-maps-and-pins.md)). |
+| Command | Option | Who | Reply | What it does | In the browser |
+|---|---|---|---|---|---|
+| `/roll <dice>` | `dice` (string, **required**) | anyone in the Guild | public | Rolls an `NdM` expression (`2d6`, `d20` — `N` defaults to 1) with the same built-in `dice` Tool the Agents use. A malformed or out-of-bounds expression gets an ephemeral hint. | `/roll 2d6` |
+| `/glyphoxa use <campaign>` | `campaign` (string, **required**, autocompletes) | GM only | ephemeral | Durably sets your **Active Campaign**. Pick from the autocomplete (which carries the campaign id) or type an exact name. | `/use <campaign>` |
+| `/glyphoxa start` | — | GM only | ephemeral | Starts the Voice Session for the Active Campaign. Same manager as the Session screen's **Start session**. | `/start [channel]` |
+| `/glyphoxa end` | — | GM only | ephemeral | Ends the active Voice Session. Says so plainly if none is running. | `/end` (or `/stop`) |
+| `/glyphoxa search <query>` | `query` (string, **required**) | GM only | ephemeral | Searches the Active Campaign's Transcript and quotes the top 5 matching Transcript Lines with speaker and UTC timestamp. Same search path as the Session screen's box. | `/search <query>` |
+| `/glyphoxa mute <npc>` | `npc` (string, **required**, autocompletes) | GM only | ephemeral | Mutes one Character NPC's voice in the live Voice Session. The Butler and Stand-ins are not mute targets. It resolves the autocomplete value, then an exact name, then an alias. Refused when no Voice Session is active. | `/mute <npc>`, `/mute <npc> off` |
+| `/glyphoxa muteall` | — | GM only | ephemeral | Mutes every Character NPC's voice in the live Voice Session. Refused when no Voice Session is active. | `/muteall`, `/muteall off` |
+| `/glyphoxa recap [session] [delivery]` | `session` (string, optional, autocompletes: ended sessions that have a transcript; default the latest one), `delivery` (choice, optional: *Only me* (default), *Public text*, *Voice channel (Butler)*) | GM only | ephemeral, or public for *Public text* | Writes a recap of that session from its Transcript. *Voice channel (Butler)* has the Butler read it in the live Voice Session; when the Butler cannot (no live session, or no voice) the recap is posted as public text with a note saying so. A recap longer than one Discord message is split, never cut. | `/recap [session] [me \| aloud \| post]` |
+| `/say text:<text> as:<npc>` | `text` (string, **required**), `as` (string, **required**, autocompletes) | GM only | ephemeral | Makes that NPC — or an active Stand-in — speak the given text verbatim in the live Voice Session. | `/say <npc> <text>` |
+| `/direct as:<npc> [note] [turns]` | `as` (string, **required**, autocompletes), `note` (string, optional: omit to clear), `turns` (integer 1–25, optional: omit for "until cleared") | GM only | ephemeral | A hidden GM note that steers that NPC's next replies; never heard, never in the Transcript ([ADR-0059](adr/0059-volatile-hot-context-tail-gm-directives.md)). | `/direct <npc> <note> [turns:N]`, `/direct <npc> off` |
+| `/standin character:<name>` | `character` (string, **required**, autocompletes), `off` (boolean, optional) | GM only | ephemeral | Lets an AI **Stand-in** voice an absent player's Character for this Voice Session, after posting a public notice in the channel; `off:True` switches it off again. `character` takes the autocomplete value or the Character's whole name (not an alias). Refused, with the reason, when the player has not consented, no stand-in voice or wiki entry is set, or the name cannot be used as a call ([ADR-0066](adr/0066-player-profiles-stand-ins-session-journal.md), §5e). | `/standin <character>`, `/standin <character> off` |
+| `/where map:<map> [at:<pin>]` | `map` (string, **required**, autocompletes; `none` takes the party off the map), `at` (a Pin on that Map, optional, autocompletes) | GM only | ephemeral | Sets where the party is, so NPCs know their surroundings ([ADR-0060](adr/0060-maps-and-pins.md)). | `/where <map> [<pin>]`, `/where none` |
 
-There is deliberately **no unmute Slash Command** — un-muting is done on the
-Session screen's Voice control panel (§5c). An active Stand-in can be targeted
+There is deliberately **no unmute Slash Command** — un-muting is done in the
+browser: on the Session screen's Voice control panel (§5c) or with the Table
+Actions `/mute <npc> off` and `/muteall off`. An active Stand-in can be targeted
 by `/say` and `/direct` but not by `mute` or `muteall`; `/standin … off:True`
 is its off switch.
 
 This table is the complete registered surface. Keep it current as later epics add
 commands.
+
+### Table Actions: the same commands in the browser
+
+Every Slash Command above has a **Table Action**: the same control, run from the
+console instead of Discord ([ADR-0070](adr/0070-table-actions.md)). The last
+column of the table shows what to type. There are three ways in:
+
+- **The command palette.** Press Ctrl+K (Cmd+K on a Mac) on any screen and type
+  `/`. The palette lists the Table Actions; keep typing to pick one and fill in
+  its arguments.
+- **The Action bar on the Session screen.** Press `/` anywhere on the screen to
+  put the cursor in its line, then type as you would in Discord (`roll 2d6`
+  works there without the slash too).
+- **The tiles on the Action bar.** **Roll**, **Say**, **Direct** and **Where**
+  open a small form; **More** lists the other eight.
+
+While you type, the list under the line offers the NPCs, Characters, maps, pins,
+channels and sessions that fit. Enter takes the highlighted suggestion, or runs
+the line once nothing is left to pick; Tab completes without running; Escape
+closes the list and keeps what you typed. A name of several words needs no
+quotes (`/say Old Bart Hello there`). An action that cannot run right now stays
+in the list and says why, for example *Needs a live session*.
+
+How Table Actions differ from the Slash Commands:
+
+- **Results stay in the browser.** A roll, a refusal or a confirmation is shown
+  to you only; nothing is posted in Discord. The one exception is a recap you
+  post: `/recap post` always asks first, names the channel, and then posts the
+  recap there for everyone in it to read.
+- **They are GM-only, the dice roll included.** In Discord anyone in the Guild
+  may `/roll`. In the browser a Campaign Guest has no Action bar and no Table
+  Actions, and the server refuses the calls behind them.
+- **Three things the browser can do that Discord cannot**: `/mute <npc> off`
+  un-mutes one NPC, `/muteall off` un-mutes all of them, and `/start <channel>`
+  starts the session in a voice channel you name.
+- **`/roll` needs no Voice Session and no campaign.** Dice results are kept in
+  the Roll form's history until you reload the page.
+- **A recap is delivered three ways**: `/recap` (or `/recap me`) writes it and
+  shows it on the Session screen, `/recap aloud` has the Butler read it in the
+  live Voice Session, `/recap post` posts it to a text channel of the linked
+  Guild. A recap already written in this browser tab is reused, so reading it
+  aloud after showing it costs no second AI call. The recap card on the Session
+  screen has **Read aloud** and **Post to Discord…** buttons that do the same.
+- **A `/direct` note is never kept, and what you type for `/say` is never
+  logged.** The note goes to the voice loop and nowhere else: no log, no Audit
+  Trail row, no Transcript, and the browser's history of typed lines keeps
+  `/direct Bart turns:3` without it. What you make an NPC say is heard and
+  transcribed like any NPC line, but the line you typed is in no log, no Audit
+  Trail row and not in that history either.
+
+When the answer is *That is not confirmed yet. It may still take effect.*, the
+voice worker did not confirm a `/say`, a `/direct` or a recap read aloud in
+time. Do not repeat it straight away: the NPC may still speak, and a second try
+would make it speak twice.
 
 ---
 

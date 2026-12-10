@@ -61,3 +61,13 @@ ADR-0066 adds one flat command, `/standin character:<name> [off:True]`, register
 - **Refusals are typed and GM-actionable**: no consent, no voice, no readable wiki entry, a name that cannot safely be an address, a notice that could not be posted, no live Voice Session.
 
 An active Stand-in is a valid `/say` and `/direct` target (the two listers are wrapped with `presence.WithStandIns`); it is never a `/glyphoxa mute` or `muteall` target.
+
+## Amendment: Web surface (Table Actions) (2026-12-10)
+
+The controls of this surface are no longer Discord-only. Each of the twelve has a web form, a **Table Action** ([ADR-0070](0070-table-actions.md)), run from the console's command palette or the Session screen's Action bar. "Slash Command" keeps its meaning: the Discord interaction.
+
+- **Nothing changes on Discord.** The registered commands, their options, who may run them and how they reply are as decided above.
+- **Recap delivery is on the wire for the web.** The #273 amendment kept the delivery vocabulary "deliberately NOT in proto". For the web that is reversed: voicing and posting a Recap are two explicit SessionService procedures, `SpeakRecap` and `PostRecap`, and "only me" is the console showing the text `GenerateRecap` returned. Discord's option values (`voiced`, `public`, `ephemeral`) stay in the presence tier and are still not in proto.
+- **The web's voiced delivery does not degrade.** On Discord a voiced Recap that cannot be voiced is posted as public text with a hint. `SpeakRecap` refuses instead (`no_active_session`, `butler_voiceless`); posting from the web is a separate act the GM confirms in a dialog.
+- **GM-only stays server-enforced.** The six new procedures are in the guest gate's GM-only set (ADR-0065), so the server refuses a Campaign Guest whatever the console shows. That includes the dice roll: `/roll` is anyone's on Discord, as decided above, and its result is public there; the web roll (`RollDice`) is the GM's and its result is private to the caller.
+- **The web is a superset in three places**: `/mute <npc> off`, `/muteall off` and `/start [channel]`. There is still no unmute Slash Command.
