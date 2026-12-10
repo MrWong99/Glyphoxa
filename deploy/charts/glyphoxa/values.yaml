@@ -69,9 +69,10 @@ llm:
 #
 # It needs no key of its own: it rides anthropicApiKey above for Tenants on the
 # Platform Keys, or a Tenant's own Anthropic LLM key. A Tenant with neither is
-# simply not offered it. Cost on the platform key: about $0.01 per search plus
-# roughly $0.01 to $0.02 of Haiku tokens, metered into the Tenant's usage like
-# any LLM call and capped at 30 searches per Voice Session.
+# simply not offered it. Cost on the platform key: about $0.012 per search
+# ($0.01 search fee plus $0.001 to $0.002 of claude-haiku-5-5 tokens), metered
+# into the Tenant's usage like any LLM call and capped at 30 searches per Voice
+# Session, about $0.35.
 #
 # Shared by BOTH pods, like `llm` above.
 webSearch:

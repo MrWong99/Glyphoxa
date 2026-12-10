@@ -443,12 +443,15 @@ own**:
 - A Tenant with its own Groq or Gemini key and no Platform Keys is not offered
   web search.
 
-**What it costs you** on the platform key: \$0.01 per search (Anthropic's fee)
-plus the sub-request's Haiku tokens, typically \$0.01–\$0.02, since each
-search reads 5k–20k input tokens. Bounds per Tenant: one search per Butler
+**What it costs you** on the platform key: about **\$0.012 per search**. That
+is \$0.01 for the search (Anthropic's fee) plus the sub-request's
+`claude-haiku-5-5` tokens, about \$0.001–\$0.002: each search reads 5k–20k
+input tokens at \$0.10 per million. Bounds per Tenant: one search per Butler
 reply, 4 per minute, **30 per Voice Session**, plus the session's spend cap
 and the monthly allowance like any other LLM call. Thirty searches are about
-\$0.60 to \$0.90 against a trial allowance.
+\$0.35 against a trial allowance. A search the backend ran but that returned
+no usable response (our 6 s timeout, a superseded turn, an unreadable reply)
+is recorded as one \$0.01 fee with no token row.
 
 **How it reads in the ledger and in `billing report`:** as two `llm` /
 `anthropic` rows per day. The model `web_search` carries the number of

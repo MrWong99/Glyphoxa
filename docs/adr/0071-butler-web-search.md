@@ -141,6 +141,7 @@ Usage Ledger:
 | HTTP 200 | as reported | searches as reported |
 | Our 6 s timeout after the request was sent | none | 1 |
 | Parent cancel (supersede, session end) after send | none | 1 |
+| HTTP 200 whose body cannot be read (undecodable, over the size cap) | none | 1 |
 | Refused before sending (spend gate, budget, per-turn cap, no key, no metering) | none | none |
 | Non-2xx | none | none |
 
@@ -230,9 +231,11 @@ fee), ADR-0054 (an in-session paid call outside the LLM turn).
 
 ## Consequences
 
-- The Butler can answer "look it up" on any session LLM, for about $0.01 per
-  search plus $0.01 to $0.02 of Haiku tokens, bounded per turn, per minute and
-  per session.
+- The Butler can answer "look it up" on any session LLM, for about
+  $0.012 per search ($0.01 search fee plus $0.001 to $0.002 of
+  `claude-haiku-5-5` tokens: 5k to 20k input tokens at $0.10 per million),
+  bounded per turn, per minute and per session; a full session of 30 searches
+  is about $0.35.
 - A search adds 5k to 20k input tokens to the Anthropic key's Haiku rate
   budget, the same budget every platform-key voice turn on Haiku uses.
 - The answer is a pointer, not a ruling: a short digest of what a search

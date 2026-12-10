@@ -219,7 +219,7 @@ anthropicApiKey: ""
 
 # Optional: the Butler's web search (ADR-0071, GLYPHOXA_WEB_SEARCH_BACKEND). It
 # is on wherever an Anthropic key resolves for the Tenant (anthropicApiKey above
-# for Tenants on the platform keys) and costs about $0.02 to $0.03 per search.
+# for Tenants on the platform keys) and costs about $0.012 per search.
 # "off" disables it for the whole deployment.
 # webSearch:
 #   backend: "off"

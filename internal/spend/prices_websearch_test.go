@@ -2,6 +2,8 @@ package spend
 
 import (
 	"math"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
@@ -89,5 +91,46 @@ func TestMeter_WebSearchFeeCountsAgainstTheCap(t *testing.T) {
 	}
 	if len(m.warned) != 0 {
 		t.Errorf("the fee was treated as an unknown model: %v", m.warned)
+	}
+}
+
+// TestWebSearchDocumentedCostMatchesThePriceRows pins the per-search cost the
+// operator documents quote to what the meter actually charges. The documents
+// once said "$0.01 to $0.02 of Haiku tokens" against a price row that meters a
+// tenth of that: an operator reconciling `billing report` against the runbook
+// then looks for spend that was never there. Change a price row and this test
+// names the documents to change with it.
+func TestWebSearchDocumentedCostMatchesThePriceRows(t *testing.T) {
+	t.Parallel()
+	const model = "claude-haiku-5-5" // anthropic.WebSearchModel; spend does not import the adapter
+	perSearch := func(inputTokens int) float64 {
+		tokens, known := llmCostUSD(observe.ProviderAnthropic, model, inputTokens, 200)
+		if !known {
+			t.Fatalf("%s has no price row: every search's tokens would meter at the fallback rate", model)
+		}
+		return EstimateLLMUSD(observe.ProviderAnthropic, WebSearchModel, 0, 1) + tokens
+	}
+	// A search reads 5k to 20k input tokens and writes a short answer.
+	low, high := perSearch(5_000), perSearch(20_000)
+	if low < 0.0105 || high > 0.0125 {
+		t.Fatalf("one search meters at $%.4f to $%.4f; the documents say about $0.012: update them and this bound", low, high)
+	}
+	if session := 30 * high; session < 0.30 || session > 0.40 {
+		t.Fatalf("30 searches meter at up to $%.2f; the documents say about $0.35: update them and this bound", session)
+	}
+	for _, doc := range []string{
+		"../../docs/deploy/saas-operations.md",
+		"../../docs/configuration.md",
+		"../../docs/adr/0071-butler-web-search.md",
+		"../../docs/deploy/k3s-proxmox.md",
+		"../../deploy/charts/glyphoxa/values.yaml",
+	} {
+		raw, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatalf("read %s: %v", doc, err)
+		}
+		if !strings.Contains(string(raw), "0.012 per search") {
+			t.Errorf("%s does not quote the metered cost (\"0.012 per search\")", doc)
+		}
 	}
 }
