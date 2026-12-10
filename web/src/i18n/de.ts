@@ -17,6 +17,7 @@
 // guarantees completeness; i18n.test.tsx additionally checks the assembled
 // catalog key-for-key against English.
 import { de as access } from "./messages/access?de";
+import { de as actions } from "./messages/actions?de";
 import { de as auth } from "./messages/auth?de";
 import { de as campaign } from "./messages/campaign?de";
 import { de as campaigns } from "./messages/campaigns?de";
@@ -48,4 +49,5 @@ export const de: Record<string, string> = {
   ...session,
   ...auth,
   ...access,
+  ...actions,
 };

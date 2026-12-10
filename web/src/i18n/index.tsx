@@ -11,6 +11,7 @@ import {
 import { setPlanLimitTranslator } from "@/lib/connectError";
 
 import * as access from "./messages/access";
+import * as actions from "./messages/actions";
 import * as auth from "./messages/auth";
 import * as campaign from "./messages/campaign";
 import * as campaigns from "./messages/campaigns";
@@ -49,6 +50,7 @@ export const en = {
   ...session.en,
   ...auth.en,
   ...access.en,
+  ...actions.en,
 } as const;
 
 export type MessageKey = keyof typeof en;
