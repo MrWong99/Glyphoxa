@@ -433,6 +433,48 @@ env var and the binary's code default (Groq, openai/gpt-oss-120b) applies.
 {{- end }}
 
 {{/*
+Butler web search env (ADR-0071), shared by the voice and web pods: the voice
+loop runs in the voice pod under `mode: split` and in the web pod under
+`mode: all`, and the web search runs beside it either way.
+
+Emitted ONLY when webSearch.backend is set, so a stock install renders no env
+var and the binary's default applies (auto: web search is on wherever an
+Anthropic key resolves for the Tenant). The binary treats an unknown value as
+"off" and logs an error; the chart refuses it at render time instead, so a typo
+is fixed before the pods roll rather than found in a log. A values tree with no
+webSearch block at all (a release whose reused values predate it) is valid.
+
+The kill switch must not fail open. YAML reads an UNQUOTED `off` (and `no`,
+`false`) as the boolean false, which `default ""` would turn into "unset":
+no env var, a clean render, and web search left on. So the kind is checked
+before anything else: false means "off"; true (`on`, `yes`) names no backend
+and is refused; any other non-string is refused.
+*/}}
+{{- define "glyphoxa.webSearchEnv" -}}
+{{- $ws := .Values.webSearch | default dict -}}
+{{- $raw := $ws.backend -}}
+{{- $backend := "" -}}
+{{- if kindIs "bool" $raw -}}
+{{- if $raw -}}
+{{- fail "webSearch.backend true is not a web search backend: use auto, anthropic or off (or leave it empty for auto). An unquoted `on` or `yes` is read as true." -}}
+{{- end -}}
+{{- $backend = "off" -}}
+{{- else if kindIs "string" $raw -}}
+{{- $backend = $raw | trim | lower -}}
+{{- else if not (kindIs "invalid" $raw) -}}
+{{- fail (printf "webSearch.backend %v is not a web search backend: use auto, anthropic or off (or leave it empty for auto)." $raw) -}}
+{{- end -}}
+{{- if $backend }}
+{{- if not (has $backend (list "auto" "anthropic" "off")) -}}
+{{- fail (printf "webSearch.backend %q is not a web search backend: use auto, anthropic or off (or leave it empty for auto)." $backend) -}}
+{{- end }}
+# Which Search Backend serves the Butler's web search (ADR-0071); "off" disables it.
+- name: GLYPHOXA_WEB_SEARCH_BACKEND
+  value: {{ $backend | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
 Idle Close env (ADR-0061), shared by the voice and web pods so a split
 deployment and an `all`-Mode one cannot drift: the voice loop runs in the voice
 pod under `mode: split` and in the web pod under `mode: all`, and the watchdog

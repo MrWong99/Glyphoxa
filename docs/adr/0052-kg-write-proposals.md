@@ -33,3 +33,7 @@ ADR-0066 adds a second author of proposals that is not an Agent speaking: the Se
 - **The Journal's lasting facts enter the same queue.** At most two per Character per session, filed under the Campaign's Butler — the author column is a mandatory Agent reference, the planning-chat precedent — and marked with `knowledge_proposal.journal_character_id`. The review queue shows them as "Session journal · {Character}" in place of the Agent name. Approval lands a **public** Aspect on the Character's entry; nothing enters the Knowledge Graph unapproved. A Campaign with no Butler gets Journal Entries and no proposals.
 
 They are never echoed back to the Butler as its own pending proposals, in voice or in the planning chat. And two things ADR-0066 introduces are **not canon** and never become so without a proposal the GM approves: a Player Profile (the body of a Character's entry, which is also withheld from the "already established" text the proposal Tools quote) and a Journal Entry (not a Knowledge Graph row at all).
+
+## Amendment: no Knowledge Proposal in a turn that read the web (2026-12-10, ADR-0071)
+
+A Knowledge Proposal must come from what was said at the table or what the Campaign already holds, never from a web page. Once the Butler's `web_search` has returned a result in a turn, `remember_knowledge` is refused for the rest of that turn (the untrusted-content taint, ADR-0028 amendment of the same date). The Game Master can still ask the Butler to remember something on a later turn, in their own words; GM review of every proposal is unchanged.

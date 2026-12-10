@@ -406,7 +406,7 @@ func TestImportFake_NoButlerKeepsTriggerDefaults(t *testing.T) {
 	if butler.Name != "Glyphoxa" || !butler.AddressOnly {
 		t.Errorf("trigger defaults disturbed: %+v", butler)
 	}
-	want := []string{"dice", "kg_query", "recap", "transcript_search"} // tool-name order
+	want := []string{"dice", "kg_query", "recap", "transcript_search", "web_search"} // tool-name order
 	got := grantNames(t, f, butler.ID)
 	if len(got) != len(want) {
 		t.Fatalf("butler grants = %v, want defaults %v", got, want)
@@ -765,5 +765,75 @@ func TestImportFake_LegacyV3VoicesMoveToTheDefaultModel(t *testing.T) {
 
 	if bart := agentNamed(t, f, res.CampaignID, "Bart"); string(bart.Voice) != flash {
 		t.Errorf("flash voice = %s, want it byte-identical %s", bart.Voice, flash)
+	}
+}
+
+// TestImport_ButlerOnlyGrantSkippedForCharacter pins the bundle half of the
+// Butler-only rule (ADR-0071): a bundle (untrusted input, hand-edited or
+// exported by a build that predates the rule) that grants web_search to a
+// Character NPC imports cleanly, WITHOUT that one grant. The NPC's other grants
+// land, and the import does not fail.
+func TestImport_ButlerOnlyGrantSkippedForCharacter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFakeStore()
+
+	b := remapBundle(t)
+	b.Campaign.Agents[1].Grants = []bundle.Grant{{ToolName: "web_search"}, {ToolName: "dice"}}
+	b.Campaign.Agents[2].Grants = []bundle.Grant{{ToolName: "web_search"}}
+
+	res, err := bundle.Import(ctx, f, uuid.New(), b)
+	if err != nil {
+		t.Fatalf("Import: %v (a stray Butler-only grant must not fail the import)", err)
+	}
+	if res.Agents != 3 {
+		t.Errorf("Agents = %d, want 3", res.Agents)
+	}
+	if names := grantNames(t, f, agentNamed(t, f, res.CampaignID, "Gesa").ID); len(names) != 1 || names[0] != "dice" {
+		t.Errorf("Gesa grants = %v, want [dice] (web_search skipped, dice kept)", names)
+	}
+	if names := grantNames(t, f, agentNamed(t, f, res.CampaignID, "Bart").ID); len(names) != 0 {
+		t.Errorf("Bart grants = %v, want none", names)
+	}
+}
+
+// TestImport_ButlerKeepsWebSearchGrant: the same grant on the bundle's Butler
+// imports, and a bundle Butler WITHOUT it imports with web search off — the
+// merge replaces the trigger's defaults with the bundle's grants exactly
+// (ADR-0009 §5), as it already does for recap.
+func TestImport_ButlerKeepsWebSearchGrant(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	f := newFakeStore()
+	b := remapBundle(t)
+	b.Campaign.Agents[0].Grants = []bundle.Grant{{ToolName: "dice"}, {ToolName: "web_search"}}
+	res, err := bundle.Import(ctx, f, uuid.New(), b)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	butler, err := f.GetButler(ctx, res.CampaignID)
+	if err != nil {
+		t.Fatalf("GetButler: %v", err)
+	}
+	if names := grantNames(t, f, butler.ID); len(names) != 2 || names[0] != "dice" || names[1] != "web_search" {
+		t.Errorf("butler grants = %v, want [dice web_search]", names)
+	}
+
+	// A bundle exported before the feature: its Butler has no web_search grant,
+	// and none is added behind the Game Master's back.
+	f = newFakeStore()
+	res, err = bundle.Import(ctx, f, uuid.New(), remapBundle(t))
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	butler, err = f.GetButler(ctx, res.CampaignID)
+	if err != nil {
+		t.Fatalf("GetButler: %v", err)
+	}
+	for _, name := range grantNames(t, f, butler.ID) {
+		if name == "web_search" {
+			t.Error("an older bundle's Butler gained web_search on import")
+		}
 	}
 }

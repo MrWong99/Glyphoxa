@@ -503,6 +503,13 @@ type Deps struct {
 	// registered but unavailable at Execute (the prompt/loop still behave, the
 	// model just gets an "unavailable" tool result).
 	Tools tool.Deps
+	// WebSearchAvailable reports whether the Butler's web search could run for a
+	// Tenant (ADR-0071), wired onto the base voice config beside Tools: each
+	// session start asks it once and offers web_search to the Butler only on
+	// true. [*websearch.Service.Available] satisfies it. It is a func, not the
+	// Service, so this package does not import internal/websearch, which reads
+	// the session Identity from here. nil = never offered.
+	WebSearchAvailable func(ctx context.Context, tenantID uuid.UUID) bool
 	// Usage, when non-nil, persists each session's accumulated Usage Ledger rows
 	// at loop exit (ADR-0054): per-Tenant durable usage for SaaS cost attribution.
 	// [*storage.Store] satisfies it. nil = no durable usage (voice-standalone /
@@ -642,6 +649,7 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 	m.base.StandInMemory = deps.StandInMemory
 	m.base.StandInFacts = deps.StandInFacts
 	m.base.ToolDeps = deps.Tools
+	m.base.WebSearchAvailable = deps.WebSearchAvailable
 	// cfg.Highlights is NO LONGER wired on the base config (#488): with N concurrent
 	// sessions the detector Sink must be per-session, so Start sets cfg.Highlights to
 	// the session-bound Sink that Highlighter.Begin returns instead of a single

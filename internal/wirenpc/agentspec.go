@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -409,6 +410,48 @@ func defaultEmptyModels(specs []npcSpec, providerID string, d llmbuild.Deploymen
 // behaviour is unchanged, this is just the single source of truth.
 func grantsFromRows(rows []storage.ToolGrant) []tool.Grant {
 	return storage.GrantsFromRows(rows)
+}
+
+// scopeGrants narrows the hydrated Tool Grants of a session's Roster to what
+// each Agent may actually be offered (ADR-0071). It is the HARD guarantee behind
+// the Butler-only rule: only a granted Tool is declared to the model or
+// executable by the loop, so a grant dropped here can never run, whatever row
+// sits in tool_agent_grant (a hand-written row, a bundle imported by an older
+// build, a grant made before the Tool became role-restricted).
+//
+//   - A Butler-only Tool ([tool.IsButlerOnly]) is dropped from every spec whose
+//     role is not "butler".
+//   - web_search is dropped from every spec, the Butler's included, when
+//     webSearchOffered is false: no Search Backend resolves for the Tenant, or
+//     the deployment switched web search off. The Tool stays registered (the
+//     catalog is mode-independent) but is absent from the model's declarations,
+//     so the Butler does not promise a lookup it cannot make.
+//
+// It is pure: the input slice and its grants are not modified, and a spec with
+// nothing to drop keeps its own grants slice.
+func scopeGrants(specs []npcSpec, webSearchOffered bool) []npcSpec {
+	out := make([]npcSpec, len(specs))
+	for i, spec := range specs {
+		out[i] = spec
+		butler := spec.role == string(storage.AgentRoleButler)
+		drop := func(g tool.Grant) bool {
+			if tool.IsButlerOnly(g.ToolName) && !butler {
+				return true
+			}
+			return g.ToolName == tool.WebSearchName && !webSearchOffered
+		}
+		if !slices.ContainsFunc(spec.grants, drop) {
+			continue
+		}
+		kept := make([]tool.Grant, 0, len(spec.grants))
+		for _, g := range spec.grants {
+			if !drop(g) {
+				kept = append(kept, g)
+			}
+		}
+		out[i].grants = kept
+	}
+	return out
 }
 
 // npcSpecFromAgent maps a storage.Agent (vendor-neutral) to the voice-domain

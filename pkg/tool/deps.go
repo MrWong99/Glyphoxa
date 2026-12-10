@@ -13,7 +13,8 @@ import (
 // internal/knowledge.
 //
 // Every field is optional. A nil source means the Tool is still REGISTERED (so
-// the grant editor's catalog is identical in every mode) but its Execute returns
+// the grant editor's catalog is identical in every mode; what it LISTS for one
+// Agent is then filtered by role, see [IsButlerOnly]) but its Execute returns
 // an "unavailable in this mode" error result rather than a nil-pointer panic —
 // the standalone voice bench and the grant-editor RPC build a zero Deps and
 // still surface the full Tool list. The live web boot fills the fields.
@@ -35,6 +36,54 @@ type Deps struct {
 	// Spatial backs locate_entity / whats_nearby (#539, ADR-0060). nil ⇒ the Tools
 	// are registered but report unavailable.
 	Spatial SpatialReader
+	// WebSearch backs the web_search Tool (ADR-0071). nil ⇒ registered but
+	// unavailable. Assign it only from a non-nil concrete value: a typed-nil
+	// interface is not nil, and the Tool's "no source" check would miss it.
+	WebSearch WebSearcher
+}
+
+// WebSearcher is the narrow seam the web_search Tool needs (ADR-0071): run one
+// web search for a short query and hand back a digest. The implementation owns
+// everything this package must not know about: which Search Backend runs, whose
+// key pays, the session's spend gate and search budget, and the metering.
+// *websearch.Service satisfies it; a nil WebSearch on [Deps] reports
+// unavailable at Execute.
+//
+// A failure the table should hear about (a timeout, the session's spend cap,
+// a backend that is not set up) comes back as a [WebSearchResult.Notice], not
+// an error: the Butler then has a sentence to say and the loop's no-progress
+// counter does not tick. An error is reserved for the caller's own cancelled
+// ctx.
+type WebSearcher interface {
+	SearchWeb(ctx context.Context, query string) (WebSearchResult, error)
+}
+
+// WebSearchResult is one search's outcome, already reduced to what the Butler
+// may relay. Every field except Notice is UNTRUSTED text that came off the
+// public web; the Tool sanitises and frames it before the model sees it.
+type WebSearchResult struct {
+	// Answer is a short plain-prose digest. "" for a backend that returns
+	// snippets only; the Tool then renders each source's Snippet instead.
+	Answer string
+	// Sources are the pages behind the answer. At most [MaxWebSearchSources]
+	// are rendered, by title and host only.
+	Sources []WebSearchSource
+	// Unverified reports that no web search actually ran: Answer is the search
+	// model's own recollection. The Tool says so instead of naming a source.
+	Unverified bool
+	// Notice, when non-empty, is relayed alone in place of a result. It is
+	// platform-written text, not web content.
+	Notice string
+}
+
+// WebSearchSource is one page a search returned.
+type WebSearchSource struct {
+	Title string
+	// URL is used for its host only; it is never rendered in full.
+	URL string
+	// Snippet is a short excerpt. "" on Anthropic, whose page content comes
+	// back encrypted.
+	Snippet string
 }
 
 // Recapper is the narrow read seam the recap Tool needs (#372, #297 decision 5):

@@ -54,3 +54,12 @@ The tenant-visible Usage Ledger charge (ADR-0054) for an unheard sentence is
 deliberate — ElevenLabs bills submitted characters, so refunding it would
 under-report platform cost. It is bounded per sentence and scoped to the
 sentence's own tenant; no cross-tenant effect.
+
+## Amendment: the Butler's web search has its own capture point (2026-12-10, ADR-0071)
+
+A web search is a paid provider call made **inside a Tool**, not by the LLM adapter of the turn, so the turn's own usage capture never sees it. `websearch.Service` captures it itself, on the Voice Session's recorder taken from the call's context (the same tee the turn uses, so Prometheus, the spend meter and the Usage Ledger all see it):
+
+- the sub-request's tokens, under the **request** model constant rather than the response's `model` string;
+- the number of searches, as a count in the output-token column under the model `web_search`, the way an image is one unit under its model.
+
+A search that timed out or was cancelled after the request was sent records one search and no tokens: the usage block never arrived, but the search was run. A search with no metering on its context is refused rather than run unmetered.

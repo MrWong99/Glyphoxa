@@ -620,6 +620,13 @@ type usageWire struct {
 	// input_tokens: the tokens written to the cache and the tokens read from it.
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+
+	// ServerToolUse counts the server-side tool runs of a request; only the
+	// web-search sub-request ([Client.WebSearch], ADR-0071) declares one. nil
+	// when the API reported none.
+	ServerToolUse *struct {
+		WebSearchRequests int `json:"web_search_requests"`
+	} `json:"server_tool_use"`
 }
 
 // promptTokens is the prompt side of a request as input-rate token equivalents:

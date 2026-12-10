@@ -22,3 +22,13 @@ The config may **narrow a Tool's authority** for one Agent, not just tune it. Th
 ## Amendment: a Stand-in's grant set is empty by construction (2026-11-28, #527)
 
 *Amended by ADR-0066 (2026-11-28):* a Stand-in (the session-scoped AI voice for an absent player's Character) is not an Agent and has no `agents` row. `tool_agent_grant` keys on `agents.id`, so a grant for a Stand-in cannot be stored; its grant set is empty, grant-stripping declares it no Tools, and it never rolls dice or proposes knowledge. No handler refuses anything here — there is nothing to refuse. The rule this ADR sets is unchanged and is what makes that safe: authority is decided by grants and enforced in handlers and storage, never by the prompt.
+
+## Amendment: a Tool may be role-restricted (2026-12-10, ADR-0071)
+
+Until now any Tool could be granted to any Agent, narrowed by grant config. `web_search` (ADR-0071) is the first **Butler-only** Tool: `tool.IsButlerOnly(name)` is the single predicate, and it is enforced where a grant is written, imported and used.
+
+- **Used.** At session start the hydrated grants are narrowed (`wirenpc.scopeGrants`): a Butler-only grant on any other Agent is dropped, and `web_search` is dropped for the Butler too when no Search Backend resolves for the Tenant. This is the guarantee; the two below are courtesy.
+- **Written.** `UpdateToolGrant` refuses to grant a Butler-only Tool to a non-Butler (`FailedPrecondition`) and still lets one be revoked. `ListToolGrants` omits it for a non-Butler.
+- **Imported.** A Campaign Bundle grant of a Butler-only Tool to a non-Butler is skipped, not refused.
+
+The restriction is by Agent Role, not by grant config: `web_search` takes no scope. Declaring is further narrowed per turn by the lookup-intent gate (ADR-0071 decision 10), which is not a grant concern: the grant says the Butler *may* search, the gate says *this turn asked for it*.

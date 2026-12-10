@@ -58,3 +58,9 @@ The original default grant set `dice` + `transcript_search` + `rules_lookup` nam
 Issue #527 asked for a third Agent Role `standin`. ADR-0066 decides against it: a Stand-in has **no `agents` row and no `agent_role` value**. What configures it lives on the Player Character (`character.standin_voice`, `character.standin_consent`), and the voice worker materializes a roster entry at activation whose id is the Character's id. `agent_role` therefore stays `butler` | `character`, and nothing in this ADR moves: one Butler per Campaign, the Butler invariants, the mute surfaces (a Stand-in is not a mute target; deactivating it is the off switch), the Cast screen and `SetNodeAgent` are untouched.
 
 `standin` does exist as a string in four places, none of them this table: the voice-plane role (`voiceevent.AgentRoleStandIn`), the Transcript Line Kind (ADR-0040), the web pill, and a third bounded value of the `agent_role` metric label (`observe.AgentRole`).
+
+## Amendment: `web_search` joins the Butler's default grants; `rules_lookup` is superseded (2026-12-10, ADR-0071)
+
+The auto-Butler's default **voice** grant set is now `dice` + `transcript_search` + `kg_query` + `recap` + `web_search` (migration `00067`, which also backfills existing Butlers). `web_search` is Butler-only (ADR-0071): no Character NPC can be granted it.
+
+The `rules_lookup` Tool the original decision and the Q14 amendment anticipated, backed by an SRD corpus, is **superseded**: a rules question the Butler is asked to look up goes to the web search. No SRD corpus is planned. The chat tool belt (ADR-0062) is unchanged; the planning chat does not search the web.

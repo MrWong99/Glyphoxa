@@ -487,8 +487,20 @@ Table Action reaches the same Tool through `SessionService.RollDice` (§5).
 handler}`; its *backing* — built-in Go function or an out-of-process MCP Server —
 is an implementation detail behind that interface. The `Registry` is a map.
 The built-ins are registered in `pkg/tool/builtins.go`: `dice`,
-`transcript_search`, `kg_query`, `remember_knowledge`, `recap`, and the spatial
-Tools (ADR-0060). The MCP Server adapter is not built.
+`transcript_search`, `kg_query`, `remember_knowledge`, `recap`, the spatial
+Tools (ADR-0060) and `web_search` (ADR-0071). The MCP Server adapter is not
+built.
+
+`web_search` is the one **Butler-only** Tool (`tool.IsButlerOnly`): the Butler
+alone is listed, granted and offered it. It sends a short query to a **Search
+Backend** (`internal/websearch`; v1 is Anthropic's server-side web search,
+called as a separate sub-request on the Anthropic key) and returns a short
+answer with source site names, framed as untrusted quoted data. Three things
+bound it beyond the grant: it is offered only when a Search Backend resolves
+for the Tenant (decided once per session start, `wirenpc.scopeGrants`); it is
+declared to the model only on a turn whose latest utterance asks for a lookup
+(`agenttool.needsLookup`, the dice gate's twin); and it runs at most once per
+turn, 4 times a minute and 30 times a Voice Session.
 
 **Tool Grants** are `{tool_name, config?}` structs, persisted in
 `tool_agent_grant` (`00013_tool_agent_grant.sql`) and editable from the Campaign
@@ -496,6 +508,10 @@ screen. Enforcement is two-layered:
 
 - **Grant-stripping.** Ungranted Tools are filtered out before the prompt is
   built and never declared to the model.
+- **Role narrowing at session start.** `wirenpc.scopeGrants` drops a Butler-only
+  Tool from every Agent that is not the Butler, whatever rows exist, so a stale
+  or imported grant can never run (ADR-0071). The grant RPC and the Campaign
+  Bundle import refuse or skip the same grants earlier.
 - **Scope in the handler, never the LLM.** The handler receives the grant config
   at execution time — `Execute(ctx, args, grantConfig)` — so the same registered
   Tool behaves differently per caller. The model is told "you can remember
@@ -509,6 +525,14 @@ side-effecting Tools record intent and flush at turn-commit — **is not built**
 **proposal-mediated**. ADR-0052 is the shipped exception: `remember_knowledge`
 writes a GM-reviewed Knowledge Proposal instead of mutating the Knowledge Graph,
 so it runs inline.
+
+"Read-only" means **no change to Glyphoxa state**. `web_search` is read-only in
+that sense although it has an external effect (a paid request, a query sent to
+the Search Backend). Because its result is text from outside the platform, a
+run that has received one is tainted: the loop then refuses the
+proposal-mediated Tool and stops promoting pseudo tool calls found in the
+model's text, so a web page can neither write to the Campaign nor call a Tool
+(ADR-0071).
 
 ---
 

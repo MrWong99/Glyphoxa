@@ -16,9 +16,9 @@ import (
 )
 
 // TestButlerDefaultGrantsSeeded is the #372 default-grant bar: the auto-Butler
-// trigger (extended in 00025 then 00027) seeds the Butler's read-only Tool set —
-// `dice` + `transcript_search` + `kg_query` + `recap` (#297 decisions 1 & 5) — each
-// with a NULL scope config. seedCampaign creates a Campaign, whose auto-Butler
+// trigger (extended in 00025, 00027, then 00067) seeds the Butler's read-only
+// Tool set — `dice` + `transcript_search` + `kg_query` + `recap` (#297 decisions
+// 1 & 5) + `web_search` (ADR-0071) — each with a NULL scope config. seedCampaign creates a Campaign, whose auto-Butler
 // trigger fires the grant inserts.
 func TestButlerDefaultGrantsSeeded(t *testing.T) {
 	dsn := startPostgres(t)
@@ -45,7 +45,7 @@ func TestButlerDefaultGrantsSeeded(t *testing.T) {
 			t.Errorf("grant %q carries config %q, want nil (no scope narrowing)", g.ToolName, g.Config)
 		}
 	}
-	want := []string{"dice", "transcript_search", "kg_query", "recap"}
+	want := []string{"dice", "transcript_search", "kg_query", "recap", "web_search"}
 	if len(grants) != len(want) {
 		t.Fatalf("auto-Butler has %d grants, want %d (%v): %+v", len(grants), len(want), want, grants)
 	}
@@ -74,7 +74,7 @@ func TestButlerKnowledgeGrantBackfillIdempotent(t *testing.T) {
 	// Re-run the backfill statements in their post-00053 idempotent form: the
 	// unique key gained the grant surface (#592), so the conflict target names
 	// all three columns now. They must be no-ops.
-	for _, tool := range []string{"transcript_search", "kg_query", "recap"} {
+	for _, tool := range []string{"transcript_search", "kg_query", "recap", "web_search"} {
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO tool_agent_grant (agent_id, tool_name)
 			 SELECT id, $1 FROM agents WHERE agent_role = 'butler'
@@ -87,8 +87,8 @@ func TestButlerKnowledgeGrantBackfillIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListToolGrants(butler): %v", err)
 	}
-	if len(grants) != 4 {
-		t.Fatalf("after re-running the backfill the Butler has %d grants, want 4 (no duplicates): %+v", len(grants), grants)
+	if len(grants) != 5 {
+		t.Fatalf("after re-running the backfill the Butler has %d grants, want 5 (no duplicates): %+v", len(grants), grants)
 	}
 }
 
@@ -453,5 +453,148 @@ func TestBackfillGrantsKnowledgeToolsExistingButler(t *testing.T) {
 	}
 	if len(grants) != 3 {
 		t.Fatalf("pre-existing Butler has %d grants after backfill, want 3: %+v", len(grants), grants)
+	}
+}
+
+// TestBackfillGrantsWebSearchExistingButler covers migration 00067 (ADR-0071)
+// in isolation, Up and Down. It migrates through 00066, creates a Campaign (its
+// Butler comes with the 00053 defaults, no web_search) and a Character NPC,
+// then applies 00067 and asserts: the existing Butler gained exactly one
+// web_search voice grant with a NULL config; the Character NPC gained nothing;
+// the chat tool belt is untouched; a Campaign created AFTER the migration gets
+// the grant from the trigger; and re-running the backfill is a no-op. Down
+// removes every web_search voice grant and restores the 00053 trigger body.
+func TestBackfillGrantsWebSearchExistingButler(t *testing.T) {
+	dsn := startPostgres(t)
+	db := openSQL(t, dsn)
+	pool := openPool(t, dsn)
+	ctx := context.Background()
+
+	provider, err := storage.NewMigrationProvider(db)
+	if err != nil {
+		t.Fatalf("NewMigrationProvider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 66); err != nil {
+		t.Fatalf("migrate up to 00066: %v", err)
+	}
+
+	// Raw SQL throughout: the schema is pinned mid-history here.
+	var tenantID, oldCampaign, oldButler, character uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO tenant (name) VALUES ('Search Co') RETURNING id`).Scan(&tenantID); err != nil {
+		t.Fatalf("create tenant: %v", err)
+	}
+	newCampaign := func(name string) (campaignID, butlerID uuid.UUID) {
+		t.Helper()
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO campaign (tenant_id, name) VALUES ($1, $2) RETURNING id`, tenantID, name).Scan(&campaignID); err != nil {
+			t.Fatalf("create campaign %q: %v", name, err)
+		}
+		if err := pool.QueryRow(ctx,
+			`SELECT id FROM agents WHERE campaign_id = $1 AND agent_role = 'butler'`, campaignID).Scan(&butlerID); err != nil {
+			t.Fatalf("read butler of %q: %v", name, err)
+		}
+		return campaignID, butlerID
+	}
+	grantsOf := func(agentID uuid.UUID, surface string) []string {
+		t.Helper()
+		rows, err := pool.Query(ctx,
+			`SELECT tool_name, config FROM tool_agent_grant WHERE agent_id = $1 AND surface = $2 ORDER BY tool_name`, agentID, surface)
+		if err != nil {
+			t.Fatalf("list grants: %v", err)
+		}
+		grants, err := scanNameConfigRows(rows)
+		if err != nil {
+			t.Fatalf("scan grants: %v", err)
+		}
+		names := make([]string, 0, len(grants))
+		for _, g := range grants {
+			if g.name == "web_search" && g.config != nil {
+				t.Errorf("web_search grant carries config %s, want NULL", g.config)
+			}
+			names = append(names, g.name)
+		}
+		return names
+	}
+
+	oldCampaign, oldButler = newCampaign("Old Campaign")
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO agents (campaign_id, agent_role, name) VALUES ($1, 'character', 'Bart') RETURNING id`, oldCampaign).Scan(&character); err != nil {
+		t.Fatalf("create character: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO tool_agent_grant (agent_id, tool_name) VALUES ($1, 'dice')`, character); err != nil {
+		t.Fatalf("grant dice to character: %v", err)
+	}
+	before := []string{"dice", "kg_query", "recap", "transcript_search"}
+	if got := grantsOf(oldButler, "voice"); !reflect.DeepEqual(got, before) {
+		t.Fatalf("Butler voice grants at v66 = %v, want %v", got, before)
+	}
+	chatBefore := grantsOf(oldButler, "chat")
+
+	// --- Up.
+	if _, err := provider.UpTo(ctx, 67); err != nil {
+		t.Fatalf("migrate up to 00067: %v", err)
+	}
+	after := []string{"dice", "kg_query", "recap", "transcript_search", "web_search"}
+	if got := grantsOf(oldButler, "voice"); !reflect.DeepEqual(got, after) {
+		t.Errorf("pre-existing Butler voice grants after 00067 = %v, want %v", got, after)
+	}
+	if got := grantsOf(oldButler, "chat"); !reflect.DeepEqual(got, chatBefore) {
+		t.Errorf("00067 changed the chat tool belt: %v, want %v (the planning chat does not search)", got, chatBefore)
+	}
+	if got := grantsOf(character, "voice"); !reflect.DeepEqual(got, []string{"dice"}) {
+		t.Errorf("Character NPC grants after 00067 = %v, want [dice] (the backfill is Butler-only)", got)
+	}
+	_, newButler := newCampaign("New Campaign")
+	if got := grantsOf(newButler, "voice"); !reflect.DeepEqual(got, after) {
+		t.Errorf("post-00067 auto-Butler voice grants = %v, want %v (the trigger seeds web_search)", got, after)
+	}
+	if got := grantsOf(newButler, "chat"); !reflect.DeepEqual(got, chatBefore) {
+		t.Errorf("post-00067 auto-Butler chat grants = %v, want %v", got, chatBefore)
+	}
+
+	// The backfill is idempotent: a second run adds nothing and does not error.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO tool_agent_grant (agent_id, tool_name, surface, config)
+		 SELECT id, 'web_search', 'voice', NULL FROM agents WHERE agent_role = 'butler'
+		 ON CONFLICT (agent_id, tool_name, surface) DO NOTHING`); err != nil {
+		t.Fatalf("re-run 00067 backfill: %v", err)
+	}
+	if got := grantsOf(oldButler, "voice"); !reflect.DeepEqual(got, after) {
+		t.Errorf("re-running the backfill changed the Butler's grants: %v", got)
+	}
+
+	// --- Down: every web_search voice grant goes (a stray one on a Character
+	// included) and the trigger is the 00053 body again.
+	if _, err := pool.Exec(ctx, `INSERT INTO tool_agent_grant (agent_id, tool_name) VALUES ($1, 'web_search')`, character); err != nil {
+		t.Fatalf("plant a stray web_search grant: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 66); err != nil {
+		t.Fatalf("migrate down to 00066: %v", err)
+	}
+	for name, id := range map[string]uuid.UUID{"old Butler": oldButler, "new Butler": newButler} {
+		if got := grantsOf(id, "voice"); !reflect.DeepEqual(got, before) {
+			t.Errorf("%s voice grants after Down = %v, want %v", name, got, before)
+		}
+		if got := grantsOf(id, "chat"); !reflect.DeepEqual(got, chatBefore) {
+			t.Errorf("%s chat grants after Down = %v, want %v", name, got, chatBefore)
+		}
+	}
+	if got := grantsOf(character, "voice"); !reflect.DeepEqual(got, []string{"dice"}) {
+		t.Errorf("Character NPC grants after Down = %v, want [dice]", got)
+	}
+	_, restored := newCampaign("Rolled-back Campaign")
+	if got := grantsOf(restored, "voice"); !reflect.DeepEqual(got, before) {
+		t.Errorf("auto-Butler voice grants after Down = %v, want the 00053 defaults %v", got, before)
+	}
+	if got := grantsOf(restored, "chat"); !reflect.DeepEqual(got, chatBefore) {
+		t.Errorf("auto-Butler chat grants after Down = %v, want %v", got, chatBefore)
+	}
+
+	// And Up again from there lands in the same place (the migration re-applies).
+	if _, err := provider.UpTo(ctx, 67); err != nil {
+		t.Fatalf("re-apply 00067: %v", err)
+	}
+	if got := grantsOf(restored, "voice"); !reflect.DeepEqual(got, after) {
+		t.Errorf("Butler voice grants after re-applying 00067 = %v, want %v", got, after)
 	}
 }

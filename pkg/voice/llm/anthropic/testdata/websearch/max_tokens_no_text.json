@@ -1,0 +1,83 @@
+{
+ "model": "claude-haiku-5-5",
+ "type": "message",
+ "role": "assistant",
+ "content": [
+  {
+   "type": "server_tool_use",
+   "id": "srvtoolu_test",
+   "name": "web_search",
+   "input": {
+    "query": "grappling rules D&D 5e 2024 Player's Handbook"
+   },
+   "caller": {
+    "type": "direct"
+   }
+  },
+  {
+   "type": "web_search_tool_result",
+   "tool_use_id": "srvtoolu_test",
+   "content": [
+    {
+     "type": "web_search_result",
+     "title": "Grappling in D&D 5e Explained (Updated for the 2024 Rules)",
+     "url": "https://arcaneeye.com/mechanic-overview/grapple-5e/",
+     "encrypted_content": "ENC",
+     "page_age": "581 days ago"
+    },
+    {
+     "type": "web_search_result",
+     "title": "Eberron: Forge of the Artificer",
+     "url": "https://en.wikipedia.org/wiki/Eberron:_Forge_of_the_Artificer",
+     "encrypted_content": "ENC",
+     "page_age": null
+    },
+    {
+     "type": "web_search_result",
+     "title": "Grappling and Shoving in 5e",
+     "url": "https://dnddiceroller.org/blog/grappling-5e",
+     "encrypted_content": "ENC",
+     "page_age": "52 days ago"
+    },
+    {
+     "type": "web_search_result",
+     "title": "Grappling - D&D 2024 Rule Explained",
+     "url": "https://dd2024.fr/rules/lutte",
+     "encrypted_content": "ENC",
+     "page_age": "54 days ago"
+    }
+   ],
+   "caller": {
+    "type": "direct"
+   }
+  },
+  {
+   "type": "thinking",
+   "thinking": "THINKING",
+   "signature": "SIG"
+  }
+ ],
+ "stop_reason": "max_tokens",
+ "stop_sequence": null,
+ "stop_details": null,
+ "usage": {
+  "input_tokens": 15134,
+  "cache_creation_input_tokens": 0,
+  "cache_read_input_tokens": 0,
+  "cache_creation": {
+   "ephemeral_5m_input_tokens": 0,
+   "ephemeral_1h_input_tokens": 0
+  },
+  "output_tokens": 2101,
+  "output_tokens_details": {
+   "thinking_tokens": 2048
+  },
+  "service_tier": "standard",
+  "inference_geo": "global",
+  "speed": "standard",
+  "server_tool_use": {
+   "web_search_requests": 1,
+   "web_fetch_requests": 0
+  }
+ }
+}

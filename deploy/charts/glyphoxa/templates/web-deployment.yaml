@@ -252,6 +252,7 @@ spec:
             {{- include "glyphoxa.idleCloseEnv" . | nindent 12 }}
             {{- include "glyphoxa.platformSpendCeilingEnv" . | nindent 12 }}
             {{- include "glyphoxa.llmDefaultEnv" . | nindent 12 }}
+            {{- include "glyphoxa.webSearchEnv" . | nindent 12 }}
             {{- with (include "glyphoxa.privacyPolicyURL" .) }}
             # The privacy-policy page the Bot links from the Voice Session
             # transcription disclosure it posts in the voice channel (#519).

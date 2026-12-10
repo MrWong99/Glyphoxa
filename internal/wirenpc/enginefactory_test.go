@@ -177,3 +177,59 @@ func TestEngineFactory_ReplyCompleteMarkOption(t *testing.T) {
 		t.Errorf("without the option: schema = %s, want no reply_complete", got)
 	}
 }
+
+// declaredTools runs one turn of utterance through an engine built by
+// engineFactory over the built-in registry and returns the Tool names the
+// request declared.
+func declaredTools(t *testing.T, spec npcSpec, utterance string) []string {
+	t.Helper()
+	prov := &modelCapturingProvider{}
+	eng := engineFactory(prov, tool.BuiltinRegistry(tool.Deps{}), "en", observe.Discard{}, observe.ProviderGroq, retry.Policy{})(spec)
+	if _, err := eng.Generate(context.Background(), []llm.Message{
+		{Role: llm.RoleSystem, Text: "You are Glyphoxa."},
+		{Role: llm.RoleUser, Text: utterance},
+	}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	prov.mu.Lock()
+	defer prov.mu.Unlock()
+	names := make([]string, 0, len(prov.last.Tools))
+	for _, d := range prov.last.Tools {
+		names = append(names, d.Name)
+	}
+	return names
+}
+
+// TestEngineFactory_ButlerWebSearchDeclarations pins the whole ADR-0071 chain as
+// a session builds it: hydrated grants → scopeGrants → engineFactory → what the
+// model is shown. The Butler sees web_search only with a backend AND on a
+// lookup ask; a Character NPC with a stale grant row never does.
+func TestEngineFactory_ButlerWebSearchDeclarations(t *testing.T) {
+	const lookup = "GM: Glyphoxa, look up how grappling works."
+	const plain = "GM: Glyphoxa, who is Lady Veyra?"
+	roster := func(offered bool) []npcSpec {
+		return scopeGrants([]npcSpec{
+			{agentID: "bart", name: "Bart", role: "character", grants: []tool.Grant{{ToolName: "recap"}, {ToolName: tool.WebSearchName}}},
+			{agentID: "butler", name: "Glyphoxa", role: "butler", grants: []tool.Grant{{ToolName: "recap"}, {ToolName: tool.WebSearchName}}},
+		}, offered)
+	}
+	for _, tc := range []struct {
+		name      string
+		offered   bool
+		spec      int
+		utterance string
+		want      string
+	}{
+		{"butler, backend, lookup ask", true, 1, lookup, "recap,web_search"},
+		{"butler, backend, plain question", true, 1, plain, "recap"},
+		{"butler, no backend, lookup ask", false, 1, lookup, "recap"},
+		{"character with a stale grant, lookup ask", true, 0, lookup, "recap"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(declaredTools(t, roster(tc.offered)[tc.spec], tc.utterance), ",")
+			if got != tc.want {
+				t.Errorf("declared tools = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

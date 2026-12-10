@@ -94,6 +94,29 @@ var llmPrices = map[llmKey]llmRate{
 	{observe.ProviderGemini, "gemini-2.5-flash-image"}: {inputPerMTok: 0.30, outputPerMTok: 30.00},
 }
 
+// WebSearchModel is the model id the Butler's web search meters its per-search
+// fee under (ADR-0071). It is a ledger discriminator, not a model anyone can
+// run: it has a row in [unitFeePrices] and deliberately none in [llmPrices].
+const WebSearchModel = "web_search"
+
+// unitFeePrices are flat per-unit fees (USD) that ride the LLM usage sink with
+// the unit COUNT in the output-token argument (ADR-0046 amendment, ADR-0071).
+// [llmCostUSD] consults this map first, so a count is never priced per million.
+//
+// It is a separate map on purpose: [LLMPriced] reads [llmPrices] only, so a
+// unit-fee key is never mistaken for a storable model by the checks that let a
+// model run on the platform key. For such a row the Usage Ledger's
+// llm_output_tokens column holds the unit count, and the Prometheus token
+// counter (which drops the model label) gains one output "token" per unit.
+// ESTIMATES, like every figure in this file.
+var unitFeePrices = map[llmKey]float64{
+	// Anthropic web search — $10 per 1,000 searches, a failed search is not
+	// billed; platform.claude.com web-search-tool docs, retrieved 2026-12-10.
+	// The result list is billed separately, as input tokens of the model that
+	// ran the search.
+	{observe.ProviderAnthropic, WebSearchModel}: 0.01,
+}
+
 // ttsPricePer1kChars are the known per-1000-character TTS rates (USD) by
 // provider: the rate for a model with no row of its own in [ttsModelPricePer1kChars].
 // ElevenLabs bills submitted characters. ESTIMATES.
@@ -215,6 +238,9 @@ func EstimateLLMUSD(provider observe.Provider, model string, inputTokens, output
 // whatever offers a model unasked — a provider default, a deployment default,
 // a fallback catalog — checks it here, and a model that would run on the
 // PLATFORM key must be priced or is refused (#702).
+//
+// A [unitFeePrices] key is NOT priced in this sense: it is a fee, not a model,
+// and reporting it here would let "web_search" be stored as a model.
 func LLMPriced(provider observe.Provider, model string) bool {
 	_, ok := llmPrices[llmKey{provider, model}]
 	return ok
@@ -271,8 +297,12 @@ func EstimateEmbeddingUSD(provider observe.Provider, tokens int) float64 {
 
 // llmCostUSD estimates the USD cost of one completion's tokens. known is false
 // when the (provider, model) key had no entry and the conservative default was
-// used (the caller warns once).
+// used (the caller warns once). A [unitFeePrices] key is priced first, as
+// outputTokens units at its flat fee; its inputTokens are ignored.
 func llmCostUSD(provider observe.Provider, model string, inputTokens, outputTokens int) (usd float64, known bool) {
+	if fee, ok := unitFeePrices[llmKey{provider, model}]; ok {
+		return float64(outputTokens) * fee, true
+	}
 	r, ok := llmPrices[llmKey{provider, model}]
 	if !ok {
 		r = llmRate{inputPerMTok: defaultLLMInputPerMTok, outputPerMTok: defaultLLMOutputPerMTok}
