@@ -1,0 +1,163 @@
+# Scenes: a prepared place with its NPC line-up, switched live
+
+A table moves between places. In the shop the shopkeeper talks, in the pub the
+landlord and the regulars do, and the shopkeeper is not there to answer. Until
+now every Character NPC of the Campaign was always present: whoever was named
+answered, and continuation could carry a follow-up to an NPC the party had left
+an hour ago. The GM's only tool was the mute, one NPC at a time.
+
+This ADR adds the **Scene** (CONTEXT.md): a Campaign's prepared place with a
+name, a short GM note and a line-up of Character NPCs. The GM prepares Scenes
+between sessions and switches the live Voice Session between them. With a
+Scene active, only its NPCs answer, and every other Character NPC is **off
+scene**.
+
+## What this decides
+
+### 1. A Scene is campaign data; the live Scene is a session snapshot
+
+Storage holds the prepared Scenes (migration 00068): `scene` (name, note) and
+`scene_agent` (the line-up). Names are unique per Campaign, case-insensitively,
+because `/scene` and the planning chat pick a Scene by name. Only Character
+NPCs of the Scene's own Campaign can be members. The store checks that in the
+write's transaction and refuses anything else, the Butler included. Deleting an
+Agent drops it from every line-up; deleting the Campaign deletes its Scenes.
+
+Bounds: a name is at most 80 characters, a note at most 600, a line-up at most
+50 NPCs, and a Campaign holds at most 100 Scenes.
+
+Which Scene is live is not stored. The switch reads the Scene once and keeps a
+snapshot in the session Manager's memory, next to the mute set: the Scene's id,
+name, note and members with their names. Editing or deleting the Scene later
+does not change the running session. The snapshot dies with the session, and
+every new Voice Session starts with no Scene, which means everyone is present.
+
+Rejected: a `voice_session.scene_id` column. It would make the live state a
+database read on the hot path, and it would turn a later edit of the Scene into
+a live change nobody asked for.
+
+### 2. Off scene is its own layer beside the mute
+
+The hot path asks one question, `orchestrator.MuteView.Muted(agentID)`, and the
+Manager answers it. With a Scene active the answer is yes for a manually muted
+Agent and for every off-scene one. The two sets are kept apart:
+
+- `GetSession.muted_agent_ids` reports manual mutes only.
+- `GetSession.off_scene_agent_ids` reports the scene layer, and
+  `GetSession.active_scene` the Scene (id, name, members).
+- Ending the Scene unmutes nobody the GM muted by hand, and a manual unmute of
+  an off-scene NPC does not bring it into the Scene.
+
+The Butler and Stand-ins are never affected: the off-scene set is built from
+the voiced roster without the Butler (the same chokepoint the mutes use), and a
+Stand-in is not an Agent. `/say` still works for an off-scene NPC, because
+DirectSpeech never consults the mute view: the GM can puppet anyone.
+
+### 3. The switch takes effect at once
+
+A switch publishes one bus event, `voiceevent.SceneChanged` (scene id, name,
+member ids, off-scene ids), and no `MuteChanged`. Three things follow from it:
+
+- The address matcher reconciles its roster from the mute view, as it does on
+  a mute, so an off-scene NPC is no longer a continuation target.
+- `MuteCut` cuts a speaking or pending turn of an NPC that just went off scene,
+  ending it as a mute ends it (`TurnEndMute`).
+- The transcript relay forwards it to the Session screen as an SSE frame with
+  `event: scene` and the JSON keys `scene_id` (empty when the Scene ended),
+  `name`, `agent_ids` and `off_scene_agent_ids`. The lists are always arrays.
+  It rides the replay ring like the mute frame and adds no transcript line.
+
+### 4. The NPCs are told where they are
+
+The Scene reaches the prompt through the location slot of the volatile Hot
+Context tail (ADR-0059), so the stable prefix stays untouched. An NPC in the
+Scene reads that it is in the scene, the note, and who else is there. The
+Butler, which is never a member, reads which Scene it is and which NPCs are in
+it. Both read that every other NPC is elsewhere and cannot hear or answer. A
+Party Marker clause (ADR-0060) follows on the next line. Names are clipped to
+40 characters and at most 12 are listed.
+
+This needs more room than the one clause ADR-0059 sanctioned:
+`agent.MaxLocationChars` rises from 160 to 1500 runes. The Party Marker clause
+inside it keeps its own 160-rune bound.
+
+### 5. Three surfaces drive the switch
+
+- **Web:** `SessionService.SetScene` (scene id, or empty to end the Scene),
+  modelled on `SetStandIn`. The refusals carry the `Glyphoxa-Error-Reason`
+  header: `no_active_session`, `control_pending` for an unconfirmed relay, and
+  `scene_not_found`.
+- **Discord:** `/scene scene:<name>`, GM-only and answered ephemerally, like
+  `/where`. It autocompletes the Campaign's Scenes, and the word `none` ends the
+  Scene, the keyword `/where` uses to clear the Party Marker. The confirmation
+  names the NPCs present.
+- **Split deployment:** the web tier relays the switch to the hosting worker
+  through `voice_session_controls` with the new kind `scene` (the column is
+  free text, so no migration). The row's agent id carries the scene id, and
+  the result ids carry the off-scene ids. A worker refusal travels as the fail
+  code `scene_not_found`.
+
+Every switch is audited like any other live control: the policy interceptor
+records the procedure and the `scene_id`.
+
+The CRUD lives on `CampaignService` (`ListScenes`, `CreateScene`,
+`UpdateScene`, `DeleteScene`), GM-only through the guest gate. Its refusals also
+carry a reason: `scene_name_blank` (the message keeps the word "name"),
+`scene_name_taken`, `scene_agent_invalid` (an id that is not a Character NPC of
+the Campaign) and `scene_not_found`.
+
+### 6. The planning chat prepares Scenes
+
+The chat belt (ADR-0062) gains two tools:
+
+- `list_scenes` reads the prepared Scenes and the Campaign's NPC cast.
+- `prepare_scene` creates a Scene, or replaces the one of the same name, from a
+  name, a note and NPC names. Names resolve case-insensitively against the
+  Character NPCs; an unknown or ambiguous name is reported back to the model
+  and left out. The reply lists what was saved.
+
+Migration 00068 grants both on the chat surface to every existing Butler and
+puts them in the auto-Butler trigger, the way 00067 granted `web_search`. No
+tool switches the live Scene; that stays the GM's act.
+
+A Campaign Guest's exchange never carries the two tools, whatever its rights:
+Scenes are GM-only, and `prepare_scene` writes directly rather than through a
+review queue.
+
+### 7. The Campaign Bundle carries Scenes (format v5)
+
+The bundle gains a `scenes` section: name, note and members as Agent refs,
+which the import remaps. A member ref the bundle does not carry, or one that is
+not a Character NPC, makes the bundle invalid. The section is `omitempty`, so
+v1 to v4 bundles stay valid and import unchanged. The import result counts
+`scenes`.
+
+## Decided differently from a first sketch
+
+- **No Plan Limit for Scenes.** A new `max_scenes` resource would touch limits,
+  billing, the web and the docs for a row that costs nothing. Scenes are capped
+  per Campaign in storage instead (100), so `max_campaigns` bounds them.
+  `CreateScene` is listed as quota-exempt with that reason.
+- **The split web tier reports no active Scene.** The switch relays, but
+  `GetSession` on a split web tier cannot read the worker's memory, so
+  `active_scene` is unset and `off_scene_agent_ids` is empty there. This is the
+  known gap the mute set already has (#503). The SSE frame still reaches the
+  browser, so a page that stays open follows the switch.
+
+## Amendments made by this ADR
+
+- ADR-0059: the location slot may carry the Scene clause, and
+  `MaxLocationChars` is 1500 runes.
+- ADR-0053: format v5 adds Scenes.
+- ADR-0062: two Scene tools join the chat belt, withheld from guests.
+
+## Consequences
+
+- A GM can prepare a session as a list of places and switch between them in
+  one step instead of muting NPCs one by one.
+- An off-scene NPC cannot be reached by name or by continuation. The GM can
+  still make it speak with `/say`.
+- The scene clause costs prompt tokens on every turn while a Scene is active:
+  at most about 1500 characters, usually a few hundred.
+- A Foundry "scene" stays a Map (ADR-0067). The two words name different
+  records; CONTEXT.md flags the ambiguity.

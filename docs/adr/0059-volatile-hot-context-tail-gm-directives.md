@@ -209,3 +209,7 @@ A GM Directive can now be set and cleared from the console: the Direct Table Act
 - **Bounds are enforced at the RPC.** The note is at most 1000 runes (a Field Cap, ADR-0069). `turns` is 0 to 25: 1 to 25 as on Discord, and 0 for "until cleared", which Discord expresses by omitting the option. An empty note clears the Directive.
 - **Same targets.** A Character NPC of the live session's Campaign, or the Character of an active Stand-in. The Butler is refused (`NotFound`).
 - **The browser holds the note in memory only**: in the form's component state while it is being written, in no storage, URL, history of typed lines, toast or query key.
+
+## Amendment: the Scene clause shares the location slot (2026-12-11, ADR-0072)
+
+With a Scene active ([ADR-0072](0072-scenes.md)) the location slot carries a Scene clause: which Scene the Agent is in, its GM note, who else is present, and that every other NPC is elsewhere. A Party Marker clause follows on the next line and keeps its own 160-rune bound. The slot as a whole is now bounded by `agent.MaxLocationChars` at 1500 runes instead of 160, which fits the largest Scene the caps allow. It stays in the volatile tail, replaced per turn, and absent when no Scene and no marker apply.

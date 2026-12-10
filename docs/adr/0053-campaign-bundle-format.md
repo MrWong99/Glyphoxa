@@ -122,3 +122,7 @@ The import result (`ImportResult`, and the HTTP response) gains four counters: `
 **Secrets exclusion is unaffected**: none of the additions is a credential, and the bundle structs remain the allowlist.
 
 *Amended by ADR-0069 (2026-12-02, #685; decided here, lands with slice S3): an import applies the RPC Field Caps to every text field, the History structural caps and the Plan Limits (`max_text_bytes`, `max_history_bytes`, row and blob limits) for the whole bundle before it writes anything, and the refusal names the limit it would exceed.*
+
+## Amendment: format v5 — Scenes (2026-12-11, ADR-0072)
+
+[ADR-0072](0072-scenes.md) bumps `FormatVersion` to 5 with a `scenes` section: each Scene with its name, note and members as Agent refs. The import creates the Scenes after the Agents and remaps the members; a ref the bundle does not carry, or a member that is not a Character NPC (the Butler), fails the import as an invalid bundle. Scenes export unconditionally, like Boards. The section is `omitempty`, so v1 to v4 bundles import unchanged. The import result gains `Scenes` / `scenes`. Which Scene is live is never exported: it is a session snapshot, not campaign data.

@@ -707,6 +707,7 @@ calls when it is run from the browser as a Table Action:
 | `/direct as:<npc> [note] [turns]` | GM only | a hidden GM note steering that NPC's next replies (ADR-0059) | `SessionService.Direct` |
 | `/standin character:<name> [off]` | GM only | activates or deactivates a Stand-in for an absent player's Character, after a public notice (ADR-0066, §2.8) | `SessionService.SetStandIn` |
 | `/where map:<map> [at:<pin>]` | GM only | sets the Party Marker so NPCs know their surroundings (ADR-0060) | `SessionService.SetPartyMarker` |
+| `/scene scene:<name>` | GM only | switches the live session to a prepared Scene, so only its Character NPCs answer; `none` ends it (ADR-0072) | `SessionService.SetScene` |
 
 **Table Actions** (ADR-0070) are the web form of these commands. One engine in
 `web/src/actions/` serves two surfaces: a registry of the twelve actions, a
@@ -730,7 +731,7 @@ linked Guild (`discordguild.CheckMember`; `PermissionDenied`, reason
 Guild, and it posts with every mention and every link embed suppressed.
 
 **Tree vs ADR.** `mute`/`muteall`, `recap`, `/say`'s final shape, `/direct`,
-`/where` and `/standin` postdate ADR-0010, and so does the web surface (its
+`/where`, `/standin` and `/scene` postdate ADR-0010, and so does the web surface (its
 "Web surface (Table Actions)" amendment). ADR-0010 says the Butler handles a command "when
 reasoning is required" — no command reaches the Butler today; `/roll` is answered by
 the Bot binary running the built-in `dice` Tool directly (§3). Per the ADR's #102
