@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useMutation } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Copy, Download, Mic, Play, ScrollText, Square, TriangleAlert } from "lucide-react";
@@ -18,12 +18,14 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { FirstCampaignCTA } from "@/components/FirstCampaignCTA";
+import { useActionHost } from "@/actions/ActionHost";
 import { useScreenNav, type ScreenSearch } from "@/app/screenNav";
 import { errorMessage, isNotFound } from "@/lib/connectError";
 import { downloadBlob } from "@/lib/download";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { formatElapsed, useElapsedSeconds } from "@/lib/useLiveSession";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
+import { ActionBar } from "./ActionBar";
 import { failureText, reasonNeedsSetup } from "./failureText";
 import { HighlightsStrip } from "./HighlightsStrip";
 import { Preflight, discordCheck } from "./Preflight";
@@ -62,7 +64,11 @@ import "./session.css";
 //   - Transcript, Highlights and the prep Board are tabs over one pane instead
 //     of three sections stacked down a page;
 //   - idle, the control card answers "will tonight work?" before Start is
-//     pressed (pre-flight), and afterwards says why a session ended.
+//     pressed (pre-flight), and afterwards says why a session ended;
+//   - under the control card sits the Action bar (ADR-0070): the Table Actions
+//     as tiles and as a typed line. It is part of the sticky top, so it stays
+//     in reach while live. Only where there is a Table Action host — a
+//     Campaign Guest, and a screen under test without one, get none.
 //
 // Which session is on screen is the URL's ?session= (useScreenNav, ADR-0063
 // amendment): Back steps through the sessions the GM looked at and a reload
@@ -509,6 +515,67 @@ export function Session() {
     return () => observer.disconnect();
   }, [bar]);
 
+  // ---- the Action bar (ADR-0070) ------------------------------------------------
+  //
+  // Its height is measured too, into a second variable: the transcript pane's
+  // height is "the viewport minus the chrome above it", that chrome is a
+  // literal in session.css, and the bar (which grows by a row when it has a
+  // result to show) is added to it there. Without a bar the variable is unset
+  // and the pane is exactly as tall as it always was.
+  const host = useActionHost();
+  const [actionBar, setActionBar] = useState<HTMLDivElement | null>(null);
+  const [actionBarHeight, setActionBarHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!actionBar || typeof ResizeObserver === "undefined") {
+      setActionBarHeight(null);
+      return;
+    }
+    const measure = () => {
+      // The bar's block size plus the gap that separates it from the card.
+      const gap = parseFloat(getComputedStyle(actionBar).marginTop) || 0;
+      setActionBarHeight(Math.round(actionBar.getBoundingClientRect().height + gap));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(actionBar);
+    return () => observer.disconnect();
+  }, [actionBar]);
+  // While the bar's suggestion list is open the sticky top is lifted above the
+  // sticky voice strip (session.css, data-popup-open).
+  const [actionListOpen, setActionListOpen] = useState(false);
+
+  // A Start typed into the bar that still needs a voice channel: the picker
+  // beside the Start button takes focus.
+  const channelPicker = useRef<HTMLDivElement | null>(null);
+  const focusChannelPicker = useCallback(() => {
+    channelPicker.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+  }, []);
+
+  // The Search Table Action fills the transcript search box: the screen holds
+  // the box's text and announces itself to the host, which hands a `/search`
+  // here — also one run from the palette on another screen, which is delivered
+  // as soon as this one has mounted.
+  const [searchText, setSearchText] = useState("");
+  const searchInput = useRef<HTMLInputElement | null>(null);
+  const focusSearch = useRef(false);
+  const registerSearch = host?.registerSearch;
+  useEffect(() => {
+    if (!registerSearch) return;
+    return registerSearch((query) => {
+      setSearchText(query);
+      showTab("transcript");
+      focusSearch.current = true;
+    });
+    // showTab only calls state setters, so the one captured here never goes stale.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registerSearch]);
+  useEffect(() => {
+    const input = searchInput.current;
+    if (!focusSearch.current || !input) return;
+    focusSearch.current = false;
+    input.scrollIntoView?.({ block: "nearest" });
+    input.focus();
+  });
+
   // ---- in-flight player bind ---------------------------------------------------
   const [bindOpen, setBindOpen] = useState(false);
   const [bindPrefill, setBindPrefill] = useState<BindPrefill | null>(null);
@@ -578,7 +645,14 @@ export function Session() {
     <Page
       className="gx-session-screen"
       data-live={active || undefined}
-      style={barHeight != null ? ({ "--gx-session-bar-h": `${barHeight}px` } as CSSProperties) : undefined}
+      style={
+        barHeight != null || actionBarHeight != null
+          ? ({
+              ...(barHeight != null ? { "--gx-session-bar-h": `${barHeight}px` } : {}),
+              ...(actionBarHeight != null ? { "--gx-session-actionbar-h": `${actionBarHeight}px` } : {}),
+            } as CSSProperties)
+          : undefined
+      }
     >
       <PageHeader
         eyebrow={campaignName}
@@ -594,7 +668,7 @@ export function Session() {
         {/* The sticky element is this wrapper, not the card: its page-coloured
             padding is what keeps a scrolling line from showing above the card
             or around its rounded corners. */}
-        <div className="gx-session__top" ref={setBar}>
+        <div className="gx-session__top" ref={setBar} data-popup-open={actionListOpen ? "true" : undefined}>
         <Card accent className="gx-session__control">
           <div className="gx-session__bar">
             <div className="gx-session__status">
@@ -641,7 +715,7 @@ export function Session() {
               ) : (
                 <>
                   {channels.length > 0 && (
-                    <div className="gx-session__channel" data-testid="channel-picker">
+                    <div className="gx-session__channel" data-testid="channel-picker" ref={channelPicker}>
                       <Select
                         aria-label={t("session.voiceChannel")}
                         placeholder={t("session.voiceChannelPlaceholder")}
@@ -693,6 +767,17 @@ export function Session() {
             />
           )}
         </Card>
+        {/* The last child of the sticky top: outside the control card and the
+            pre-flight, and so in reach for as long as the session is live. */}
+        {host && (
+          <ActionBar
+            ref={setActionBar}
+            onListOpenChange={setActionListOpen}
+            // Idle, a bare `/start` joins the channel the picker above shows.
+            startChannelId={active ? "" : selectedChannelId}
+            onPickChannel={focusChannelPicker}
+          />
+        )}
         </div>
 
         <VoicePanel
@@ -867,7 +952,14 @@ export function Session() {
                 </div>
               )}
             </div>
-            <TranscriptSearch sessions={pastSessions} currentSessionId={renderedSessionId} onOpen={openHit} />
+            <TranscriptSearch
+              sessions={pastSessions}
+              currentSessionId={renderedSessionId}
+              onOpen={openHit}
+              query={searchText}
+              onQueryChange={setSearchText}
+              inputRef={searchInput}
+            />
             {snapshotFailed ? (
               <div data-testid="snapshot-error">
                 <ErrorState

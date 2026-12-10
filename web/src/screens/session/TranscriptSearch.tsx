@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Ref } from "react";
 import { useQuery } from "@connectrpc/connect-query";
 import { keepPreviousData } from "@tanstack/react-query";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
@@ -40,19 +40,37 @@ type Group = { sessionId: string; when: Date | null; hits: TranscriptLineMatch[]
 // restart per session, so onOpen always carries the hit's session id too.
 //
 // The box clears with its X or with Escape, which also closes the results.
+//
+// The box holds its own text unless the parent hands it one (`query` +
+// `onQueryChange`): the Session screen does, so the Search Table Action can
+// fill it (ADR-0070) — `/search dragon` is this box with "dragon" typed in.
+// The debounce is the same either way.
 export function TranscriptSearch({
   sessions,
   currentSessionId,
   onOpen,
+  query,
+  onQueryChange,
+  inputRef,
 }: {
   /** The campaign's sessions, to date a hit's group. */
   sessions: readonly VoiceSession[];
   /** The session on screen: its group is marked so the GM knows a click stays here. */
   currentSessionId: string | null;
   onOpen: (sessionId: string, lineId: string) => void;
+  /** The box's text, when the parent holds it. Absent: the box holds its own. */
+  query?: string;
+  onQueryChange?: (query: string) => void;
+  /** The search field itself, for a parent that moves focus into it. */
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   const { t, lang } = useI18n();
-  const [search, setSearch] = useState("");
+  const [own, setOwn] = useState("");
+  const search = query ?? own;
+  const setSearch = (next: string) => {
+    if (query === undefined) setOwn(next);
+    onQueryChange?.(next);
+  };
   const [debounced, setDebounced] = useState("");
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(search), 200);
@@ -96,6 +114,7 @@ export function TranscriptSearch({
     <div className="gx-tsearch">
       <div className="gx-tsearch__box">
         <Input
+          ref={inputRef}
           type="search"
           aria-label={t("session.searchTranscript")}
           icon={<Search size={15} />}

@@ -1,0 +1,357 @@
+/* The Action bar (ADR-0070): the Table Actions on the Session screen, docked
+ * under the control card. Co-located CSS (ADR-0017): gx- BEM, tokens only,
+ * state in data attributes. The rows, the forms and the dice result are shared
+ * with the command palette and live in actions/actions.css.
+ *
+ *   wide      [ Roll  Say  Direct  Where  More ▾ ] [ /  type a table action …  ] [ Run ↵ ]
+ *                                                  └ suggestions, in place, over the page ┘
+ *             the last result, or why nothing ran
+ *   900px ↓   the line takes a row of its own
+ *   640px ↓   one button; the line and the tiles open in a sheet
+ */
+.gx-actionbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  margin-top: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+  /* The suggestion list hangs out of the bar, over the page below. */
+  overflow: visible;
+}
+
+/* ---- Tiles ------------------------------------------------------------------ */
+.gx-actionbar__tiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+/* Where the party is right now, beside the Where tile's name. */
+.gx-actionbar__tile-note {
+  max-width: var(--layout-2xl);
+  margin-inline-start: 0.5ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--weight-regular);
+  color: var(--text-subtle);
+}
+
+/* ---- The line --------------------------------------------------------------- */
+/* position: relative makes the line — not the field inside it — the containing
+ * block of the list, so the list is as wide as the field and the Run button
+ * together. */
+.gx-actionbar__line {
+  position: relative;
+  flex: 1 1 0;
+  min-width: var(--content-xs);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.gx-actionbar__command {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.gx-actionbar__field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+/* The "/" that starts an action, drawn as the key that puts the caret here. */
+.gx-actionbar__prompt {
+  position: absolute;
+  inset-inline-start: var(--spacing-sm);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5em;
+  height: 1.5em;
+  border: 1px solid var(--border-rune);
+  border-radius: var(--radius-sm);
+  background: var(--rune-soft);
+  color: var(--rune);
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  font-weight: var(--weight-bold);
+  line-height: 1;
+  pointer-events: none;
+  transition: box-shadow var(--duration-base) var(--ease-standard),
+    border-color var(--duration-base) var(--ease-standard);
+}
+
+.gx-actionbar__field:focus-within .gx-actionbar__prompt {
+  border-color: var(--rune);
+  box-shadow: var(--glow-rune-soft);
+}
+
+/* The field is a .gx-input (the inset well, the control border, the border-
+ * plus-glow focus); here it only becomes a command line: monospace, as low as
+ * the small buttons beside it, with room for the key cap. Two classes, so
+ * these win over .gx-input whatever order the stylesheets load in. */
+.gx-input.gx-actionbar__input {
+  padding-block: var(--spacing-xs);
+  padding-inline-start: calc(2 * var(--spacing-sm) + 1.5em);
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+}
+
+.gx-actionbar__run {
+  flex: 0 0 auto;
+}
+
+/* ---- The list --------------------------------------------------------------- */
+/* On the .gx-select__content surface (overlay fill, border, shadow), opened in
+ * place under the line. While a session is live the bar is inside the sticky
+ * top of the screen, whose z-index Session.tsx raises for as long as this is
+ * open (session.css, data-popup-open) — otherwise the sticky voice strip, later
+ * in the document on the same layer, would paint over it. */
+/* .gx-select__content[role="listbox"] (a Radix Select's popup, portalled to
+ * <body> and lifted to the popover layer) matches this listbox too. In place,
+ * it belongs on the dropdown layer like the Combobox list — hence a selector
+ * that outweighs that one whatever order the two stylesheets load in. */
+.gx-actionbar__list.gx-select__content[role="listbox"] {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + var(--spacing-xs));
+  z-index: var(--z-dropdown);
+  max-width: none;
+  /* Eight rows, then it scrolls. */
+  max-height: calc(var(--layout-2xl) + var(--layout-xl));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: var(--shadow-md);
+  animation: gx-fade-in var(--duration-fast) var(--ease-standard);
+}
+
+.gx-actionbar__list[hidden] {
+  display: none;
+}
+
+.gx-actionbar__item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+/* cmdk marks the row the keyboard is on with data-selected (a Radix Select
+ * says data-highlighted): the same tint. */
+.gx-actionbar__item[data-selected="true"] {
+  background: color-mix(in srgb, var(--arcane) 18%, transparent);
+  color: var(--text-strong);
+}
+
+/* "Loading NPCs…", "No table action is called …": said in the list, not a row
+ * that can be chosen. */
+.gx-actionbar__state {
+  display: flex;
+  padding: var(--spacing-sm);
+  font-size: var(--body-sm);
+}
+
+/* ---- What the last run did -------------------------------------------------- */
+.gx-actionbar__status {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-md);
+  min-width: 0;
+  padding: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-actionbar__status-text {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-default);
+}
+
+.gx-actionbar__status-text:empty {
+  display: none;
+}
+
+.gx-actionbar__said {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  animation: gx-actionbar-status-in var(--duration-base) var(--ease-out);
+}
+
+.gx-actionbar__done-icon {
+  flex: 0 0 auto;
+  color: var(--status-success);
+}
+
+.gx-actionbar__roll {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  min-width: 0;
+}
+
+/* What was rolled, before what it showed: "2d6". */
+.gx-actionbar__roll-expr {
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-muted);
+}
+
+.gx-actionbar__alert {
+  flex: 1 1 100%;
+}
+
+/* "The session is running in another campaign." */
+.gx-actionbar__hint {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  margin: 0;
+  padding-inline: var(--spacing-xs);
+  font-size: var(--body-sm);
+  color: var(--text-muted);
+}
+
+.gx-actionbar__hint > svg {
+  flex: 0 0 auto;
+  color: var(--status-live);
+}
+
+/* ---- A tile's panel --------------------------------------------------------- */
+/* Two classes: the panel's own .gx-popover rule caps the width, and this must
+ * win over it whatever order the two stylesheets load in. */
+.gx-popover.gx-actionbar__popover {
+  width: min(var(--content-sm), calc(100vw - 2 * var(--spacing-md)));
+  max-width: none;
+}
+
+/* Why the action cannot run right now, and the way out. */
+.gx-actionbar__blocked {
+  display: grid;
+  justify-items: start;
+  gap: var(--spacing-sm);
+}
+
+.gx-actionbar__blocked-reason {
+  margin: 0;
+  color: var(--text-default);
+}
+
+/* ---- 900px and below: the line gets a row of its own ------------------------ */
+@media (max-width: 900px) {
+  .gx-actionbar__line {
+    flex-basis: 100%;
+  }
+}
+
+/* ---- A phone: one button, and a sheet --------------------------------------- */
+/* The one button is the bar: no card around a single control. */
+.gx-actionbar--compact {
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+
+/* In the sheet the bar is the sheet's content, not a card of its own; the list
+ * opens in the flow (an overlay would be cut off by the scrolling body) and a
+ * tile's form opens below the tiles. */
+.gx-actionbar--sheet {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-md);
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.gx-actionbar--sheet .gx-actionbar__line {
+  min-width: 0;
+  align-items: flex-start;
+}
+
+.gx-actionbar--sheet .gx-actionbar__list.gx-select__content[role="listbox"] {
+  position: static;
+  margin-top: var(--spacing-xs);
+  box-shadow: none;
+}
+
+.gx-actionbar--sheet .gx-actionbar__status {
+  padding-inline: 0;
+  border-top: 0;
+}
+
+.gx-actionbar__inline-form:empty {
+  display: none;
+}
+
+.gx-actionbar__inline-form {
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* The forms ask for a minimum width a narrow phone does not have. */
+.gx-actionbar__inline-form .gx-action-form {
+  min-width: 0;
+}
+
+/* ---- Motion ----------------------------------------------------------------- */
+/* Nothing waits for it, and the global reduced-motion rule (base.css) cuts it
+ * to an instant. */
+@keyframes gx-actionbar-status-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---- Touch and forced colours ------------------------------------------------ */
+@media (pointer: coarse) {
+  .gx-actionbar__item,
+  .gx-input.gx-actionbar__input {
+    min-height: var(--target-coarse);
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-actionbar,
+  .gx-actionbar__item {
+    border: 1px solid CanvasText;
+  }
+
+  .gx-actionbar__item[data-selected="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .gx-actionbar__item[data-selected="true"] * {
+    color: HighlightText;
+  }
+
+  .gx-actionbar__prompt {
+    border-color: CanvasText;
+  }
+}

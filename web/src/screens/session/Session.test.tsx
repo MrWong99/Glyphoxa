@@ -2857,3 +2857,14 @@ describe("Session voice-channel picker", () => {
     expect(vi.mocked(toast.error)).not.toHaveBeenCalledWith(expect.stringMatching(/default channel/i));
   });
 });
+
+describe("Session without Table Actions (ADR-0070)", () => {
+  it("renders no Action bar where there is no Table Action host", async () => {
+    // A Campaign Guest's shell mounts no host; neither does this test.
+    renderScreen();
+    expect(await screen.findByText("Idle")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Table actions" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Table action" })).toBeNull();
+    expect(document.querySelector(".gx-session__top")).not.toHaveAttribute("data-popup-open");
+  });
+});

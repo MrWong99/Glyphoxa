@@ -147,3 +147,38 @@ describe("Menu", () => {
     await waitFor(() => expect(trigger).toHaveFocus());
   });
 });
+
+describe("Menu onCloseAutoFocus", () => {
+  // An item that puts the caret into a text field (the Action bar's "More"
+  // starts `/mute ` on its line): the trigger must not take focus back.
+  it("lets the caller keep focus where the chosen item put it", async () => {
+    function Bar() {
+      const [line, setLine] = useState<HTMLInputElement | null>(null);
+      return (
+        <>
+          <input aria-label="Line" ref={setLine} />
+          <Menu
+            trigger={
+              <IconButton label="More" tooltip={false}>
+                <svg />
+              </IconButton>
+            }
+            onCloseAutoFocus={(event) => event.preventDefault()}
+          >
+            <MenuItem onSelect={() => line?.focus()}>Mute</MenuItem>
+          </Menu>
+        </>
+      );
+    }
+    render(<Bar />);
+    const trigger = screen.getByRole("button", { name: "More" });
+    act(() => trigger.focus());
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const item = await screen.findByRole("menuitem", { name: "Mute" });
+    await waitFor(() => expect(item).toHaveFocus());
+    fireEvent.keyDown(item, { key: "Enter" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Line" })).toHaveFocus());
+    expect(trigger).not.toHaveFocus();
+  });
+});

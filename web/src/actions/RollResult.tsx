@@ -36,7 +36,13 @@ export function RollResult({ entry }: { entry: RollEntry | undefined }) {
     <div className="gx-roll" data-crit={crit ?? undefined}>
       {entry && (
         // Keyed by the result, so a re-roll of the same dice plays the entrance again.
-        <div className="gx-roll__visual" aria-hidden="true" key={entry.at}>
+        <div
+          className="gx-roll__visual"
+          aria-hidden="true"
+          key={entry.at}
+          // How many tiles tumble in: the total waits for the last of them.
+          style={{ "--gx-roll-n": shown.length } as CSSProperties}
+        >
           <ul className="gx-roll__dice">
             {shown.map((value, i) => (
               <li

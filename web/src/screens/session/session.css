@@ -55,6 +55,16 @@
   background: var(--surface-base);
 }
 
+/* The Action bar's suggestion list opens in place, inside this sticky layer.
+ * At 900px and below the sticky voice strip comes later in the document on
+ * the SAME layer and would paint over the list, so for as long as the list is
+ * open (Session.tsx sets the attribute) the top is lifted to the layer of the
+ * panels that open in place. The bar's form popovers are portalled to <body>
+ * and need nothing. */
+.gx-session-screen[data-live] .gx-session__top[data-popup-open="true"] {
+  z-index: var(--z-dropdown);
+}
+
 /* Control card: the bar (status + clock on the left, Start/Stop on the right)
  * and, while idle, the pre-flight list under it. */
 .gx-session__control {
@@ -624,7 +634,11 @@
  * escape its clip, and stretch the PAGE to the transcript's full height. */
 .gx-transcript-pane {
   position: relative;
-  --gx-pane-chrome: 380px;
+  /* What stands above the pane: the topbar, the header, the control card and
+   * the tab strip (a literal), plus the Action bar under the control card,
+   * which is measured (Session.tsx) — it wraps, and grows by a row when it has
+   * a result to show. Without a bar the variable is unset. */
+  --gx-pane-chrome: calc(380px + var(--gx-session-actionbar-h, 0px));
   max-height: max(280px, calc(100dvh - var(--gx-pane-chrome)));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1262,7 +1276,7 @@
 
   /* The strip is on screen too, so the pane gets less of the viewport. */
   .gx-transcript-pane {
-    --gx-pane-chrome: 420px;
+    --gx-pane-chrome: calc(420px + var(--gx-session-actionbar-h, 0px));
   }
 
   .gx-preflight {

@@ -144,3 +144,34 @@ describe("Popover", () => {
     });
   });
 });
+
+describe("Popover onCloseAutoFocus", () => {
+  // A panel opened from somewhere other than its trigger (the Action bar opens
+  // a form from its typed line) sends focus back there instead.
+  it("lets the caller send focus somewhere else than the trigger as the panel closes", async () => {
+    function Panel() {
+      const origin = useRef<HTMLInputElement>(null);
+      return (
+        <>
+          <input aria-label="Line" ref={origin} />
+          <Popover
+            label="Filter entries"
+            trigger={<Button variant="secondary">Filter</Button>}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              origin.current?.focus();
+            }}
+          >
+            <input aria-label="Tag" />
+          </Popover>
+        </>
+      );
+    }
+    render(<Panel />);
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    const field = screen.getByRole("textbox", { name: "Tag" });
+    await waitFor(() => expect(field).toHaveFocus());
+    fireEvent.keyDown(field, { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Line" })).toHaveFocus());
+  });
+});
