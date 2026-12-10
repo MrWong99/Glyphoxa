@@ -338,12 +338,16 @@ describe("ScenesPanel with a live session", () => {
     mount(
       store({
         live: { sceneId: "" },
-        failSetScene: new ConnectError("not confirmed", Code.Unavailable, { "Glyphoxa-Error-Reason": "control_pending" }),
+        failSetScene: new ConnectError("not confirmed", Code.Unavailable, {
+          "Glyphoxa-Error-Reason": "control_pending",
+        }),
       }),
     );
     const pub = await card("The Pub");
     fireEvent.click(await within(pub).findByRole("button", { name: "Switch to this scene" }));
-    await waitFor(() => expect(errSpy).toHaveBeenCalledWith("The scene switch was not confirmed yet. It may still take effect."));
+    await waitFor(() =>
+      expect(errSpy).toHaveBeenCalledWith("The scene switch was not confirmed yet. It may still take effect."),
+    );
     errSpy.mockRestore();
   });
 });

@@ -37,7 +37,13 @@ import { Screen } from "./testScreen";
 
 const BUTLER = create(AgentSchema, { id: "butler-1", campaignId: "c1", role: "butler", name: "Butler" });
 const BART = create(AgentSchema, { id: "bart-1", campaignId: "c1", role: "character", name: "Bart", speakerColor: 1 });
-const GRETA = create(AgentSchema, { id: "greta-1", campaignId: "c1", role: "character", name: "Greta", speakerColor: 2 });
+const GRETA = create(AgentSchema, {
+  id: "greta-1",
+  campaignId: "c1",
+  role: "character",
+  name: "Greta",
+  speakerColor: 2,
+});
 const ROSTER = [BUTLER, BART, GRETA];
 
 const SCENES = [
@@ -157,7 +163,9 @@ describe("VoicePanel scenes (ADR-0072)", () => {
     const group = await screen.findByRole("group", { name: "Scene" });
     const options = within(group).getAllByRole("button");
     expect(options.map((b) => b.textContent)).toEqual(["Everyone", "The Pub", "The Shop"]);
-    await waitFor(() => expect(within(group).getByRole("button", { name: "The Shop" })).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() =>
+      expect(within(group).getByRole("button", { name: "The Shop" })).toHaveAttribute("aria-pressed", "true"),
+    );
     expect(within(group).getByRole("button", { name: "Everyone" })).toHaveAttribute("aria-pressed", "false");
   });
 
@@ -204,7 +212,9 @@ describe("VoicePanel scenes (ADR-0072)", () => {
       }),
     });
     const group = await screen.findByRole("group", { name: "Scene" });
-    await waitFor(() => expect(within(group).getByRole("button", { name: "The Shop" })).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() =>
+      expect(within(group).getByRole("button", { name: "The Shop" })).toHaveAttribute("aria-pressed", "true"),
+    );
     fireEvent.click(within(group).getByRole("button", { name: "The Pub" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     expect(String(vi.mocked(toast.error).mock.calls[0][0])).toMatch(/couldn't switch the scene/i);
@@ -216,13 +226,17 @@ describe("VoicePanel scenes (ADR-0072)", () => {
     const s = mount({ hold: new Promise<void>((r) => (release = r)) });
     const group = await screen.findByRole("group", { name: "Scene" });
     fireEvent.click(within(group).getByRole("button", { name: "The Pub" }));
-    await waitFor(() => expect(within(group).getByRole("button", { name: "The Pub" })).toHaveAttribute("aria-busy", "true"));
+    await waitFor(() =>
+      expect(within(group).getByRole("button", { name: "The Pub" })).toHaveAttribute("aria-busy", "true"),
+    );
     for (const b of within(group).getAllByRole("button")) expect(b).toHaveAttribute("aria-disabled", "true");
     // A second click while the first is out sends nothing.
     fireEvent.click(within(group).getByRole("button", { name: "The Shop" }));
     expect(s.switches).toEqual(["s-pub"]);
     await act(async () => release());
-    await waitFor(() => expect(within(group).getByRole("button", { name: "The Pub" })).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() =>
+      expect(within(group).getByRole("button", { name: "The Pub" })).toHaveAttribute("aria-pressed", "true"),
+    );
     expect(within(group).getByRole("button", { name: "The Pub" })).not.toHaveAttribute("aria-disabled");
   });
 
