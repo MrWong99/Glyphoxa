@@ -106,14 +106,15 @@ const WHAT: Record<ActionId, MessageKey> = {
 };
 
 // The refusals a Table Action has its own sentence for. Start and Stop share
-// theirs with the Session screen's buttons (REASON_KEYS).
-const REASONS: Readonly<Record<string, MessageKey>> = {
-  dice_out_of_range: "actions.errDiceRange",
-  butler_voiceless: "actions.errButlerVoiceless",
-  channel_not_linked: "actions.errChannelNotLinked",
-  discord_post_failed: "actions.errPostFailed",
-  discord_post_partial: "actions.errPostPartial",
-};
+// theirs with the Session screen's buttons (REASON_KEYS). A Map, so a reason
+// that happens to name an Object.prototype member is not taken for a known one.
+const REASONS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
+  ["dice_out_of_range", "actions.errDiceRange"],
+  ["butler_voiceless", "actions.errButlerVoiceless"],
+  ["channel_not_linked", "actions.errChannelNotLinked"],
+  ["discord_post_failed", "actions.errPostFailed"],
+  ["discord_post_partial", "actions.errPostPartial"],
+]);
 
 /** The actions whose call names one NPC or Character that may be gone by now. */
 const TARGETED: ReadonlySet<ActionId> = new Set<ActionId>(["say", "direct", "mute", "standin"]);
@@ -143,7 +144,7 @@ export function errorOutcome(
   if (reason === "control_pending") return unconfirmed;
   if (reason === "agent_voiceless") return refused(t("actions.errVoiceless", { name }));
   if (reason === "dice_invalid") return refused(t("actions.errDiceInvalid", { expr: name }));
-  const own = REASONS[reason];
+  const own = REASONS.get(reason);
   if (own) return refused(t(own));
   const shared = REASON_KEYS.get(reason);
   if (shared) return refused(t(shared));

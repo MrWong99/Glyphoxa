@@ -28,6 +28,71 @@ describe("errorOutcome", () => {
     });
   });
 
+  // Every reason the six Table Action procedures attach to a refusal
+  // (internal/rpc/session_actions.go, the constants in allowance_error.go),
+  // with the code it travels on, the action that receives it and the sentence
+  // it must become. The reason is the contract between the two sides: a row
+  // missing here is a refusal the GM would read in the server's English.
+  const SERVER_REFUSALS = [
+    ["RollDice", Code.InvalidArgument, "dice_invalid", "roll", "2x6", "refused", "actions.errDiceInvalid"],
+    ["RollDice", Code.InvalidArgument, "dice_out_of_range", "roll", "500d6", "refused", "actions.errDiceRange"],
+    ["Say", Code.FailedPrecondition, "no_active_session", "say", "Bart", "refused", "session.errNoActiveSession"],
+    ["Say", Code.FailedPrecondition, "agent_voiceless", "say", "Bart", "refused", "actions.errVoiceless"],
+    ["Say", Code.Unavailable, "control_pending", "say", "Bart", "unconfirmed", "actions.unconfirmed"],
+    ["Direct", Code.FailedPrecondition, "no_active_session", "direct", "Bart", "refused", "session.errNoActiveSession"],
+    ["Direct", Code.Unavailable, "control_pending", "direct", "Bart", "unconfirmed", "actions.unconfirmed"],
+    [
+      "SetPartyMarker",
+      Code.FailedPrecondition,
+      "no_active_session",
+      "where",
+      "",
+      "refused",
+      "session.errNoActiveSession",
+    ],
+    ["SpeakRecap", Code.FailedPrecondition, "no_active_session", "recap", "", "refused", "session.errNoActiveSession"],
+    ["SpeakRecap", Code.FailedPrecondition, "butler_voiceless", "recap", "", "refused", "actions.errButlerVoiceless"],
+    ["SpeakRecap", Code.Unavailable, "control_pending", "recap", "", "unconfirmed", "actions.unconfirmed"],
+    ["PostRecap", Code.InvalidArgument, "channel_not_linked", "recap", "", "refused", "actions.errChannelNotLinked"],
+    ["PostRecap", Code.FailedPrecondition, "bot_token_missing", "recap", "", "refused", "session.errBotTokenMissing"],
+    [
+      "PostRecap",
+      Code.FailedPrecondition,
+      "discord_not_configured",
+      "recap",
+      "",
+      "refused",
+      "session.errDiscordNotConfigured",
+    ],
+    ["PostRecap", Code.Unavailable, "discord_post_failed", "recap", "", "refused", "actions.errPostFailed"],
+    ["PostRecap", Code.Unavailable, "discord_post_partial", "recap", "", "refused", "actions.errPostPartial"],
+  ] as const;
+
+  it("translates every reason the Table Action procedures mark, in both languages", () => {
+    for (const [rpc, code, r, action, name, kind, key] of SERVER_REFUSALS) {
+      const params = { name, expr: name };
+      const label = `${rpc} ${r}`;
+      const inEnglish = errorOutcome(reason(r, code), action, name, tEn);
+      expect(inEnglish, label).toEqual({ kind, message: tEn(key, params) });
+      const inGerman = errorOutcome(reason(r, code), action, name, tDe);
+      expect(inGerman, label).toEqual({ kind, message: tDe(key, params) });
+      expect(tDe(key, params), label).not.toBe(tEn(key, params));
+      expect(JSON.stringify([inEnglish, inGerman]), label).not.toContain("SERVER ENGLISH");
+    }
+  });
+
+  it("keeps the server's message for a reason it does not know", () => {
+    expect(errorOutcome(reason("something_new"), "where", "", tEn)).toEqual({
+      kind: "refused",
+      message: "Couldn't move the party: SERVER ENGLISH",
+    });
+    // A reason that happens to name an Object.prototype member is still unknown.
+    expect(errorOutcome(reason("constructor"), "where", "", tEn)).toEqual({
+      kind: "refused",
+      message: "Couldn't move the party: SERVER ENGLISH",
+    });
+  });
+
   it("shares the Session screen's sentences for a refused Start or Stop", () => {
     expect(errorOutcome(reason("bot_token_missing"), "start", "", tEn).kind).toBe("refused");
     expect(errorOutcome(reason("bot_token_missing"), "start", "", tEn)).not.toHaveProperty(
