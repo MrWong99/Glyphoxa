@@ -30,6 +30,14 @@ func (d *DeploymentSharer) SetPostTextSeamForTest(
 	d.postTextFn = post
 }
 
+// SetMemberSeamForTest overrides the guild-member REST seam so a test decides
+// whether PostText's caller is in the linked guild without dialing Discord.
+func (d *DeploymentSharer) SetMemberSeamForTest(
+	member func(ctx context.Context, token, guildID, userID string, log *slog.Logger) error,
+) {
+	d.memberFn = member
+}
+
 // SetVoiceListSeamForTest overrides the voice-channel REST seam so a test
 // drives ListVoiceChannels against a fake instead of the live Discord API.
 func (d *DeploymentSharer) SetVoiceListSeamForTest(

@@ -3108,14 +3108,19 @@ service SessionService {
   // server: the public delivery of `/glyphoxa recap` (ADR-0010 amendment,
   // ADR-0070). The channel must be one ListShareChannels offers; it is
   // remembered per Campaign like a Highlight share. A long Recap is split into
-  // several messages, and no message pings anyone. It needs no Voice Session.
+  // several messages, and no message pings anyone or shows a link preview. It
+  // needs no Voice Session. The text is the caller's and is posted under the
+  // Bot's name, so the caller's Discord account must be a member of the linked
+  // server at the time of the call.
   // It fails with CodeInvalidArgument when text is blank or the channel is not
-  // in the linked server (channel_not_linked), CodeFailedPrecondition when no
-  // Bot token is saved (bot_token_missing) or no server is linked
-  // (discord_not_configured), CodeUnavailable when Discord refused
-  // (discord_post_failed; discord_post_partial when some messages were already
-  // posted), and CodeUnimplemented when sharing is not enabled on this server.
-  // State-changing.
+  // in the linked server (channel_not_linked), CodePermissionDenied when the
+  // caller's Discord account is not a member of the linked server, or the
+  // caller has none (not_guild_member), CodeFailedPrecondition when no Bot
+  // token is saved (bot_token_missing) or no server is linked
+  // (discord_not_configured), CodeUnavailable when Discord refused or could not
+  // be reached (discord_post_failed; discord_post_partial when some messages
+  // were already posted), and CodeUnimplemented when sharing is not enabled on
+  // this server. State-changing.
   rpc PostRecap(PostRecapRequest) returns (PostRecapResponse);
   // SearchTranscriptLines returns the operator's Active Campaign transcript Lines
   // whose text matches the query, ranked by relevance (#120, ADR-0011 amendment).

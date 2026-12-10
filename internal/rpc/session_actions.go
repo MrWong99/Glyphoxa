@@ -63,11 +63,13 @@ type PartyMarkerStore interface {
 	GetPin(ctx context.Context, campaignID, id uuid.UUID) (storage.MapPin, error)
 }
 
-// RecapPoster posts Recap text to a text channel of the linked guild;
-// *DeploymentSharer satisfies it. posted is the number of messages that
-// reached the channel, also when err is non-nil.
+// RecapPoster posts Recap text to a text channel of the linked guild on behalf
+// of the Discord user discordUserID, who must be a member of that guild at the
+// time of the call ([ErrNotGuildMember] otherwise); *DeploymentSharer satisfies
+// it. posted is the number of messages that reached the channel, also when err
+// is non-nil.
 type RecapPoster interface {
-	PostText(ctx context.Context, channelID, text string) (posted int, err error)
+	PostText(ctx context.Context, discordUserID, channelID, text string) (posted int, err error)
 }
 
 // compile-time proofs the production types satisfy the Table Action seams.
@@ -485,11 +487,22 @@ func (s *SessionServer) SpeakRecap(
 // Voice Session. The poster re-validates the channel against the linked server
 // and splits a long Recap into several messages; the answer says how many.
 //
+// TRUST BOUNDARY (ADR-0070 decision 3): a Recap is never persisted, so the
+// text is whatever the caller sends, and it is posted under the Bot's name
+// with no attribution. The only thing between a web caller and the linked
+// server is the guild link, which is proven once, at save time (ADR-0058).
+// So the caller's Discord account must be a member of the linked server on
+// every call: a GM who left it, or was removed, is refused with
+// CodePermissionDenied and the reason not_guild_member, as is a caller with no
+// Discord account to check (the GLYPHOXA_DEV_MODE operator, ADR-0041; no dev
+// bypass, the ADR-0058 posture). The post pings nobody and unfurls no link.
+//
 // A post that fails after its first message is CodeUnavailable with the reason
 // discord_post_partial, whatever stopped it: part of the Recap is in the
-// channel, which the GM has to know before posting again. A post Discord
-// refused outright is CodeUnavailable with discord_post_failed. On success the
-// channel is remembered for the Campaign, like a Highlight share.
+// channel, which the GM has to know before posting again. A post that Discord
+// refused outright, or that could not reach Discord at all, is CodeUnavailable
+// with discord_post_failed. On success the channel is remembered for the
+// Campaign, like a Highlight share.
 func (s *SessionServer) PostRecap(
 	ctx context.Context,
 	req *connect.Request[managementv1.PostRecapRequest],
@@ -509,7 +522,14 @@ func (s *SessionServer) PostRecap(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("a text channel is required"))
 	}
 
-	posted, err := s.recapPoster.PostText(ctx, channelID, text)
+	// Without a Discord id there is nobody to check against the linked server:
+	// refuse here, so no id-shaped junk is ever put into a Discord URL.
+	discordUserID := callerSnowflake(ctx)
+	if !isSnowflake(discordUserID) {
+		return nil, errNotGuildMember()
+	}
+
+	posted, err := s.recapPoster.PostText(ctx, discordUserID, channelID, text)
 	if err != nil {
 		return nil, s.postRecapErr(posted, err)
 	}
@@ -529,6 +549,13 @@ func (s *SessionServer) PostRecap(
 	}), nil
 }
 
+// errNotGuildMember is PostRecap's refusal of a caller who is not a member of
+// the linked Discord server now, or has no Discord account to check.
+func errNotGuildMember() error {
+	return reasonErr(connect.CodePermissionDenied, reasonNotGuildMember,
+		"your Discord account must be a member of the linked Discord server to post there")
+}
+
 // postRecapErr maps a failed Recap post. posted is how many messages reached
 // the channel before err.
 func (s *SessionServer) postRecapErr(posted int, err error) error {
@@ -540,12 +567,27 @@ func (s *SessionServer) postRecapErr(posted int, err error) error {
 	case errors.Is(err, ErrChannelNotLinked):
 		return reasonErr(connect.CodeInvalidArgument, reasonChannelNotLinked,
 			"that text channel is not in the linked Discord server")
+	case errors.Is(err, ErrNotGuildMember):
+		return errNotGuildMember()
 	}
-	// discordError logs the cause (a status, never the text) and tells a Discord
-	// refusal from a fault on this side.
-	ce := s.discordError("PostRecap", err)
+	// Each branch logs the cause: a status or a transport error, never the text.
+	// Discord not answering is Discord's outage, a warning; discordError tells a
+	// Discord refusal from a fault on this side.
+	unreachable := errors.Is(err, ErrDiscordUnreachable)
+	var ce *connect.Error
+	if unreachable {
+		s.log.Warn("PostRecap: Discord could not be reached", "err", err, "posted", posted)
+	} else {
+		ce = s.discordError("PostRecap", err)
+	}
 	if posted > 0 {
 		return reasonErr(connect.CodeUnavailable, reasonDiscordPostPartial, "only part of the recap was posted")
+	}
+	if unreachable {
+		// A request that timed out may still have been delivered, so this does
+		// not claim that nothing was posted.
+		return reasonErr(connect.CodeUnavailable, reasonDiscordPostFailed,
+			"Discord could not be reached; check the channel before posting again")
 	}
 	if ce.Code() == connect.CodeUnavailable {
 		ce.Meta().Set(errorReasonHeader, reasonDiscordPostFailed)

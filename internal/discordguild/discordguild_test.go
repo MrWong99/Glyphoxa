@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/MrWong99/Glyphoxa/internal/discordguild"
+	"github.com/MrWong99/Glyphoxa/internal/discordrest"
 )
 
 // fakeGuildAPI is a scripted Discord REST fake for the two CheckAdmin reads:
@@ -261,5 +262,73 @@ func TestCheckAdminGuild_ReturnsName(t *testing.T) {
 	name, err = discordguild.CheckAdminGuildAt(context.Background(), "tok", testGuildID, member, srv.URL, nil)
 	if !errors.Is(err, discordguild.ErrNoPermission) || name != "" {
 		t.Fatalf("no permission = (%q, %v), want (\"\", ErrNoPermission)", name, err)
+	}
+}
+
+// TestCheckMember: the member read alone decides. 200 is a current member;
+// 404 is a user who is not (or no longer) in the guild; 403 is a Bot that
+// cannot read the guild; any other status is carried as data, never as one of
+// the sentinels. The guild itself is never read: membership needs no role
+// table.
+func TestCheckMember(t *testing.T) {
+	t.Parallel()
+	for status, want := range map[int]error{
+		http.StatusOK:        nil,
+		http.StatusNotFound:  discordguild.ErrUserNotInGuild,
+		http.StatusForbidden: discordguild.ErrBotNotInGuild,
+	} {
+		fake := &fakeGuildAPI{guildStatus: http.StatusOK, memberStatus: status, member: map[string]any{"roles": []string{}}}
+		srv := fake.server(t, testGuildID, testUserID)
+		err := discordguild.CheckMemberAt(context.Background(), "tok", testGuildID, testUserID, srv.URL, nil)
+		if !errors.Is(err, want) {
+			t.Errorf("member read %d: err = %v, want %v", status, err, want)
+		}
+		if fake.memberCalls.Load() != 1 || fake.guildCalls.Load() != 0 {
+			t.Errorf("member read %d: %d member and %d guild reads, want 1 and 0",
+				status, fake.memberCalls.Load(), fake.guildCalls.Load())
+		}
+	}
+
+	fake := &fakeGuildAPI{memberStatus: http.StatusTooManyRequests}
+	srv := fake.server(t, testGuildID, testUserID)
+	err := discordguild.CheckMemberAt(context.Background(), "tok", testGuildID, testUserID, srv.URL, nil)
+	var se *discordrest.StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusTooManyRequests {
+		t.Fatalf("member read 429: err = %v, want a *discordrest.StatusError carrying 429", err)
+	}
+	if errors.Is(err, discordguild.ErrUserNotInGuild) || errors.Is(err, discordguild.ErrBotNotInGuild) {
+		t.Errorf("member read 429: err = %v matches a sentinel", err)
+	}
+}
+
+// TestCheckMember_RefusesWithoutDialing: no token is an error, and a user id
+// that is not a Discord id is "not a member", both with zero requests. The
+// user id guard is load-bearing: an empty id would turn the path into the
+// guild's member LIST, whose 200 must never read as membership.
+func TestCheckMember_RefusesWithoutDialing(t *testing.T) {
+	t.Parallel()
+	var dialed atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dialed.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(srv.Close)
+
+	if err := discordguild.CheckMemberAt(context.Background(), "", testGuildID, testUserID, srv.URL, nil); err == nil ||
+		errors.Is(err, discordguild.ErrUserNotInGuild) {
+		t.Errorf("empty token: err = %v, want a plain error", err)
+	}
+	for _, userID := range []string{"", "dev-operator", "../" + testUserID, "12 34", "123456789012345678901"} {
+		err := discordguild.CheckMemberAt(context.Background(), "tok", testGuildID, userID, srv.URL, nil)
+		if !errors.Is(err, discordguild.ErrUserNotInGuild) {
+			t.Errorf("user id %q: err = %v, want ErrUserNotInGuild", userID, err)
+		}
+	}
+	if err := discordguild.CheckMemberAt(context.Background(), "tok", "", testUserID, srv.URL, nil); err == nil {
+		t.Error("empty guild id: no error")
+	}
+	if got := dialed.Load(); got != 0 {
+		t.Errorf("refused checks dialed %d times, want 0", got)
 	}
 }

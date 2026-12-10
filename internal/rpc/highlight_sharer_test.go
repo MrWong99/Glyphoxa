@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -11,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/discordguild"
+	"github.com/MrWong99/Glyphoxa/internal/discordrest"
 	"github.com/MrWong99/Glyphoxa/internal/discordshare"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -256,7 +259,14 @@ type textSharer struct {
 	parts     []string
 	failAt    int
 	failWith  error
+	// memberErr is what the guild-member check answers (nil = the caller is a
+	// member); memberAsked records each check as "token guild user".
+	memberErr   error
+	memberAsked []string
 }
+
+// textCaller is the Discord id of the GM posting in the PostText tests.
+const textCaller = "555000000000000000"
 
 func newTextSharer(t *testing.T) *textSharer {
 	t.Helper()
@@ -277,6 +287,10 @@ func newTextSharer(t *testing.T) *textSharer {
 			return nil
 		},
 	)
+	ts.SetMemberSeamForTest(func(_ context.Context, token, guildID, userID string, _ *slog.Logger) error {
+		ts.memberAsked = append(ts.memberAsked, token+" "+guildID+" "+userID)
+		return ts.memberErr
+	})
 	ts.SetPostTextSeamForTest(func(_ context.Context, token, channelID, content string, _ *slog.Logger) error {
 		if ts.failAt > 0 && len(ts.parts)+1 == ts.failAt {
 			return ts.failWith
@@ -295,7 +309,7 @@ func newTextSharer(t *testing.T) *textSharer {
 func TestDeploymentSharer_PostText_PostsOneMessage(t *testing.T) {
 	ts := newTextSharer(t)
 	const recap = "Last time, the party met Bart at the docks."
-	posted, err := ts.PostText(shareCtx(), "2", recap)
+	posted, err := ts.PostText(shareCtx(), textCaller, "2", recap)
 	if err != nil {
 		t.Fatalf("PostText: %v", err)
 	}
@@ -308,6 +322,109 @@ func TestDeploymentSharer_PostText_PostsOneMessage(t *testing.T) {
 	if ts.listed != 1 {
 		t.Errorf("the linked guild's channels were listed %d times, want once (the destination check)", ts.listed)
 	}
+	if want := []string{"central-env-token guild-42 " + textCaller}; !slices.Equal(ts.memberAsked, want) {
+		t.Errorf("member checks = %q, want one, of the caller against the linked guild with the resolved token: %q", ts.memberAsked, want)
+	}
+}
+
+// TestDeploymentSharer_PostText_RefusesNonMember pins the liveness check
+// (ADR-0070, the ADR-0058 TOCTOU): the guild link is proven once, at save
+// time, so a caller who has since left or been removed from the linked server
+// is refused on every post, before anything reaches a channel. The refusal
+// comes before the destination check, so it tells a non-member nothing about
+// which channels exist. A caller with no Discord id is refused without asking
+// Discord.
+func TestDeploymentSharer_PostText_RefusesNonMember(t *testing.T) {
+	for _, channelID := range []string{"1", "9999"} {
+		ts := newTextSharer(t)
+		ts.memberErr = discordguild.ErrUserNotInGuild
+		posted, err := ts.PostText(shareCtx(), textCaller, channelID, "Last time.")
+		if !errors.Is(err, rpc.ErrNotGuildMember) {
+			t.Fatalf("channel %s: PostText err = %v, want ErrNotGuildMember", channelID, err)
+		}
+		if posted != 0 || len(ts.parts) != 0 {
+			t.Fatalf("channel %s: posted %d (seam saw %d) for a caller who is not in the linked guild", channelID, posted, len(ts.parts))
+		}
+	}
+
+	ts := newTextSharer(t)
+	posted, err := ts.PostText(shareCtx(), "", "1", "Last time.")
+	if !errors.Is(err, rpc.ErrNotGuildMember) || posted != 0 || len(ts.parts) != 0 {
+		t.Fatalf("no Discord id: posted %d (seam saw %d), err = %v, want ErrNotGuildMember and no post", posted, len(ts.parts), err)
+	}
+	if len(ts.memberAsked) != 0 {
+		t.Errorf("no Discord id: Discord was asked about %q", ts.memberAsked)
+	}
+}
+
+// TestDeploymentSharer_PostText_MemberCheckFailures: a member check that could
+// not decide never lets the post through, and each failure keeps the meaning
+// the RPC maps: the Bot losing the guild is ErrNoAccess, a status Discord
+// answered is an *APIError carrying it, and no answer at all is
+// ErrDiscordUnreachable.
+func TestDeploymentSharer_PostText_MemberCheckFailures(t *testing.T) {
+	transport := errors.New("dial tcp: i/o timeout")
+	cases := map[string]struct {
+		memberErr error
+		check     func(error) bool
+	}{
+		"the Bot lost the guild": {discordguild.ErrBotNotInGuild, func(err error) bool { return errors.Is(err, discordshare.ErrNoAccess) }},
+		"Discord answered 429": {&discordrest.StatusError{Op: "discordguild: GET /guilds/members", Status: 429}, func(err error) bool {
+			var apiErr *discordshare.APIError
+			return errors.As(err, &apiErr) && apiErr.Status == 429
+		}},
+		"no answer": {transport, func(err error) bool {
+			return errors.Is(err, rpc.ErrDiscordUnreachable) && errors.Is(err, transport)
+		}},
+	}
+	for name, tc := range cases {
+		ts := newTextSharer(t)
+		ts.memberErr = tc.memberErr
+		posted, err := ts.PostText(shareCtx(), textCaller, "1", "Last time.")
+		if err == nil || !tc.check(err) {
+			t.Errorf("%s: PostText err = %v, not the expected kind", name, err)
+		}
+		if errors.Is(err, rpc.ErrNotGuildMember) {
+			t.Errorf("%s: an undecided check was reported as a non-member: %v", name, err)
+		}
+		if posted != 0 || len(ts.parts) != 0 {
+			t.Errorf("%s: posted %d (seam saw %d) without a passed member check", name, posted, len(ts.parts))
+		}
+	}
+}
+
+// TestDeploymentSharer_PostText_MarksDiscordTransportFailures: a channel list
+// or a post that got no answer from Discord (DNS, a reset, the client timeout)
+// is ErrDiscordUnreachable, so the RPC answers "Discord could not be reached"
+// instead of an internal error. An answer Discord did give is left as it is.
+func TestDeploymentSharer_PostText_MarksDiscordTransportFailures(t *testing.T) {
+	transport := errors.New("connection reset by peer")
+
+	ts := newTextSharer(t)
+	ts.SetShareSeamsForTest(
+		func(context.Context, string, string, *slog.Logger) ([]discordshare.Channel, error) {
+			return nil, transport
+		},
+		func(context.Context, string, string, string, string, string, []byte, *slog.Logger) error { return nil },
+	)
+	if posted, err := ts.PostText(shareCtx(), textCaller, "1", "Last time."); posted != 0 ||
+		!errors.Is(err, rpc.ErrDiscordUnreachable) || !errors.Is(err, transport) {
+		t.Errorf("list got no answer: posted %d, err = %v, want ErrDiscordUnreachable wrapping the cause", posted, err)
+	}
+
+	ts = newTextSharer(t)
+	ts.failAt, ts.failWith = 2, transport
+	if posted, err := ts.PostText(shareCtx(), textCaller, "1", strings.Repeat("x", 5000)); posted != 1 ||
+		!errors.Is(err, rpc.ErrDiscordUnreachable) || !errors.Is(err, transport) {
+		t.Errorf("second post got no answer: posted %d, err = %v, want 1 and ErrDiscordUnreachable wrapping the cause", posted, err)
+	}
+
+	ts = newTextSharer(t)
+	refused := &discordshare.APIError{Op: "post message", Status: 403}
+	ts.failAt, ts.failWith = 1, refused
+	if _, err := ts.PostText(shareCtx(), textCaller, "1", "Last time."); !errors.Is(err, refused) || errors.Is(err, rpc.ErrDiscordUnreachable) {
+		t.Errorf("Discord refused: err = %v, want the *APIError unmarked", err)
+	}
 }
 
 // TestDeploymentSharer_PostText_SplitsAt2000Runes: a long Recap becomes several
@@ -317,7 +434,7 @@ func TestDeploymentSharer_PostText_SplitsAt2000Runes(t *testing.T) {
 	ts := newTextSharer(t)
 	// 5000 runes with no break at all: the hard cut, 2000 + 2000 + 1000.
 	unbroken := strings.Repeat("ä", 5000)
-	posted, err := ts.PostText(shareCtx(), "1", unbroken)
+	posted, err := ts.PostText(shareCtx(), textCaller, "1", unbroken)
 	if err != nil {
 		t.Fatalf("PostText: %v", err)
 	}
@@ -337,7 +454,7 @@ func TestDeploymentSharer_PostText_SplitsAt2000Runes(t *testing.T) {
 	ts = newTextSharer(t)
 	paragraph := strings.TrimSpace(strings.Repeat("Die Gruppe zog weiter über das Moor. ", 40))
 	prose := strings.Join([]string{paragraph, paragraph, paragraph}, "\n")
-	posted, err = ts.PostText(shareCtx(), "1", prose)
+	posted, err = ts.PostText(shareCtx(), textCaller, "1", prose)
 	if err != nil {
 		t.Fatalf("PostText: %v", err)
 	}
@@ -366,7 +483,7 @@ func TestDeploymentSharer_PostText_StopsAtTheFirstFailure(t *testing.T) {
 	for failAt, wantPosted := range map[int]int{1: 0, 2: 1, 4: 3} {
 		ts := newTextSharer(t)
 		ts.failAt, ts.failWith = failAt, refused
-		posted, err := ts.PostText(shareCtx(), "1", long)
+		posted, err := ts.PostText(shareCtx(), textCaller, "1", long)
 		if !errors.Is(err, refused) {
 			t.Fatalf("fail at %d: err = %v, want Discord's refusal", failAt, err)
 		}
@@ -382,7 +499,7 @@ func TestDeploymentSharer_PostText_StopsAtTheFirstFailure(t *testing.T) {
 // linked guild is refused before anything is posted.
 func TestDeploymentSharer_PostText_RefusesForeignChannel(t *testing.T) {
 	ts := newTextSharer(t)
-	posted, err := ts.PostText(shareCtx(), "9999", "Last time.")
+	posted, err := ts.PostText(shareCtx(), textCaller, "9999", "Last time.")
 	if !errors.Is(err, rpc.ErrChannelNotLinked) {
 		t.Fatalf("PostText err = %v, want ErrChannelNotLinked", err)
 	}
@@ -396,13 +513,13 @@ func TestDeploymentSharer_PostText_RefusesForeignChannel(t *testing.T) {
 // as is. Nothing is posted in any of them.
 func TestDeploymentSharer_PostText_Preconditions(t *testing.T) {
 	noToken := rpc.NewDeploymentSharer(fakeDeploymentReader{err: storage.ErrNotFound}, testCipher(t), slog.Default())
-	if posted, err := noToken.PostText(shareCtx(), "1", "Last time."); !errors.Is(err, rpc.ErrNoDiscordToken) || posted != 0 {
+	if posted, err := noToken.PostText(shareCtx(), textCaller, "1", "Last time."); !errors.Is(err, rpc.ErrNoDiscordToken) || posted != 0 {
 		t.Errorf("no token: posted %d, err = %v, want ErrNoDiscordToken", posted, err)
 	}
 
 	noGuild := rpc.NewDeploymentSharer(fakeDeploymentReader{dep: storage.DeploymentConfig{}}, testCipher(t), slog.Default())
 	noGuild.SetEnvBotToken("central-env-token")
-	if posted, err := noGuild.PostText(shareCtx(), "1", "Last time."); !errors.Is(err, rpc.ErrNoGuildLinked) || posted != 0 {
+	if posted, err := noGuild.PostText(shareCtx(), textCaller, "1", "Last time."); !errors.Is(err, rpc.ErrNoGuildLinked) || posted != 0 {
 		t.Errorf("no guild: posted %d, err = %v, want ErrNoGuildLinked", posted, err)
 	}
 
@@ -413,7 +530,7 @@ func TestDeploymentSharer_PostText_Preconditions(t *testing.T) {
 		},
 		func(context.Context, string, string, string, string, string, []byte, *slog.Logger) error { return nil },
 	)
-	if posted, err := ts.PostText(shareCtx(), "1", "Last time."); !errors.Is(err, discordshare.ErrNoAccess) || posted != 0 || len(ts.parts) != 0 {
+	if posted, err := ts.PostText(shareCtx(), textCaller, "1", "Last time."); !errors.Is(err, discordshare.ErrNoAccess) || posted != 0 || len(ts.parts) != 0 {
 		t.Errorf("list refused: posted %d (seam saw %d), err = %v, want ErrNoAccess and no post", posted, len(ts.parts), err)
 	}
 }

@@ -14,3 +14,6 @@ func CheckAdminAt(ctx context.Context, token, guildID, userID, baseURL string, l
 
 // CheckAdminGuildAt is CheckAdminAt returning the guild name as well.
 var CheckAdminGuildAt = checkAdmin
+
+// CheckMemberAt is CheckMember with the base-URL seam.
+var CheckMemberAt = checkMember

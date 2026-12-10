@@ -87,6 +87,10 @@ const (
 	reasonChannelNotLinked   = "channel_not_linked"
 	reasonDiscordPostFailed  = "discord_post_failed"
 	reasonDiscordPostPartial = "discord_post_partial"
+	// reasonNotGuildMember refuses a Recap post by a caller whose Discord
+	// account is not a member of the linked server right now (or who has no
+	// Discord account to check). It is CodePermissionDenied.
+	reasonNotGuildMember = "not_guild_member"
 
 	// reasonCampaignArchived refuses a request whose explicit Campaign Scope
 	// names an archived Campaign (#692, active_campaign.go). The web matches

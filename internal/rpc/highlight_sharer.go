@@ -3,13 +3,16 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/discordguild"
 	"github.com/MrWong99/Glyphoxa/internal/discordmsg"
+	"github.com/MrWong99/Glyphoxa/internal/discordrest"
 	"github.com/MrWong99/Glyphoxa/internal/discordshare"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
@@ -31,13 +34,14 @@ type DeploymentSharer struct {
 	// central Bot-token mode); wired via SetEnvBotToken. Empty = no fallback.
 	envToken string
 
-	// listFn / listVoiceFn / postFn / postTextFn are seams so tests point the
-	// Discord calls at a fake server; they default to the live discordshare
-	// functions.
+	// listFn / listVoiceFn / postFn / postTextFn / memberFn are seams so tests
+	// point the Discord calls at a fake server; they default to the live
+	// discordshare functions and discordguild.CheckMember.
 	listFn      func(ctx context.Context, token, guildID string, log *slog.Logger) ([]discordshare.Channel, error)
 	listVoiceFn func(ctx context.Context, token, guildID string, log *slog.Logger) ([]discordshare.Channel, error)
 	postFn      func(ctx context.Context, token, channelID, caption, filename, contentType string, data []byte, log *slog.Logger) error
 	postTextFn  func(ctx context.Context, token, channelID, content string, log *slog.Logger) error
+	memberFn    func(ctx context.Context, token, guildID, userID string, log *slog.Logger) error
 }
 
 // deploymentReader is the narrow store surface DeploymentSharer needs; *storage.Store
@@ -61,6 +65,7 @@ func NewDeploymentSharer(deps deploymentReader, cipher *crypto.Cipher, log *slog
 		listVoiceFn: discordshare.ListVoiceChannels,
 		postFn:      discordshare.PostFile,
 		postTextFn:  discordshare.PostMessage,
+		memberFn:    discordguild.CheckMember,
 	}
 }
 
@@ -166,13 +171,31 @@ func (d *DeploymentSharer) PostClip(ctx context.Context, channelID, caption, fil
 // messages were posted; on a failure that count says how much of the text is
 // already in the channel, and nothing further is sent.
 //
-// The destination is re-validated against the linked guild exactly as
-// [DeploymentSharer.PostClip] does, for the same reason: on a central-token
-// deployment (ADR-0057) the one Bot can write in every Tenant's server, so a
-// channel id that is not one of THIS Tenant's text channels is
-// [ErrChannelNotLinked], and a Tenant that never linked a server is
-// [ErrNoGuildLinked]. The text is never logged.
-func (d *DeploymentSharer) PostText(ctx context.Context, channelID, text string) (posted int, err error) {
+// Two checks run on every call, before anything is posted:
+//
+//   - The caller. discordUserID must be a member of the linked guild right now
+//     ([ErrNotGuildMember] otherwise). The guild link itself is proven once, at
+//     save time (ADR-0058), and the text is the caller's, so without this a
+//     saver who was since removed from the server could still have the Bot
+//     write there. Membership is the bar, not Manage Server: every GM of the
+//     Tenant may post a Recap, as with `/glyphoxa recap` on Discord. This is
+//     one REST call per post, not the standing re-verification ADR-0058
+//     rejected.
+//   - The destination, exactly as [DeploymentSharer.PostClip] checks it and for
+//     the same reason: on a central-token deployment (ADR-0057) the one Bot can
+//     write in every Tenant's server, so a channel id that is not one of THIS
+//     Tenant's text channels is [ErrChannelNotLinked], and a Tenant that never
+//     linked a server is [ErrNoGuildLinked].
+//
+// The channels are listed first, which establishes that the Bot can read the
+// guild (so a 404 on the member read means the caller, not the Bot), and the
+// caller is checked before the channel id is, so a non-member learns nothing
+// about which channels exist. The Bot's own permission in the channel is left
+// to Discord: a channel it may not write in refuses the post.
+//
+// A Discord call that got no answer is wrapped in [ErrDiscordUnreachable]. The
+// text is never logged.
+func (d *DeploymentSharer) PostText(ctx context.Context, discordUserID, channelID, text string) (posted int, err error) {
 	token, guildID, err := d.resolve(ctx)
 	if err != nil {
 		return 0, err
@@ -182,6 +205,9 @@ func (d *DeploymentSharer) PostText(ctx context.Context, channelID, text string)
 	}
 	channels, err := d.listFn(ctx, token, guildID, d.log)
 	if err != nil {
+		return 0, discordCallErr(err)
+	}
+	if err := d.requireMember(ctx, token, guildID, discordUserID); err != nil {
 		return 0, err
 	}
 	if !slices.ContainsFunc(channels, func(c discordshare.Channel) bool { return c.ID == channelID }) {
@@ -189,9 +215,46 @@ func (d *DeploymentSharer) PostText(ctx context.Context, channelID, text string)
 	}
 	for _, part := range discordmsg.Split(text, discordmsg.Limit) {
 		if err := d.postTextFn(ctx, token, channelID, part, d.log); err != nil {
-			return posted, err
+			return posted, discordCallErr(err)
 		}
 		posted++
 	}
 	return posted, nil
+}
+
+// requireMember is PostText's caller check: nil when userID is a member of
+// guildID now, [ErrNotGuildMember] when it is not or is empty. A check that
+// could not decide never passes, and keeps the meaning the RPC maps: the Bot
+// losing the guild between the two calls is [discordshare.ErrNoAccess], a
+// status Discord answered is a [*discordshare.APIError], no answer is
+// [ErrDiscordUnreachable].
+func (d *DeploymentSharer) requireMember(ctx context.Context, token, guildID, userID string) error {
+	if userID == "" {
+		return ErrNotGuildMember
+	}
+	err := d.memberFn(ctx, token, guildID, userID, d.log)
+	var statusErr *discordrest.StatusError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, discordguild.ErrUserNotInGuild):
+		return ErrNotGuildMember
+	case errors.Is(err, discordguild.ErrBotNotInGuild):
+		return discordshare.ErrNoAccess
+	case errors.As(err, &statusErr):
+		return &discordshare.APIError{Op: "read guild member", Status: statusErr.Status}
+	default:
+		return fmt.Errorf("%w: %w", ErrDiscordUnreachable, err)
+	}
+}
+
+// discordCallErr marks a failed Discord call that carries no answer from
+// Discord as [ErrDiscordUnreachable]; an answer (an *APIError, ErrNoAccess) is
+// returned as it is.
+func discordCallErr(err error) error {
+	var apiErr *discordshare.APIError
+	if errors.As(err, &apiErr) || errors.Is(err, discordshare.ErrNoAccess) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrDiscordUnreachable, err)
 }

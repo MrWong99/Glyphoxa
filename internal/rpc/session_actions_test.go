@@ -170,8 +170,9 @@ func (f *fakeMarkerStore) allWrites() []markerWrite {
 	return append([]markerWrite(nil), f.writes...)
 }
 
-// textPost is one recorded Recap post.
-type textPost struct{ channelID, text string }
+// textPost is one recorded Recap post: who asked for it (their Discord id),
+// where to, and what.
+type textPost struct{ userID, channelID, text string }
 
 // fakeRecapPoster answers posted and err, recording what it was asked to post.
 type fakeRecapPoster struct {
@@ -181,10 +182,10 @@ type fakeRecapPoster struct {
 	posts  []textPost
 }
 
-func (f *fakeRecapPoster) PostText(_ context.Context, channelID, text string) (int, error) {
+func (f *fakeRecapPoster) PostText(_ context.Context, discordUserID, channelID, text string) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.posts = append(f.posts, textPost{channelID, text})
+	f.posts = append(f.posts, textPost{discordUserID, channelID, text})
 	return f.posted, f.err
 }
 
@@ -220,6 +221,10 @@ type actionsWorld struct {
 
 	// unwired leaves every Table Action seam off the server.
 	unwired bool
+	// caller is the signed-in user of every request; nil is the GM with the
+	// Discord id 999. anonymous leaves the request without a user.
+	caller    *storage.User
+	anonymous bool
 }
 
 func newActionsWorld(t *testing.T, live bool) *actionsWorld {
@@ -270,7 +275,13 @@ func (w *actionsWorld) client(t *testing.T) managementv1connect.SessionServiceCl
 	inject := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 			ctx = auth.WithTenant(ctx, w.tenant)
-			ctx = auth.WithUser(ctx, storage.User{DiscordUserID: "999"})
+			switch {
+			case w.anonymous:
+			case w.caller != nil:
+				ctx = auth.WithUser(ctx, *w.caller)
+			default:
+				ctx = auth.WithUser(ctx, storage.User{DiscordUserID: "999"})
+			}
 			if g, ok := req.Any().(interface{ GetCampaignId() string }); ok {
 				id, _ := uuid.Parse(g.GetCampaignId())
 				ctx = auth.WithCampaignScope(ctx, auth.NewCampaignScope(id))
@@ -1087,6 +1098,11 @@ func TestPostRecap_PostsAndRemembersTheChannel(t *testing.T) {
 	if len(posts) != 1 || posts[0].channelID != "4242" || posts[0].text != "Last time, at the docks." {
 		t.Errorf("posts = %+v, want the trimmed recap to channel 4242", posts)
 	}
+	// The poster is told WHO posts: it checks that Discord account against the
+	// linked server before anything is sent.
+	if len(posts) == 1 && posts[0].userID != "999" {
+		t.Errorf("posted on behalf of Discord user %q, want the caller's 999", posts[0].userID)
+	}
 	if got := w.shares.get(w.a.ID); got != "4242" {
 		t.Errorf("remembered channel = %q, want 4242 on the Active Campaign", got)
 	}
@@ -1139,11 +1155,14 @@ func TestPostRecap_Refusals(t *testing.T) {
 		{"no bot token", 0, rpc.ErrNoDiscordToken, connect.CodeFailedPrecondition, "bot_token_missing"},
 		{"no server linked", 0, rpc.ErrNoGuildLinked, connect.CodeFailedPrecondition, "discord_not_configured"},
 		{"channel of another server", 0, rpc.ErrChannelNotLinked, connect.CodeInvalidArgument, "channel_not_linked"},
+		{"caller left the linked server", 0, rpc.ErrNotGuildMember, connect.CodePermissionDenied, "not_guild_member"},
+		{"discord gave no answer", 0, fmt.Errorf("%w: %w", rpc.ErrDiscordUnreachable, errors.New("dial tcp: connection reset")), connect.CodeUnavailable, "discord_post_failed"},
 		{"discord refused", 0, &discordshare.APIError{Op: "post message", Status: http.StatusForbidden}, connect.CodeUnavailable, "discord_post_failed"},
 		{"bot not in the server", 0, discordshare.ErrNoAccess, connect.CodeUnavailable, "discord_post_failed"},
 		{"fault on this side", 0, errors.New("read deployment config: connection reset"), connect.CodeInternal, ""},
 		{"discord refused the third message", 2, &discordshare.APIError{Op: "post message", Status: http.StatusTooManyRequests}, connect.CodeUnavailable, "discord_post_partial"},
-		{"connection lost after the first message", 1, errors.New("discordshare: POST /channels/messages: connection reset"), connect.CodeUnavailable, "discord_post_partial"},
+		{"connection lost after the first message", 1, fmt.Errorf("%w: %w", rpc.ErrDiscordUnreachable, errors.New("discordshare: POST /channels/messages: connection reset")), connect.CodeUnavailable, "discord_post_partial"},
+		{"fault on this side after the first message", 1, errors.New("connection reset"), connect.CodeUnavailable, "discord_post_partial"},
 	}
 	for _, tc := range cases {
 		w := newActionsWorld(t, false)
@@ -1157,6 +1176,55 @@ func TestPostRecap_Refusals(t *testing.T) {
 		w.wantNoLeak(t, tc.name, err, secret)
 		if got := w.shares.get(w.a.ID); got != "" {
 			t.Errorf("%s: a failed post remembered channel %q", tc.name, got)
+		}
+	}
+}
+
+// TestPostRecap_DiscordOutageIsNotAnInternalError: Discord being unreachable is
+// logged as a warning about Discord, not as an error of this server, and the
+// log line carries nothing of the Recap.
+func TestPostRecap_DiscordOutageIsNotAnInternalError(t *testing.T) {
+	t.Parallel()
+	const secret = "the-recap-names-the-traitor"
+	w := newActionsWorld(t, false)
+	w.poster.posted, w.poster.err = 0, fmt.Errorf("%w: %w", rpc.ErrDiscordUnreachable, errors.New("context deadline exceeded"))
+	_, err := w.client(t).PostRecap(context.Background(), postReq(secret, "4242"))
+	wantRefusal(t, "discord gave no answer", err, connect.CodeUnavailable, "discord_post_failed")
+	w.wantNoLeak(t, "discord gave no answer", err, secret)
+	logs := w.logs.String()
+	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "Discord could not be reached") {
+		t.Errorf("the outage was not logged as a warning about Discord: %q", logs)
+	}
+	if strings.Contains(logs, "level=ERROR") {
+		t.Errorf("a Discord outage was logged as an error of this server: %q", logs)
+	}
+}
+
+// TestPostRecap_NeedsADiscordAccountInTheLinkedServer: the caller's Discord id
+// is what the poster checks against the linked server, so a caller without one
+// (no signed-in user, the GLYPHOXA_DEV_MODE operator whose id is no Discord id)
+// is refused cleanly with the same reason a non-member gets, and nothing
+// reaches the poster.
+func TestPostRecap_NeedsADiscordAccountInTheLinkedServer(t *testing.T) {
+	t.Parallel()
+	const secret = "the-recap-names-the-traitor"
+	cases := map[string]func(*actionsWorld){
+		"no signed-in user":   func(w *actionsWorld) { w.anonymous = true },
+		"no Discord id":       func(w *actionsWorld) { w.caller = &storage.User{} },
+		"the dev operator":    func(w *actionsWorld) { w.caller = &storage.User{DiscordUserID: storage.DevOperatorDiscordID} },
+		"an id that is no id": func(w *actionsWorld) { w.caller = &storage.User{DiscordUserID: "12/../34"} },
+	}
+	for name, setup := range cases {
+		w := newActionsWorld(t, false)
+		setup(w)
+		_, err := w.client(t).PostRecap(context.Background(), postReq(secret, "4242"))
+		wantRefusal(t, name, err, connect.CodePermissionDenied, "not_guild_member")
+		w.wantNoLeak(t, name, err, secret)
+		if posts := w.poster.all(); len(posts) != 0 {
+			t.Errorf("%s: the poster was reached: %+v", name, posts)
+		}
+		if got := w.shares.get(w.a.ID); got != "" {
+			t.Errorf("%s: a refused post remembered channel %q", name, got)
 		}
 	}
 }

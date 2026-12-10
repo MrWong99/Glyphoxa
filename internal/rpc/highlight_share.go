@@ -41,6 +41,23 @@ var ErrNoGuildLinked = errors.New("rpc: no Discord guild linked")
 // clip into another Tenant's server with the platform's own Bot.
 var ErrChannelNotLinked = errors.New("rpc: text channel is not in the linked guild")
 
+// ErrNotGuildMember is the sentinel [RecapPoster.PostText] returns when the
+// calling user's Discord account is not, at this moment, a member of the
+// Tenant's linked guild. The guild link is proven once, when it is saved
+// (ADR-0058), and that proof goes stale: a saver who has since left or been
+// removed keeps the binding. A Recap post puts the caller's text into the
+// guild under the Bot's name, so it asks again on every call (ADR-0070).
+var ErrNotGuildMember = errors.New("rpc: caller is not a member of the linked guild")
+
+// ErrDiscordUnreachable marks a Discord REST call of [RecapPoster.PostText]
+// that got no answer to map: a transport failure (DNS, a reset, the client
+// timeout, a cancelled request) or a body that could not be read. It wraps the
+// cause. An answer Discord did give is a [*discordshare.APIError] or
+// [discordshare.ErrNoAccess] instead, and a failure on this side (the
+// deployment-config read) carries neither, so the RPC can tell "Discord is
+// down" from an internal error.
+var ErrDiscordUnreachable = errors.New("rpc: Discord could not be reached")
+
 // captionMaxRunes bounds the message caption (the Highlight excerpt) so a long
 // excerpt cannot overrun Discord's 2000-char message limit; the headroom leaves
 // room for Discord's own formatting.
