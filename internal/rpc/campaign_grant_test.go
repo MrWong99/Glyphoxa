@@ -46,6 +46,10 @@ func registerAgent(store *fakeGrantStore) uuid.UUID {
 // granting flips one on. kg_query advertises scope support (own_node vs
 // campaign, ADR-0029) so the grant editor renders its scope UI; dice and
 // transcript_search do not.
+//
+// The fake Agent is role-less, i.e. not the Butler, so the Butler-only
+// web_search is not in its catalog (ADR-0071); the Butler's eight-entry list is
+// pinned by TestListToolGrants_ButlerSeesWebSearch.
 func TestListToolGrants_CatalogWithState(t *testing.T) {
 	t.Parallel()
 	store := newFakeGrantStore()
@@ -410,5 +414,147 @@ func TestToolGrant_CSRFGuardsMutationNotRead(t *testing.T) {
 	// result, never PermissionDenied).
 	if _, err := client.ListToolGrants(ctx, connect.NewRequest(&managementv1.ListToolGrantsRequest{AgentId: uuid.New().String()})); connect.CodeOf(err) == connect.CodePermissionDenied {
 		t.Error("ListToolGrants must be CSRF-exempt (NO_SIDE_EFFECTS read)")
+	}
+}
+
+// The tests below pin the grant-editor half of the Butler-only rule (ADR-0071):
+// web_search is listed for and grantable to the Butler alone.
+
+func registerAgentWithRole(store *fakeGrantStore, role storage.AgentRole) uuid.UUID {
+	id := uuid.New()
+	store.agents[id] = storage.Agent{ID: id, Role: role}
+	return id
+}
+
+func listedTools(t *testing.T, client managementv1connect.CampaignServiceClient, agentID uuid.UUID) []*managementv1.ToolGrant {
+	t.Helper()
+	resp, err := client.ListToolGrants(context.Background(),
+		connect.NewRequest(&managementv1.ListToolGrantsRequest{AgentId: agentID.String()}))
+	if err != nil {
+		t.Fatalf("ListToolGrants: %v", err)
+	}
+	return resp.Msg.GetGrants()
+}
+
+// TestListToolGrants_ButlerSeesWebSearch: the Butler's catalog is the full
+// built-in registry, web_search included, with its description as hint text and
+// no scope control.
+func TestListToolGrants_ButlerSeesWebSearch(t *testing.T) {
+	t.Parallel()
+	store := newFakeGrantStore()
+	butler := registerAgentWithRole(store, storage.AgentRoleButler)
+	client := grantClient(t, store)
+
+	grants := listedTools(t, client, butler)
+	wantNames := []string{
+		"dice", "kg_query", "locate_entity", "recap", "remember_knowledge",
+		"transcript_search", "web_search", "whats_nearby",
+	}
+	if len(grants) != len(wantNames) {
+		t.Fatalf("Butler catalog = %+v, want %v", grants, wantNames)
+	}
+	for i, g := range grants {
+		if g.GetToolName() != wantNames[i] {
+			t.Errorf("catalog[%d] = %q, want %q", i, g.GetToolName(), wantNames[i])
+		}
+	}
+	ws := grants[6]
+	if ws.GetGranted() || ws.GetSupportsScope() || ws.GetDescription() == "" {
+		t.Errorf("web_search entry = %+v, want ungranted, scope-less, described", ws)
+	}
+
+	// The Butler can be granted it, and the grant reads back.
+	resp, err := client.UpdateToolGrant(context.Background(), connect.NewRequest(&managementv1.UpdateToolGrantRequest{
+		AgentId: butler.String(), ToolName: "web_search", Granted: true,
+	}))
+	if err != nil {
+		t.Fatalf("UpdateToolGrant(on) for the Butler: %v", err)
+	}
+	if !resp.Msg.GetGrant().GetGranted() || resp.Msg.GetGrant().GetToolName() != "web_search" {
+		t.Errorf("grant = %+v, want web_search granted", resp.Msg.GetGrant())
+	}
+	if !listedTools(t, client, butler)[6].GetGranted() {
+		t.Error("web_search should list as granted for the Butler")
+	}
+}
+
+// TestListToolGrants_ButlerOnlyHiddenForCharacter: a Character NPC's editor
+// never lists web_search, even when a stale grant row exists for it.
+func TestListToolGrants_ButlerOnlyHiddenForCharacter(t *testing.T) {
+	t.Parallel()
+	store := newFakeGrantStore()
+	character := registerAgentWithRole(store, storage.AgentRoleCharacter)
+	if err := store.UpsertToolGrant(context.Background(), storage.NewToolGrant{AgentID: character, ToolName: "web_search"}); err != nil {
+		t.Fatal(err)
+	}
+	client := grantClient(t, store)
+
+	grants := listedTools(t, client, character)
+	if len(grants) != 7 {
+		t.Errorf("Character catalog has %d entries, want 7", len(grants))
+	}
+	for _, g := range grants {
+		if g.GetToolName() == "web_search" {
+			t.Errorf("web_search is listed for a Character NPC: %+v", g)
+		}
+	}
+}
+
+// TestUpdateToolGrant_ButlerOnlyRefusedForCharacter: granting web_search to a
+// Character NPC is refused with FailedPrecondition and writes nothing.
+func TestUpdateToolGrant_ButlerOnlyRefusedForCharacter(t *testing.T) {
+	t.Parallel()
+	store := newFakeGrantStore()
+	client := grantClient(t, store)
+	for name, agentID := range map[string]uuid.UUID{
+		"character": registerAgentWithRole(store, storage.AgentRoleCharacter),
+		"role-less": registerAgent(store),
+	} {
+		_, err := client.UpdateToolGrant(context.Background(), connect.NewRequest(&managementv1.UpdateToolGrantRequest{
+			AgentId: agentID.String(), ToolName: "web_search", Granted: true,
+		}))
+		if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
+			t.Errorf("%s: code = %v, want FailedPrecondition", name, got)
+		}
+		rows, err := store.ListToolGrants(context.Background(), agentID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 0 {
+			t.Errorf("%s: a refused grant wrote rows: %+v", name, rows)
+		}
+	}
+}
+
+// TestUpdateToolGrant_ButlerOnlyRevokeAllowed: a stale web_search row on a
+// Character NPC can always be cleared. The answer is the ungranted state, not
+// the "missing from catalog" internal error the hidden entry would otherwise
+// cause; revoking again stays a no-op success.
+func TestUpdateToolGrant_ButlerOnlyRevokeAllowed(t *testing.T) {
+	t.Parallel()
+	store := newFakeGrantStore()
+	character := registerAgentWithRole(store, storage.AgentRoleCharacter)
+	if err := store.UpsertToolGrant(context.Background(), storage.NewToolGrant{AgentID: character, ToolName: "web_search"}); err != nil {
+		t.Fatal(err)
+	}
+	client := grantClient(t, store)
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		resp, err := client.UpdateToolGrant(context.Background(), connect.NewRequest(&managementv1.UpdateToolGrantRequest{
+			AgentId: character.String(), ToolName: "web_search", Granted: false,
+		}))
+		if err != nil {
+			t.Fatalf("revoke #%d: %v", attempt, err)
+		}
+		if g := resp.Msg.GetGrant(); g.GetToolName() != "web_search" || g.GetGranted() {
+			t.Errorf("revoke #%d: grant = %+v, want web_search ungranted", attempt, g)
+		}
+	}
+	rows, err := store.ListToolGrants(context.Background(), character)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Errorf("the stale row survived the revoke: %+v", rows)
 	}
 }

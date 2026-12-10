@@ -217,6 +217,13 @@ anthropicApiKey: ""
 #   defaultProvider: "anthropic"
 #   defaultModel: "claude-haiku-4-5"
 
+# Optional: the Butler's web search (ADR-0071, GLYPHOXA_WEB_SEARCH_BACKEND). It
+# is on wherever an Anthropic key resolves for the Tenant (anthropicApiKey above
+# for Tenants on the platform keys) and costs about $0.012 per search.
+# "off" disables it for the whole deployment.
+# webSearch:
+#   backend: "off"
+
 # Embeddings (semantic memory, L2): the image ships no Ollama and defaults to
 # loopback, so point this at a reachable Ollama server serving
 # nomic-embed-text — otherwise L2 stalls with a WARN loop (everything else

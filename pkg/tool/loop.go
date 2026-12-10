@@ -205,6 +205,10 @@ type StreamingProvider interface {
 // ctx governs generation and tool execution exactly as [Loop.Run]; cancelling it
 // (barge-in) aborts the in-flight generation and the loop.
 func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(delta string) error) (string, error) {
+	// Per-run state (ADR-0071): one-call caps and the untrusted-content taint.
+	// Installed before the non-streaming fallback so Run shares it.
+	ctx = withRunState(ctx)
+
 	streamer, ok := l.provider.(StreamingProvider)
 	if !ok {
 		// Non-streaming provider: run to completion, then forward the whole answer.
@@ -337,6 +341,9 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 // The loop forces ONE extra, marked generation (see [IsFinalAnswerRound]) whose
 // prose is the answer; only an EMPTY final answer returns ErrMaxRoundsExceeded.
 func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
+	// Per-run state (ADR-0071): one-call caps and the untrusted-content taint.
+	ctx = withRunState(ctx)
+
 	maxRounds := l.MaxRounds
 	if maxRounds <= 0 {
 		maxRounds = DefaultMaxRounds
@@ -514,6 +521,19 @@ func (l *Loop) execute(ctx context.Context, call ToolCall) ToolResult {
 		}
 	}
 
+	// ADR-0071 taint rule: once untrusted web content is in this run, nothing
+	// the model says may file a Knowledge Proposal. The sanitiser already strips
+	// tool-call markup from the web text; this is the deterministic backstop for
+	// a model that was talked into the call anyway.
+	if runUntrusted(ctx) {
+		if pm, ok := t.(ProposalMediated); ok && pm.ProposalMediated() {
+			slog.Warn("tool: refused a proposal tool after a web search in the same run",
+				"tool", call.Name)
+			return errResult(call.ID, fmt.Sprintf(
+				"tool %q is not available after a web search in the same turn", call.Name))
+		}
+	}
+
 	out, err := t.Execute(ctx, call.Input, config)
 	if err != nil {
 		return errResult(call.ID, err.Error())
@@ -543,14 +563,19 @@ func errResult(callID, msg string) ToolResult {
 // call will actually run — and would let a never-run Tool look "called" to the
 // wiring layer's per-turn recorder (the #399 invented-roll leak). Same
 // discipline as [Loop.finalAnswer]'s own strip-only scrub.
+//
+// A run that holds untrusted web content ([runUntrusted], ADR-0071) is
+// strip-only too: text the model writes after reading a web page is never
+// promoted to a real call, whatever Tool it names.
 func (l *Loop) recoverPseudoCalls(ctx context.Context, round, maxRounds int, asst *AssistantMessage) {
 	clean, matches := ExtractPseudoCalls(asst.Text)
 	if len(matches) == 0 {
 		return
 	}
 	asst.Text = clean
+	promote := round < maxRounds && !runUntrusted(ctx)
 	for i, m := range matches {
-		if round < maxRounds && m.Args != nil {
+		if promote && m.Args != nil {
 			// Recover only if the call will ACTUALLY execute: granted, registered,
 			// and eligible for inline execution (read-only or proposal-mediated,
 			// ADR-0030/0052). A granted-but-refused call is metered as NOT
@@ -565,7 +590,8 @@ func (l *Loop) recoverPseudoCalls(ctx context.Context, round, maxRounds int, ass
 				continue
 			}
 		}
-		// Ungranted, unparseable, ineligible, or over-budget: strip-only. The
+		// Ungranted, unparseable, ineligible, over-budget, or after untrusted web
+		// content: strip-only. The
 		// intent is lost but the leak is contained, and the occurrence is
 		// logged + metered.
 		l.firePseudoCall(ctx, m.Name, false)

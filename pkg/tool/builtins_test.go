@@ -16,7 +16,7 @@ func TestBuiltinRegistryRegistersKnowledgeTools(t *testing.T) {
 	reg := BuiltinRegistry(Deps{})
 	want := []string{
 		"dice", "kg_query", "locate_entity", "recap", "remember_knowledge",
-		"transcript_search", "whats_nearby",
+		"transcript_search", "web_search", "whats_nearby",
 	} // Tools() is Name-sorted
 	got := reg.Tools()
 	if len(got) != len(want) {
@@ -33,7 +33,7 @@ func TestBuiltinRegistryRegistersKnowledgeTools(t *testing.T) {
 // so the loop runs them inline (never the refused side-effecting path).
 func TestKnowledgeToolsAreReadOnly(t *testing.T) {
 	reg := BuiltinRegistry(Deps{})
-	for _, name := range []string{"transcript_search", "kg_query", "recap", "locate_entity", "whats_nearby"} {
+	for _, name := range []string{"transcript_search", "kg_query", "recap", "locate_entity", "whats_nearby", "web_search"} {
 		tl, ok := reg.Get(name)
 		if !ok {
 			t.Fatalf("%s not registered", name)
@@ -65,7 +65,7 @@ func TestKnowledgeToolsScopeDeclarations(t *testing.T) {
 func TestNilSourceToolsReportUnavailable(t *testing.T) {
 	reg := BuiltinRegistry(Deps{})
 	args := json.RawMessage(`{"query":"anything"}`)
-	for _, name := range []string{"transcript_search", "kg_query"} {
+	for _, name := range []string{"transcript_search", "kg_query", "web_search"} {
 		tl, _ := reg.Get(name)
 		out, err := tl.Execute(context.Background(), args, nil)
 		if err == nil {

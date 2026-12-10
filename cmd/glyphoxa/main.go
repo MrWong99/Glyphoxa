@@ -62,6 +62,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/transcript"
 	"github.com/MrWong99/Glyphoxa/internal/web"
+	"github.com/MrWong99/Glyphoxa/internal/websearch"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/internal/worldmap"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -794,6 +795,21 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 			Spatial: worldmap.NewSpatialAdapter(store),
 		},
 	}
+	// The Butler's web search (ADR-0071), wired here so the -mode voice worker and
+	// the web/`all` boot cannot drift. GLYPHOXA_WEB_SEARCH_BACKEND=off leaves both
+	// seams unset: the Tool stays registered (the catalog is mode-independent) but
+	// is offered to no one. An unknown value is OFF and logged, never fatal.
+	searchBackend, err := webSearchBackend(os.Getenv)
+	if err != nil {
+		log.Error("GLYPHOXA_WEB_SEARCH_BACKEND is not a known backend; the Butler's web search stays off", "err", err)
+	}
+	if ws := newWebSearch(searchBackend, store, cipher, keyEnt, log); ws != nil {
+		// Assigned only when non-nil: a typed-nil *websearch.Service in the
+		// tool.WebSearcher interface would pass the Tool's nil check and panic on
+		// the first search.
+		deps.Tools.WebSearch = ws
+		deps.WebSearchAvailable = ws.Available
+	}
 	if clients != nil {
 		// Per-tenant Discord client registry (#489): every manager-started Voice
 		// Session borrows the standing client keyed by its own Tenant's resolved
@@ -810,6 +826,19 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		}
 	}
 	return voiceDeps{recapEngine: recapEngine, offSession: offSession, speakerResolver: speakerResolver, relay: relay, deps: deps, idleGuard: idleGuard, standInCampaigns: standInCampaigns}
+}
+
+// newWebSearch builds the Butler's web-search Service for a backend choice
+// (ADR-0071), or nil when the deployment switched web search off. Today every
+// other choice is Anthropic's server-side web search, called per search with
+// the key [newWebSearchKeys] resolves for the session's Tenant. Usage is
+// metered through the Voice Session's own recorder (found on the call's
+// context), so the Service holds no recorder of its own.
+func newWebSearch(backend websearch.Backend, store providerConfigReader, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement, log *slog.Logger) *websearch.Service {
+	if backend == websearch.BackendOff {
+		return nil
+	}
+	return websearch.New(websearch.NewAnthropic(), newWebSearchKeys(store, cipher, keyEnt), log)
 }
 
 // drainVoiceWorker runs the -mode voice worker to SIGTERM and then tears it down in

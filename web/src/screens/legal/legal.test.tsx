@@ -87,12 +87,26 @@ describe("legal routes", () => {
       "Groq",
       "Anthropic",
       "Gemini",
+      "Websuche",
       OPERATOR.edgeProvider,
       "Auftragsverarbeitung",
       "Speicherdauer",
       "Aufsichtsbehörde",
     ]) {
       expect(doc, `Datenschutzerklärung must mention ${topic}`).toContain(topic);
+    }
+  });
+
+  it("discloses the Butler's web search as its own data flow to Anthropic", async () => {
+    // ADR-0071: no new vendor, but a new purpose, and one that applies even
+    // when the campaign's own language model is not Anthropic's.
+    renderAt("/datenschutz");
+    await screen.findByRole("heading", { name: "Datenschutzerklärung", level: 1 });
+    const item = screen.getByText("Websuche des Butlers").closest("li");
+    expect(item).not.toBeNull();
+    const text = item?.textContent ?? "";
+    for (const part of ["Anthropic", "Suchanfrage", "anderes Sprachmodell", "je Kampagne abschalten"]) {
+      expect(text, `the web search disclosure must mention ${part}`).toContain(part);
     }
   });
 

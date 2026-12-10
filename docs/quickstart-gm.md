@@ -341,6 +341,37 @@ The editor pane on the right holds:
   Unlike the fields above, **a grant is written at once** (no Save) and takes
   effect in the next Voice Session.
 
+  The Butler's list has one row no NPC has: **Web search**
+  ([ADR-0071](adr/0071-butler-web-search.md)). It is on by default. With it, you
+  can ask the Butler out loud to look something up:
+
+  > "Glyphoxa, look up how grappling works in the 2024 rules."
+
+  The Butler runs one web search, then tells you the answer in two or three
+  sentences and names the site it came from. A few things to know:
+
+  - **Say that you want a search.** The Butler searches only when you ask for
+    one: "look it up", "search for …", "check online", "google …", "what do the
+    rules say about …" (in a German campaign: „schlag nach", „such mal …", „im
+    Internet", „was sagen die Regeln zu …"; the English phrases work there
+    too). A plain question ("how does grappling work?") is answered from what
+    the Butler knows, with no search. If it did not search and you wanted it
+    to, ask again with one of those phrases.
+  - **Asking about your own sessions is not a search.** "What did we find out
+    about Lady Veyra?" or "look it up in the transcript" goes to your
+    campaign's records, never to the web.
+  - **It takes a few seconds**, and the Butler is silent while it searches.
+  - **The answer is a pointer, not a ruling.** It is a short summary of what a
+    search returned. You decide what holds at your table.
+  - **It is for rules and real-world facts, not your campaign.** Questions about
+    your world go to the wiki and the transcripts, and only a short search
+    phrase leaves Glyphoxa, never your transcript.
+  - **One search per answer**, and at most 30 per session. No links are posted
+    to Discord.
+  - It needs an Anthropic key behind it: yours (Setup, LLM on Anthropic) or the
+    platform's. Without one the Butler will not offer to search. Turn the
+    switch off to stop the Butler from searching in this campaign.
+
 The bar at the bottom of the editor stays on screen while you scroll. It shows
 **Unsaved changes** as soon as a field differs from what is stored; **Save
 changes** (also Ctrl+S, or ⌘S on a Mac) stores them, **Revert** puts the stored

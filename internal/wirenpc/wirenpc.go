@@ -417,6 +417,14 @@ type Config struct {
 	// unavailable at Execute — the loop feeds that back and continues, never panics.
 	ToolDeps tool.Deps
 
+	// WebSearchAvailable reports whether a web search could run for a Tenant
+	// (ADR-0071): a Search Backend is on for the deployment and a key resolves.
+	// RunFromDB asks it once per session start and offers web_search to the
+	// Butler only on true ([scopeGrants]). nil is the feature-off default (voice
+	// standalone, the benchmark, GLYPHOXA_WEB_SEARCH_BACKEND=off): web_search is
+	// then offered to no one, whatever the grant rows say.
+	WebSearchAvailable func(ctx context.Context, tenantID uuid.UUID) bool
+
 	// Tape, when non-nil, is the rollover tape (#306, ADR-0051) this Voice Session
 	// captures into: connectAndServe wires the inbound Opus tap (consented Speaker
 	// audio) and the outbound Opus tap (agent speech, always on) into it, posts the

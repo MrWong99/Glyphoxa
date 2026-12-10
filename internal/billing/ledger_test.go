@@ -241,3 +241,53 @@ func TestFlushDropsABatchWhoseCommitOutcomeIsUnknown(t *testing.T) {
 		t.Errorf("next flush sent %d characters, want 7 (the possibly-committed 100 must not be re-sent)", sent)
 	}
 }
+
+// TestLedger_WebSearchRowUnderLLMComponent pins how a Butler web search lands in
+// the Usage Ledger (ADR-0071, ADR-0046 amendment): two rows under component llm,
+// provider anthropic. The model row carries the sub-request's tokens; the
+// "web_search" row carries the search COUNT in llm_output_tokens, priced at the
+// unit fee, with no input tokens.
+func TestLedger_WebSearchRowUnderLLMComponent(t *testing.T) {
+	tenant := uuid.New()
+	l := NewLedger(tenant, fixedNow(time.Date(2026, 12, 10, 20, 0, 0, 0, time.UTC)))
+
+	// Three searches in one session: tokens under the model, the fee under web_search.
+	for range 3 {
+		l.LLMTokens(observe.ProviderAnthropic, "claude-haiku-5-5", 15_000, 200)
+		l.LLMTokens(observe.ProviderAnthropic, spend.WebSearchModel, 0, 1)
+	}
+
+	var got []storage.UsageRow
+	if err := l.Flush(context.Background(), func(_ context.Context, rows []storage.UsageRow) error {
+		got = rows
+		return nil
+	}); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("rows = %d, want 2 (model tokens + search fee)", len(got))
+	}
+	byModel := map[string]storage.UsageRow{}
+	for _, r := range got {
+		if r.Component != storage.ComponentLLM || r.Provider != string(observe.ProviderAnthropic) {
+			t.Errorf("row %q is under %s/%s, want llm/anthropic", r.Model, r.Component, r.Provider)
+		}
+		byModel[r.Model] = r
+	}
+
+	fee := byModel["web_search"]
+	if fee.LLMInputTokens != 0 || fee.LLMOutputTokens != 3 {
+		t.Errorf("web_search row tokens = %d/%d, want 0 in and the search count 3 out", fee.LLMInputTokens, fee.LLMOutputTokens)
+	}
+	if diff := fee.EstimatedUSD - 0.03; diff > 1e-9 || diff < -1e-9 {
+		t.Errorf("web_search row = $%v, want $0.03 for three searches", fee.EstimatedUSD)
+	}
+
+	tokens := byModel["claude-haiku-5-5"]
+	if tokens.LLMInputTokens != 45_000 || tokens.LLMOutputTokens != 600 {
+		t.Errorf("model row tokens = %d/%d, want 45000/600", tokens.LLMInputTokens, tokens.LLMOutputTokens)
+	}
+	if want := 3 * (0.0015 + 0.0001); tokens.EstimatedUSD-want > 1e-9 || want-tokens.EstimatedUSD > 1e-9 {
+		t.Errorf("model row = $%v, want $%v", tokens.EstimatedUSD, want)
+	}
+}

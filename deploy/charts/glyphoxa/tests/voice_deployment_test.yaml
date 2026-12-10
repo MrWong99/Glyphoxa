@@ -721,6 +721,94 @@ tests:
             name: GLYPHOXA_LLM_DEFAULT_MODEL
             value: "claude-haiku-4-5"
 
+  - it: sets no web search backend by default
+    # Empty webSearch.backend renders no env var: the binary's default (auto)
+    # applies and a stock install carries no new setting (ADR-0071).
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_WEB_SEARCH_BACKEND
+          any: true
+
+  - it: renders the web search backend an operator sets
+    # One `webSearch` block feeds BOTH pods: the voice loop runs in the voice
+    # pod under mode split and in the web pod under mode all.
+    set:
+      webSearch:
+        backend: " Off "
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_WEB_SEARCH_BACKEND
+            value: "off"
+
+  - it: accepts every known web search backend
+    set:
+      webSearch:
+        backend: anthropic
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_WEB_SEARCH_BACKEND
+            value: "anthropic"
+
+  - it: refuses a web search backend this build does not have
+    # The binary would read a typo as "off" and log it; the chart stops the
+    # upgrade instead, naming the value to fix.
+    set:
+      webSearch:
+        backend: brave
+    asserts:
+      - failedTemplate:
+          errorPattern: "webSearch.backend"
+
+  - it: reads an unquoted off as the kill switch, not as unset
+    # YAML turns `backend: off` (and `no`, `false`) into the boolean false. That
+    # must render "off": read as unset it would emit no env var and leave web
+    # search ON for an operator who switched it off.
+    set:
+      webSearch:
+        backend: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_WEB_SEARCH_BACKEND
+            value: "off"
+
+  - it: refuses a boolean true as a web search backend
+    # An unquoted `on` or `yes` is the boolean true, which names no backend.
+    set:
+      webSearch:
+        backend: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "webSearch.backend true"
+
+  - it: refuses a number as a web search backend
+    # 0 is empty to `default`; it must not pass for "unset" either.
+    set:
+      webSearch:
+        backend: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "webSearch.backend"
+
+  - it: renders without a webSearch block at all
+    # A release upgraded with --reuse-values from before ADR-0071 has no
+    # webSearch key; that must render, with no env var.
+    set:
+      webSearch: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_WEB_SEARCH_BACKEND
+          any: true
+
   - it: renders the Platform Spend Ceiling, $50 by default (#685)
     asserts:
       - contains:

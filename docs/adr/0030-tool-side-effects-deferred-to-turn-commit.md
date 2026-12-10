@@ -36,3 +36,9 @@ For the Tools that exist this changes nothing that matters. Read-only Tools were
 It does harden one rule. Delivery no longer stands between the model and a Tool's execution at all, so **any future side-effecting Tool that is not proposal-mediated MUST go through turn-commit** (record the intent during generation, execute only once the turn's delivered text commits). Inline execution of such a Tool is not merely speculative now; it is unconditional. The hard refusal in `pkg/tool/loop.go` for a side-effecting, non-proposal-mediated Tool stays the enforcement.
 
 The same reasoning lets a proposal round end the Turn without reading its result (ADR-0028 amendment 2026-12-03, #687): a proposal Tool's result is almost never load-bearing for what is spoken, so a `reply_complete` mark skips the follow-up generation. The error result is the load-bearing exception and always gets the follow-up.
+
+## Amendment: a read-only Tool may have an external effect (2026-12-10, ADR-0071)
+
+"Read-only" in this ADR means **no change to Glyphoxa state**, which is what decides whether a Tool runs inline or is deferred to turn commit. `web_search` (ADR-0071) is read-only in that sense and runs inline, although it has an effect outside the platform: a paid request and a query disclosed to the Search Backend.
+
+The consequence for an interrupted turn: the Butler's turn is silent until its last tool round ends, so a barge cannot fire during a search, but a superseding turn cancels it. The cancelled search is **not** undone or refunded: one search fee is recorded for it, because the backend has already run it. Nothing is deferred and nothing needs rollback, since no Glyphoxa state was touched.

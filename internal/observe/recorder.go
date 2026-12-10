@@ -99,6 +99,10 @@ const (
 	StageSTT Stage = "stt"
 	StageLLM Stage = "llm"
 	StageTTS Stage = "tts"
+	// StageWebSearch is the Butler's web search (ADR-0071): one count per search
+	// sub-request, so a failing or slow Search Backend is visible on the same
+	// provider-call counters as the three pipeline stages.
+	StageWebSearch Stage = "web_search"
 )
 
 // Outcome is the bounded result label on ProviderCall.

@@ -15,6 +15,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	ttseleven "github.com/MrWong99/Glyphoxa/pkg/voice/tts/elevenlabs"
 )
 
@@ -992,7 +993,7 @@ func mergeButler(ctx context.Context, tx ImportStore, campaignID uuid.UUID, a *A
 			return fmt.Errorf("bundle: import: delete butler grant %q: %w", g.ToolName, err)
 		}
 	}
-	if err := createGrants(ctx, tx, butler.ID, a.Grants); err != nil {
+	if err := createGrants(ctx, tx, butler.ID, true, a.Grants); err != nil {
 		return err
 	}
 
@@ -1024,7 +1025,7 @@ func createCharacterAgent(ctx context.Context, tx ImportStore, campaignID uuid.U
 	if err != nil {
 		return fmt.Errorf("bundle: import: create agent %q: %w", a.Name, err)
 	}
-	if err := createGrants(ctx, tx, agentID, a.Grants); err != nil {
+	if err := createGrants(ctx, tx, agentID, false, a.Grants); err != nil {
 		return err
 	}
 	res.AgentIDs[a.ID] = agentID
@@ -1034,8 +1035,18 @@ func createCharacterAgent(ctx context.Context, tx ImportStore, campaignID uuid.U
 
 // createGrants creates one Tool Grant per bundle grant for an Agent, carrying the
 // scope Config verbatim (nil when the grant narrows nothing, e.g. dice).
-func createGrants(ctx context.Context, tx ImportStore, agentID uuid.UUID, grants []Grant) error {
+//
+// A Butler-only Tool ([tool.IsButlerOnly], ADR-0071) granted to an Agent that is
+// not the Butler is SKIPPED, not refused: a bundle is untrusted input (ADR-0053)
+// and one stray grant must not fail a whole import. The Foundry import rides
+// this path too. isButler is true only for the merged, trigger-created Butler.
+func createGrants(ctx context.Context, tx ImportStore, agentID uuid.UUID, isButler bool, grants []Grant) error {
 	for _, g := range grants {
+		if !isButler && tool.IsButlerOnly(g.ToolName) {
+			observe.CtxLogger(ctx).Warn("bundle: import skipped a Butler-only tool grant on a non-Butler agent",
+				"agent_id", agentID, "tool", tool.WebSearchName)
+			continue
+		}
 		if _, err := tx.CreateToolGrant(ctx, storage.NewToolGrant{
 			AgentID:  agentID,
 			ToolName: g.ToolName,

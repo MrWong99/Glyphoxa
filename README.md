@@ -42,6 +42,9 @@ storyteller; Glyphoxa plays the characters you hand it and keeps the notes.
 - **Help with prep.** Each campaign has an assistant, the Butler. Its planning
   chat reads your transcripts and your wiki before it answers, so a question
   about last session is answered from what happened at your table.
+- **Look it up at the table.** Ask the Butler out loud to look up a rule or a
+  real-world fact and it runs one web search and tells you what it found and
+  where. It searches only when you ask it to.
 - **When a player cannot make it.** With that player's consent, a Stand-in can
   voice their character for the evening. The table is told in the channel
   before it speaks.
@@ -237,6 +240,7 @@ says which are wired into the live loop.
 | Transcripts and search | [ADR-0040](docs/adr/0040-transcript-line-persistence.md) |
 | Highlights, audio consent and retention | [ADR-0051](docs/adr/0051-rollover-tape-consent-retention.md) |
 | Planning chat with the Butler | [ADR-0062](docs/adr/0062-butler-planning-chat.md) |
+| The Butler's web search | [ADR-0071](docs/adr/0071-butler-web-search.md) |
 | Player Profiles, Stand-ins and the Session Journal | [ADR-0066](docs/adr/0066-player-profiles-stand-ins-session-journal.md) |
 | Foundry VTT import (console or `glyphoxa convert foundry`) | [ADR-0067](docs/adr/0067-foundry-file-import-converter-to-campaign-bundle.md) |
 | Platform Admins, Access Grants, invitation links, Campaign Guests | [ADR-0065](docs/adr/0065-web-managed-access-platform-admins-grants-campaign-guests.md) |
@@ -262,6 +266,7 @@ Glyphoxa/
 │   ├── recall/ · recap/   # NPC memory recall over Transcript Chunks; session recaps
 │   ├── kgfacts/ · knowledge/ # Knowledge Graph facts into Hot Context; KG authoring
 │   ├── planchat/          # Butler planning chat
+│   ├── websearch/         # Butler web search: Search Backend, budgets, metering
 │   ├── standin/ · journal/ # Stand-ins; Session Journal
 │   ├── highlight/ · tape/ # Session Highlights and the audio tape they clip from
 │   ├── worldmap/ · mapgen/ # Maps + Pins, generated maps
@@ -276,7 +281,7 @@ Glyphoxa/
 │   ├── discord*/          # Discord helpers (invite, guild, tag, messages, sharing)
 │   └── ci/                # Repository invariant tests (workflows, image pins)
 ├── pkg/
-│   ├── tool/              # Tool interface + registry + built-in Tools (dice, recall, KG, …)
+│   ├── tool/              # Tool interface + registry + built-in Tools (dice, recall, KG, web search, …)
 │   ├── kgvocab/           # Knowledge Graph vocabulary
 │   └── voice/             # Discord voice transport (root package), plus stt, tts, llm,
 │                          # embeddings, vad, wire, address, agent, orchestrator
