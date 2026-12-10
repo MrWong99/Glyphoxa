@@ -214,6 +214,17 @@ export function Privacy() {
             <strong>Google Gemini</strong> — Bilderzeugung für Kampagnenillustrationen:
             erhält die jeweilige Bildbeschreibung.
           </li>
+          <li>
+            <strong>Websuche des Butlers</strong> — bittet die Spielleitung den Butler in
+            einer Sprachsitzung ausdrücklich darum, etwas im Internet nachzuschlagen, wird
+            die Suchanfrage (wenige Stichworte, die aus dem Gesprochenen abgeleitet sein
+            können) an <strong>Anthropic</strong> (USA) übermittelt, das die Suche über
+            seine Suchdienstleister ausführt und eine kurze Antwort zurückgibt. Das gilt
+            auch dann, wenn für die Kampagne ein anderes Sprachmodell konfiguriert ist.
+            Ohne eine solche Bitte findet keine Websuche statt, und übermittelt wird
+            dabei allein die Suchanfrage, nicht das Transkript der Sitzung. Die
+            Spielleitung kann die Funktion je Kampagne abschalten.
+          </li>
           {OPERATOR.edgeProvider && (
             <li>
               <strong>{OPERATOR.edgeProvider}</strong> — Reverse-Proxy und

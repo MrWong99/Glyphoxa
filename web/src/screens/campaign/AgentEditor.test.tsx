@@ -59,6 +59,8 @@ function renderEditor(
     holdSave?: boolean;
     /** Leave the agent prop stale after a save (the roster re-read has not landed). */
     noReread?: boolean;
+    /** The Tool Grant catalog the server lists for this Agent; default: dice only. */
+    grants?: { toolName: string; description: string; granted: boolean }[];
   } = {},
 ) {
   let stored = create(AgentSchema, opts.agent ?? MIRA);
@@ -111,7 +113,9 @@ function renderEditor(
       },
       listToolGrants: () =>
         create(ListToolGrantsResponseSchema, {
-          grants: [create(ToolGrantSchema, { toolName: "dice", description: "Roll dice.", granted: false })],
+          grants: (opts.grants ?? [{ toolName: "dice", description: "Roll dice.", granted: false }]).map((g) =>
+            create(ToolGrantSchema, g),
+          ),
         }),
     });
   });
@@ -440,6 +444,23 @@ describe("AgentEditor layout of the form", () => {
     await screen.findByLabelText("Dice rolls");
     expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
     expect(updates).toEqual([]);
+  });
+
+  it("names the Butler's web search toggle and shows it switched on", async () => {
+    // The server lists web_search for the Butler only (ADR-0071) and grants it
+    // by default; the editor just needs a friendly name for the row.
+    renderEditor({
+      agent: { ...MIRA, role: "butler" },
+      grants: [
+        { toolName: "dice", description: "Roll dice.", granted: true },
+        { toolName: "web_search", description: "Search the public web.", granted: true },
+      ],
+    });
+    fireEvent.click(screen.getByRole("button", { name: /advanced: tools/i }));
+    const toggle = await screen.findByLabelText("Web search");
+    expect(toggle).toBeChecked();
+    expect(screen.getByText("Search the public web.")).toBeInTheDocument();
+    expect(screen.queryByText("web search")).not.toBeInTheDocument();
   });
 
   it("picks a voice through the picker as an unsaved edit", async () => {

@@ -76,6 +76,7 @@ export const en = {
   "campaign.toolRememberKnowledge": "Remember facts",
   "campaign.toolLocateEntity": "Find on a map",
   "campaign.toolWhatsNearby": "What's nearby",
+  "campaign.toolWebSearch": "Web search",
   "campaign.deleteNpc": "Delete NPC",
   "campaign.discardEditsTitle": "Discard unsaved changes?",
   "campaign.discardEditsDesc":
@@ -265,6 +266,7 @@ export const de: Record<keyof typeof en, string> = {
   "campaign.toolRememberKnowledge": "Fakten merken",
   "campaign.toolLocateEntity": "Auf einer Karte finden",
   "campaign.toolWhatsNearby": "Was ist in der Nähe",
+  "campaign.toolWebSearch": "Websuche",
   "campaign.deleteNpc": "NPC löschen",
   "campaign.discardEditsTitle": "Ungespeicherte Änderungen verwerfen?",
   "campaign.discardEditsDesc":

@@ -561,6 +561,9 @@ const TOOL_LABEL_KEYS: Record<string, MessageKey> = {
   remember_knowledge: "campaign.toolRememberKnowledge",
   locate_entity: "campaign.toolLocateEntity",
   whats_nearby: "campaign.toolWhatsNearby",
+  // Butler-only (ADR-0071): the server lists it for the Butler alone, so this
+  // row never renders in a Character NPC's editor.
+  web_search: "campaign.toolWebSearch",
 };
 
 function toolLabel(t: TFunc, toolName: string): string {
