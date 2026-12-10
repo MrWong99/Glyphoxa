@@ -91,9 +91,13 @@ export function FormStatus({ status, quietDone = false }: { status: InlineStatus
   );
 }
 
-/** Ctrl/Cmd+Enter submits a form from any of its fields. */
+/**
+ * Ctrl/Cmd+Enter submits a form from any of its fields — unless a field has
+ * already taken the key (one whose own Enter submits): once is enough.
+ */
 export function submitOnModEnter(submit: () => void) {
   return (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.nativeEvent.isComposing) return;
     e.preventDefault();
     submit();

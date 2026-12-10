@@ -38,8 +38,12 @@ export function WhereForm({ prefill }: { prefill?: Prefill }) {
 
   // Both sources set a hint on exactly the GM-only ones.
   const gmOnly = map?.hint !== undefined || pin?.hint !== undefined;
+  // What is sent is what the two selects show. Until the maps are there, and
+  // the pins of the chosen map, they show nothing yet — and "no map" sent now
+  // would take the party off the map, "no pin" would drop the pin it stands on.
+  const settled = maps.state === "ready" && (map === undefined || pins.state === "ready");
   const submit = () => {
-    if (busy) return;
+    if (busy || !settled) return;
     void run({
       action: "where",
       mapId: map?.id ?? "",
@@ -87,7 +91,7 @@ export function WhereForm({ prefill }: { prefill?: Prefill }) {
       />
       {gmOnly && <Alert tone="warning">{t("actions.whereGmOnlyWarning")}</Alert>}
       <div className="gx-action-form__actions">
-        <Button onClick={submit} loading={busy}>
+        <Button onClick={submit} loading={busy} disabled={!settled}>
           {t("actions.moveParty")}
         </Button>
       </div>

@@ -30,8 +30,11 @@ export function SayForm({ prefill }: { prefill?: Prefill }) {
   const ready = who !== undefined && text.trim() !== "" && !counter.over && !busy;
   const submit = async () => {
     if (!ready) return;
-    const outcome = await run({ action: "say", agentId: who.id, name: who.label, text });
-    if (outcome.kind === "done") setText("");
+    const sent = text;
+    const outcome = await run({ action: "say", agentId: who.id, name: who.label, text: sent });
+    // Said: the line has done its work — unless the GM has typed the next one
+    // meanwhile (the field stays editable while this one is on its way).
+    if (outcome.kind === "done") setText((now) => (now === sent ? "" : now));
   };
 
   return (

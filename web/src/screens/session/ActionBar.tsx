@@ -14,7 +14,7 @@ import {
   type RefObject,
 } from "react";
 import { Command } from "cmdk";
-import { ChevronDown, CircleCheck, CornerDownLeft, Radio, Sparkles } from "lucide-react";
+import { ChevronDown, CircleCheck, CornerDownLeft, Radio, Sparkles, X } from "lucide-react";
 
 import { ActionRowView, rowReason, rowValue } from "@/actions/ActionRowView";
 import { useActionHost } from "@/actions/ActionHost";
@@ -32,6 +32,7 @@ import { useActiveOption } from "@/actions/useActiveOption";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
+import { IconButton } from "@/components/ui/IconButton";
 import { Menu, MenuItem } from "@/components/ui/Menu";
 import { Popover } from "@/components/ui/Popover";
 import { Spinner } from "@/components/ui/Spinner";
@@ -139,6 +140,19 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
     setForm({ name, prefill, key: formKeys.current });
   }, []);
 
+  // A form is open in the layout it was opened in, and goes with it: the one
+  // state drives the sheet's inline form and the wide bar's popover, so a form
+  // left open in a sheet that was closed came back as a popover, by itself,
+  // the moment the window was widened. (Before the effect below, so that a
+  // form asked for in the same breath is not the one closed.)
+  const wasPhone = useRef(phone);
+  useEffect(() => {
+    if (wasPhone.current === phone) return;
+    wasPhone.current = phone;
+    setForm(null);
+    setSheetOpen(false);
+  }, [phone]);
+
   // A form somebody asked for — the line's Enter on `/say Bart`, or the
   // palette — is taken over here and the request withdrawn, so coming back to
   // this screen later does not open it a second time.
@@ -150,6 +164,23 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
     if (phone) setSheetOpen(true);
     closeRequest?.();
   }, [request, closeRequest, openForm, phone]);
+
+  // In the sheet a form that was asked for opens in the flow, below the line
+  // and the tiles — possibly below the fold, and with the caret still in the
+  // line that asked. A popover (the wide bar) takes focus as it opens; here it
+  // is given: to the form's first control, scrolled into view.
+  const inlineForm = useRef<HTMLDivElement>(null);
+  const formKey = form?.key;
+  useEffect(() => {
+    if (!phone || !sheetOpen || formKey === undefined || !requestedForm.current) return;
+    requestedForm.current = false;
+    const first = inlineForm.current?.querySelector<HTMLElement>(
+      "button:not(:disabled), input:not(:disabled), textarea:not(:disabled)",
+    );
+    if (!first) return;
+    first.focus({ preventScroll: true });
+    inlineForm.current?.scrollIntoView({ block: "nearest" });
+  }, [phone, sheetOpen, formKey]);
 
   // "/" from anywhere on the screen. No shift test: on a German keyboard "/" is
   // Shift+7. Not while the GM is typing somewhere else, and not while a
@@ -255,7 +286,19 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
     </p>
   );
 
-  const statusRegion = <BarStatus status={status} shown={statusShown} onDismiss={() => setStatus(null)} />;
+  const statusRegion = (
+    <BarStatus
+      status={status}
+      shown={statusShown}
+      onDismiss={() => setStatus(null)}
+      // The button that cleared a result is gone with it: the caret goes to
+      // the line rather than nowhere.
+      onClear={() => {
+        setStatus(null);
+        lineRef.current?.focus();
+      }}
+    />
+  );
 
   if (phone) {
     return (
@@ -272,7 +315,16 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
             {t("actions.openSheet")}
           </Button>
         </div>
-        <Dialog variant="sheet" open={sheetOpen} onOpenChange={setSheetOpen} title={t("actions.name")}>
+        <Dialog
+          variant="sheet"
+          open={sheetOpen}
+          onOpenChange={(open) => {
+            setSheetOpen(open);
+            // The form goes with the sheet it was opened in.
+            if (!open) setForm(null);
+          }}
+          title={t("actions.name")}
+        >
           <div className="gx-actionbar gx-actionbar--sheet">
             {line}
             {elsewhere}
@@ -297,7 +349,7 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
               })}
               {more}
             </div>
-            <div id={formsId} className="gx-actionbar__inline-form">
+            <div id={formsId} ref={inlineForm} className="gx-actionbar__inline-form">
               {form && <FormPanel key={form.key} name={form.name} prefill={form.prefill} />}
             </div>
           </div>
@@ -391,11 +443,15 @@ function BarStatus({
   status,
   shown,
   onDismiss,
+  onClear,
 }: {
   status: InlineStatus | null;
   shown: RefObject<boolean>;
   onDismiss: () => void;
+  /** Clears a finished run's result (and says where focus goes). */
+  onClear: () => void;
 }) {
+  const { t } = useI18n();
   useEffect(() => {
     shown.current = true;
     return () => {
@@ -440,6 +496,19 @@ function BarStatus({
           )}
           <RollResult entry={roll} />
         </div>
+        {/* A result stays until the next run — in the sticky top of a live
+            session, where twenty dice are three rows of the transcript. So it
+            can be put away, like the refusals below. */}
+        {status?.kind === "done" && (
+          <IconButton
+            label={t("common.dismiss")}
+            size="sm"
+            className="gx-actionbar__status-dismiss"
+            onClick={onClear}
+          >
+            <X size={15} />
+          </IconButton>
+        )}
       </div>
       {status?.kind === "refused" && !prompt && (
         <Alert

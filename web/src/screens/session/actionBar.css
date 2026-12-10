@@ -246,6 +246,14 @@
   color: var(--text-muted);
 }
 
+/* Puts a finished run's result away: at the row's trailing edge, level with
+ * its first line however many rows of dice there are. */
+.gx-actionbar__status-dismiss {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-inline-start: auto;
+}
+
 .gx-actionbar__alert {
   flex: 1 1 100%;
 }

@@ -723,6 +723,54 @@ describe("ActionBar", () => {
       expect(toast.error).not.toHaveBeenCalled();
     });
 
+    it("a form asked for from the line takes focus, in view", async () => {
+      const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+      await mountLive();
+      fireEvent.click(screen.getByRole("button", { name: "Table actions" }));
+      const dialog = await sheet();
+      const field = within(dialog).getByRole("combobox", { name: "Table action" });
+      act(() => field.focus());
+      fireEvent.change(field, { target: { value: "/say" } });
+      fireEvent.keyDown(field, { key: "Escape" });
+      fireEvent.keyDown(field, { key: "Enter" });
+      const form = await within(dialog).findByRole("group", { name: "Say" });
+      const holder = form.closest(".gx-actionbar__inline-form")!;
+      await waitFor(() => expect(holder).toContainElement(document.activeElement as HTMLElement));
+      expect(scrolled.mock.contexts).toContain(holder);
+    });
+
+    // The question is a second modal over the sheet. As it goes, the sheet's
+    // focus scope takes focus back — onto the sheet itself, not the line.
+    it("after a question asked over the sheet, the caret is back in the line", async () => {
+      await mountLive();
+      fireEvent.click(screen.getByRole("button", { name: "Table actions" }));
+      const dialog = await sheet();
+      const field = within(dialog).getByRole("combobox", { name: "Table action" });
+      act(() => field.focus());
+      fireEvent.change(field, { target: { value: "/standin Kira" } });
+      await within(dialog).findByRole("option", { name: /stand-in.*Kira|Kira.*stand-in/i });
+      fireEvent.keyDown(field, { key: "Enter" });
+      const question = await screen.findByRole("alertdialog");
+      await waitFor(() => expect(question).toContainElement(document.activeElement as HTMLElement));
+      fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      await waitFor(() => expect(field).toHaveFocus());
+    });
+
+    it("a form does not outlive the sheet it was opened in", async () => {
+      mount();
+      fireEvent.click(screen.getByRole("button", { name: "Table actions" }));
+      const dialog = await sheet();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Roll" }));
+      expect(within(dialog).getByRole("group", { name: "Roll" })).toBeInTheDocument();
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      // Opened again, the sheet is as it starts: no form.
+      fireEvent.click(screen.getByRole("button", { name: "Table actions" }));
+      expect(within(await sheet()).queryByRole("group", { name: "Roll" })).toBeNull();
+    });
+
     it("keeps the draft when the sheet is closed and opened again", async () => {
       mount();
       fireEvent.click(screen.getByRole("button", { name: "Table actions" }));
@@ -734,6 +782,67 @@ describe("ActionBar", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       fireEvent.click(screen.getByRole("button", { name: "Table actions" }));
       expect(within(await sheet()).getByRole("combobox", { name: "Table action" })).toHaveValue("/roll 2d");
+    });
+  });
+
+  // One state drives the sheet's inline form and the wide bar's popover: a
+  // form left open as the window was widened opened as a popover by itself.
+  it("a form opened on a phone does not reappear as a panel when the window is widened", async () => {
+    let narrow = true;
+    const listeners = new Set<(event: { matches: boolean }) => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return narrow && query.includes("640px");
+      },
+      addEventListener: (_: string, fn: (event: { matches: boolean }) => void) => {
+        if (query.includes("640px")) listeners.add(fn);
+      },
+      removeEventListener: (_: string, fn: (event: { matches: boolean }) => void) => listeners.delete(fn),
+    }));
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Table actions" }));
+    const dialog = await screen.findByRole("dialog", { name: "Table actions" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Roll" }));
+    expect(within(dialog).getByRole("group", { name: "Roll" })).toBeInTheDocument();
+
+    narrow = false;
+    act(() => listeners.forEach((fn) => fn({ matches: false })));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Table action" })).toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Roll" })).toBeNull();
+  });
+
+  describe("a finished run's result", () => {
+    it("can be put away, and the caret goes to the line", async () => {
+      mount({ roll: () => ({ count: 4, sides: 6, rolls: [3, 3, 3, 3], total: 12 }) });
+      focusLine();
+      type("/roll 4d6");
+      await option(/Roll 4d6/);
+      key("Enter");
+      const bar = screen.getByRole("group", { name: "Table actions" });
+      await waitFor(() => expect(bar.querySelectorAll(".gx-roll__die")).toHaveLength(4));
+      act(() => (document.activeElement as HTMLElement).blur());
+
+      fireEvent.click(within(bar).getByRole("button", { name: "Dismiss" }));
+      expect(bar.querySelectorAll(".gx-roll__die")).toHaveLength(0);
+      expect(within(bar).queryByRole("button", { name: "Dismiss" })).toBeNull();
+      expect(line()).toHaveFocus();
+    });
+
+    it("has nothing to put away while a run is under way or nothing was run", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const h = mount({ hold: { rollDice: gate } });
+      const bar = screen.getByRole("group", { name: "Table actions" });
+      expect(within(bar).queryByRole("button", { name: "Dismiss" })).toBeNull();
+      focusLine();
+      type("/roll d6");
+      await option(/Roll d6/);
+      key("Enter");
+      await waitFor(() => expect(h.of("rollDice")).toHaveLength(1));
+      expect(within(bar).queryByRole("button", { name: "Dismiss" })).toBeNull();
+      await act(async () => release());
+      expect(await within(bar).findByRole("button", { name: "Dismiss" })).toBeInTheDocument();
     });
   });
 });

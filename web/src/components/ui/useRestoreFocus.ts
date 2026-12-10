@@ -15,7 +15,9 @@ import { useCallback, useRef } from "react";
 //   - something else has taken focus by the time the dialog is gone (the
 //     confirmed action opened a form whose first field is autoFocus): focus
 //     stays there. Returning it to the opener would pull the caret out of the
-//     field the GM is about to type in.
+//     field the GM is about to type in. (A dialog UNDER this one that has
+//     merely caught the focus on its own surface is not that: see
+//     parkedAround.)
 //
 // Spread what it returns onto the Radix Content element:
 //
@@ -64,6 +66,21 @@ function takeMenuTrigger(): HTMLElement | null {
   return noted.element;
 }
 
+// A dialog opened from INSIDE another one (a confirmation over a sheet): as
+// the upper one goes, the lower one's focus scope notices that focus has left
+// it and takes it back — onto its own surface, the only thing it can be sure
+// of. That is not "somewhere on purpose" in the sense below; it is the same
+// nowhere as <body>, one level up, and the opener inside it is still where
+// focus belongs.
+function parkedAround(active: HTMLElement, opener: HTMLElement | null): boolean {
+  return (
+    opener !== null &&
+    active !== opener &&
+    active.contains(opener) &&
+    active.matches('[role="dialog"], [role="alertdialog"]')
+  );
+}
+
 export function useRestoreFocus(): {
   ref: (content: HTMLElement | null) => void;
   onCloseAutoFocus: (event: Event) => void;
@@ -101,7 +118,7 @@ export function useRestoreFocus(): {
     opener.current = null;
     seen.current = null;
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== document.body) {
+    if (active instanceof HTMLElement && active !== document.body && !parkedAround(active, target)) {
       // Focus is already somewhere on purpose. Leave it, and stop Radix
       // moving it to its Trigger.
       event.preventDefault();

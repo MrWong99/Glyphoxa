@@ -104,6 +104,24 @@ describe("RollForm", () => {
     expect(h.of("rollDice")).toEqual(Array(3).fill({ expression: "2d7" }));
   });
 
+  // The field's own Enter and the row's Ctrl+Enter both heard the key: the
+  // second run met the first and said "Still working on that."
+  it("Ctrl+Enter in the Dice field rolls once", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const h = mountHost({ hold: { rollDice: gate }, children: <RollForm /> });
+    const field = screen.getByLabelText("Dice");
+    fireEvent.change(field, { target: { value: "2d6" } });
+    fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(h.of("rollDice")).toHaveLength(1));
+    const form = screen.getByRole("group", { name: "Roll" });
+    expect(form).not.toHaveTextContent("Still working on that.");
+    await act(async () => release());
+    await waitFor(() => expect(screen.getAllByRole("status")[0]).toHaveTextContent("Rolled 2d6: 3, 3. Total 6."));
+    expect(h.of("rollDice")).toHaveLength(1);
+    expect(form).not.toHaveTextContent("Still working on that.");
+  });
+
   it("says Natural 20 and Natural 1 in words, for a single d20 only", async () => {
     let next = 20;
     mountHost({
@@ -215,6 +233,22 @@ describe("SayForm", () => {
     expect(within(form).getByRole("button", { name: "Who" })).toHaveTextContent("Bart");
     expect(within(form).getByRole("status")).toHaveTextContent("Bart is saying it.");
     expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  // The field stays editable while the line is on its way.
+  it("does not wipe what was typed while the line before it was being said", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const h = await live({ hold: { say: gate }, children: <SayForm prefill={{ as: BART.id }} /> });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Who" })).toHaveTextContent("Bart"));
+    const text = screen.getByLabelText("What they say");
+    fireEvent.change(text, { target: { value: "Stand down." } });
+    fireEvent.click(screen.getByRole("button", { name: "Say it" }));
+    await waitFor(() => expect(h.of("say")).toHaveLength(1));
+    fireEvent.change(text, { target: { value: "And drop the knife." } });
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Bart is saying it."));
+    expect(text).toHaveValue("And drop the knife.");
   });
 
   it("submits on Ctrl+Enter", async () => {
@@ -335,6 +369,21 @@ describe("DirectForm", () => {
     expect(form).not.toHaveTextContent("lies about the key");
   });
 
+  it("does not wipe a note typed while the one before it was on its way", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const h = await live({ hold: { direct: gate }, children: <DirectForm prefill={{ as: BART.id }} /> });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Who" })).toHaveTextContent("Bart"));
+    const note = screen.getByLabelText("Stage note");
+    fireEvent.change(note, { target: { value: "Be evasive." } });
+    fireEvent.click(screen.getByRole("button", { name: "Set direction" }));
+    await waitFor(() => expect(h.of("direct")).toHaveLength(1));
+    fireEvent.change(note, { target: { value: "Then storm out." } });
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByRole("status")).not.toBeEmptyDOMElement());
+    expect(note).toHaveValue("Then storm out.");
+  });
+
   it("clears the direction without touching the draft", async () => {
     const h = await mountDirect();
     const note = screen.getByLabelText("Stage note");
@@ -427,6 +476,29 @@ describe("WhereForm", () => {
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Pin" })).toBeEnabled());
     await choose("Pin", "The Vault · GM-only");
     expect(screen.getByRole("alert")).toHaveTextContent("This place is GM-only");
+  });
+
+  // An unanswered list is not "Nowhere": sending then took the party off the
+  // map (no map known yet) or dropped its pin (no pins known yet).
+  it("cannot be sent before its lists are there", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const h = await live({
+      hold: { listMaps: gate, getMapView: gate },
+      children: <WhereForm prefill={{ map: SALTMARSH.id, at: VAULT.id }} />,
+    });
+    const form = screen.getByRole("group", { name: "Where" });
+    const move = within(form).getByRole("button", { name: "Move the party" });
+    await waitFor(() => expect(h.of("listMaps")).toHaveLength(1));
+    expect(move).toBeDisabled();
+    fireEvent.keyDown(form, { key: "Enter", ctrlKey: true });
+    expect(h.of("setPartyMarker")).toHaveLength(0);
+
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Pin" })).toHaveTextContent("The Vault"));
+    expect(move).toBeEnabled();
+    fireEvent.click(move);
+    await waitFor(() => expect(h.of("setPartyMarker")).toEqual([{ mapId: SALTMARSH.id, pinId: VAULT.id }]));
   });
 
   it("changing the map drops the pin; Nowhere takes the party off the map", async () => {

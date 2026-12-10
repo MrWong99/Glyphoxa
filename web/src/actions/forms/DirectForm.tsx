@@ -46,9 +46,11 @@ export function DirectForm({ prefill }: { prefill?: Prefill }) {
   const ready = who !== undefined && note.trim() !== "" && !counter.over && !busy;
   const submit = async () => {
     if (!ready) return;
-    const outcome = await run({ action: "direct", agentId: who.id, name: who.label, note, turns });
-    // Sent: the draft has done its work. Refused or unconfirmed: it stays.
-    if (outcome.kind === "done") setNote("");
+    const sent = note;
+    const outcome = await run({ action: "direct", agentId: who.id, name: who.label, note: sent, turns });
+    // Sent: the draft has done its work — unless it is already the next one,
+    // typed while this one was on its way. Refused or unconfirmed: it stays.
+    if (outcome.kind === "done") setNote((now) => (now === sent ? "" : now));
   };
   const clear = () => {
     if (who && !busy) void run({ action: "direct", agentId: who.id, name: who.label, note: "", turns: 0 });
