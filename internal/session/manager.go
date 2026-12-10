@@ -96,6 +96,9 @@ var (
 	// mute writes to, so a session swap can't sneak a foreign agent into the new
 	// session's mute set. Mapped to CodeNotFound.
 	ErrAgentNotInCampaign = errors.New("session: no such Agent in the Active Campaign")
+	// ErrSceneNotFound is returned by SetScene when the scene id is not a Scene
+	// of the live session's Campaign (ADR-0072). Mapped to CodeNotFound.
+	ErrSceneNotFound = errors.New("session: no such Scene in the session's Campaign")
 
 	// ErrIntentPending is returned by IntentControl.Start when the claim plane wrote
 	// the intent but no -mode voice worker claimed and drove it live within the Start
@@ -271,6 +274,13 @@ type activeSession struct {
 	// Agents unmuted (AC5) — there is NO DB column and NO migration; the set dies
 	// with the session. Guarded by Manager.mu.
 	muted map[string]struct{}
+	// scene is the live Scene (ADR-0072): a snapshot taken at the switch, nil
+	// while no Scene is active (every NPC present, the state every session
+	// starts in). offScene is the voiced Character NPCs it leaves out, a layer
+	// separate from muted that [Manager.Muted] ORs in. Both die with the
+	// session. Guarded by Manager.mu.
+	scene    *ActiveScene
+	offScene map[string]struct{}
 
 	// directives is the volatile, session-local GM-directive set (ADR-0059),
 	// keyed by AgentID: the private /direct steering notes the Replier folds into
@@ -399,6 +409,9 @@ type Manager struct {
 	// nil refuses every activation: a Stand-in is never live without its notice.
 	standIns      StandInStore
 	standInNotice StandInNotifier
+	// scenes loads the Scene a live switch snapshots (ADR-0072); nil refuses
+	// every switch to a Scene with ErrSceneNotFound.
+	scenes SceneStore
 	// standInReconcileEvery is how often a session re-reads its Stand-in rows;
 	// standInReconcileInterval in prod, shrunk in tests.
 	standInReconcileEvery time.Duration
@@ -581,6 +594,10 @@ type Deps struct {
 	// Journals enqueues the Session Journal at session end (see
 	// [JournalScheduler]). nil writes no journal.
 	Journals JournalScheduler
+	// Scenes loads the Scene a live switch snapshots (ADR-0072).
+	// [*storage.Store] satisfies it. nil refuses every switch to a Scene with
+	// ErrSceneNotFound; ending a Scene still works.
+	Scenes SceneStore
 }
 
 // NewManager wraps the store, loop runner, base config and collaborator deps in
@@ -622,6 +639,7 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 		journals:               deps.Journals,
 		standIns:               deps.StandIns,
 		standInNotice:          deps.StandInNotice,
+		scenes:                 deps.Scenes,
 		standInReconcileEvery:  standInReconcileInterval,
 		log:                    log,
 		enabled:                enabled,
@@ -1604,6 +1622,11 @@ func (m *Manager) Muted(agentID string) bool {
 	defer m.mu.Unlock()
 	for _, as := range m.active {
 		if _, ok := as.muted[agentID]; ok {
+			return true
+		}
+		// An NPC the active Scene leaves out is gated exactly like a muted one
+		// (ADR-0072): this view is the whole enforcement on the voice path.
+		if _, ok := as.offScene[agentID]; ok {
 			return true
 		}
 	}

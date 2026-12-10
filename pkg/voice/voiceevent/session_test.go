@@ -35,6 +35,7 @@ func taxonomy() []Event {
 		SpendCapReached{},
 		ConnectionStateChanged{},
 		StandInChanged{},
+		SceneChanged{},
 	}
 }
 
