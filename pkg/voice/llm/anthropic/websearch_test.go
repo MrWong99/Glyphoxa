@@ -404,12 +404,34 @@ func TestWebSearch_BodyOverCapRejected(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("err = %v, want the size-cap error", err)
 	}
+	if !errors.Is(err, anthropic.ErrWebSearchResponseUnreadable) {
+		t.Errorf("err = %v, want it to wrap ErrWebSearchResponseUnreadable: the API answered 200 and billed", err)
+	}
 }
 
 func TestWebSearch_UndecodableBodyIsAnError(t *testing.T) {
 	_, err := newWebSearchServer(t, http.StatusOK, []byte(`<html>gateway</html>`)).search(t, anthropic.WebSearchRequest{Query: "q q"})
 	if err == nil || !strings.Contains(err.Error(), "decode") {
 		t.Errorf("err = %v, want a decode error", err)
+	}
+	if !errors.Is(err, anthropic.ErrWebSearchResponseUnreadable) {
+		t.Errorf("err = %v, want it to wrap ErrWebSearchResponseUnreadable: the API answered 200 and billed", err)
+	}
+}
+
+// TestWebSearch_FailuresBeforeAResponseAreNotUnreadable pins the other side: a
+// refused request (non-2xx) and a request that never got an answer were not
+// billed, and must not read as a billed-but-unreadable response.
+func TestWebSearch_FailuresBeforeAResponseAreNotUnreadable(t *testing.T) {
+	_, err := newWebSearchServer(t, http.StatusInternalServerError, []byte(`{"error":{"message":"boom"}}`)).search(t, anthropic.WebSearchRequest{Query: "q q"})
+	if err == nil || errors.Is(err, anthropic.ErrWebSearchResponseUnreadable) {
+		t.Errorf("HTTP 500: err = %v", err)
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close() // nothing listens: the request never gets a response
+	_, err = anthropic.New("sk-ant-api03-test-key", anthropic.WithBaseURL(srv.URL)).WebSearch(context.Background(), anthropic.WebSearchRequest{Query: "q q"})
+	if err == nil || errors.Is(err, anthropic.ErrWebSearchResponseUnreadable) {
+		t.Errorf("connection refused: err = %v", err)
 	}
 }
 

@@ -120,6 +120,11 @@ func (p *AnthropicProvider) Search(ctx context.Context, apiKey string, req Reque
 // around the adapter's error. Everything unrecognised is returned as is and
 // reads as "busy".
 func classifyAnthropicError(err error) error {
+	if errors.Is(err, anthropic.ErrWebSearchResponseUnreadable) {
+		// HTTP 200, then a body that could not be read or decoded: the search
+		// ran and is billed, with no usage block to meter it by.
+		return fmt.Errorf("%w: %w", ErrBilledResponseUnreadable, err)
+	}
 	var herr *providererr.HTTPError
 	if !errors.As(err, &herr) {
 		return err

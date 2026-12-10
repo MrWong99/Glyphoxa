@@ -79,6 +79,12 @@ var (
 	ErrNotEnabled = errors.New("websearch: web search is not enabled for this provider account")
 	// ErrUnauthorized reports that the backend rejected the key.
 	ErrUnauthorized = errors.New("websearch: the search backend rejected the key")
+	// ErrBilledResponseUnreadable reports that the backend accepted the request
+	// and answered it, so the search is billed, but the response could not be
+	// read: it did not decode or was too large. There is no answer to relay and
+	// no usage to meter by; the [Service] charges one search fee, as it does for
+	// a search cut off by the timeout.
+	ErrBilledResponseUnreadable = errors.New("websearch: the search backend's response was billed but could not be read")
 )
 
 // The sentences the Butler is given when a search produced nothing to relay.
@@ -167,7 +173,9 @@ type Response struct {
 // Search returns a [Response] for anything the backend answered, including "no
 // answer" and "busy", and an error only when no usable response exists. The
 // sentinels [ErrNotConfigured], [ErrNotEnabled] and [ErrUnauthorized] choose the
-// Butler's sentence; any other error reads as "busy". An empty apiKey must be
+// Butler's sentence; any other error reads as "busy". A backend that answered
+// and billed but whose response could not be read returns
+// [ErrBilledResponseUnreadable], so the search is still charged. An empty apiKey must be
 // refused with [ErrNotConfigured] before anything is constructed: an adapter
 // that falls back to an env key on "" would spend the deployment's key behind
 // the entitlement gate's back.
@@ -240,7 +248,8 @@ func notice(text string) (tool.WebSearchResult, error) {
 // when the session's search budget is spent. Once the request is out, every
 // outcome is accounted for: a response is metered as reported, and a search cut
 // off by the timeout or by the turn being superseded is charged one search fee,
-// since the backend may well have run it.
+// since the backend may well have run it. So is a response the backend sent
+// and billed that could not be read.
 //
 // The only error returned is the caller's own cancelled ctx; then nothing is
 // spoken.
@@ -338,6 +347,14 @@ func (s *Service) SearchWeb(ctx context.Context, query string) (tool.WebSearchRe
 		case errors.Is(err, ErrNotConfigured), errors.Is(err, ErrUnauthorized):
 			logSearch(slog.LevelWarn, "unauthorized", 0, "err", err)
 			return notice(NoticeNotSetUp)
+		case errors.Is(err, ErrBilledResponseUnreadable):
+			// The backend answered and billed; only the response was unusable.
+			// With no usage block to go by, one search fee is recorded. Left
+			// uncharged, a response shape the decoder stops understanding would
+			// run every search at $0 on the meter and the ledger.
+			rec.LLMTokens(name, spend.WebSearchModel, 0, 1)
+			logSearch(slog.LevelWarn, "unreadable_response", 1, "err", err)
+			return notice(NoticeBusy)
 		}
 		// The vendor's message is logged here and goes no further: it never
 		// reaches the model.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -209,11 +210,57 @@ func TestService_HTTPFailuresReadAsBusyOrNotSetUp(t *testing.T) {
 			t.Errorf("HTTP %d: got %+v, %v; want notice %q", status, got, err, want)
 		}
 	}
-	// A body that does not decode is a failure too, not an answer.
+}
+
+// TestService_UndecodableOKResponseChargesOneSearch pins the accounting of a
+// response the API produced, and billed, but that cannot be read: HTTP 200 with
+// a body that does not decode (a changed field type, a gateway page) or that
+// exceeds the size cap. It runs the real adapter under the real provider, so the
+// error the adapter returns is the one the Service recognises. Without the fee
+// every such search would be metered as $0 while Anthropic charges for it, up to
+// the session's whole search budget.
+func TestService_UndecodableOKResponseChargesOneSearch(t *testing.T) {
+	for name, body := range map[string]string{
+		"not json":           `<html>bad gateway</html>`,
+		"changed field type": `{"stop_reason":"end_turn","content":"a string where a list was","usage":{"input_tokens":15000,"output_tokens":190,"server_tool_use":{"web_search_requests":1}}}`,
+		"truncated":          `{"stop_reason":"end_turn","content":[{"type":"text","text":"Grappl`,
+		"over the size cap":  `{"stop_reason":"end_turn","content":[{"type":"text","text":"` + strings.Repeat("a", 4<<20) + `"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newAPIServer(t, http.StatusOK, body)
+			rec := &recorder{}
+			ctx, _ := sessionCtx(rec, nil)
+			got, err := New(NewAnthropic(WithBaseURL(srv.URL)), staticKey("sk-ant-api03-test-key"), nil).SearchWeb(ctx, "grappling")
+			if err != nil || got.Notice != NoticeBusy {
+				t.Fatalf("got %+v, %v; want the busy notice", got, err)
+			}
+			want := []tokenCall{{observe.ProviderAnthropic, spend.WebSearchModel, 0, 1}}
+			if !reflect.DeepEqual(rec.tokens, want) {
+				t.Errorf("charged = %+v, want one search fee and no token row", rec.tokens)
+			}
+			if len(rec.calls) != 1 || rec.calls[0] != "web_search/anthropic/error" || len(rec.errs) != 1 {
+				t.Errorf("calls = %v errs = %v, want one error that counts as a fault", rec.calls, rec.errs)
+			}
+			if srv.hits != 1 {
+				t.Errorf("requests = %d, want 1 (no retry)", srv.hits)
+			}
+		})
+	}
+}
+
+// TestAnthropicProvider_UnreadableOKResponseIsItsOwnError pins the mapping the
+// test above depends on, at the provider seam.
+func TestAnthropicProvider_UnreadableOKResponseIsItsOwnError(t *testing.T) {
 	srv := newAPIServer(t, http.StatusOK, `<html>bad gateway</html>`)
-	ctx, _ := sessionCtx(&recorder{}, nil)
-	if got, err := New(NewAnthropic(WithBaseURL(srv.URL)), staticKey("sk-ant-api03-test-key"), nil).SearchWeb(ctx, "grappling"); err != nil || got.Notice != NoticeBusy {
-		t.Errorf("undecodable body: got %+v, %v", got, err)
+	_, err := NewAnthropic(WithBaseURL(srv.URL)).Search(context.Background(), "sk-ant-api03-test-key", Request{Query: "grappling"})
+	if !errors.Is(err, ErrBilledResponseUnreadable) {
+		t.Fatalf("err = %v, want ErrBilledResponseUnreadable", err)
+	}
+	// A refused request is not that: nothing was billed.
+	srv = newAPIServer(t, http.StatusInternalServerError, `{"error":{"message":"boom"}}`)
+	_, err = NewAnthropic(WithBaseURL(srv.URL)).Search(context.Background(), "sk-ant-api03-test-key", Request{Query: "grappling"})
+	if err == nil || errors.Is(err, ErrBilledResponseUnreadable) {
+		t.Fatalf("HTTP 500: err = %v, want a plain failure", err)
 	}
 }
 

@@ -46,6 +46,14 @@ const (
 	webSearchUserPrefix = "Look this up on the web, then answer: "
 )
 
+// ErrWebSearchResponseUnreadable reports that the API answered a web-search
+// request with HTTP 200 and the response could not be used: the body could not
+// be read to its end, exceeded [webSearchMaxBody], or did not decode. It is
+// distinct from every failure BEFORE a 200 status because of what it means for
+// the bill: the search ran and was charged, so the caller must account for it
+// even though it has no answer and no usage block to go by.
+var ErrWebSearchResponseUnreadable = errors.New("anthropic: web search response unreadable after HTTP 200")
+
 // webSearchThinking is what the sub-request sends as `thinking`, whatever the
 // client's own policy ([DefaultThinking]) says for the model: disabled.
 //
@@ -250,16 +258,20 @@ func (c *Client) WebSearch(ctx context.Context, req WebSearchRequest) (WebSearch
 		return WebSearchResponse{}, readErrorResponse(resp, "WebSearch")
 	}
 
+	// From here the API has answered 200: the search ran and is billed. Every
+	// failure below wraps [ErrWebSearchResponseUnreadable] so the caller can
+	// still charge for it. A read cut short by the caller's ctx wraps the ctx
+	// error too, which a caller checks first.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, webSearchMaxBody+1))
 	if err != nil {
-		return WebSearchResponse{}, fmt.Errorf("anthropic.WebSearch: read response: %w", err)
+		return WebSearchResponse{}, fmt.Errorf("anthropic.WebSearch: read response: %w: %w", ErrWebSearchResponseUnreadable, err)
 	}
 	if len(raw) > webSearchMaxBody {
-		return WebSearchResponse{}, fmt.Errorf("anthropic.WebSearch: response exceeds %d bytes", webSearchMaxBody)
+		return WebSearchResponse{}, fmt.Errorf("anthropic.WebSearch: response exceeds %d bytes: %w", webSearchMaxBody, ErrWebSearchResponseUnreadable)
 	}
 	var wire webSearchWire
 	if err := json.Unmarshal(raw, &wire); err != nil {
-		return WebSearchResponse{}, fmt.Errorf("anthropic.WebSearch: decode response: %w", err)
+		return WebSearchResponse{}, fmt.Errorf("anthropic.WebSearch: decode response: %w: %w", ErrWebSearchResponseUnreadable, err)
 	}
 	return parseWebSearch(wire), nil
 }
