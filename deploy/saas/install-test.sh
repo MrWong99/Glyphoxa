@@ -134,6 +134,10 @@ if command -v helm >/dev/null 2>&1; then
   # set neither default (the binary's code default, Groq, then applies).
   grep -q 'GLYPHOXA_LLM_DEFAULT_PROVIDER' "$workdir/render.yaml" \
     && fail "the default render sets GLYPHOXA_LLM_DEFAULT_PROVIDER although none was named"
+  # Butler web search (ADR-0071): a stock install names no backend, so the
+  # binary's default (auto) applies; only an operator's choice reaches the env.
+  grep -q 'GLYPHOXA_WEB_SEARCH_BACKEND' "$workdir/render.yaml" \
+    && fail "the default render sets GLYPHOXA_WEB_SEARCH_BACKEND although no backend was named"
   dllm="$workdir/llm-default"; mkdir -p "$dllm"
   run_dry "$dllm" GX_ANTHROPIC_API_KEY=selftest-not-a-real-key \
     GX_LLM_DEFAULT_PROVIDER=anthropic GX_LLM_DEFAULT_MODEL=claude-haiku-4-5 >/dev/null 2>&1 \

@@ -63,6 +63,27 @@ llm:
   # prices: an unpriced one is metered at a conservative fallback rate.
   defaultModel: ""
 
+# The Butler's web search (ADR-0071). When a Game Master asks the Butler to
+# look something up ("Glyphoxa, look up how grappling works"), it runs ONE web
+# search through Anthropic's server-side web search and reads the answer out.
+#
+# It needs no key of its own: it rides anthropicApiKey above for Tenants on the
+# Platform Keys, or a Tenant's own Anthropic LLM key. A Tenant with neither is
+# simply not offered it. Cost on the platform key: about $0.01 per search plus
+# roughly $0.01 to $0.02 of Haiku tokens, metered into the Tenant's usage like
+# any LLM call and capped at 30 searches per Voice Session.
+#
+# Shared by BOTH pods, like `llm` above.
+webSearch:
+  # GLYPHOXA_WEB_SEARCH_BACKEND: "" or "auto" (on wherever an Anthropic key
+  # resolves), "anthropic" (the same backend, named), or "off" (no Butler
+  # searches the web on this deployment, whatever its Tool Grant says). The
+  # render fails on any other value. Empty emits no env var.
+  #
+  # The release that introduced this grants web search to every Butler in its
+  # migration. Set "off" BEFORE that upgrade to keep the feature dark.
+  backend: ""
+
 # Embeddings endpoint override (ADR-0011). Glyphoxa v1.0 embeds through Ollama
 # ONLY, and the binary's built-in endpoint is loopback (http://127.0.0.1:11434)
 # — which can never work from inside a pod: the container ships no Ollama. Set
