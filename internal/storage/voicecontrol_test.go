@@ -124,6 +124,116 @@ func TestVoiceSessionControl_CreateListFinish(t *testing.T) {
 	}
 }
 
+// TestVoiceSessionControl_TextGoesWhenTheControlSettles pins the privacy rule of
+// the queue: say_text (a Say line, a Recap the Butler reads, a GM Directive
+// note) is in the row only while the control is in flight. The worker's claim
+// still hands it the text; every terminal write (Finish done and failed, the
+// requester's cancel, both arms of the sweep) leaves the column blank, and a
+// row that is still pending or executing keeps its text.
+func TestVoiceSessionControl_TextGoesWhenTheControlSettles(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, campaignID := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	intent := seedControlIntent(t, st, tenantID, campaignID)
+	if _, err := st.ClaimVoiceSessionIntent(ctx, "worker-a"); err != nil {
+		t.Fatalf("claim intent: %v", err)
+	}
+
+	create := func(kind storage.VoiceSessionControlKind, text string) uuid.UUID {
+		t.Helper()
+		c, err := st.CreateVoiceSessionControl(ctx, storage.VoiceSessionControl{
+			IntentID: intent.ID, TenantID: tenantID, Kind: kind, AgentID: "a", SayText: text, DirectTurns: 2,
+		})
+		if err != nil {
+			t.Fatalf("create %s control: %v", kind, err)
+		}
+		return c.ID
+	}
+	start := func(id uuid.UUID, want string) {
+		t.Helper()
+		c, err := st.StartVoiceSessionControl(ctx, id)
+		if err != nil {
+			t.Fatalf("start control %s: %v", id, err)
+		}
+		if c.SayText != want {
+			t.Fatalf("claimed control text = %q, want %q (the worker executes from the claim)", c.SayText, want)
+		}
+	}
+	// stored reads the column itself, not a scanned struct.
+	stored := func(id uuid.UUID) string {
+		t.Helper()
+		var text string
+		if err := pool.QueryRow(ctx, `SELECT say_text FROM voice_session_controls WHERE id = $1`, id).Scan(&text); err != nil {
+			t.Fatalf("read say_text of %s: %v", id, err)
+		}
+		return text
+	}
+	wantGone := func(what string, id uuid.UUID) {
+		t.Helper()
+		if got := stored(id); got != "" {
+			t.Errorf("%s: say_text = %q after the control settled, want it blank", what, got)
+		}
+	}
+
+	finDone := create(storage.VoiceControlDirect, "a private stage note")
+	finFailed := create(storage.VoiceControlSay, "a line that failed")
+	cancelled := create(storage.VoiceControlButlerSay, "a recap nobody picked up")
+	stale := create(storage.VoiceControlSay, "a line on a stalled worker")
+	keepExec := create(storage.VoiceControlSay, "a line being spoken")
+	keepPending := create(storage.VoiceControlDirect, "a note still queued")
+
+	start(finDone, "a private stage note")
+	done, err := st.FinishVoiceSessionControl(ctx, finDone, storage.VoiceControlDone, nil, "")
+	if err != nil {
+		t.Fatalf("finish done: %v", err)
+	}
+	if done.SayText != "" {
+		t.Errorf("finished row returned say_text %q, want blank", done.SayText)
+	}
+	wantGone("finish done", finDone)
+
+	start(finFailed, "a line that failed")
+	if _, err := st.FinishVoiceSessionControl(ctx, finFailed, storage.VoiceControlFailed, nil, "boom"); err != nil {
+		t.Fatalf("finish failed: %v", err)
+	}
+	wantGone("finish failed", finFailed)
+
+	if ok, err := st.CancelPendingVoiceSessionControl(ctx, cancelled); err != nil || !ok {
+		t.Fatalf("cancel pending = (%v, %v), want (true, nil)", ok, err)
+	}
+	wantGone("requester cancel", cancelled)
+
+	start(stale, "a line on a stalled worker")
+	if _, err := pool.Exec(ctx,
+		`UPDATE voice_session_controls SET started_at = now() - interval '1 hour' WHERE id = $1`, stale); err != nil {
+		t.Fatalf("backdate started_at: %v", err)
+	}
+	start(keepExec, "a line being spoken")
+	if n, err := st.SweepOrphanedVoiceSessionControls(ctx, time.Minute); err != nil || n != 1 {
+		t.Fatalf("stale sweep = (%d, %v), want (1, nil)", n, err)
+	}
+	wantGone("sweep of a stale executing row", stale)
+
+	// In flight: the text is the transport's payload and stays.
+	if got := stored(keepExec); got != "a line being spoken" {
+		t.Errorf("executing row say_text = %q, want it kept while in flight", got)
+	}
+	if got := stored(keepPending); got != "a note still queued" {
+		t.Errorf("pending row say_text = %q, want it kept while in flight", got)
+	}
+
+	// The session ends: the sweep retires both stragglers, and their text.
+	if _, err := st.FinishVoiceSessionIntent(ctx, intent.ID, "worker-a", storage.VoiceIntentDone, ""); err != nil {
+		t.Fatalf("finish intent: %v", err)
+	}
+	if n, err := st.SweepOrphanedVoiceSessionControls(ctx, time.Hour); err != nil || n != 2 {
+		t.Fatalf("orphan sweep = (%d, %v), want (2, nil)", n, err)
+	}
+	wantGone("sweep of an executing row of an ended session", keepExec)
+	wantGone("sweep of a pending row of an ended session", keepPending)
+}
+
 // TestVoiceSessionControl_CancelPendingOnly covers sequence (2): the requester's
 // timeout cancel takes a PENDING row to failed 'requester timed out', but leaves
 // an already-done row untouched (returns false — the worker won the race).

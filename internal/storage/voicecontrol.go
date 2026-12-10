@@ -20,6 +20,13 @@ import (
 // control row never re-targets another instance (ADR-0006/0057 (e)). Terminal
 // writes are fenced WHERE status='pending' so a lost race yields ErrNotFound,
 // mirroring the intent-row idiom.
+//
+// PRIVACY: say_text carries what an NPC is made to say, a Recap the Butler
+// reads, or a GM Directive note (ADR-0059: never persisted). The queue is their
+// transport, so the row holds the text only while the control is in flight:
+// every terminal write (Finish, Cancel, the sweep) blanks say_text in the same
+// statement. The hosting worker has the text from its pending→executing claim
+// (StartVoiceSessionControl) and nothing reads it from a settled row.
 
 // VoiceSessionControlKind names one control verb.
 type VoiceSessionControlKind string
@@ -70,8 +77,10 @@ type VoiceSessionControl struct {
 	TenantID uuid.UUID
 	Kind     VoiceSessionControlKind
 	AgentID  string
-	SayText  string
-	Muted    bool
+	// SayText is the text of a say, butler_say or direct control. It is set
+	// while the row is pending or executing and blank once the row is terminal.
+	SayText string
+	Muted   bool
 	// DirectTurns is the 'direct' verb's committed-turn bound (ADR-0059): how
 	// many of the Agent's committed turns the directive rides; 0 = sticky.
 	DirectTurns int
@@ -179,14 +188,14 @@ func (s *Store) StartVoiceSessionControl(ctx context.Context, id uuid.UUID) (Voi
 // status='executing' (the worker must have claimed it via
 // StartVoiceSessionControl first) so a lost race (the sweep won a stale
 // executing row) yields ErrNotFound and the caller does not overwrite a settled
-// row.
+// row. It blanks say_text: the control is over, so its text goes.
 func (s *Store) FinishVoiceSessionControl(ctx context.Context, id uuid.UUID, status VoiceSessionControlStatus, resultIDs []string, lastError string) (VoiceSessionControl, error) {
 	if resultIDs == nil {
 		resultIDs = []string{}
 	}
 	row := s.db.QueryRow(ctx,
 		`UPDATE voice_session_controls
-		    SET status = $2, result_ids = $3, last_error = $4, ended_at = now()
+		    SET status = $2, result_ids = $3, last_error = $4, ended_at = now(), say_text = ''
 		  WHERE id = $1 AND status = 'executing'
 		 RETURNING `+voiceControlColumns,
 		id, status, resultIDs, lastError)
@@ -219,11 +228,12 @@ func (s *Store) GetVoiceSessionControl(ctx context.Context, id uuid.UUID) (Voice
 // 'requester timed out' — the requester's budget-expiry best-effort cancel.
 // Fenced WHERE status='pending': a row the worker already finished is left
 // untouched and false is returned (the worker won the race; the requester's
-// honest "not confirmed" reply stands either way).
+// honest "not confirmed" reply stands either way). A cancelled row is never
+// executed, so its say_text is blanked with it.
 func (s *Store) CancelPendingVoiceSessionControl(ctx context.Context, id uuid.UUID) (bool, error) {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE voice_session_controls
-		    SET status = 'failed', last_error = 'requester timed out', ended_at = now()
+		    SET status = 'failed', last_error = 'requester timed out', ended_at = now(), say_text = ''
 		  WHERE id = $1 AND status = 'pending'`, id)
 	if err != nil {
 		return false, fmt.Errorf("storage: cancel pending voice session control %s: %w", id, err)
@@ -245,7 +255,8 @@ func (s *Store) CancelPendingVoiceSessionControl(ctx context.Context, id uuid.UU
 //     that keeps such a row from sitting forever (FIX1). Its cause is a plain
 //     stall message (uncoded, surfaced verbatim to any late poller).
 //
-// Returns how many rows were failed.
+// Both arms blank say_text with the terminal write. Returns how many rows were
+// failed.
 func (s *Store) SweepOrphanedVoiceSessionControls(ctx context.Context, executingStale time.Duration) (int64, error) {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE voice_session_controls c
@@ -258,7 +269,8 @@ func (s *Store) SweepOrphanedVoiceSessionControls(ctx context.Context, executing
 		            ) THEN $1
 		            ELSE 'control execution stalled on the hosting worker'
 		        END,
-		        ended_at = now()
+		        ended_at = now(),
+		        say_text = ''
 		  WHERE c.status IN ('pending', 'executing')
 		    AND (
 		         EXISTS (
