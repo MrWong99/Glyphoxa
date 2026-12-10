@@ -138,7 +138,14 @@ function store(init: Init = {}) {
 
 type Store = ReturnType<typeof store>;
 
-function mount(s: Store = store(), screenValue: Partial<CampaignScreen> = {}) {
+/** A QueryClient whose reads report a failure at once instead of backing off. */
+function noRetryClient() {
+  const qc = makeQueryClient();
+  qc.setDefaultOptions({ ...qc.getDefaultOptions(), queries: { ...qc.getDefaultOptions().queries, retry: false } });
+  return qc;
+}
+
+function mount(s: Store = store(), screenValue: Partial<CampaignScreen> = {}, queryClient = makeQueryClient()) {
   const value: CampaignScreen = {
     campaign: undefined,
     roster: [],
@@ -148,7 +155,7 @@ function mount(s: Store = store(), screenValue: Partial<CampaignScreen> = {}) {
     ...screenValue,
   };
   render(
-    <Providers transport={s.transport} queryClient={makeQueryClient()}>
+    <Providers transport={s.transport} queryClient={queryClient}>
       <CampaignScreenProvider value={value}>
         <ScenesPanel />
       </CampaignScreenProvider>
@@ -179,5 +186,151 @@ describe("ScenesPanel list", () => {
     const pub = await card("The Pub");
     const people = within(within(pub).getByRole("list", { name: "NPCs in The Pub" })).getAllByRole("listitem");
     expect(people.map((li) => li.textContent)).toEqual(["Bart", "Mira"]);
+  });
+});
+
+describe("ScenesPanel empty states", () => {
+  it("explains what Scenes are for and offers the first one", async () => {
+    mount(store({ scenes: [] }));
+    expect(await screen.findByText("No scenes yet")).toBeInTheDocument();
+    expect(screen.getByText(/only its NPCs answer/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "New scene" }));
+    expect(await screen.findByRole("dialog", { name: "New scene" })).toBeInTheDocument();
+  });
+
+  it("says a Scene needs NPCs first, and leads to Cast", async () => {
+    const openView = vi.fn();
+    mount(store({ scenes: [], roster: [ROSTER[0]] }), { openView });
+    expect(await screen.findByText("No NPCs to place yet")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New scene" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Go to Cast" }));
+    expect(openView).toHaveBeenCalledWith("cast");
+  });
+
+  it("reports a list it could not read, with a retry", async () => {
+    let fail = true;
+    const s = store();
+    const transport = createRouterTransport(({ service }) => {
+      service(CampaignService, {
+        getCampaignRoster: () =>
+          create(GetCampaignRosterResponseSchema, { roster: ROSTER.map((a) => create(AgentSchema, a)) }),
+        listScenes: () => {
+          if (fail) throw new ConnectError("database is down", Code.FailedPrecondition);
+          return create(ListScenesResponseSchema, { scenes: [create(SceneSchema, s.scenes[0])] });
+        },
+      });
+    });
+    mount({ ...s, transport }, {}, noRetryClient());
+    expect(await screen.findByText("Couldn't load the scenes")).toBeInTheDocument();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    expect(await screen.findByRole("heading", { name: "The Shop" })).toBeInTheDocument();
+  });
+});
+
+/** Opens the New scene dialog from the toolbar. */
+async function openNew() {
+  fireEvent.click(await screen.findByRole("button", { name: "New scene" }));
+  return screen.findByRole("dialog", { name: "New scene" });
+}
+
+describe("ScenesPanel create", () => {
+  it("creates a Scene with a name, a note and the NPCs ticked, in roster order", async () => {
+    const s = mount();
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "  The Docks " } });
+    fireEvent.change(within(dialog).getByLabelText("Note"), { target: { value: "Fog, gulls." } });
+    // The Butler is never part of a Scene.
+    expect(within(dialog).queryByRole("checkbox", { name: "Glyphoxa" })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Old Tom" }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Bart" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+
+    expect(await card("The Docks")).toBeInTheDocument();
+    expect(s.creates).toEqual([{ id: "s3", name: "The Docks", note: "Fog, gulls.", agentIds: ["a1", "a3"] }]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("allows an empty room, and says nobody answers there", async () => {
+    mount();
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "The Void" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    const empty = await card("The Void");
+    expect(within(empty).getByText("Nobody here: no NPC answers in this scene.")).toBeInTheDocument();
+  });
+
+  it("asks for a name before it sends anything", async () => {
+    const s = mount();
+    const dialog = await openNew();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    expect(await within(dialog).findByText("Give the scene a name.")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("aria-invalid", "true");
+    expect(s.creates).toEqual([]);
+  });
+
+  it("puts a duplicate name on the name field", async () => {
+    mount();
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "the shop" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    expect(await within(dialog).findByText("There is already a scene called the shop.")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("aria-invalid", "true");
+    // The dialog stays open on what was typed.
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveValue("the shop");
+  });
+
+  it("puts a server's blank-name refusal on the name field too", async () => {
+    mount(store({ failCreate: new ConnectError("scene name is required", Code.InvalidArgument) }));
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "​" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    expect(await within(dialog).findByText("Give the scene a name.")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("counts the note against its cap and refuses one that is too long", async () => {
+    const s = mount();
+    const dialog = await openNew();
+    expect(within(dialog).getByText("0 / 600")).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "Long" } });
+    fireEvent.change(within(dialog).getByLabelText("Note"), { target: { value: "x".repeat(601) } });
+    expect(within(dialog).getByText("601 / 600")).toBeInTheDocument();
+    expect(within(dialog).getByText("Keep the note to 600 characters.")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    await act(async () => {});
+    expect(s.creates).toEqual([]);
+  });
+});
+
+describe("ScenesPanel edit and delete", () => {
+  it("edits a Scene's name, note and line-up", async () => {
+    const s = mount();
+    const shop = await card("The Shop");
+    fireEvent.click(within(shop).getByRole("button", { name: "Edit The Shop" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit scene" });
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveValue("The Shop");
+    expect(within(dialog).getByRole("checkbox", { name: "Bart" })).toBeChecked();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "The Old Shop" } });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Bart" }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Mira" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    const renamed = await card("The Old Shop");
+    expect(within(renamed).getByRole("list", { name: "NPCs in The Old Shop" })).toHaveTextContent("Mira");
+    expect(s.updates).toEqual([
+      { id: "s1", name: "The Old Shop", note: "Dusty shelves, a bell over the door.", agentIds: ["a2"] },
+    ]);
+  });
+
+  it("deletes a Scene only once the GM confirms", async () => {
+    const s = mount();
+    const pub = await card("The Pub");
+    fireEvent.click(within(pub).getByRole("button", { name: "Delete The Pub" }));
+    const ask = await screen.findByRole("alertdialog", { name: "Delete the scene The Pub?" });
+    expect(s.deletes).toEqual([]);
+    fireEvent.click(within(ask).getByRole("button", { name: "Delete scene" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "The Pub" })).not.toBeInTheDocument());
+    expect(s.deletes).toEqual(["s2"]);
   });
 });

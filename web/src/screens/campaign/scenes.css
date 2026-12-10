@@ -76,3 +76,87 @@
   width: 8px;
   height: 8px;
 }
+
+.gx-scenes .gx-scenes__toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.gx-scenes .gx-scenes__head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+.gx-scenes .gx-scenes__head > .gx-scenes__name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gx-scenes .gx-scenes__actions {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.gx-scenes .gx-scenes__empty {
+  margin: 0;
+  font-size: var(--body-sm);
+  font-style: italic;
+  color: var(--text-muted);
+}
+
+/* ── The New / Edit dialog ─────────────────────────────────────────────── */
+
+.gx-scenes-dialog .gx-scenes-dialog__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+/* The hint on the left, the character count pushed to the right edge. */
+.gx-scenes-dialog .gx-scenes__hint-row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+}
+.gx-scenes-dialog .gx-scenes__count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.gx-scenes-dialog .gx-scenes-dialog__npcs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.gx-scenes-dialog .gx-scenes-dialog__npcs > legend {
+  padding: 0;
+  margin-bottom: var(--spacing-xs);
+}
+.gx-scenes-dialog .gx-scenes-dialog__npc {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+.gx-scenes-dialog .gx-scenes-dialog__npc input {
+  flex: none;
+  margin: 0;
+}
+.gx-scenes-dialog .gx-scenes-dialog__npc-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  color: var(--text-default);
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .gx-scenes-dialog .gx-scenes-dialog__npc input {
+    width: 20px;
+    height: 20px;
+  }
+}
