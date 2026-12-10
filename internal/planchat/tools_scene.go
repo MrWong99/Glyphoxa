@@ -170,7 +170,12 @@ func (prepareSceneTool) InputSchema() json.RawMessage {
 }`)
 }
 
-func (prepareSceneTool) ReadOnly() bool      { return false }
+func (prepareSceneTool) ReadOnly() bool { return false }
+
+// DirectWrite implements [tool.DirectWrite]: the GM asks for the Scene in the
+// planning chat and the Tool saves it. Without it the loop refuses every
+// non-read-only Tool (ADR-0030).
+func (prepareSceneTool) DirectWrite() bool   { return true }
 func (prepareSceneTool) SupportsScope() bool { return false }
 
 func (t prepareSceneTool) Execute(ctx context.Context, args json.RawMessage, _ any) (string, error) {

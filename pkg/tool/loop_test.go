@@ -193,6 +193,36 @@ func TestLoopRefusesSideEffectingTool(t *testing.T) {
 	}
 }
 
+// directWriter is a non-read-only Tool that declares [DirectWrite] (ADR-0072).
+type directWriter struct{ stubTool }
+
+func (directWriter) DirectWrite() bool { return true }
+
+func TestLoopRunsADirectWriteTool(t *testing.T) {
+	// A DirectWrite tool (prepare_scene on the GM-only planning chat) runs
+	// inline although it is not read-only (ADR-0072).
+	r := NewRegistry()
+	r.MustRegister(directWriter{stubTool{name: "writer", readOnly: false}})
+	gs := NewGrantSet(r, Grant{ToolName: "writer"})
+	p := &scriptedProvider{
+		t: t,
+		steps: []scriptStep{
+			{reply: AssistantMessage{ToolCalls: []ToolCall{
+				{ID: "w1", Name: "writer", Input: json.RawMessage(`{}`)},
+			}}},
+			{reply: AssistantMessage{Text: "done"}},
+		},
+	}
+	loop := NewLoop(p, gs)
+	if _, err := loop.Run(context.Background(), []Message{{Role: RoleUser, Text: "write"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	res := p.seenMessages[1][2].ToolResults[0]
+	if res.IsError {
+		t.Errorf("a DirectWrite tool should run inline, got error result %+v", res)
+	}
+}
+
 func TestLoopProviderErrorAborts(t *testing.T) {
 	boom := errors.New("provider down")
 	p := &scriptedProvider{t: t, steps: []scriptStep{{err: boom}}}

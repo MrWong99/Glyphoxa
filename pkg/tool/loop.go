@@ -515,7 +515,9 @@ func (l *Loop) execute(ctx context.Context, call ToolCall) ToolResult {
 		// a draft that may be discarded. ADR-0052 carves out ONE exception: a
 		// proposal-mediated Tool (remember_knowledge) whose only effect is a
 		// GM-reviewed proposal row is safe to run inline, so it falls through.
-		if pm, ok := t.(ProposalMediated); !ok || !pm.ProposalMediated() {
+		// ADR-0072 adds a second: a direct write of prep data on the GM-only
+		// planning chat (prepare_scene), where no draft is ever discarded.
+		if !inlineEligible(t) {
 			return errResult(call.ID, fmt.Sprintf(
 				"tool %q is not read-only; side-effecting tools are not supported in this version", call.Name))
 		}
@@ -526,8 +528,8 @@ func (l *Loop) execute(ctx context.Context, call ToolCall) ToolResult {
 	// tool-call markup from the web text; this is the deterministic backstop for
 	// a model that was talked into the call anyway.
 	if runUntrusted(ctx) {
-		if pm, ok := t.(ProposalMediated); ok && pm.ProposalMediated() {
-			slog.Warn("tool: refused a proposal tool after a web search in the same run",
+		if !t.ReadOnly() {
+			slog.Warn("tool: refused a writing tool after a web search in the same run",
 				"tool", call.Name)
 			return errResult(call.ID, fmt.Sprintf(
 				"tool %q is not available after a web search in the same turn", call.Name))
@@ -601,15 +603,19 @@ func (l *Loop) recoverPseudoCalls(ctx context.Context, round, maxRounds int, ass
 }
 
 // inlineEligible reports whether t may run inline during generation (ADR-0030):
-// a read-only Tool, or a [ProposalMediated] one (ADR-0052). It mirrors the gate
+// a read-only Tool, a [ProposalMediated] one (ADR-0052) or a [DirectWrite] one
+// (ADR-0072). It is the gate
 // in [Loop.execute] so recovery and the OnPseudoCall recovered=true signal agree
 // on which pseudo-calls will genuinely execute.
 func inlineEligible(t Tool) bool {
 	if t.ReadOnly() {
 		return true
 	}
-	pm, ok := t.(ProposalMediated)
-	return ok && pm.ProposalMediated()
+	if pm, ok := t.(ProposalMediated); ok && pm.ProposalMediated() {
+		return true
+	}
+	dw, ok := t.(DirectWrite)
+	return ok && dw.DirectWrite()
 }
 
 func (l *Loop) firePseudoCall(ctx context.Context, name string, recovered bool) {

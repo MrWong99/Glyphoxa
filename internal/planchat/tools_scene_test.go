@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+
+	"github.com/MrWong99/Glyphoxa/pkg/tool"
 )
 
 // The Scene tools of the chat belt (ADR-0072): list_scenes reads the prepared
@@ -190,5 +192,16 @@ func TestSceneTools_LeftOutForAGuest(t *testing.T) {
 		if n == "prepare_scene" || n == "list_scenes" {
 			t.Fatalf("a guest's belt carries %s", n)
 		}
+	}
+}
+
+// The loop refuses every non-read-only Tool that is neither proposal-mediated
+// nor a direct write (ADR-0030), so prepare_scene must declare DirectWrite or
+// the Butler can never save a Scene: unit tests that call Execute directly do
+// not notice.
+func TestPrepareScene_IsADirectWrite(t *testing.T) {
+	dw, ok := any(prepareSceneTool{}).(tool.DirectWrite)
+	if !ok || !dw.DirectWrite() {
+		t.Fatal("prepare_scene must implement tool.DirectWrite, or the tool loop refuses it")
 	}
 }
