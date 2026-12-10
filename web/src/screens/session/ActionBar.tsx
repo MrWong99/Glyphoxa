@@ -28,6 +28,7 @@ import { inlineReporter, type InlineStatus } from "@/actions/reporters";
 import { RollResult } from "@/actions/RollResult";
 import type { ActionDef, ActionId, ActionRow, FormName, Invocation, Prefill, Reporter } from "@/actions/types";
 import { useActionLine } from "@/actions/useActionLine";
+import { useActiveOption } from "@/actions/useActiveOption";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -459,9 +460,10 @@ function BarStatus({
 }
 
 // The line: a cmdk combobox whose list opens in place. cmdk supplies the
-// listbox, the highlighted option and aria-activedescendant; the keys that
-// make it a command line are handled here, on the input, before cmdk sees
-// them.
+// listbox and the highlighted option; the keys that make it a command line
+// are handled here, on the input, before cmdk sees them — and so are the two
+// attributes cmdk cannot get right for a list that opens, closes and has its
+// highlight reset from outside (aria-expanded, aria-activedescendant).
 const BarLine = forwardRef<
   LineApi,
   {
@@ -522,6 +524,9 @@ const BarLine = forwardRef<
   useLayoutEffect(() => {
     inputRef.current?.setAttribute("aria-expanded", listed ? "true" : "false");
   });
+  // And aria-activedescendant follows the option that is highlighted, not the
+  // one cmdk last moved to itself: what is announced is what Enter takes.
+  useActiveOption(inputRef);
 
   useEffect(() => {
     onListOpenChange?.(listed);
@@ -674,6 +679,9 @@ const BarLine = forwardRef<
         label={t("actions.lineLabel")}
         value={selected}
         onValueChange={setSelected}
+        // A text field: Ctrl+K opens the palette and Ctrl+J/N/P are the
+        // browser's, not moves in the list.
+        vimBindings={false}
         className="gx-actionbar__command"
       >
         <div className="gx-actionbar__field">

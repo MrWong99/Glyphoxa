@@ -166,6 +166,45 @@ describe("ActionBar", () => {
       await waitFor(() => expect(onListOpenChange).toHaveBeenLastCalledWith(false));
     });
 
+    // The option Enter and Tab act on is the one assistive technology must be
+    // pointed at — from the first key, not only after an arrow key (cmdk
+    // refreshes the attribute on its own moves only).
+    it("points aria-activedescendant at the highlighted option as the GM types", async () => {
+      await mountLive();
+      focusLine();
+      for (const text of ["/", "/m", "/mute ", "/mute Zo"]) {
+        type(text);
+        await waitFor(() => expect(highlighted(), text).not.toBeNull());
+        await waitFor(() => expect(line().getAttribute("aria-activedescendant"), text).toBe(highlighted()!.id));
+      }
+      expect(highlighted()).toHaveTextContent("Zoë");
+    });
+
+    it("never leaves aria-activedescendant on an option other than the highlighted one", async () => {
+      await mountLive();
+      focusLine();
+      type("/mute ");
+      await option(/^Bart/);
+      // The arrows go through cmdk, which then holds "Zoë" …
+      key("ArrowDown");
+      await waitFor(() => expect(highlighted()).toHaveTextContent("Zoë"));
+      key("ArrowUp");
+      await waitFor(() => expect(highlighted()).toHaveTextContent("Bart"));
+      // … and typing puts the highlight back on the first row each time.
+      type("/mute Z");
+      await waitFor(() => expect(highlighted()).toHaveTextContent("Zoë"));
+      type("/mute ");
+      await waitFor(() => expect(highlighted()).toHaveTextContent("Bart"));
+      await waitFor(() => expect(line()).toHaveAttribute("aria-activedescendant", highlighted()!.id));
+      // Let anything still pending settle: it must hold.
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+      expect(line()).toHaveAttribute("aria-activedescendant", highlighted()!.id);
+
+      // Closed, the line points at nothing.
+      key("Escape");
+      await waitFor(() => expect(line()).not.toHaveAttribute("aria-activedescendant"));
+    });
+
     it("narrows to the actions the typed name matches", async () => {
       mount();
       focusLine();

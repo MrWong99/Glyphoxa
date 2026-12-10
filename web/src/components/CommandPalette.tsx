@@ -25,6 +25,7 @@ import { inlineReporter, toastReporter, type InlineStatus } from "@/actions/repo
 import { RollResult } from "@/actions/RollResult";
 import type { ActionRow } from "@/actions/types";
 import { useActionLine } from "@/actions/useActionLine";
+import { useActiveOption } from "@/actions/useActiveOption";
 import { useCan } from "@/app/capabilities";
 import { useCurrentUser } from "@/app/currentUser";
 import { campaignDestinationsFor, screenDestinationsFor } from "@/app/destinations";
@@ -406,6 +407,12 @@ function PaletteDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slash, rowsKey]);
 
+  // The highlighted row is what Enter and Tab take, so it is also what
+  // aria-activedescendant names. cmdk refreshes that only on its own moves,
+  // not when the highlight is put back on the first row from here.
+  const inputRef = useRef<HTMLInputElement>(null);
+  useActiveOption(inputRef);
+
   const pickActionRow = (row: ActionRow) => {
     if (row.kind === "run") runLine();
     else edit(line.accept(row));
@@ -485,6 +492,30 @@ function PaletteDialog({
   // Tab must cycle INSIDE the dialog — without a trap it walks the inert page
   // behind the overlay.
   const dialogRef = useRef<HTMLDivElement>(null);
+
+  // And focus must STAY inside it, whoever moves it: the palette is modal, and
+  // a key typed while it is open belongs to it. Something behind it can take
+  // focus without any Tab — another cmdk instance does (the Action bar's line:
+  // closing its list as the palette opens makes cmdk focus "its" input again),
+  // and from there Enter would run a line the GM cannot see while Escape no
+  // longer reaches the palette. Whatever lands outside is sent back to the
+  // field. Not re-entrant: if something else insists on the focus (a focus
+  // trap of its own), the two must not take turns for ever.
+  useEffect(() => {
+    let returning = false;
+    const onFocusIn = (e: FocusEvent) => {
+      const dialog = dialogRef.current;
+      if (returning || !dialog || !(e.target instanceof Node) || dialog.contains(e.target)) return;
+      returning = true;
+      try {
+        inputRef.current?.focus();
+      } finally {
+        returning = false;
+      }
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
   const trapTab = (e: React.KeyboardEvent) => {
     if (e.key !== "Tab") return;
     const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
@@ -599,6 +630,7 @@ function PaletteDialog({
           <div className="gx-palette__search">
             <Search size={16} className="gx-palette__search-icon" aria-hidden="true" />
             <Command.Input
+              ref={inputRef}
               className="gx-palette__input"
               placeholder={t("palette.placeholder")}
               value={q}

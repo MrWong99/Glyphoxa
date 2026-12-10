@@ -15,6 +15,7 @@ vi.mock("sonner", () => ({
 
 import { toast } from "sonner";
 import { mountHost, untilLive, type HostOpts } from "@/actions/hostTestKit";
+import { ActionBar } from "@/screens/session/ActionBar";
 import { CommandPalette } from "./CommandPalette";
 
 // The palette's action mode (ADR-0070): a query that starts with "/" is a
@@ -69,6 +70,20 @@ describe("CommandPalette action mode", () => {
     expect(within(dialog()).getByText("Type / for table actions, like /roll 2d6.")).toBeInTheDocument();
     // The field says what it always said.
     expect(input()).toHaveAttribute("placeholder", "Search or jump to…");
+  });
+
+  it("points aria-activedescendant at the highlighted row as the line is typed", async () => {
+    await mountLive();
+    for (const text of ["/", "/mu", "/mute ", "/mute Zo"]) {
+      type(text);
+      await waitFor(() => expect(highlighted(), text).not.toBeNull());
+      await waitFor(() => expect(input().getAttribute("aria-activedescendant"), text).toBe(highlighted()!.id));
+    }
+    expect(highlighted()).toHaveTextContent("Zoë");
+    // Back to a search: cmdk's own highlight, and the attribute follows it.
+    type("cast");
+    await waitFor(() => expect(highlighted()).not.toBeNull());
+    await waitFor(() => expect(input()).toHaveAttribute("aria-activedescendant", highlighted()!.id));
   });
 
   it('"/" turns the list into the Table Actions and nothing else', async () => {
@@ -308,5 +323,56 @@ describe("CommandPalette action mode", () => {
       type("/search owlbear");
       expect(await within(dialog()).findByText("No results for “owlbear”.")).toBeInTheDocument();
     });
+  });
+});
+
+// The palette is modal: while it is open, focus stays in it. The Action bar is
+// the reason this needs saying — it is a second cmdk instance on the page, and
+// cmdk focuses "its own" input whenever its highlight changes while ANY cmdk
+// input has focus. Closing the bar's list as the palette opens does exactly
+// that.
+describe("CommandPalette over the Action bar", () => {
+  const barLine = () => document.querySelector<HTMLInputElement>(".gx-actionbar__input")!;
+  const paletteInput = () => screen.findByPlaceholderText<HTMLInputElement>("Search or jump to…");
+
+  function mountBoth() {
+    return mountHost({
+      initial: { screen: "session" },
+      children: (
+        <>
+          <ActionBar />
+          <CommandPalette />
+        </>
+      ),
+    });
+  }
+
+  it("Ctrl+K with the bar's list open leaves focus in the palette, and Escape closes it", async () => {
+    mountBoth();
+    act(() => barLine().focus());
+    // One row, highlighted: the case in which cmdk reselects as it goes away.
+    fireEvent.change(barLine(), { target: { value: "/roll 2d6" } });
+    const barList = barLine().closest(".gx-actionbar__line")!.querySelector<HTMLElement>('[role="listbox"]')!;
+    await waitFor(() => expect(within(barList).getAllByRole("option")).toHaveLength(1));
+
+    fireEvent.keyDown(barLine(), { key: "k", ctrlKey: true });
+    const field = await paletteInput();
+    // Whatever the bar's cmdk does as its list closes has happened by now.
+    await pause(30);
+    expect(field).toHaveFocus();
+    // The bar keeps its draft; nothing was run.
+    expect(barLine()).toHaveValue("/roll 2d6");
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("command-palette")).toBeNull());
+  });
+
+  it("sends focus back to its field when something behind it takes it", async () => {
+    mountBoth();
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    const field = await paletteInput();
+    expect(field).toHaveFocus();
+    act(() => barLine().focus());
+    expect(field).toHaveFocus();
   });
 });
