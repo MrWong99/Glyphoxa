@@ -76,7 +76,9 @@ share one implementation. The result goes to the caller only.
 
 `Say`, `Direct` and `SpeakRecap` act on the in-memory session. In the split
 deployment they relay through `voice_session_controls` exactly like mute
-(ADR-0057). `SetPartyMarker` writes the session row and `PostRecap` calls
+(ADR-0057). The relay row is the text's transport to the hosting worker and
+nothing more: it holds the text while the control is in flight, and the write
+that settles the row blanks it. `SetPartyMarker` writes the session row and `PostRecap` calls
 Discord's REST API, so neither needs the relay.
 
 A Recap is never persisted, so the server holds no text to deliver: the browser
@@ -112,7 +114,9 @@ Recap are never logged and never echoed in an error message. The Audit Trail
 row records identifier fields only (ADR-0068), so it holds the Agent id and
 nothing of what was said. A `Say` line is spoken, so it reaches the Transcript
 like any Agent line; that is its purpose. A GM Directive's note is never
-persisted and reaches no Transcript (ADR-0059).
+persisted and reaches no Transcript (ADR-0059); the split deployment's relay
+row carries it to the hosting worker and is blanked when the control settles
+(decision 3).
 
 In the browser, the GM Directive's note lives in the form's component state and
 nowhere else: not in the URL, local or session storage, the typed-line history,

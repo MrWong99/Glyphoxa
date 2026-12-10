@@ -70,7 +70,9 @@ its local Manager, and the caller waits for the confirmation (up to
 web alike: `SessionService.SetAgentMute`, `SetAllMute`, `SetStandIn`, `Say`,
 `Direct` and `SpeakRecap` (§5). A control the worker has not confirmed in time
 answers `Unavailable` (`Say`, `Direct` and `SpeakRecap` mark it with the reason
-`control_pending`): it may still take effect, so nothing retries it. Only the
+`control_pending`): it may still take effect, so nothing retries it. A row that
+carries text (a Say line, a Recap, a GM Directive note) holds it only while the
+control is in flight: the write that settles the row blanks it. Only the
 Highlight replay has no relay and is refused on a `web` replica
 (`session.ErrSplitMode`).
 
