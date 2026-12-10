@@ -22,6 +22,7 @@ import {
   ListCharactersResponseSchema,
   ListKnowledgeProposalsResponseSchema,
   ListMapsResponseSchema,
+  ListScenesResponseSchema,
   ListPlanningThreadsResponseSchema,
   ListProviderConfigsResponseSchema,
   ListSessionsResponseSchema,
@@ -88,6 +89,8 @@ type World = {
   readinessOmits?: string[];
   characters: number;
   maps: number;
+  /** How many Scenes ListScenes answers with (ADR-0072); none when absent. */
+  scenes?: number;
   threads: number;
   sessions: VoiceSession[];
   guildId: string;
@@ -113,6 +116,7 @@ const prepared = (): World => ({
   withFacts: ["npc-1"],
   characters: 4,
   maps: 2,
+  scenes: 2,
   threads: 3,
   sessions: [pastSession("s1", "2026-08-01T18:00:00Z", 185)],
   guildId: "123456789012345678",
@@ -186,6 +190,10 @@ function mockTransport(world: World) {
       listCharacters: () =>
         create(ListCharactersResponseSchema, {
           characters: Array.from({ length: world.characters }, (_, i) => ({ id: `pc-${i}`, name: `PC ${i}` })),
+        }),
+      listScenes: () =>
+        create(ListScenesResponseSchema, {
+          scenes: Array.from({ length: world.scenes ?? 0 }, (_, i) => ({ id: `sc-${i}`, name: `Scene ${i}` })),
         }),
       listMaps: async () => {
         calls.maps++;
@@ -479,6 +487,7 @@ describe("Overview stat tiles", () => {
     const list = await tiles();
     const names = [
       "Cast: 1 NPC",
+      "Scenes: 2 scenes",
       "World wiki: 2 entries",
       "Maps: 2 maps",
       "Players: 4 players",

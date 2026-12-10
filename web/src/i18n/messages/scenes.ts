@@ -9,6 +9,8 @@ export const en = {
   // ── Destination ──────────────────────────────────────────────────────────
   "scenes.tab": "Scenes",
   "scenes.lede": "Prepare the places of your adventure and who is present in each.",
+  "scenes.tileOne": "scene",
+  "scenes.tileMany": "scenes",
 
   // ── The list ─────────────────────────────────────────────────────────────
   "scenes.loading": "Loading scenes…",
@@ -72,6 +74,8 @@ export const en = {
 export const de: Record<keyof typeof en, string> = {
   "scenes.tab": "Szenen",
   "scenes.lede": "Bereite die Orte deines Abenteuers vor und wer jeweils anwesend ist.",
+  "scenes.tileOne": "Szene",
+  "scenes.tileMany": "Szenen",
 
   "scenes.loading": "Szenen werden geladen…",
   "scenes.loadErrorTitle": "Die Szenen konnten nicht geladen werden",
