@@ -8,8 +8,10 @@ import (
 
 func TestRunState_ClaimPerRunCountsPerName(t *testing.T) {
 	ctx := withRunState(context.Background())
-	if !claimPerRun(ctx, "a", 2) || !claimPerRun(ctx, "a", 2) {
-		t.Fatal("the first two claims of a cap of 2 must succeed")
+	for claim := 1; claim <= 2; claim++ {
+		if !claimPerRun(ctx, "a", 2) {
+			t.Fatalf("claim %d of a cap of 2 must succeed", claim)
+		}
 	}
 	if claimPerRun(ctx, "a", 2) {
 		t.Error("the third claim must be refused")
