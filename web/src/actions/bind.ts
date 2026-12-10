@@ -24,7 +24,8 @@ import type {
 // thing (an NPC, a map, a channel …):
 //
 //   1. a completion the GM accepted for that token wins (a Binding), so two
-//      NPCs of one name stay distinguishable;
+//      NPCs of one name stay distinguishable — for as long as the list still
+//      holds the one that was accepted;
 //   2. a keyword of the slot (`none`, `latest` …) wins over a name, for an
 //      unquoted token;
 //   3. a quoted token is matched as a whole, literally — `"none"` is the map
@@ -233,15 +234,18 @@ export function analyze(
       i = idx + count;
     };
 
-    // 1. A completion the GM accepted for exactly this token.
+    // 1. A completion the GM accepted for exactly this token. Once the list
+    // is there it must still hold what was accepted: an id it no longer has
+    // (the NPC was deleted and made anew, the pin is another map's) is not
+    // sent — the name is read again, below. Until then the accepted id stands.
     const binding = bindings[arg.name];
     if (binding && binding.text === slice(start, tok.end)) {
-      const entity = lookup[kind]?.items.find((e) => e.id === binding.id) ?? {
-        id: binding.id,
-        label: binding.label,
-      };
-      done({ kind: "entity", entity }, 1, tok.value);
-      return;
+      const from = lookup[kind];
+      const held = from?.items.find((e) => e.id === binding.id);
+      if (held || from?.state !== "ready") {
+        done({ kind: "entity", entity: held ?? { id: binding.id, label: binding.label } }, 1, tok.value);
+        return;
+      }
     }
 
     // 2. A keyword of the slot.

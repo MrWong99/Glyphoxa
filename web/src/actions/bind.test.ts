@@ -119,10 +119,40 @@ describe("accepted completions", () => {
   });
 
   it("holds for a quoted token and a keyed one", () => {
-    const quoted = read('/say "Old Bart" hi', WORLD, { as: { id: "x1", label: "Old Bart", text: '"Old Bart"' } });
+    const oldBarts: Lookup = { ...WORLD, puppet: { state: "ready", items: [OLD_BART, { id: "x1", label: "Old Bart" }] } };
+    const quoted = read('/say "Old Bart" hi', oldBarts, { as: { id: "x1", label: "Old Bart", text: '"Old Bart"' } });
     expect(quoted.analysis.bound).toMatchObject({ state: "ready", invocation: { agentId: "x1", text: "hi" } });
-    const keyed = read("/say as:Bart hi", WORLD, { as: { id: "x2", label: "Bart", text: "Bart" } });
+    const barts: Lookup = { ...WORLD, puppet: { state: "ready", items: [BART, { id: "x2", label: "Bart" }] } };
+    const keyed = read("/say as:Bart hi", barts, { as: { id: "x2", label: "Bart", text: "Bart" } });
     expect(keyed.analysis.bound).toMatchObject({ state: "ready", invocation: { agentId: "x2" } });
+  });
+
+  // What was accepted is an id from a list. Once that list is there and no
+  // longer holds the id — the NPC was deleted and made anew, the pin belongs
+  // to another map — the name is read again, as if nothing had been accepted.
+  it("is not trusted once the list no longer holds what was accepted", () => {
+    const gone = { npc: { id: "a-bart-deleted", label: "Bart", text: "Bart" } };
+    expect(read("/mute Bart", WORLD, gone).analysis.bound).toMatchObject({
+      state: "ready",
+      invocation: { agentId: BART.id },
+    });
+    // Two of that name and the accepted one is neither: the GM is asked again.
+    expect(read("/mute Bart", twins, gone).analysis.bound).toMatchObject({
+      state: "problem",
+      message: "More than one NPC matches “Bart”: pick one.",
+    });
+    // A pin accepted on another map is not sent with this one.
+    const otherMap = { at: { id: "p-other-docks", label: "Docks", text: "Docks" } };
+    expect(read("/where Saltmarsh Docks", WORLD, otherMap).analysis.bound).toMatchObject({
+      state: "ready",
+      invocation: { mapId: SALTMARSH.id, pinId: DOCKS.id },
+    });
+  });
+
+  it("is kept while the list it came from is not there to check against", () => {
+    const loading: Lookup = { ...WORLD, muteTarget: { state: "loading", items: [] } };
+    const { bound } = read("/mute Bart", loading, { npc: { id: "a-bart-2", label: "Bart", text: "Bart" } }).analysis;
+    expect(bound).toMatchObject({ state: "ready", invocation: { agentId: "a-bart-2", name: "Bart" } });
   });
 });
 

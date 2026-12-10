@@ -125,7 +125,7 @@ export type Entity = {
 export type LookupState = "idle" | "loading" | "error" | "ready";
 export type Lookup = Partial<Record<ArgKind, { state: LookupState; items: Entity[] }>>;
 
-/** A completion the GM accepted: valid while the token text equals `text`. */
+/** A completion the GM accepted: valid while the token text equals `text` and the list still holds `id`. */
 export type Binding = { id: string; label: string; text: string };
 /** Accepted completions, by argument name. */
 export type Bindings = Readonly<Record<string, Binding>>;

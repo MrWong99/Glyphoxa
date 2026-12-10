@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useScreenNav } from "@/app/screenNav";
@@ -12,6 +12,7 @@ import { parseLine } from "./parse";
 import { useActionSources } from "./useActionSources";
 import type {
   ActionRow,
+  Binding,
   Bindings,
   FormName,
   Lookup,
@@ -27,7 +28,8 @@ import type {
 // parses the line, reads the lists its action completes from, and returns the
 // rows to list and what Enter does. It holds no text itself — the surface owns
 // the input — only the completions the GM accepted (so a name two NPCs share
-// stays bound to the one that was picked).
+// stays bound to the one that was picked), each for exactly as long as the
+// line still reads up to and including the token it was accepted for.
 //
 // Typing never runs anything and never opens a form: `submit` does, and only
 // when the surface calls it.
@@ -40,6 +42,19 @@ const NO_HOST: ActionEnv = {
   liveCampaignId: "",
   hasCampaign: false,
 };
+
+/** An accepted completion, and the line as it stood before its token. */
+type Held = Binding & { before: string };
+const NO_BINDINGS: Bindings = {};
+
+// A binding belongs to one token of one line: it holds while the line still
+// begins with what stood before that token, followed by the token itself.
+// `/say Bart ` after a Say keeps it (the next line is for the same NPC); an
+// edited name, another map before the pin, or a new line does not.
+function holds(held: Held, text: string): boolean {
+  const upTo = held.before + held.text;
+  return text.startsWith(upTo) && (text.length === upTo.length || /\s/.test(text[upTo.length]));
+}
 
 export type LineSubmit = {
   outcome: Outcome;
@@ -60,8 +75,9 @@ export type ActionLine = {
   bindings: Bindings;
   /**
    * Takes a row into the line and returns the new text: an action row writes
-   * `/name `, a completion row replaces the token at the end (and is
-   * remembered as a binding). Any other row returns the text unchanged.
+   * `/name ` and keeps what was already typed after the name, a completion
+   * row replaces the token at the end (and is remembered as a binding). Any
+   * other row returns the text unchanged.
    */
   accept(row: ActionRow): string;
   /**
@@ -86,8 +102,25 @@ export function useActionLine(
   const host = useActionHost();
   const nav = useScreenNav();
   const queryClient = useQueryClient();
-  const [bindings, setBindings] = useState<Bindings>({});
+  const [held, setHeld] = useState<Readonly<Record<string, Held>>>({});
   const active = opts.active ?? true;
+
+  // The bindings the line reads are the held ones that still fit it; one that
+  // no longer does is dropped for good, so typing the same name again later —
+  // on this line or another — asks which one is meant.
+  const bindings = useMemo<Bindings>(() => {
+    const live: Record<string, Binding> = {};
+    for (const [name, h] of Object.entries(held)) {
+      if (holds(h, text)) live[name] = { id: h.id, label: h.label, text: h.text };
+    }
+    return Object.keys(live).length === 0 ? NO_BINDINGS : live;
+  }, [held, text]);
+  useEffect(() => {
+    setHeld((prev) => {
+      const kept = Object.entries(prev).filter(([, h]) => holds(h, text));
+      return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+    });
+  }, [text]);
 
   const parsed = useMemo(() => parseLine(text), [text]);
   const def = parsed.def;
@@ -141,18 +174,24 @@ export function useActionLine(
 
   const accept = useCallback(
     (row: ActionRow): string => {
-      if (row.kind === "action") return `/${parsed.glyphoxa ? "glyphoxa " : ""}${row.def.names[0]} `;
+      if (row.kind === "action") {
+        const head = `/${parsed.glyphoxa ? "glyphoxa " : ""}${row.def.names[0]} `;
+        // A name corrected after the fact (`/sa Bart Hello` → `/say`): what
+        // was typed after it is the GM's draft and stays.
+        return parsed.nameComplete ? head + parsed.rest : head;
+      }
       if (row.kind !== "completion") return text;
+      const before = text.slice(0, row.start);
       // A keyword is not a thing with an id: nothing to remember.
       if (!row.entity.id.startsWith(KEYWORD_ID)) {
-        setBindings((prev) => ({
+        setHeld((prev) => ({
           ...prev,
-          [row.arg.name]: { id: row.entity.id, label: row.entity.label, text: row.insert.trimEnd() },
+          [row.arg.name]: { id: row.entity.id, label: row.entity.label, text: row.insert.trimEnd(), before },
         }));
       }
-      return text.slice(0, row.start) + row.insert + text.slice(row.end);
+      return before + row.insert + text.slice(row.end);
     },
-    [text, parsed.glyphoxa],
+    [text, parsed.glyphoxa, parsed.nameComplete, parsed.rest],
   );
 
   const submit = useCallback(

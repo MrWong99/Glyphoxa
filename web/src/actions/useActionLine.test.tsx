@@ -15,6 +15,9 @@ vi.mock("sonner", () => ({
   Toaster: () => null,
 }));
 
+import { create } from "@bufbuild/protobuf";
+
+import { AgentSchema } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
 import {
@@ -144,6 +147,76 @@ describe("useActionLine", () => {
     accept(probe().line.rows.find((r) => r.kind === "completion" && r.entity.label === "off")!);
     expect(probe().text).toBe("/mute Zoë off ");
     expect(Object.keys(probe().line.bindings)).toEqual(["npc"]);
+  });
+
+  it("correcting a mistyped name keeps everything typed after it", async () => {
+    // `/sa` is no action, so the list offers `/say` — taking it must not cost
+    // the GM the sentence they had already typed.
+    const { probe, type, accept } = await mountLine("/sa Bart The dragon descends", { live: true });
+    const say = probe().line.rows[0];
+    expect(say).toMatchObject({ kind: "action", def: { id: "say" } });
+    accept(say);
+    expect(probe().text).toBe("/say Bart The dragon descends");
+    type("/glyphoxa dir   Bart lie about the map turns:3");
+    accept(probe().line.rows[0]);
+    expect(probe().text).toBe("/glyphoxa direct Bart lie about the map turns:3");
+  });
+
+  describe("an accepted completion lives as long as the token it was accepted for", () => {
+    const BART_TWO = create(AgentSchema, { ...BART, id: "a-bart-2" });
+    // Two NPCs of one name: only an accepted completion tells them apart.
+    const twins = { live: true, roster: [BART, BART_TWO, ZOE] } as const;
+    const pickSecondBart = async (line: Awaited<ReturnType<typeof mountLine>>) => {
+      await waitFor(() => expect(labels(line.probe().line.rows)).toEqual(["Bart", "Bart", "Zoë"]));
+      line.accept(line.probe().line.rows[1]);
+      expect(line.probe().text).toBe("/say Bart ");
+    };
+
+    it("holds while the line still reads up to that token, through a run that keeps the target", async () => {
+      const line = await mountLine("/say ", twins);
+      await pickSecondBart(line);
+      line.type("/say Bart Hello there");
+      expect(line.probe().line.runRow).toMatchObject({ bound: { state: "ready", invocation: { agentId: "a-bart-2" } } });
+      const { result } = await line.submit();
+      expect(result.text).toBe("/say Bart ");
+      line.type(result.text!);
+      line.type("/say Bart And another thing");
+      expect(line.probe().line.runRow).toMatchObject({ bound: { state: "ready", invocation: { agentId: "a-bart-2" } } });
+    });
+
+    it("is dropped when the token changes, and does not come back when the same name is typed again", async () => {
+      const line = await mountLine("/say ", twins);
+      await pickSecondBart(line);
+      line.type("/say Bar");
+      line.type("/say Bart hi");
+      expect(line.probe().line.bindings).toEqual({});
+      expect(line.probe().line.runRow).toMatchObject({
+        bound: { state: "problem", message: "More than one NPC matches “Bart”: pick one." },
+      });
+    });
+
+    it("is dropped with the line: a later line typed by hand asks again", async () => {
+      const line = await mountLine("/say ", twins);
+      await pickSecondBart(line);
+      line.type("");
+      line.type("/say Bart hi");
+      expect(line.probe().line.bindings).toEqual({});
+      expect(line.probe().line.runRow).toMatchObject({ bound: { state: "problem" } });
+    });
+
+    it("a pin accepted for one map is not carried to another", async () => {
+      const line = await mountLine("/where Saltmarsh ", { live: true });
+      await waitFor(() => expect(labels(line.probe().line.rows)).toEqual(["Docks", "The Vault"]));
+      line.accept(line.probe().line.rows.find((r) => r.kind === "completion")!);
+      expect(line.probe().text).toBe("/where Saltmarsh Docks ");
+      expect(line.probe().line.bindings).toEqual({ at: { id: DOCKS.id, label: "Docks", text: "Docks" } });
+      // The map is replaced in one edit; the pin's own token reads the same.
+      line.type('/where "The Undercity" Docks');
+      expect(line.probe().line.bindings).toEqual({});
+      await waitFor(() =>
+        expect(line.probe().line.runRow).toMatchObject({ bound: { state: "problem", message: "No pin called “Docks” on this map." } }),
+      );
+    });
   });
 
   it("offers the pins of the map the line names", async () => {
