@@ -1,0 +1,317 @@
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
+
+vi.mock("sonner", () => ({
+  toast: Object.assign(vi.fn(), {
+    error: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+    loading: vi.fn(() => "toast-1"),
+    dismiss: vi.fn(),
+  }),
+  Toaster: () => null,
+}));
+
+import { Providers } from "@/app/Providers";
+import { makeQueryClient } from "@/lib/queryClient";
+import {
+  BART,
+  DOCKS,
+  SALTMARSH,
+  SESSION_NEW,
+  ZOE,
+  mountHost,
+  spyReporter,
+  untilLive,
+  type HostOpts,
+} from "./hostTestKit";
+import type { ActionRow, CompletionRow, Surface } from "./types";
+import { useActionLine, type ActionLine, type LineSubmit } from "./useActionLine";
+
+// The line as a surface holds it: the text is the surface's, the hook reads it.
+type Probe = { line: ActionLine; text: string; setText: (text: string) => void };
+
+function lineProbe(initial: string, surface: Surface, opts?: Parameters<typeof useActionLine>[2]) {
+  const seen: { current: Probe | null } = { current: null };
+  function Line() {
+    const [text, setText] = useState(initial);
+    seen.current = { line: useActionLine(text, surface, opts), text, setText };
+    return null;
+  }
+  return { Line, probe: () => seen.current! };
+}
+
+async function mountLine(
+  initial: string,
+  host: HostOpts = {},
+  surface: Surface = "bar",
+  opts?: Parameters<typeof useActionLine>[2],
+) {
+  const { Line, probe } = lineProbe(initial, surface, opts);
+  const h = mountHost({ ...host, children: <Line /> });
+  if (host.live) await untilLive(h);
+  const type = (text: string) => act(() => probe().setText(text));
+  const submit = async () => {
+    const reporter = spyReporter();
+    let result!: LineSubmit;
+    await act(async () => {
+      result = await probe().line.submit(reporter);
+    });
+    return { result, reporter };
+  };
+  const accept = (row: ActionRow) => act(() => probe().setText(probe().line.accept(row)));
+  return { h, probe, type, submit, accept };
+}
+
+const labels = (rows: ActionRow[]) =>
+  rows.filter((r): r is CompletionRow => r.kind === "completion").map((r) => r.entity.label);
+const kinds = (rows: ActionRow[]) => rows.map((r) => r.kind);
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("useActionLine", () => {
+  it("lists all twelve for a slash without reading anything", async () => {
+    const { h, probe } = await mountLine("/");
+    await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
+    expect(probe().line.rows).toHaveLength(12);
+    expect(probe().line.runRow).toBeNull();
+    expect(h.wire).toEqual(["GetSession"]);
+  });
+
+  it("lists the live-only ones with why they cannot run while idle", async () => {
+    const { h, probe } = await mountLine("/");
+    await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
+    const say = probe().line.rows.find((r) => r.kind === "action" && r.def.id === "say");
+    expect(say).toMatchObject({ availability: { ok: false, reason: "Needs a live session." } });
+  });
+
+  it("reads only the list the action completes from, once it is named", async () => {
+    const { h, probe, type } = await mountLine("/", { live: true, muted: [ZOE.id] });
+    type("/mute ");
+    await waitFor(() => expect(labels(probe().line.rows)).toEqual(["Bart", "Zoë", "Whisper"]));
+    expect(h.calls.map((c) => c.rpc).filter((rpc) => rpc !== "getSession")).toEqual(["getCampaignRoster"]);
+    // The Butler is never offered; who is muted right now is marked.
+    const zoe = probe().line.rows.find((r) => r.kind === "completion" && r.entity.id === ZOE.id);
+    expect(zoe).toMatchObject({ entity: { hint: "muted" } });
+  });
+
+  it("says a list is loading until it has answered", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const { probe } = await mountLine("/mute ", { live: true, hold: { getCampaignRoster: held } });
+    expect(probe().line.rows).toContainEqual({ kind: "state", text: "Loading NPCs…" });
+    await act(async () => {
+      release();
+      await held;
+    });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+  });
+
+  it("reads nothing while its surface is closed", async () => {
+    const { h, probe } = await mountLine("/mute ", { live: true }, "palette", { active: false });
+    expect(labels(probe().line.rows)).toEqual([]);
+    expect(h.of("getCampaignRoster")).toEqual([]);
+  });
+
+  it("takes an action row into the line", async () => {
+    const { probe, type, accept } = await mountLine("/mu", { live: true });
+    const mute = probe().line.rows[0];
+    expect(mute).toMatchObject({ kind: "action", def: { id: "mute" } });
+    accept(mute);
+    expect(probe().text).toBe("/mute ");
+    type("/glyphoxa mu");
+    accept(probe().line.rows[0]);
+    expect(probe().text).toBe("/glyphoxa mute ");
+  });
+
+  it("takes a completion into the line and remembers which one it was", async () => {
+    const { probe, type, accept } = await mountLine("/mute ", { live: true });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    type("/mute Zo");
+    expect(kinds(probe().line.rows)).toEqual(["completion", "run"]);
+    accept(probe().line.rows[0]);
+    expect(probe().text).toBe("/mute Zoë ");
+    expect(probe().line.bindings).toEqual({ npc: { id: ZOE.id, label: "Zoë", text: "Zoë" } });
+    expect(probe().line.runRow).toMatchObject({ label: "Mute Zoë", bound: { state: "ready" } });
+    // A keyword is not a thing with an id.
+    accept(probe().line.rows.find((r) => r.kind === "completion" && r.entity.label === "off")!);
+    expect(probe().text).toBe("/mute Zoë off ");
+    expect(Object.keys(probe().line.bindings)).toEqual(["npc"]);
+  });
+
+  it("offers the pins of the map the line names", async () => {
+    const { h, probe, type } = await mountLine("/where ", { live: true });
+    await waitFor(() => expect(labels(probe().line.rows)).toEqual(["none", "Saltmarsh", "The Undercity"]));
+    expect(h.of("getMapView")).toEqual([]);
+    type("/where Saltmarsh ");
+    await waitFor(() => expect(labels(probe().line.rows)).toEqual(["Docks", "The Vault"]));
+    expect(h.of("getMapView")).toEqual([{ id: SALTMARSH.id }]);
+    type("/where Saltmarsh Docks");
+    expect(probe().line.runRow).toMatchObject({
+      label: "Move the party to Saltmarsh, at Docks",
+      bound: { state: "ready", invocation: { mapId: SALTMARSH.id, pinId: DOCKS.id } },
+    });
+    // The keyword is not a map: no pins are asked for.
+    type("/where none ");
+    expect(h.of("getMapView")).toEqual([{ id: SALTMARSH.id }]);
+  });
+
+  it("runs a ready line, clears it and remembers it", async () => {
+    const { h, probe, submit } = await mountLine("/mute ", { live: true });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    act(() => probe().setText("/mute Bart"));
+    const { result, reporter } = await submit();
+    expect(h.of("setAgentMute")).toEqual([{ agentId: BART.id, muted: true }]);
+    expect(result).toEqual({ outcome: { kind: "done", message: "Bart is muted." }, text: "" });
+    expect(reporter.settle).toHaveBeenCalledExactlyOnceWith(result.outcome);
+    expect(h.host().history).toEqual(["/mute Bart"]);
+  });
+
+  it("after a Say keeps the NPC, and never remembers what was said", async () => {
+    const { h, probe, type, submit } = await mountLine("/say ", { live: true });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    type("/say Bart quixotic-password-swordfish");
+    const { result } = await submit();
+    expect(h.of("say")).toEqual([{ agentId: BART.id, text: "quixotic-password-swordfish" }]);
+    expect(result.text).toBe("/say Bart ");
+    expect(h.host().history).toEqual(["/say Bart "]);
+  });
+
+  it("never remembers a directive's note", async () => {
+    const { h, probe, type, submit } = await mountLine("/direct ", { live: true });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    type("/direct Bart zanzibar-is-the-traitor turns:3");
+    // The row carries the invocation to run; what it SHOWS never repeats the note.
+    const shown = probe().line.rows.map((r) => (r.kind === "run" ? [r.label, r.meta] : r));
+    expect(JSON.stringify(shown)).not.toContain("zanzibar");
+    const { result } = await submit();
+    expect(h.of("direct")).toEqual([{ agentId: BART.id, note: "zanzibar-is-the-traitor", turns: 3 }]);
+    expect(result.text).toBe("/direct Bart ");
+    expect(h.host().history).toEqual(["/direct Bart turns:3 "]);
+    expect(JSON.stringify(result)).not.toContain("zanzibar");
+  });
+
+  it("a roll stays on the line to be rolled again", async () => {
+    const { h, submit } = await mountLine("/roll 2d6");
+    expect((await submit()).result.text).toBeNull();
+    expect((await submit()).result.text).toBeNull();
+    expect(h.of("rollDice")).toHaveLength(2);
+    expect(h.host().rolls).toHaveLength(2);
+    expect(h.host().history).toEqual(["/roll 2d6"]);
+  });
+
+  it("a refused run keeps what was typed and is not remembered", async () => {
+    const { h, probe, submit } = await mountLine("/mute ", {
+      live: true,
+      fail: { setAgentMute: new ConnectError("no", Code.Internal) },
+    });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    act(() => probe().setText("/mute Bart"));
+    const { result, reporter } = await submit();
+    expect(result).toEqual({ outcome: { kind: "refused", message: "Couldn't change the mute: no" }, text: null });
+    expect(reporter.settle).toHaveBeenCalledExactlyOnceWith(result.outcome);
+    expect(h.host().history).toEqual([]);
+  });
+
+  it("an unconfirmed run keeps what was typed", async () => {
+    const { probe, type, submit } = await mountLine("/say ", {
+      live: true,
+      fail: { say: new ConnectError("gone", Code.Unavailable) },
+    });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    type("/say Bart hello");
+    const { result } = await submit();
+    expect(result).toMatchObject({ outcome: { kind: "unconfirmed" }, text: null });
+  });
+
+  it("an action that cannot run announces why and calls nothing", async () => {
+    const { h, probe, type, submit } = await mountLine("/muteall");
+    await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
+    expect(probe().line.runRow).toMatchObject({ availability: { ok: false } });
+    const { result, reporter } = await submit();
+    expect(result.outcome).toMatchObject({ kind: "refused", message: "Needs a live session." });
+    expect(result.text).toBeNull();
+    expect(reporter.settle).toHaveBeenCalledOnce();
+    expect(h.of("setAllMute")).toEqual([]);
+    type("/say Bart");
+    expect((await submit()).result.outcome).toMatchObject({ kind: "refused", message: "Needs a live session." });
+    expect(h.host().formRequest).toBeNull();
+  });
+
+  it("an incomplete form-backed line opens its form with what was typed", async () => {
+    const { h, probe, type, submit } = await mountLine("/say ", { live: true });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    type("/say Bart");
+    expect(probe().line.runRow).toMatchObject({ label: "Open the Say form" });
+    // Typing alone opened nothing.
+    expect(h.host().formRequest).toBeNull();
+    const { result, reporter } = await submit();
+    expect(result).toEqual({ outcome: { kind: "handoff" }, text: "", form: "say" });
+    expect(reporter.settle).toHaveBeenCalledExactlyOnceWith({ kind: "handoff" });
+    expect(h.host().formRequest).toEqual({ form: "say", prefill: { as: BART.id }, seq: 1 });
+    expect(h.of("say")).toEqual([]);
+  });
+
+  it("an incomplete line with no form says what is missing", async () => {
+    const { submit } = await mountLine("/mute", { live: true });
+    const { result } = await submit();
+    expect(result).toEqual({
+      outcome: { kind: "refused", message: "Not complete yet: /mute ‹NPC› [off]" },
+      text: null,
+    });
+  });
+
+  it("a name nobody has, and an action nobody knows, are said and run nothing", async () => {
+    const { h, probe, type, submit } = await mountLine("/mute ", { live: true });
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("Bart"));
+    type("/mute Bort");
+    expect((await submit()).result.outcome).toEqual({ kind: "refused", message: "No NPC called “Bort”." });
+    type("/frobnicate now");
+    expect((await submit()).result.outcome).toEqual({
+      kind: "refused",
+      message: "No table action is called “/frobnicate”.",
+    });
+    type("");
+    expect((await submit()).result.outcome).toEqual({ kind: "cancelled" });
+    expect(h.of("setAgentMute")).toEqual([]);
+  });
+
+  it("warns that a recap uses allowance until one is written", async () => {
+    const { h, probe, submit } = await mountLine("/recap ");
+    await waitFor(() => expect(labels(probe().line.rows)).toContain("latest"));
+    await waitFor(() => expect(h.of("listSessions")).toHaveLength(1));
+    expect(probe().line.runRow).toMatchObject({
+      label: "Write a recap and show it here",
+      meta: "Uses your AI allowance",
+    });
+    expect(probe().line.rows.find((r) => r.kind === "run")).toBe(probe().line.runRow);
+    await submit();
+    expect(h.of("generateRecap")).toEqual([{ sessionIds: [SESSION_NEW.id] }]);
+    act(() => probe().setText("/recap  "));
+    await waitFor(() => expect(probe().line.runRow?.meta).toBeUndefined());
+  });
+
+  it("lists only the run row while the caret is not at the end", async () => {
+    const { probe } = await mountLine("/mute Ba", { live: true }, "bar", { caretAtEnd: false });
+    await waitFor(() => expect(probe().line.lookup.muteTarget?.state).toBe("ready"));
+    expect(kinds(probe().line.rows)).toEqual(["run"]);
+  });
+
+  it("offers nothing outside a host", () => {
+    const { Line, probe } = lineProbe("/roll 2d6", "bar");
+    render(
+      <Providers transport={createRouterTransport(() => {})} queryClient={makeQueryClient()}>
+        <Line />
+      </Providers>,
+    );
+    expect(probe().line.rows).toEqual([]);
+    expect(probe().line.runRow).toBeNull();
+  });
+});

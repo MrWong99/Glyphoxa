@@ -154,7 +154,6 @@ export const en = {
   "actions.needsCampaign": "Create a campaign first.",
   "actions.blockedNoVoice": "No voice picked",
   "actions.openPlayers": "Open Players",
-  "actions.openCast": "Open Cast",
 
   // --- Results ---------------------------------------------------------------
   "actions.rolled": "Rolled {expr}: {rolls}. Total {total}.",
@@ -188,7 +187,6 @@ export const en = {
   "actions.recapPosted": "Recap posted to #{channel}.",
   "actions.recapPostedMany": "Recap posted to #{channel} in {n} messages.",
   "actions.alreadyIn": "You are already in {name}.",
-  "actions.working": "Working on it…",
 
   // --- Errors ----------------------------------------------------------------
   "actions.unconfirmed": "That is not confirmed yet. It may still take effect.",
@@ -203,7 +201,6 @@ export const en = {
   "actions.errPostFailed": "Discord did not take the recap. Nothing was posted.",
   "actions.errPostPartial": "Discord stopped partway: only the beginning of the recap was posted.",
   "actions.errNoRecappable": "No finished session with a transcript yet.",
-  "actions.errSharingOff": "Posting to Discord is not set up on this server.",
   "actions.errTextEmpty": "There is nothing to say yet.",
   // {what} is one of the actions.what* phrases below.
   "actions.couldnt": "Couldn't {what}: {message}",
@@ -234,7 +231,7 @@ export const en = {
   "actions.setDirection": "Set direction",
   "actions.clearDirection": "Clear direction",
   // {turns} is one of the three phrases above.
-  "actions.lastSent": "Last sent from this browser: {time}, {turns}",
+  "actions.lastSent": "Last sent from this browser: {time} · {turns}",
   "actions.lastCleared": "Last cleared from this browser: {time}",
   "actions.sayIt": "Say it",
   "actions.roll": "Roll",
@@ -246,7 +243,6 @@ export const en = {
   "actions.rollHistory": "Earlier rolls",
   "actions.rollHistoryEmpty": "Nothing rolled yet.",
   "actions.rollLatest": "Latest roll",
-  "actions.wherePlace": "Where the party is",
   "actions.whereNow": "The party is on {map}.",
   "actions.whereNowAt": "The party is on {map}, at {pin}.",
   "actions.whereNowNone": "The party is nowhere in particular.",
@@ -370,7 +366,7 @@ export const de: Record<keyof typeof en, string> = {
   "actions.hintMuted": "stumm",
   "actions.hintStandinOn": "Vertretung aktiv",
   "actions.hintCurrent": "aktuell",
-  "actions.hintGmOnly": "Nur GM",
+  "actions.hintGmOnly": "nur für den GM",
   "actions.hintLastUsed": "zuletzt genutzt",
   "actions.hintDefault": "Standard",
   "actions.hintStandin": "Vertretung",
@@ -407,7 +403,6 @@ export const de: Record<keyof typeof en, string> = {
   "actions.needsCampaign": "Lege zuerst eine Kampagne an.",
   "actions.blockedNoVoice": "Keine Stimme gewählt",
   "actions.openPlayers": "Spieler öffnen",
-  "actions.openCast": "Besetzung öffnen",
 
   "actions.rolled": "{expr} gewürfelt: {rolls}. Summe {total}.",
   "actions.rolledOne": "{expr} gewürfelt: {total}.",
@@ -440,7 +435,6 @@ export const de: Record<keyof typeof en, string> = {
   "actions.recapPosted": "Recap in #{channel} gepostet.",
   "actions.recapPostedMany": "Recap in #{channel} gepostet, in {n} Nachrichten.",
   "actions.alreadyIn": "Du bist schon in {name}.",
-  "actions.working": "Wird erledigt…",
 
   "actions.unconfirmed": "Das ist noch nicht bestätigt. Es kann trotzdem noch wirken.",
   "actions.stillWorking": "Daran wird noch gearbeitet.",
@@ -454,7 +448,6 @@ export const de: Record<keyof typeof en, string> = {
   "actions.errPostFailed": "Discord hat das Recap nicht angenommen. Es wurde nichts gepostet.",
   "actions.errPostPartial": "Discord hat mittendrin abgebrochen: Nur der Anfang des Recaps wurde gepostet.",
   "actions.errNoRecappable": "Noch keine beendete Session mit Mitschrift.",
-  "actions.errSharingOff": "Das Posten in Discord ist auf diesem Server nicht eingerichtet.",
   "actions.errTextEmpty": "Es gibt noch nichts zu sagen.",
   // {what} is a noun phrase here: "Das Würfeln ist fehlgeschlagen: …".
   "actions.couldnt": "{what} ist fehlgeschlagen: {message}",
@@ -483,7 +476,7 @@ export const de: Record<keyof typeof en, string> = {
   "actions.turnsUntilCleared": "Bis du sie aufhebst",
   "actions.setDirection": "Anweisung setzen",
   "actions.clearDirection": "Anweisung aufheben",
-  "actions.lastSent": "Zuletzt aus diesem Browser gesendet: {time}, {turns}",
+  "actions.lastSent": "Zuletzt aus diesem Browser gesendet: {time} · {turns}",
   "actions.lastCleared": "Zuletzt aus diesem Browser aufgehoben: {time}",
   "actions.sayIt": "Sagen",
   "actions.roll": "Würfeln",
@@ -495,7 +488,6 @@ export const de: Record<keyof typeof en, string> = {
   "actions.rollHistory": "Frühere Würfe",
   "actions.rollHistoryEmpty": "Noch nichts gewürfelt.",
   "actions.rollLatest": "Letzter Wurf",
-  "actions.wherePlace": "Wo die Gruppe ist",
   "actions.whereNow": "Die Gruppe ist auf {map}.",
   "actions.whereNowAt": "Die Gruppe ist auf {map}, bei {pin}.",
   "actions.whereNowNone": "Die Gruppe ist an keinem bestimmten Ort.",

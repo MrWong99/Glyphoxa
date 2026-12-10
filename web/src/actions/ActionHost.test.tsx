@@ -1,0 +1,866 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
+
+vi.mock("sonner", () => ({
+  toast: Object.assign(vi.fn(), {
+    error: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+    loading: vi.fn(() => "toast-1"),
+    dismiss: vi.fn(),
+  }),
+  Toaster: () => null,
+}));
+
+import { toast } from "sonner";
+import { GuestRight } from "@gen/glyphoxa/management/v1/management_pb";
+import { Providers } from "@/app/Providers";
+import { makeQueryClient } from "@/lib/queryClient";
+import { AsGuest } from "@/test/guest";
+import { ActionHost, HISTORY_MAX, useActionHost } from "./ActionHost";
+import {
+  BART,
+  DOCKS,
+  KIRA,
+  SALTMARSH,
+  SESSION_NEW,
+  SESSION_OLD,
+  THORN,
+  UNDERCITY,
+  VAULT,
+  WHISPER,
+  ZOE,
+  mountHost,
+  spyReporter,
+  untilLive,
+  untilLiveAnywhere,
+  type Harness,
+  type HostOpts,
+} from "./hostTestKit";
+import type { ActionHostApi, Invocation, Outcome, Surface } from "./types";
+
+const reason = (r: string, code: Code = Code.FailedPrecondition) =>
+  new ConnectError("SERVER ENGLISH", code, { "Glyphoxa-Error-Reason": r });
+
+/** Runs one action to its end and returns how it ended and what was reported. */
+async function run(h: Harness, inv: Invocation, surface: Surface = "bar") {
+  const reporter = spyReporter();
+  let outcome!: Outcome;
+  await act(async () => {
+    outcome = await h.host().run(inv, reporter, surface);
+  });
+  return { outcome, reporter };
+}
+
+/** Starts a run that will stop at a dialog; resolve it by answering the dialog. */
+function start(h: Harness, inv: Invocation, surface: Surface = "bar") {
+  const reporter = spyReporter();
+  let promise!: Promise<Outcome>;
+  act(() => {
+    promise = h.host().run(inv, reporter, surface);
+  });
+  return { promise, reporter };
+}
+
+async function liveHost(opts: HostOpts = {}) {
+  const h = mountHost({ live: true, ...opts });
+  await untilLive(h);
+  return h;
+}
+
+const say = (text = "Hello there"): Invocation => ({ action: "say", agentId: BART.id, name: "Bart", text });
+const direct = (note: string, turns = 0): Invocation => ({
+  action: "direct",
+  agentId: BART.id,
+  name: "Bart",
+  note,
+  turns,
+});
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+});
+
+describe("ActionHost", () => {
+  it("issues no RPC by being mounted, beyond the shell's own live-session read", async () => {
+    const h = mountHost();
+    await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
+    expect(h.wire).toEqual(["GetSession"]);
+  });
+
+  it("is not there for a Campaign Guest", () => {
+    let seen: ActionHostApi | null | undefined;
+    function Probe() {
+      seen = useActionHost();
+      return <p>inside</p>;
+    }
+    const transport = createRouterTransport(() => {});
+    render(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <AsGuest rights={[GuestRight.WIKI_READ, GuestRight.MAPS_EDIT]}>
+          <ActionHost>
+            <Probe />
+          </ActionHost>
+        </AsGuest>
+      </Providers>,
+    );
+    expect(screen.getByText("inside")).toBeInTheDocument();
+    expect(seen).toBeNull();
+  });
+
+  it("is null outside a host", () => {
+    let seen: ActionHostApi | null | undefined;
+    function Probe() {
+      seen = useActionHost();
+      return null;
+    }
+    render(<Probe />);
+    expect(seen).toBeNull();
+  });
+});
+
+describe("availability is checked in code", () => {
+  it("runs nothing for a live-only action while idle, and says why", async () => {
+    const h = mountHost();
+    await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
+    const { outcome, reporter } = await run(h, say());
+    expect(outcome).toMatchObject({ kind: "refused", message: "Needs a live session.", remedy: { label: "Start session" } });
+    expect(reporter.settle).toHaveBeenCalledExactlyOnceWith(outcome);
+    expect(h.of("say")).toEqual([]);
+  });
+
+  it("points at the campaign the session runs in", async () => {
+    const h = mountHost({ liveElsewhere: true });
+    await untilLiveAnywhere(h);
+    const { outcome } = await run(h, { action: "muteall", muted: true });
+    expect(outcome).toMatchObject({
+      kind: "refused",
+      message: "The session is running in another campaign.",
+      remedy: { label: "Go to that campaign" },
+    });
+    if (outcome.kind === "refused") act(() => outcome.remedy?.run());
+    expect(h.locations.at(-1)).toMatchObject({ campaignId: "c2", screen: "session" });
+    expect(h.of("setAllMute")).toEqual([]);
+  });
+
+  it("does not start a second session", async () => {
+    const h = await liveHost();
+    const { outcome } = await run(h, { action: "start", channelId: "" });
+    expect(outcome).toMatchObject({ kind: "refused", message: "A session is already running." });
+    expect(h.of("startSession")).toEqual([]);
+  });
+});
+
+describe("roll", () => {
+  it("rolls on the server, idle and all, and keeps the result", async () => {
+    const h = mountHost({ roll: () => ({ count: 2, sides: 6, rolls: [4, 3], total: 7 }) });
+    const { outcome, reporter } = await run(h, { action: "roll", expression: "2D6" });
+    expect(h.of("rollDice")).toEqual([{ expression: "2d6" }]);
+    expect(outcome).toMatchObject({
+      kind: "done",
+      message: "Rolled 2d6: 4, 3. Total 7.",
+      roll: { expression: "2d6", count: 2, sides: 6, rolls: [4, 3], total: 7 },
+    });
+    expect(reporter.settle).toHaveBeenCalledExactlyOnceWith(outcome);
+    expect(h.host().rolls).toHaveLength(1);
+    expect(h.host().rolls[0]).toMatchObject({ expression: "2d6", total: 7 });
+    // Only the GM sees it: nothing is toasted by the host itself.
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("says one die without a sum", async () => {
+    const h = mountHost({ roll: () => ({ count: 1, sides: 20, rolls: [17], total: 17 }) });
+    expect((await run(h, { action: "roll", expression: "d20" })).outcome).toMatchObject({
+      message: "Rolled d20: 17.",
+    });
+  });
+
+  it("refuses a bad expression without asking the server", async () => {
+    const h = mountHost();
+    expect((await run(h, { action: "roll", expression: "2x6" })).outcome).toEqual({
+      kind: "refused",
+      message: "Can't roll “2x6”. Use NdM, like 2d6 or d20.",
+    });
+    expect((await run(h, { action: "roll", expression: "500d6" })).outcome).toEqual({
+      kind: "refused",
+      message: "Roll 1 to 100 dice with 2 to 1000 sides.",
+    });
+    expect(h.of("rollDice")).toEqual([]);
+  });
+
+  it("says the server's own refusal in the same words", async () => {
+    const h = mountHost({ fail: { rollDice: reason("dice_out_of_range", Code.InvalidArgument) } });
+    expect((await run(h, { action: "roll", expression: "3d6" })).outcome).toEqual({
+      kind: "refused",
+      message: "Roll 1 to 100 dice with 2 to 1000 sides.",
+    });
+  });
+
+  it("keeps the last twenty, newest first, the same from both surfaces", async () => {
+    let n = 0;
+    const h = mountHost({ roll: () => ({ count: 1, sides: 6, rolls: [1], total: ++n }) });
+    for (let i = 0; i < HISTORY_MAX + 3; i++) {
+      await run(h, { action: "roll", expression: "d6" }, i % 2 === 0 ? "bar" : "palette");
+    }
+    const { rolls } = h.host();
+    expect(rolls).toHaveLength(HISTORY_MAX);
+    expect(rolls[0].total).toBe(HISTORY_MAX + 3);
+    expect(rolls.at(-1)?.total).toBe(4);
+    expect(HISTORY_MAX).toBe(20);
+  });
+});
+
+describe("say", () => {
+  it("sends the NPC's id and the words", async () => {
+    const h = await liveHost();
+    const { outcome } = await run(h, say("Stand down, all of you."));
+    expect(h.of("say")).toEqual([{ agentId: BART.id, text: "Stand down, all of you." }]);
+    expect(outcome).toEqual({ kind: "done", message: "Bart is saying it." });
+  });
+
+  it("refuses nothing to say and too much to say before the call", async () => {
+    const h = await liveHost();
+    expect((await run(h, say("   "))).outcome).toEqual({ kind: "refused", message: "There is nothing to say yet." });
+    expect((await run(h, say("x".repeat(1001)))).outcome).toEqual({
+      kind: "refused",
+      message: "That is 1001 characters. 1000 is the most.",
+    });
+    expect(h.of("say")).toEqual([]);
+  });
+
+  it("says who has no voice, from the server's reason", async () => {
+    const h = await liveHost({ fail: { say: reason("agent_voiceless") } });
+    const { outcome } = await run(h, { action: "say", agentId: WHISPER.id, name: "Whisper", text: "hi" });
+    expect(outcome).toEqual({ kind: "refused", message: "Whisper has no voice yet. Pick one in Cast." });
+  });
+
+  it("reports a call nobody confirmed as unconfirmed, and does not try again", async () => {
+    const h = await liveHost({ fail: { say: reason("control_pending", Code.Unavailable) } });
+    const { outcome, reporter } = await run(h, say());
+    expect(outcome).toEqual({ kind: "unconfirmed", message: "That is not confirmed yet. It may still take effect." });
+    expect(reporter.settle).toHaveBeenCalledExactlyOnceWith(outcome);
+    expect(h.of("say")).toHaveLength(1);
+    // Nothing that could be pressed to say it twice.
+    expect(outcome).not.toHaveProperty("remedy");
+  });
+
+  it("treats any unanswered Say as unconfirmed", async () => {
+    const h = await liveHost({ fail: { say: new ConnectError("upstream gone", Code.Unavailable) } });
+    expect((await run(h, say())).outcome.kind).toBe("unconfirmed");
+    expect(h.of("say")).toHaveLength(1);
+  });
+
+  it("says when the session is already over", async () => {
+    const h = await liveHost({ fail: { say: reason("no_active_session") } });
+    expect((await run(h, say())).outcome).toEqual({ kind: "refused", message: "No Voice Session is running." });
+  });
+
+  it("says when the NPC is gone and drops the stale roster", async () => {
+    const h = await liveHost({ fail: { say: new ConnectError("no such agent", Code.NotFound) } });
+    const invalidate = vi.spyOn(h.queryClient, "invalidateQueries");
+    expect((await run(h, say())).outcome).toEqual({
+      kind: "refused",
+      message: "Bart is no longer in this campaign.",
+    });
+    expect(invalidate).toHaveBeenCalled();
+  });
+
+  it("falls back to the server's message", async () => {
+    const h = await liveHost({ fail: { say: new ConnectError("the bard is on strike", Code.Internal) } });
+    expect((await run(h, say())).outcome).toEqual({
+      kind: "refused",
+      message: "Couldn't say that: the bard is on strike",
+    });
+  });
+});
+
+describe("the pending guard", () => {
+  it("runs one of a kind at a time and lets everything else through", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const h = await liveHost({ hold: { say: held } });
+
+    const first = start(h, say());
+    await waitFor(() => expect(h.host().isPending(`say:${BART.id}`)).toBe(true));
+
+    const second = await run(h, say());
+    expect(second.outcome).toEqual({ kind: "cancelled", message: "Still working on that." });
+    expect(second.reporter.settle).toHaveBeenCalledExactlyOnceWith(second.outcome);
+    // The same action for another NPC, and another action, are not held up.
+    expect((await run(h, { action: "mute", agentId: ZOE.id, name: "Zoë", muted: true })).outcome.kind).toBe("done");
+    expect(h.host().isPending(`say:${ZOE.id}`)).toBe(false);
+
+    await act(async () => {
+      release();
+      await first.promise;
+    });
+    expect(h.of("say")).toHaveLength(1);
+    expect(h.host().isPending(`say:${BART.id}`)).toBe(false);
+  });
+});
+
+describe("direct", () => {
+  it("sends the note and how long it lasts", async () => {
+    const h = await liveHost();
+    expect((await run(h, direct("lies about the key", 3))).outcome).toEqual({
+      kind: "done",
+      message: "Bart has a new direction for 3 replies.",
+    });
+    expect(h.of("direct")).toEqual([{ agentId: BART.id, note: "lies about the key", turns: 3 }]);
+    expect((await run(h, direct("lies", 0))).outcome).toMatchObject({
+      message: "Bart has a new direction until you clear it.",
+    });
+    expect((await run(h, direct("lies", 1))).outcome).toMatchObject({
+      message: "Bart has a new direction for 1 reply.",
+    });
+  });
+
+  it("clears with an empty note", async () => {
+    const h = await liveHost();
+    expect((await run(h, direct("", 0))).outcome).toEqual({ kind: "done", message: "Bart's direction is cleared." });
+    expect(h.of("direct")).toEqual([{ agentId: BART.id, note: "", turns: 0 }]);
+  });
+
+  it("refuses a duration the server would refuse", async () => {
+    const h = await liveHost();
+    expect((await run(h, direct("lies", 26))).outcome).toEqual({
+      kind: "refused",
+      message: "turns: takes a whole number from 0 to 25.",
+    });
+    expect(h.of("direct")).toEqual([]);
+  });
+
+  it("remembers who, how long and when — for the running session only", async () => {
+    const h = await liveHost();
+    expect(h.host().lastDirect(BART.id)).toBeUndefined();
+    await run(h, direct("lies about the key", 3));
+    expect(h.host().lastDirect(BART.id)).toMatchObject({ turns: 3, cleared: false });
+    expect(Object.keys(h.host().lastDirect(BART.id)!).sort()).toEqual(["at", "cleared", "turns"]);
+    expect(h.host().lastDirect(ZOE.id)).toBeUndefined();
+    await run(h, direct("", 0));
+    expect(h.host().lastDirect(BART.id)).toMatchObject({ cleared: true });
+
+    // The session ends: the record goes with it.
+    await run(h, { action: "end" });
+    await waitFor(() => expect(h.host().env.live).toBe(false));
+    expect(h.host().lastDirect(BART.id)).toBeUndefined();
+  });
+
+  it("an unconfirmed directive is not retried", async () => {
+    const h = await liveHost({ fail: { direct: new ConnectError("timeout", Code.Unavailable) } });
+    expect((await run(h, direct("lies"))).outcome.kind).toBe("unconfirmed");
+    expect(h.of("direct")).toHaveLength(1);
+    expect(h.host().lastDirect(BART.id)).toBeUndefined();
+  });
+
+  it("keeps the note out of everything but the request", async () => {
+    const NOTE = "zanzibar-is-the-traitor";
+    const SAID = "quixotic-password-swordfish";
+    const consoles = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+      vi.spyOn(console, level).mockImplementation(() => {}),
+    );
+    let failing = false;
+    const fail: HostOpts["fail"] = {};
+    Object.defineProperty(fail, "direct", {
+      enumerable: true,
+      get: () => (failing ? new ConnectError("worker lost", Code.Unavailable) : undefined),
+    });
+    const h = await liveHost({ fail });
+
+    const reports = [];
+    reports.push(await run(h, direct(NOTE, 3)));
+    reports.push(await run(h, say(SAID)));
+    failing = true;
+    reports.push(await run(h, direct(NOTE, 3)));
+    expect(reports.map((r) => r.outcome.kind)).toEqual(["done", "done", "unconfirmed"]);
+    // It did reach the server — and only the server.
+    expect(h.of("direct")[0]).toEqual({ agentId: BART.id, note: NOTE, turns: 3 });
+
+    const secrets = [NOTE, SAID];
+    const clean = (what: string, value: unknown) => {
+      const text = typeof value === "string" ? value : JSON.stringify(value);
+      for (const secret of secrets) expect(text, what).not.toContain(secret);
+    };
+    // No status text, no outcome.
+    for (const r of reports) {
+      clean("outcome", r.outcome);
+      clean("reporter.settle", r.reporter.settle.mock.calls);
+      clean("reporter.pending", r.reporter.pending.mock.calls);
+    }
+    // No toast.
+    for (const fn of [toast, toast.error, toast.success, toast.warning, toast.info, toast.loading]) {
+      clean("toast", vi.mocked(fn).mock.calls);
+    }
+    // No URL, no storage.
+    clean("location", window.location.href);
+    clean("navigation", h.locations);
+    clean("localStorage", Object.entries({ ...localStorage }));
+    clean("sessionStorage", Object.entries({ ...sessionStorage }));
+    // Nothing the host keeps.
+    const host = h.host();
+    clean("host", { rolls: host.rolls, history: host.history, form: host.formRequest, last: host.lastDirect(BART.id) });
+    // No query key, and — once the calls have settled — no mutation left
+    // holding the request.
+    clean("query keys", h.queryClient.getQueryCache().getAll().map((q) => q.queryKey));
+    await waitFor(() => {
+      const held = h.queryClient
+        .getMutationCache()
+        .getAll()
+        .map((m) => ({ variables: m.state.variables, key: m.options.mutationKey }));
+      clean("mutation cache", held);
+    });
+    // No log line.
+    for (const spy of consoles) clean("console", spy.mock.calls);
+    // The page itself shows neither.
+    clean("document", document.body.textContent ?? "");
+  });
+});
+
+describe("where", () => {
+  it("moves the Party Marker and patches where the party is", async () => {
+    const h = await liveHost();
+    const { outcome } = await run(h, {
+      action: "where",
+      mapId: SALTMARSH.id,
+      mapName: "Saltmarsh",
+      pinId: DOCKS.id,
+      pinLabel: "Docks",
+    });
+    expect(h.of("setPartyMarker")).toEqual([{ mapId: SALTMARSH.id, pinId: DOCKS.id }]);
+    expect(outcome).toEqual({ kind: "done", message: "The party is on Saltmarsh, at Docks." });
+    await waitFor(() => expect(h.live().partyMarker).toMatchObject({ mapId: SALTMARSH.id, pinLabel: "Docks" }));
+  });
+
+  it("says when the place is GM-only", async () => {
+    const h = await liveHost();
+    expect(
+      (await run(h, { action: "where", mapId: UNDERCITY.id, mapName: "The Undercity", pinId: "", pinLabel: "" }))
+        .outcome,
+    ).toEqual({
+      kind: "done",
+      message: "The party is on The Undercity. It is GM-only, so the NPCs will not mention it.",
+    });
+    expect(
+      (await run(h, { action: "where", mapId: SALTMARSH.id, mapName: "Saltmarsh", pinId: VAULT.id, pinLabel: "x" }))
+        .outcome,
+    ).toMatchObject({
+      message: "The party is on Saltmarsh, at The Vault. It is GM-only, so the NPCs will not mention it.",
+    });
+  });
+
+  it("takes the party off the map", async () => {
+    const h = await liveHost();
+    await run(h, { action: "where", mapId: SALTMARSH.id, mapName: "Saltmarsh", pinId: "", pinLabel: "" });
+    await waitFor(() => expect(h.live().partyMarker).toBeDefined());
+    const { outcome } = await run(h, { action: "where", mapId: "", mapName: "", pinId: "", pinLabel: "" });
+    expect(h.of("setPartyMarker").at(-1)).toEqual({ mapId: "", pinId: "" });
+    expect(outcome).toEqual({ kind: "done", message: "The party is nowhere in particular now." });
+    await waitFor(() => expect(h.live().partyMarker).toBeUndefined());
+  });
+
+  it("says when the map or pin is gone", async () => {
+    const h = await liveHost({ fail: { setPartyMarker: new ConnectError("no such pin", Code.NotFound) } });
+    expect(
+      (await run(h, { action: "where", mapId: "m-x", mapName: "X", pinId: "", pinLabel: "" })).outcome,
+    ).toEqual({ kind: "refused", message: "That map or pin is no longer in this campaign." });
+  });
+});
+
+describe("mute", () => {
+  it("mutes one NPC and patches the muted set", async () => {
+    const h = await liveHost();
+    const { outcome } = await run(h, { action: "mute", agentId: BART.id, name: "Bart", muted: true });
+    expect(h.of("setAgentMute")).toEqual([{ agentId: BART.id, muted: true }]);
+    expect(outcome).toEqual({ kind: "done", message: "Bart is muted." });
+    await waitFor(() => expect(h.live().mutedAgentIds).toEqual([BART.id]));
+
+    expect((await run(h, { action: "mute", agentId: BART.id, name: "Bart", muted: false })).outcome).toEqual({
+      kind: "done",
+      message: "Bart can speak again.",
+    });
+    await waitFor(() => expect(h.live().mutedAgentIds).toEqual([]));
+  });
+
+  it("mutes and unmutes everyone", async () => {
+    const h = await liveHost();
+    expect((await run(h, { action: "muteall", muted: true })).outcome).toEqual({
+      kind: "done",
+      message: "All NPCs are muted.",
+    });
+    expect(h.of("setAllMute")).toEqual([{ muted: true }]);
+    await waitFor(() => expect(h.live().mutedAgentIds).toHaveLength(3));
+    expect((await run(h, { action: "muteall", muted: false })).outcome).toMatchObject({
+      message: "All NPCs can speak again.",
+    });
+  });
+});
+
+describe("stand-in", () => {
+  const on: Invocation = { action: "standin", characterId: KIRA.id, name: "Kira", active: true };
+
+  it("asks first, with the notice the table is given, and switches on only on yes", async () => {
+    const h = await liveHost();
+    const { promise } = start(h, on);
+    const dialog = await screen.findByRole("alertdialog", { name: "Let an AI stand-in speak for Kira?" });
+    expect(dialog).toHaveTextContent("Kira is voiced by an AI stand-in for this session");
+    expect(h.of("setStandIn")).toEqual([]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch on" }));
+    let outcome!: Outcome;
+    await act(async () => {
+      outcome = await promise;
+    });
+    expect(h.of("setStandIn")).toEqual([{ characterId: KIRA.id, active: true }]);
+    expect(outcome).toEqual({ kind: "done", message: "Kira's stand-in is on." });
+    await waitFor(() => expect(h.live().standinCharacterIds).toEqual([KIRA.id]));
+  });
+
+  it("does nothing when the GM says no", async () => {
+    const h = await liveHost();
+    const { promise, reporter } = start(h, on);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    let outcome!: Outcome;
+    await act(async () => {
+      outcome = await promise;
+    });
+    expect(outcome).toEqual({ kind: "cancelled" });
+    expect(reporter.settle).toHaveBeenCalledExactlyOnceWith(outcome);
+    expect(h.of("setStandIn")).toEqual([]);
+  });
+
+  it("switches off without asking", async () => {
+    const h = await liveHost({ standins: [KIRA.id] });
+    const { outcome } = await run(h, { ...on, active: false });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(h.of("setStandIn")).toEqual([{ characterId: KIRA.id, active: false }]);
+    expect(outcome).toEqual({ kind: "done", message: "Kira's stand-in is off." });
+    await waitFor(() => expect(h.live().standinCharacterIds).toEqual([]));
+  });
+
+  it("refuses a Character that is not ready, and points at Players", async () => {
+    const h = await liveHost();
+    const { outcome } = await run(h, { action: "standin", characterId: THORN.id, name: "Thorn", active: true });
+    expect(outcome).toMatchObject({ kind: "refused", message: "No consent", remedy: { label: "Open Players" } });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(h.of("setStandIn")).toEqual([]);
+    if (outcome.kind === "refused") act(() => outcome.remedy?.run());
+    expect(h.locations.at(-1)).toMatchObject({ screen: "campaign", view: "players" });
+  });
+
+  it("says the server's Stand-in refusal in the Voice panel's words", async () => {
+    const h = await liveHost({ standins: [KIRA.id], fail: { setStandIn: reason("standin_no_consent") } });
+    const { outcome } = await run(h, { ...on, active: false });
+    expect(outcome.kind).toBe("refused");
+    expect(outcome).toHaveProperty("message", expect.stringContaining("Kira"));
+  });
+});
+
+describe("start and end", () => {
+  it("starts in the channel that was typed", async () => {
+    const h = mountHost({ voiceChannels: [{ id: "v-tavern", name: "The Tavern" }, { id: "v-war", name: "War Room" }] });
+    const { outcome } = await run(h, { action: "start", channelId: "v-war" });
+    expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-war" }]);
+    expect(outcome).toEqual({ kind: "done", message: "Session started." });
+    expect(localStorage.getItem("gx-voice-channel:g1")).toBe("v-war");
+  });
+
+  it("without one: the remembered channel, then the default, then the only one", async () => {
+    const two = [
+      { id: "v-tavern", name: "The Tavern" },
+      { id: "v-war", name: "War Room" },
+    ];
+    localStorage.setItem("gx-voice-channel:g1", "v-war");
+    const remembered = mountHost({ voiceChannels: two, defaultChannelId: "v-tavern" });
+    await run(remembered, { action: "start", channelId: "" });
+    expect(remembered.of("startSession")).toEqual([{ voiceChannelId: "v-war" }]);
+    cleanup();
+    localStorage.clear();
+
+    const byDefault = mountHost({ voiceChannels: two, defaultChannelId: "v-tavern" });
+    await run(byDefault, { action: "start", channelId: "" });
+    expect(byDefault.of("startSession")).toEqual([{ voiceChannelId: "v-tavern" }]);
+    cleanup();
+    localStorage.clear();
+
+    const only = mountHost({ voiceChannels: [{ id: "v-tavern", name: "The Tavern" }] });
+    await run(only, { action: "start", channelId: "" });
+    expect(only.of("startSession")).toEqual([{ voiceChannelId: "v-tavern" }]);
+  });
+
+  it("asks for a pick when it cannot know the channel", async () => {
+    const opts: HostOpts = {
+      voiceChannels: [
+        { id: "v-tavern", name: "The Tavern" },
+        { id: "v-war", name: "War Room" },
+      ],
+      initial: { screen: "campaign", view: "cast" },
+    };
+    const h = mountHost(opts);
+    const fromBar = await run(h, { action: "start", channelId: "" }, "bar");
+    expect(fromBar.outcome).toEqual({ kind: "refused", code: "pick_channel", message: "Pick a voice channel." });
+    expect(h.locations).toEqual([]);
+    // From the palette the GM is taken to where the pick is made.
+    const fromPalette = await run(h, { action: "start", channelId: "" }, "palette");
+    expect(fromPalette.outcome).toMatchObject({ kind: "refused", code: "pick_channel" });
+    expect(h.locations.at(-1)).toMatchObject({ screen: "session" });
+    expect(h.of("startSession")).toEqual([]);
+  });
+
+  it("refuses with the pre-flight's sentence when Discord is not set up", async () => {
+    const h = mountHost({
+      fail: { listSessionVoiceChannels: new ConnectError("link a Discord server first", Code.FailedPrecondition) },
+    });
+    const { outcome } = await run(h, { action: "start", channelId: "" });
+    expect(outcome).toMatchObject({
+      kind: "refused",
+      message: "Link a Discord server first.",
+      remedy: { label: "Open Setup" },
+    });
+    expect(h.of("startSession")).toEqual([]);
+  });
+
+  it("says a refused Start in the Session screen's words", async () => {
+    const h = mountHost({ fail: { startSession: reason("session_limit") } });
+    const { outcome } = await run(h, { action: "start", channelId: "" });
+    expect(outcome.kind).toBe("refused");
+    expect(outcome).not.toHaveProperty("message", expect.stringContaining("SERVER ENGLISH"));
+  });
+
+  it("from the palette, a started session opens the Session screen", async () => {
+    const h = mountHost({ initial: { screen: "campaign", view: "cast" } });
+    await run(h, { action: "start", channelId: "" }, "palette");
+    expect(h.locations.at(-1)).toMatchObject({ screen: "session" });
+  });
+
+  it("ends a session that has only just started without asking", async () => {
+    const h = await liveHost({ startedSecondsAgo: 20 });
+    const { outcome } = await run(h, { action: "end" });
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(h.of("stopSession")).toHaveLength(1);
+    expect(outcome).toEqual({ kind: "done", message: "Session ended." });
+  });
+
+  it("asks before ending one that has run for a minute", async () => {
+    const h = await liveHost({ startedSecondsAgo: 61 });
+    const first = start(h, { action: "end" });
+    const dialog = await screen.findByRole("alertdialog", { name: "Stop the session?" });
+    expect(h.of("stopSession")).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep playing" }));
+    await act(async () => {
+      expect(await first.promise).toEqual({ kind: "cancelled" });
+    });
+    expect(h.of("stopSession")).toEqual([]);
+
+    const second = start(h, { action: "end" });
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Stop session" }));
+    await act(async () => {
+      expect(await second.promise).toEqual({ kind: "done", message: "Session ended." });
+    });
+    expect(h.of("stopSession")).toHaveLength(1);
+  });
+});
+
+describe("use", () => {
+  it("switches campaign and hands over", async () => {
+    const h = mountHost();
+    const { outcome } = await run(h, { action: "use", campaignId: "c2", name: "Saltmarsh Nights" });
+    expect(outcome).toEqual({ kind: "handoff" });
+    await waitFor(() => expect(h.of("setActiveCampaign")).toEqual([{ campaignId: "c2" }]));
+    await waitFor(() => expect(h.locations.at(-1)).toMatchObject({ campaignId: "c2" }));
+  });
+
+  it("says so when the GM is already there", async () => {
+    const h = mountHost();
+    const { outcome } = await run(h, { action: "use", campaignId: "c1", name: "Citadel" });
+    expect(outcome).toEqual({ kind: "done", message: "You are already in Citadel." });
+    expect(h.of("setActiveCampaign")).toEqual([]);
+  });
+});
+
+describe("recap", () => {
+  const recap = (delivery: "me" | "aloud" | "post", sessionId = "", channelId = ""): Invocation => ({
+    action: "recap",
+    sessionId,
+    delivery,
+    channelId,
+  });
+
+  it("writes one of the newest finished session and shows it on the Session screen", async () => {
+    const h = mountHost({ initial: { screen: "campaign", view: "cast" } });
+    const { outcome, reporter } = await run(h, recap("me"));
+    expect(h.of("generateRecap")).toEqual([{ sessionIds: [SESSION_NEW.id] }]);
+    expect(reporter.pending).toHaveBeenCalledWith("Writing the recap. This can take up to two minutes.");
+    expect(outcome).toEqual({ kind: "done", message: "Recap ready." });
+    expect(h.locations.at(-1)).toMatchObject({ screen: "session", search: { session: SESSION_NEW.id } });
+  });
+
+  it("prefers the session on screen, and takes a named one", async () => {
+    const h = mountHost({ initial: { screen: "session", search: { session: SESSION_OLD.id } } });
+    await run(h, recap("me"));
+    expect(h.of("generateRecap")).toEqual([{ sessionIds: [SESSION_OLD.id] }]);
+    // `latest` means the newest, whatever is on screen.
+    await run(h, recap("me", "latest"));
+    expect(h.of("generateRecap").at(-1)).toEqual({ sessionIds: [SESSION_NEW.id] });
+    cleanup();
+
+    const named = mountHost();
+    await run(named, recap("me", SESSION_OLD.id));
+    expect(named.of("generateRecap")).toEqual([{ sessionIds: [SESSION_OLD.id] }]);
+  });
+
+  it("refuses when there is nothing to recap", async () => {
+    const h = mountHost({ sessions: [] });
+    expect((await run(h, recap("me"))).outcome).toEqual({
+      kind: "refused",
+      message: "No finished session with a transcript yet.",
+    });
+    expect(h.of("generateRecap")).toEqual([]);
+  });
+
+  it("reuses a recap already written in this tab", async () => {
+    const h = await liveHost();
+    await run(h, recap("me"));
+    expect(h.of("generateRecap")).toHaveLength(1);
+    const again = await run(h, recap("aloud"));
+    expect(h.of("generateRecap")).toHaveLength(1);
+    expect(again.reporter.pending).not.toHaveBeenCalled();
+    expect(h.of("speakRecap")).toEqual([{ text: `Recap of ${SESSION_NEW.id}` }]);
+  });
+
+  it("read aloud: writes it, then has the Butler speak it", async () => {
+    const h = await liveHost();
+    const { outcome } = await run(h, recap("aloud"));
+    const order = h.calls.map((c) => c.rpc).filter((rpc) => rpc === "generateRecap" || rpc === "speakRecap");
+    expect(order).toEqual(["generateRecap", "speakRecap"]);
+    expect(outcome).toEqual({ kind: "done", message: "The Butler is reading the recap." });
+  });
+
+  it("read aloud needs the live session", async () => {
+    const h = mountHost();
+    await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
+    expect((await run(h, recap("aloud"))).outcome).toMatchObject({ kind: "refused", message: "Needs a live session." });
+    expect(h.of("generateRecap")).toEqual([]);
+  });
+
+  it("an unanswered read-aloud is unconfirmed; a Butler with no voice is refused", async () => {
+    const lost = await liveHost({ fail: { speakRecap: new ConnectError("gone", Code.Unavailable) } });
+    expect((await run(lost, recap("aloud"))).outcome.kind).toBe("unconfirmed");
+    expect(lost.of("speakRecap")).toHaveLength(1);
+    cleanup();
+    const mute = await liveHost({ fail: { speakRecap: reason("butler_voiceless") } });
+    expect((await run(mute, recap("aloud"))).outcome).toEqual({
+      kind: "refused",
+      message: "The Butler has no voice yet. Pick one in Cast.",
+    });
+  });
+
+  it("post: always asks first, and writes or posts nothing before the GM confirms", async () => {
+    const h = mountHost({ lastShareChannelId: "t-recaps" });
+    const { promise, reporter } = start(h, recap("post"));
+    const dialog = await screen.findByRole("dialog", { name: "Post the recap to Discord" });
+    await waitFor(() => expect(dialog).toHaveTextContent("Everyone in #recaps can read it."));
+    expect(dialog).toHaveTextContent("Uses your AI allowance");
+    expect(h.of("generateRecap")).toEqual([]);
+    expect(h.of("postRecap")).toEqual([]);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Post recap" }));
+    let outcome!: Outcome;
+    await act(async () => {
+      outcome = await promise;
+    });
+    expect(h.of("generateRecap")).toEqual([{ sessionIds: [SESSION_NEW.id] }]);
+    expect(h.of("postRecap")).toEqual([{ text: `Recap of ${SESSION_NEW.id}`, channelId: "t-recaps" }]);
+    expect(outcome).toEqual({ kind: "done", message: "Recap posted to #recaps." });
+    expect(reporter.pending).toHaveBeenLastCalledWith("Posting the recap…");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("post: cancelling posts nothing", async () => {
+    const h = mountHost();
+    const { promise } = start(h, recap("post", "", "t-general"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await act(async () => {
+      expect(await promise).toEqual({ kind: "cancelled" });
+    });
+    expect(h.of("generateRecap")).toEqual([]);
+    expect(h.of("postRecap")).toEqual([]);
+  });
+
+  it("post: says what Discord did when it stops partway", async () => {
+    const h = mountHost({ fail: { postRecap: reason("discord_post_partial", Code.Unavailable) } });
+    const { promise } = start(h, recap("post", "", "t-general"));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(dialog).toHaveTextContent("Everyone in #general can read it."));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Post recap" }));
+    await act(async () => {
+      expect(await promise).toEqual({
+        kind: "refused",
+        message: "Discord stopped partway: only the beginning of the recap was posted.",
+      });
+    });
+  });
+});
+
+describe("search", () => {
+  it("hands the query to the transcript search that registered", async () => {
+    const h = mountHost();
+    const onSearch = vi.fn();
+    let unregister!: () => void;
+    act(() => {
+      unregister = h.host().registerSearch(onSearch);
+    });
+    expect((await run(h, { action: "search", query: "black dragon" })).outcome).toEqual({ kind: "handoff" });
+    expect(onSearch).toHaveBeenCalledExactlyOnceWith("black dragon");
+    expect(h.locations).toEqual([]);
+    unregister();
+  });
+
+  it("with none on screen: opens the Session screen and delivers the query there", async () => {
+    const h = mountHost({ initial: { screen: "campaign", view: "cast" } });
+    expect((await run(h, { action: "search", query: "black dragon" }, "palette")).outcome).toEqual({
+      kind: "handoff",
+    });
+    expect(h.locations.at(-1)).toMatchObject({ screen: "session" });
+    const onSearch = vi.fn();
+    act(() => void h.host().registerSearch(onSearch));
+    expect(onSearch).toHaveBeenCalledExactlyOnceWith("black dragon");
+  });
+});
+
+describe("forms and history", () => {
+  it("asks for a form, each time anew, and withdraws the request", () => {
+    const h = mountHost();
+    expect(h.host().formRequest).toBeNull();
+    act(() => h.host().openForm("say", { as: BART.id }));
+    expect(h.host().formRequest).toEqual({ form: "say", prefill: { as: BART.id }, seq: 1 });
+    act(() => h.host().openForm("say", { as: BART.id }));
+    expect(h.host().formRequest?.seq).toBe(2);
+    act(() => h.host().closeForm());
+    expect(h.host().formRequest).toBeNull();
+  });
+
+  it("keeps twenty lines, newest first, each once", () => {
+    const h = mountHost();
+    act(() => {
+      for (let i = 0; i < 25; i++) h.host().remember(`/roll ${i}d6`);
+      h.host().remember("/roll 20d6");
+      h.host().remember("/roll 20d6");
+      h.host().remember("   ");
+    });
+    const { history } = h.host();
+    expect(history).toHaveLength(HISTORY_MAX);
+    expect(history[0]).toBe("/roll 20d6");
+    expect(history.filter((line) => line === "/roll 20d6")).toHaveLength(1);
+    expect(history[1]).toBe("/roll 24d6");
+  });
+});

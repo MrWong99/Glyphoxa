@@ -1,0 +1,282 @@
+/* Table Actions (ADR-0070): what the command palette's action mode and the
+   Session screen's Action bar share — the rows they list, the forms, and a
+   dice result. Tokens only; state lives in data attributes. The surfaces own
+   their own layout (commandPalette.css, actionBar.css). */
+
+/* ── A row ──────────────────────────────────────────────────────────────── */
+
+.gx-action-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.gx-action-row__icon {
+  display: inline-flex;
+  align-self: center;
+  flex: none;
+  color: var(--text-subtle);
+}
+
+.gx-action-row__title {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-strong);
+}
+
+.gx-action-row__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-strong);
+}
+
+.gx-action-row__usage {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-subtle);
+}
+
+.gx-action-row__meta {
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+/* A row that cannot be used right now is listed, never disabled. It reads
+   quieter AND says why in words (the meta holds the reason): never opacity
+   alone. */
+.gx-action-row[data-unavailable="true"] .gx-action-row__title,
+.gx-action-row[data-unavailable="true"] .gx-action-row__label {
+  color: var(--text-muted);
+}
+
+.gx-action-row[data-unavailable="true"] .gx-action-row__meta {
+  color: var(--status-warning);
+}
+
+.gx-action-row[data-problem="true"] .gx-action-row__label {
+  color: var(--status-danger);
+}
+
+.gx-action-row[data-kind="state"] .gx-action-row__meta {
+  margin-inline-start: 0;
+  color: var(--text-muted);
+}
+
+/* ── A form ─────────────────────────────────────────────────────────────── */
+
+.gx-action-form {
+  display: grid;
+  gap: var(--spacing-sm);
+  min-width: var(--content-xs);
+}
+
+.gx-action-form__dice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.gx-action-form__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: var(--spacing-sm);
+  align-items: start;
+}
+
+/* The Roll button lines up with the two inputs, not with their labels. */
+.gx-action-form__row > .gx-btn {
+  align-self: center;
+}
+
+.gx-action-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.gx-action-form__status {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+  animation: gx-action-status-in var(--duration-base) var(--ease-out);
+}
+
+.gx-action-form__status:empty {
+  display: none;
+}
+
+.gx-action-form__now,
+.gx-action-form__last,
+.gx-action-form__empty {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+.gx-action-form__heading {
+  margin: 0 0 var(--spacing-xs);
+  font-size: var(--body-sm);
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+.gx-action-form__counter[data-tone="warning"] {
+  color: var(--status-warning);
+}
+
+/* ── A dice result ──────────────────────────────────────────────────────── */
+
+.gx-roll__visual {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.gx-roll__dice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gx-roll__die {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2em;
+  padding: var(--spacing-xs);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-rune);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-strong);
+  animation: gx-roll-die-in var(--duration-slow) var(--ease-out) both;
+  animation-delay: calc(var(--gx-roll-i) * 30ms);
+}
+
+/* A natural 20 glows; the badge beside it says so in words. */
+.gx-roll__die[data-crit="nat20"] {
+  box-shadow: var(--glow-gold);
+}
+
+.gx-roll__more {
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+.gx-roll__sum {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--spacing-xs);
+}
+
+.gx-roll__sum-label {
+  font-size: var(--body-sm);
+  color: var(--text-subtle);
+}
+
+.gx-roll__total {
+  font-family: var(--font-display);
+  font-size: var(--display-xs);
+  color: var(--text-strong);
+}
+
+.gx-roll-history {
+  display: grid;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gx-roll-history__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-size: var(--body-sm);
+}
+
+.gx-roll-history__expr,
+.gx-roll-history__total {
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  color: var(--text-strong);
+}
+
+.gx-roll-history__rolls {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-subtle);
+}
+
+.gx-roll-history__time {
+  color: var(--text-muted);
+}
+
+/* ── Motion ─────────────────────────────────────────────────────────────── */
+
+/* Nothing waits for either animation to finish, and the global
+   reduced-motion rule (base.css) cuts both to an instant. */
+@keyframes gx-roll-die-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes gx-action-status-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ── Touch and forced colours ───────────────────────────────────────────── */
+
+@media (pointer: coarse) {
+  .gx-action-row,
+  .gx-roll__die {
+    min-height: var(--target-coarse);
+  }
+
+  .gx-action-row {
+    align-items: center;
+  }
+
+  .gx-roll__die {
+    min-width: var(--target-coarse);
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-roll__die {
+    border-color: CanvasText;
+  }
+
+  .gx-action-row[data-unavailable="true"] .gx-action-row__title,
+  .gx-action-row[data-unavailable="true"] .gx-action-row__label,
+  .gx-action-row[data-unavailable="true"] .gx-action-row__meta {
+    color: GrayText;
+  }
+}

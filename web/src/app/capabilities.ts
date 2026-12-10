@@ -16,7 +16,7 @@ import { useCurrentUser } from "./currentUser";
 //   wikiSecrets     …including GM-only entries and private notes
 //   wikiEdit        create, edit and delete entries, relations, tags and boards
 //   mapsRead        open maps and see their pins
-//   mapsEdit        add, move and delete pins; move the Party Marker
+//   mapsEdit        add, move and delete pins
 //   transcriptsRead read and search past sessions' transcripts, and the
 //                   transcript lines an entry appears in
 //   highlightsRead  see promoted Session Highlights

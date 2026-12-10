@@ -16,6 +16,7 @@ import { CommandPalette, PaletteShortcut, isApplePlatform, paletteShortcut } fro
 import { ConnectionBanner } from "./ConnectionBanner";
 import type { CurrentUser } from "@/app/currentUser";
 import { ScreenLink, type ShellScope } from "@/app/shellPaths";
+import { ActionHost } from "@/actions/ActionHost";
 import { capabilitiesFor } from "@/app/capabilities";
 import {
   campaignDestination,
@@ -290,7 +291,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   const sectionLabelId = useId();
   const sidebarId = useId();
 
-  return (
+  const shell = (
     <div
       className="gx-shell"
       data-collapsed={collapsed ? "true" : undefined}
@@ -558,6 +559,11 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
       />
     </div>
   );
+  // Table Actions (ADR-0070) are the GM's: the host wraps the screen and the
+  // palette, the two places one can be run from. A Campaign Guest gets none —
+  // no host, so neither surface offers any. Mounting it reads nothing: it
+  // shares the live-session entry this shell already polls.
+  return guest ? shell : <ActionHost>{shell}</ActionHost>;
 }
 
 // The clocks are their own components on purpose: useElapsedSeconds re-renders

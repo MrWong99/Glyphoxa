@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 
 import type { MessageKey } from "@/i18n";
+import type { ActionEnv } from "./availability";
 
 // Table Actions (ADR-0070): the web form of the Slash Commands. One engine —
 // a registry, a parser, a binder that turns typed names into ids, and the rows
@@ -188,8 +189,11 @@ export type RollEntry = {
 
 export type Outcome =
   | { kind: "done"; message: string; roll?: RollEntry }
-  /** The input is kept. */
-  | { kind: "refused"; message: string; remedy?: { label: string; run: () => void } }
+  /**
+   * The input is kept. `code` names a refusal a surface can act on:
+   * "pick_channel" — a Start needs a voice channel chosen first.
+   */
+  | { kind: "refused"; message: string; remedy?: { label: string; run: () => void }; code?: "pick_channel" }
   /** The input is kept, and no retry is offered: it may still take effect. */
   | { kind: "unconfirmed"; message: string }
   /** A form, a dialog or a navigation took over. */
@@ -201,14 +205,36 @@ export type Surface = "palette" | "bar" | "form";
 
 export type FormName = NonNullable<ActionDef["form"]>;
 
+/** What the host remembers of the last GM Directive sent from this browser. Never the note. */
+export type DirectRecord = { turns: number; cleared: boolean; at: number };
+
 export type ActionHostApi = {
+  /**
+   * Runs one Table Action and reports it through `reporter` — exactly once.
+   * The only place a Table Action mutates.
+   */
   run(inv: Invocation, reporter: Reporter, surface: Surface): Promise<Outcome>;
+  /** Asks for a form to be shown, prefilled. `seq` grows with every request, so asking twice opens it twice. */
   openForm(form: FormName, prefill?: Prefill): void;
+  /** Withdraws the request: the surface showed the form, or the GM closed it. */
+  closeForm(): void;
   /** The form a surface asked for; the Action bar renders it. */
   formRequest: { form: FormName; prefill: Prefill; seq: number } | null;
   /** Newest first, at most 20, memory only. */
   rolls: readonly RollEntry[];
   /** Sanitised lines, newest first, at most 20, memory only. */
   history: readonly string[];
+  /** Adds a line to `history`. Pass what historyLine() returns, never the raw line. */
+  remember(line: string): void;
   isPending(key: string): boolean;
+  /** What the availability of every action is judged against, on every surface. */
+  env: ActionEnv;
+  /** The last GM Directive sent to this NPC from this browser in the running session. */
+  lastDirect(agentId: string): DirectRecord | undefined;
+  /**
+   * The Session screen's transcript search announces itself here; a `search`
+   * run is handed to it. A query that was run before anything registered is
+   * delivered on registration. Returns the unregister function.
+   */
+  registerSearch(handler: (query: string) => void): () => void;
 };

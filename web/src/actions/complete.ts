@@ -28,6 +28,9 @@ import type {
 /** At most this many values are offered for one argument. */
 export const MAX_COMPLETIONS = 8;
 
+/** The id prefix of a completion that is a keyword (`off`, `none`), not something the server holds. */
+export const KEYWORD_ID = "keyword:";
+
 // What a keyword does, said beside it. A keyword with no entry is accepted
 // when typed but not offered (`clear` is `off` by another name).
 const KEYWORD_HINTS: Partial<Record<string, MessageKey>> = {
@@ -107,7 +110,7 @@ function completionRows(def: ActionDef, slot: EndSlot, lookup: Lookup, t: TFunc)
     completions.push({
       kind: "completion",
       arg,
-      entity: { id: `keyword:${keyword}`, label: keyword, hint: t(hint) },
+      entity: { id: `${KEYWORD_ID}${keyword}`, label: keyword, hint: t(hint) },
       insert: `${keyword} `,
       start: slot.start,
       end: slot.end,
@@ -198,7 +201,12 @@ function readyLabel(inv: Invocation, lookup: Lookup, t: TFunc): string {
   }
 }
 
-function runRow(def: ActionDef, analysis: Analysis, lookup: Lookup, env: ActionEnv, t: TFunc): RunRow {
+/**
+ * The run row of an action: what Enter does with the line as it stands, and
+ * whether it can. `suggest` lists it; a surface that has to act on Enter while
+ * the name is still being typed (`/mute` with no space yet) builds it here.
+ */
+export function runRow(def: ActionDef, analysis: Analysis, lookup: Lookup, env: ActionEnv, t: TFunc): RunRow {
   const { bound } = analysis;
   let label: string;
   let avail: Availability = availability(def, env, t);
