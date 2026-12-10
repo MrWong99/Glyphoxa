@@ -1337,12 +1337,14 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// IntentControl: its StartSession writes a voice_session_intents row a -mode
 	// voice worker claims and runs, and the live controls (mute, Stand-in, and the
 	// Say, Direct and SpeakRecap Table Actions, ADR-0070) relay to that worker
-	// through voice_session_controls (#503), answering control_pending when it
-	// does not confirm in time. Only what has no relay (the Highlight replay, the
-	// spend meter) degrades with CodeFailedPrecondition, because that state lives
-	// in the worker, not here (the ADR-0057 consequence). The choice pivots on
-	// withVoice: an all-mode process owns the loop; a web-only one delegates to
-	// the plane.
+	// through voice_session_controls (#503). A control the worker does not confirm
+	// in time answers CodeUnavailable: Say, Direct and SpeakRecap with the reason
+	// control_pending, mute and Stand-in without a reason. What has no relay
+	// degrades, because that state lives in the worker, not here (the ADR-0057
+	// consequence): the Highlight replay is refused with CodeFailedPrecondition,
+	// and the muted-set and spend-meter reads answer empty (GetSession shows no
+	// muted Agent and a zero spend). The choice pivots on withVoice: an all-mode
+	// process owns the loop; a web-only one delegates to the plane.
 	var sessionCtl sessionControl = mgr
 	if !withVoice {
 		sessionCtl = session.NewIntentControl(store, log, voiceIntentControlConfig(os.Getenv))
