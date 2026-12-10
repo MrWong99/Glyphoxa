@@ -52,6 +52,7 @@ type CampaignServer struct {
 	*kgPreview
 	*campaignMaps
 	*kgOrganize
+	*campaignScenes
 	*knowledgeProposals
 	*toolGrants
 	*campaignAssist
@@ -102,6 +103,9 @@ type CampaignStores struct {
 	// Organize backs free-form tags and prep boards (#543) — GM organization
 	// only; nothing here reaches a prompt.
 	Organize kgOrganizeStore
+	// Scenes backs the Scene CRUD (ADR-0072); the live switch is on the
+	// SessionService.
+	Scenes sceneStore
 	// Proposals backs the Knowledge Proposal review queue + similarity hint
 	// (#300, ADR-0052).
 	Proposals knowledgeProposalStore
@@ -135,6 +139,7 @@ func NewCampaignServer(s *storage.Store) *CampaignServer {
 		KGPreview:     kgPreviewStoreOf(s),
 		Maps:          s,
 		Organize:      s,
+		Scenes:        s,
 		Proposals:     s,
 		Grants:        s,
 		Assist:        s,
@@ -162,6 +167,7 @@ func NewCampaignServerWith(stores CampaignStores) *CampaignServer {
 		kgPreview:          &kgPreview{store: stores.KGPreview, active: active},
 		campaignMaps:       &campaignMaps{store: stores.Maps, active: active, tenant: auth.TenantID},
 		kgOrganize:         &kgOrganize{store: stores.Organize, active: active},
+		campaignScenes:     &campaignScenes{store: stores.Scenes, active: active},
 		knowledgeProposals: &knowledgeProposals{store: stores.Proposals, active: active},
 		toolGrants:         &toolGrants{store: stores.Grants, active: active, tools: tool.BuiltinRegistry(tool.Deps{})},
 		campaignAssist:     &campaignAssist{store: stores.Assist, active: active},

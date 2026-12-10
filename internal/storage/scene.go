@@ -26,6 +26,15 @@ const MaxSceneNoteRunes = 600
 // MaxSceneAgents bounds a line-up (the CreateSceneRequest Field Cap).
 const MaxSceneAgents = 50
 
+// MaxScenesPerCampaign bounds how many Scenes a Campaign holds. Scenes are not
+// a Plan Limit of their own (ADR-0072): this cap times max_campaigns bounds a
+// Tenant.
+const MaxScenesPerCampaign = 100
+
+// ErrSceneLimit is returned when a Campaign already holds MaxScenesPerCampaign
+// Scenes.
+var ErrSceneLimit = fmt.Errorf("storage: a campaign holds at most %d scenes", MaxScenesPerCampaign)
+
 // ErrInvalidScene is returned for a blank or over-long name or note, or a
 // member that is not a Character NPC of the Campaign.
 var ErrInvalidScene = errors.New("storage: invalid scene")
@@ -157,6 +166,19 @@ func (s *Store) CreateScene(ctx context.Context, campaignID uuid.UUID, in SceneI
 	}
 	var id uuid.UUID
 	err = s.InTx(ctx, func(tx *Store) error {
+		// Serialize creates per Campaign so the count below is exact.
+		if _, err := tx.db.Exec(ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended('scene:' || $1::text, 0))`, campaignID); err != nil {
+			return fmt.Errorf("storage: create scene: lock: %w", err)
+		}
+		var n int
+		if err := tx.db.QueryRow(ctx,
+			`SELECT count(*) FROM scene WHERE campaign_id = $1`, campaignID).Scan(&n); err != nil {
+			return fmt.Errorf("storage: create scene: count: %w", err)
+		}
+		if n >= MaxScenesPerCampaign {
+			return ErrSceneLimit
+		}
 		if err := tx.db.QueryRow(ctx,
 			`INSERT INTO scene (campaign_id, name, note) VALUES ($1, $2, $3) RETURNING id`,
 			campaignID, in.Name, in.Note).Scan(&id); err != nil {

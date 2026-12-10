@@ -238,3 +238,22 @@ func TestScene_DeleteAndCascade(t *testing.T) {
 		t.Fatalf("scene_agent rows left: %d, %v", n, err)
 	}
 }
+
+// TestScene_PerCampaignCap: a Campaign holds at most MaxScenesPerCampaign
+// Scenes. Scenes are not a Plan Limit of their own; this cap times the
+// campaign limit bounds a Tenant.
+func TestScene_PerCampaignCap(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, campaignID := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO scene (campaign_id, name) SELECT $1, 'S' || g FROM generate_series(1, $2::int) g`,
+		campaignID, storage.MaxScenesPerCampaign); err != nil {
+		t.Fatalf("seed scenes: %v", err)
+	}
+	if _, err := st.CreateScene(ctx, campaignID, storage.SceneInput{Name: "One more"}); !errors.Is(err, storage.ErrSceneLimit) {
+		t.Fatalf("over the cap: err = %v, want ErrSceneLimit", err)
+	}
+}

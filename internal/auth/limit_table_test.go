@@ -183,6 +183,7 @@ var wantQuota = map[string][]limits.Resource{
 // Limit, each with its reason.
 var quotaExempt = map[string]string{
 	"/glyphoxa.management.v1.AdminService/CreateAccessInvitation": "Platform Admin only; founds Tenants, bounded by the Signup Throttle",
+	"/glyphoxa.management.v1.CampaignService/CreateScene":         "capped per Campaign in storage (MaxScenesPerCampaign, ADR-0072), so max_campaigns bounds it",
 }
 
 func TestQuotaTable_Pinned(t *testing.T) {

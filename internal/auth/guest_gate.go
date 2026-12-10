@@ -197,6 +197,14 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.CampaignServiceCreateCampaignInvitationProcedure: {},
 	managementv1connect.CampaignServiceRevokeCampaignInvitationProcedure: {},
 
+	// Scenes (ADR-0072) prepare who is present at the table: like the cast
+	// and the live controls they are the GM's, and a Scene's note can be a
+	// spoiler, so even listing them is GM-only.
+	managementv1connect.CampaignServiceListScenesProcedure:  {},
+	managementv1connect.CampaignServiceCreateSceneProcedure: {},
+	managementv1connect.CampaignServiceUpdateSceneProcedure: {},
+	managementv1connect.CampaignServiceDeleteSceneProcedure: {},
+
 	// Roster, cast, Agents, Tool Grants, Player Characters.
 	managementv1connect.CampaignServiceGetCampaignRosterProcedure:   {},
 	managementv1connect.CampaignServiceCreateAgentProcedure:         {},
@@ -271,6 +279,7 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.SessionServiceSayProcedure:            {},
 	managementv1connect.SessionServiceDirectProcedure:         {},
 	managementv1connect.SessionServiceSetPartyMarkerProcedure: {},
+	managementv1connect.SessionServiceSetSceneProcedure:       {},
 	managementv1connect.SessionServiceSpeakRecapProcedure:     {},
 	managementv1connect.SessionServicePostRecapProcedure:      {},
 

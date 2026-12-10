@@ -1,0 +1,180 @@
+package rpc_test
+
+import (
+	"context"
+	"testing"
+
+	"connectrpc.com/connect"
+	"github.com/google/uuid"
+
+	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
+	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
+	"github.com/MrWong99/Glyphoxa/internal/rpc"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
+)
+
+// fakeSceneStore fakes the Scenes slice (ADR-0072): it keeps Scenes in a map,
+// records the campaign every call was scoped to, and returns err when set.
+type fakeSceneStore struct {
+	*fakeActive
+
+	scenes   map[uuid.UUID]storage.Scene
+	scopedTo uuid.UUID
+	lastIn   storage.SceneInput
+	err      error
+}
+
+func newFakeSceneStore() *fakeSceneStore {
+	f := &fakeSceneStore{fakeActive: newFakeActive(), scenes: map[uuid.UUID]storage.Scene{}}
+	f.campaign = storage.Campaign{ID: uuid.New()}
+	return f
+}
+
+func (f *fakeSceneStore) ListScenes(_ context.Context, campaignID uuid.UUID) ([]storage.Scene, error) {
+	f.scopedTo = campaignID
+	out := make([]storage.Scene, 0, len(f.scenes))
+	for _, s := range f.scenes {
+		out = append(out, s)
+	}
+	return out, f.err
+}
+
+func (f *fakeSceneStore) CreateScene(_ context.Context, campaignID uuid.UUID, in storage.SceneInput) (storage.Scene, error) {
+	f.scopedTo, f.lastIn = campaignID, in
+	if f.err != nil {
+		return storage.Scene{}, f.err
+	}
+	s := storage.Scene{ID: uuid.New(), CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+	f.scenes[s.ID] = s
+	return s, nil
+}
+
+func (f *fakeSceneStore) UpdateScene(_ context.Context, campaignID, id uuid.UUID, in storage.SceneInput) (storage.Scene, error) {
+	f.scopedTo, f.lastIn = campaignID, in
+	if f.err != nil {
+		return storage.Scene{}, f.err
+	}
+	s := storage.Scene{ID: id, CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+	f.scenes[id] = s
+	return s, nil
+}
+
+func (f *fakeSceneStore) DeleteScene(_ context.Context, campaignID, id uuid.UUID) error {
+	f.scopedTo = campaignID
+	if f.err != nil {
+		return f.err
+	}
+	delete(f.scenes, id)
+	return nil
+}
+
+func sceneClient(t *testing.T, store *fakeSceneStore) managementv1connect.CampaignServiceClient {
+	t.Helper()
+	return campaignClient(t, rpc.CampaignStores{Active: store, Scenes: store})
+}
+
+// TestScenesRoundTrip: create, list, update and delete reach the store scoped
+// to the Active Campaign and map the Scene to the wire 1:1.
+func TestScenesRoundTrip(t *testing.T) {
+	t.Parallel()
+	store := newFakeSceneStore()
+	client := sceneClient(t, store)
+	ctx := context.Background()
+	bart := uuid.New()
+
+	created, err := client.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{
+		Name: "The pub", Note: "Loud.", AgentIds: []string{bart.String()},
+	}))
+	if err != nil {
+		t.Fatalf("CreateScene: %v", err)
+	}
+	sc := created.Msg.GetScene()
+	if sc.GetName() != "The pub" || sc.GetNote() != "Loud." || len(sc.GetAgentIds()) != 1 || sc.GetAgentIds()[0] != bart.String() {
+		t.Fatalf("created = %v", sc)
+	}
+	if store.scopedTo != store.campaign.ID {
+		t.Fatalf("create scoped to %s, want the active campaign", store.scopedTo)
+	}
+
+	list, err := client.ListScenes(ctx, connect.NewRequest(&managementv1.ListScenesRequest{}))
+	if err != nil || len(list.Msg.GetScenes()) != 1 {
+		t.Fatalf("ListScenes = %v, %v", list, err)
+	}
+	if got := list.Msg.GetScenes()[0].GetAgentIds(); len(got) != 1 {
+		t.Fatalf("listed line-up = %v", got)
+	}
+
+	up, err := client.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{
+		Id: sc.GetId(), Name: "Tavern",
+	}))
+	if err != nil || up.Msg.GetScene().GetName() != "Tavern" || len(up.Msg.GetScene().GetAgentIds()) != 0 {
+		t.Fatalf("UpdateScene = %v, %v", up, err)
+	}
+
+	if _, err := client.DeleteScene(ctx, connect.NewRequest(&managementv1.DeleteSceneRequest{Id: sc.GetId()})); err != nil {
+		t.Fatalf("DeleteScene: %v", err)
+	}
+	if len(store.scenes) != 0 {
+		t.Fatalf("scene not deleted")
+	}
+}
+
+// TestScenesErrorCodes pins the codes the rpc comments promise.
+func TestScenesErrorCodes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	id := uuid.New().String()
+
+	cases := []struct {
+		name string
+		err  error
+		call func(c managementv1connect.CampaignServiceClient) error
+		want connect.Code
+	}{
+		{"blank name", nil, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "  "}))
+			return err
+		}, connect.CodeInvalidArgument},
+		{"bad agent id", nil, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub", AgentIds: []string{"x"}}))
+			return err
+		}, connect.CodeInvalidArgument},
+		{"invalid member", storage.ErrInvalidScene, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
+			return err
+		}, connect.CodeInvalidArgument},
+		{"duplicate on create", storage.ErrConflict, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
+			return err
+		}, connect.CodeAlreadyExists},
+		{"campaign full", storage.ErrSceneLimit, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
+			return err
+		}, connect.CodeResourceExhausted},
+		{"duplicate on update",storage.ErrConflict, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: id, Name: "Pub"}))
+			return err
+		}, connect.CodeAlreadyExists},
+		{"unknown on update", storage.ErrNotFound, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: id, Name: "Pub"}))
+			return err
+		}, connect.CodeNotFound},
+		{"bad id on update", nil, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: "nope", Name: "Pub"}))
+			return err
+		}, connect.CodeInvalidArgument},
+		{"unknown on delete", storage.ErrNotFound, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.DeleteScene(ctx, connect.NewRequest(&managementv1.DeleteSceneRequest{Id: id}))
+			return err
+		}, connect.CodeNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeSceneStore()
+			store.err = tc.err
+			if got := connect.CodeOf(tc.call(sceneClient(t, store))); got != tc.want {
+				t.Fatalf("code = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
