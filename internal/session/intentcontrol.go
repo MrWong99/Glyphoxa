@@ -580,6 +580,11 @@ func (c *IntentControl) ActiveVoiceChannelID(tenantID uuid.UUID) (string, bool) 
 // set reads degrade to nil in a split deployment (out of #503's AC scope).
 func (c *IntentControl) MutedAgentIDs(uuid.UUID) []string { return nil }
 
+// Scene stays Manager-only like MutedAgentIDs (ADR-0072, the #503 known
+// gap): the split web tier holds no live state, so GetSession reports no
+// Scene there. The switch itself relays ([IntentControl.SetScene]).
+func (c *IntentControl) Scene(uuid.UUID) SceneState { return SceneState{} }
+
 // Spend is Manager-only (#491): the zero Status on the web tier of a split
 // deployment (the live meter rides the worker; the durable ledger is the truth).
 func (c *IntentControl) Spend(uuid.UUID) spend.Status { return spend.Status{} }

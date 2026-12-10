@@ -28,4 +28,7 @@ func wireTableActions(srv *rpc.SessionServer, ctl sessionControl, store *storage
 	srv.SetPuppetry(ctl, puppetTargets(store))
 	srv.SetPartyMarkers(store)
 	srv.SetRecapPoster(poster)
+	// The Scene switch (ADR-0072) acts through the same control surface: the
+	// Manager in all Mode, the claim-plane relay on a split web tier.
+	srv.SetScenes(ctl)
 }
