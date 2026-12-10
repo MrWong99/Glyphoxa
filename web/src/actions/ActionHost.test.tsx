@@ -15,7 +15,8 @@ vi.mock("sonner", () => ({
 }));
 
 import { toast } from "sonner";
-import { GuestRight } from "@gen/glyphoxa/management/v1/management_pb";
+import { useQuery } from "@connectrpc/connect-query";
+import { CampaignService, GuestRight } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
 import { useGenerateRecap } from "@/screens/session/useRecap";
@@ -136,6 +137,39 @@ describe("availability is checked in code", () => {
     expect(outcome).toMatchObject({ kind: "refused", message: "Needs a live session.", remedy: { label: "Start session" } });
     expect(reporter.settle).toHaveBeenCalledExactlyOnceWith(outcome);
     expect(h.of("say")).toEqual([]);
+  });
+
+  // The host reads "is there a campaign at all" off the entry the shell keeps.
+  it("with no campaign yet: dice and switching work, the rest says what it needs", async () => {
+    function Shell() {
+      useQuery(CampaignService.method.getActiveCampaign, {}, { retry: false });
+      return null;
+    }
+    const h = mountHost({
+      fail: { getActiveCampaign: new ConnectError("no campaign", Code.NotFound) },
+      children: <Shell />,
+    });
+    expect(h.host().env.hasCampaign).toBe(true); // not known yet is not "none"
+    await waitFor(() => expect(h.host().env.hasCampaign).toBe(false));
+
+    expect((await run(h, { action: "roll", expression: "2d6" })).outcome).toMatchObject({ kind: "done" });
+    expect(h.of("rollDice")).toEqual([{ expression: "2d6" }]);
+
+    const needs = { kind: "refused", message: "Create a campaign first." };
+    expect((await run(h, { action: "recap", sessionId: "", delivery: "me", channelId: "" })).outcome).toEqual(needs);
+    expect((await run(h, { action: "search", query: "the key" })).outcome).toEqual(needs);
+    expect((await run(h, { action: "start", channelId: "" })).outcome).toEqual(needs);
+    // Refused here, before anything was asked of the server.
+    expect(h.of("listSessions")).toEqual([]);
+    expect(h.of("generateRecap")).toEqual([]);
+    expect(h.of("startSession")).toEqual([]);
+    // A live-only action says the same, and offers no Start it could not keep.
+    const idle = (await run(h, say())).outcome;
+    expect(idle).toEqual(needs);
+
+    expect((await run(h, { action: "use", campaignId: "c2", name: "Saltmarsh Nights" })).outcome).toEqual({
+      kind: "handoff",
+    });
   });
 
   it("points at the campaign the session runs in", async () => {
@@ -481,6 +515,25 @@ describe("where", () => {
     expect(
       (await run(h, { action: "where", mapId: "m-x", mapName: "X", pinId: "", pinLabel: "" })).outcome,
     ).toEqual({ kind: "refused", message: "That map or pin is no longer in this campaign." });
+  });
+
+  // A place that is gone means the lists this tab holds are stale: both are
+  // read again, so the next thing typed is matched against what is there now.
+  it("a place that is gone makes the maps and the pins be read again", async () => {
+    function Lists() {
+      useQuery(CampaignService.method.listMaps, {}, { retry: false });
+      useQuery(CampaignService.method.getMapView, { id: SALTMARSH.id }, { retry: false });
+      return null;
+    }
+    const h = await liveHost({
+      fail: { setPartyMarker: new ConnectError("no such pin", Code.NotFound) },
+      children: <Lists />,
+    });
+    await waitFor(() => expect([h.of("listMaps").length, h.of("getMapView").length]).toEqual([1, 1]));
+    await run(h, { action: "where", mapId: SALTMARSH.id, mapName: "Saltmarsh", pinId: "p-gone", pinLabel: "Gone" });
+    await waitFor(() => expect([h.of("listMaps").length, h.of("getMapView").length]).toEqual([2, 2]));
+    // Nothing else was thrown away with them.
+    expect(h.of("getCampaignRoster")).toHaveLength(0);
   });
 });
 

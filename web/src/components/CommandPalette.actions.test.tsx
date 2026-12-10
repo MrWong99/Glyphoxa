@@ -260,6 +260,17 @@ describe("CommandPalette action mode", () => {
       expect(input()).toHaveValue("/mute ");
     });
 
+    // An input method uses Tab to pick a candidate: that is its key.
+    it("is not taken while an input method is composing", async () => {
+      mount();
+      type("/mu");
+      await option(/^\/mute\b/);
+      key("Tab", { isComposing: true });
+      expect(input()).toHaveValue("/mu");
+      key("Tab", { keyCode: 229 });
+      expect(input()).toHaveValue("/mu");
+    });
+
     it("is left to the dialog when there is nothing to complete: nothing runs, focus stays inside", async () => {
       const h = mount();
       type("/roll 2d6");

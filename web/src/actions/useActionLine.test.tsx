@@ -17,20 +17,26 @@ vi.mock("sonner", () => ({
 
 import { create } from "@bufbuild/protobuf";
 
-import { AgentSchema } from "@gen/glyphoxa/management/v1/management_pb";
+import { timestampFromDate } from "@bufbuild/protobuf/wkt";
+
+import { AgentSchema, CharacterSchema, VoiceSessionSchema } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
 import {
   BART,
   DOCKS,
+  KIRA,
   SALTMARSH,
+  SESSION_EMPTY,
   SESSION_NEW,
+  SESSION_OLD,
   ZOE,
   mountHost,
   spyReporter,
   untilLive,
   type HostOpts,
 } from "./hostTestKit";
+import { KEYWORD_ID } from "./complete";
 import type { ActionRow, CompletionRow, Surface } from "./types";
 import { useActionLine, type ActionLine, type LineSubmit } from "./useActionLine";
 
@@ -386,5 +392,69 @@ describe("useActionLine", () => {
     );
     expect(probe().line.rows).toEqual([]);
     expect(probe().line.runRow).toBeNull();
+  });
+});
+
+describe("what a line can name", () => {
+  // "Ended sessions that have a transcript": not the one still running, not
+  // one in which nobody said anything.
+  it("a recap is offered for finished sessions with a transcript only", async () => {
+    const running = create(VoiceSessionSchema, {
+      id: "vs-running",
+      campaignId: "c1",
+      status: "running",
+      startedAt: timestampFromDate(new Date("2025-08-24T19:30:00Z")),
+      lineCount: 12,
+    });
+    const { h, probe } = await mountLine("/recap ", { sessions: [running, SESSION_EMPTY, SESSION_NEW, SESSION_OLD] });
+    await waitFor(() => expect(h.of("listSessions")).toHaveLength(1));
+    const sessions = () =>
+      probe()
+        .line.rows.filter((r): r is CompletionRow => r.kind === "completion" && r.arg.kind === "session")
+        .map((r) => r.entity.id);
+    // The newest by its keyword, then the two that can be named.
+    await waitFor(() => expect(sessions()).toEqual([`${KEYWORD_ID}latest`, SESSION_NEW.id, SESSION_OLD.id]));
+  });
+
+  describe("a Character an AI Stand-in speaks for", () => {
+    const puppets = (rows: ActionRow[]) =>
+      rows.filter((r): r is CompletionRow => r.kind === "completion" && r.arg.name === "as");
+
+    it("can be made to say something, and be directed, like an NPC", async () => {
+      const { h, type, submit } = await mountLine("/say Kira Hold the line.", { live: true, standins: [KIRA.id] });
+      await waitFor(() => expect(h.of("listCharacters")).toHaveLength(1));
+      await waitFor(async () => expect((await submit()).result.outcome).toMatchObject({ kind: "done" }));
+      expect(h.of("say")).toEqual([{ agentId: KIRA.id, text: "Hold the line." }]);
+
+      type("/direct Kira be evasive");
+      await waitFor(async () => expect((await submit()).result.outcome).toMatchObject({ kind: "done" }));
+      expect(h.of("direct")).toEqual([{ agentId: KIRA.id, note: "be evasive", turns: 0 }]);
+    });
+
+    it("is listed among the NPCs, marked as a stand-in", async () => {
+      const { probe } = await mountLine("/say ", { live: true, standins: [KIRA.id] });
+      await waitFor(() => expect(labels(probe().line.rows)).toContain("Kira"));
+      const kira = puppets(probe().line.rows).find((r) => r.entity.id === KIRA.id)!;
+      expect(kira.entity.hint).toBe("stand-in");
+      expect(kira.entity.blocked).toBeUndefined();
+      // Thorn has no Stand-in running: not a puppet.
+      expect(labels(probe().line.rows)).toEqual(["Bart", "Zoë", "Whisper", "Kira"]);
+    });
+
+    it("is flagged when its stand-in has no voice", async () => {
+      const mute = create(CharacterSchema, { id: "ch-mute", name: "Mute", standinConsent: true, standinVoice: "" });
+      const { probe } = await mountLine("/say ", { live: true, standins: [mute.id], characters: [KIRA, mute] });
+      await waitFor(() => expect(labels(probe().line.rows)).toContain("Mute"));
+      const row = puppets(probe().line.rows).find((r) => r.entity.id === mute.id)!;
+      expect(row.entity.blocked).toBe("No voice picked");
+      // Kira is in the campaign, but nobody stands in for her.
+      expect(labels(probe().line.rows)).not.toContain("Kira");
+    });
+
+    it("without a Stand-in running, the Characters are not even read", async () => {
+      const { h, probe } = await mountLine("/say ", { live: true });
+      await waitFor(() => expect(labels(probe().line.rows)).toEqual(["Bart", "Zoë", "Whisper"]));
+      expect(h.of("listCharacters")).toHaveLength(0);
+    });
   });
 });
