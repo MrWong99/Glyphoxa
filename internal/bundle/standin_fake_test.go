@@ -124,8 +124,8 @@ func TestBundleV4Fake_ExportCarriesLinkVoiceJournal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Export: %v", err)
 	}
-	if b.FormatVersion != 4 {
-		t.Errorf("format_version = %d, want 4", b.FormatVersion)
+	if b.FormatVersion != bundle.FormatVersion {
+		t.Errorf("format_version = %d, want %d", b.FormatVersion, bundle.FormatVersion)
 	}
 	if len(b.Campaign.Characters) != 1 {
 		t.Fatalf("characters = %+v, want one Kira", b.Campaign.Characters)

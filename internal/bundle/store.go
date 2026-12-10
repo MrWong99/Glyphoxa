@@ -68,6 +68,8 @@ type ExportStore interface {
 	ListPlanningMessages(ctx context.Context, campaignID, threadID uuid.UUID) ([]storage.PlanningMessage, error)
 	// The Session Journal (ADR-0066), read only when history is requested.
 	ListCampaignJournal(ctx context.Context, campaignID uuid.UUID) ([]storage.CharacterJournalEntry, error)
+	// The Scenes (ADR-0072), in name order.
+	ListScenes(ctx context.Context, campaignID uuid.UUID) ([]storage.Scene, error)
 	// ReadMapImage fetches a Map's bytes THROUGH THE BLOB SEAM (ADR-0048) — the
 	// one read on this interface that is not SQL. It is here rather than on a
 	// separate seam so the secrets-exclusion property stays visible in one place:
@@ -149,6 +151,10 @@ type ImportStore interface {
 	// opens a nested InTx in storage — the flatten contract on [TxRunner] covers it).
 	CreatePlanningThread(ctx context.Context, campaignID uuid.UUID, title string) (storage.PlanningThread, error)
 	AppendPlanningMessage(ctx context.Context, campaignID, threadID uuid.UUID, role, content string) (storage.PlanningMessage, error)
+	// The Scenes (ADR-0072). CreateScene refuses a member that is not a
+	// Character NPC of the Campaign (storage.ErrSceneAgentInvalid) and flattens
+	// into the ambient import transaction.
+	CreateScene(ctx context.Context, campaignID uuid.UUID, in storage.SceneInput) (storage.Scene, error)
 }
 
 // MapImageWriter is the OPTIONAL blob half of an import (#547, ADR-0048): a

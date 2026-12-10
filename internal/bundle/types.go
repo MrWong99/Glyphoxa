@@ -51,7 +51,18 @@ type Campaign struct {
 	// prep content — prose only, no tool-call intermediates — not a transcript of
 	// play, so it does not ride the History flag.
 	PlanningThreads []PlanningThread `json:"planning_threads,omitempty"`
-	History         *History         `json:"history,omitempty"`
+	// Scenes are the GM's prepared places with their line-ups (ADR-0072, v5).
+	// Unconditional, like Boards: prep content, not a record of play.
+	Scenes  []Scene  `json:"scenes,omitempty"`
+	History *History `json:"history,omitempty"`
+}
+
+// Scene is a prepared place of the Campaign (ADR-0072): a name, a GM note and
+// the Character NPCs present, as Agent refs of this bundle.
+type Scene struct {
+	Name     string   `json:"name"`
+	Note     string   `json:"note,omitempty"`
+	AgentIDs []string `json:"agent_ids,omitempty"`
 }
 
 // Agent is an NPC or the Butler. Voice is opaque JSON minus provider bindings.

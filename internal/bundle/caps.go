@@ -10,6 +10,7 @@ import (
 	// this import.
 	_ "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
 // The import's text caps (ADR-0069 S3). Every field a write RPC also accepts
@@ -66,6 +67,9 @@ var (
 	capCharacterName    = capOf("CreateCharacterRequest.name")
 	capCharacterAliases = capOf("CreateCharacterRequest.aliases")
 	capThreadTitle      = capOf("CreatePlanningThreadRequest.title")
+	capSceneName        = capOf("CreateSceneRequest.name")
+	capSceneNote        = capOf("CreateSceneRequest.note")
+	capSceneAgentIDs    = capOf("CreateSceneRequest.agent_ids")
 	capGrantToolName    = capOf("UpdateToolGrantRequest.tool_name")
 	capGrantConfig      = capOf("UpdateToolGrantRequest.config")
 	// Every Discord id in a bundle names a Character's player, so each is held
@@ -170,6 +174,13 @@ func ValidateCaps(b *Bundle) error {
 			}
 			c.text(fmt.Sprintf("%s.messages[%d].content", p, j), m.Content, limit)
 		}
+	}
+	c.count("scenes", len(cp.Scenes), storage.MaxScenesPerCampaign)
+	for i, sc := range cp.Scenes {
+		p := fmt.Sprintf("scenes[%d]", i)
+		c.text(p+".name", sc.Name, capSceneName.runes)
+		c.text(p+".note", sc.Note, capSceneNote.runes)
+		c.list(p+".agent_ids", sc.AgentIDs, textCap{runes: maxKeyRunes, items: capSceneAgentIDs.items})
 	}
 	if cp.History != nil {
 		c.count("history.sessions", len(cp.History.Sessions), maxSessionsPerBundle)

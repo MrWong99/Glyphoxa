@@ -27,7 +27,11 @@ import (
 // (informational) Stand-in Consent, and the per-session Journal. All omitempty
 // again; a pre-v4 Character simply names no entry and gets one by the create
 // rule (see [Import]).
-const FormatVersion = 4
+//
+// v5 (ADR-0072) added the scenes section: the GM's prepared Scenes with their
+// line-ups as Agent refs. Omitempty again, so a v1 to v4 bundle is a valid v5
+// bundle without Scenes.
+const FormatVersion = 5
 
 // MinSupportedVersion is the oldest format this build can import.
 const MinSupportedVersion = 1
