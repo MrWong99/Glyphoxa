@@ -39,6 +39,10 @@ var ErrSceneLimit = fmt.Errorf("storage: a campaign holds at most %d scenes", Ma
 // member that is not a Character NPC of the Campaign.
 var ErrInvalidScene = errors.New("storage: invalid scene")
 
+// ErrSceneAgentInvalid is the ErrInvalidScene case of a member that is not a
+// Character NPC of the Campaign; errors.Is matches both.
+var ErrSceneAgentInvalid = fmt.Errorf("%w: only Character NPCs of this Campaign can be in a Scene", ErrInvalidScene)
+
 // Scene is one prepared Scene. AgentIDs is the line-up in agent-name order,
 // never nil.
 type Scene struct {
@@ -239,7 +243,7 @@ func (s *Store) setSceneAgentsTx(ctx context.Context, campaignID, sceneID uuid.U
 		return fmt.Errorf("storage: scene %s line-up: %w", sceneID, err)
 	}
 	if tag.RowsAffected() != int64(len(agentIDs)) {
-		return fmt.Errorf("%w: only Character NPCs of this Campaign can be in a Scene", ErrInvalidScene)
+		return ErrSceneAgentInvalid
 	}
 	return nil
 }

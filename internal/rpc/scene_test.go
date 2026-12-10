@@ -2,6 +2,7 @@ package rpc_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -119,61 +120,73 @@ func TestScenesRoundTrip(t *testing.T) {
 	}
 }
 
-// TestScenesErrorCodes pins the codes the rpc comments promise.
+// TestScenesErrorCodes pins the codes the rpc comments promise, and the
+// Glyphoxa-Error-Reason the web keys on instead of the message text.
 func TestScenesErrorCodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	id := uuid.New().String()
 
 	cases := []struct {
-		name string
-		err  error
-		call func(c managementv1connect.CampaignServiceClient) error
-		want connect.Code
+		name   string
+		err    error
+		call   func(c managementv1connect.CampaignServiceClient) error
+		want   connect.Code
+		reason string
 	}{
 		{"blank name", nil, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "  "}))
 			return err
-		}, connect.CodeInvalidArgument},
+		}, connect.CodeInvalidArgument, "scene_name_blank"},
+		{"blank name on update", nil, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: id, Name: ""}))
+			return err
+		}, connect.CodeInvalidArgument, "scene_name_blank"},
 		{"bad agent id", nil, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub", AgentIds: []string{"x"}}))
 			return err
-		}, connect.CodeInvalidArgument},
-		{"invalid member", storage.ErrInvalidScene, func(c managementv1connect.CampaignServiceClient) error {
+		}, connect.CodeInvalidArgument, "scene_agent_invalid"},
+		{"not a character of the campaign", storage.ErrSceneAgentInvalid, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
 			return err
-		}, connect.CodeInvalidArgument},
+		}, connect.CodeInvalidArgument, "scene_agent_invalid"},
+		{"other invalid scene", storage.ErrInvalidScene, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
+			return err
+		}, connect.CodeInvalidArgument, ""},
 		{"duplicate on create", storage.ErrConflict, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
 			return err
-		}, connect.CodeAlreadyExists},
+		}, connect.CodeAlreadyExists, "scene_name_taken"},
 		{"campaign full", storage.ErrSceneLimit, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
 			return err
-		}, connect.CodeResourceExhausted},
+		}, connect.CodeResourceExhausted, ""},
 		{"duplicate on update", storage.ErrConflict, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: id, Name: "Pub"}))
 			return err
-		}, connect.CodeAlreadyExists},
+		}, connect.CodeAlreadyExists, "scene_name_taken"},
 		{"unknown on update", storage.ErrNotFound, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: id, Name: "Pub"}))
 			return err
-		}, connect.CodeNotFound},
+		}, connect.CodeNotFound, "scene_not_found"},
 		{"bad id on update", nil, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: "nope", Name: "Pub"}))
 			return err
-		}, connect.CodeInvalidArgument},
+		}, connect.CodeInvalidArgument, ""},
 		{"unknown on delete", storage.ErrNotFound, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.DeleteScene(ctx, connect.NewRequest(&managementv1.DeleteSceneRequest{Id: id}))
 			return err
-		}, connect.CodeNotFound},
+		}, connect.CodeNotFound, "scene_not_found"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newFakeSceneStore()
 			store.err = tc.err
-			if got := connect.CodeOf(tc.call(sceneClient(t, store))); got != tc.want {
-				t.Fatalf("code = %v, want %v", got, tc.want)
+			err := tc.call(sceneClient(t, store))
+			wantRefusal(t, tc.name, err, tc.want, tc.reason)
+			if tc.reason == "scene_name_blank" && !strings.Contains(err.Error(), "name") {
+				t.Errorf("blank-name message %q lost the word name the web keys on", err)
 			}
 		})
 	}

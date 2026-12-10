@@ -114,17 +114,33 @@ func (s *campaignScenes) DeleteScene(
 	return connect.NewResponse(&managementv1.DeleteSceneResponse{}), nil
 }
 
+// The Glyphoxa-Error-Reason values of the Scene refusals (ADR-0072), so the
+// web branches on a reason instead of the message text.
+const (
+	reasonSceneNameBlank    = "scene_name_blank"    // InvalidArgument
+	reasonSceneNameTaken    = "scene_name_taken"    // AlreadyExists
+	reasonSceneAgentInvalid = "scene_agent_invalid" // InvalidArgument: not a Character NPC of the Campaign
+	reasonSceneNotFound     = "scene_not_found"     // NotFound, also SetScene
+)
+
+// errSceneNotFound is the one NotFound shape every Scene rpc answers.
+func errSceneNotFound() error {
+	return reasonErr(connect.CodeNotFound, reasonSceneNotFound, "scene not found")
+}
+
 // writeErr maps a store error to the codes the rpc comments promise.
 func (s *campaignScenes) writeErr(op string, err error, kv ...any) error {
 	switch {
+	case errors.Is(err, storage.ErrSceneAgentInvalid):
+		return reasonErr(connect.CodeInvalidArgument, reasonSceneAgentInvalid, gmText(err.Error()))
 	case errors.Is(err, storage.ErrInvalidScene):
 		return connect.NewError(connect.CodeInvalidArgument, gmError(err))
 	case errors.Is(err, storage.ErrSceneLimit):
 		return connect.NewError(connect.CodeResourceExhausted, gmError(err))
 	case errors.Is(err, storage.ErrConflict):
-		return connect.NewError(connect.CodeAlreadyExists, errors.New("this campaign already has a scene of that name"))
+		return reasonErr(connect.CodeAlreadyExists, reasonSceneNameTaken, "this campaign already has a scene of that name")
 	case errors.Is(err, storage.ErrNotFound):
-		return connect.NewError(connect.CodeNotFound, errors.New("scene not found"))
+		return errSceneNotFound()
 	default:
 		return internalErr(s.active.logger(), op+": store write failed", err, kv...)
 	}
@@ -134,13 +150,13 @@ func (s *campaignScenes) writeErr(op string, err error, kv ...any) error {
 func sceneInput(name, note string, rawIDs []string) (storage.SceneInput, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return storage.SceneInput{}, connect.NewError(connect.CodeInvalidArgument, errors.New("name must not be empty"))
+		return storage.SceneInput{}, reasonErr(connect.CodeInvalidArgument, reasonSceneNameBlank, "name must not be empty")
 	}
 	ids := make([]uuid.UUID, 0, len(rawIDs))
 	for _, raw := range rawIDs {
 		id, err := uuid.Parse(raw)
 		if err != nil {
-			return storage.SceneInput{}, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid agent id"))
+			return storage.SceneInput{}, reasonErr(connect.CodeInvalidArgument, reasonSceneAgentInvalid, "invalid agent id")
 		}
 		ids = append(ids, id)
 	}

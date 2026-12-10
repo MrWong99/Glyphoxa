@@ -115,7 +115,7 @@ func TestSetScene_Refusals(t *testing.T) {
 		code   connect.Code
 		reason string
 	}{
-		{session.ErrSceneNotFound, connect.CodeNotFound, ""},
+		{session.ErrSceneNotFound, connect.CodeNotFound, "scene_not_found"},
 		{session.ErrNoActiveSession, connect.CodeFailedPrecondition, "no_active_session"},
 		{session.ErrControlPending, connect.CodeUnavailable, "control_pending"},
 		{errors.New("session: load scene: connection reset"), connect.CodeInternal, ""},
@@ -131,7 +131,7 @@ func TestSetScene_Refusals(t *testing.T) {
 	ctl := &fakeSceneControl{}
 	client := sceneSessionClient(t, &fakeSessionManager{active: true}, ctl, uuid.New())
 	_, err := client.SetScene(context.Background(), connect.NewRequest(&managementv1.SetSceneRequest{SceneId: "the pub"}))
-	wantRefusal(t, "non-uuid", err, connect.CodeNotFound, "")
+	wantRefusal(t, "non-uuid", err, connect.CodeNotFound, "scene_not_found")
 	if ctl.calls != 0 {
 		t.Error("an unparsable id reached the control")
 	}

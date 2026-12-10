@@ -50,7 +50,7 @@ func (s *SessionServer) SetScene(
 	if raw := req.Msg.GetSceneId(); raw != "" {
 		id, perr := uuid.Parse(raw)
 		if perr != nil {
-			return nil, connect.NewError(connect.CodeNotFound, errors.New("scene not found"))
+			return nil, errSceneNotFound()
 		}
 		sceneID = id.String()
 	}
@@ -60,7 +60,7 @@ func (s *SessionServer) SetScene(
 
 	st, err := s.scenes.SetScene(ctx, tenantID, sceneID)
 	if errors.Is(err, session.ErrSceneNotFound) {
-		return nil, connect.NewError(connect.CodeNotFound, errors.New("scene not found"))
+		return nil, errSceneNotFound()
 	}
 	if err != nil {
 		return nil, s.controlErr("SetScene", err)
