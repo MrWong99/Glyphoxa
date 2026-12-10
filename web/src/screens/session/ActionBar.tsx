@@ -19,7 +19,6 @@ import { ChevronDown, CircleCheck, CornerDownLeft, Radio, Sparkles } from "lucid
 import { ActionRowView, rowReason, rowValue } from "@/actions/ActionRowView";
 import { useActionHost } from "@/actions/ActionHost";
 import { availability } from "@/actions/availability";
-import { historyLine } from "@/actions/complete";
 import { DirectForm } from "@/actions/forms/DirectForm";
 import { RollForm } from "@/actions/forms/RollForm";
 import { SayForm } from "@/actions/forms/SayForm";
@@ -28,7 +27,7 @@ import { ACTIONS, actionById } from "@/actions/registry";
 import { inlineReporter, type InlineStatus } from "@/actions/reporters";
 import { RollResult } from "@/actions/RollResult";
 import type { ActionDef, ActionId, ActionRow, FormName, Invocation, Prefill, Reporter } from "@/actions/types";
-import { useActionLine, type LineSubmit } from "@/actions/useActionLine";
+import { useActionLine } from "@/actions/useActionLine";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -100,10 +99,6 @@ type LineApi = {
 export type ActionBarProps = {
   /** True while the list under the line is open: the Session screen lifts its sticky top above the voice strip. */
   onListOpenChange?: (open: boolean) => void;
-  /** The voice channel the screen's own picker shows; a bare `/start` joins that one. */
-  startChannelId?: string;
-  /** A Start needs a voice channel picked first: the screen moves focus to its picker. */
-  onPickChannel?: () => void;
 };
 
 function typingElsewhere(target: EventTarget | null): boolean {
@@ -112,7 +107,7 @@ function typingElsewhere(target: EventTarget | null): boolean {
 }
 
 export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function ActionBar(
-  { onListOpenChange, startChannelId = "", onPickChannel },
+  { onListOpenChange },
   ref,
 ) {
   const { t } = useI18n();
@@ -234,8 +229,6 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
       onText={setText}
       onEdit={onEdit}
       report={report}
-      startChannelId={startChannelId}
-      onPickChannel={onPickChannel}
       onListOpenChange={phone ? undefined : onListOpenChange}
     />
   );
@@ -476,11 +469,9 @@ const BarLine = forwardRef<
     onText: (text: string) => void;
     onEdit: () => void;
     report: () => Reporter;
-    startChannelId: string;
-    onPickChannel?: () => void;
     onListOpenChange?: (open: boolean) => void;
   }
->(function BarLine({ text, onText, onEdit, report, startChannelId, onPickChannel, onListOpenChange }, ref) {
+>(function BarLine({ text, onText, onEdit, report, onListOpenChange }, ref) {
   const { t } = useI18n();
   const host = useActionHost();
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -590,28 +581,10 @@ const BarLine = forwardRef<
     setRecall(-1);
     setRunning((n) => n + 1);
     try {
-      const reporter = report();
-      const run = line.runRow;
-      let result: LineSubmit;
-      if (
-        startChannelId !== "" &&
-        run?.availability.ok &&
-        run.bound.state === "ready" &&
-        run.bound.invocation.action === "start" &&
-        run.bound.invocation.channelId === ""
-      ) {
-        // A bare `/start` on this screen joins the channel its picker shows,
-        // not a channel the GM cannot see.
-        const outcome = await host.run({ action: "start", channelId: startChannelId }, reporter, "bar");
-        if (outcome.kind === "done" && line.analysis) host.remember(historyLine(line.parsed, line.analysis));
-        result = { outcome, text: outcome.kind === "done" ? "" : null };
-      } else {
-        result = await line.submit(reporter);
-      }
+      const result = await line.submit(report());
       // The line is rewritten only if it still reads what was run: the GM may
       // have typed on while a slow run was under way.
       if (result.text !== null && alive.current && textRef.current === submitted) onText(result.text);
-      if (result.outcome.kind === "refused" && result.outcome.code === "pick_channel") onPickChannel?.();
     } finally {
       if (alive.current) setRunning((n) => n - 1);
     }

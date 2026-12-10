@@ -29,7 +29,7 @@ import { useMuteCache } from "@/screens/session/muteCache";
 import { discordCheck } from "@/screens/session/Preflight";
 import { formatDuration, formatStamp } from "@/screens/session/sessionFormat";
 import { standInBlocker, standInNotice } from "@/screens/session/standIn";
-import { readRecap, useGenerateRecapAsync } from "@/screens/session/useRecap";
+import { readRecap, recapSettled, useGenerateRecapAsync, type Recap } from "@/screens/session/useRecap";
 import { startChannel, stopNeedsConfirm, useSessionControls } from "@/screens/session/useSessionControls";
 import { useVoiceControls } from "@/screens/session/useVoiceControls";
 import { invocationAvailability, type ActionEnv } from "./availability";
@@ -185,6 +185,8 @@ function Host({ children }: { children: ReactNode }) {
   }, [sessionId]);
 
   const mounted = useRef(true);
+  /** The recaps being written for a Table Action, by session id. */
+  const writing = useRef(new Map<string, Promise<Recap>>());
   const pendingRef = useRef(new Set<string>());
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const markPending = useCallback((key: string, on: boolean) => {
@@ -244,6 +246,16 @@ function Host({ children }: { children: ReactNode }) {
     }
     return () => {
       if (searchHandler.current === handler) searchHandler.current = null;
+    };
+  }, []);
+
+  // ---- the Session screen's channel picker hands its selection in ------------
+  const startPick = useRef<{ channelId: string; focusPicker?: () => void } | null>(null);
+  const registerStartChannel = useCallback((channelId: string, focusPicker?: () => void) => {
+    const pick = { channelId, focusPicker };
+    startPick.current = pick;
+    return () => {
+      if (startPick.current === pick) startPick.current = null;
     };
   }, []);
 
@@ -403,10 +415,14 @@ function Host({ children }: { children: ReactNode }) {
       else error = connectErr.rawMessage;
     }
     const guildId = await read.guildId();
-    // What the GM typed, else what the Session screen would pre-select, else
-    // the only channel there is.
+    // What the GM typed; else what the Session screen's picker shows, while it
+    // is on screen (never a channel the GM cannot see instead of the one they
+    // can); else what that picker would pre-select; else the only channel.
+    const picker = startPick.current;
+    const shown = picker && channels.some((c) => c.id === picker.channelId) ? picker.channelId : "";
     const selected =
       inv.channelId ||
+      shown ||
       startChannel({ channels, picked: null, lastChannelId: readLastVoiceChannel(guildId), defaultChannelId }) ||
       (channels.length === 1 ? channels[0].id : "");
     const check = discordCheck(
@@ -427,8 +443,10 @@ function Host({ children }: { children: ReactNode }) {
       };
     }
     if (channels.length > 0 && selected === "") {
-      // The pick is made on the Session screen's pre-flight.
-      if (surface === "palette") navRef.current.goScreen("session");
+      // The pick is made on the Session screen's pre-flight: the GM is put on
+      // its picker when it is on screen, and taken there when it is not.
+      if (picker?.focusPicker) picker.focusPicker();
+      else if (surface === "palette") navRef.current.goScreen("session");
       return { kind: "refused", code: "pick_channel", message: t("actions.pickVoiceChannel") };
     }
     await controls.start.mutateAsync({ voiceChannelId: selected });
@@ -448,6 +466,21 @@ function Host({ children }: { children: ReactNode }) {
     return done(t("actions.sessionEnded"));
   }
 
+  // One generation per session at a time, by the session it is FOR — however
+  // it was named (`/recap`, `/recap latest`, an id) and whatever is done with
+  // it (shown, read aloud, posted). A second run joins the first; so does a
+  // run that finds the recap card's own Generate button already at work.
+  function writeRecap(id: string): Promise<Recap> {
+    const running = writing.current.get(id);
+    if (running) return running;
+    const written = recapSettled(queryClient, id)
+      // Empty when nothing was under way, or when what was failed: write it.
+      .then(() => readRecap(queryClient, id) ?? generateRecap(id))
+      .finally(() => writing.current.delete(id));
+    writing.current.set(id, written);
+    return written;
+  }
+
   async function runRecap(inv: Extract<Invocation, { action: "recap" }>, reporter: Reporter): Promise<Outcome> {
     const sessions = (await read.sessions()).sessions
       .filter(recappable)
@@ -464,12 +497,14 @@ function Host({ children }: { children: ReactNode }) {
     const id = target.id;
 
     // A recap already written in this tab is reused; writing one costs
-    // allowance and can take a while.
+    // allowance and can take a while. Read when the text is needed, not
+    // before: one may have arrived while the post dialog was open.
     const cached = readRecap(queryClient, id);
     const text = async () => {
-      if (cached) return cached.text;
+      const held = readRecap(queryClient, id);
+      if (held) return held.text;
       reporter.pending(t("actions.recapWriting"));
-      return (await generateRecap(id)).text;
+      return (await writeRecap(id)).text;
     };
 
     if (inv.delivery === "post") {
@@ -634,8 +669,22 @@ function Host({ children }: { children: ReactNode }) {
       env,
       lastDirect,
       registerSearch,
+      registerStartChannel,
     }),
-    [run, openForm, closeForm, formRequest, rolls, history, remember, isPending, env, lastDirect, registerSearch],
+    [
+      run,
+      openForm,
+      closeForm,
+      formRequest,
+      rolls,
+      history,
+      remember,
+      isPending,
+      env,
+      lastDirect,
+      registerSearch,
+      registerStartChannel,
+    ],
   );
 
   const asked = standInAsk?.character;

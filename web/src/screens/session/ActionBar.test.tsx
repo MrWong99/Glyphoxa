@@ -368,40 +368,37 @@ describe("ActionBar", () => {
     });
 
     it("a bare /start joins the voice channel the screen's picker shows", async () => {
-      const h = mount(
-        {
-          voiceChannels: [
-            { id: "v-tavern", name: "The Tavern" },
-            { id: "v-cellar", name: "The Cellar" },
-          ],
-        },
-        { startChannelId: "v-cellar" },
-      );
+      const h = mount({
+        voiceChannels: [
+          { id: "v-tavern", name: "The Tavern" },
+          { id: "v-cellar", name: "The Cellar" },
+        ],
+      });
+      // What the Session screen does with its picker's selection.
+      act(() => void h.host().registerStartChannel("v-cellar"));
       focusLine();
       type("/start");
       await option(/Start the session/);
       key("Enter");
       await waitFor(() => expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-cellar" }]));
-      expect(h.host().history).toEqual(["/start"]);
+      await waitFor(() => expect(h.host().history).toEqual(["/start"]));
     });
 
     it("a /start with no channel to join asks for one and sends the GM to the picker", async () => {
-      const onPickChannel = vi.fn();
-      const h = mount(
-        {
-          voiceChannels: [
-            { id: "v-tavern", name: "The Tavern" },
-            { id: "v-cellar", name: "The Cellar" },
-          ],
-        },
-        { onPickChannel },
-      );
+      const focusPicker = vi.fn();
+      const h = mount({
+        voiceChannels: [
+          { id: "v-tavern", name: "The Tavern" },
+          { id: "v-cellar", name: "The Cellar" },
+        ],
+      });
+      act(() => void h.host().registerStartChannel("", focusPicker));
       focusLine();
       type("/start");
       await option(/Start the session/);
       key("Enter");
       await waitFor(() => expect(said()).toHaveTextContent("Pick a voice channel."));
-      expect(onPickChannel).toHaveBeenCalledTimes(1);
+      expect(focusPicker).toHaveBeenCalledTimes(1);
       // The next step, not a failure.
       expect(screen.queryByRole("alert")).toBeNull();
       expect(h.of("startSession")).toHaveLength(0);

@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { GuestRight } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
+import { useGenerateRecap } from "@/screens/session/useRecap";
 import { AsGuest } from "@/test/guest";
 import { ActionHost, HISTORY_MAX, useActionHost } from "./ActionHost";
 import {
@@ -624,6 +625,72 @@ describe("start and end", () => {
     expect(h.of("startSession")).toEqual([]);
   });
 
+  // The Session screen's picker hands its selection in (registerStartChannel):
+  // a Start with no channel typed joins THAT one, from every surface — the
+  // line, the palette, and the "Start session" button a live-only tile offers.
+  describe("with the Session screen's channel picker on screen", () => {
+    const two = [
+      { id: "v-tavern", name: "The Tavern" },
+      { id: "v-war", name: "War Room" },
+    ];
+
+    it("joins the channel the picker shows, not the one remembered from last time", async () => {
+      // Last session was in the War Room; the GM has picked the Tavern, which
+      // is not remembered until a start succeeds.
+      localStorage.setItem("gx-voice-channel:g1", "v-war");
+      const h = mountHost({ voiceChannels: two });
+      act(() => void h.host().registerStartChannel("v-tavern"));
+      await run(h, { action: "start", channelId: "" }, "palette");
+      expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-tavern" }]);
+    });
+
+    it("so does the Start session remedy of a tile that needs a live session", async () => {
+      localStorage.setItem("gx-voice-channel:g1", "v-war");
+      const h = mountHost({ voiceChannels: two });
+      await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
+      act(() => void h.host().registerStartChannel("v-tavern"));
+      await act(async () => h.host().env.startSession?.());
+      await waitFor(() => expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-tavern" }]));
+    });
+
+    it("a typed channel still wins", async () => {
+      const h = mountHost({ voiceChannels: two });
+      act(() => void h.host().registerStartChannel("v-tavern"));
+      await run(h, { action: "start", channelId: "v-war" });
+      expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-war" }]);
+    });
+
+    it("with nothing picked there, says so and puts the GM on the picker — from the palette too", async () => {
+      const focusPicker = vi.fn();
+      const h = mountHost({ voiceChannels: two });
+      act(() => void h.host().registerStartChannel("", focusPicker));
+      const { outcome } = await run(h, { action: "start", channelId: "" }, "palette");
+      expect(outcome).toEqual({ kind: "refused", code: "pick_channel", message: "Pick a voice channel." });
+      expect(focusPicker).toHaveBeenCalledTimes(1);
+      expect(h.of("startSession")).toEqual([]);
+    });
+
+    it("a channel that is no longer in the list is not joined", async () => {
+      localStorage.setItem("gx-voice-channel:g1", "v-war");
+      const h = mountHost({ voiceChannels: two });
+      act(() => void h.host().registerStartChannel("v-deleted"));
+      await run(h, { action: "start", channelId: "" });
+      expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-war" }]);
+    });
+
+    it("once the picker is gone, the remembered channel is used again", async () => {
+      localStorage.setItem("gx-voice-channel:g1", "v-war");
+      const h = mountHost({ voiceChannels: two });
+      let unregister!: () => void;
+      act(() => {
+        unregister = h.host().registerStartChannel("v-tavern");
+      });
+      act(() => unregister());
+      await run(h, { action: "start", channelId: "" });
+      expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-war" }]);
+    });
+  });
+
   it("refuses with the pre-flight's sentence when Discord is not set up", async () => {
     const h = mountHost({
       fail: { listSessionVoiceChannels: new ConnectError("link a Discord server first", Code.FailedPrecondition) },
@@ -743,6 +810,94 @@ describe("recap", () => {
     expect(h.of("generateRecap")).toHaveLength(1);
     expect(again.reporter.pending).not.toHaveBeenCalled();
     expect(h.of("speakRecap")).toEqual([{ text: `Recap of ${SESSION_NEW.id}` }]);
+  });
+
+  // Writing a recap costs allowance and takes up to two minutes: one is never
+  // written twice for the same session, whoever asked first and however.
+  it("joins a recap that is already being written instead of paying for a second", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const h = await liveHost({ hold: { generateRecap: gate } });
+    const shown = start(h, recap("me"));
+    await waitFor(() => expect(h.of("generateRecap")).toHaveLength(1));
+    // The same session three more ways: read aloud, by `latest`, by its id.
+    const aloud = start(h, recap("aloud"));
+    const latest = start(h, recap("me", "latest"));
+    const named = start(h, recap("aloud", SESSION_NEW.id));
+    await waitFor(() => expect(named.reporter.pending).toHaveBeenCalled());
+
+    await act(async () => {
+      release();
+      await Promise.all([shown.promise, aloud.promise, latest.promise, named.promise]);
+    });
+    expect(h.of("generateRecap")).toEqual([{ sessionIds: [SESSION_NEW.id] }]);
+    await expect(shown.promise).resolves.toEqual({ kind: "done", message: "Recap ready." });
+    await expect(aloud.promise).resolves.toEqual({ kind: "done", message: "The Butler is reading the recap." });
+    await expect(latest.promise).resolves.toEqual({ kind: "done", message: "Recap ready." });
+    // Each read-aloud waited for the text and then spoke it.
+    expect(h.of("speakRecap")).toEqual([
+      { text: `Recap of ${SESSION_NEW.id}` },
+      { text: `Recap of ${SESSION_NEW.id}` },
+    ]);
+  });
+
+  it("joins one the Session screen's own Generate button started", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    function GenerateButton() {
+      const generate = useGenerateRecap();
+      return <button onClick={() => generate(SESSION_NEW.id)}>Generate</button>;
+    }
+    const h = await liveHost({ hold: { generateRecap: gate }, children: <GenerateButton /> });
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(h.of("generateRecap")).toHaveLength(1));
+    const aloud = start(h, recap("aloud"));
+    await waitFor(() => expect(aloud.reporter.pending).toHaveBeenCalled());
+    await act(async () => {
+      release();
+      await aloud.promise;
+    });
+    expect(h.of("generateRecap")).toHaveLength(1);
+    expect(h.of("speakRecap")).toEqual([{ text: `Recap of ${SESSION_NEW.id}` }]);
+  });
+
+  it("writes it after all when the generation it joined failed", async () => {
+    let fail!: () => void;
+    const gate = new Promise<void>((_, reject) => (fail = () => reject(new ConnectError("boom", Code.Internal))));
+    gate.catch(() => {});
+    function GenerateButton() {
+      const generate = useGenerateRecap();
+      return <button onClick={() => generate(SESSION_NEW.id)}>Generate</button>;
+    }
+    const h = await liveHost({ hold: { generateRecap: gate }, children: <GenerateButton /> });
+    fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(h.of("generateRecap")).toHaveLength(1));
+    const aloud = start(h, recap("aloud"));
+    await waitFor(() => expect(aloud.reporter.pending).toHaveBeenCalled());
+    await act(async () => {
+      fail();
+      // The held call rejected for good; the host's own attempt meets the same gate.
+      await aloud.promise;
+    });
+    expect(h.of("generateRecap")).toHaveLength(2);
+    await expect(aloud.promise).resolves.toMatchObject({ kind: "refused" });
+    expect(h.of("speakRecap")).toEqual([]);
+  });
+
+  it("post: a recap that arrived while the dialog was open is not written again", async () => {
+    const h = mountHost();
+    const post = start(h, recap("post", "", "t-general"));
+    const dialog = await screen.findByRole("dialog", { name: "Post the recap to Discord" });
+    await waitFor(() => expect(dialog).toHaveTextContent("Everyone in #general can read it."));
+    // Meanwhile the same recap is written another way.
+    await run(h, recap("me"));
+    expect(h.of("generateRecap")).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Post recap" }));
+    await act(async () => {
+      await post.promise;
+    });
+    expect(h.of("generateRecap")).toHaveLength(1);
+    expect(h.of("postRecap")).toEqual([{ text: `Recap of ${SESSION_NEW.id}`, channelId: "t-general" }]);
   });
 
   it("read aloud: writes it, then has the Butler speak it", async () => {

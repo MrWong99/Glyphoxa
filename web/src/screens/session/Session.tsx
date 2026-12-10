@@ -548,12 +548,20 @@ export function Session() {
   // sticky voice strip (session.css, data-popup-open).
   const [actionListOpen, setActionListOpen] = useState(false);
 
-  // A Start typed into the bar that still needs a voice channel: the picker
-  // beside the Start button takes focus.
+  // While idle the picker beside the Start button says which voice channel a
+  // session would join. The host is told (and told again whenever it changes),
+  // so a Start with no channel typed — on the bar's line, in the palette, or
+  // from the "Start session" button a live-only tile offers — joins the one
+  // the GM sees here; one that still needs a pick puts focus on the picker.
   const channelPicker = useRef<HTMLDivElement | null>(null);
   const focusChannelPicker = useCallback(() => {
     channelPicker.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
   }, []);
+  const registerStartChannel = host?.registerStartChannel;
+  useEffect(() => {
+    if (!registerStartChannel || active) return;
+    return registerStartChannel(selectedChannelId, focusChannelPicker);
+  }, [registerStartChannel, active, selectedChannelId, focusChannelPicker]);
 
   // The Search Table Action fills the transcript search box: the screen holds
   // the box's text and announces itself to the host, which hands a `/search`
@@ -802,13 +810,7 @@ export function Session() {
         {/* The last child of the sticky top: outside the control card and the
             pre-flight, and so in reach for as long as the session is live. */}
         {host && (
-          <ActionBar
-            ref={setActionBar}
-            onListOpenChange={setActionListOpen}
-            // Idle, a bare `/start` joins the channel the picker above shows.
-            startChannelId={active ? "" : selectedChannelId}
-            onPickChannel={focusChannelPicker}
-          />
+          <ActionBar ref={setActionBar} onListOpenChange={setActionListOpen} />
         )}
         </div>
 

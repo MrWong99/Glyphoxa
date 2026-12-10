@@ -149,6 +149,25 @@ describe("Session with Table Actions", () => {
     fireEvent.keyDown(line(), { key: "Enter" });
     await waitFor(() => expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-cellar" }]));
   });
+
+  it("the Start session button of a tile that needs a live session joins the picked channel too", async () => {
+    // The last session was in the Tavern; the pick below is not remembered
+    // until a start succeeds — and it is what the GM sees.
+    localStorage.setItem("gx-voice-channel:g1", "v-tavern");
+    const h = mount({ voiceChannels: TWO_CHANNELS });
+    await bar();
+    const picker = await screen.findByRole("combobox", { name: "Voice channel" });
+    await waitFor(() => expect(picker).toHaveTextContent("The Tavern"));
+    fireEvent.keyDown(picker, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name: "The Cellar" }));
+    await waitFor(() => expect(picker).toHaveTextContent("The Cellar"));
+
+    fireEvent.click(within(await bar()).getByRole("button", { name: "Say" }));
+    const panel = await screen.findByRole("dialog", { name: "Say" });
+    expect(panel).toHaveTextContent("Needs a live session.");
+    fireEvent.click(within(panel).getByRole("button", { name: "Start session" }));
+    await waitFor(() => expect(h.of("startSession")).toEqual([{ voiceChannelId: "v-cellar" }]));
+  });
 });
 
 // The recap card's two deliveries (ADR-0070): the buttons run the Recap Table

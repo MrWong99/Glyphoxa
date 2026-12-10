@@ -112,6 +112,32 @@ export function useGenerateRecapAsync(): (sessionId: string) => Promise<Recap> {
   );
 }
 
+function recapInFlight(queryClient: QueryClient, sessionId: string): boolean {
+  return queryClient
+    .getMutationCache()
+    .findAll({ mutationKey: RECAP_MUTATION_KEY, status: "pending" })
+    .some((m) => (m.state.variables as GenerateRecapRequest | undefined)?.sessionIds?.includes(sessionId));
+}
+
+/**
+ * Resolves once no recap is being generated for the session any more — at
+ * once when none is. For a caller that wants the recap and must not start a
+ * second generation beside one that is under way (whoever started it: the
+ * recap card's button or a Table Action); it then reads the result with
+ * readRecap, which is empty if that generation failed.
+ */
+export function recapSettled(queryClient: QueryClient, sessionId: string): Promise<void> {
+  if (!recapInFlight(queryClient, sessionId)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const cache = queryClient.getMutationCache();
+    const unsubscribe = cache.subscribe(() => {
+      if (recapInFlight(queryClient, sessionId)) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 /** The recap held for one session, read once (no subscription); undefined when none was generated in this tab. */
 export function readRecap(queryClient: QueryClient, sessionId: string): Recap | undefined {
   return queryClient.getQueryData<Recap>(recapKey(sessionId));

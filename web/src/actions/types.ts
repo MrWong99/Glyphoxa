@@ -237,4 +237,12 @@ export type ActionHostApi = {
    * delivered on registration. Returns the unregister function.
    */
   registerSearch(handler: (query: string) => void): () => void;
+  /**
+   * The Session screen's voice-channel picker announces what it shows, while
+   * it is on screen: a Start with no channel typed joins THAT channel (the GM
+   * sees it), from whichever surface it was asked. `channelId` is "" while the
+   * picker shows its placeholder; `focusPicker` is called when a Start then has
+   * to ask for a pick. Returns the unregister function.
+   */
+  registerStartChannel(channelId: string, focusPicker?: () => void): () => void;
 };
