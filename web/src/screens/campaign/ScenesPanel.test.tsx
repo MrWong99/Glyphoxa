@@ -45,6 +45,10 @@ type Init = {
   failCreate?: ConnectError;
   failUpdate?: ConnectError;
   failSetScene?: ConnectError;
+  /** GetCampaignRoster answers only once this settles. */
+  holdRoster?: Promise<void>;
+  /** GetCampaignRoster fails while this says so. */
+  rosterDown?: () => boolean;
 };
 
 function store(init: Init = {}) {
@@ -59,6 +63,7 @@ function store(init: Init = {}) {
   const updates: SceneRow[] = [];
   const deletes: string[] = [];
   const switches: string[] = [];
+  const reads = { roster: 0, scenes: 0 };
   let live = init.live ? { ...init.live } : null;
   let nextID = 3;
 
@@ -84,12 +89,20 @@ function store(init: Init = {}) {
 
   const transport = createRouterTransport(({ service }) => {
     service(CampaignService, {
-      getCampaignRoster: () =>
-        create(GetCampaignRosterResponseSchema, { roster: roster.map((a) => create(AgentSchema, a)) }),
-      listScenes: () =>
-        create(ListScenesResponseSchema, {
+      getCampaignRoster: async () => {
+        reads.roster++;
+        await init.holdRoster;
+        // NotFound: the one roster failure the screen does not retry (rosterRetry),
+        // so the test sees the failure at once.
+        if (init.rosterDown?.()) throw new ConnectError("no campaign", Code.NotFound);
+        return create(GetCampaignRosterResponseSchema, { roster: roster.map((a) => create(AgentSchema, a)) });
+      },
+      listScenes: () => {
+        reads.scenes++;
+        return create(ListScenesResponseSchema, {
           scenes: [...scenes].sort((a, b) => a.name.localeCompare(b.name)).map((s) => create(SceneSchema, s)),
-        }),
+        });
+      },
       createScene: (req) => {
         const row = { id: `s${nextID++}`, name: req.name, note: req.note, agentIds: [...req.agentIds] };
         creates.push(row);
@@ -133,7 +146,7 @@ function store(init: Init = {}) {
       },
     });
   });
-  return { transport, scenes, creates, updates, deletes, switches };
+  return { transport, scenes, creates, updates, deletes, switches, reads };
 }
 
 type Store = ReturnType<typeof store>;
@@ -289,6 +302,55 @@ describe("ScenesPanel create", () => {
     expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("aria-invalid", "true");
   });
 
+  // The reason header decides, whatever the server's sentence says.
+  const refusal = (reason: string, code = Code.InvalidArgument) =>
+    new ConnectError("refused for a reason this text does not give away", code, { "Glyphoxa-Error-Reason": reason });
+
+  async function refusedCreate(failCreate: ConnectError, typed = "The Docks") {
+    const s = mount(store({ failCreate }));
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: typed } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    return { s, dialog };
+  }
+
+  it("puts a taken name on the name field by its reason", async () => {
+    const { dialog } = await refusedCreate(refusal("scene_name_taken", Code.AlreadyExists));
+    expect(await within(dialog).findByText("There is already a scene called The Docks.")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("puts a blank name on the name field by its reason", async () => {
+    const { dialog } = await refusedCreate(refusal("scene_name_blank"));
+    expect(await within(dialog).findByText("Give the scene a name.")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("says the name none is reserved, on the name field", async () => {
+    const { dialog } = await refusedCreate(refusal("scene_name_reserved"), "None");
+    expect(
+      await within(dialog).findByText("A scene can't be called \"none\": that word ends the scene."),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Name/)).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("reports an NPC that is gone in the alert and reads the cast again", async () => {
+    const { s, dialog } = await refusedCreate(refusal("scene_agent_invalid"));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("Something in the scene was refused");
+    expect(within(dialog).getByLabelText(/^Name/)).not.toHaveAttribute("aria-invalid", "true");
+    await waitFor(() => expect(s.reads.roster).toBe(2));
+  });
+
+  it("does not read another reason's refusal as a name problem, whatever its words", async () => {
+    const { dialog } = await refusedCreate(
+      new ConnectError("name of the agent is odd", Code.InvalidArgument, { "Glyphoxa-Error-Reason": "scene_agent_invalid" }),
+    );
+    expect(await within(dialog).findByRole("alert")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Give the scene a name.")).not.toBeInTheDocument();
+  });
+
   it("counts the note against its cap and refuses one that is too long", async () => {
     const s = mount();
     const dialog = await openNew();
@@ -381,5 +443,85 @@ describe("ScenesPanel edit and delete", () => {
     fireEvent.click(within(ask).getByRole("button", { name: "Delete scene" }));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "The Pub" })).not.toBeInTheDocument());
     expect(s.deletes).toEqual(["s2"]);
+  });
+});
+
+describe("ScenesPanel when a Scene is gone", () => {
+  it("says so on a refused switch and stops offering the Scene", async () => {
+    const errSpy = vi.spyOn(toast, "error");
+    const s = mount(store({ live: { sceneId: "" } }));
+    const pub = await card("The Pub");
+    const go = await within(pub).findByRole("button", { name: "Switch to this scene" });
+    // Deleted elsewhere since this list was read.
+    s.scenes.splice(
+      s.scenes.findIndex((x) => x.id === "s2"),
+      1,
+    );
+    fireEvent.click(go);
+    await waitFor(() => expect(errSpy).toHaveBeenCalledWith("That scene no longer exists."));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "The Pub" })).not.toBeInTheDocument());
+    errSpy.mockRestore();
+  });
+
+  it("says so in the edit dialog and reads the list again", async () => {
+    const s = mount(
+      store({
+        failUpdate: new ConnectError("scene not found", Code.NotFound, { "Glyphoxa-Error-Reason": "scene_not_found" }),
+      }),
+    );
+    const shop = await card("The Shop");
+    fireEvent.click(within(shop).getByRole("button", { name: "Edit The Shop" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit scene" });
+    const before = s.reads.scenes;
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("That scene no longer exists.");
+    await waitFor(() => expect(s.reads.scenes).toBeGreaterThan(before));
+  });
+});
+
+// The dialog can only vouch for a line-up it can draw: ids the roster does not
+// hold are dropped on save, so a roster that is not there yet must not be
+// taken for an empty cast.
+describe("ScenesPanel dialog without the roster", () => {
+  it("holds the save until the roster has loaded, and then keeps the line-up", async () => {
+    let release = () => {};
+    const s = mount(store({ holdRoster: new Promise<void>((r) => (release = r)) }));
+    const pub = await card("The Pub");
+    fireEvent.click(within(pub).getByRole("button", { name: "Edit The Pub" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit scene" });
+    expect(within(dialog).getByText("Loading the cast…")).toBeInTheDocument();
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    // Enter in the name field submits the form past a disabled button.
+    fireEvent.submit(dialog.querySelector("form")!);
+    await act(async () => {});
+    expect(s.updates).toEqual([]);
+
+    await act(async () => release());
+    expect(await within(dialog).findByRole("checkbox", { name: "Mira" })).toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: "Bart" })).toBeChecked();
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(s.updates).toEqual([{ id: "s2", name: "The Pub", note: "", agentIds: ["a1", "a2"] }]));
+  });
+
+  it("says the cast could not be loaded, offers a retry, and saves nothing until it is there", async () => {
+    let down = true;
+    const s = mount(store({ rosterDown: () => down }), {}, noRetryClient());
+    const pub = await card("The Pub");
+    fireEvent.click(within(pub).getByRole("button", { name: "Edit The Pub" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit scene" });
+    expect(await within(dialog).findByText("Couldn't load the cast")).toBeInTheDocument();
+    expect(within(dialog).getByText(/can't be saved without it/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.submit(dialog.querySelector("form")!);
+    await act(async () => {});
+    expect(s.updates).toEqual([]);
+
+    down = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: /try again/i }));
+    expect(await within(dialog).findByRole("checkbox", { name: "Mira" })).toBeChecked();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(s.updates).toEqual([{ id: "s2", name: "The Pub", note: "", agentIds: ["a1", "a2"] }]));
   });
 });

@@ -61,7 +61,11 @@ member ids, off-scene ids), and no `MuteChanged`. Three things follow from it:
 - The address matcher reconciles its roster from the mute view, as it does on
   a mute, so an off-scene NPC is no longer a continuation target.
 - `MuteCut` cuts a speaking or pending turn of an NPC that just went off scene,
-  ending it as a mute ends it (`TurnEndMute`).
+  ending it as a mute ends it (`TurnEndMute`). The event carries, beside the
+  whole off-scene set, only the ids the switch newly took off scene
+  (`NewlyOffAgentIDs`: the new set minus the previous one), and the cut reads
+  that. An NPC that already was off scene and speaks because the GM made it
+  (`/say`) keeps the floor through a switch that leaves it off scene.
 - The transcript relay forwards it to the Session screen as an SSE frame with
   `event: scene` and the JSON keys `scene_id` (empty when the Scene ended),
   `name`, `agent_ids` and `off_scene_agent_ids`. The lists are always arrays.
@@ -90,31 +94,46 @@ inside it keeps its own 160-rune bound.
 - **Discord:** `/scene scene:<name>`, GM-only and answered ephemerally, like
   `/where`. It autocompletes the Campaign's Scenes, and the word `none` ends the
   Scene, the keyword `/where` uses to clear the Party Marker. The confirmation
-  names the NPCs present.
+  names the NPCs present, each name clipped to 40 characters, at most 12 of
+  them followed by "and K more", so it fits one Discord message. When the
+  switch was relayed and the Scene or a member could not be named, it confirms
+  the switch without a list rather than claim nobody is present.
 - **Split deployment:** the web tier relays the switch to the hosting worker
   through `voice_session_controls` with the new kind `scene` (the column is
   free text, so no migration). The row's agent id carries the scene id, and
   the result ids carry the off-scene ids. A worker refusal travels as the fail
-  code `scene_not_found`.
+  code `scene_not_found`. The web tier names the result itself from storage,
+  the way the worker builds its snapshot: the Scene's members that are voiced
+  Character NPCs, minus the off-scene ids, in name order.
 
 Every switch is audited like any other live control: the policy interceptor
 records the procedure and the `scene_id`.
 
 The CRUD lives on `CampaignService` (`ListScenes`, `CreateScene`,
 `UpdateScene`, `DeleteScene`), GM-only through the guest gate. Its refusals also
-carry a reason: `scene_name_blank` (the message keeps the word "name"),
-`scene_name_taken`, `scene_agent_invalid` (an id that is not a Character NPC of
-the Campaign) and `scene_not_found`.
+carry a reason: `scene_name_blank` and `scene_name_reserved` (both messages
+keep the word "name"), `scene_name_taken`, `scene_agent_invalid` (an id that is
+not a Character NPC of the Campaign) and `scene_not_found`.
+
+The name `none` is reserved, in any case and with surrounding space ignored:
+it is the word that ends the Scene on Discord and in the Table Action, so a
+Scene carrying it could never be switched to by name. Storage refuses it as an
+invalid Scene (`ErrSceneNameReserved`), which `CreateScene` and `UpdateScene`
+answer as InvalidArgument with `scene_name_reserved`, `prepare_scene` reports
+back to the model, and the bundle import treats like any other invalid Scene.
 
 ### 6. The planning chat prepares Scenes
 
 The chat belt (ADR-0062) gains two tools:
 
 - `list_scenes` reads the prepared Scenes and the Campaign's NPC cast.
-- `prepare_scene` creates a Scene, or replaces the one of the same name, from a
-  name, a note and NPC names. Names resolve case-insensitively against the
+- `prepare_scene` creates a Scene, or updates the one of the same name, from a
+  name, a note and NPC names. On an existing Scene a note or NPC list that is
+  given replaces the stored one, one that is left out is kept, and an explicit
+  empty note or empty list clears it, so a call that only changes the line-up
+  does not wipe the note. Names resolve case-insensitively against the
   Character NPCs; an unknown or ambiguous name is reported back to the model
-  and left out. The reply lists what was saved.
+  and left out. The reply lists what the Scene holds after the save.
 
 Migration 00068 grants both on the chat surface to every existing Butler and
 puts them in the auto-Butler trigger, the way 00067 granted `web_search`. No
@@ -138,11 +157,18 @@ v1 to v4 bundles stay valid and import unchanged. The import result counts
   billing, the web and the docs for a row that costs nothing. Scenes are capped
   per Campaign in storage instead (100), so `max_campaigns` bounds them.
   `CreateScene` is listed as quota-exempt with that reason.
-- **The split web tier reports no active Scene.** The switch relays, but
-  `GetSession` on a split web tier cannot read the worker's memory, so
-  `active_scene` is unset and `off_scene_agent_ids` is empty there. This is the
-  known gap the mute set already has (#503). The SSE frame still reaches the
-  browser, so a page that stays open follows the switch.
+- **The split web tier reports no active Scene, and says so.** The switch
+  relays, but `GetSession` on a split web tier cannot read the worker's memory,
+  so `active_scene` is unset and `off_scene_agent_ids` is empty there. This is
+  the known gap the mute set already has (#503). `GetSessionResponse.scene_known`
+  tells the two empty answers apart: it is true exactly when a Voice Session is
+  active in the request's Campaign and the scene layer comes from a control
+  that holds it (the in-process Manager), so an unset `active_scene` then means
+  no Scene is active. It is false when idle and on the split web tier, where
+  the web keeps what it last learned from a `SetScene` answer or the SSE frame
+  instead of reading the empty layer as "no Scene". The read reports this
+  through the `SceneControl` seam, not by the control's type. The SSE frame
+  still reaches the browser, so a page that stays open follows the switch.
 
 ## Amendments made by this ADR
 

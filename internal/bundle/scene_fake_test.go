@@ -28,6 +28,9 @@ func (f *fakeStore) ListScenes(_ context.Context, campaignID uuid.UUID) ([]stora
 // CreateScene emulates the real adapter's rule: members are Character NPCs of
 // the same Campaign.
 func (f *fakeStore) CreateScene(_ context.Context, campaignID uuid.UUID, in storage.SceneInput) (storage.Scene, error) {
+	if err := in.Validate(); err != nil {
+		return storage.Scene{}, err
+	}
 	for _, id := range in.AgentIDs {
 		ok := false
 		for _, a := range f.agents {
@@ -118,6 +121,13 @@ func TestImport_SceneRefusals(t *testing.T) {
 	b.Campaign.Scenes[0].AgentIDs = []string{butlerRef}
 	if _, err := bundle.Import(ctx, newFakeStore(), uuid.New(), b); !errors.Is(err, bundle.ErrInvalidBundle) {
 		t.Errorf("butler member: err = %v, want ErrInvalidBundle", err)
+	}
+
+	// "none" ends the Scene, so a Scene of that name is invalid like any other.
+	b.Campaign.Scenes[0].AgentIDs = nil
+	b.Campaign.Scenes[0].Name = " None "
+	if _, err := bundle.Import(ctx, newFakeStore(), uuid.New(), b); !errors.Is(err, bundle.ErrInvalidBundle) {
+		t.Errorf("reserved name: err = %v, want ErrInvalidBundle", err)
 	}
 
 	// A v4 bundle (no scenes) still imports.

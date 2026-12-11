@@ -72,11 +72,11 @@ func TestMuteCut_SceneSwitchCutsAnOffSceneHolder(t *testing.T) {
 	defer release()
 
 	t.Cleanup(orchestrator.NewMuteCut(floor).Bind(t.Context(), h.Bus))
-	h.Bus.Publish(voiceevent.SceneChanged{SceneID: "pub", AgentIDs: []string{"greta"}, OffAgentIDs: []string{"bart"}})
+	h.Bus.Publish(voiceevent.SceneChanged{SceneID: "pub", AgentIDs: []string{"greta"}, OffAgentIDs: []string{"bart"}, NewlyOffAgentIDs: []string{"bart"}})
 	if turnCtx.Err() != nil {
 		t.Fatal("a Scene that keeps the holder present must not cut it")
 	}
-	h.Bus.Publish(voiceevent.SceneChanged{SceneID: "shop", AgentIDs: []string{"bart"}, OffAgentIDs: []string{"greta"}})
+	h.Bus.Publish(voiceevent.SceneChanged{SceneID: "shop", AgentIDs: []string{"bart"}, OffAgentIDs: []string{"greta"}, NewlyOffAgentIDs: []string{"greta"}})
 	if turnCtx.Err() == nil || floor.Active() {
 		t.Fatal("an NPC that left the scene must lose the floor")
 	}
@@ -85,6 +85,27 @@ func TestMuteCut_SceneSwitchCutsAnOffSceneHolder(t *testing.T) {
 		"turn.ended (mute) for the off-scene speaker",
 	)
 	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+}
+
+// TestMuteCut_SceneSwitchSparesAnAlreadyOffSceneHolder: an NPC that was off
+// scene before the switch can only hold the floor because the GM made it speak
+// with /say. A switch that leaves it off scene must not cut that.
+func TestMuteCut_SceneSwitchSparesAnAlreadyOffSceneHolder(t *testing.T) {
+	h := voicetest.New(t)
+	floor := orchestrator.NewFloor()
+	parent := voiceevent.WithTurnID(context.Background(), "Tsay")
+	turnCtx, release, _ := floor.Take(parent, "greta")
+	defer release()
+
+	t.Cleanup(orchestrator.NewMuteCut(floor).Bind(t.Context(), h.Bus))
+	h.Bus.Publish(voiceevent.SceneChanged{
+		SceneID: "shop", AgentIDs: []string{"oz"},
+		OffAgentIDs: []string{"bart", "greta"}, NewlyOffAgentIDs: []string{"bart"},
+	})
+	if turnCtx.Err() != nil || !floor.Active() {
+		t.Fatal("a switch cut the /say of an NPC that was already off scene")
+	}
+	voicetest.AssertNoEvent[voiceevent.TurnEnded](t, h)
 }
 
 // TestMuteCut_IgnoresNonHolder proves muting an Agent that is NOT speaking never

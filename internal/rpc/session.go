@@ -227,10 +227,11 @@ func (s *SessionServer) GetSession(
 			// estimated spend the same way muted_agent_ids reads the mute set (AC5). All
 			// scoped to THIS Tenant's session (#488).
 			sp := s.mgr.Spend(tenantID)
-			scene := s.sceneLayer(tenantID)
+			scene, sceneKnown := s.sceneLayer(tenantID)
 			return connect.NewResponse(&managementv1.GetSessionResponse{
 				ActiveScene:         toProtoActiveScene(scene.Active),
 				OffSceneAgentIds:    scene.OffAgentIDs,
+				SceneKnown:          sceneKnown,
 				Session:             toProtoVoiceSession(vs),
 				Active:              true,
 				MutedAgentIds:       s.mgr.MutedAgentIDs(tenantID), // reload truth while live (AC5)

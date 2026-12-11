@@ -39,6 +39,16 @@ var ErrSceneLimit = fmt.Errorf("storage: a campaign holds at most %d scenes", Ma
 // member that is not a Character NPC of the Campaign.
 var ErrInvalidScene = errors.New("storage: invalid scene")
 
+// ReservedSceneName is the word that ends the Scene on Discord (`/scene none`)
+// and in the Table Action. No Scene may carry it, in any case, or the GM could
+// never switch to that Scene by name.
+const ReservedSceneName = "none"
+
+// ErrSceneNameReserved is the ErrInvalidScene case of a Scene named
+// ReservedSceneName.
+var ErrSceneNameReserved = fmt.Errorf("%w: a Scene cannot have the name %q, the word that ends the Scene",
+	ErrInvalidScene, ReservedSceneName)
+
 // ErrSceneAgentInvalid is the ErrInvalidScene case of a member that is not a
 // Character NPC of the Campaign; errors.Is matches both.
 var ErrSceneAgentInvalid = fmt.Errorf("%w: only Character NPCs of this Campaign can be in a Scene", ErrInvalidScene)
@@ -63,10 +73,21 @@ type SceneInput struct {
 	AgentIDs []uuid.UUID
 }
 
+// Validate reports why in cannot be saved as a Scene, before any member is
+// checked against the Campaign: the ErrInvalidScene cases of the name, the
+// note and the line-up size. CreateScene and UpdateScene apply the same rules.
+func (in SceneInput) Validate() error {
+	_, err := in.clean()
+	return err
+}
+
 func (in SceneInput) clean() (SceneInput, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return SceneInput{}, fmt.Errorf("%w: a Scene needs a name", ErrInvalidScene)
+	}
+	if strings.EqualFold(name, ReservedSceneName) {
+		return SceneInput{}, ErrSceneNameReserved
 	}
 	if len([]rune(name)) > MaxSceneNameRunes {
 		return SceneInput{}, fmt.Errorf("%w: a Scene name is at most %d characters", ErrInvalidScene, MaxSceneNameRunes)

@@ -17,7 +17,7 @@ import { useI18n, type TFunc } from "@/i18n";
 import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useLiveSession } from "@/lib/useLiveSession";
-import { sceneError } from "@/screens/session/sceneError";
+import { isSceneGone, sceneError } from "@/screens/session/sceneError";
 import { useVoiceControls } from "@/screens/session/useVoiceControls";
 import { rosterRetry, useCampaignScreen } from "./campaignContext";
 import { SceneDialog } from "./SceneDialog";
@@ -64,7 +64,13 @@ export function ScenesPanel() {
   // A Voice Session live in THIS campaign: its Scene is marked, and every
   // other card offers the switch — the same call as the Session screen's.
   const liveSession = useLiveSession();
-  const { setScene } = useVoiceControls({ onSceneError: (err) => toast.error(sceneError(err, t)) });
+  const { setScene } = useVoiceControls({
+    onSceneError: (err) => {
+      toast.error(sceneError(err, t));
+      // A Scene deleted since the list was read: stop offering it.
+      if (isSceneGone(err)) void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
+    },
+  });
   const live: Live = liveSession.live
     ? {
         activeSceneId: liveSession.activeScene?.id ?? "",
@@ -152,6 +158,12 @@ export function ScenesPanel() {
         open={editing !== null}
         scene={editing?.scene ?? null}
         npcs={npcs}
+        // The dialog saves the roster's ids that are ticked: without the
+        // roster it holds the save instead of emptying the line-up.
+        rosterState={rosterLoaded ? "ready" : rosterQuery.isPending ? "loading" : "error"}
+        rosterError={rosterQuery.error ?? undefined}
+        onRetryRoster={() => void rosterQuery.refetch()}
+        rosterRetrying={rosterQuery.isFetching}
         onOpenChange={(open) => {
           if (!open) setEditing(null);
         }}

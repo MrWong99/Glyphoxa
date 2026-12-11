@@ -133,19 +133,54 @@ func sceneSession(ctx context.Context, local, pool SceneControl, tenantID uuid.U
 	return storage.VoiceSession{}, nil, false
 }
 
-// sceneConfirmation names who is present after the switch.
+// The bounds that keep the confirmation inside one Discord message (2000
+// characters): a Scene holds up to 50 NPCs with names of any length, so the
+// reply lists the first few, clipped, and counts the rest. The prompt clause
+// uses the same two numbers (ADR-0072).
+const (
+	sceneConfirmNames     = 12
+	sceneConfirmNameRunes = 40
+)
+
+// sceneConfirmation names who is present after the switch. A relayed switch
+// can come back without the Scene's name or with members it could not name
+// (the split web tier's naming read failed); the reply then says only what is
+// known, and never that nobody is present.
 func sceneConfirmation(st session.SceneState) string {
 	if st.Active == nil {
 		return "The scene has ended. Every NPC is present again."
 	}
+	sceneName := strings.TrimSpace(st.Active.Name)
+	if sceneName == "" {
+		return "The scene has been switched."
+	}
+	sceneName = clipRunes(sceneName, storage.MaxSceneNameRunes)
 	names := make([]string, 0, len(st.Active.Members))
 	for _, m := range st.Active.Members {
-		names = append(names, m.Name)
+		n := strings.TrimSpace(m.Name)
+		if n == "" {
+			return fmt.Sprintf("The scene is now %s.", sceneName)
+		}
+		names = append(names, clipRunes(n, sceneConfirmNameRunes))
 	}
 	if len(names) == 0 {
-		return fmt.Sprintf("The scene is now %s. No NPC is present.", st.Active.Name)
+		return fmt.Sprintf("The scene is now %s. No NPC is present.", sceneName)
 	}
-	return fmt.Sprintf("The scene is now %s. Present: %s.", st.Active.Name, joinNames(names))
+	if more := len(names) - sceneConfirmNames; more > 0 {
+		return fmt.Sprintf("The scene is now %s. Present: %s and %d more.",
+			sceneName, strings.Join(names[:sceneConfirmNames], ", "), more)
+	}
+	return fmt.Sprintf("The scene is now %s. Present: %s.", sceneName, joinNames(names))
+}
+
+// clipRunes cuts s to at most limit runes, the last one an ellipsis when it
+// was cut.
+func clipRunes(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit-1]) + "…"
 }
 
 // joinNames lists names as "A", "A and B" or "A, B and C".

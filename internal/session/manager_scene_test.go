@@ -115,7 +115,7 @@ func TestSetScene_OffSceneNPCsReadAsMutedButAreNotInTheMuteSet(t *testing.T) {
 	if got := f.mgr.MutedAgentIDs(f.tenantID); len(got) != 0 {
 		t.Fatalf("MutedAgentIDs = %v, want the manual mute set only (empty)", got)
 	}
-	if got := f.mgr.Scene(f.tenantID); got.Active == nil || !equalStrings(got.OffAgentIDs, wantOff) {
+	if got, known := f.mgr.Scene(f.tenantID); !known || got.Active == nil || !equalStrings(got.OffAgentIDs, wantOff) {
 		t.Fatalf("Scene read = %+v", got)
 	}
 
@@ -169,7 +169,7 @@ func TestSetScene_SnapshotSurvivesEditAndDelete(t *testing.T) {
 	}
 	pub.Name, pub.AgentIDs = "Renamed", []uuid.UUID{f.greta.ID}
 	f.scenes.put(pub)
-	got := f.mgr.Scene(f.tenantID)
+	got, _ := f.mgr.Scene(f.tenantID)
 	if got.Active.Name != "Pub" || f.mgr.Muted(f.bart.ID.String()) || !f.mgr.Muted(f.greta.ID.String()) {
 		t.Fatalf("snapshot followed the edit: %+v", got.Active)
 	}
@@ -226,6 +226,44 @@ func TestSetScene_PublishesSceneChangedNotMuteChanged(t *testing.T) {
 	}
 }
 
+// TestSetScene_NamesOnlyTheNewlyOffSceneNPCs: the event carries the whole
+// off set for the roster and the web, and beside it only the NPCs this switch
+// took off scene, so a floor cut never reaches one that already was.
+func TestSetScene_NamesOnlyTheNewlyOffSceneNPCs(t *testing.T) {
+	f := sceneManager(t)
+	var mu sync.Mutex
+	var events []voiceevent.SceneChanged
+	t.Cleanup(voiceevent.On(f.bus, func(e voiceevent.SceneChanged) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}))
+	ctx := context.Background()
+	pub := f.scene("Pub", "", f.bart)
+	shop := f.scene("Shop", "", f.greta)
+	for _, id := range []string{pub.ID.String(), shop.ID.String(), ""} {
+		if _, err := f.mgr.SetScene(ctx, f.tenantID, id); err != nil {
+			t.Fatalf("SetScene(%q): %v", id, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 3 {
+		t.Fatalf("scene events = %d", len(events))
+	}
+	if !equalStrings(events[0].NewlyOffAgentIDs, agentIDsSorted(f.greta, f.oz)) {
+		t.Errorf("first switch newly off = %v, want Greta and Oz", events[0].NewlyOffAgentIDs)
+	}
+	if !equalStrings(events[1].OffAgentIDs, agentIDsSorted(f.bart, f.oz)) ||
+		!equalStrings(events[1].NewlyOffAgentIDs, []string{f.bart.ID.String()}) {
+		t.Errorf("second switch off = %v, newly off = %v, want only Bart newly off",
+			events[1].OffAgentIDs, events[1].NewlyOffAgentIDs)
+	}
+	if len(events[2].NewlyOffAgentIDs) != 0 {
+		t.Errorf("ending the Scene took %v off scene", events[2].NewlyOffAgentIDs)
+	}
+}
+
 // TestSetScene_NewSessionStartsWithoutScene: the Scene dies with the session.
 func TestSetScene_NewSessionStartsWithoutScene(t *testing.T) {
 	f := sceneManager(t)
@@ -237,7 +275,7 @@ func TestSetScene_NewSessionStartsWithoutScene(t *testing.T) {
 	if _, err := f.mgr.Stop(ctx, f.tenantID); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if got := f.mgr.Scene(f.tenantID); got.Active != nil || got.OffAgentIDs != nil {
+	if got, known := f.mgr.Scene(f.tenantID); known || got.Active != nil || got.OffAgentIDs != nil {
 		t.Fatalf("idle Scene read = %+v", got)
 	}
 	if f.mgr.Muted(f.greta.ID.String()) {
@@ -246,7 +284,7 @@ func TestSetScene_NewSessionStartsWithoutScene(t *testing.T) {
 	if _, err := f.mgr.Start(ctx, f.tenantID, f.campaignID, ""); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
-	if got := f.mgr.Scene(f.tenantID); got.Active != nil {
+	if got, known := f.mgr.Scene(f.tenantID); !known || got.Active != nil {
 		t.Fatalf("new session inherited a Scene: %+v", got.Active)
 	}
 }

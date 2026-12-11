@@ -153,7 +153,8 @@ func (prepareSceneTool) Name() string { return "prepare_scene" }
 
 func (prepareSceneTool) Description() string {
 	return "Save a scene for this campaign: a place or situation with a short GM note and the NPCs present in it. " +
-		"It creates the scene, or replaces the scene of the same name (its note and NPC list are overwritten). " +
+		"It creates the scene, or updates the scene of the same name: a note or NPC list you give replaces the stored one, " +
+		"one you leave out is kept, and an empty note or an empty list clears it. " +
 		"During a session the GM switches to a scene, and then only its NPCs answer. " +
 		"NPC names must be NPCs of this campaign; unknown names are reported back and left out."
 }
@@ -163,8 +164,8 @@ func (prepareSceneTool) InputSchema() json.RawMessage {
   "type": "object",
   "properties": {
     "name": {"type": "string", "description": "The scene's name, e.g. \"The Rusty Anchor\"."},
-    "note": {"type": "string", "description": "A short GM note: what the place is like, what is going on."},
-    "npcs": {"type": "array", "items": {"type": "string"}, "description": "Names of the NPCs present in the scene."}
+    "note": {"type": "string", "description": "A short GM note: what the place is like, what is going on. Omit it to keep an existing scene's note; \"\" clears it."},
+    "npcs": {"type": "array", "items": {"type": "string"}, "description": "Names of the NPCs present in the scene. Omit it to keep an existing scene's NPCs; [] removes them all."}
   },
   "required": ["name"]
 }`)
@@ -179,10 +180,12 @@ func (prepareSceneTool) DirectWrite() bool   { return true }
 func (prepareSceneTool) SupportsScope() bool { return false }
 
 func (t prepareSceneTool) Execute(ctx context.Context, args json.RawMessage, _ any) (string, error) {
+	// Pointers tell an omitted field from an empty one: omitted keeps what an
+	// existing Scene holds, "" or [] clears it.
 	var a struct {
-		Name string   `json:"name"`
-		Note string   `json:"note"`
-		NPCs []string `json:"npcs"`
+		Name string    `json:"name"`
+		Note *string   `json:"note"`
+		NPCs *[]string `json:"npcs"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("prepare_scene: invalid arguments: %w", err)
@@ -196,11 +199,18 @@ func (t prepareSceneTool) Execute(ctx context.Context, args json.RawMessage, _ a
 	if err != nil {
 		return "", fmt.Errorf("prepare_scene: %w", err)
 	}
-	ids, present, unknown, ambiguous := resolveCast(cast, a.NPCs)
+	edit := sceneEdit{name: name}
+	var unknown, ambiguous []string
+	if a.Note != nil {
+		note := strings.TrimSpace(*a.Note)
+		edit.note = &note
+	}
+	if a.NPCs != nil {
+		edit.agentIDs, _, unknown, ambiguous = resolveCast(cast, *a.NPCs)
+	}
 
-	in := storage.SceneInput{Name: name, Note: strings.TrimSpace(a.Note), AgentIDs: ids}
 	verb := "Created"
-	sc, err := t.save(ctx, in)
+	sc, err := t.save(ctx, edit)
 	if errors.Is(err, errReplaced) {
 		verb, err = "Updated", nil
 	}
@@ -209,6 +219,18 @@ func (t prepareSceneTool) Execute(ctx context.Context, args json.RawMessage, _ a
 			return "", fmt.Errorf("prepare_scene: %s", strings.TrimPrefix(err.Error(), "storage: "))
 		}
 		return "", fmt.Errorf("prepare_scene: %w", err)
+	}
+
+	// Name the line-up as saved, so a kept one is reported too.
+	castByID := make(map[uuid.UUID]string, len(cast))
+	for _, c := range cast {
+		castByID[c.ID] = c.Name
+	}
+	present := make([]string, 0, len(sc.AgentIDs))
+	for _, id := range sc.AgentIDs {
+		if n, ok := castByID[id]; ok {
+			present = append(present, n)
+		}
 	}
 
 	var b strings.Builder
@@ -231,17 +253,39 @@ func (t prepareSceneTool) Execute(ctx context.Context, args json.RawMessage, _ a
 	return b.String(), nil
 }
 
+// sceneEdit is what one prepare_scene call asks for. A nil note or a nil
+// agentIDs was left out of the call: an existing Scene keeps that field, a new
+// one starts with it empty.
+type sceneEdit struct {
+	name     string
+	note     *string
+	agentIDs []uuid.UUID
+}
+
+// input is the full Scene to write, the fields the call left out taken from
+// existing.
+func (e sceneEdit) input(existing storage.Scene) storage.SceneInput {
+	in := storage.SceneInput{Name: e.name, Note: existing.Note, AgentIDs: existing.AgentIDs}
+	if e.note != nil {
+		in.Note = *e.note
+	}
+	if e.agentIDs != nil {
+		in.AgentIDs = e.agentIDs
+	}
+	return in
+}
+
 // errReplaced marks a save that replaced the Scene of the same name.
 var errReplaced = errors.New("replaced")
 
-// save creates the Scene, or replaces the one of the same name. A create that
-// loses a race to a same-named Scene replaces that one instead.
-func (t prepareSceneTool) save(ctx context.Context, in storage.SceneInput) (storage.Scene, error) {
+// save creates the Scene, or updates the one of the same name. A create that
+// loses a race to a same-named Scene updates that one instead.
+func (t prepareSceneTool) save(ctx context.Context, edit sceneEdit) (storage.Scene, error) {
 	for range 2 {
-		existing, err := t.store.SceneByName(ctx, t.campaignID, in.Name)
+		existing, err := t.store.SceneByName(ctx, t.campaignID, edit.name)
 		switch {
 		case err == nil:
-			sc, uerr := t.store.UpdateScene(ctx, t.campaignID, existing.ID, in)
+			sc, uerr := t.store.UpdateScene(ctx, t.campaignID, existing.ID, edit.input(existing))
 			if uerr != nil {
 				return sc, uerr
 			}
@@ -249,7 +293,7 @@ func (t prepareSceneTool) save(ctx context.Context, in storage.SceneInput) (stor
 		case !errors.Is(err, storage.ErrNotFound):
 			return storage.Scene{}, err
 		}
-		sc, err := t.store.CreateScene(ctx, t.campaignID, in)
+		sc, err := t.store.CreateScene(ctx, t.campaignID, edit.input(storage.Scene{}))
 		if errors.Is(err, storage.ErrConflict) {
 			continue
 		}

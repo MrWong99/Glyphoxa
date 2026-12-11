@@ -32,6 +32,8 @@ type fakeSceneControl struct {
 	tenantID uuid.UUID
 	sceneID  string
 	calls    int
+	// unknown makes the read answer like the split web tier: no layer held.
+	unknown bool
 }
 
 func (f *fakeSceneControl) SetScene(_ context.Context, tenantID uuid.UUID, sceneID string) (session.SceneState, error) {
@@ -42,10 +44,13 @@ func (f *fakeSceneControl) SetScene(_ context.Context, tenantID uuid.UUID, scene
 	return f.st, f.err
 }
 
-func (f *fakeSceneControl) Scene(uuid.UUID) session.SceneState {
+func (f *fakeSceneControl) Scene(uuid.UUID) (session.SceneState, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.st
+	if f.unknown {
+		return session.SceneState{}, false
+	}
+	return f.st, true
 }
 
 func sceneSessionClient(t *testing.T, mgr rpc.SessionManager, ctl rpc.SceneControl, tenantID uuid.UUID) managementv1connect.SessionServiceClient {
@@ -156,10 +161,43 @@ func TestGetSession_ReportsTheSceneLayer(t *testing.T) {
 	if resp.Msg.GetActiveScene().GetName() != "The pub" || len(resp.Msg.GetOffSceneAgentIds()) != 1 {
 		t.Fatalf("scene layer = %v / %v", resp.Msg.GetActiveScene(), resp.Msg.GetOffSceneAgentIds())
 	}
+	if !resp.Msg.GetSceneKnown() {
+		t.Error("scene_known = false though the control holds the layer")
+	}
 
 	idle := sceneSessionClient(t, &fakeSessionManager{}, &fakeSceneControl{st: pubState()}, tenantID)
 	resp, err = idle.GetSession(context.Background(), connect.NewRequest(&managementv1.GetSessionRequest{}))
-	if err != nil || resp.Msg.GetActiveScene() != nil || len(resp.Msg.GetOffSceneAgentIds()) != 0 {
+	if err != nil || resp.Msg.GetActiveScene() != nil || len(resp.Msg.GetOffSceneAgentIds()) != 0 || resp.Msg.GetSceneKnown() {
 		t.Fatalf("idle = %v, %v", resp, err)
+	}
+}
+
+// TestGetSession_SceneKnown: scene_known is true exactly when the answer
+// carries the live scene layer. A live session with no Scene is known; the
+// split web tier, whose control holds no layer, and an unwired seam are not.
+func TestGetSession_SceneKnown(t *testing.T) {
+	t.Parallel()
+	tenantID := uuid.New()
+	live := func() *fakeSessionManager {
+		return &fakeSessionManager{active: true, tenantID: tenantID,
+			current: storage.VoiceSession{ID: uuid.New(), CampaignID: uuid.New(), Status: storage.VoiceSessionRunning}}
+	}
+	get := func(c managementv1connect.SessionServiceClient) *managementv1.GetSessionResponse {
+		t.Helper()
+		resp, err := c.GetSession(context.Background(), connect.NewRequest(&managementv1.GetSessionRequest{}))
+		if err != nil {
+			t.Fatalf("GetSession: %v", err)
+		}
+		return resp.Msg
+	}
+
+	if msg := get(sceneSessionClient(t, live(), &fakeSceneControl{}, tenantID)); !msg.GetSceneKnown() || msg.GetActiveScene() != nil {
+		t.Errorf("live without a Scene: known %v, scene %v", msg.GetSceneKnown(), msg.GetActiveScene())
+	}
+	if msg := get(sceneSessionClient(t, live(), &fakeSceneControl{st: pubState(), unknown: true}, tenantID)); msg.GetSceneKnown() || msg.GetActiveScene() != nil {
+		t.Errorf("split web tier: known %v, scene %v", msg.GetSceneKnown(), msg.GetActiveScene())
+	}
+	if msg := get(sceneSessionClient(t, live(), nil, tenantID)); msg.GetSceneKnown() {
+		t.Error("unwired seam: scene_known = true")
 	}
 }

@@ -126,23 +126,77 @@ func TestPrepareScene_CreatesWithResolvedNames(t *testing.T) {
 	}
 }
 
-// TestPrepareScene_ReplacesTheSceneOfTheSameName.
+// TestPrepareScene_ReplacesTheSceneOfTheSameName: the fields given replace
+// the stored ones.
 func TestPrepareScene_ReplacesTheSceneOfTheSameName(t *testing.T) {
 	c := newSceneCast()
 	id := uuid.New()
 	c.st.scenes = []storage.Scene{{ID: id, CampaignID: c.campaignID, Name: "The Pub", Note: "old", AgentIDs: []uuid.UUID{c.bart.ID}}}
 	eng, _, _ := newTestEngine(t, c.st, &scriptedProvider{})
 
-	out, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"the pub","npcs":["Oz"]}`)
+	out, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"the pub","note":"new","npcs":["Oz"]}`)
 	if err != nil {
 		t.Fatalf("prepare_scene: %v", err)
 	}
-	if len(c.st.scenes) != 1 || c.st.scenes[0].ID != id || c.st.scenes[0].Note != "" ||
+	if len(c.st.scenes) != 1 || c.st.scenes[0].ID != id || c.st.scenes[0].Note != "new" ||
 		!slices.Equal(c.st.scenes[0].AgentIDs, []uuid.UUID{c.oz.ID}) {
 		t.Fatalf("scenes = %+v", c.st.scenes)
 	}
 	if !strings.Contains(out, "Updated") {
 		t.Errorf("reply %q does not say it replaced the Scene", out)
+	}
+}
+
+// TestPrepareScene_AnOmittedFieldIsKept: on an existing Scene a call that
+// leaves out the note or the NPC list keeps what is stored, and the reply
+// still says what the Scene holds. Only an explicit "" or [] clears.
+func TestPrepareScene_AnOmittedFieldIsKept(t *testing.T) {
+	seed := func() (sceneCast, *Engine) {
+		c := newSceneCast()
+		c.st.scenes = []storage.Scene{{ID: uuid.New(), CampaignID: c.campaignID, Name: "The Pub", Note: "old", AgentIDs: []uuid.UUID{c.bart.ID}}}
+		eng, _, _ := newTestEngine(t, c.st, &scriptedProvider{})
+		return c, eng
+	}
+	ctx := context.Background()
+
+	c, eng := seed()
+	out, err := runTool(t, eng, ctx, c.campaignID, "prepare_scene", `{"name":"the pub","npcs":["Oz"]}`)
+	if err != nil {
+		t.Fatalf("npcs only: %v", err)
+	}
+	if got := c.st.scenes[0]; got.Note != "old" || !slices.Equal(got.AgentIDs, []uuid.UUID{c.oz.ID}) {
+		t.Errorf("npcs only: scene = %+v, want the note kept", got)
+	}
+	if !strings.Contains(out, "old") {
+		t.Errorf("npcs only: reply %q does not carry the kept note", out)
+	}
+
+	c, eng = seed()
+	out, err = runTool(t, eng, ctx, c.campaignID, "prepare_scene", `{"name":"the pub","note":"new"}`)
+	if err != nil {
+		t.Fatalf("note only: %v", err)
+	}
+	if got := c.st.scenes[0]; got.Note != "new" || !slices.Equal(got.AgentIDs, []uuid.UUID{c.bart.ID}) {
+		t.Errorf("note only: scene = %+v, want the line-up kept", got)
+	}
+	if !strings.Contains(out, "Bart") {
+		t.Errorf("note only: reply %q does not name the kept NPC", out)
+	}
+
+	c, eng = seed()
+	if _, err = runTool(t, eng, ctx, c.campaignID, "prepare_scene", `{"name":"the pub"}`); err != nil {
+		t.Fatalf("name only: %v", err)
+	}
+	if got := c.st.scenes[0]; got.Note != "old" || !slices.Equal(got.AgentIDs, []uuid.UUID{c.bart.ID}) {
+		t.Errorf("name only: scene = %+v, want it unchanged", got)
+	}
+
+	c, eng = seed()
+	if _, err = runTool(t, eng, ctx, c.campaignID, "prepare_scene", `{"name":"the pub","note":"","npcs":[]}`); err != nil {
+		t.Fatalf("explicit clear: %v", err)
+	}
+	if got := c.st.scenes[0]; got.Note != "" || len(got.AgentIDs) != 0 {
+		t.Errorf("explicit clear: scene = %+v, want both cleared", got)
 	}
 }
 
@@ -157,6 +211,12 @@ func TestPrepareScene_Refusals(t *testing.T) {
 	c.st.sceneErr = storage.ErrSceneLimit
 	if _, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"Docks"}`); err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Errorf("limit err = %v", err)
+	}
+	// "none" ends the Scene, so no Scene may carry it; the model is told.
+	c.st.sceneErr = storage.ErrSceneNameReserved
+	if _, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"None"}`); err == nil ||
+		!strings.Contains(err.Error(), "none") || strings.Contains(err.Error(), "storage:") {
+		t.Errorf("reserved name err = %v", err)
 	}
 }
 

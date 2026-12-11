@@ -150,6 +150,14 @@ func TestScenesErrorCodes(t *testing.T) {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
 			return err
 		}, connect.CodeInvalidArgument, "scene_agent_invalid"},
+		{"reserved name", storage.ErrSceneNameReserved, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "None"}))
+			return err
+		}, connect.CodeInvalidArgument, "scene_name_reserved"},
+		{"reserved name on update", storage.ErrSceneNameReserved, func(c managementv1connect.CampaignServiceClient) error {
+			_, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{Id: id, Name: "none"}))
+			return err
+		}, connect.CodeInvalidArgument, "scene_name_reserved"},
 		{"other invalid scene", storage.ErrInvalidScene, func(c managementv1connect.CampaignServiceClient) error {
 			_, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{Name: "Pub"}))
 			return err
@@ -185,8 +193,8 @@ func TestScenesErrorCodes(t *testing.T) {
 			store.err = tc.err
 			err := tc.call(sceneClient(t, store))
 			wantRefusal(t, tc.name, err, tc.want, tc.reason)
-			if tc.reason == "scene_name_blank" && !strings.Contains(err.Error(), "name") {
-				t.Errorf("blank-name message %q lost the word name the web keys on", err)
+			if strings.HasPrefix(tc.reason, "scene_name_") && tc.reason != "scene_name_taken" && !strings.Contains(err.Error(), "name") {
+				t.Errorf("name refusal message %q lost the word name the web keys on", err)
 			}
 		})
 	}

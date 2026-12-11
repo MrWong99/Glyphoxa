@@ -90,14 +90,19 @@ func (l *LiveSession) SetScene(ctx context.Context, sceneID string) (SceneState,
 	l.as.pubMu.Lock()
 	defer l.as.pubMu.Unlock()
 
-	var st SceneState
+	var (
+		st       SceneState
+		newlyOff []string
+	)
 	if err := l.revalidate(func() {
+		// Read against the set this write replaces, under the same lock.
+		newlyOff = newlyOffScene(l.as.offScene, off)
 		l.as.scene, l.as.offScene = snap, off
 		st = sceneStateLocked(l.as)
 	}); err != nil {
 		return SceneState{}, err
 	}
-	ev := voiceevent.SceneChanged{At: time.Now(), AgentIDs: []string{}, OffAgentIDs: []string{}}
+	ev := voiceevent.SceneChanged{At: time.Now(), AgentIDs: []string{}, OffAgentIDs: []string{}, NewlyOffAgentIDs: newlyOff}
 	if st.Active != nil {
 		ev.SceneID, ev.Name, ev.AgentIDs = st.Active.ID, st.Active.Name, st.Active.AgentIDs()
 	}
@@ -169,6 +174,19 @@ func sceneStateLocked(as *activeSession) SceneState {
 	return SceneState{Active: &cp, OffAgentIDs: sortedSet(as.offScene)}
 }
 
+// newlyOffScene returns the sorted ids in next that are not in prev: the NPCs
+// a switch takes off scene. Never nil.
+func newlyOffScene(prev, next map[string]struct{}) []string {
+	ids := make([]string, 0, len(next))
+	for id := range next {
+		if _, was := prev[id]; !was {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 func sortedSet(set map[string]struct{}) []string {
 	if len(set) == 0 {
 		return nil
@@ -192,11 +210,13 @@ func (m *Manager) SetScene(ctx context.Context, tenantID uuid.UUID, sceneID stri
 }
 
 // Scene reads tenantID's scene layer: the zero SceneState when idle or when no
-// Scene is active. It backs GetSession's active_scene and off_scene_agent_ids.
-func (m *Manager) Scene(tenantID uuid.UUID) SceneState {
+// Scene is active. known says whether the answer is the live layer: true while
+// this Manager hosts the Tenant's session, false when idle. It backs
+// GetSession's active_scene, off_scene_agent_ids and scene_known.
+func (m *Manager) Scene(tenantID uuid.UUID) (st SceneState, known bool) {
 	l := m.Live(tenantID)
 	if l == nil {
-		return SceneState{}
+		return SceneState{}, false
 	}
-	return l.Scene()
+	return l.Scene(), true
 }

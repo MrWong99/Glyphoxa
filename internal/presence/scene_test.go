@@ -3,6 +3,7 @@ package presence
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -197,5 +198,60 @@ func TestScene_AutocompleteOffersNoneThenScenes(t *testing.T) {
 	}
 	if v := choices[1].(discord.AutocompleteChoiceString).Value; v != "Docks" {
 		t.Fatalf("second choice = %q, want Docks", v)
+	}
+}
+
+// TestSceneConfirmation_DegradedReadStaysNeutral: a relayed switch whose
+// naming read failed carries no Scene name, or members without names. The
+// confirmation then says only what is known: never a list of blanks, never
+// "No NPC is present".
+func TestSceneConfirmation_DegradedReadStaysNeutral(t *testing.T) {
+	cases := map[string]session.SceneState{
+		"no scene name": {Active: &session.ActiveScene{ID: "s", Members: []session.SceneMember{}}},
+		"nameless members": {Active: &session.ActiveScene{ID: "s", Name: "The pub",
+			Members: []session.SceneMember{{ID: "a"}, {ID: "b", Name: "Greta"}, {ID: "c"}}}},
+	}
+	for name, st := range cases {
+		got := sceneConfirmation(st)
+		if strings.Contains(got, "No NPC") || strings.Contains(got, "Present") || strings.Contains(got, " ,") || strings.Contains(got, "  ") {
+			t.Errorf("%s: confirmation %q claims more than is known", name, got)
+		}
+		if !strings.Contains(got, "scene") {
+			t.Errorf("%s: confirmation %q does not confirm the switch", name, got)
+		}
+	}
+	if got := sceneConfirmation(cases["nameless members"]); !strings.Contains(got, "The pub") {
+		t.Errorf("confirmation %q dropped the known Scene name", got)
+	}
+}
+
+// TestSceneConfirmation_StaysInsideDiscordsLimit: a full Scene of long names
+// is clipped and counted, so the reply fits a Discord message.
+func TestSceneConfirmation_StaysInsideDiscordsLimit(t *testing.T) {
+	st := session.SceneState{Active: &session.ActiveScene{ID: "s", Name: strings.Repeat("P", storage.MaxSceneNameRunes)}}
+	for i := range storage.MaxSceneAgents {
+		st.Active.Members = append(st.Active.Members, session.SceneMember{
+			ID: uuid.NewString(), Name: fmt.Sprintf("%02d%s", i, strings.Repeat("ü", 98)),
+		})
+	}
+	got := sceneConfirmation(st)
+	if n := len([]rune(got)); n > 2000 {
+		t.Fatalf("confirmation is %d characters, over Discord's 2000", n)
+	}
+	if want := fmt.Sprintf("and %d more", storage.MaxSceneAgents-sceneConfirmNames); !strings.Contains(got, want) {
+		t.Errorf("confirmation %q lacks %q", got, want)
+	}
+	if strings.Contains(got, strings.Repeat("ü", sceneConfirmNameRunes+1)) {
+		t.Error("a long name was not clipped")
+	}
+	if !strings.Contains(got, "00") || strings.Contains(got, fmt.Sprintf("%02d", sceneConfirmNames)+"ü") {
+		t.Errorf("confirmation %q does not list exactly the first %d names", got, sceneConfirmNames)
+	}
+
+	// A Scene inside the bound reads as before.
+	st.Active.Name = "The pub"
+	st.Active.Members = []session.SceneMember{{ID: "a", Name: "Bart"}, {ID: "b", Name: "Greta"}, {ID: "c", Name: "Oz"}}
+	if got := sceneConfirmation(st); got != "The scene is now The pub. Present: Bart, Greta and Oz." {
+		t.Errorf("short confirmation = %q", got)
 	}
 }

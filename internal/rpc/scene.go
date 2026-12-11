@@ -118,6 +118,7 @@ func (s *campaignScenes) DeleteScene(
 // web branches on a reason instead of the message text.
 const (
 	reasonSceneNameBlank    = "scene_name_blank"    // InvalidArgument
+	reasonSceneNameReserved = "scene_name_reserved" // InvalidArgument: "none" ends the Scene
 	reasonSceneNameTaken    = "scene_name_taken"    // AlreadyExists
 	reasonSceneAgentInvalid = "scene_agent_invalid" // InvalidArgument: not a Character NPC of the Campaign
 	reasonSceneNotFound     = "scene_not_found"     // NotFound, also SetScene
@@ -133,6 +134,8 @@ func (s *campaignScenes) writeErr(op string, err error, kv ...any) error {
 	switch {
 	case errors.Is(err, storage.ErrSceneAgentInvalid):
 		return reasonErr(connect.CodeInvalidArgument, reasonSceneAgentInvalid, gmText(err.Error()))
+	case errors.Is(err, storage.ErrSceneNameReserved):
+		return reasonErr(connect.CodeInvalidArgument, reasonSceneNameReserved, gmText(err.Error()))
 	case errors.Is(err, storage.ErrInvalidScene):
 		return connect.NewError(connect.CodeInvalidArgument, gmError(err))
 	case errors.Is(err, storage.ErrSceneLimit):

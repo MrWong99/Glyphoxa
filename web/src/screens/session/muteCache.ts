@@ -137,6 +137,10 @@ export function useMuteCache() {
   // replaceScene takes a SetScene response's authoritative state (undefined =
   // no Scene, everyone present), patchScene the relay's `scene` frame — a
   // `/scene` run in Discord — and the interval refetch reconciles.
+  //
+  // Where the refetch cannot know the Scene (scene_known false: a web tier
+  // split from the voice worker) these two are the only word there is, and
+  // watchSceneLayer (lib/sceneLayer.ts) keeps what they wrote across it.
   const replaceScene = useCallback(
     (activeScene: ActiveScene | undefined, offSceneAgentIds: string[]) =>
       queryClient.setQueryData<GetSessionResponse>(key, (prev) =>

@@ -1911,7 +1911,7 @@ type sessionControl interface {
 	// SetScene and Scene are rpc.SceneControl (ADR-0072): the live Scene
 	// switch and the scene layer GetSession reports.
 	SetScene(ctx context.Context, tenantID uuid.UUID, sceneID string) (session.SceneState, error)
-	Scene(tenantID uuid.UUID) session.SceneState
+	Scene(tenantID uuid.UUID) (session.SceneState, bool)
 	// ActiveVoiceChannelID reports the channel the Tenant's LIVE session joined
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.

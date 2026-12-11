@@ -68,7 +68,11 @@ export const en = {
   "scenes.saveErrorTitle": "Couldn't save the scene",
   "scenes.errNameRequired": "Give the scene a name.",
   "scenes.errNameTaken": "There is already a scene called {name}.",
+  "scenes.errNameReserved": 'A scene can\'t be called "none": that word ends the scene.',
   "scenes.errInvalid": "Something in the scene was refused: {message}",
+  "scenes.rosterLoading": "Loading the cast…",
+  "scenes.rosterErrorTitle": "Couldn't load the cast",
+  "scenes.rosterErrorDesc": "The scene's line-up can't be saved without it. Try again.",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -130,5 +134,9 @@ export const de: Record<keyof typeof en, string> = {
   "scenes.saveErrorTitle": "Die Szene konnte nicht gespeichert werden",
   "scenes.errNameRequired": "Gib der Szene einen Namen.",
   "scenes.errNameTaken": "Es gibt schon eine Szene namens {name}.",
+  "scenes.errNameReserved": "Eine Szene kann nicht „none“ heißen: Mit diesem Wort beendest du die Szene.",
   "scenes.errInvalid": "Etwas an der Szene wurde abgelehnt: {message}",
+  "scenes.rosterLoading": "Besetzung wird geladen…",
+  "scenes.rosterErrorTitle": "Die Besetzung konnte nicht geladen werden",
+  "scenes.rosterErrorDesc": "Ohne sie kann die Aufstellung der Szene nicht gespeichert werden. Versuch es noch einmal.",
 };

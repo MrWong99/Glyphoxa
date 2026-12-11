@@ -5,6 +5,7 @@ import { MutationCache, QueryCache, QueryClient, type QueryKey } from "@tanstack
 import { AuthService } from "@gen/glyphoxa/management/v1/management_pb";
 import { isPermissionDenied, isRateLimited, isUnauthenticated } from "@/lib/connectError";
 import { connectionStore } from "@/lib/connectionStatus";
+import { watchSceneLayer } from "@/lib/sceneLayer";
 
 // The session probe's cache key (every variant of it).
 const currentUserKey = createConnectQueryKey({
@@ -77,6 +78,10 @@ export function makeQueryClient(): QueryClient {
       },
     },
   });
+  // The live Scene layer of the shared getSession entry survives an answer
+  // that does not know it (ADR-0072, lib/sceneLayer.ts). Watched for the
+  // client's whole life, like the two caches above.
+  watchSceneLayer(client);
   return client;
 }
 

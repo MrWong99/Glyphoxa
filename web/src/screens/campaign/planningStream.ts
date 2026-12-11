@@ -3,7 +3,7 @@ import { Code, ConnectError, createClient, type Transport } from "@connectrpc/co
 import { createQueryOptions } from "@connectrpc/connect-query";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { ChatService, type PlanningMessage } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignService, ChatService, type PlanningMessage } from "@gen/glyphoxa/management/v1/management_pb";
 import { errorMessage, isAllowanceExhausted, isPaidCallsBusy, isPlatformBudgetExhausted } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 
@@ -199,6 +199,21 @@ export function classifyExchangeError(err: unknown): { kind: ExchangeErrorKind; 
 const invalidateThread = (qc: QueryClient) => invalidateMethodQueries(qc, ChatService.method.getPlanningThread);
 const invalidateThreads = (qc: QueryClient) => invalidateMethodQueries(qc, ChatService.method.listPlanningThreads);
 
+/** The chat tool that saves a Scene (ADR-0072, internal/planchat). */
+const PREPARE_SCENE_TOOL = "prepare_scene";
+
+/**
+ * An exchange whose prepare_scene went through wrote a Scene: the cached Scene
+ * list (the Scenes view, the live switcher) is behind, so it is read again.
+ * Called wherever an exchange ends — done, failed or stopped — because the
+ * Scene was saved when the tool ran, whatever became of the reply.
+ */
+function rereadScenesIfPrepared(qc: QueryClient, tools: readonly ToolChip[] | undefined) {
+  if (tools?.some((tool) => tool.toolName === PREPARE_SCENE_TOOL && !tool.isError)) {
+    void invalidateMethodQueries(qc, CampaignService.method.listScenes);
+  }
+}
+
 /**
  * After a Stop the server writes the partial reply once it notices the
  * cancel, which can be a moment after the browser's abort. The thread is
@@ -348,6 +363,7 @@ async function run(
     }
     if (!mine()) return;
     controllers.delete(key);
+    rereadScenesIfPrepared(queryClient, state.exchanges[key]?.tools);
     if (doneId !== null) {
       const cur = state.exchanges[key];
       const toolsByMessage =
@@ -373,6 +389,7 @@ async function run(
     // Stop (or a campaign change) ended it: stopExchange already recorded that.
     if (abort.signal.aborted || controllers.get(key) !== abort) return;
     controllers.delete(key);
+    rereadScenesIfPrepared(queryClient, state.exchanges[key]?.tools);
     patch(key, { status: "failed", error: classifyExchangeError(err), awaitingRead: true });
     // The user turn may have been persisted before the failure (ADR-0062's
     // persist-first order): re-read so the cache says what exists.
@@ -391,7 +408,10 @@ export function stopExchange(campaignId: string, queryClient?: QueryClient) {
     controllers.get(key)?.abort();
     controllers.delete(key);
     patch(key, { status: "stopped", awaitingRead: queryClient !== undefined });
-    if (queryClient) refetchSoon(queryClient, STOP_REFETCH_DELAYS_MS, () => patchIf(key, ex.id, { awaitingRead: false }));
+    if (queryClient) {
+      rereadScenesIfPrepared(queryClient, ex.tools);
+      refetchSoon(queryClient, STOP_REFETCH_DELAYS_MS, () => patchIf(key, ex.id, { awaitingRead: false }));
+    }
   }
 }
 

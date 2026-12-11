@@ -13,11 +13,13 @@ import (
 
 // SceneControl is the live Scene seam (ADR-0072): the switch, and the scene
 // layer GetSession reports. *session.Manager and *session.IntentControl both
-// satisfy it; the split web tier's read is the known gap the mute set has
-// too (it reports no Scene).
+// satisfy it. Scene's second result says whether the control holds the live
+// layer: the in-process Manager does while it hosts the Tenant's session, the
+// split web tier never does (the gap the mute set has too), and then the
+// state is empty and means "not known", not "no Scene".
 type SceneControl interface {
 	SetScene(ctx context.Context, tenantID uuid.UUID, sceneID string) (session.SceneState, error)
-	Scene(tenantID uuid.UUID) session.SceneState
+	Scene(tenantID uuid.UUID) (st session.SceneState, known bool)
 }
 
 var (
@@ -71,13 +73,18 @@ func (s *SessionServer) SetScene(
 	}), nil
 }
 
-// sceneLayer is the live scene layer for GetSession, the zero state when the
-// seam is unwired.
-func (s *SessionServer) sceneLayer(tenantID uuid.UUID) session.SceneState {
+// sceneLayer is the live scene layer for GetSession and whether it is known.
+// Unwired, or read from a control that does not hold the layer, it is the
+// zero state and not known.
+func (s *SessionServer) sceneLayer(tenantID uuid.UUID) (session.SceneState, bool) {
 	if s.scenes == nil {
-		return session.SceneState{}
+		return session.SceneState{}, false
 	}
-	return s.scenes.Scene(tenantID)
+	st, known := s.scenes.Scene(tenantID)
+	if !known {
+		return session.SceneState{}, false
+	}
+	return st, true
 }
 
 func toProtoActiveScene(a *session.ActiveScene) *managementv1.ActiveScene {

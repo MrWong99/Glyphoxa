@@ -71,9 +71,11 @@ func (m *MuteCut) Bind(_ context.Context, bus *voiceevent.Bus) (cancel func()) {
 		cut(e.AgentID)
 	})
 	// A Scene switch (ADR-0072) takes the NPCs it leaves out off scene: one
-	// that is speaking stops, exactly as if it had been muted.
+	// that is speaking stops, exactly as if it had been muted. Only the NPCs
+	// the switch newly took off scene are cut. One that already was off scene
+	// holds the floor only because the GM made it speak, and keeps it.
 	unsubScene := voiceevent.On(bus, func(e voiceevent.SceneChanged) {
-		for _, id := range e.OffAgentIDs {
+		for _, id := range e.NewlyOffAgentIDs {
 			cut(id)
 		}
 	})

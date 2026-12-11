@@ -1,12 +1,14 @@
 import { useId } from "react";
 import { useQuery } from "@connectrpc/connect-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Check } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import { useScreenNav } from "@/app/screenNav";
 import { useI18n } from "@/i18n";
-import { sceneError } from "./sceneError";
+import { invalidateMethodQueries } from "@/lib/queryClient";
+import { isSceneGone, sceneError } from "./sceneError";
 import { useVoiceControls } from "./useVoiceControls";
 
 // The Voice panel's Scene switcher (ADR-0072): while a session is live, one
@@ -33,8 +35,13 @@ export function SceneSwitcher({
   const nav = useScreenNav();
   const labelId = useId();
   const scenesQuery = useQuery(CampaignService.method.listScenes, {}, { enabled: active, retry: false });
+  const queryClient = useQueryClient();
   const { setScene } = useVoiceControls({
-    onSceneError: (err) => toast.error(sceneError(err, t)),
+    onSceneError: (err) => {
+      toast.error(sceneError(err, t));
+      // A Scene deleted since the list was read: stop offering it.
+      if (isSceneGone(err)) void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
+    },
   });
 
   if (!active || !scenesQuery.data) return null;
@@ -81,7 +88,10 @@ export function SceneSwitcher({
               aria-disabled={busy || undefined}
               aria-busy={asked === o.id || undefined}
               onClick={() => {
-                if (busy || on) return;
+                // "Everyone" is never held back for reading pressed: on a web
+                // tier split from the voice worker a reload cannot know the
+                // live Scene, and this click is then the only way to end it.
+                if (busy || (on && o.id !== "")) return;
                 setScene.mutate({ sceneId: o.id });
               }}
             >

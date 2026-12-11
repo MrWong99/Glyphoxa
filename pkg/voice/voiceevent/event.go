@@ -579,12 +579,19 @@ func (StandInChanged) EventName() string { return "standin.changed" }
 // SceneID is "" when the Scene was ended (every NPC present again). AgentIDs
 // are the Character NPCs present; OffAgentIDs those the Scene leaves out. The
 // off-scene layer is separate from the GM mute: no MuteChanged accompanies it.
+//
+// NewlyOffAgentIDs is the part of OffAgentIDs this switch took off scene: the
+// ids that were present, or under no Scene, the moment before. The floor cut
+// reads it, so an NPC that already was off scene and speaks because the GM
+// made it (/say) is not cut by a switch that changes nothing for it. The
+// roster reconcile and the SSE frame read the whole OffAgentIDs.
 type SceneChanged struct {
-	At          time.Time
-	SceneID     string
-	Name        string
-	AgentIDs    []string
-	OffAgentIDs []string
+	At               time.Time
+	SceneID          string
+	Name             string
+	AgentIDs         []string
+	OffAgentIDs      []string
+	NewlyOffAgentIDs []string
 	// SessionID is the voice_sessions uuid string of the Voice Session this event
 	// originated in (#487, session-scoped attribution). "" means session-local /
 	// pre-stamp — the single-session default before [Forward] stamps it onto the

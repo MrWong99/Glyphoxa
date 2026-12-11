@@ -8,10 +8,11 @@ import type { Agent, Scene } from "@gen/glyphoxa/management/v1/management_pb";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Dialog, DialogClose } from "@/components/ui/Dialog";
+import { ErrorState } from "@/components/ui/ErrorState";
 import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
 import { useI18n } from "@/i18n";
-import { apiErrorMessage } from "@/lib/connectError";
+import { apiErrorMessage, errorMessage, errorReason } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 
 import "./scenes.css";
@@ -21,8 +22,17 @@ import "./scenes.css";
 // A Scene with nobody in it is allowed — an empty room, where nobody answers.
 //
 // The server's caps (management.proto): name ≤ 80, note ≤ 600, ≤ 50 NPCs.
-// A duplicate name (case-insensitive) is CodeAlreadyExists, a blank one
-// CodeInvalidArgument; both land on the name field.
+// A refused save names its reason (Glyphoxa-Error-Reason): a name that is
+// blank, taken (case-insensitive) or the reserved word "none" lands on the
+// name field, an NPC that is no longer in the cast in the alert.
+//
+// The line-up is saved as the roster's ids that are ticked, so an id the
+// roster cannot vouch for is dropped. That is right for an NPC deleted since,
+// and wrong for a roster that is simply not there: saving then would empty
+// the Scene. So nothing is saved until the roster has loaded.
+
+/** Where the read of the Campaign's roster stands. */
+export type RosterState = "loading" | "error" | "ready";
 
 /** The server's caps on a Scene, in characters (code points). */
 export const SCENE_NAME_MAX = 80;
@@ -39,6 +49,10 @@ export function SceneDialog({
   open,
   scene,
   npcs,
+  rosterState = "ready",
+  rosterError,
+  onRetryRoster,
+  rosterRetrying = false,
   onOpenChange,
   onSaved,
 }: {
@@ -47,6 +61,12 @@ export function SceneDialog({
   scene: Scene | null;
   /** The Campaign's Character NPCs (never the Butler), in roster order. */
   npcs: Agent[];
+  /** Whether `npcs` is the roster as read. Anything else holds the save. */
+  rosterState?: RosterState;
+  /** Why the roster could not be read, while `rosterState` is "error". */
+  rosterError?: unknown;
+  onRetryRoster?: () => void;
+  rosterRetrying?: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: (scene: Scene) => void;
 }) {
@@ -88,6 +108,7 @@ export function SceneDialog({
   const noteLength = length(note);
   const noteTooLong = noteLength > SCENE_NOTE_MAX;
   const tooMany = agentIds.length > SCENE_NPCS_MAX;
+  const rosterReady = rosterState === "ready";
 
   const toggle = (agentId: string, on: boolean) =>
     setAgentIds((prev) => (on ? [...prev.filter((x) => x !== agentId), agentId] : prev.filter((x) => x !== agentId)));
@@ -103,6 +124,8 @@ export function SceneDialog({
       return;
     }
     if (noteTooLong || tooMany) return;
+    // Without the roster the line below would save an empty line-up.
+    if (!rosterReady) return;
     // In roster order, whatever order the boxes were ticked in.
     const ordered = npcs.map((a) => a.id).filter((x) => agentIds.includes(x));
     const req = { name: name.trim(), note: note.trim(), agentIds: ordered };
@@ -111,18 +134,25 @@ export function SceneDialog({
       void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
       if (res.scene) onSaved(res.scene);
     } catch (err) {
-      const code = ConnectError.from(err).code;
-      if (code === Code.AlreadyExists) {
+      const refusal = sceneSaveRefusal(err);
+      if (refusal === "nameTaken") {
         setNameError(t("scenes.errNameTaken", { name: req.name }));
         focusName();
-      } else if (code === Code.InvalidArgument && /\bname\b/i.test(ConnectError.from(err).rawMessage)) {
+      } else if (refusal === "nameBlank") {
         // A name the server reads as blank (whitespace of its own reckoning).
         setNameError(t("scenes.errNameRequired"));
         focusName();
-      } else if (code === Code.InvalidArgument) {
+      } else if (refusal === "nameReserved") {
+        setNameError(t("scenes.errNameReserved"));
+        focusName();
+      } else if (refusal === "agentInvalid") {
         // An NPC that was deleted meanwhile: read the cast again.
         void invalidateMethodQueries(queryClient, CampaignService.method.getCampaignRoster);
         setFormError(t("scenes.errInvalid", { message: apiErrorMessage(err, t) }));
+      } else if (refusal === "gone") {
+        // The Scene was deleted meanwhile: the list that offered it is stale.
+        void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
+        setFormError(t("scenes.errSceneGone"));
       } else {
         setFormError(apiErrorMessage(err, t));
       }
@@ -155,7 +185,7 @@ export function SceneDialog({
               {t("common.cancel")}
             </Button>
           </DialogClose>
-          <Button type="submit" form={formId} loading={pending}>
+          <Button type="submit" form={formId} loading={pending} disabled={!rosterReady}>
             {scene ? t("scenes.save") : t("scenes.create")}
           </Button>
         </>
@@ -205,6 +235,21 @@ export function SceneDialog({
           <span id={`${baseId}-npcs-hint`} className={"gx-field__hint" + (tooMany ? " gx-field__hint--error" : "")}>
             {tooMany ? t("scenes.tooManyNpcs", { max: SCENE_NPCS_MAX }) : t("scenes.npcsHint")}
           </span>
+          {rosterState === "loading" && (
+            <p className="gx-scenes__empty" role="status">
+              {t("scenes.rosterLoading")}
+            </p>
+          )}
+          {rosterState === "error" && (
+            <ErrorState
+              size="inline"
+              title={t("scenes.rosterErrorTitle")}
+              description={t("scenes.rosterErrorDesc")}
+              message={rosterError === undefined ? undefined : errorMessage(rosterError)}
+              onRetry={onRetryRoster}
+              retrying={rosterRetrying}
+            />
+          )}
           {npcs.map((a) => {
             const boxId = `${baseId}-${a.id}`;
             return (
@@ -235,4 +280,27 @@ export function SceneDialog({
       </form>
     </Dialog>
   );
+}
+
+type SaveRefusal = "nameTaken" | "nameBlank" | "nameReserved" | "agentInvalid" | "gone" | null;
+
+const SAVE_REASONS: Record<string, SaveRefusal> = {
+  scene_name_taken: "nameTaken",
+  scene_name_blank: "nameBlank",
+  scene_name_reserved: "nameReserved",
+  scene_agent_invalid: "agentInvalid",
+  scene_not_found: "gone",
+};
+
+// sceneSaveRefusal reads why CreateScene / UpdateScene refused. The reason
+// header decides whenever there is one. Only an answer without a reason is
+// read by its code, and for the blank name by its words.
+function sceneSaveRefusal(err: unknown): SaveRefusal {
+  const reason = errorReason(err);
+  if (reason !== "") return SAVE_REASONS[reason] ?? null;
+  const ce = ConnectError.from(err);
+  if (ce.code === Code.AlreadyExists) return "nameTaken";
+  if (ce.code === Code.NotFound) return "gone";
+  if (ce.code !== Code.InvalidArgument) return null;
+  return /\bname\b/i.test(ce.rawMessage) ? "nameBlank" : "agentInvalid";
 }

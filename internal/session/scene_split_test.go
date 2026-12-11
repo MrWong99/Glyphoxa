@@ -71,26 +71,47 @@ func TestClaimLoop_DispatchesSceneControl(t *testing.T) {
 	loop.DrainForTest()
 }
 
+// fakeSceneRoster is the Scene read plus the roster the split relay names its
+// result with.
+type fakeSceneRoster struct {
+	*fakeScenes
+	agents []storage.Agent
+	err    error
+}
+
+func (f *fakeSceneRoster) ListAgents(context.Context, uuid.UUID) ([]storage.Agent, error) {
+	return f.agents, f.err
+}
+
 // TestIntentControlSetScene_RelaysToWorker: the web tier writes a scene row
-// and reads the result back as the scene layer; with a Scene read wired it
-// names the Scene and its members from storage.
+// and reads the result back as the scene layer. With a Scene read wired it
+// names the Scene and its members from storage, the way the worker's snapshot
+// does: voiced Character NPCs only, minus the off set, in name order.
 func TestIntentControlSetScene_RelaysToWorker(t *testing.T) {
 	ic, store, tenantID := newControlIntentControl(t, time.Second)
-	bart, greta := uuid.New(), uuid.New()
+	zed := storage.Agent{ID: uuid.New(), Role: storage.AgentRoleCharacter, Name: "Zed"}
+	bart := storage.Agent{ID: uuid.New(), Role: storage.AgentRoleCharacter, Name: "Bart"}
+	greta := storage.Agent{ID: uuid.New(), Role: storage.AgentRoleCharacter, Name: "Greta"}
+	butler := storage.Agent{ID: uuid.New(), Role: storage.AgentRoleButler, Name: "Glyphoxa"}
+	gone := uuid.New() // a member the roster no longer carries
 	var written storage.VoiceSessionControl
 	store.onControlCreate = func(c *storage.VoiceSessionControl) {
 		written = *c
 		now := time.Now()
 		c.Status = storage.VoiceControlDone
-		c.ResultIDs = []string{greta.String()}
+		c.ResultIDs = []string{greta.ID.String()}
 		c.EndedAt = &now
 	}
-	scenes := &fakeScenes{scenes: map[uuid.UUID]storage.Scene{}}
+	scenes := &fakeSceneRoster{
+		fakeScenes: &fakeScenes{scenes: map[uuid.UUID]storage.Scene{}},
+		agents:     []storage.Agent{butler, zed, bart, greta},
+	}
 	var campaignID uuid.UUID
 	for _, i := range store.intents {
 		campaignID = i.CampaignID
 	}
-	pub := storage.Scene{ID: uuid.New(), CampaignID: campaignID, Name: "Pub", AgentIDs: []uuid.UUID{bart}}
+	pub := storage.Scene{ID: uuid.New(), CampaignID: campaignID, Name: "Pub",
+		AgentIDs: []uuid.UUID{zed.ID, greta.ID, butler.ID, gone, bart.ID}}
 	scenes.put(pub)
 	ic.SetScenes(scenes)
 
@@ -104,10 +125,11 @@ func TestIntentControlSetScene_RelaysToWorker(t *testing.T) {
 	if st.Active == nil || st.Active.ID != pub.ID.String() || st.Active.Name != "Pub" {
 		t.Fatalf("active = %+v", st.Active)
 	}
-	if got := st.Active.AgentIDs(); len(got) != 1 || got[0] != bart.String() {
-		t.Fatalf("present = %v", got)
+	want := []session.SceneMember{{ID: bart.ID.String(), Name: "Bart"}, {ID: zed.ID.String(), Name: "Zed"}}
+	if len(st.Active.Members) != len(want) || st.Active.Members[0] != want[0] || st.Active.Members[1] != want[1] {
+		t.Fatalf("members = %+v, want %+v", st.Active.Members, want)
 	}
-	if len(st.OffAgentIDs) != 1 || st.OffAgentIDs[0] != greta.String() {
+	if len(st.OffAgentIDs) != 1 || st.OffAgentIDs[0] != greta.ID.String() {
 		t.Fatalf("off = %v", st.OffAgentIDs)
 	}
 
@@ -119,5 +141,14 @@ func TestIntentControlSetScene_RelaysToWorker(t *testing.T) {
 	st, err = ic.SetScene(context.Background(), tenantID, "")
 	if err != nil || st.Active != nil || len(st.OffAgentIDs) != 0 {
 		t.Fatalf("clear = %+v, %v", st, err)
+	}
+}
+
+// TestIntentControlScene_IsNotKnown: the split web tier holds no live state,
+// so its scene read says it does not know the layer.
+func TestIntentControlScene_IsNotKnown(t *testing.T) {
+	ic, _, tenantID := newControlIntentControl(t, time.Second)
+	if st, known := ic.Scene(tenantID); known || st.Active != nil {
+		t.Fatalf("Scene = %+v, known %v", st, known)
 	}
 }
