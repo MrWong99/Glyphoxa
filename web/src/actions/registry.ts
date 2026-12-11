@@ -2,6 +2,7 @@ import {
   ArrowRightLeft,
   Clapperboard,
   Dices,
+  Drama,
   MapPin,
   MessageSquareQuote,
   Play,
@@ -15,7 +16,7 @@ import {
 
 import type { ActionDef, ActionId } from "./types";
 
-// The twelve Table Actions. Names, keys and keywords are the fixed English
+// The thirteen Table Actions. Names, keys and keywords are the fixed English
 // literals Discord uses, in every display language (ADR-0070): a GM who knows
 // `/say` there types `/say` here. Titles, descriptions and hints are
 // translated.
@@ -98,6 +99,19 @@ export const ACTIONS: readonly ActionDef[] = [
     needs: "live",
     capability: "manage",
     form: "where",
+  },
+  {
+    // ADR-0072: the live Scene switch. `none` ends the Scene, as `/where none`
+    // takes the party off the map.
+    id: "scene",
+    names: ["scene"],
+    icon: Drama,
+    title: "actions.sceneTitle",
+    description: "actions.sceneDesc",
+    usage: "actions.sceneUsage",
+    args: [{ name: "scene", kind: "scene", required: true, positional: true, keywords: ["none"] }],
+    needs: "live",
+    capability: "manage",
   },
   {
     id: "standin",

@@ -29,14 +29,14 @@ const kinds = (rows: ActionRow[]) => rows.map((r) => r.kind);
 const accept = (text: string, row: CompletionRow) => text.slice(0, row.start) + row.insert + text.slice(row.end);
 
 describe("name completion", () => {
-  it("lists all twelve for a bare slash", () => {
+  it("lists all thirteen for a bare slash", () => {
     const rows = rowsFor("/");
-    expect(rows).toHaveLength(12);
+    expect(rows).toHaveLength(13);
     expect(kinds(rows).every((k) => k === "action")).toBe(true);
   });
 
   it("lists them for an empty line too (the Action bar opens its list on ArrowDown)", () => {
-    expect(rowsFor("")).toHaveLength(12);
+    expect(rowsFor("")).toHaveLength(13);
   });
 
   it("puts the usable ones first and keeps the others, with their reason", () => {
@@ -50,6 +50,7 @@ describe("name completion", () => {
       "say",
       "direct",
       "where",
+      "scene",
       "standin",
       "end",
       "mute",
@@ -63,7 +64,7 @@ describe("name completion", () => {
     expect(actionNames(rowsFor("/mu"))).toEqual(["mute", "muteall"]);
     // Names and aliases that begin with it (stop is an alias of end); start is
     // last because a session is already live.
-    expect(actionNames(rowsFor("/s"))).toEqual(["say", "standin", "end", "search", "start"]);
+    expect(actionNames(rowsFor("/s"))).toEqual(["say", "scene", "standin", "end", "search", "start"]);
     // From three letters on, a name that contains it counts too.
     expect(actionNames(rowsFor("/all"))).toEqual(["muteall"]);
     expect(actionNames(rowsFor("/s", IDLE)).slice(0, 2)).toEqual(["start", "search"]);
@@ -87,7 +88,7 @@ describe("name completion", () => {
     expect(actionNames(rowsFor("/glyph")).sort()).toEqual(
       ["use", "start", "end", "mute", "muteall", "recap", "search"].sort(),
     );
-    expect(rowsFor("/glyphoxa ")).toHaveLength(12);
+    expect(rowsFor("/glyphoxa ")).toHaveLength(13);
     expect(actionNames(rowsFor("/glyphoxa re"))).toEqual(["recap"]);
   });
 
@@ -119,6 +120,8 @@ describe("the run row", () => {
     expect(runOf(rowsFor("/say Bart Hello there"))?.label).toBe("Say as Bart: “Hello there”");
     expect(runOf(rowsFor("/where Saltmarsh Docks"))?.label).toBe("Move the party to Saltmarsh, at Docks");
     expect(runOf(rowsFor("/where none"))?.label).toBe("Take the party off the map");
+    expect(runOf(rowsFor("/scene The Pub"))?.label).toBe("Switch to the scene The Pub");
+    expect(runOf(rowsFor("/scene none"))?.label).toBe("End the scene");
     expect(runOf(rowsFor("/standin Mira off"))?.label).toBe("Switch Mira's stand-in off");
     expect(runOf(rowsFor("/mute Bart off"))?.label).toBe("Unmute Bart");
     expect(runOf(rowsFor("/muteall "))?.label).toBe("Mute all NPCs");
@@ -268,6 +271,19 @@ describe("value completion", () => {
       hint: "Take the party off the map",
     });
     expect(labels(rows)).toEqual(["none", "Saltmarsh", "The Undercity", "none"]);
+  });
+
+  // ADR-0072: the Scenes complete like the maps, `none` first; the live one is marked.
+  it("offers the Scenes after the keyword that ends one", () => {
+    const rows = rowsFor("/scene ");
+    expect(completions(rows)[0].entity).toEqual({
+      id: "keyword:none",
+      label: "none",
+      hint: "End the scene: every NPC is present again",
+    });
+    expect(labels(rows)).toEqual(["none", "The Pub", "The Shop"]);
+    expect(labels(rowsFor("/scene pu"))).toEqual(["The Pub"]);
+    expect(completions(rowsFor("/scene sh"))[0].entity.hint).toBe("Active now");
   });
 
   it("quotes a label with a space or one that reads as a keyword", () => {

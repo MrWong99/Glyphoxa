@@ -284,6 +284,7 @@ describe("CommandPalette navigation layer", () => {
     expect(within(goTo).getAllByRole("option").map((o) => o.textContent)).toEqual([
       "Overview",
       "Cast",
+      "Scenes",
       "World wiki",
       "Maps",
       "Players",
@@ -490,7 +491,7 @@ describe("CommandPalette navigation layer", () => {
     const { queryClient } = renderPalette({ noCampaign: true });
     openPalette();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(within(palette().getByRole("group", { name: "Go to" })).getAllByRole("option")).toHaveLength(12);
+    expect(within(palette().getByRole("group", { name: "Go to" })).getAllByRole("option")).toHaveLength(13);
     expect(palette().getByRole("option", { name: "New campaign" })).toBeInTheDocument();
     expect(palette().queryByRole("alert")).not.toBeInTheDocument();
   });

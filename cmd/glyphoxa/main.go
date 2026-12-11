@@ -586,6 +586,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// `voiced` recap speaks locally when this worker hosts the session and relays
 	// via the ButlerControl otherwise.
 	intentControl := session.NewIntentControl(store, log, voiceIntentControlConfig(os.Getenv))
+	intentControl.SetScenes(store) // names a relayed Scene switch's result (ADR-0072)
 
 	// Register the full tenant command surface (start/end/search/mute/say/recap/
 	// standin), then seed the standing clients so the commands appear with no
@@ -770,7 +771,9 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		// clients, and the Manager then refuses to switch a Stand-in on.
 		StandIns:      standInStore{store},
 		StandInNotice: newStandInNotifier(clients),
-		StandInFacts:  standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
+		// The Scene a live switch snapshots (ADR-0072).
+		Scenes:       store,
+		StandInFacts: standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
 		// Monthly plan-allowance gate (ADR-0055 gate (b)): store-backed only in
 		// `open` Admission Mode; nil (a no-op) in allowlist mode. The SAME gate
 		// the off-session seam holds, so the Platform Spend Ceiling (#685) is one
@@ -1376,7 +1379,9 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// process owns the loop; a web-only one delegates to the plane.
 	var sessionCtl sessionControl = mgr
 	if !withVoice {
-		sessionCtl = session.NewIntentControl(store, log, voiceIntentControlConfig(os.Getenv))
+		ic := session.NewIntentControl(store, log, voiceIntentControlConfig(os.Getenv))
+		ic.SetScenes(store) // names a relayed Scene switch's result (ADR-0072)
+		sessionCtl = ic
 	}
 
 	// Background job runner (#286, ADR-0049): one DB-backed generic runner over the
@@ -1563,6 +1568,7 @@ func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentContr
 		presence.DirectCommand(mgr, puppetTargets(store), intentControl),
 		presence.WhereCommand(mgr, store),
 		presence.StandInCommand(mgr, store, intentControl),
+		presence.SceneCommand(mgr, store, intentControl),
 	}
 }
 
@@ -1611,6 +1617,11 @@ func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *re
 		// for an absent player's Character, or switches it off. The nil pool is the
 		// same statement as on mute: this process hosts every session.
 		presence.StandInCommand(mgr, store, nil),
+		// /scene scene:<name> (ADR-0072): the GM switches the live session to a
+		// prepared Scene, so only its Character NPCs answer, or ends it with
+		// "none". GM-only and ephemeral, like /where. The nil pool: this process
+		// hosts every session.
+		presence.SceneCommand(mgr, store, nil),
 	}
 }
 
@@ -1897,6 +1908,10 @@ type sessionControl interface {
 	SayAs(ctx context.Context, tenantID uuid.UUID, agentID, text string) error
 	DirectAs(ctx context.Context, tenantID uuid.UUID, agentID, text string, turns int) error
 	SpeakAsButler(ctx context.Context, tenantID uuid.UUID, text string) error
+	// SetScene and Scene are rpc.SceneControl (ADR-0072): the live Scene
+	// switch and the scene layer GetSession reports.
+	SetScene(ctx context.Context, tenantID uuid.UUID, sceneID string) (session.SceneState, error)
+	Scene(tenantID uuid.UUID) (session.SceneState, bool)
 	// ActiveVoiceChannelID reports the channel the Tenant's LIVE session joined
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.

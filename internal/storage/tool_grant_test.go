@@ -598,3 +598,95 @@ func TestBackfillGrantsWebSearchExistingButler(t *testing.T) {
 		t.Errorf("Butler voice grants after re-applying 00067 = %v, want %v", got, after)
 	}
 }
+
+// TestBackfillGrantsSceneToolsExistingButler covers the grant half of
+// migration 00068 (ADR-0072), Up and Down: an existing Butler gains the
+// list_scenes and prepare_scene chat grants, a Character NPC gains nothing,
+// the voice set is untouched, a Campaign created after the migration gets them
+// from the trigger, and Down removes them and restores the 00067 trigger body.
+func TestBackfillGrantsSceneToolsExistingButler(t *testing.T) {
+	dsn := startPostgres(t)
+	db := openSQL(t, dsn)
+	pool := openPool(t, dsn)
+	ctx := context.Background()
+
+	provider, err := storage.NewMigrationProvider(db)
+	if err != nil {
+		t.Fatalf("NewMigrationProvider: %v", err)
+	}
+	if _, err := provider.UpTo(ctx, 67); err != nil {
+		t.Fatalf("migrate up to 00067: %v", err)
+	}
+	var tenantID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO tenant (name) VALUES ('Scene Co') RETURNING id`).Scan(&tenantID); err != nil {
+		t.Fatalf("create tenant: %v", err)
+	}
+	newCampaign := func(name string) (campaignID, butlerID uuid.UUID) {
+		t.Helper()
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO campaign (tenant_id, name) VALUES ($1, $2) RETURNING id`, tenantID, name).Scan(&campaignID); err != nil {
+			t.Fatalf("create campaign %q: %v", name, err)
+		}
+		if err := pool.QueryRow(ctx,
+			`SELECT id FROM agents WHERE campaign_id = $1 AND agent_role = 'butler'`, campaignID).Scan(&butlerID); err != nil {
+			t.Fatalf("read butler of %q: %v", name, err)
+		}
+		return campaignID, butlerID
+	}
+	grantsOf := func(agentID uuid.UUID, surface string) []string {
+		t.Helper()
+		rows, err := pool.Query(ctx,
+			`SELECT tool_name, config FROM tool_agent_grant WHERE agent_id = $1 AND surface = $2 ORDER BY tool_name`, agentID, surface)
+		if err != nil {
+			t.Fatalf("list grants: %v", err)
+		}
+		grants, err := scanNameConfigRows(rows)
+		if err != nil {
+			t.Fatalf("scan grants: %v", err)
+		}
+		names := make([]string, 0, len(grants))
+		for _, g := range grants {
+			names = append(names, g.name)
+		}
+		return names
+	}
+
+	oldCampaign, oldButler := newCampaign("Old Campaign")
+	var character uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO agents (campaign_id, agent_role, name) VALUES ($1, 'character', 'Bart') RETURNING id`, oldCampaign).Scan(&character); err != nil {
+		t.Fatalf("create character: %v", err)
+	}
+	chatBefore := []string{"appearances_of", "find_node", "propose_knowledge", "recap", "search_transcripts"}
+	if got := grantsOf(oldButler, "chat"); !reflect.DeepEqual(got, chatBefore) {
+		t.Fatalf("Butler chat grants at v67 = %v, want %v", got, chatBefore)
+	}
+	voice := grantsOf(oldButler, "voice")
+
+	if _, err := provider.UpTo(ctx, 68); err != nil {
+		t.Fatalf("migrate up to 00068: %v", err)
+	}
+	chatAfter := []string{"appearances_of", "find_node", "list_scenes", "prepare_scene", "propose_knowledge", "recap", "search_transcripts"}
+	_, newButler := newCampaign("New Campaign")
+	for name, id := range map[string]uuid.UUID{"old Butler": oldButler, "new Butler": newButler} {
+		if got := grantsOf(id, "chat"); !reflect.DeepEqual(got, chatAfter) {
+			t.Errorf("%s chat grants after 00068 = %v, want %v", name, got, chatAfter)
+		}
+		if got := grantsOf(id, "voice"); !reflect.DeepEqual(got, voice) {
+			t.Errorf("%s voice grants after 00068 = %v, want %v (untouched)", name, got, voice)
+		}
+	}
+	if got := grantsOf(character, "chat"); len(got) != 0 {
+		t.Errorf("Character NPC chat grants after 00068 = %v, want none", got)
+	}
+
+	if _, err := provider.DownTo(ctx, 67); err != nil {
+		t.Fatalf("migrate down to 00067: %v", err)
+	}
+	_, restored := newCampaign("Rolled-back Campaign")
+	for name, id := range map[string]uuid.UUID{"old Butler": oldButler, "new Butler": newButler, "restored Butler": restored} {
+		if got := grantsOf(id, "chat"); !reflect.DeepEqual(got, chatBefore) {
+			t.Errorf("%s chat grants after Down = %v, want %v", name, got, chatBefore)
+		}
+	}
+}

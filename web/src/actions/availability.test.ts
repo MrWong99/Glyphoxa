@@ -8,7 +8,7 @@ import type { ActionId, Availability } from "./types";
 const reason = (a: Availability) => (a.ok ? null : a.reason);
 const of = (id: ActionId, env: ActionEnv) => availability(actionById(id), env, tEn);
 
-const LIVE_ONLY: ActionId[] = ["say", "direct", "where", "standin", "end", "mute", "muteall"];
+const LIVE_ONLY: ActionId[] = ["say", "direct", "where", "scene", "standin", "end", "mute", "muteall"];
 
 describe("availability", () => {
   it("a Campaign Guest gets no Table Action at all, the dice roll included", () => {

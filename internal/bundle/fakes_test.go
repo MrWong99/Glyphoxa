@@ -68,6 +68,8 @@ type fakeStore struct {
 	planningMsgs map[uuid.UUID][]storage.PlanningMessage
 	// The Session Journal ADR-0066 added.
 	journal []storage.CharacterJournalEntry
+	// The Scenes ADR-0072 added.
+	scenes []storage.Scene
 	// deletedImages records the rollback path's cleanup so a test can prove a
 	// failed import does not strand bytes.
 	deletedImages []string

@@ -86,10 +86,10 @@ afterEach(() => {
 });
 
 describe("useActionLine", () => {
-  it("lists all twelve for a slash without reading anything", async () => {
+  it("lists all thirteen for a slash without reading anything", async () => {
     const { h, probe } = await mountLine("/");
     await waitFor(() => expect(h.of("getSession")).toHaveLength(1));
-    expect(probe().line.rows).toHaveLength(12);
+    expect(probe().line.rows).toHaveLength(13);
     expect(probe().line.runRow).toBeNull();
     expect(h.wire).toEqual(["GetSession"]);
   });

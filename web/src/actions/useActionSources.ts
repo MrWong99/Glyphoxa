@@ -17,7 +17,7 @@ import { standInBlocker } from "@/screens/session/standIn";
 import type { ActionDef, ArgKind, Entity, Lookup, LookupState } from "./types";
 
 // Where the values a Table Action completes and binds come from: the NPCs,
-// Characters, campaigns, maps, pins, channels and sessions the server holds.
+// Characters, campaigns, maps, pins, Scenes, channels and sessions the server holds.
 //
 // Two rules keep this cheap:
 //
@@ -169,6 +169,23 @@ export function useMapSource(enabled: boolean): Source {
   }, [mapsQ.data, state, t]);
 }
 
+/** The campaign's Scenes (ADR-0072), the live one marked. (`none` is the completion list's own first row.) */
+export function useSceneSource(enabled: boolean): Source {
+  const { t } = useI18n();
+  const { activeScene } = useLiveSession();
+  const scenesQ = useQuery(CampaignService.method.listScenes, {}, { enabled });
+  const state = stateOf(scenesQ, enabled);
+  const activeId = activeScene?.id ?? "";
+  return useMemo(() => {
+    const items: Entity[] = (scenesQ.data?.scenes ?? []).map((s) => ({
+      id: s.id,
+      label: s.name,
+      hint: s.id === activeId ? t("actions.hintSceneActive") : undefined,
+    }));
+    return { state, items };
+  }, [scenesQ.data, activeId, state, t]);
+}
+
 /** The pins of one map; idle until a map is chosen. */
 export function usePinSource(mapId: string, enabled: boolean): Source {
   const { t } = useI18n();
@@ -256,13 +273,14 @@ export function useActionSources(
   const character = useCharacterSource(wants("character"));
   const campaign = useCampaignSource(wants("campaign"));
   const map = useMapSource(wants("map"));
+  const scene = useSceneSource(wants("scene"));
   const voiceChannel = useVoiceChannelSource(wants("voiceChannel"));
   const textChannel = useTextChannelSource(wants("textChannel"));
   const session = useSessionSource(wants("session"));
 
   const base = useMemo<Lookup>(
-    () => ({ puppet, muteTarget, character, campaign, map, voiceChannel, textChannel, session }),
-    [puppet, muteTarget, character, campaign, map, voiceChannel, textChannel, session],
+    () => ({ puppet, muteTarget, character, campaign, map, scene, voiceChannel, textChannel, session }),
+    [puppet, muteTarget, character, campaign, map, scene, voiceChannel, textChannel, session],
   );
   const wantsPin = wants("pin");
   const mapId = wantsPin && mapIdFrom ? mapIdFrom(base) : "";

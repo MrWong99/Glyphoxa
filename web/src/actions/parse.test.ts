@@ -4,12 +4,13 @@ import { parseLine } from "./parse";
 import { ACTIONS, findAction } from "./registry";
 
 describe("registry", () => {
-  it("holds the twelve Table Actions under their Discord names", () => {
+  it("holds the thirteen Table Actions under their Discord names", () => {
     expect(ACTIONS.map((a) => a.id)).toEqual([
       "roll",
       "say",
       "direct",
       "where",
+      "scene",
       "standin",
       "use",
       "start",

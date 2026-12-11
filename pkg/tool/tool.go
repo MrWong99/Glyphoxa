@@ -89,3 +89,19 @@ type ProposalMediated interface {
 	// not a canon mutation, so the loop may run it inline despite ReadOnly=false.
 	ProposalMediated() bool
 }
+
+// DirectWrite is the optional capability a non-read-only [Tool] declares when
+// its write is prep data the GM asked for in so many words, on a surface where
+// a reply is never a discardable draft (ADR-0072). The ADR-0030 refusal exists
+// because a voice reply can be barged and thrown away after the Tool already
+// ran; the planning chat (ADR-0062) has no barge-in, no speculation and only
+// the GM in the room, so a write the GM requested may run inline there. It is
+// NOT a way around review for campaign canon: a Knowledge Graph write stays
+// [ProposalMediated]. A DirectWrite Tool must be registered on the chat belt
+// only, never on a voice surface. prepare_scene is the sole implementor.
+type DirectWrite interface {
+	Tool
+	// DirectWrite reports that the loop may run this Tool inline despite
+	// ReadOnly=false.
+	DirectWrite() bool
+}

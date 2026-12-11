@@ -114,6 +114,14 @@ func TestMuteChanged_EventName(t *testing.T) {
 	}
 }
 
+func TestSceneChanged_EventName(t *testing.T) {
+	t.Parallel()
+
+	if got := (SceneChanged{}).EventName(); got != "scene.changed" {
+		t.Errorf("EventName = %q, want %q", got, "scene.changed")
+	}
+}
+
 // TestStandInChanged_WireContract pins the Stand-in event's wire name and the
 // constant strings other packages key on (ADR-0066): the role a Stand-in's
 // address target carries and the reasons a change is published with.

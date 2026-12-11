@@ -199,6 +199,30 @@ service CampaignService {
   // shortlist, not ownership.
   rpc DeleteBoard(DeleteBoardRequest) returns (DeleteBoardResponse);
 
+  // ListScenes returns the campaign's Scenes (ADR-0072) with their line-ups,
+  // in name order. GM-only. Read-only.
+  rpc ListScenes(ListScenesRequest) returns (ListScenesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // CreateScene prepares a Scene: a name, an optional note and the Character
+  // NPCs that are present in it. It fails with CodeInvalidArgument when the
+  // name is blank or an agent_id is not a Character NPC of the Campaign (the
+  // Butler is never part of a Scene), and CodeAlreadyExists when the Campaign
+  // already has a Scene of that name (case-insensitive).
+  rpc CreateScene(CreateSceneRequest) returns (CreateSceneResponse);
+
+  // UpdateScene replaces a Scene's name, note and line-up. Same failures as
+  // CreateScene, plus CodeNotFound for an unknown id. A Scene that is active
+  // in a live Voice Session keeps the line-up it was switched to with; the
+  // edit takes effect the next time the GM switches to it.
+  rpc UpdateScene(UpdateSceneRequest) returns (UpdateSceneResponse);
+
+  // DeleteScene removes a Scene. Its NPCs are untouched: a Scene is a
+  // line-up, not ownership. A live Voice Session it is active in keeps the
+  // line-up until the GM switches.
+  rpc DeleteScene(DeleteSceneRequest) returns (DeleteSceneResponse);
+
   // FindDuplicateEntries returns the campaign's closest Node pairs by embedding
   // similarity — the world health panel's "probable duplicates" check (#536).
   // GM-INITIATED: it is an exact pairwise scan and must never run on render.
@@ -1238,6 +1262,79 @@ message DeleteBoardRequest {
 
 // DeleteBoardResponse is empty.
 message DeleteBoardResponse {}
+
+// Scene is a prepared place or situation of a Campaign with the Character
+// NPCs present in it (ADR-0072). Switching a live Voice Session to a Scene
+// makes exactly its line-up active.
+message Scene {
+  string id = 1;
+  string name = 2;
+  // note is the GM's short description of the Scene. It reaches the prompt of
+  // the NPCs in it (volatile tail), so it is for what they may know and say.
+  string note = 3;
+  // agent_ids are the Character NPCs present, in name order.
+  repeated string agent_ids = 4;
+}
+
+// ListScenesRequest is the (empty) request.
+message ListScenesRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
+
+// ListScenesResponse carries the campaign's Scenes in name order.
+message ListScenesResponse {
+  repeated Scene scenes = 1;
+}
+
+// CreateSceneRequest describes a new Scene.
+message CreateSceneRequest {
+  string name = 1 [(limit) = {max_len: 80}];
+  string note = 2 [(limit) = {max_len: 600}];
+  repeated string agent_ids = 3 [(limit) = {
+    max_items: 50
+    max_len: 64
+  }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 4 [(limit) = {max_len: 64}];
+}
+
+// CreateSceneResponse carries the created Scene.
+message CreateSceneResponse {
+  Scene scene = 1;
+}
+
+// UpdateSceneRequest replaces a Scene's name, note and line-up.
+message UpdateSceneRequest {
+  string id = 1 [(limit) = {max_len: 64}];
+  string name = 2 [(limit) = {max_len: 80}];
+  string note = 3 [(limit) = {max_len: 600}];
+  // agent_ids REPLACES the line-up.
+  repeated string agent_ids = 4 [(limit) = {
+    max_items: 50
+    max_len: 64
+  }];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 5 [(limit) = {max_len: 64}];
+}
+
+// UpdateSceneResponse carries the updated Scene.
+message UpdateSceneResponse {
+  Scene scene = 1;
+}
+
+// DeleteSceneRequest names the Scene to remove.
+message DeleteSceneRequest {
+  string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// DeleteSceneResponse is empty.
+message DeleteSceneResponse {}
 
 // GetRosterReadinessRequest is the (empty) request; the active campaign is
 // resolved server-side.
@@ -3056,6 +3153,18 @@ service SessionService {
   // standin_name_collision, standin_notice_failed) — and CodeNotFound when
   // character_id is not a Character of the Active Campaign. State-changing.
   rpc SetStandIn(SetStandInRequest) returns (SetStandInResponse);
+  // SetScene switches the live Voice Session to one of the Campaign's Scenes,
+  // or back to no Scene (ADR-0072): the web form of `/scene`. With a Scene
+  // active, exactly its Character NPCs answer; every other Character NPC is
+  // off scene: it stays silent when named and is cut off if it is speaking.
+  // The Butler and Stand-ins are never affected, and per-Agent mutes are a
+  // separate layer that a switch leaves alone. An empty scene_id ends the
+  // Scene, so every NPC is present again. It fails with CodeNotFound when
+  // scene_id is not a Scene of the session's Campaign, CodeFailedPrecondition
+  // when no Voice Session is active (no_active_session), and CodeUnavailable
+  // (control_pending) when the voice worker has not confirmed in time.
+  // State-changing.
+  rpc SetScene(SetSceneRequest) returns (SetSceneResponse);
   // RollDice rolls dice with the Dice Tool (ADR-0028): the same roller, bounds
   // and expression grammar as `/roll`: `NdM` with N optional (`2d6`, `d20`),
   // 1..100 dice of 2..1000 sides. It is the Roll Table Action (ADR-0070): the
@@ -3639,6 +3748,21 @@ message GetSessionResponse {
   // party_marker is where the party is in the live Voice Session (ADR-0060);
   // unset when idle, when the party is off the map, or when the read failed.
   PartyMarker party_marker = 8;
+  // active_scene is the Scene the live Voice Session is switched to
+  // (ADR-0072); unset when idle or when no Scene is active (every NPC is
+  // present). The reload truth for the Session screen's Scene switcher.
+  ActiveScene active_scene = 9;
+  // off_scene_agent_ids are the Character NPCs the active Scene leaves out,
+  // set ONLY while a Voice Session is active with a Scene. Separate from
+  // muted_agent_ids: an NPC can be both.
+  repeated string off_scene_agent_ids = 10;
+  // scene_known is true when this answer carries the live Scene layer:
+  // active_scene and off_scene_agent_ids are then the truth, an unset
+  // active_scene meaning no Scene. It is false when idle, and on a web tier
+  // split from the voice worker, which cannot read the worker's Scene
+  // (ADR-0072): a client then keeps what the last SetScene answer or `scene`
+  // frame told it for this session instead of reading "no Scene" from here.
+  bool scene_known = 11;
 }
 
 // SetAgentMuteRequest toggles one Agent's mute in the live Voice Session (#211).
@@ -3691,6 +3815,35 @@ message SetStandInResponse {
   // standin_character_ids are the Characters with a live Stand-in after the
   // toggle.
   repeated string standin_character_ids = 1;
+}
+
+// ActiveScene is the Scene a live Voice Session is switched to (ADR-0072): a
+// snapshot taken at the switch, so a later edit or delete of the Scene does
+// not change who is present until the GM switches again.
+message ActiveScene {
+  // id is the Scene's id at the time of the switch.
+  string id = 1;
+  string name = 2;
+  // agent_ids are the Character NPCs present.
+  repeated string agent_ids = 3;
+}
+
+// SetSceneRequest switches the live Voice Session's Scene (ADR-0072).
+message SetSceneRequest {
+  // scene_id is the Scene to switch to. Empty ends the Scene: every NPC is
+  // present again.
+  string scene_id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// SetSceneResponse carries the Scene as it now stands.
+message SetSceneResponse {
+  // active_scene is the Scene the session is now in; unset after a clear.
+  ActiveScene active_scene = 1;
+  // off_scene_agent_ids are the Character NPCs that are not present now.
+  repeated string off_scene_agent_ids = 2;
 }
 
 // RollDiceRequest carries one dice expression.

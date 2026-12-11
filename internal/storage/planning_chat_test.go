@@ -110,7 +110,7 @@ func TestButlerChatGrantsSeeded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListToolGrantsFor(chat): %v", err)
 	}
-	wantChat := []string{"appearances_of", "find_node", "propose_knowledge", "recap", "search_transcripts"}
+	wantChat := []string{"appearances_of", "find_node", "list_scenes", "prepare_scene", "propose_knowledge", "recap", "search_transcripts"}
 	if len(chat) != len(wantChat) {
 		t.Fatalf("chat grants = %d rows (%+v), want %d", len(chat), chat, len(wantChat))
 	}

@@ -28,6 +28,15 @@ func wireMutes(bus *voiceevent.Bus, roster *Roster, mutes orchestrator.MuteView)
 		}
 		roster.SetMuted(e.AgentID, muted)
 	})
+	// A Scene switch (ADR-0072) moves many NPCs on or off scene at once and
+	// carries no per-Agent state: reconcile the whole roster from the view,
+	// which reads an off-scene NPC as muted. Without a view there is nothing
+	// to reconcile from.
+	unsubScene := voiceevent.On(bus, func(voiceevent.SceneChanged) {
+		if mutes != nil {
+			roster.ApplyMutes(mutes.Muted)
+		}
+	})
 	if mutes != nil {
 		// Seed via the locked reconcile, NOT a raw range over roster.specs: this runs
 		// on connectAndServe's goroutine while the subscription above may fire
@@ -35,5 +44,8 @@ func wireMutes(bus *voiceevent.Bus, roster *Roster, mutes orchestrator.MuteView)
 		// seed must be under the Roster lock.
 		roster.ApplyMutes(mutes.Muted)
 	}
-	return unsub
+	return func() {
+		unsub()
+		unsubScene()
+	}
 }

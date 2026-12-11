@@ -80,6 +80,8 @@ export function ErrorState({
         <div className="gx-empty__action">
           <Button
             ref={retryButton}
+            // Never a submit: the state is also shown inside forms.
+            type="button"
             variant="secondary"
             size="sm"
             iconStart={<RotateCw />}

@@ -523,7 +523,7 @@ What an operator needs to know:
   Without it a Stand-in still works, from the profile and the journal only.
 - **Slash Command.** `/standin` is registered per Guild with the other
   commands, by the process that owns the Bot gateways.
-- **Campaign Bundles** are format v4. Stand-in Consent is never imported: an
+- **Campaign Bundles** carry this from format v4 on (v5 adds Scenes, ADR-0072). Stand-in Consent is never imported: an
   import turns it off for every Character and the result reports
   `standin_consents_reset`, alongside `character_nodes`, `journal_entries` and
   `dropped_journal_entries`.

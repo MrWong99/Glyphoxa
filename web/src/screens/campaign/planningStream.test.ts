@@ -2,6 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { Code, ConnectError } from "@connectrpc/connect";
 
+import { create } from "@bufbuild/protobuf";
+import { createConnectQueryKey } from "@connectrpc/connect-query";
+
+import { CampaignService, ListScenesResponseSchema } from "@gen/glyphoxa/management/v1/management_pb";
 import { makeQueryClient } from "@/lib/queryClient";
 import { message, mockChat, thread } from "./planningTestKit";
 import {
@@ -150,6 +154,57 @@ describe("the exchange store", () => {
 
     settleExchange(CAMPAIGN, "t-1", chat.messages.get("t-1")!);
     expect(getPlanningState().exchanges[key]).toBeUndefined();
+  });
+
+  // prepare_scene saves a Scene (ADR-0072): the Scenes view and the live
+  // switcher must not go on showing the list from before the chat wrote to it.
+  describe("a Scene the chat prepared", () => {
+    function withScenes(chat: ReturnType<typeof mockChat>) {
+      const queryClient = makeQueryClient();
+      const scenesKey = createConnectQueryKey({
+        schema: CampaignService.method.listScenes,
+        transport: chat.transport,
+        input: {},
+        cardinality: "finite",
+      });
+      queryClient.setQueryData(scenesKey, create(ListScenesResponseSchema, {}));
+      startExchange({ transport: chat.transport, queryClient, campaignId: CAMPAIGN, threadId: "t-1", message: "Set the pub", persisted: [] });
+      return { queryClient, stale: () => queryClient.getQueryState(scenesKey)?.isInvalidated };
+    }
+    const key = exchangeKey(CAMPAIGN, "t-1");
+
+    it("marks the Scene list stale once the exchange is done", async () => {
+      const chat = mockChat({ threads: [thread("t-1", "Pub", new Date())], scripts: [{ deltas: ["Saved."], tools: [{ name: "list_scenes" }, { name: "prepare_scene" }] }] });
+      const q = withScenes(chat);
+      await waitFor(() => expect(getPlanningState().exchanges[key]?.status).toBe("done"));
+      await waitFor(() => expect(q.stale()).toBe(true));
+    });
+
+    it("leaves the list alone when the exchange prepared no Scene", async () => {
+      const chat = mockChat({ threads: [thread("t-1", "Pub", new Date())], scripts: [{ deltas: ["Here."], tools: [{ name: "list_scenes" }, { name: "prepare_scene", isError: true }] }] });
+      const q = withScenes(chat);
+      await waitFor(() => expect(getPlanningState().exchanges[key]?.status).toBe("done"));
+      await waitFor(() => expect(getPlanningState().exchanges[key]?.awaitingRead).toBe(false));
+      expect(q.stale()).toBe(false);
+    });
+
+    it("marks it stale when the exchange fails after the Scene was saved", async () => {
+      const chat = mockChat({
+        threads: [thread("t-1", "Pub", new Date())],
+        scripts: [{ deltas: ["Sav"], tools: [{ name: "prepare_scene" }], fail: new ConnectError("provider fell over", Code.Unavailable) }],
+      });
+      const q = withScenes(chat);
+      await waitFor(() => expect(getPlanningState().exchanges[key]?.status).toBe("failed"));
+      await waitFor(() => expect(q.stale()).toBe(true));
+    });
+
+    it("marks it stale when the GM stops the exchange after the Scene was saved", async () => {
+      const chat = mockChat({ threads: [thread("t-1", "Pub", new Date())], scripts: [{ deltas: ["Sav"], tools: [{ name: "prepare_scene" }], hold: true }] });
+      const q = withScenes(chat);
+      await waitFor(() => expect(getPlanningState().exchanges[key]?.reply).toBe("Sav"));
+      stopExchange(CAMPAIGN, q.queryClient);
+      await waitFor(() => expect(q.stale()).toBe(true));
+    });
   });
 
   it("runs one exchange per campaign at a time", async () => {

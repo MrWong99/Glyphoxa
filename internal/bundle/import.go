@@ -43,6 +43,8 @@ type ImportResult struct {
 	Maps       int
 	Pins       int
 	Boards     int
+	// Scenes counts the imported Scenes (ADR-0072, v5).
+	Scenes int
 	// PlanningThreads and PlanningMessages count the Butler planning chat's
 	// imported conversations and their prose turns (#592, ADR-0062).
 	PlanningThreads        int
@@ -378,6 +380,10 @@ func importInTx(
 		return err
 	}
 
+	if err := importScenes(ctx, tx, campaignID, b, res); err != nil {
+		return err
+	}
+
 	if err := importHistory(ctx, tx, campaignID, b, nodeIDs, characterIDs, res); err != nil {
 		return err
 	}
@@ -645,6 +651,32 @@ func importMaps(
 			}
 			res.Pins++
 		}
+	}
+	return nil
+}
+
+// importScenes recreates the GM's prepared Scenes (ADR-0072, v5), remapping
+// each member from its Agent ref. A ref the bundle does not carry, or one that
+// is not a Character NPC (the Butler), makes the bundle invalid.
+func importScenes(ctx context.Context, tx ImportStore, campaignID uuid.UUID, b *Bundle, res *ImportResult) error {
+	for i := range b.Campaign.Scenes {
+		sc := &b.Campaign.Scenes[i]
+		ids := make([]uuid.UUID, 0, len(sc.AgentIDs))
+		for _, ref := range sc.AgentIDs {
+			id, ok := res.AgentIDs[ref]
+			if !ok {
+				return fmt.Errorf("%w: scene %q references unknown agent %q", ErrInvalidBundle, sc.Name, ref)
+			}
+			ids = append(ids, id)
+		}
+		_, err := tx.CreateScene(ctx, campaignID, storage.SceneInput{Name: sc.Name, Note: sc.Note, AgentIDs: ids})
+		switch {
+		case errors.Is(err, storage.ErrInvalidScene), errors.Is(err, storage.ErrConflict), errors.Is(err, storage.ErrSceneLimit):
+			return fmt.Errorf("%w: scene %q: %w", ErrInvalidBundle, sc.Name, err)
+		case err != nil:
+			return fmt.Errorf("bundle: import: create scene %q: %w", sc.Name, err)
+		}
+		res.Scenes++
 	}
 	return nil
 }

@@ -568,6 +568,40 @@ type StandInChanged struct {
 // EventName implements [Event].
 func (StandInChanged) EventName() string { return "standin.changed" }
 
+// SceneChanged marks the GM switching the live Voice Session to a Scene, or
+// ending it (ADR-0072). The session Manager publishes it AFTER writing its
+// authoritative scene snapshot (the [MuteChanged] ordering precedent), and the
+// surfaces react: the wirenpc wiring reconciles the address matcher from the
+// mute view (an off-scene NPC is gated like a muted one), the orchestrator's
+// mute reactor cuts the floor of a speaker that just left the scene, and the
+// SSE relay forwards it to the web panel.
+//
+// SceneID is "" when the Scene was ended (every NPC present again). AgentIDs
+// are the Character NPCs present; OffAgentIDs those the Scene leaves out. The
+// off-scene layer is separate from the GM mute: no MuteChanged accompanies it.
+//
+// NewlyOffAgentIDs is the part of OffAgentIDs this switch took off scene: the
+// ids that were present, or under no Scene, the moment before. The floor cut
+// reads it, so an NPC that already was off scene and speaks because the GM
+// made it (/say) is not cut by a switch that changes nothing for it. The
+// roster reconcile and the SSE frame read the whole OffAgentIDs.
+type SceneChanged struct {
+	At               time.Time
+	SceneID          string
+	Name             string
+	AgentIDs         []string
+	OffAgentIDs      []string
+	NewlyOffAgentIDs []string
+	// SessionID is the voice_sessions uuid string of the Voice Session this event
+	// originated in (#487, session-scoped attribution). "" means session-local /
+	// pre-stamp — the single-session default before [Forward] stamps it onto the
+	// process bus. Additive per ADR-0020 (wire names unchanged).
+	SessionID string
+}
+
+// EventName implements [Event].
+func (SceneChanged) EventName() string { return "scene.changed" }
+
 // Why a Stand-in changed state ([StandInChanged].Reason).
 const (
 	// StandInReasonGM: the GM turned it on or off.

@@ -908,12 +908,14 @@ func (i ctxInjector) WrapStreamingHandler(next connect.StreamingHandlerFunc) con
 type markEngine struct {
 	calls              int
 	withoutTranscripts bool
+	withoutScenes      bool
 	gotThread          uuid.UUID
 }
 
 func (m *markEngine) Exchange(ctx context.Context, _ uuid.UUID, c storage.Campaign, threadID uuid.UUID, _ string, _ planchat.Events) (planchat.Result, error) {
 	m.calls++
 	m.withoutTranscripts = planchat.TranscriptsWithheld(ctx)
+	m.withoutScenes = planchat.ScenesWithheld(ctx)
 	m.gotThread = threadID
 	return planchat.Result{
 		AssistantMessage: storage.PlanningMessage{ID: uuid.New(), ThreadID: threadID, Role: storage.PlanningRoleAssistant},
@@ -1093,10 +1095,16 @@ func TestGuest_PlanningIsOwnThreadsInOwnCampaign(t *testing.T) {
 	if err != nil || engine.calls != 1 || engine.withoutTranscripts {
 		t.Errorf("guest with transcripts.read: err %v, calls %d, withoutTranscripts %v; want the full belt", err, engine.calls, engine.withoutTranscripts)
 	}
+	// Scenes are GM-only (ADR-0072): every guest exchange runs without the
+	// Scene tools, whatever rights the guest holds.
+	if !engine.withoutScenes {
+		t.Error("a guest's exchange carries the Scene tools")
+	}
 	// …and always for the GM, in any thread.
 	engine, err = exchange(rescope(gm), campaign, mine)
-	if err != nil || engine.calls != 1 || engine.withoutTranscripts {
-		t.Errorf("the GM's exchange in a guest's thread: err %v, calls %d, withoutTranscripts %v", err, engine.calls, engine.withoutTranscripts)
+	if err != nil || engine.calls != 1 || engine.withoutTranscripts || engine.withoutScenes {
+		t.Errorf("the GM's exchange in a guest's thread: err %v, calls %d, withoutTranscripts %v, withoutScenes %v",
+			err, engine.calls, engine.withoutTranscripts, engine.withoutScenes)
 	}
 }
 

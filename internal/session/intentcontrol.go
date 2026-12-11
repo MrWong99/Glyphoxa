@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,7 +90,21 @@ type IntentControl struct {
 	store IntentControlStore
 	log   *slog.Logger
 	cfg   IntentControlConfig
+	// scenes names a relayed Scene switch's result (ADR-0072); nil reports the
+	// Scene by id and off-scene ids only.
+	scenes SceneRoster
 }
+
+// SceneRoster is the read a relayed Scene switch names its result with: the
+// Scene and the Campaign's Agents. *storage.Store satisfies it.
+type SceneRoster interface {
+	SceneStore
+	ListAgents(ctx context.Context, campaignID uuid.UUID) ([]storage.Agent, error)
+}
+
+// SetScenes wires the read SetScene names its result with. Called once at
+// boot, before the control serves.
+func (c *IntentControl) SetScenes(s SceneRoster) { c.scenes = s }
 
 // NewIntentControl builds the web tier's split-mode session control over the
 // claim-plane store. A non-positive config duration takes its default.
@@ -431,6 +447,76 @@ func (c *IntentControl) SetStandIn(ctx context.Context, tenantID uuid.UUID, char
 	})
 }
 
+// SetScene relays a Scene switch to the hosting worker (ADR-0072): the row
+// carries the Scene id in AgentID (” ends the Scene) and comes back with the
+// off-scene ids. The worker holds the snapshot; this side names the result
+// from the Scene as stored now, which can differ from the snapshot only if the
+// Scene was edited in the same instant. A worker that predates the verb fails
+// it as an unknown control kind.
+func (c *IntentControl) SetScene(ctx context.Context, tenantID uuid.UUID, sceneID string) (SceneState, error) {
+	off, err := c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
+		Kind: storage.VoiceControlScene, AgentID: sceneID,
+	})
+	if err != nil {
+		return SceneState{}, err
+	}
+	if sceneID == "" {
+		return SceneState{}, nil
+	}
+	st := SceneState{Active: &ActiveScene{ID: sceneID, Members: []SceneMember{}}, OffAgentIDs: off}
+	if c.scenes == nil {
+		return st, nil
+	}
+	id, perr := uuid.Parse(sceneID)
+	live, lerr := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	if perr != nil || lerr != nil {
+		return st, nil
+	}
+	sc, err := c.scenes.GetScene(ctx, live.CampaignID, id)
+	if err != nil {
+		c.log.Warn("intent control: name the relayed scene", "scene", sceneID, "err", err)
+		return st, nil
+	}
+	st.Active.Name, st.Active.Note = sc.Name, sc.Note
+	offSet := make(map[string]struct{}, len(off))
+	for _, o := range off {
+		offSet[o] = struct{}{}
+	}
+	agents, err := c.scenes.ListAgents(ctx, live.CampaignID)
+	if err != nil {
+		// Without the roster the members cannot be named or filtered. Report
+		// them by id alone; a caller that prints names sees there are none.
+		c.log.Warn("intent control: name the relayed scene's members", "scene", sceneID, "err", err)
+		for _, a := range sc.AgentIDs {
+			if _, gone := offSet[a.String()]; !gone {
+				st.Active.Members = append(st.Active.Members, SceneMember{ID: a.String()})
+			}
+		}
+		return st, nil
+	}
+	// The same line-up LiveSession.loadScene snapshots: the Scene's members
+	// that are voiced Character NPCs, minus the ones the worker reports off.
+	names := make(map[uuid.UUID]string, len(agents))
+	for _, a := range voicedAgents(agents) {
+		names[a.ID] = a.Name
+	}
+	for _, a := range sc.AgentIDs {
+		name, voiced := names[a]
+		if _, gone := offSet[a.String()]; gone || !voiced {
+			continue
+		}
+		st.Active.Members = append(st.Active.Members, SceneMember{ID: a.String(), Name: name})
+	}
+	sort.SliceStable(st.Active.Members, func(i, j int) bool {
+		mi, mj := st.Active.Members[i], st.Active.Members[j]
+		if li, lj := strings.ToLower(mi.Name), strings.ToLower(mj.Name); li != lj {
+			return li < lj
+		}
+		return mi.ID < mj.ID
+	})
+	return st, nil
+}
+
 // relayControl runs one control through the claim plane: find the Tenant's LIVE
 // intent (anything else is ErrNoActiveSession — a control never targets a
 // pending/claimed row whose session does not exist yet), write the pending row,
@@ -529,6 +615,12 @@ func (c *IntentControl) ActiveVoiceChannelID(tenantID uuid.UUID) (string, bool) 
 // MutedAgentIDs stays Manager-only (#491/#503 known gap): the web panel's muted
 // set reads degrade to nil in a split deployment (out of #503's AC scope).
 func (c *IntentControl) MutedAgentIDs(uuid.UUID) []string { return nil }
+
+// Scene stays Manager-only like MutedAgentIDs (ADR-0072, the #503 known
+// gap): the split web tier holds no live state, so it reports no Scene and
+// says the layer is not known, which GetSession passes on as scene_known =
+// false. The switch itself relays ([IntentControl.SetScene]).
+func (c *IntentControl) Scene(uuid.UUID) (SceneState, bool) { return SceneState{}, false }
 
 // Spend is Manager-only (#491): the zero Status on the web tier of a split
 // deployment (the live meter rides the worker; the durable ledger is the truth).

@@ -161,6 +161,8 @@ type importResponse struct {
 	Maps    int `json:"maps"`
 	Pins    int `json:"pins"`
 	Boards  int `json:"boards"`
+	// The v5 section (ADR-0072).
+	Scenes int `json:"scenes"`
 	// The v3 section (#592): the Butler planning chat's threads and prose turns,
 	// counted for the same silent-omission reason as the v2 counters above.
 	PlanningThreads        int `json:"planning_threads"`
@@ -335,6 +337,7 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 		Maps:                   res.Maps,
 		Pins:                   res.Pins,
 		Boards:                 res.Boards,
+		Scenes:                 res.Scenes,
 		PlanningThreads:        res.PlanningThreads,
 		PlanningMessages:       res.PlanningMessages,
 		Appearances:            res.Appearances,

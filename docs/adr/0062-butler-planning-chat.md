@@ -252,3 +252,7 @@ chat UX pass; no wire change.
   persists when the model spoke in a tool-calling round ("Let me check."),
   because the completed reply is the final round's text. A stopped partial is
   what the GM saw, rounds included.
+
+## Amendment: the belt prepares Scenes (2026-12-11, ADR-0072)
+
+Two tools join the chat belt ([ADR-0072](0072-scenes.md)): `list_scenes` reads the Campaign's Scenes and its NPC cast, and `prepare_scene` creates a Scene or replaces the one of the same name. Migration 00068 grants both on the chat surface to every Butler, existing and new. `prepare_scene` writes directly, not through a review queue, so the RPC layer leaves both tools out of every Campaign Guest's exchange (`planchat.WithoutScenes`), whatever rights the guest holds.

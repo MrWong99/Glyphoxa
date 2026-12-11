@@ -96,6 +96,7 @@ const WHAT: Record<ActionId, MessageKey> = {
   say: "actions.whatSay",
   direct: "actions.whatDirect",
   where: "actions.whatWhere",
+  scene: "actions.whatScene",
   standin: "actions.whatStandin",
   use: "actions.whatUse",
   start: "actions.whatStart",
@@ -171,6 +172,7 @@ export function errorOutcome(
   if (isNotFound(err)) {
     if (TARGETED.has(action)) return refused(t("actions.errTargetGone", { name }));
     if (action === "where") return refused(t("actions.errPlaceGone"));
+    if (action === "scene") return refused(t("actions.errSceneGone"));
   }
   return refused(t("actions.couldnt", { what: t(WHAT[action]), message: apiErrorMessage(err, t) }));
 }

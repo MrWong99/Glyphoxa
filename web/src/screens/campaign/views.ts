@@ -14,6 +14,7 @@
 export const CAMPAIGN_VIEWS = [
   "overview",
   "cast",
+  "scenes",
   "knowledge",
   "maps",
   "players",

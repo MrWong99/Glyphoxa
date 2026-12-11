@@ -51,6 +51,10 @@ func tableActionProbes(client managementv1connect.SessionServiceClient) map[stri
 			_, err := client.SetPartyMarker(ctx, connect.NewRequest(&managementv1.SetPartyMarkerRequest{PinId: uuid.NewString()}))
 			return code(err)
 		},
+		"SetScene": func(ctx context.Context) (connect.Code, error) {
+			_, err := client.SetScene(ctx, connect.NewRequest(&managementv1.SetSceneRequest{SceneId: "the pub"}))
+			return code(err)
+		},
 		"SpeakRecap": func(ctx context.Context) (connect.Code, error) {
 			_, err := client.SpeakRecap(ctx, connect.NewRequest(&managementv1.SpeakRecapRequest{Text: " "}))
 			return code(err)
@@ -68,6 +72,7 @@ var wantTableActionCodes = map[string]connect.Code{
 	"Say":            connect.CodeInvalidArgument,
 	"Direct":         connect.CodeInvalidArgument,
 	"SetPartyMarker": connect.CodeInvalidArgument,
+	"SetScene":       connect.CodeNotFound,
 	"SpeakRecap":     connect.CodeInvalidArgument,
 	"PostRecap":      connect.CodeInvalidArgument,
 }

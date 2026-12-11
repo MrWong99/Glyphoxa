@@ -35,6 +35,11 @@ type fakeStore struct {
 	messages []storage.PlanningMessage
 	usage    []storage.UsageRow
 
+	// The Scene tools (ADR-0072): the Campaign's Agents and Scenes.
+	agents   []storage.Agent
+	scenes   []storage.Scene
+	sceneErr error // fails CreateScene / UpdateScene
+
 	appendErr error
 	// replyErr fails assistant-row writes only (the user turn still lands).
 	replyErr error

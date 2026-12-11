@@ -1454,7 +1454,12 @@ func memoryBlock(mem Memory) string {
 // putting location in the prompt at all is that it is ONE short clause; without a
 // bound it would become another uncapped block competing with the fact budget,
 // which is the thing #539 exists to avoid.
-const MaxLocationChars = 160
+//
+// The slot also carries the scene clause of the live Scene ahead of the Party
+// Marker clause (ADR-0072): the scene name, the GM's note (at most 600 runes),
+// and a bounded list of the NPCs present. The bound fits the largest Scene the
+// Field Caps allow plus a 160-rune marker clause, so neither is ever cut here.
+const MaxLocationChars = 1500
 
 // locationBlock renders the party-location slot of the volatile tail (#540,
 // ADR-0059 note). It is ONE clause — "You are in the Rusty Anchor, in Saltmarsh's

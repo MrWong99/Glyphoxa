@@ -24,6 +24,7 @@ import * as home from "./messages/home";
 import * as knowledge from "./messages/knowledge";
 import * as maps from "./messages/maps";
 import * as palette from "./messages/palette";
+import * as scenes from "./messages/scenes";
 import * as session from "./messages/session";
 import * as shell from "./messages/shell";
 
@@ -51,6 +52,7 @@ export const en = {
   ...auth.en,
   ...access.en,
   ...actions.en,
+  ...scenes.en,
 } as const;
 
 export type MessageKey = keyof typeof en;

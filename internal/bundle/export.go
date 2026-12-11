@@ -175,6 +175,10 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 	if err != nil {
 		return nil, err
 	}
+	bScenes, err := exportScenes(ctx, st, campaignID)
+	if err != nil {
+		return nil, err
+	}
 
 	var history *History
 	if opts.IncludeHistory {
@@ -198,6 +202,7 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 			Maps:            bMaps,
 			Boards:          bBoards,
 			PlanningThreads: bThreads,
+			Scenes:          bScenes,
 			History:         history,
 		},
 	}, nil
@@ -441,6 +446,27 @@ func exportPlanningThreads(ctx context.Context, st ExportStore, campaignID uuid.
 			bt.Messages = append(bt.Messages, PlanningMessage{Role: m.Role, Content: m.Content})
 		}
 		out = append(out, bt)
+	}
+	return out, nil
+}
+
+// exportScenes serializes the GM's prepared Scenes (ADR-0072). The members
+// are Agent ids, which are the bundle's Agent refs.
+func exportScenes(ctx context.Context, st ExportStore, campaignID uuid.UUID) ([]Scene, error) {
+	scenes, err := st.ListScenes(ctx, campaignID)
+	if err != nil {
+		return nil, fmt.Errorf("bundle: export: list scenes: %w", err)
+	}
+	if len(scenes) == 0 {
+		return nil, nil
+	}
+	out := make([]Scene, 0, len(scenes))
+	for _, s := range scenes {
+		bs := Scene{Name: s.Name, Note: s.Note}
+		for _, id := range s.AgentIDs {
+			bs.AgentIDs = append(bs.AgentIDs, id.String())
+		}
+		out = append(out, bs)
 	}
 	return out, nil
 }
