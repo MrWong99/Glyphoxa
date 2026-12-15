@@ -143,7 +143,7 @@ export const en = {
   "access.joinRightsTitle": "As a guest of this campaign you can:",
   "access.joinNoRights": "Nothing in it is shared with guests yet — the GM can add that later.",
   "access.joinSignInNote": "You sign in with Discord — use the account you play on.",
-  "access.joinAupRequired": "Please accept the Nutzungsbedingungen below before joining.",
+  "access.joinAupRequired": "Please accept the Terms of Use below before joining.",
   "access.joinErrorInvalid":
     "That didn't work: the link no longer works, or it is for a different Discord account.",
   "access.joinDeadTitle": "This invitation link no longer works",

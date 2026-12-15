@@ -131,7 +131,7 @@ describe("router-level error page", () => {
 describe("code-split routes", () => {
   it("loads a legal page on demand", async () => {
     renderApp("/privacy");
-    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/datenschutz/i);
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Privacy Policy");
   });
 });
 

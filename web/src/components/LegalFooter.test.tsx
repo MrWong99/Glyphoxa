@@ -9,11 +9,11 @@ import { LegalFooter } from "./LegalFooter";
 // and inside the app shell alike.
 
 describe("LegalFooter", () => {
-  it("links Impressum, Datenschutz and Nutzungsbedingungen", () => {
+  it("links the three legal documents, named in the display language", () => {
     render(<LegalFooter />);
     expect(screen.getByRole("link", { name: "Impressum" })).toHaveAttribute("href", "/imprint");
-    expect(screen.getByRole("link", { name: "Datenschutz" })).toHaveAttribute("href", "/privacy");
-    expect(screen.getByRole("link", { name: "Nutzungsbedingungen" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
+    expect(screen.getByRole("link", { name: "Terms of Use" })).toHaveAttribute(
       "href",
       "/terms",
     );
@@ -21,8 +21,6 @@ describe("LegalFooter", () => {
 
   it("is a labelled landmark so it is reachable by assistive tech", () => {
     render(<LegalFooter />);
-    // The landmark label is localized (English under test); the link texts stay
-    // the German legal proper nouns in every display language.
     expect(screen.getByRole("navigation", { name: "Legal" })).toBeInTheDocument();
   });
 

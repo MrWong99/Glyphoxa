@@ -48,6 +48,14 @@ type OperatorIdentity = {
   /** Where the servers physically run — the residency claim must be true. */
   hostingLocation: string;
   /**
+   * Optional: the English wording of the three fields that are German prose
+   * rather than names, for the English documents. Leave one empty to show the
+   * German value there too.
+   */
+  countryEn: string;
+  hostingLocationEn: string;
+  lastUpdatedEn: string;
+  /**
    * Optional: the reverse proxy / CDN the web tier is reached THROUGH, named as
    * a data recipient in the Datenschutzerklärung (e.g. "Cloudflare").
    *
@@ -90,11 +98,28 @@ export const OPERATOR: OperatorIdentity = {
   supervisoryAuthority:
     "Landesbeauftragte für Datenschutz und Informationsfreiheit Nordrhein-Westfalen (LDI NRW), Kavalleriestraße 2–4, 40213 Düsseldorf",
   hostingLocation: "Deutschland (eigener Server)",
+  countryEn: "Germany",
+  hostingLocationEn: "Germany (own server)",
+  lastUpdatedEn: "15 December 2026",
   // This deployment is reached through a Cloudflare Tunnel (no inbound ports),
   // so Cloudflare terminates TLS for every web request and is a recipient.
   edgeProvider: "Cloudflare",
-  lastUpdated: "10. Dezember 2026",
+  lastUpdated: "15. Dezember 2026",
 };
+
+/**
+ * operatorIn returns the identity worded for a document language: the German
+ * values, with the English wording in place of the prose fields that have one.
+ */
+export function operatorIn(lang: "en" | "de", o: OperatorIdentity = OPERATOR): OperatorIdentity {
+  if (lang === "de") return o;
+  return {
+    ...o,
+    country: o.countryEn || o.country,
+    hostingLocation: o.hostingLocationEn || o.hostingLocation,
+    lastUpdated: o.lastUpdatedEn || o.lastUpdated,
+  };
+}
 
 /** isPlaceholder reports whether a field is still an unfilled template value. */
 export function isPlaceholder(value: string): boolean {
@@ -104,7 +129,8 @@ export function isPlaceholder(value: string): boolean {
 /**
  * operatorTodos lists the fields an operator still has to fill. Empty means the
  * identity is complete; the legal pages render a banner while it is not.
- * Optional fields (phone, VAT id, DPO, editorial responsibility, edge provider)
+ * Optional fields (phone, VAT id, DPO, editorial responsibility, edge provider,
+ * the English wordings)
  * are excluded — an empty optional field is a decision, not an omission. An
  * empty `edgeProvider` in particular is the CORRECT value for a deployment
  * reached directly, not an unfinished one.

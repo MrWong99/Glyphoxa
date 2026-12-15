@@ -3,10 +3,10 @@ import { Dices } from "lucide-react";
 
 import { LegalFooter } from "@/components/LegalFooter";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
-import { useI18n } from "@/i18n";
+import { useI18n, type MessageKey } from "@/i18n";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useScrollToHash } from "@/lib/useScrollToHash";
-import { OPERATOR, isPlaceholder, operatorTodos } from "./operator";
+import { OPERATOR, isPlaceholder, operatorIn, operatorTodos } from "./operator";
 
 import "./legal.css";
 
@@ -21,21 +21,19 @@ import "./legal.css";
 //
 // Around the document: the brand (back to the start page), the display
 // language, the three documents cross-linked with the open one marked, a
-// one-line notice that the German text is authoritative (when the display
-// language is not German), and an "Inhalt" list of the document's sections.
-// The sections carry stable ids derived from their headings, so a link into a
+// one-line notice that the German text is authoritative (when the page shows
+// the English translation), and a list of the document's sections.
+// The sections carry stable ids derived from their German headings, so a link into a
 // document (#speicherdauer) survives renumbering, and a page opened from such
 // a link opens at that section (useScrollToHash).
 
 /** The three documents, in the order the footer names them. */
 export type LegalDoc = "imprint" | "privacy" | "terms";
 
-// The documents' German proper names stay verbatim in every display language
-// (#518), so this list holds names, not message keys.
-const DOCS: { doc: LegalDoc; href: string; name: string }[] = [
-  { doc: "imprint", href: "/imprint", name: "Impressum" },
-  { doc: "privacy", href: "/privacy", name: "Datenschutzerklärung" },
-  { doc: "terms", href: "/terms", name: "Nutzungsbedingungen" },
+const DOCS: { doc: LegalDoc; href: string; name: MessageKey }[] = [
+  { doc: "imprint", href: "/imprint", name: "components.legalImprint" },
+  { doc: "privacy", href: "/privacy", name: "components.legalPrivacyPolicy" },
+  { doc: "terms", href: "/terms", name: "components.legalTerms" },
 ];
 
 export function LegalPage({
@@ -49,10 +47,9 @@ export function LegalPage({
   lede?: string;
   children: ReactNode;
 }) {
-  // Only the page CHROME localizes; the documents themselves (title, lede,
-  // body, the "Inhalt" list, and the operator TODO banner below) are authored
-  // German legal text and stay verbatim regardless of the display language —
-  // and are marked lang="de", so a screen reader reads them in German.
+  // The document arrives in the display language (each page picks its German
+  // original or its English translation), so everything here follows `lang` —
+  // except the operator TODO banner, which is German like the fields it names.
   const { t, lang } = useI18n();
   const todos = operatorTodos();
   useDocumentTitle(title);
@@ -75,19 +72,19 @@ export function LegalPage({
 
         <nav className="gx-legal__docs" aria-label={t("auth.legalDocsNav")}>
           {DOCS.map((d) => (
-            <a key={d.doc} href={d.href} lang="de" aria-current={d.doc === doc ? "page" : undefined}>
-              {d.name}
+            <a key={d.doc} href={d.href} aria-current={d.doc === doc ? "page" : undefined}>
+              {t(d.name)}
             </a>
           ))}
         </nav>
 
         {lang !== "de" && <p className="gx-legal__notice">{t("auth.legalGermanNotice")}</p>}
 
-        <h1 className="gx-legal__title" lang="de">
+        <h1 className="gx-legal__title" lang={lang}>
           {title}
         </h1>
         {lede && (
-          <p className="gx-legal__lede" lang="de">
+          <p className="gx-legal__lede" lang={lang}>
             {lede}
           </p>
         )}
@@ -103,13 +100,13 @@ export function LegalPage({
         )}
 
         <p className="gx-legal__updated">
-          {t("auth.legalUpdatedLabel")} <OperatorValue value={OPERATOR.lastUpdated} />
+          {t("auth.legalUpdatedLabel")} <OperatorValue value={operatorIn(lang, OPERATOR).lastUpdated} />
         </p>
 
         {sections.length > 1 && (
-          <nav className="gx-legal__toc" aria-labelledby={tocId} lang="de">
+          <nav className="gx-legal__toc" aria-labelledby={tocId} lang={lang}>
             <p className="gx-legal__toc-title" id={tocId}>
-              Inhalt
+              {t("auth.legalContents")}
             </p>
             <ol>
               {sections.map((s) => (
@@ -121,7 +118,7 @@ export function LegalPage({
           </nav>
         )}
 
-        <div className="gx-legal__body" lang="de">
+        <div className="gx-legal__body" lang={lang}>
           {children}
         </div>
 
@@ -177,7 +174,7 @@ export function Section({ heading, id, children }: { heading: string; id?: strin
 // collectSections finds the document's Sections among the page's children —
 // directly, or inside fragments and conditionals (the Impressum shows some only
 // when the operator filled the field) — in document order. That is how the
-// "Inhalt" list is in the very first render, not patched in after mount.
+// contents list is in the very first render, not patched in after mount.
 function collectSections(children: ReactNode): { id: string; heading: string }[] {
   const found: { id: string; heading: string }[] = [];
   const walk = (nodes: ReactNode) => {

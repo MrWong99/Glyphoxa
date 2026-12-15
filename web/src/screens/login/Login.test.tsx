@@ -162,7 +162,7 @@ describe("Login", () => {
     // here with ?error=aup_required — the screen says why instead of silently
     // showing the same form again.
     await renderLogin(<Login aupRequired />, backend({ mode: AdmissionMode.OPEN }));
-    expect(screen.getByRole("alert")).toHaveTextContent(/accept the Nutzungsbedingungen/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/accept the Terms of Use/i);
   });
 
   it("links the terms and the privacy policy from the acknowledgment", async () => {
@@ -174,11 +174,11 @@ describe("Login", () => {
     const label = screen.getByRole("checkbox").closest("label");
     expect(label).not.toBeNull();
     const consent = within(label as HTMLElement);
-    expect(consent.getByRole("link", { name: "Nutzungsbedingungen" })).toHaveAttribute(
+    expect(consent.getByRole("link", { name: "Terms of Use" })).toHaveAttribute(
       "href",
       "/terms",
     );
-    expect(consent.getByRole("link", { name: "Datenschutzerklärung" })).toHaveAttribute(
+    expect(consent.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute(
       "href",
       "/privacy",
     );
@@ -195,7 +195,7 @@ describe("Login", () => {
   it("shows the legal footer to a visitor with no session", async () => {
     await renderLogin(<Login />);
     expect(screen.getByRole("link", { name: "Impressum" })).toHaveAttribute("href", "/imprint");
-    expect(screen.getByRole("link", { name: "Datenschutz" })).toHaveAttribute("href", "/privacy");
+    expect(screen.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
   });
 
   it("falls back to the allowlist framing when the admission probe errors", async () => {

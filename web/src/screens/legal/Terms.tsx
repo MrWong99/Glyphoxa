@@ -1,12 +1,21 @@
+import { useI18n } from "@/i18n";
+
 import { LegalPage, OperatorValue, Section } from "./LegalPage";
 import { OPERATOR } from "./operator";
+import { TermsEn } from "./TermsEn";
 
 // Nutzungsbedingungen / Acceptable Use Policy (#518). The document the open-mode
 // signup asks new users to acknowledge before they start the Discord OAuth flow.
 // Short by design: a beta-scale AUP that says what the service is, what it is
 // not, and what gets an account suspended.
 
+/** The document in the display language; the German text is authoritative. */
 export function Terms() {
+  const { lang } = useI18n();
+  return lang === "de" ? <TermsDe /> : <TermsEn />;
+}
+
+function TermsDe() {
   return (
     <LegalPage
       doc="terms"
