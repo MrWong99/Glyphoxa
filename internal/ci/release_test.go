@@ -3,6 +3,7 @@ package ci
 import (
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -46,7 +47,7 @@ func TestReleaseImageGatesBeforePush(t *testing.T) {
 			pushes++
 			var ciGreen, smoked bool
 			for _, prev := range job.Steps[:i] {
-				if strings.Contains(prev.Run, "workflows/ci.yml/runs") && strings.Contains(prev.Run, "status=success") {
+				if isCIGreenGate(prev.Run) {
 					ciGreen = true
 				}
 				if strings.Contains(prev.Run, "scripts/container-smoke.sh") {
@@ -63,6 +64,80 @@ func TestReleaseImageGatesBeforePush(t *testing.T) {
 	}
 	if pushes == 0 {
 		t.Fatal("release-image.yml has no pushing docker/build-push-action step — test is looking at the wrong file?")
+	}
+}
+
+// isCIGreenGate recognizes the step that looks up the tagged commit's ci.yml
+// runs. What the step decides is TestReleaseImageCIGate's business.
+func isCIGreenGate(run string) bool {
+	return strings.Contains(run, "workflows/ci.yml/runs") && strings.Contains(run, "head_sha=${SHA}")
+}
+
+// TestReleaseImageCIGate runs the gate's own script with a stub `gh` that
+// answers with the given ci.yml runs, one "id status conclusion" per line (what
+// the script's --jq prints): only a completed, successful run lets a release
+// through.
+//
+// It also refuses the API's `status=success` filter. v0.25.1's release was
+// blocked because that filter did not list a finished green run for over ten
+// minutes; the unfiltered lookup had it all along.
+func TestReleaseImageCIGate(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "release-image.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf workflow
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	var script string
+	for _, job := range wf.Jobs {
+		for _, s := range job.Steps {
+			if isCIGreenGate(s.Run) {
+				script = s.Run
+			}
+		}
+	}
+	if script == "" {
+		t.Fatal("release-image.yml has no ci.yml gate step")
+	}
+	if strings.Contains(script, "status=success") {
+		t.Error("the gate asks the API for status=success; read each run's conclusion instead, that filter can lag")
+	}
+
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+	stubDir := t.TempDir()
+	stub := "#!/bin/sh\n[ -n \"$STUB_FAIL\" ] && exit 1\nprintf '%s' \"$STUB_RUNS\"\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "gh"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, runs, apiFails string
+		wantPass             bool
+	}{
+		{name: "green run", runs: "1 completed success", wantPass: true},
+		{name: "green after a failed run", runs: "2 completed failure\n1 completed success", wantPass: true},
+		{name: "failed run", runs: "1 completed failure"},
+		{name: "cancelled run", runs: "1 completed cancelled"},
+		{name: "still running", runs: "1 in_progress null"},
+		{name: "no run", runs: ""},
+		{name: "API error", runs: "1 completed success", apiFails: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(bash, "-e", "-c", script)
+			cmd.Env = append(os.Environ(),
+				"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GITHUB_REPOSITORY=o/r", "GITHUB_REF_NAME=v9.9.9", "SHA=abc",
+				"STUB_RUNS="+tc.runs, "STUB_FAIL="+tc.apiFails)
+			out, err := cmd.CombinedOutput()
+			if passed := err == nil; passed != tc.wantPass {
+				t.Errorf("gate passed = %v, want %v\n%s", passed, tc.wantPass, out)
+			}
+		})
 	}
 }
 
