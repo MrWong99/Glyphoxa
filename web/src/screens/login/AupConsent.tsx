@@ -24,14 +24,13 @@ export function AupConsent({
   return (
     <label className="gx-login__consent" htmlFor={id}>
       <input id={id} type="checkbox" checked={accepted} onChange={(e) => onChange(e.target.checked)} />
-      {/* The sentence is split around the two document links; the documents'
-          German proper names stay verbatim in both display languages — they
-          are the titles of the authored pages (#518). */}
+      {/* The sentence is split around the two document links, which carry the
+          titles of the pages they open (#518). */}
       <span>
         {t("auth.consentPre")}
-        <a href="/terms">Nutzungsbedingungen</a>
+        <a href="/terms">{t("components.legalTerms")}</a>
         {t("auth.consentMid")}
-        <a href="/privacy">Datenschutzerklärung</a>
+        <a href="/privacy">{t("components.legalPrivacyPolicy")}</a>
         {t("auth.consentPost")}
       </span>
     </label>

@@ -48,13 +48,12 @@ function roleLabel(role: string, t: TFunc): string {
   return key ? t(key) : role;
 }
 
-// The legal documents' German proper nouns stay verbatim in every display
-// language, as in the footer (#518).
-const LEGAL_LINKS = [
-  { href: "/imprint", label: "Impressum" },
-  { href: "/privacy", label: "Datenschutz" },
-  { href: "/terms", label: "Nutzungsbedingungen" },
-] as const;
+// The legal documents, named as in the footer (#518).
+const LEGAL_LINKS: { href: string; label: MessageKey }[] = [
+  { href: "/imprint", label: "components.legalImprint" },
+  { href: "/privacy", label: "components.legalPrivacy" },
+  { href: "/terms", label: "components.legalTerms" },
+];
 
 export function SidebarUser({ user }: { user: User }) {
   const { t, lang, setLang } = useI18n();
@@ -137,9 +136,9 @@ export function SidebarUser({ user }: { user: User }) {
           // new tab keeps whatever the GM was doing — a live session's screen
           // above all — where it is.
           <RMenu.Item key={link.href} asChild>
-            <a className="gx-menu__item" href={link.href} target="_blank" rel="noreferrer" lang="de">
+            <a className="gx-menu__item" href={link.href} target="_blank" rel="noreferrer">
               <span className="gx-menu__icon" aria-hidden="true" />
-              <span className="gx-menu__text">{link.label}</span>
+              <span className="gx-menu__text">{t(link.label)}</span>
               <span className="gx-menu__hint">
                 <ExternalLink size={13} aria-hidden="true" />
                 <span className="gx-visually-hidden">{t("shell.opensInNewTab")}</span>

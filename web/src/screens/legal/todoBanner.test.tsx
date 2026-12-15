@@ -1,9 +1,10 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { RouterProvider, createRouter, createMemoryHistory } from "@tanstack/react-router";
 import { createRouterTransport } from "@connectrpc/connect";
 
 import { Providers } from "@/app/Providers";
+import { loadCatalog } from "@/i18n";
 import { makeQueryClient } from "@/lib/queryClient";
 import { routeTree } from "@/app/router";
 
@@ -26,6 +27,12 @@ vi.mock("./operator", async (importOriginal) => {
     operatorTodos: (o = unfilled) => actual.operatorTodos(o),
   };
 });
+
+// This suite is about the German documents, so it runs in German. The English
+// translations have translations.test.tsx.
+beforeAll(() => loadCatalog("de"));
+beforeEach(() => localStorage.setItem("gx-lang", "de"));
+afterEach(() => localStorage.clear());
 
 function renderAt(path: string) {
   const router = createRouter({

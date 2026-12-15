@@ -333,11 +333,10 @@ export function Landing({ open = false }: { open?: boolean }) {
               </span>
               <div>
                 <h2 id="privacy-heading">{t("auth.privacyHeading")}</h2>
-                {/* Split around the link: the Datenschutzerklärung's German
-                    proper name stays verbatim in both display languages (#518). */}
+                {/* Split around the link to the privacy policy (#518). */}
                 <p>
                   {t("auth.transcribedNotePre")}
-                  <a href="/privacy">Datenschutzerklärung</a>
+                  <a href="/privacy">{t("components.legalPrivacyPolicy")}</a>
                   {t("auth.transcribedNotePost")}
                 </p>
               </div>

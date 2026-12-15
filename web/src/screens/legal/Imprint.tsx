@@ -1,11 +1,20 @@
+import { useI18n } from "@/i18n";
+
 import { LegalPage, OperatorValue, Section } from "./LegalPage";
 import { OPERATOR } from "./operator";
+import { ImprintEn } from "./ImprintEn";
 
 // Impressum (#518) — §5 DDG (ex-§5 TMG) and, where editorial content exists,
 // §18 Abs. 2 MStV. Every substantive value comes from operator.ts, which the
 // OPERATOR fills in; nothing here is invented by the project.
 
+/** The document in the display language; the German text is authoritative. */
 export function Imprint() {
+  const { lang } = useI18n();
+  return lang === "de" ? <ImprintDe /> : <ImprintEn />;
+}
+
+function ImprintDe() {
   return (
     <LegalPage doc="imprint" title="Impressum" lede="Angaben gemäß § 5 DDG">
       <Section heading="Diensteanbieter">

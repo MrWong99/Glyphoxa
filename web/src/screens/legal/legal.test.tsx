@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, beforeAll, beforeEach } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { RouterProvider, createRouter, createMemoryHistory } from "@tanstack/react-router";
 import { createRouterTransport } from "@connectrpc/connect";
 
 import { Providers } from "@/app/Providers";
+import { loadCatalog } from "@/i18n";
 import { makeQueryClient } from "@/lib/queryClient";
 import { routeTree } from "@/app/router";
 import { OPERATOR } from "./operator";
@@ -38,9 +39,11 @@ function renderAt(path: string) {
   return router;
 }
 
-afterEach(() => {
-  localStorage.clear();
-});
+// This suite is about the German documents, so it runs in German. The English
+// translations have translations.test.tsx.
+beforeAll(() => loadCatalog("de"));
+beforeEach(() => localStorage.setItem("gx-lang", "de"));
+afterEach(() => localStorage.clear());
 
 describe("legal routes", () => {
   it("serves the Impressum unauthenticated at /imprint", async () => {
@@ -136,7 +139,7 @@ describe("legal routes", () => {
   it("links the other documents from every legal page", async () => {
     renderAt("/terms");
     await screen.findByRole("heading", { name: "Nutzungsbedingungen", level: 1 });
-    const footer = screen.getByRole("navigation", { name: "Legal" });
+    const footer = screen.getByRole("navigation", { name: "Rechtliches" });
     expect(within(footer).getByRole("link", { name: "Impressum" })).toHaveAttribute("href", "/imprint");
     expect(within(footer).getByRole("link", { name: "Datenschutz" })).toHaveAttribute("href", "/privacy");
   });
@@ -160,13 +163,13 @@ describe("legal page chrome", () => {
     await screen.findByRole("heading", { name: "Datenschutzerklärung", level: 1 });
     // The start page (the landing), not /login: a visitor reading the
     // Datenschutzerklärung before deciding has not signed in to anything.
-    expect(screen.getByRole("link", { name: "Glyphoxa — start page" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Glyphoxa — Startseite" })).toHaveAttribute("href", "/");
   });
 
   it("cross-links the three documents at the top, marking the one that is open", async () => {
     renderAt("/datenschutz");
     await screen.findByRole("heading", { name: "Datenschutzerklärung", level: 1 });
-    const docs = screen.getByRole("navigation", { name: "Legal documents" });
+    const docs = screen.getByRole("navigation", { name: "Rechtliche Dokumente" });
     const links = within(docs).getAllByRole("link");
     expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
       ["Impressum", "/imprint"],
@@ -254,26 +257,16 @@ describe("legal page chrome", () => {
     expect(within(toc).getAllByRole("link")).toHaveLength(screen.getAllByRole("heading", { level: 2 }).length);
   });
 
-  it("says once, in the display language, that the German text is the one that counts", async () => {
+  it("marks the document as German and says nothing about a translation", async () => {
     renderAt("/terms");
-    await screen.findByRole("heading", { name: "Nutzungsbedingungen", level: 1 });
-    expect(screen.getByText(/German text is the authoritative version/)).toBeInTheDocument();
-    // The document itself is marked as German for a screen reader's voice.
-    expect(screen.getByRole("heading", { level: 1 })).toHaveAttribute("lang", "de");
-  });
-
-  it("does not repeat it to a visitor who reads German anyway", async () => {
-    localStorage.setItem("gx-lang", "de");
-    renderAt("/terms");
-    await screen.findByRole("heading", { name: "Nutzungsbedingungen", level: 1 });
-    expect(screen.queryByText(/authoritative/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/maßgeblich/)).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1 })).toHaveAttribute("lang", "de");
+    expect(screen.queryByText(/maßgeblich/i)).not.toBeInTheDocument();
   });
 
   it("carries the language picker, so the chrome can be read before any session", async () => {
     renderAt("/imprint");
     await screen.findByRole("heading", { name: "Impressum", level: 1 });
-    expect(screen.getByRole("combobox", { name: "Display language" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Anzeigesprache" })).toBeInTheDocument();
   });
 
   it("names the tab after the document, so /, /login and /privacy are three different tabs", async () => {

@@ -115,11 +115,11 @@ describe("SidebarUser account menu", () => {
       ["English", "true"],
       ["Deutsch", "false"],
     ]);
-    // The three legal documents, by their own names, as real links.
+    // The three legal documents, named as in the footer, as real links.
     for (const [name, href] of [
       [/^Impressum/, "/imprint"],
-      [/^Datenschutz/, "/privacy"],
-      [/^Nutzungsbedingungen/, "/terms"],
+      [/^Privacy Policy/, "/privacy"],
+      [/^Terms of Use/, "/terms"],
     ] as const) {
       const link = within(menu).getByRole("menuitem", { name });
       expect(link).toHaveAttribute("href", href);

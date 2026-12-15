@@ -27,13 +27,10 @@ export function LegalFooter({
   const { t } = useI18n();
   return (
     <Root className={className ? `gx-legalfooter ${className}` : "gx-legalfooter"}>
-      {/* Only the landmark label is localized. The link texts are the German
-          legal documents' proper nouns (Impressum / Datenschutz /
-          Nutzungsbedingungen) and stay verbatim in every display language. */}
       <nav aria-label={t("components.legalNavLabel")}>
-        <a href="/imprint">Impressum</a>
-        <a href="/privacy">Datenschutz</a>
-        <a href="/terms">Nutzungsbedingungen</a>
+        <a href="/imprint">{t("components.legalImprint")}</a>
+        <a href="/privacy">{t("components.legalPrivacy")}</a>
+        <a href="/terms">{t("components.legalTerms")}</a>
       </nav>
     </Root>
   );

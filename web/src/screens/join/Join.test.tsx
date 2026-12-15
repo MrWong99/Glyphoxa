@@ -104,9 +104,9 @@ describe("Join: an access invitation", () => {
     renderJoin(ACCESS);
     await screen.findByRole("heading", { name: /invited you to Glyphoxa/ });
     const label = screen.getByRole("checkbox").closest("label") as HTMLElement;
-    expect(label).toHaveTextContent("I agree to the Nutzungsbedingungen and have read the Datenschutzerklärung.");
-    expect(within(label).getByRole("link", { name: "Nutzungsbedingungen" })).toHaveAttribute("href", "/terms");
-    expect(within(label).getByRole("link", { name: "Datenschutzerklärung" })).toHaveAttribute("href", "/privacy");
+    expect(label).toHaveTextContent("I agree to the Terms of Use and have read the Privacy Policy.");
+    expect(within(label).getByRole("link", { name: "Terms of Use" })).toHaveAttribute("href", "/terms");
+    expect(within(label).getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
   });
 
   it("does not invent an inviter the server did not name", async () => {
@@ -211,7 +211,7 @@ describe("Join: bounced back by the server", () => {
   it("?error=aup_required says the acknowledgment is needed", async () => {
     renderJoin(ACCESS, { aupRequired: true });
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Please accept the Nutzungsbedingungen below before joining.",
+      "Please accept the Terms of Use below before joining.",
     );
     expect(screen.getByRole("checkbox")).not.toBeChecked();
   });

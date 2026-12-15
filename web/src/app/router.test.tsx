@@ -244,7 +244,7 @@ describe("joinRoute /join/$token contract", () => {
 
   it("surfaces ?error=aup_required", async () => {
     renderAt("/join/tok-moonlit-harbor?error=aup_required");
-    expect(await screen.findByRole("alert")).toHaveTextContent(/accept the Nutzungsbedingungen below before joining/);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/accept the Terms of Use below before joining/);
   });
 
   it("renders the dead-link page for a token that no longer works", async () => {

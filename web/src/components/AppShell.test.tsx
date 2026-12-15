@@ -587,8 +587,8 @@ describe("AppShell chrome around the screen", () => {
     ]);
     const legal = within(content).getByRole("navigation", { name: "Legal" });
     expect(within(legal).getByRole("link", { name: "Impressum" })).toHaveAttribute("href", "/imprint");
-    expect(within(legal).getByRole("link", { name: "Datenschutz" })).toHaveAttribute("href", "/privacy");
-    expect(within(legal).getByRole("link", { name: "Nutzungsbedingungen" })).toHaveAttribute("href", "/terms");
+    expect(within(legal).getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
+    expect(within(legal).getByRole("link", { name: "Terms of Use" })).toHaveAttribute("href", "/terms");
   });
 
   it("shows toasts bottom-right on a desktop", async () => {

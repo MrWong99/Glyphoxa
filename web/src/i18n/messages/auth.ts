@@ -1,10 +1,8 @@
 // Auth / landing / onboarding fragment. `en` is the key source of truth; `de`
 // must cover every key (compile-checked via Record<keyof typeof en, string>).
 //
-// Deliberately NOT keyed here: the proper names of the authored German legal
-// documents (Nutzungsbedingungen, Datenschutzerklärung, Impressum) — they are
-// the titles of the documents themselves (#518) and stay verbatim in both
-// display languages, so the consent line and footer link to them by name.
+// The names of the legal documents are in components.ts (components.legal*);
+// the documents themselves are screens/legal, one file per language (#518).
 
 export const en = {
   // ---- Login screen (ADR-0016 / ADR-0055 / #518) ----
@@ -20,7 +18,7 @@ export const en = {
   // adds the way in, and still says nothing about WHY this account was refused.
   "auth.notAuthorizedInviteOnly":
     "This Discord account isn't authorized here. This instance is invite-only — ask its admin for an invitation link.",
-  "auth.aupRequired": "Please accept the Nutzungsbedingungen below before signing in.",
+  "auth.aupRequired": "Please accept the Terms of Use below before signing in.",
   // The Signup Throttle refused a new Tenant (ADR-0069). Nothing was created;
   // a returning account is never refused, so this only reaches newcomers.
   "auth.signupsPaused": "New signups are paused for today. Please try again later.",
@@ -198,14 +196,14 @@ export const en = {
   "auth.placeholderLede": "This page doesn't exist — the link may be outdated or mistyped.",
   "auth.placeholderBackToSetup": "Go to Setup",
 
-  // ---- Legal page chrome (#518) — the documents themselves stay verbatim ----
+  // ---- Legal page chrome (#518) — the documents live in screens/legal ----
   "auth.legalUpdatedLabel": "Last updated:",
   "auth.legalHome": "Glyphoxa — start page",
   "auth.legalDocsNav": "Legal documents",
-  // Shown when the display language is not German: the documents are authored
-  // in German and that text is the one that counts.
+  "auth.legalContents": "Contents",
+  // Shown above the English translation: the German text is the one that counts.
   "auth.legalGermanNotice":
-    "This document is written in German. The German text is the authoritative version.",
+    "This is a translation for your convenience. The German text is the authoritative version — switch the language above to read it.",
 
   // ---- Router-level error + not-found pages ----
   "auth.errorTitle": "Something went wrong",
@@ -384,6 +382,7 @@ export const de: Record<keyof typeof en, string> = {
   "auth.legalUpdatedLabel": "Stand:",
   "auth.legalHome": "Glyphoxa — Startseite",
   "auth.legalDocsNav": "Rechtliche Dokumente",
+  "auth.legalContents": "Inhalt",
   // Never shown in German; present so the catalogs stay in step.
   "auth.legalGermanNotice":
     "Dieses Dokument ist auf Deutsch verfasst. Maßgeblich ist die deutsche Fassung.",

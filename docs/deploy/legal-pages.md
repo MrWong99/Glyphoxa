@@ -9,6 +9,13 @@ on every screen (including login and signup):
 | `/privacy` | `/datenschutz` | Datenschutzerklärung |
 | `/terms` | `/nutzungsbedingungen` | Nutzungsbedingungen / AUP |
 
+Each document exists in German and English and follows the display language.
+**The German text is authoritative**; the English page is a translation and says
+so at the top. The German original and its translation are separate files
+(`Privacy.tsx` / `PrivacyEn.tsx`, likewise `Terms` and `Imprint`), so a change to
+one has to be made in the other. Sections share their ids across languages:
+`/privacy#speicherdauer` opens the same section in both.
+
 In the **open** Admission Mode (ADR-0055) the login screen — which is the signup
 screen — additionally requires the visitor to acknowledge the
 Nutzungsbedingungen and the Datenschutzerklärung before the Discord OAuth flow
@@ -49,7 +56,10 @@ unfinished Impressum is meant to be impossible to miss.
      state (Art. 77 GDPR complaint route);
    - `hostingLocation` — where the database physically runs. The
      Datenschutzerklärung repeats this claim, so it must be true;
-   - `lastUpdated` — the date you reviewed the texts.
+   - `lastUpdated` — the date you reviewed the texts;
+   - `countryEn`, `hostingLocationEn`, `lastUpdatedEn` — the same three values
+     in English, for the English documents. Empty means the German value is
+     shown there too.
    Optional: `phone`, `contentResponsible` (§ 18 Abs. 2 MStV),
    `vatId` (§ 27a UStG), `dataProtectionOfficer` (most beta-scale operators do
    not need one — Art. 37 GDPR). Leave them empty to omit those lines.
@@ -118,7 +128,7 @@ unfinished Impressum is meant to be impossible to miss.
 ## Keeping the texts honest
 
 The Datenschutzerklärung describes real data flows. When any of these change,
-the text has to change with them:
+the text has to change with them, in both languages:
 
 - **Discord OAuth fields** (`internal/auth/discord.go`) — §2.
 - **Transcription** — Transcript Lines and Chunks plus their embeddings
@@ -136,6 +146,9 @@ the text has to change with them:
 `web/src/screens/legal/legal.test.tsx` pins the topics the Datenschutzerklärung
 must mention, so dropping one fails the web test suite rather than shipping a
 privacy policy that no longer describes the product.
+`translations.test.tsx` next to it fails when the two languages no longer have
+the same sections, paragraphs and list entries. It cannot tell whether the
+wording still says the same thing; that is the reviewer's job.
 
 ## See also
 

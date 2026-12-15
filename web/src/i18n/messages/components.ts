@@ -216,6 +216,12 @@ export const en = {
   // — SidebarUser / LegalFooter —
   "components.logOut": "Log out",
   "components.legalNavLabel": "Legal",
+  // "Impressum" stays in both languages: it is the name German law made known.
+  "components.legalImprint": "Impressum",
+  "components.legalPrivacyPolicy": "Privacy Policy",
+  // The short form, for the footer and the account menu.
+  "components.legalPrivacy": "Privacy Policy",
+  "components.legalTerms": "Terms of Use",
 
   // — ui primitives (Select / Combobox / ConfirmDialog defaults) —
   "components.selectPlaceholder": "Select…",
@@ -434,6 +440,10 @@ export const de: Record<keyof typeof en, string> = {
   // — SidebarUser / LegalFooter —
   "components.logOut": "Abmelden",
   "components.legalNavLabel": "Rechtliches",
+  "components.legalImprint": "Impressum",
+  "components.legalPrivacyPolicy": "Datenschutzerklärung",
+  "components.legalPrivacy": "Datenschutz",
+  "components.legalTerms": "Nutzungsbedingungen",
 
   // — ui primitives —
   "components.selectPlaceholder": "Auswählen…",

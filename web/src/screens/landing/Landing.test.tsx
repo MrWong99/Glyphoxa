@@ -364,15 +364,15 @@ describe("landing structure", () => {
       "href",
       "https://github.com/MrWong99/Glyphoxa",
     );
-    expect(within(footer).getByRole("link", { name: "Datenschutz" })).toHaveAttribute("href", "/privacy");
+    expect(within(footer).getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
   });
 
-  it("puts the transcription note in a 'Privacy at the table' callout that links the Datenschutzerklärung", () => {
+  it("puts the transcription note in a 'Privacy at the table' callout that links the privacy policy", () => {
     render(<Landing />);
     const privacy = screen.getByRole("region", { name: "Privacy at the table" });
     expect(privacy).toHaveTextContent(/sessions are transcribed/i);
     expect(privacy).toHaveTextContent(/opt-in per player/i);
-    expect(within(privacy).getByRole("link", { name: "Datenschutzerklärung" })).toHaveAttribute("href", "/privacy");
+    expect(within(privacy).getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy");
   });
 });
 

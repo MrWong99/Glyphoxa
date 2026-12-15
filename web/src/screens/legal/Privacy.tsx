@@ -1,5 +1,8 @@
+import { useI18n } from "@/i18n";
+
 import { LegalPage, OperatorValue, Section } from "./LegalPage";
 import { OPERATOR } from "./operator";
+import { PrivacyEn } from "./PrivacyEn";
 
 // Datenschutzerklärung (#518). A TEMPLATE drafted from established German
 // boilerplate and the system's actual data flows — not legal advice, and not
@@ -11,7 +14,13 @@ import { OPERATOR } from "./operator";
 // (ADR-0051), the provider subprocessors (ADR-0004), and the
 // GM-as-controller / operator-as-processor framing for table participants.
 
+/** The document in the display language; the German text is authoritative. */
 export function Privacy() {
+  const { lang } = useI18n();
+  return lang === "de" ? <PrivacyDe /> : <PrivacyEn />;
+}
+
+function PrivacyDe() {
   return (
     <LegalPage
       doc="privacy"
