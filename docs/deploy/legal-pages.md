@@ -72,11 +72,11 @@ unfinished Impressum is meant to be impossible to miss.
      if you are reached directly or only through your own proxy** — the section
      then names no such provider at all. An empty value is a complete answer,
      not a TODO, and never raises the banner.
-   - `encryptedDisk` — `true` only if the disk under your database is encrypted
+   - `encryptedStorage` — `true` only if the disk under your database **and**
+     every backup of it are encrypted, with no older plaintext copy left
      ([encryption-at-rest.md](encryption-at-rest.md), required). §6 states it as
-     a fact. The same paragraph says that clips, images and backups are
-     encrypted, which the shipped defaults do: correct it if you run without
-     `GLYPHOXA_SECRET` or with backups of your own making.
+     a fact. The sentence about clips and images is always shown: correct it if
+     you run without `GLYPHOXA_SECRET`.
 2. Read the Datenschutzerklärung end to end and correct anything that does not
    match YOUR deployment — in particular §5 (which AI providers you actually
    use) and §6 (where the data lives). The template names the shipped adapters

@@ -31,6 +31,11 @@ install/upgrade sequence, and a hook Job would re-run on every `helm upgrade`.
 {{- if not .Values.backup.encryption.recipient }}
 {{- fail "backup.enabled needs backup.encryption.recipient: the age public key every dump is encrypted to (ADR-0073). Run `age-keygen -pq -o glyphoxa-backup.key` (age 1.3 or newer) on a machine that is NOT this cluster, keep that file safe, and set the printed age1pq1... public key here. See docs/deploy/backup-restore.md." }}
 {{- end }}
+{{- range splitList "," .Values.backup.encryption.recipient }}
+{{- if not (hasPrefix "age1pq1" .) }}
+{{- fail "backup.encryption.recipient must be a post-quantum age PUBLIC key (age1pq1..., from `age-keygen -pq`). Never put the private key (AGE-SECRET-KEY-...) here." }}
+{{- end }}
+{{- end }}
 {{- if and .Values.backup.offsite.enabled (not .Values.backup.offsite.bucket) }}
 {{- fail "backup.offsite.enabled needs backup.offsite.bucket: the S3-compatible bucket the nightly dump is pushed to. Set it (plus backup.offsite.endpoint for a non-AWS endpoint) or disable the off-site push." }}
 {{- end }}

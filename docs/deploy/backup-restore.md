@@ -142,9 +142,12 @@ kubectl -n glyphoxa exec -it glyphoxa-restore -- sh -c '
 
 kubectl -n glyphoxa exec glyphoxa-restore -- \
   cat /backup/glyphoxa-20260722T041500Z.dump.age > restore.dump.age
+# Verify the whole file first. --single-transaction makes the restore all or
+# nothing, so a dropped connection leaves the database as it was.
+age -d -i "$KEY" restore.dump.age > /dev/null &&
 age -d -i "$KEY" restore.dump.age |
   kubectl -n glyphoxa exec -i glyphoxa-restore -- sh -c '
-    pg_restore -d "$GLYPHOXA_DATABASE_URL" --clean --if-exists --no-owner'
+    pg_restore -d "$GLYPHOXA_DATABASE_URL" --clean --if-exists --no-owner --single-transaction'
 
 # 3. Confirm the schema matches the image you are about to run, then bring the
 #    app back. A serving pod refuses to start on a stale schema (EnsureCurrent,

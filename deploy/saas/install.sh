@@ -367,6 +367,11 @@ if [ -z "$GX_VERSION" ]; then
   [ -n "$GX_VERSION" ] || die "could not resolve the latest release of ${GX_REPO} (network? rate limit?) — pin one with --version"
 fi
 note "installing Glyphoxa ${GX_VERSION}"
+# The backup job runs `glyphoxa backup` from this image (ADR-0073). An older one
+# would fail every dump, and with it update.sh's pre-upgrade backup.
+if [ -n "$GX_BACKUP_DIR" ] && [ "$(printf '%s\n' v0.26.0 "$GX_VERSION" | sort -V | head -n1)" != v0.26.0 ]; then
+  die "encrypted backups need Glyphoxa v0.26.0 or newer, not ${GX_VERSION} — run update.sh first (or pass --version), then re-run this"
+fi
 
 # The chart names objects <fullname>-<component>, where fullname is the
 # release name when it already contains 'glyphoxa' and <release>-glyphoxa

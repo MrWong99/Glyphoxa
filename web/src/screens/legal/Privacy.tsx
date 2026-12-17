@@ -269,13 +269,16 @@ function PrivacyDe() {
           statt.
         </p>
         <p>
-          {OPERATOR.encryptedDisk && (
-            <>Der Datenträger, auf dem die Datenbank liegt, ist verschlüsselt. </>
-          )}
           Highlight-Clips, gespeicherte Bilder und Zugangsschlüssel für externe Anbieter
-          verschlüsselt die Anwendung zusätzlich selbst. Sicherungskopien der Datenbank
-          werden ausschließlich verschlüsselt gespeichert; der Schlüssel zum Öffnen liegt
-          nicht auf dem Server. Damit die Anwendung funktioniert, verarbeitet der Server
+          verschlüsselt die Anwendung, bevor sie gespeichert werden.{" "}
+          {OPERATOR.encryptedStorage && (
+            <>
+              Zusätzlich ist der Datenträger, auf dem die Datenbank liegt, verschlüsselt.
+              Sicherungskopien der Datenbank werden ausschließlich verschlüsselt
+              gespeichert; der Schlüssel zum Öffnen liegt nicht auf dem Server.{" "}
+            </>
+          )}
+          Damit die Anwendung funktioniert, verarbeitet der Server
           die Daten im laufenden Betrieb im Klartext; es handelt sich nicht um eine
           Ende-zu-Ende-Verschlüsselung.
         </p>

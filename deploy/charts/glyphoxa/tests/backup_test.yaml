@@ -251,3 +251,13 @@ tests:
               secretKeyRef:
                 name: glyphoxa-backup-offsite
                 key: secret
+
+  - it: refuses a private key as the recipient
+    set:
+      backup:
+        enabled: true
+        encryption:
+          recipient: AGE-SECRET-KEY-PQ-1SELFTEST
+    asserts:
+      - failedTemplate:
+          errorPattern: must be a post-quantum age PUBLIC key

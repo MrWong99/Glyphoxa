@@ -45,7 +45,9 @@ and in a later S3 backend (ADR-0048).
   configuration, and an operator who wants independent rotation sets one
   variable. `GLYPHOXA_BLOB_KEY_PREVIOUS` holds replaced keys, which only open.
 - **Existing rows:** the web tier re-seals everything not under the current key
-  in the background at boot. Rotation is the same sweep.
+  in the background at boot and every 15 minutes, because a voice pod of the
+  previous release or key keeps writing until it has drained. Rotation is the
+  same sweep.
 - **No key at all** stores plaintext with a warning, the keyless posture of
   ADR-0004. A malformed blob key stops the boot instead.
 

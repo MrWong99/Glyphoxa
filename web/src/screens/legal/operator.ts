@@ -72,11 +72,12 @@ type OperatorIdentity = {
    */
   edgeProvider: string;
   /**
-   * Whether the disk holding the database is encrypted (docs/deploy/encryption-at-rest.md).
-   * Only the operator can know this, and the privacy policy states it as a fact:
-   * set it to true only when it is.
+   * Whether the disk holding the database AND every backup of it are encrypted
+   * (docs/deploy/encryption-at-rest.md). Only the operator can know this, and
+   * the privacy policy states it as a fact: set it to true only when no
+   * plaintext disk, dump or snapshot is left.
    */
-  encryptedDisk: boolean;
+  encryptedStorage: boolean;
   /** Last review date of the legal texts, shown at the top of each page. */
   lastUpdated: string;
 };
@@ -110,8 +111,8 @@ export const OPERATOR: OperatorIdentity = {
   // This deployment is reached through a Cloudflare Tunnel (no inbound ports),
   // so Cloudflare terminates TLS for every web request and is a recipient.
   edgeProvider: "Cloudflare",
-  // Flip this together with the disk migration (#793), not before.
-  encryptedDisk: false,
+  // Flip this once the disk is migrated and the old plaintext is gone (#793).
+  encryptedStorage: false,
   lastUpdated: "17. Dezember 2026",
 };
 
@@ -144,7 +145,7 @@ export function isPlaceholder(value: string | boolean): boolean {
  * reached directly, not an unfinished one.
  */
 export function operatorTodos(o: OperatorIdentity = OPERATOR): string[] {
-  const required: Array<Exclude<keyof OperatorIdentity, "encryptedDisk">> = [
+  const required: Array<Exclude<keyof OperatorIdentity, "encryptedStorage">> = [
     "legalName",
     "street",
     "city",

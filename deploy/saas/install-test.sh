@@ -254,6 +254,8 @@ run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_RECIPIENT=AGE-SECRET-KEY-PQ-1SE
   && fail "a private key was accepted as GX_BACKUP_RECIPIENT"
 run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_RECIPIENT=age1classicx25519 >/dev/null 2>&1 \
   && fail "a non-post-quantum GX_BACKUP_RECIPIENT was accepted"
+run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_RECIPIENT="$recipient" GX_VERSION=v0.25.1 >/dev/null 2>&1 \
+  && fail "a release without the backup command was accepted for encrypted backups"
 run_dry "$d5" GX_ACME_EMAIL=not-an-email >/dev/null 2>&1 \
   && fail "implausible GX_ACME_EMAIL was accepted"
 run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_RECIPIENT="$recipient" GX_BACKUP_SCHEDULE='not a schedule' >/dev/null 2>&1 \

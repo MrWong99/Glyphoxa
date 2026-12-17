@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 )
@@ -55,4 +58,9 @@ func TestBlobKeyring(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without a key there is nothing to sweep, and the store must not be touched.
+func TestSealExistingBlobsWithoutKeysReturns(t *testing.T) {
+	sealExistingBlobs(context.Background(), slog.New(slog.DiscardHandler), nil, nil, time.Hour)
 }

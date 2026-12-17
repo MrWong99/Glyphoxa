@@ -248,10 +248,16 @@ export function PrivacyEn() {
           concerned.
         </p>
         <p>
-          {operator.encryptedDisk && <>The disk that holds the database is encrypted. </>}
-          Highlight clips, stored images and access keys for external providers are
-          additionally encrypted by the application itself. Backups of the database are only
-          stored in encrypted form; the key to open them is not on the server. For the
+          Highlight clips, stored images and access keys for external providers are encrypted
+          by the application before they are stored.{" "}
+          {operator.encryptedStorage && (
+            <>
+              In addition, the disk that holds the database is encrypted. Backups of the
+              database are only stored in encrypted form; the key to open them is not on the
+              server.{" "}
+            </>
+          )}
+          For the
           application to work, the server processes the data in plain text while it is
           running; this is not end-to-end encryption.
         </p>

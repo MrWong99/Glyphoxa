@@ -28,8 +28,9 @@ cluster Secrets and the logs in one step, and nothing changes inside the VM.
 
 This protects a disk that is removed, sold or thrown away. It does **not**
 protect against someone who takes the whole machine, because the TPM unlocks it
-at boot. If you need that, skip the `systemd-cryptenroll` step and the
-`tpm2-device` option, and unlock by hand after every host reboot. The site stays
+at boot. If you need that, skip the `systemd-cryptenroll` step and leave
+`/etc/crypttab` and the `pve-guests` drop-in alone. After every host reboot, run
+`cryptsetup open /dev/pve/glyphoxa-luks glyphoxa && qm start 101`. The site stays
 down until you do.
 
 You need a TPM 2.0 (`cat /sys/class/tpm/tpm0/tpm_version_major` prints `2`) and
@@ -62,23 +63,36 @@ EOF
 systemctl daemon-reload
 systemctl start systemd-cryptsetup@glyphoxa.service
 
-# 4. Copy the stopped VM's disk and point the VM at the copy.
-qm shutdown 101
-dd if=/dev/pve/vm-101-disk-0 of=/dev/mapper/glyphoxa bs=4M conv=fsync status=progress
-cmp -n "$(blockdev --getsize64 /dev/pve/vm-101-disk-0)" /dev/pve/vm-101-disk-0 /dev/mapper/glyphoxa
-qm set 101 --scsi0 /dev/mapper/glyphoxa,iothread=1,discard=on
-qm start 101
+# 4. Copy the stopped VM's disk and point the VM at the copy. Each step runs
+#    only if the one before it succeeded.
+qm shutdown 101 &&
+  dd if=/dev/pve/vm-101-disk-0 of=/dev/mapper/glyphoxa bs=4M conv=fsync status=progress &&
+  cmp -n "$(blockdev --getsize64 /dev/pve/vm-101-disk-0)" /dev/pve/vm-101-disk-0 /dev/mapper/glyphoxa &&
+  qm set 101 --scsi0 /dev/mapper/glyphoxa,iothread=1,discard=on &&
+  qm start 101
 ```
 
 `qm set` keeps the old disk as `unused0`, so the way back is to attach it again.
+If the TPM ever fails to open the volume, the host still boots and you unlock it
+with the recovery passphrase: `cryptsetup open /dev/pve/glyphoxa-luks glyphoxa`,
+then `qm start 101`.
 
 **Test a host reboot** before you rely on it: the VM must come back with nobody
 typing anything. Then finish the job:
 
 ```sh
 cryptsetup luksDump /dev/pve/glyphoxa-luks | grep -A1 Tokens   # systemd-tpm2
-qm set 101 --delete unused0                                    # deletes the PLAINTEXT disk
+
+# Overwrite the PLAINTEXT disk, then delete it. Check the name twice. Deleting
+# alone only returns the blocks to the pool with the data still in them.
+dd if=/dev/zero of=/dev/pve/vm-101-disk-0 bs=4M oflag=direct status=progress
+blkdiscard /dev/pve/vm-101-disk-0
+qm set 101 --delete unused0
 ```
+
+An SSD can keep stale copies in its spare area that no overwrite reaches. Only a
+secure erase of the whole drive removes those, so do that before you sell or
+discard it.
 
 Also delete VM snapshots and `vzdump` archives from before the migration. They
 contain the plaintext disk. New `vzdump` archives contain the **decrypted** disk
@@ -104,12 +118,16 @@ The printed `age1pq1…` key goes into `backup.encryption.recipient` (chart) or
 password manager. Without it no dump can be opened, by anyone. For a second way
 in, create a second pair and give both public keys, separated by a comma.
 
+Update Glyphoxa to v0.26.0 or newer **first**: the backup job uses a command that
+older images do not have.
+
 Restoring is in [backup-restore.md](backup-restore.md#restore).
 
 ### Coming from an unencrypted backup
 
-The job writes `*.dump.age` from its next run. Plaintext `*.dump` files age out
-with the retention period. To keep the history but not the plaintext:
+The job writes `*.dump.age` from its next run. Plaintext `*.dump` files on the
+backup volume age out with the retention period. **The off-site bucket is never
+pruned by the job**: delete the old `*.dump` objects there yourself. To keep the history but not the plaintext:
 
 ```sh
 for f in glyphoxa-*.dump; do
@@ -123,8 +141,8 @@ done
 ## Clips and images
 
 Nothing to do: with `GLYPHOXA_SECRET` set, new blobs are encrypted and the web
-tier encrypts the existing ones in the background at its next start (log line
-`encrypted existing blobs`). The old plaintext stays in freed database pages
+tier encrypts the existing ones in the background at its next start, then checks
+again every 15 minutes (log line `blob encryption sweep complete`). The old plaintext stays in freed database pages
 until Postgres reuses them. To clear it now (locks the table briefly):
 
 ```sh
@@ -142,7 +160,7 @@ is complete.
 | Disk, TPM slot | `systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 <volume>` | Unlock with the recovery passphrase, then enroll again. Expected after a mainboard swap or a change to the Secure Boot setting. |
 | Disk, recovery passphrase | `cryptsetup luksChangeKey <volume>` | Add a new one while the volume still opens: `systemd-cryptenroll --unlock-tpm2-device=auto --password <volume>`. With the TPM gone as well, the disk is lost: restore from a dump. |
 | Backup key pair | Create a new pair and set the new public key. Keep the old private key until its last dump has expired. | Old dumps are lost. Set a new key and take a dump at once. |
-| Blob key | Set `GLYPHOXA_BLOB_KEY` to a new key (`openssl rand -base64 32`) and move the old value to `GLYPHOXA_BLOB_KEY_PREVIOUS`. Restart, wait for `encrypted existing blobs`, then remove the previous one. | Clips and images cannot be opened. Everything else works. |
-| `GLYPHOXA_SECRET` | If no `GLYPHOXA_BLOB_KEY` is set, set one first and wait for the sweep: the blob key is derived from this secret. Saved provider keys must be entered again. | Saved provider keys and, without a `GLYPHOXA_BLOB_KEY`, all clips and images are lost. |
+| Blob key | Set `GLYPHOXA_BLOB_KEY` to a new key (`openssl rand -base64 32`) and move the old value to `GLYPHOXA_BLOB_KEY_PREVIOUS`. Deploy, wait until every old pod is gone **and then** for a web pod start that logs `blob encryption sweep complete` (restart the web pod to get one), then remove the previous one. | Clips and images cannot be opened. Everything else works. |
+| `GLYPHOXA_SECRET` | If no `GLYPHOXA_BLOB_KEY` is set, set one first and complete the blob key rotation above: the blob key is derived from this secret. Saved provider keys must be entered again. | Saved provider keys and, without a `GLYPHOXA_BLOB_KEY`, all clips and images are lost. |
 
 In the chart the blob keys are `blobKey` and `blobKeyPrevious`.

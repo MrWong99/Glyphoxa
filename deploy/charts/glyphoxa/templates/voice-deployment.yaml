@@ -72,6 +72,10 @@ spec:
         {{- include "glyphoxa.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: voice
       annotations:
+        # Restart on a blob key change: a pod still sealing with a replaced key
+        # writes clips nobody can open once that key is dropped (ADR-0073). Only
+        # these keys, so a web-only Secret change never ends a Voice Session.
+        checksum/blob-keys: {{ printf "%s|%s" .Values.blobKey .Values.blobKeyPrevious | sha256sum }}
         # Advertise the metrics-only listener for annotation-based Prometheus
         # scrape discovery (ADR-0032). No operator CRD (ServiceMonitor) required.
         prometheus.io/scrape: "true"

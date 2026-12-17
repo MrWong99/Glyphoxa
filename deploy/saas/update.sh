@@ -214,8 +214,8 @@ need_cmd kubectl
 
 # ------------------------------------------------------------------ backup --
 if [ -n "${GX_BACKUP_CRONJOB-}" ] && [ -z "${GX_BACKUP_RECIPIENT-}" ]; then
-  note "WARNING: backup CronJob '${GX_BACKUP_CRONJOB}' writes UNENCRYPTED dumps (ADR-0073) — re-run install.sh of"
-  note "         ${TARGET} with GX_BACKUP_RECIPIENT set; see docs/deploy/backup-restore.md"
+  note "WARNING: backup CronJob '${GX_BACKUP_CRONJOB}' writes UNENCRYPTED dumps (ADR-0073). AFTER this update,"
+  note "         re-run install.sh of ${TARGET} with GX_BACKUP_RECIPIENT set; see docs/deploy/backup-restore.md"
 fi
 if [ -n "${GX_BACKUP_CRONJOB-}" ] && [ -z "$SKIP_BACKUP" ]; then
   log "Pre-upgrade backup (CronJob ${GX_BACKUP_CRONJOB})"

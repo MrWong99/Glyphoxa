@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 )
@@ -79,26 +80,40 @@ func decodeKey(value string) ([]byte, error) {
 // warnPlaintextBlobs says once at boot that blobs are not encrypted.
 func warnPlaintextBlobs(log *slog.Logger, keys *blob.Keyring) {
 	if keys == nil {
-		log.Warn("blob encryption is disabled: clips and images are stored in plaintext until $GLYPHOXA_SECRET or $GLYPHOXA_BLOB_KEY is set")
+		log.Warn("blob encryption is disabled: clips and images are stored in plaintext until a valid $GLYPHOXA_SECRET or $GLYPHOXA_BLOB_KEY is set")
 	}
 }
 
+// blobSweepInterval is how often the web tier looks for blobs that are not under
+// the current key. Once at boot is not enough: a voice pod of the previous
+// release or configuration keeps writing until it has drained.
+const blobSweepInterval = 15 * time.Minute
+
 // sealExistingBlobs encrypts the blobs written before encryption was configured
-// or under a previous key. It runs in the background of the web tier's boot: the
-// store reads both forms, so nothing waits for it.
-func sealExistingBlobs(ctx context.Context, log *slog.Logger, store *blob.Postgres, keys *blob.Keyring) {
+// or under a previous key, at boot and then every interval until ctx ends. The
+// store reads both forms, so nothing waits for it. The first pass always logs its
+// result, because key rotation waits for that line; later ones only when they
+// found something.
+func sealExistingBlobs(ctx context.Context, log *slog.Logger, store *blob.Postgres, keys *blob.Keyring, interval time.Duration) {
 	if keys == nil {
 		return
 	}
-	n, err := store.SealExisting(ctx)
-	if ctx.Err() != nil {
-		return // shutdown; the next boot continues
-	}
-	if err != nil {
-		log.Error("blob encryption sweep left blobs it could not re-seal", "sealed", n, "key_id", keys.PrimaryID(), "err", err)
-		return
-	}
-	if n > 0 {
-		log.Info("encrypted existing blobs", "sealed", n, "key_id", keys.PrimaryID())
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for first := true; ; first = false {
+		n, err := store.SealExisting(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return // shutdown; the next boot continues
+		case err != nil:
+			log.Error("blob encryption sweep left blobs it could not re-seal", "sealed", n, "key_id", keys.PrimaryID(), "err", err)
+		case first || n > 0:
+			log.Info("blob encryption sweep complete: every blob is under the current key", "sealed", n, "key_id", keys.PrimaryID())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }

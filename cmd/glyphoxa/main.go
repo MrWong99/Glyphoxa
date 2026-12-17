@@ -1007,7 +1007,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	}
 	warnPlaintextBlobs(log, blobKeys)
 	blobStore := blob.NewPostgres(pool).WithKeyring(blobKeys)
-	go sealExistingBlobs(ctx, log, blobStore, blobKeys)
+	go sealExistingBlobs(ctx, log, blobStore, blobKeys, blobSweepInterval)
 
 	// Highlight voice replay (#310, Epic 8, ADR-0051): the clip loader the ClipReplay
 	// reactor uses to resolve a ReplayRequested's blob KEY back into playable chunks
