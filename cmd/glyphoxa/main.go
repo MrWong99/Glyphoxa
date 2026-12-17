@@ -130,6 +130,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "backup":
+			if err := RunBackup(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "convert":
 			if err := RunConvert(context.Background(), os.Args[2:]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -451,7 +457,12 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	}
 	defer pool.Close()
 	store := storage.New(pool)
-	blobStore := blob.NewPostgres(pool)
+	blobKeys, err := blobKeyring()
+	if err != nil {
+		return fmt.Errorf("voice worker: %w", err)
+	}
+	warnPlaintextBlobs(log, blobKeys)
+	blobStore := blob.NewPostgres(pool).WithKeyring(blobKeys)
 
 	// The BYOK credential cipher (ADR-0004/0057 (d)): the voice role now decrypts
 	// per-Tenant Bot tokens itself. Best-effort — a worker with no $GLYPHOXA_SECRET
@@ -989,7 +1000,14 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// The blob seam (ADR-0048): the v1 Postgres bytea backend, shared by the Voice
 	// process (Session Highlight clip writes) and the Web process (clip serve). Both
 	// meet only through Postgres, never shared memory (#308).
-	blobStore := blob.NewPostgres(pool)
+	// Payloads are sealed in front of it (ADR-0073).
+	blobKeys, err := blobKeyring()
+	if err != nil {
+		return fmt.Errorf("web: %w", err)
+	}
+	warnPlaintextBlobs(log, blobKeys)
+	blobStore := blob.NewPostgres(pool).WithKeyring(blobKeys)
+	go sealExistingBlobs(ctx, log, blobStore, blobKeys)
 
 	// Highlight voice replay (#310, Epic 8, ADR-0051): the clip loader the ClipReplay
 	// reactor uses to resolve a ReplayRequested's blob KEY back into playable chunks

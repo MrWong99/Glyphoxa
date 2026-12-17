@@ -24,6 +24,9 @@ type Postgres struct {
 	// quota, when set ([Postgres.WithTenantQuota]), returns a Tenant's
 	// max_blob_bytes Plan Limit (ADR-0069); 0 is unlimited.
 	quota func(ctx context.Context, tenantID uuid.UUID) (int64, error)
+	// keys seals payloads before they reach SQL and opens them on Get
+	// (ADR-0073, [Postgres.WithKeyring]); nil stores plaintext.
+	keys *Keyring
 }
 
 // NewPostgres builds a Postgres-backed Store over an existing pool. A nil pool
@@ -41,7 +44,15 @@ var _ Store = (*Postgres)(nil)
 // upserts. A limit of 0 is unlimited; an error from fn fails the Put closed.
 // The operator CLI paths (seed, export) use a store without it.
 func (p *Postgres) WithTenantQuota(fn func(ctx context.Context, tenantID uuid.UUID) (maxBytes int64, err error)) *Postgres {
-	return &Postgres{pool: p.pool, quota: fn}
+	return &Postgres{pool: p.pool, quota: fn, keys: p.keys}
+}
+
+// WithKeyring returns a copy of the store that seals every payload with keys'
+// primary key and opens sealed rows with any key it holds (ADR-0073). A nil
+// Keyring stores plaintext and cannot read sealed rows. The size column, and so
+// the quota, always counts the plaintext.
+func (p *Postgres) WithKeyring(keys *Keyring) *Postgres {
+	return &Postgres{pool: p.pool, quota: p.quota, keys: keys}
 }
 
 // Put stores the blob, upserting on key conflict (ADR-0048 semantics). It
@@ -75,6 +86,10 @@ func (p *Postgres) Put(ctx context.Context, key, contentType string, r io.Reader
 		return fmt.Errorf("blob: payload for %s exceeds declared size %d", key, size)
 	} else if !errors.Is(perr, io.EOF) {
 		return fmt.Errorf("blob: probe payload for %s: %w", key, perr)
+	}
+
+	if buf, err = p.keys.seal(key, buf); err != nil {
+		return err
 	}
 
 	if p.quota != nil {
@@ -155,6 +170,9 @@ func (p *Postgres) Get(ctx context.Context, key string) (io.ReadCloser, Meta, er
 	}
 	if err != nil {
 		return nil, Meta{}, fmt.Errorf("blob: get %s: %w", key, err)
+	}
+	if raw, err = p.keys.open(key, raw); err != nil {
+		return nil, Meta{}, err
 	}
 	meta := Meta{ContentType: contentType, Size: size, CreatedAt: createdAt}
 	return NewReader(raw), meta, nil

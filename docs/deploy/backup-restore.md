@@ -18,18 +18,25 @@ backup:
   enabled: true
   schedule: "15 4 * * *"   # nightly, cluster timezone
   retentionDays: 14
+  encryption:
+    recipient: age1pq1...  # required: your age PUBLIC key
   persistence:
     size: 10Gi             # retentionDays × dump size, with headroom
 ```
+
+Dumps are only ever written encrypted (ADR-0073). Create the key pair with
+`age-keygen -pq` (age 1.3 or newer) on a machine that is **not** this cluster and
+keep the private key there and in your password manager. Without it no dump can be
+restored. See [encryption-at-rest.md](encryption-at-rest.md#backups).
 
 Each run:
 
 1. `pg_dump -Fc` (PostgreSQL **custom format** — compressed, and the input
    `pg_restore` takes) of the database named by the app Secret's
-   `database-url`, into `/backup/glyphoxa-<UTC timestamp>.dump` on a PVC of its
-   own — never the database's volume, because a dump on the disk it protects is
+   `database-url`, piped through age encryption into
+   `/backup/glyphoxa-<UTC timestamp>.dump.age` on a PVC of its own — never the database's volume, because a dump on the disk it protects is
    not a backup. The file is written under a `.partial` name and renamed only
-   on success, so anything matching `glyphoxa-*.dump` is a **complete** dump —
+   on success, so anything matching `glyphoxa-*.dump.age` is a **complete** dump —
    a job killed mid-write leaves no truncated file for a disaster-night restore
    to trip over;
 2. records the filename in `/backup/.latest`;
@@ -95,6 +102,10 @@ schema needs `--clean --if-exists`, and **anything written after the dump is
 gone**. Stop the app first so nothing writes into a half-restored schema.
 
 ```sh
+# 0. On the machine that holds the private key. Everything below runs there, so
+#    neither the key nor a plaintext dump ever lands on the server.
+KEY=glyphoxa-backup.key
+
 # 1. Stop the writers (both, if you run split mode).
 kubectl -n glyphoxa scale deployment/glyphoxa-web  --replicas=0
 kubectl -n glyphoxa scale deployment/glyphoxa-voice --replicas=0
@@ -127,11 +138,13 @@ spec:
 EOF
 
 kubectl -n glyphoxa exec -it glyphoxa-restore -- sh -c '
-  ls -1 /backup/glyphoxa-*.dump | tail -5'          # pick one
+  ls -1 /backup/glyphoxa-*.dump.age | tail -5'      # pick one
 
-kubectl -n glyphoxa exec -it glyphoxa-restore -- sh -c '
-  pg_restore -d "$GLYPHOXA_DATABASE_URL" --clean --if-exists --no-owner \
-    /backup/glyphoxa-20260722T041500Z.dump'
+kubectl -n glyphoxa exec glyphoxa-restore -- \
+  cat /backup/glyphoxa-20260722T041500Z.dump.age > restore.dump.age
+age -d -i "$KEY" restore.dump.age |
+  kubectl -n glyphoxa exec -i glyphoxa-restore -- sh -c '
+    pg_restore -d "$GLYPHOXA_DATABASE_URL" --clean --if-exists --no-owner'
 
 # 3. Confirm the schema matches the image you are about to run, then bring the
 #    app back. A serving pod refuses to start on a stale schema (EnsureCurrent,
@@ -153,7 +166,7 @@ kubectl -n glyphoxa scale deployment/glyphoxa-voice --replicas=1
 Restoring an **off-site** dump is the same, one `aws s3 cp` earlier:
 
 ```sh
-aws s3 cp s3://glyphoxa-backups/nightly/glyphoxa-20260722T041500Z.dump . \
+aws s3 cp s3://glyphoxa-backups/nightly/glyphoxa-20260722T041500Z.dump.age restore.dump.age \
   --endpoint-url https://s3.eu-central-003.backblazeb2.com
 ```
 
@@ -163,12 +176,13 @@ Recommended, and the way to rehearse this before you need it: restore into a
 throwaway database on the same server, poke at it, and only then decide.
 
 ```sh
-kubectl -n glyphoxa exec -it glyphoxa-restore -- sh -c '
+age -d -i "$KEY" restore.dump.age |
+kubectl -n glyphoxa exec -i glyphoxa-restore -- sh -c '
   psql "$GLYPHOXA_DATABASE_URL" -c "CREATE DATABASE glyphoxa_scratch;" &&
   scratch="$(echo "$GLYPHOXA_DATABASE_URL" | sed "s#/glyphoxa?#/glyphoxa_scratch?#")" &&
   [ "$scratch" != "$GLYPHOXA_DATABASE_URL" ] ||
     { echo "DSN rewrite failed - adjust the sed for your database name"; exit 1; } &&
-  pg_restore -d "$scratch" --no-owner /backup/glyphoxa-20260722T041500Z.dump &&
+  pg_restore -d "$scratch" --no-owner &&
   psql "$scratch" -c "SELECT count(*) FROM transcript_line;" \
                   -c "SELECT count(*) FROM campaign;"'
 ```
@@ -182,24 +196,28 @@ Drop the scratch database when you are done:
 
 ```sh
 kubectl -n glyphoxa exec -it glyphoxa-restore -- \
-  psql "$GLYPHOXA_DATABASE_URL" -c "DROP DATABASE glyphoxa_scratch;"
+  sh -c 'psql "$GLYPHOXA_DATABASE_URL" -c "DROP DATABASE glyphoxa_scratch;"'
 ```
 
 ## What this does not cover
 
 - **Blob storage.** Highlight clips and other blobs live in Postgres today
-  (ADR-0048, blob seam v1), so they are inside the dump. That stops being true
+  (ADR-0048, blob seam v1), so they are inside the dump, sealed with the blob key
+  (ADR-0073). A restore therefore also needs the deployment's `GLYPHOXA_SECRET`
+  (or `GLYPHOXA_BLOB_KEY`), or the clips cannot be opened. That stops being true
   the day the seam moves to object storage — revisit this page then.
 - **Point-in-time recovery.** Logical dumps give you nightly granularity, not
   "five minutes ago". WAL archiving is a bigger change (and a reason to move to
   a managed Postgres or CNPG) than this chart takes on.
 - **The node itself.** For the home-VM deployment, keep taking VM-level
-  snapshots too — see [k3s-proxmox.md](k3s-proxmox.md) §8. Crash-consistent
+  snapshots too, on an encrypted volume because they contain the plaintext disk — see [k3s-proxmox.md](k3s-proxmox.md) §8. Crash-consistent
   snapshots catch everything the logical dump does not (certificates, tunnel
   credentials, the cluster).
 
 ## See also
 
+- [encryption-at-rest.md](encryption-at-rest.md) — the disk, key rotation and
+  what happens when a key is lost.
 - [k3s-proxmox.md](k3s-proxmox.md) — the home-lab deployment this chart backup
   replaces the hand-rolled CronJob in.
 - [ADR-0031](../adr/0031-postgres-migration-tooling.md) — migrations and the

@@ -82,7 +82,7 @@ What this release stands up (ADR-0034):
 
 {{- if .Values.backup.enabled }}
   - A nightly Postgres backup CronJob ({{ .Values.backup.schedule }}) writing
-    pg_dump custom-format archives to its own PVC, kept {{ .Values.backup.retentionDays }} days
+    encrypted pg_dump archives to its own PVC, kept {{ .Values.backup.retentionDays }} days
 {{- if .Values.backup.offsite.enabled }}
     and pushed to s3://{{ .Values.backup.offsite.bucket }}/{{ .Values.backup.offsite.prefix }}.
 {{- else }}
@@ -90,6 +90,7 @@ What this release stands up (ADR-0034):
     the same node as the database they protect).
 {{- end }}
 
+    Only the private key behind backup.encryption.recipient can open them.
     Rehearse the restore BEFORE you need it — docs/deploy/backup-restore.md.
     Trigger a run now to confirm it works:
 

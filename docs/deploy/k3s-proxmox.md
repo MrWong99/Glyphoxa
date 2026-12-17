@@ -81,6 +81,10 @@ sudo apt-get update && sudo apt-get install -y qemu-guest-agent curl
 sudo systemctl enable --now qemu-guest-agent
 ```
 
+**Encrypt the VM's disk before it holds real data.** It is required for any
+deployment with users other than yourself, and it is much easier now than later:
+[encryption-at-rest.md](encryption-at-rest.md#proxmox-the-whole-vm-disk-unlocked-by-the-hosts-tpm).
+
 ## 2. Install k3s
 
 k3s ships Traefik as the bundled ingress controller and `local-path` as the
@@ -342,7 +346,8 @@ one VM**. Two layers, use both:
 
 1. **Proxmox level:** schedule VM backups (vzdump) or ZFS snapshots of the VM
    disk. Crash-consistent, catches everything (certificates, tunnel
-   credentials, the cluster itself).
+   credentials, the cluster itself). They contain the decrypted disk, so store
+   them encrypted.
 2. **Logical dumps** for point-in-time restore and migration off the VM. The
    chart ships these (#520) — turn them on in your values:
 
@@ -351,6 +356,8 @@ backup:
   enabled: true
   schedule: "15 4 * * *"     # nightly, cluster timezone
   retentionDays: 14
+  encryption:
+    recipient: age1pq1...    # required: your age PUBLIC key (age-keygen -pq)
   persistence:
     size: 10Gi               # its OWN PVC, never the database's volume
 
@@ -364,7 +371,7 @@ backup:
       name: glyphoxa-backup-offsite   # you create this one
 ```
 
-Each run writes `pg_dump -Fc` into the backup PVC, records it in
+Each run writes an encrypted `pg_dump -Fc` into the backup PVC, records it in
 `/backup/.latest`, and rotates dumps older than `retentionDays` **after** the
 new one succeeds. With the off-site push enabled the dump runs as an
 initContainer and the upload follows it, so nothing half-written is ever pushed.
@@ -376,7 +383,8 @@ restoring into a scratch database first) is in
 ```sh
 kubectl -n glyphoxa create job --from=cronjob/glyphoxa-backup backup-manual-1
 kubectl -n glyphoxa logs job/backup-manual-1
-# ...then restore with: pg_restore -d "$DSN" --clean --if-exists <file>.dump
+# ...then restore with:
+#   age -d -i glyphoxa-backup.key <file>.dump.age | pg_restore -d "$DSN" --clean --if-exists
 ```
 
 [`deploy/saas/install.sh`](../../deploy/saas/install.sh) sets up an equivalent

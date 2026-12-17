@@ -746,7 +746,9 @@ CPU-starved pod cannot meet, degrading recall to no-memory on timeout.
 |----------|----------|---------|
 | `GLYPHOXA_DATABASE_URL` | all Modes (DB path) | Postgres DSN. Fatal if this and `DATABASE_URL` are both empty. |
 | `DATABASE_URL` | fallback | Used only if `GLYPHOXA_DATABASE_URL` is empty. |
-| `GLYPHOXA_SECRET` | `seed` + saving BYOK keys | base64 32-byte cipher key (`openssl rand -base64 32`). Empty ⇒ `seed` fails and saves fail; reads still work. |
+| `GLYPHOXA_SECRET` | `seed` + saving BYOK keys | base64 32-byte cipher key (`openssl rand -base64 32`). Empty ⇒ `seed` fails and saves fail; reads still work. Also the source of the key that encrypts stored clips and images ([ADR-0073](adr/0073-encryption-at-rest.md)); without it and without `GLYPHOXA_BLOB_KEY` those are stored in plaintext. |
+| `GLYPHOXA_BLOB_KEY` | optional | base64 32-byte key that encrypts stored clips and images instead of the one derived from `GLYPHOXA_SECRET`, so it can be rotated on its own. Invalid ⇒ fatal. See [encryption-at-rest.md](deploy/encryption-at-rest.md#rotating-and-losing-keys). |
+| `GLYPHOXA_BLOB_KEY_PREVIOUS` | optional | Replaced blob keys, comma-separated. They only open existing blobs, until the boot sweep has re-encrypted them. |
 | `DISCORD_BOT_TOKEN` | `voice` (fatal); web/all fallback | Discord gateway/voice bot token. |
 | `DISCORD_OAUTH_CLIENT_ID` | `web`/`all` | OAuth app client ID. |
 | `DISCORD_OAUTH_CLIENT_SECRET` | `web`/`all` | OAuth app client secret. |

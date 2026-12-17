@@ -151,6 +151,9 @@ spec:
                 secretKeyRef:
                   name: {{ include "glyphoxa.secretName" . }}
                   key: app-secret
+            {{- with include "glyphoxa.blobKeyEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # Provider keys each adapter reads from its own env var at request
             # time (BYOK, ADR-0004): ElevenLabs (STT + TTS), Gemini, Groq (LLM).
             - name: ELEVENLABS_API_KEY

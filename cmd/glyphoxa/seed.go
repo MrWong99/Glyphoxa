@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -142,7 +140,11 @@ func runSeedBundle(ctx context.Context, log *slog.Logger, path string) error {
 	// Unconditional, unlike export's flag-gated seam: whether the bundle carries
 	// images is a property of the FILE, and the importer also needs this seam for
 	// the post-failure orphan sweep.
-	pg := bundle.PGStore{Store: st, Blobs: blob.NewPostgres(pool)}
+	keys, err := blobKeyring()
+	if err != nil {
+		return fmt.Errorf("seed: %w", err)
+	}
+	pg := bundle.PGStore{Store: st, Blobs: blob.NewPostgres(pool).WithKeyring(keys)}
 	res, err := bundle.Import(ctx, pg, tenantID, b)
 	if err != nil {
 		return fmt.Errorf("seed: import bundle: %w", err)
@@ -192,12 +194,9 @@ func appCipher() (*crypto.Cipher, error) {
 	if secret == "" {
 		return nil, fmt.Errorf("seed: set $GLYPHOXA_SECRET (the app credential-encryption secret, ADR-0004); generate one with `openssl rand -base64 32`")
 	}
-	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(secret))
+	key, err := decodeKey(secret)
 	if err != nil {
-		return nil, fmt.Errorf("seed: $GLYPHOXA_SECRET must be base64 (generate with `openssl rand -base64 32`): %w", err)
-	}
-	if len(key) != 32 {
-		return nil, fmt.Errorf("seed: $GLYPHOXA_SECRET must decode to exactly 32 bytes (a full-entropy AES-256 key, e.g. `openssl rand -base64 32`), got %d", len(key))
+		return nil, fmt.Errorf("seed: $GLYPHOXA_SECRET %w", err)
 	}
 	return crypto.New(key)
 }

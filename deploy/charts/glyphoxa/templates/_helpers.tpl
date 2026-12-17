@@ -103,6 +103,13 @@ deployment. `set -eu` plus writing the produced filename into /backup/.latest
 gives the off-site push an unambiguous handle; rotation runs only AFTER a
 successful dump, so a failing dump never deletes the last good one.
 
+The dump is piped through age encryption to the operator's PUBLIC key and only
+ever written encrypted (ADR-0073): no plaintext reaches the volume, and nothing
+in the cluster can decrypt it. `pipefail` is why this is bash: without it a
+failed pg_dump would leave a valid-looking encryption of half a dump. The
+rotation also matches the plain `.dump` files an older chart wrote, so those age
+out by themselves.
+
 The dump is written under a .partial name and renamed only on success: a
 pg_dump killed mid-write (DB restart, OOM, ENOSPC on the PVC) must never leave
 a truncated file matching the glyphoxa-*.dump glob the restore runbook (and the
@@ -113,26 +120,48 @@ start so retried Jobs cannot accumulate them toward a disk-full wedge.
 - name: pg-dump
   image: {{ include "glyphoxa.postgres.image" . }}
   imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
-  command: ["/bin/sh", "-c"]
+  command: ["/bin/bash", "-c"]
   args:
     - |
-      set -eu
-      rm -f /backup/*.dump.partial
-      dump="/backup/glyphoxa-$(date -u +%Y%m%dT%H%M%SZ).dump"
-      pg_dump "$GLYPHOXA_DATABASE_URL" -Fc -f "${dump}.partial"
+      set -euo pipefail
+      rm -f /backup/*.partial
+      dump="/backup/glyphoxa-$(date -u +%Y%m%dT%H%M%SZ).dump.age"
+      pg_dump "$GLYPHOXA_DATABASE_URL" -Fc | /tools/glyphoxa backup encrypt -to "$GLYPHOXA_BACKUP_RECIPIENT" > "${dump}.partial"
       mv "${dump}.partial" "${dump}"
       printf '%s' "${dump}" > /backup/.latest
-      find /backup -name 'glyphoxa-*.dump' -mtime +{{ .Values.backup.retentionDays }} -delete
-      echo "backup: wrote ${dump} (retention {{ .Values.backup.retentionDays }}d)"
+      find /backup \( -name 'glyphoxa-*.dump.age' -o -name 'glyphoxa-*.dump' \) -mtime +{{ .Values.backup.retentionDays }} -delete
+      echo "backup: wrote ${dump} (encrypted, retention {{ .Values.backup.retentionDays }}d)"
   env:
     - name: GLYPHOXA_DATABASE_URL
       valueFrom:
         secretKeyRef:
           name: {{ include "glyphoxa.secretName" . }}
           key: database-url
+    - name: GLYPHOXA_BACKUP_RECIPIENT
+      value: {{ .Values.backup.encryption.recipient | quote }}
   volumeMounts:
     - name: backup
       mountPath: /backup
+    - name: tools
+      mountPath: /tools
+      readOnly: true
+  resources:
+    {{- toYaml .Values.backup.resources | nindent 4 }}
+{{- end }}
+
+{{/*
+The init container that brings the encryption tool to the dump container
+(ADR-0073): the Postgres image has none, and the app image is FROM scratch, so
+the static app binary copies itself into a shared emptyDir.
+*/}}
+{{- define "glyphoxa.backup.toolsContainer" -}}
+- name: tools
+  image: {{ include "glyphoxa.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  args: ["backup", "install-self", "/tools/glyphoxa"]
+  volumeMounts:
+    - name: tools
+      mountPath: /tools
   resources:
     {{- toYaml .Values.backup.resources | nindent 4 }}
 {{- end }}
@@ -277,6 +306,12 @@ username: {{ .Values.database.user | quote }}
 password: {{ .Values.database.password | quote }}
 database: {{ .Values.database.name | quote }}
 app-secret: {{ required "appSecret is required: a base64-encoded 32-byte credential-cipher key (ADR-0004) the seed Job uses to seal placeholder provider credentials. Generate one with `openssl rand -base64 32`." .Values.appSecret | quote }}
+{{- with .Values.blobKey }}
+blob-key: {{ . | quote }}
+{{- end }}
+{{- with .Values.blobKeyPrevious }}
+blob-key-previous: {{ . | quote }}
+{{- end }}
 {{- if or .Values.voice.enabled .Values.web.enabled }}
 discord-bot-token: {{ required "discordBotToken is required when voice.enabled or web.enabled: the Discord bot token the voice pod joins the gateway with (and the web tier's base session bot)." .Values.discordBotToken | quote }}
 elevenlabs-api-key: {{ .Values.elevenLabsApiKey | quote }}
@@ -601,5 +636,26 @@ reach the binary rather than fall back to the binary's $50 default.
 # Monthly bound on the deployment's total Platform Key spend (open mode).
 - name: GLYPHOXA_PLATFORM_SPEND_CEILING_USD
   value: {{ .Values.platformSpendCeilingUsd | toString | quote }}
+{{- end }}
+{{- end }}
+
+{{/*
+The blob encryption keys (ADR-0073), shared by the web and voice pods. Both are
+optional: without blobKey the binary derives the key from GLYPHOXA_SECRET.
+*/}}
+{{- define "glyphoxa.blobKeyEnv" -}}
+{{- if .Values.blobKey }}
+- name: GLYPHOXA_BLOB_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "glyphoxa.secretName" . }}
+      key: blob-key
+{{- end }}
+{{- if .Values.blobKeyPrevious }}
+- name: GLYPHOXA_BLOB_KEY_PREVIOUS
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "glyphoxa.secretName" . }}
+      key: blob-key-previous
 {{- end }}
 {{- end }}

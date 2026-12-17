@@ -31,6 +31,11 @@ order-of-magnitude for comparison, and check current pricing before deciding.
   for US players a US one. Egress-metered hyperscalers are fine on volume but
   overpriced anyway (below).
 
+**Encryption at rest is a requirement**, not an option: transcripts and account
+data are protected by the disk underneath Postgres, and most plain VPS disks are
+not encrypted. Read [encryption-at-rest.md](encryption-at-rest.md) before you
+pick a provider.
+
 ## Recommendations
 
 ### 1. Hetzner Cloud + self-managed k3s — the price/performance pick
@@ -137,7 +142,8 @@ thing you worry about:
 
 1. Stand up the new cluster; install cert-manager + issuer (home-lab guide §4).
 2. `helm install` with your existing values file (new host in `ingress.host`).
-3. `pg_dump -Fc` on the old cluster → `pg_restore` into the new DB **before**
+3. Keep the same `appSecret` (and `blobKey`): saved provider keys and stored
+   clips cannot be opened without it. Then `pg_dump -Fc` on the old cluster → `pg_restore` into the new DB **before**
    first login (fresh visits would otherwise seed state you'd then collide
    with; restoring over the migrate-hook schema with `--clean` is the easy
    path).
@@ -150,6 +156,7 @@ between game nights.
 
 ## See also
 
+- [encryption-at-rest.md](encryption-at-rest.md) — disk, clips and dumps.
 - [k3s-proxmox.md](k3s-proxmox.md) — the home-lab deployment and the install
   steps every option above reuses.
 - [saas-operations.md](saas-operations.md) — plans, platform keys, and the

@@ -194,7 +194,9 @@ pass "re-run reuses the existing values file (appSecret stable)"
 # A NON-default schedule, so the round-trip assertion below cannot pass by
 # falling back to the script's default.
 d3="$workdir/backup"; mkdir -p "$d3"
-run_dry "$d3" GX_BACKUP_DIR=/var/lib/glyphoxa-backups \
+# Shaped like a post-quantum age public key; never used to encrypt anything.
+recipient=age1pq1selftestselftestselftest
+run_dry "$d3" GX_BACKUP_DIR=/var/lib/glyphoxa-backups GX_BACKUP_RECIPIENT="$recipient" \
   GX_BACKUP_SCHEDULE='30 2 * * 1' GX_BACKUP_RETENTION_DAYS=21 \
   >/dev/null 2>&1 || fail "backup dry-run failed"
 m="$d3/backup-cronjob.yaml"
@@ -205,6 +207,14 @@ grep -q 'path: /var/lib/glyphoxa-backups' "$m" || fail "manifest lacks the hostP
 # old example used the bare release name and dangled.
 grep -q 'name: glyphoxa-db' "$m" || fail "manifest does not reference the chart Secret glyphoxa-db"
 grep -q 'mtime +21' "$m" || fail "manifest lacks the retention sweep"
+# ADR-0073: nothing but ciphertext may reach the backup directory, and a failed
+# pg_dump must fail the pipe.
+grep -q "value: \"$recipient\"" "$m" || fail "manifest lacks the backup public key"
+grep -q 'set -euo pipefail' "$m" || fail "a failed pg_dump would be encrypted as if it were complete"
+# Literal shell text from the manifest, no expansion wanted.
+# shellcheck disable=SC2016
+grep -qF 'pg_dump "$GLYPHOXA_DATABASE_URL" -Fc | /tools/glyphoxa backup encrypt -to "$GLYPHOXA_BACKUP_RECIPIENT" > "${dump}.partial"' "$m" \
+  || fail "the dump is not piped through encryption"
 if command -v kubeconform >/dev/null 2>&1; then
   kubeconform -strict "$m" || fail "kubeconform rejects the backup CronJob"
 fi
@@ -238,9 +248,15 @@ run_dry "$d5" GX_OPERATOR_IDS=not-a-snowflake >/dev/null 2>&1 \
   && fail "non-numeric GX_OPERATOR_IDS was accepted"
 run_dry "$d5" GX_BACKUP_DIR=relative/path >/dev/null 2>&1 \
   && fail "relative GX_BACKUP_DIR was accepted"
+run_dry "$d5" GX_BACKUP_DIR=/var/lib/x >/dev/null 2>&1 \
+  && fail "a backup without GX_BACKUP_RECIPIENT was accepted (dumps would be plaintext)"
+run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_RECIPIENT=AGE-SECRET-KEY-PQ-1SELFTEST >/dev/null 2>&1 \
+  && fail "a private key was accepted as GX_BACKUP_RECIPIENT"
+run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_RECIPIENT=age1classicx25519 >/dev/null 2>&1 \
+  && fail "a non-post-quantum GX_BACKUP_RECIPIENT was accepted"
 run_dry "$d5" GX_ACME_EMAIL=not-an-email >/dev/null 2>&1 \
   && fail "implausible GX_ACME_EMAIL was accepted"
-run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_SCHEDULE='not a schedule' >/dev/null 2>&1 \
+run_dry "$d5" GX_BACKUP_DIR=/var/lib/x GX_BACKUP_RECIPIENT="$recipient" GX_BACKUP_SCHEDULE='not a schedule' >/dev/null 2>&1 \
   && fail "non-cron GX_BACKUP_SCHEDULE was accepted"
 run_dry "$d5" GX_TRUSTED_CLIENT_IP_HEADER='X-Real-IP: evil' >/dev/null 2>&1 \
   && fail "a GX_TRUSTED_CLIENT_IP_HEADER that is not a header name was accepted"

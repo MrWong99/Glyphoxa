@@ -558,6 +558,8 @@ schema change.
 - [ ] Legal pages filled in and served ([legal-pages.md](legal-pages.md)) —
       the Impressum placeholders MUST be replaced before DNS points at you, and
       the Datenschutzerklärung must match the providers you actually use.
+- [ ] Encryption at rest in place: encrypted disk, dump recipient set, keys in a
+      password manager ([encryption-at-rest.md](encryption-at-rest.md))
 - [ ] Backups running and restore-tested ([backup-restore.md](backup-restore.md) —
       the chart's `backup.enabled` CronJob, ideally with `backup.offsite.*`;
       on a scripted cloud install, `deploy/saas/install.sh`'s backup option +

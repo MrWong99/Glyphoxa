@@ -213,6 +213,10 @@ need_cmd helm
 need_cmd kubectl
 
 # ------------------------------------------------------------------ backup --
+if [ -n "${GX_BACKUP_CRONJOB-}" ] && [ -z "${GX_BACKUP_RECIPIENT-}" ]; then
+  note "WARNING: backup CronJob '${GX_BACKUP_CRONJOB}' writes UNENCRYPTED dumps (ADR-0073) — re-run install.sh of"
+  note "         ${TARGET} with GX_BACKUP_RECIPIENT set; see docs/deploy/backup-restore.md"
+fi
 if [ -n "${GX_BACKUP_CRONJOB-}" ] && [ -z "$SKIP_BACKUP" ]; then
   log "Pre-upgrade backup (CronJob ${GX_BACKUP_CRONJOB})"
   if cj_err="$(kubectl -n "$GX_NAMESPACE" get "cronjob/${GX_BACKUP_CRONJOB}" -o name 2>&1)"; then
@@ -268,7 +272,7 @@ if ! helm upgrade "$GX_RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}"; then
   kubectl -n "$GX_NAMESPACE" logs "job/${GX_FULLNAME}-migrate" --tail=40 2>/dev/null || true
   note "roll back with:  helm -n ${GX_NAMESPACE} rollback ${GX_RELEASE}"
   note "                 (then restore the pre-upgrade dump if the migrate hook already ran:"
-  note "                  pg_restore -d \"\$DSN\" --clean --if-exists <dump>)"
+  note "                  see docs/deploy/backup-restore.md — encrypted dumps need the age private key)"
   note "NOTE the ADR-0055 rollback caveat before rolling an open deployment back."
   die "helm upgrade to ${TARGET} failed"
 fi
