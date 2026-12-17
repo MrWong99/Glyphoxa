@@ -110,7 +110,8 @@ export const OPERATOR: OperatorIdentity = {
   // This deployment is reached through a Cloudflare Tunnel (no inbound ports),
   // so Cloudflare terminates TLS for every web request and is a recipient.
   edgeProvider: "Cloudflare",
-  encryptedDisk: true,
+  // Flip this together with the disk migration (#793), not before.
+  encryptedDisk: false,
   lastUpdated: "17. Dezember 2026",
 };
 

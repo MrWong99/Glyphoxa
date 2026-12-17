@@ -104,8 +104,10 @@ describe("legal routes", () => {
     renderAt("/datenschutz");
     await screen.findByRole("heading", { name: "Datenschutzerklärung", level: 1 });
     const doc = document.body.textContent ?? "";
-    expect(OPERATOR.encryptedDisk).toBe(true);
-    expect(doc).toContain("Der Datenträger, auf dem die Datenbank liegt, ist verschlüsselt.");
+    // Claimed only when the operator declares it.
+    expect(doc.includes("Der Datenträger, auf dem die Datenbank liegt, ist verschlüsselt.")).toBe(
+      OPERATOR.encryptedDisk,
+    );
     expect(doc).toContain("Sicherungskopien der Datenbank werden ausschließlich verschlüsselt gespeichert");
     expect(doc).toContain("nicht um eine Ende-zu-Ende-Verschlüsselung");
   });
