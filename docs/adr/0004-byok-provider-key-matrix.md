@@ -159,3 +159,9 @@ the voice model) stays open: it needs a schema change and its own decision.
 ## Amendment: Butler web search is not a Component (2026-12-10, ADR-0071)
 
 The Butler's `web_search` Tool (ADR-0071) adds **no Component and no Provider Config slot**. Its one Search Backend is Anthropic's server-side web search, and it rides the Anthropic key that already exists: the Tenant's own `llm` Provider Config when that provider is Anthropic (the Tenant's bill, ungated), otherwise the deployment's `ANTHROPIC_API_KEY` behind the platform-key entitlement (ADR-0054). A Tenant whose own LLM key is Groq's or Gemini's and who is not entitled to the Platform Keys is not offered web search at all. A non-Anthropic key is never sent to Anthropic. The Configuration screen is unchanged: there is no web-search key to enter. A second Search Backend with a key of its own would be the point to revisit this.
+
+## Amendment: the app secret also derives the blob key (2026-12-17, ADR-0073)
+
+Stored clips and images are encrypted with a key derived from `GLYPHOXA_SECRET`
+(HKDF-SHA256), unless `GLYPHOXA_BLOB_KEY` names one. Losing or replacing the app
+secret therefore affects blobs as well as saved provider keys.

@@ -144,6 +144,9 @@ spec:
                 secretKeyRef:
                   name: {{ include "glyphoxa.secretName" . }}
                   key: app-secret
+            {{- with include "glyphoxa.blobKeyEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # The base session bot token; a saved per-deployment token (decrypted
             # via GLYPHOXA_SECRET) overrides it per session (#87).
             - name: DISCORD_BOT_TOKEN

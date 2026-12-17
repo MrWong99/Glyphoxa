@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	connectrpc.com/connect v1.21.1
+	filippo.io/age v1.4.0
 	github.com/antzucaro/matchr v0.0.0-20221106193745-7bed6ef61ef9
 	github.com/disgoorg/disgo v0.20.0 // pinned: pkg/voice depends on the voice.Conn/OpusFrame* API and on the exact lifecycle of disgo's voice conn. pkg/voice/udpconn.go REIMPLEMENTS voice/udp_conn.go (keepalive transport, ADR-0064/#633) and pkg/voice/connguard.go hooks the conn's state-update and remove funcs (in-place recovery, ADR-0064 amendment/#659): on every bump re-diff voice/udp_conn.go AND re-read voice/conn.go handleGatewayClose/Close and voice/audio_sender.go Close — the guard assumes removeConnFunc is called only from conn.Close. Bump deliberately, soak live.
 	github.com/disgoorg/godave v0.3.0
@@ -31,6 +32,7 @@ require (
 
 require (
 	dario.cat/mergo v1.0.2 // indirect
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261013165250-51075c6ea6bc // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -77,7 +79,6 @@ require (
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
-	github.com/rogpeppe/go-internal v1.16.0 // indirect
 	github.com/sasha-s/go-csync v0.0.0-20240107134140-fcbab37b09ad // indirect
 	github.com/sethvargo/go-retry v0.5.0 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.10 // indirect

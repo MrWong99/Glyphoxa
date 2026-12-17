@@ -71,6 +71,13 @@ type OperatorIdentity = {
    * (chart: `cloudflared.enabled`; compose: a `cloudflared` service).
    */
   edgeProvider: string;
+  /**
+   * Whether the disk holding the database AND every backup of it are encrypted
+   * (docs/deploy/encryption-at-rest.md). Only the operator can know this, and
+   * the privacy policy states it as a fact: set it to true only when no
+   * plaintext disk, dump or snapshot is left.
+   */
+  encryptedStorage: boolean;
   /** Last review date of the legal texts, shown at the top of each page. */
   lastUpdated: string;
 };
@@ -100,11 +107,13 @@ export const OPERATOR: OperatorIdentity = {
   hostingLocation: "Deutschland (eigener Server)",
   countryEn: "Germany",
   hostingLocationEn: "Germany (own server)",
-  lastUpdatedEn: "15 December 2026",
+  lastUpdatedEn: "17 December 2026",
   // This deployment is reached through a Cloudflare Tunnel (no inbound ports),
   // so Cloudflare terminates TLS for every web request and is a recipient.
   edgeProvider: "Cloudflare",
-  lastUpdated: "15. Dezember 2026",
+  // Flip this once the disk is migrated and the old plaintext is gone (#793).
+  encryptedStorage: false,
+  lastUpdated: "17. Dezember 2026",
 };
 
 /**
@@ -122,8 +131,8 @@ export function operatorIn(lang: "en" | "de", o: OperatorIdentity = OPERATOR): O
 }
 
 /** isPlaceholder reports whether a field is still an unfilled template value. */
-export function isPlaceholder(value: string): boolean {
-  return value.trim().startsWith(PLACEHOLDER_PREFIX);
+export function isPlaceholder(value: string | boolean): boolean {
+  return typeof value === "string" && value.trim().startsWith(PLACEHOLDER_PREFIX);
 }
 
 /**
@@ -136,7 +145,7 @@ export function isPlaceholder(value: string): boolean {
  * reached directly, not an unfinished one.
  */
 export function operatorTodos(o: OperatorIdentity = OPERATOR): string[] {
-  const required: Array<keyof OperatorIdentity> = [
+  const required: Array<Exclude<keyof OperatorIdentity, "encryptedStorage">> = [
     "legalName",
     "street",
     "city",

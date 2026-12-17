@@ -6,8 +6,9 @@ The in-chart Postgres is a single StatefulSet on one node's disk (ADR-0034). A
 public beta cannot run on that without backups, so this ships them in the chart
 rather than as a copy-paste snippet in the docs:
 
-- a nightly `pg_dump -Fc` (custom format — the input `pg_restore` wants) into a
-  dedicated PVC, kept for `backup.retentionDays` days and then rotated out;
+- a nightly `pg_dump -Fc` (custom format — the input `pg_restore` wants),
+  encrypted to the operator's age public key (ADR-0073), into a dedicated PVC,
+  kept for `backup.retentionDays` days and then rotated out;
 - an OPTIONAL off-site push to any S3-compatible endpoint, behind
   `backup.offsite.enabled`, using credentials from a Secret the OPERATOR
   supplies (the chart never invents a bucket or a key);
@@ -18,7 +19,8 @@ Shape: the dump runs as an initContainer whenever an off-site push follows it,
 so the upload starts only after a COMPLETE dump exists — Kubernetes has no
 ordering between two regular containers of the same pod, and half a dump pushed
 off-site is worse than none. With the push disabled the same script is the
-pod's only container.
+pod's only container. Either way a first initContainer provides the encryption
+tool.
 
 `concurrencyPolicy: Forbid` — a dump that outruns its schedule must not have a
 second one pile onto the same volume and the same database.
@@ -26,6 +28,14 @@ second one pile onto the same volume and the same database.
 It is a plain resource (NOT a Helm hook): backups are not part of an
 install/upgrade sequence, and a hook Job would re-run on every `helm upgrade`.
 */}}
+{{- if not .Values.backup.encryption.recipient }}
+{{- fail "backup.enabled needs backup.encryption.recipient: the age public key every dump is encrypted to (ADR-0073). Run `age-keygen -pq -o glyphoxa-backup.key` (age 1.3 or newer) on a machine that is NOT this cluster, keep that file safe, and set the printed age1pq1... public key here. See docs/deploy/backup-restore.md." }}
+{{- end }}
+{{- range splitList "," .Values.backup.encryption.recipient }}
+{{- if not (hasPrefix "age1pq1" .) }}
+{{- fail "backup.encryption.recipient must be a post-quantum age PUBLIC key (age1pq1..., from `age-keygen -pq`). Never put the private key (AGE-SECRET-KEY-...) here." }}
+{{- end }}
+{{- end }}
 {{- if and .Values.backup.offsite.enabled (not .Values.backup.offsite.bucket) }}
 {{- fail "backup.offsite.enabled needs backup.offsite.bucket: the S3-compatible bucket the nightly dump is pushed to. Set it (plus backup.offsite.endpoint for a non-AWS endpoint) or disable the off-site push." }}
 {{- end }}
@@ -61,8 +71,9 @@ spec:
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.backup.offsite.enabled }}
           initContainers:
+            {{- include "glyphoxa.backup.toolsContainer" . | nindent 12 }}
+          {{- if .Values.backup.offsite.enabled }}
             {{- include "glyphoxa.backup.dumpContainer" . | nindent 12 }}
           containers:
             - name: offsite-push
@@ -104,6 +115,8 @@ spec:
             - name: backup
               persistentVolumeClaim:
                 claimName: {{ include "glyphoxa.backup.fullname" . }}
+            - name: tools
+              emptyDir: {}
           {{- with .Values.nodeSelector }}
           nodeSelector:
             {{- toYaml . | nindent 12 }}

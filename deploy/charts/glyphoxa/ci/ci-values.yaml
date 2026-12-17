@@ -28,3 +28,8 @@ web:
     clientSecret: "ci-dummy-oauth-client-secret"
     redirectUrl: "http://localhost:8080/auth/discord/callback"
   operatorIds: "111111111111111111"
+backup:
+  # Shaped like an age public key: backup.enabled fails the render without one
+  # (ADR-0073). Not a real key.
+  encryption:
+    recipient: "age1pq1cidummy"

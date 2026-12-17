@@ -100,6 +100,19 @@ describe("legal routes", () => {
     }
   });
 
+  it("states how stored data is encrypted, and that it is not end-to-end", async () => {
+    renderAt("/datenschutz");
+    await screen.findByRole("heading", { name: "Datenschutzerklärung", level: 1 });
+    const doc = document.body.textContent ?? "";
+    expect(doc).toContain("verschlüsselt die Anwendung, bevor sie gespeichert werden");
+    // Claimed only when the operator declares it; encryptedStorage.test.tsx
+    // covers the other case.
+    for (const claim of ["Datenträger, auf dem die Datenbank liegt, verschlüsselt", "ausschließlich verschlüsselt"]) {
+      expect(doc.includes(claim), claim).toBe(OPERATOR.encryptedStorage);
+    }
+    expect(doc).toContain("nicht um eine Ende-zu-Ende-Verschlüsselung");
+  });
+
   it("discloses the Butler's web search as its own data flow to Anthropic", async () => {
     // ADR-0071: no new vendor, but a new purpose, and one that applies even
     // when the campaign's own language model is not Anthropic's.

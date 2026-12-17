@@ -826,3 +826,34 @@ tests:
           content:
             name: GLYPHOXA_PLATFORM_SPEND_CEILING_USD
             value: "0"
+
+  - it: passes the blob encryption keys only when set
+    set:
+      blobKey: new
+      blobKeyPrevious: old
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_BLOB_KEY
+            valueFrom:
+              secretKeyRef:
+                name: RELEASE-NAME-glyphoxa-db
+                key: blob-key
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_BLOB_KEY_PREVIOUS
+            valueFrom:
+              secretKeyRef:
+                name: RELEASE-NAME-glyphoxa-db
+                key: blob-key-previous
+
+  - it: restarts when a blob key changes
+    set:
+      blobKey: new
+      blobKeyPrevious: old
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/blob-keys"]
+          value: e3d3ea06423e15e1b72ba945ee2a1dfe23480212d471919fb68dfc4f04097bcb

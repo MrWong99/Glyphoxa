@@ -122,6 +122,10 @@ func Serve(w http.ResponseWriter, req *http.Request, store Store, key string, op
 // the tenant id.
 func serveETag(key string, modTime time.Time) string {
 	sum := sha256.New()
+	// Bumped with ADR-0073: during that rollout a pod of the old version can
+	// serve a sealed blob's raw bytes, and a browser that cached them must not
+	// have them confirmed by a 304 afterwards.
+	sum.Write([]byte("v2\x00"))
 	sum.Write([]byte(key))
 	sum.Write([]byte{0})
 	sum.Write([]byte(strconv.FormatInt(modTime.UnixNano(), 10)))

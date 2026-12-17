@@ -264,9 +264,23 @@ function PrivacyDe() {
         <p>
           Die Datenbank dieser Instanz — Konten, Kampagnen, Transkripte, Einbettungen und
           gespeicherte Highlights — liegt an folgendem Ort:{" "}
-          <OperatorValue value={OPERATOR.hostingLocation} />. Zugangsschlüssel für externe
-          Anbieter werden verschlüsselt gespeichert. Eine Übermittlung an die unter Ziffer
-          5 genannten Anbieter findet nur zur Erbringung der jeweiligen Funktion statt.
+          <OperatorValue value={OPERATOR.hostingLocation} />. Eine Übermittlung an die
+          unter Ziffer 5 genannten Anbieter findet nur zur Erbringung der jeweiligen Funktion
+          statt.
+        </p>
+        <p>
+          Highlight-Clips, gespeicherte Bilder und Zugangsschlüssel für externe Anbieter
+          verschlüsselt die Anwendung, bevor sie gespeichert werden.{" "}
+          {OPERATOR.encryptedStorage && (
+            <>
+              Zusätzlich ist der Datenträger, auf dem die Datenbank liegt, verschlüsselt.
+              Sicherungskopien der Datenbank werden ausschließlich verschlüsselt
+              gespeichert; der Schlüssel zum Öffnen liegt nicht auf dem Server.{" "}
+            </>
+          )}
+          Damit die Anwendung funktioniert, verarbeitet der Server
+          die Daten im laufenden Betrieb im Klartext; es handelt sich nicht um eine
+          Ende-zu-Ende-Verschlüsselung.
         </p>
       </Section>
 

@@ -67,10 +67,10 @@ tests:
     asserts:
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
-          pattern: rm -f /backup/\*\.dump\.partial
+          pattern: rm -f /backup/\*\.partial
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
-          pattern: -Fc -f "\$\{dump\}\.partial"
+          pattern: '> "\$\{dump\}\.partial"'
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
           pattern: mv "\$\{dump\}\.partial" "\$\{dump\}"
@@ -101,7 +101,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
-          pattern: find /backup -name 'glyphoxa-\*\.dump' -mtime \+30 -delete
+          pattern: find /backup .*-name 'glyphoxa-\*\.dump\.age' -o -name 'glyphoxa-\*\.dump' .*-mtime \+30 -delete
 
   - it: writes to its OWN volume, never the database's
     set:
@@ -131,8 +131,47 @@ tests:
         enabled: true
     documentIndex: 0
     asserts:
-      - notExists:
-          path: spec.jobTemplate.spec.template.spec.initContainers
+      - lengthEqual:
+          path: spec.jobTemplate.spec.template.spec.containers
+          count: 1
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].name
+          value: pg-dump
+
+  - it: never writes a plaintext dump
+    # ADR-0073: the dump is piped through encryption, and pipefail keeps a failed
+    # pg_dump from looking like a complete, encrypted one.
+    set:
+      backup:
+        enabled: true
+        encryption:
+          recipient: age1pq1operator
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: set -euo pipefail
+      - matchRegex:
+          path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
+          pattern: -Fc \| /tools/glyphoxa backup encrypt -to "\$GLYPHOXA_BACKUP_RECIPIENT" >
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_BACKUP_RECIPIENT
+            value: age1pq1operator
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.initContainers[0].args
+          value: ["backup", "install-self", "/tools/glyphoxa"]
+
+  - it: fails the render without a key to encrypt to
+    set:
+      backup:
+        enabled: true
+        encryption:
+          recipient: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: backup.enabled needs backup.encryption.recipient
 
   - it: fails the render when the off-site push has no bucket
     set:
@@ -174,7 +213,7 @@ tests:
     documentIndex: 0
     asserts:
       - equal:
-          path: spec.jobTemplate.spec.template.spec.initContainers[0].name
+          path: spec.jobTemplate.spec.template.spec.initContainers[1].name
           value: pg-dump
       - equal:
           path: spec.jobTemplate.spec.template.spec.containers[0].name
@@ -212,3 +251,13 @@ tests:
               secretKeyRef:
                 name: glyphoxa-backup-offsite
                 key: secret
+
+  - it: refuses a private key as the recipient
+    set:
+      backup:
+        enabled: true
+        encryption:
+          recipient: AGE-SECRET-KEY-PQ-1SELFTEST
+    asserts:
+      - failedTemplate:
+          errorPattern: must be a post-quantum age PUBLIC key

@@ -20,6 +20,14 @@ image:
 # external Secret over committing it to values.
 appSecret: ""
 
+# Encryption of stored clips and images (ADR-0073). Empty derives the key from
+# appSecret, which is enough for most deployments. Set blobKey (base64, 32
+# bytes) to rotate it independently, and list replaced keys, comma separated, in
+# blobKeyPrevious until the boot log reports the existing blobs as encrypted.
+# See docs/deploy/encryption-at-rest.md.
+blobKey: ""
+blobKeyPrevious: ""
+
 # Runtime credentials the voice Deployment (#36) reads from the app Secret. The
 # voice pod reads DISCORD_BOT_TOKEN to join the gateway and the three provider
 # keys at request time (BYOK, ADR-0004): ELEVENLABS_API_KEY (STT + TTS),
@@ -162,6 +170,12 @@ backup:
   # Rotation happens only AFTER the new dump succeeds, so a failing backup never
   # eats the last good one.
   retentionDays: 14
+  # Required: the age PUBLIC key dumps are encrypted to (ADR-0073). Create the
+  # pair with `age-keygen -pq` (age 1.3 or newer) away from this cluster, and
+  # keep the private key there: without it no dump can be restored. Several
+  # recipients may be given, comma separated.
+  encryption:
+    recipient: ""
   # The local dump volume. `helm.sh/resource-policy: keep` protects it from
   # `helm uninstall`. Size it for retentionDays × dump size.
   persistence:

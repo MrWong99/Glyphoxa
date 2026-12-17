@@ -244,8 +244,22 @@ export function PrivacyEn() {
         <p>
           The database of this instance — accounts, campaigns, transcripts, embeddings and
           stored highlights — is located at: <OperatorValue value={operator.hostingLocation} />.
-          Access keys for external providers are stored in encrypted form. Data is only sent to
-          the providers named in section 5 to provide the function concerned.
+          Data is only sent to the providers named in section 5 to provide the function
+          concerned.
+        </p>
+        <p>
+          Highlight clips, stored images and access keys for external providers are encrypted
+          by the application before they are stored.{" "}
+          {operator.encryptedStorage && (
+            <>
+              In addition, the disk that holds the database is encrypted. Backups of the
+              database are only stored in encrypted form; the key to open them is not on the
+              server.{" "}
+            </>
+          )}
+          For the
+          application to work, the server processes the data in plain text while it is
+          running; this is not end-to-end encryption.
         </p>
       </Section>
 

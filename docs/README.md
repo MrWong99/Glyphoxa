@@ -33,6 +33,8 @@ Running Glyphoxa **for others**, beyond the single-machine self-host:
 - **[deploy/legal-pages.md](deploy/legal-pages.md)** — the Impressum /
   Datenschutzerklärung / AUP pages the SPA serves, and the operator identity you
   must fill in before going live.
+- **[deploy/encryption-at-rest.md](deploy/encryption-at-rest.md)** — what is
+  encrypted, what you must encrypt yourself, and rotating or losing a key.
 - **[deploy/backup-restore.md](deploy/backup-restore.md)** — the chart's
   Postgres backup CronJob (local + off-site) and the restore runbook.
 - **[deploy/saas-operations.md](deploy/saas-operations.md)** — subscription

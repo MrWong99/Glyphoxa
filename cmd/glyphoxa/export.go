@@ -23,7 +23,9 @@ import (
 //
 // Connection string: $GLYPHOXA_DATABASE_URL (or $DATABASE_URL). Unlike seed,
 // export needs NO $GLYPHOXA_SECRET — the exporter reads through the storage
-// allowlist and never decrypts a credential (ADR-0053 §2). Output defaults to
+// allowlist and never decrypts a credential (ADR-0053 §2). The exception is
+// -include-images: the images are encrypted (ADR-0073), so it needs the
+// deployment's $GLYPHOXA_SECRET or $GLYPHOXA_BLOB_KEY. Output defaults to
 // stdout; -o writes the gzipped bundle to a file.
 func RunExport(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
@@ -62,7 +64,11 @@ func RunExport(ctx context.Context, args []string) error {
 	// pool the rows come from — blob.NewPostgres is pool-backed (ADR-0048).
 	var blobs blob.Store
 	if *includeImages {
-		blobs = blob.NewPostgres(pool)
+		keys, err := blobKeyring()
+		if err != nil {
+			return fmt.Errorf("export: %w", err)
+		}
+		blobs = blob.NewPostgres(pool).WithKeyring(keys)
 	}
 	b, err := bundle.Export(ctx, bundle.PGStore{Store: storage.New(pool), Blobs: blobs}, campaignID, bundle.ExportOptions{
 		IncludeHistory: *includeHistory,

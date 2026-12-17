@@ -47,6 +47,13 @@ func New(key []byte) (*Cipher, error) {
 // Seal encrypts plaintext, returning version||nonce||ciphertext suitable for
 // the provider_config.credentials_ciphertext bytea column.
 func (c *Cipher) Seal(plaintext []byte) ([]byte, error) {
+	return c.SealWithAAD(plaintext, nil)
+}
+
+// SealWithAAD is Seal with additional authenticated data: aad is not stored,
+// but OpenWithAAD fails unless it is given the same bytes. Blobs bind their key
+// this way, so a sealed payload cannot be moved to another key (ADR-0073).
+func (c *Cipher) SealWithAAD(plaintext, aad []byte) ([]byte, error) {
 	buf := make([]byte, 1+c.aead.NonceSize())
 	buf[0] = version1
 	nonce := buf[1:]
@@ -54,11 +61,16 @@ func (c *Cipher) Seal(plaintext []byte) ([]byte, error) {
 		return nil, fmt.Errorf("crypto: read nonce: %w", err)
 	}
 	// Seal appends the ciphertext+tag to the version||nonce prefix.
-	return c.aead.Seal(buf, nonce, plaintext, nil), nil
+	return c.aead.Seal(buf, nonce, plaintext, aad), nil
 }
 
 // Open decrypts a value produced by Seal.
 func (c *Cipher) Open(sealed []byte) ([]byte, error) {
+	return c.OpenWithAAD(sealed, nil)
+}
+
+// OpenWithAAD decrypts a value produced by SealWithAAD with the same aad.
+func (c *Cipher) OpenWithAAD(sealed, aad []byte) ([]byte, error) {
 	ns := c.aead.NonceSize()
 	if len(sealed) < 1+ns {
 		return nil, errors.New("crypto: sealed value too short")
@@ -67,7 +79,7 @@ func (c *Cipher) Open(sealed []byte) ([]byte, error) {
 		return nil, fmt.Errorf("crypto: unknown sealed-blob version %#x", sealed[0])
 	}
 	nonce, ciphertext := sealed[1:1+ns], sealed[1+ns:]
-	plaintext, err := c.aead.Open(nil, nonce, ciphertext, nil)
+	plaintext, err := c.aead.Open(nil, nonce, ciphertext, aad)
 	if err != nil {
 		return nil, fmt.Errorf("crypto: open: %w", err)
 	}
