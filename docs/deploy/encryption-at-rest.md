@@ -78,6 +78,21 @@ A VM that uses cloud-init may come up with **new SSH host keys**: Proxmox
 regenerates the cloud-init drive when a disk changes, and cloud-init can take
 that for a new machine. Compare the new fingerprint through the host before you
 trust it: `qm guest exec 101 -- ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+
+Two traps when the encrypted volume is one Proxmox created itself (a
+`vm-<id>-disk-<n>` LV encrypted in place, rather than a new LV):
+
+- Proxmox creates VM disks with **autoactivation off**, so the LV is missing at
+  boot, the unlock times out after 90 seconds and the VM does not start. Turn it
+  on: `lvchange --setautoactivation y pve/vm-100-disk-1`, and check with
+  `lvs -o lv_name,lv_autoactivation pve`.
+- `cryptsetup reencrypt --encrypt` (2.7) refuses a whole disk that carries a
+  partition table ("contains broken LUKS metadata"), with or without a detached
+  header. Copying to a new LUKS volume avoids this and keeps the old disk as the
+  way back; prefer it whenever the pool has room.
+
+Reboot the host once at the end. Only that proves every volume unlocks and every
+VM starts without anyone at the keyboard.
 If the TPM ever fails to open the volume, the host still boots and you unlock it
 with the recovery passphrase: `cryptsetup open /dev/pve/glyphoxa-luks glyphoxa`,
 then `qm start 101`.
