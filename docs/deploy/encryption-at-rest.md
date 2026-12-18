@@ -73,6 +73,26 @@ qm shutdown 101 &&
 ```
 
 `qm set` keeps the old disk as `unused0`, so the way back is to attach it again.
+
+A VM that uses cloud-init may come up with **new SSH host keys**: Proxmox
+regenerates the cloud-init drive when a disk changes, and cloud-init can take
+that for a new machine. Compare the new fingerprint through the host before you
+trust it: `qm guest exec 101 -- ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+
+Two traps when the encrypted volume is one Proxmox created itself (a
+`vm-<id>-disk-<n>` LV encrypted in place, rather than a new LV):
+
+- Proxmox creates VM disks with **autoactivation off**, so the LV is missing at
+  boot, the unlock times out after 90 seconds and the VM does not start. Turn it
+  on: `lvchange --setautoactivation y pve/vm-100-disk-1`, and check with
+  `lvs -o lv_name,lv_autoactivation pve`.
+- `cryptsetup reencrypt --encrypt` (2.7) refuses a whole disk that carries a
+  partition table ("contains broken LUKS metadata"), with or without a detached
+  header. Copying to a new LUKS volume avoids this and keeps the old disk as the
+  way back; prefer it whenever the pool has room.
+
+Reboot the host once at the end. Only that proves every volume unlocks and every
+VM starts without anyone at the keyboard.
 If the TPM ever fails to open the volume, the host still boots and you unlock it
 with the recovery passphrase: `cryptsetup open /dev/pve/glyphoxa-luks glyphoxa`,
 then `qm start 101`.
@@ -83,12 +103,17 @@ typing anything. Then finish the job:
 ```sh
 cryptsetup luksDump /dev/pve/glyphoxa-luks | grep -A1 Tokens   # systemd-tpm2
 
-# Overwrite the PLAINTEXT disk, then delete it. Check the name twice. Deleting
-# alone only returns the blocks to the pool with the data still in them.
-dd if=/dev/zero of=/dev/pve/vm-101-disk-0 bs=4M oflag=direct status=progress
-blkdiscard /dev/pve/vm-101-disk-0
+# Discard the PLAINTEXT disk, then delete it. Check the name twice. Deleting
+# alone only returns the blocks to the pool with the data still in them. The
+# discard needs `Discards: passdown` on the pool (`lvs -o+discards pve/data`,
+# the default), and the disk must read as zeros afterwards.
+blkdiscard -f /dev/pve/vm-101-disk-0
+cmp -n "$(blockdev --getsize64 /dev/pve/vm-101-disk-0)" /dev/pve/vm-101-disk-0 /dev/zero
 qm set 101 --delete unused0
 ```
+
+On a thin pool, do not overwrite the old disk with zeros instead: that allocates
+its full size and can fill the pool.
 
 An SSD can keep stale copies in its spare area that no overwrite reaches. Only a
 secure erase of the whole drive removes those, so do that before you sell or
@@ -100,9 +125,10 @@ too: encrypt them (Proxmox Backup Server can) or keep them on an encrypted
 volume.
 
 If the host swaps, encrypt that as well, since guest memory can end up there.
-`swap /dev/pve/swap /dev/urandom swap,cipher=aes-xts-plain64,size=512,discard` in
-`/etc/crypttab` and `/dev/mapper/swap` in `/etc/fstab` give it a new key every
-boot.
+`cryptswap /dev/pve/swap /dev/urandom swap,cipher=aes-xts-plain64,size=512,discard,nofail`
+in `/etc/crypttab` and `/dev/mapper/cryptswap none swap sw,nofail 0 0` in
+`/etc/fstab` give it a new key every boot. Run `swapoff` and
+`blkdiscard -f /dev/pve/swap` first, so nothing old is left underneath.
 
 ## Backups
 

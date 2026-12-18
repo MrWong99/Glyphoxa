@@ -107,13 +107,14 @@ export const OPERATOR: OperatorIdentity = {
   hostingLocation: "Deutschland (eigener Server)",
   countryEn: "Germany",
   hostingLocationEn: "Germany (own server)",
-  lastUpdatedEn: "17 December 2026",
+  lastUpdatedEn: "18 December 2026",
   // This deployment is reached through a Cloudflare Tunnel (no inbound ports),
   // so Cloudflare terminates TLS for every web request and is a recipient.
   edgeProvider: "Cloudflare",
-  // Flip this once the disk is migrated and the old plaintext is gone (#793).
-  encryptedStorage: false,
-  lastUpdated: "17. Dezember 2026",
+  // True since 2026-12-18 (#793): the VM disk is LUKS-encrypted on the host,
+  // every dump is encrypted, and the plaintext copies are deleted.
+  encryptedStorage: true,
+  lastUpdated: "18. Dezember 2026",
 };
 
 /**
