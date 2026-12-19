@@ -183,6 +183,10 @@ func RunPlanningForTest(ctx context.Context, cfg Config, call PlanningCall, butl
 	return runPlanning(ctx, cfg, call, roster)
 }
 
+// PlanningBargeConfirmWindow is how long somebody must talk over a playing
+// sentence of a Planning Call before the Butler is cut.
+const PlanningBargeConfirmWindow = planningBargeConfirmWindow
+
 // FastOpening runs a Planning Call's opening at test pace for the test's
 // lifetime: it looks at the room every few milliseconds and speaks once the
 // room has been ready for settle.
