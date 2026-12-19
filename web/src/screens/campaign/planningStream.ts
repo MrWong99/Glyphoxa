@@ -37,7 +37,15 @@ export type ToolChip = { toolName: string; isError: boolean };
  *   gone       the conversation no longer exists
  *   generic    anything else (a dropped connection, an unexpected server error)
  */
-export type ExchangeErrorKind = "allowance" | "platformBudget" | "busy" | "noKey" | "provider" | "gone" | "generic";
+export type ExchangeErrorKind =
+  | "allowance"
+  | "platformBudget"
+  | "busy"
+  | "noKey"
+  | "provider"
+  | "gone"
+  | "callLive"
+  | "generic";
 
 export type ExchangeStatus = "streaming" | "done" | "stopped" | "failed";
 
@@ -164,6 +172,8 @@ const REASON_UNCLASSIFIED = "unclassified";
 // The header the reason travels in (errorReasonHeader in internal/rpc, the
 // one lib/connectError reads for the allowance refusal).
 const ERROR_REASON_HEADER = "Glyphoxa-Error-Reason";
+// The server's reason for a typed exchange on a conversation a call runs in.
+const REASON_PLANNING_CALL_LIVE = "planning_call_live";
 
 /**
  * classifyExchangeError maps a failed exchange onto the kind the panel shows.
@@ -181,6 +191,10 @@ export function classifyExchangeError(err: unknown): { kind: ExchangeErrorKind; 
   // panel says it in the GM's language (the server's sentence is English).
   if (isPlatformBudgetExhausted(ce)) return { kind: "platformBudget", message };
   if (isPaidCallsBusy(ce)) return { kind: "busy", message };
+  // A Planning Call is answering this conversation (ADR-0074), started from
+  // another tab since this one last looked. It shares FailedPrecondition with
+  // the missing key, and sending the GM to Setup for it would be wrong.
+  if (ce.metadata.get(ERROR_REASON_HEADER) === REASON_PLANNING_CALL_LIVE) return { kind: "callLive", message };
   switch (ce.code) {
     case Code.FailedPrecondition:
       return { kind: "noKey", message };
@@ -390,7 +404,10 @@ async function run(
     if (abort.signal.aborted || controllers.get(key) !== abort) return;
     controllers.delete(key);
     rereadScenesIfPrepared(queryClient, state.exchanges[key]?.tools);
-    patch(key, { status: "failed", error: classifyExchangeError(err), awaitingRead: true });
+    const failure = classifyExchangeError(err);
+    patch(key, { status: "failed", error: failure, awaitingRead: true });
+    // A call this tab had not seen yet: let the call bar catch up at once.
+    if (failure.kind === "callLive") void invalidateMethodQueries(queryClient, ChatService.method.getPlanningCall);
     // The user turn may have been persisted before the failure (ADR-0062's
     // persist-first order): re-read so the cache says what exists.
     refetchSoon(queryClient, [0], () => patchIf(key, id, { awaitingRead: false }));

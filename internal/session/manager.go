@@ -452,6 +452,17 @@ type Manager struct {
 	// per-Tenant-single and cap-K invariants hold even while the I/O is unlocked.
 	reservations map[uuid.UUID]struct{}
 	closed       bool // terminal: set by Shutdown; Start refuses with ErrManagerClosed (#157)
+
+	// planningRun runs the voice loop of a Planning Call (ADR-0074); nil = this
+	// Manager starts none. The calls themselves live in planning.go.
+	planningRun PlanningRunner
+	// planning holds the running Planning Calls, keyed by tenantID like active: a
+	// Tenant has one voice presence, so it is in at most one of the two maps, and
+	// both count toward maxSessions. Guarded by mu.
+	planning map[uuid.UUID]*planningCall
+	// lastPlanning remembers each Tenant's last ended Planning Call for
+	// planningTombstoneTTL, so the web can still say why it ended. Guarded by mu.
+	lastPlanning map[uuid.UUID]PlanningCall
 }
 
 // AppearanceIndexer schedules the Knowledge Graph appearance index for an ended
@@ -598,6 +609,11 @@ type Deps struct {
 	// [*storage.Store] satisfies it. nil refuses every switch to a Scene with
 	// ErrSceneNotFound; ending a Scene still works.
 	Scenes SceneStore
+	// PlanningRun runs the voice loop of a Planning Call (ADR-0074): the
+	// [LoopRunner] of that second kind of voice presence. nil leaves the Manager
+	// without Planning Calls: StartPlanningCall refuses with ErrVoiceUnavailable
+	// and PlanningAvailable reports false.
+	PlanningRun PlanningRunner
 }
 
 // NewManager wraps the store, loop runner, base config and collaborator deps in
@@ -648,6 +664,9 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 		maxSessions:            maxSessions,
 		active:                 map[uuid.UUID]*activeSession{},
 		reservations:           map[uuid.UUID]struct{}{},
+		planningRun:            deps.PlanningRun,
+		planning:               map[uuid.UUID]*planningCall{},
+		lastPlanning:           map[uuid.UUID]PlanningCall{},
 	}
 	// The Manager IS the live mute view (#211): it owns the session-local mute set,
 	// so wire it as the base voice config's MuteView. Every session Start copies
@@ -737,8 +756,15 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 		m.mu.Unlock()
 		return storage.VoiceSession{}, ErrSessionActive
 	}
-	// Process-wide cap SECOND (#488, ADR-0057 K): live + reserving both fill slots.
-	if len(m.active)+len(m.reservations) >= m.maxSessions {
+	// A Tenant has ONE voice presence (ADR-0074): a running Planning Call holds
+	// it, and says so with its own sentinel.
+	if _, call := m.planning[tenantID]; call {
+		m.mu.Unlock()
+		return storage.VoiceSession{}, ErrPlanningCallActive
+	}
+	// Process-wide cap SECOND (#488, ADR-0057 K): live + reserving both fill
+	// slots, and so does every Planning Call.
+	if len(m.active)+len(m.planning)+len(m.reservations) >= m.maxSessions {
 		m.mu.Unlock()
 		return storage.VoiceSession{}, ErrSessionLimit
 	}
@@ -1534,6 +1560,13 @@ func (m *Manager) IsCampaignLive(campaignID uuid.UUID) bool {
 			return true
 		}
 	}
+	// A Planning Call holds its Campaign the same way (ADR-0074): the Butler is
+	// answering from it, so it is not archived or deleted under the call.
+	for _, pc := range m.planning {
+		if pc.state != PlanningStateEnded && pc.campaignID == campaignID {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1546,7 +1579,7 @@ func (m *Manager) IsCampaignLive(campaignID uuid.UUID) bool {
 func (m *Manager) HasCapacity() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.active)+len(m.reservations) < m.maxSessions
+	return len(m.active)+len(m.planning)+len(m.reservations) < m.maxSessions
 }
 
 // Lookup returns the live Voice Session with id sessionID and true, scanning every
@@ -1601,14 +1634,26 @@ func (m *Manager) Shutdown() {
 	for _, as := range m.active {
 		sessions = append(sessions, as)
 	}
+	calls := make([]*planningCall, 0, len(m.planning))
+	for _, pc := range m.planning {
+		calls = append(calls, pc)
+	}
 	m.mu.Unlock()
 	// Cancel every live session, then wait for each loop to end and its ended_at
 	// write to land (#488): a SIGTERM must leave NO Tenant's row stuck 'running'.
+	// Planning Calls (ADR-0074) drain with them: no row, but the Bot has to leave
+	// the channel and the call's usage has to reach the ledger.
 	for _, as := range sessions {
 		as.cancel()
 	}
+	for _, pc := range calls {
+		pc.cancel()
+	}
 	for _, as := range sessions {
 		<-as.done
+	}
+	for _, pc := range calls {
+		<-pc.done
 	}
 }
 

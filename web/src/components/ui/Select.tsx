@@ -9,9 +9,11 @@ import { useI18n } from "@/i18n";
 // keeps .gx-select + the field wrapper/label keep the handoff class names; the
 // portal content/items are styled via .gx-select__content / __item.
 
-type Option = string | { value: string; label: string };
+// An option may be `disabled`: it stays in the list, where its label can say
+// why it cannot be picked, but it is skipped by the keyboard and the pointer.
+type Option = string | { value: string; label: string; disabled?: boolean };
 
-function norm(o: Option): { value: string; label: string } {
+function norm(o: Option): { value: string; label: string; disabled?: boolean } {
   return typeof o === "string" ? { value: o, label: o } : o;
 }
 
@@ -69,7 +71,7 @@ export function Select({
           <RSelect.Content className="gx-select__content" position="popper" sideOffset={4}>
             <RSelect.Viewport>
               {opts.map((o) => (
-                <RSelect.Item key={o.value} value={o.value} className="gx-select__item">
+                <RSelect.Item key={o.value} value={o.value} disabled={o.disabled} className="gx-select__item">
                   <RSelect.ItemText>{o.label}</RSelect.ItemText>
                   <RSelect.ItemIndicator>
                     <Check size={13} />

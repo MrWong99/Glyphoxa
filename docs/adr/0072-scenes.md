@@ -187,3 +187,12 @@ v1 to v4 bundles stay valid and import unchanged. The import result counts
   at most about 1500 characters, usually a few hundred.
 - A Foundry "scene" stays a Map (ADR-0067). The two words name different
   records; CONTEXT.md flags the ambiguity.
+
+## Amendment: an open Planning Call withholds the Scene tools (2026-12-19, ADR-0074)
+
+Section 6 keeps `list_scenes` and `prepare_scene` out of every Campaign Guest's
+exchange. A Planning Call (ADR-0074) that the GM opened to everyone in the
+voice channel is the second such case: `prepare_scene` writes without a review
+queue, and an open call takes instructions from voices nobody authenticated.
+Its exchanges carry the same mark (`planchat.WithoutScenes`), and its greeting
+does not offer Scene preparation. A GM-only call keeps both tools.

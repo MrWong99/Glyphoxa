@@ -354,6 +354,30 @@ func TestStartAlreadyActive(t *testing.T) {
 	}
 }
 
+// A Planning Call holds the Tenant's one voice presence (ADR-0074). The reply
+// names it and where to end it, because `/glyphoxa end` — what the
+// already-running reply recommends — does not end a Planning Call.
+func TestStartWhilePlanningCallRuns(t *testing.T) {
+	lost := campaign("Lost Mine")
+	store := &fakeSessionStore{forUser: &lost}
+	voice := &fakeVoice{startErr: session.ErrPlanningCallActive}
+	reg := testRegistry(testGuild, operatorID)
+	reg.Register(StartCommand(store, voice))
+
+	resp := dispatchAs(reg, "glyphoxa start", operatorID, nil)
+
+	if len(resp.followups) != 1 || !resp.followups[0].ephemeral {
+		t.Fatalf("planning-call reply = %+v, want one ephemeral error", resp.followups)
+	}
+	got := resp.followups[0].content
+	if !strings.Contains(got, "planning call") || !strings.Contains(got, "Planning view") {
+		t.Errorf("planning-call reply = %q, want it to name the planning call and the web app's Planning view", got)
+	}
+	if strings.Contains(got, "/glyphoxa end") {
+		t.Errorf("planning-call reply = %q, must not recommend /glyphoxa end: it does not end a Planning Call", got)
+	}
+}
+
 func TestStartNoActiveCampaign(t *testing.T) {
 	// No live session and no durable selection → fail with the run-/use hint (the
 	// slash surface has no most-recently-created fallback, ADR-0009).

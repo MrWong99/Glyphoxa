@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -152,6 +153,70 @@ func TestInterceptor_UnlistedProcedureIsNotChecked(t *testing.T) {
 
 // The stream wrap checks without taking the Tenant lock: PlanningExchange is a
 // long stream, and holding the lock for it would stall the Tenant's writes.
+// StartPlanningCall is checked for text headroom but must not hold the
+// Tenant's quota lock while it runs: its handler asks Discord about the voice
+// channel, and the Tenant's other gated writes would wait behind that call
+// (ADR-0074). It writes no counted row itself, so there is nothing for the
+// lock to keep exact.
+func TestInterceptor_PlanningCallStartChecksWithoutLock(t *testing.T) {
+	t.Parallel()
+	const start = managementv1connect.ChatServiceStartPlanningCallProcedure
+	const create = managementv1connect.CampaignServiceCreateNodeProcedure
+	st := &quotaStore{bag: `{"max_text_bytes": 1000000}`}
+	authn := fakeAuthN{users: map[string]storage.User{validToken: operator()}}
+	q := limits.NewQuota(st, limits.Limits{}, limits.Limits{})
+	stack := auth.NewPolicy(authn, fakeTenant{id: uuid.New()}).WithQuota(q).Stack()
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	mux := http.NewServeMux()
+	mux.Handle(start, connect.NewUnaryHandler(start,
+		func(context.Context, *connect.Request[managementv1.CreateNodeRequest]) (*connect.Response[managementv1.CreateNodeResponse], error) {
+			close(entered)
+			<-release // the handler is waiting on Discord
+			return connect.NewResponse(&managementv1.CreateNodeResponse{}), nil
+		}, stack.HandlerOptions()...))
+	mux.Handle(create, connect.NewUnaryHandler(create,
+		func(context.Context, *connect.Request[managementv1.CreateNodeRequest]) (*connect.Response[managementv1.CreateNodeResponse], error) {
+			return connect.NewResponse(&managementv1.CreateNodeResponse{}), nil
+		}, stack.HandlerOptions()...))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	// Registered after srv.Close, so it runs first: a failing test must not
+	// leave the server waiting for the parked start handler.
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	call := func(ctx context.Context, proc string) error {
+		c := connect.NewClient[managementv1.CreateNodeRequest, managementv1.CreateNodeResponse](srv.Client(), srv.URL+proc)
+		_, err := c.CallUnary(ctx, signedIn(&managementv1.CreateNodeRequest{}))
+		return err
+	}
+
+	started := make(chan error, 1)
+	go func() { started <- call(context.Background(), start) }()
+	<-entered
+
+	// Another gated write of the same Tenant goes through while the start waits.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := call(ctx, create); err != nil {
+		t.Fatalf("a write of the Tenant during a call start = %v, want it not to wait for the start", err)
+	}
+	letGo()
+	if err := <-started; err != nil {
+		t.Fatalf("StartPlanningCall under the cap = %v", err)
+	}
+
+	// The start is still refused when the Tenant has no text headroom left.
+	st.mu.Lock()
+	st.bag, st.usage = `{"max_text_bytes": 10}`, limits.Usage{TextBytes: 10}
+	st.mu.Unlock()
+	err := call(context.Background(), start)
+	var ce *connect.Error
+	if !errors.As(err, &ce) || ce.Code() != connect.CodeResourceExhausted || ce.Meta().Get("Glyphoxa-Limit") != "max_text_bytes" {
+		t.Fatalf("StartPlanningCall at the text cap = %v, want the max_text_bytes refusal", err)
+	}
+}
+
 func TestInterceptor_StreamChecksWithoutLock(t *testing.T) {
 	t.Parallel()
 	st := &quotaStore{bag: `{"max_text_bytes": 10}`, usage: limits.Usage{TextBytes: 10}}

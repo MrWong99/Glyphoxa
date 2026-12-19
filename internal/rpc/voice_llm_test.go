@@ -127,10 +127,14 @@ func TestOfferedDefaultModelsArePriced(t *testing.T) {
 			llmCatalog("groq", llmbuild.DeploymentDefault{}, nil),
 			// The Planning chat's catalogs (ADR-0062 amendment 2026-11-22): the
 			// pinned chat default and the fallback list.
-			chatCatalog("groq", nil), chatFallbackCatalog("groq")),
+			chatCatalog("groq", nil), chatFallbackCatalog("groq"),
+			// The Planning Voice Model's catalogs (ADR-0074): the pinned
+			// planning-voice default in front of the chat's.
+			planningVoiceCatalog("groq", nil), planningVoiceFallbackCatalog("groq")),
 		"anthropic": slices.Concat(
 			llmCatalog("anthropic", llmbuild.DeploymentDefault{}, nil), anthropicFallbackModels,
-			chatCatalog("anthropic", nil), chatFallbackCatalog("anthropic"), anthropicChatFallbackModels),
+			chatCatalog("anthropic", nil), chatFallbackCatalog("anthropic"), anthropicChatFallbackModels,
+			planningVoiceCatalog("anthropic", nil), planningVoiceFallbackCatalog("anthropic")),
 	} {
 		for _, m := range models {
 			if !spend.LLMPriced(observe.Provider(provider), m) {

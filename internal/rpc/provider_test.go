@@ -39,6 +39,11 @@ type fakeProviderStore struct {
 	chatSaves   []storage.ChatLLMChoice
 	chatDeletes int
 
+	// planningVoiceSaves / planningVoiceDeletes count the Planning Voice Model
+	// choice writes (ADR-0074), for the same assertions.
+	planningVoiceSaves   int
+	planningVoiceDeletes int
+
 	// beforeInsert runs inside InsertKeylessProviderConfig before it looks for
 	// an existing row: a test uses it to land a concurrent key save there.
 	beforeInsert func()
@@ -134,6 +139,42 @@ func (f *fakeProviderStore) DeleteChatLLMConfig(_ context.Context, _ uuid.UUID) 
 	f.chatDeletes++
 	for k, cfg := range f.configs {
 		if cfg.Component == storage.ComponentChatLLM {
+			delete(f.configs, k)
+		}
+	}
+	return nil
+}
+
+// SavePlanningVoiceLLMChoice mirrors the real writer
+// (storage.SavePlanningVoiceLLMChoice): the Tenant's planning-voice rows on
+// any other provider go, then the row for provider is written — always
+// keyless, whatever it held before.
+func (f *fakeProviderStore) SavePlanningVoiceLLMChoice(_ context.Context, tenantID uuid.UUID, provider, model string) (storage.ProviderConfig, error) {
+	f.planningVoiceSaves++
+	for k, cfg := range f.configs {
+		if cfg.Component == storage.ComponentPlanningVoiceLLM && cfg.Provider != provider {
+			delete(f.configs, k)
+		}
+	}
+	key := string(storage.ComponentPlanningVoiceLLM) + "|" + provider
+	row, ok := f.configs[key]
+	if !ok {
+		row = storage.ProviderConfig{
+			ID: uuid.New(), TenantID: tenantID, Component: storage.ComponentPlanningVoiceLLM, Provider: provider,
+			CreatedAt: f.now(),
+		}
+	}
+	row.Model = model
+	row.CredentialsCiphertext, row.CredentialsLast4 = []byte{}, storage.KeylessLast4
+	row.UpdatedAt = f.now()
+	f.configs[key] = row
+	return row, nil
+}
+
+func (f *fakeProviderStore) DeletePlanningVoiceLLMConfig(_ context.Context, _ uuid.UUID) error {
+	f.planningVoiceDeletes++
+	for k, cfg := range f.configs {
+		if cfg.Component == storage.ComponentPlanningVoiceLLM {
 			delete(f.configs, k)
 		}
 	}

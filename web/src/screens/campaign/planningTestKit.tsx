@@ -6,6 +6,15 @@ import type { ReactNode } from "react";
 
 import {
   ChatService,
+  SessionService,
+  PlanningCallState,
+  PlanningCallSchema,
+  GetPlanningCallResponseSchema,
+  StartPlanningCallResponseSchema,
+  StopPlanningCallResponseSchema,
+  GetSessionResponseSchema,
+  ListSessionVoiceChannelsResponseSchema,
+  VoiceChannelSchema,
   PlanningThreadSchema,
   PlanningMessageSchema,
   ListPlanningThreadsResponseSchema,
@@ -17,9 +26,12 @@ import {
   PlanningTextDeltaSchema,
   PlanningToolActivitySchema,
   PlanningExchangeDoneSchema,
+  type PlanningCall,
   type PlanningMessage,
   type PlanningThread,
   type PlanningExchangeRequest,
+  type StartPlanningCallRequest,
+  type StopPlanningCallRequest,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
@@ -29,7 +41,10 @@ import { PlanningPanel } from "./PlanningPanel";
 // An in-memory ChatService that behaves like the server where the panel can
 // tell: it persists the user turn before "calling the model", reuses a
 // trailing unanswered user turn when the same text comes again, keeps the
-// streamed text as the reply when the client stops, and auto-titles.
+// streamed text as the reply when the client stops, and auto-titles. It also
+// holds the Tenant's Planning Call (ADR-0074), with the two SessionService
+// reads the call bar makes; by default the deployment cannot run a call, so a
+// test that is not about calls sees no bar.
 
 export const CAMPAIGN_ID = "c-1";
 
@@ -37,9 +52,45 @@ export function thread(id: string, title: string, updated: Date): PlanningThread
   return create(PlanningThreadSchema, { id, campaignId: CAMPAIGN_ID, title, updatedAt: timestampFromDate(updated) });
 }
 
-export function message(id: string, role: "user" | "assistant", content: string): PlanningMessage {
-  return create(PlanningMessageSchema, { id, role, content, createdAt: timestampFromDate(new Date("2026-08-12T20:00:00Z")) });
+export function message(
+  id: string,
+  role: "user" | "assistant",
+  content: string,
+  at: Date = new Date("2026-08-12T20:00:00Z"),
+): PlanningMessage {
+  return create(PlanningMessageSchema, { id, role, content, createdAt: timestampFromDate(at) });
 }
+
+/** A Planning Call as GetPlanningCall reports it; running in CAMPAIGN_ID's "t-recent" unless told otherwise. */
+export function planningCall(over: Partial<Omit<PlanningCall, "$typeName" | "$unknown">> = {}): PlanningCall {
+  return create(PlanningCallSchema, {
+    id: "call-1",
+    campaignId: CAMPAIGN_ID,
+    threadId: "t-recent",
+    voiceChannelId: "111111111111111111",
+    state: PlanningCallState.LIVE,
+    startedAt: timestampFromDate(new Date()),
+    ...over,
+  });
+}
+
+/**
+ * The Planning Call side of the mock (ADR-0074). Left out, the deployment
+ * cannot run a call (`available` false) and the panel shows no call bar.
+ *   call           the Tenant's call as the server holds it when the panel mounts
+ *   channels       the linked guild's voice channels
+ *   defaultChannelId  the Tenant's Default Voice Channel
+ *   sessionLiveIn  a Voice Session is live in this campaign
+ *   startRefuse    StartPlanningCall fails with this
+ */
+export type CallOptions = {
+  available?: boolean;
+  call?: PlanningCall;
+  channels?: { id: string; name: string }[];
+  defaultChannelId?: string;
+  sessionLiveIn?: string;
+  startRefuse?: ConnectError;
+};
 
 /**
  * One scripted exchange:
@@ -63,14 +114,26 @@ export type Script = {
   stallBeforeSave?: boolean;
 };
 
-export function mockChat(opts: { threads?: PlanningThread[]; messages?: Record<string, PlanningMessage[]>; scripts?: Script[] } = {}) {
+export function mockChat(
+  opts: {
+    threads?: PlanningThread[];
+    messages?: Record<string, PlanningMessage[]>;
+    scripts?: Script[];
+    planningCall?: CallOptions;
+  } = {},
+) {
   const threads = [...(opts.threads ?? [])];
   const messages = new Map<string, PlanningMessage[]>(
     threads.map((th) => [th.id, [...(opts.messages?.[th.id] ?? [])]] as const),
   );
   const scripts = [...(opts.scripts ?? [])];
   const exchanges: PlanningExchangeRequest[] = [];
-  const calls = { create: 0, list: 0, get: 0, delete: 0, rename: 0 };
+  const calls = { create: 0, list: 0, get: 0, delete: 0, rename: 0, getCall: 0 };
+  // The Planning Call the server holds: running, ended a moment ago, or none.
+  const callOpts = opts.planningCall ?? {};
+  let currentCall: PlanningCall | undefined = callOpts.call;
+  const callStarts: StartPlanningCallRequest[] = [];
+  const callStops: StopPlanningCallRequest[] = [];
   const aborted: boolean[] = [];
   let seq = 0;
   let release: () => void = () => {};
@@ -80,7 +143,8 @@ export function mockChat(opts: { threads?: PlanningThread[]; messages?: Record<s
   let openReads: () => void = () => {};
 
   const append = (threadId: string, role: "user" | "assistant", content: string) => {
-    const m = message(`m-${++seq}`, role, content);
+    // A row the server writes during the test is stored now.
+    const m = message(`m-${++seq}`, role, content, new Date());
     messages.get(threadId)?.push(m);
     return m;
   };
@@ -167,6 +231,50 @@ export function mockChat(opts: { threads?: PlanningThread[]; messages?: Record<s
           frame: { case: "done", value: create(PlanningExchangeDoneSchema, { assistantMessage: reply, thread: th }) },
         });
       },
+      getPlanningCall: () => {
+        calls.getCall++;
+        return create(GetPlanningCallResponseSchema, { call: currentCall, available: callOpts.available ?? false });
+      },
+      startPlanningCall: (req) => {
+        callStarts.push(req);
+        if (callOpts.startRefuse) throw callOpts.startRefuse;
+        currentCall = planningCall({
+          id: `call-${callStarts.length}`,
+          campaignId: req.campaignId,
+          threadId: req.threadId,
+          voiceChannelId: req.voiceChannelId,
+          openToAll: req.openToAll,
+          state: PlanningCallState.CONNECTING,
+        });
+        return create(StartPlanningCallResponseSchema, { call: currentCall });
+      },
+      stopPlanningCall: (req) => {
+        callStops.push(req);
+        if (!currentCall || currentCall.state === PlanningCallState.ENDED) {
+          throw new ConnectError(
+            "no planning call is running",
+            Code.FailedPrecondition,
+            new Headers({ "Glyphoxa-Error-Reason": "no_planning_call" }),
+          );
+        }
+        currentCall = planningCall({
+          ...currentCall,
+          state: PlanningCallState.ENDED,
+          endedAt: timestampFromDate(new Date()),
+          endReason: "stopped",
+        });
+        return create(StopPlanningCallResponseSchema, { call: currentCall });
+      },
+    });
+    // What the call bar reads beside the call itself, and only once a call is
+    // available: the live-session signal and the voice-channel list.
+    service(SessionService, {
+      getSession: () => create(GetSessionResponseSchema, { active: false, liveCampaignId: callOpts.sessionLiveIn ?? "" }),
+      listSessionVoiceChannels: () =>
+        create(ListSessionVoiceChannelsResponseSchema, {
+          channels: (callOpts.channels ?? []).map((c) => create(VoiceChannelSchema, c)),
+          defaultChannelId: callOpts.defaultChannelId ?? "",
+        }),
     });
   });
 
@@ -177,6 +285,18 @@ export function mockChat(opts: { threads?: PlanningThread[]; messages?: Record<s
     aborted,
     messages,
     threads,
+    callStarts,
+    callStops,
+    /** Moves the server's call on: another state, an end by itself, or none at all. */
+    setCall: (call: PlanningCall | undefined) => {
+      currentCall = call;
+    },
+    /** Writes a row the way a call does: on the server, without the panel asking. */
+    speak: (threadId: string, role: "user" | "assistant", content: string) => {
+      const th = threads.find((x) => x.id === threadId);
+      if (th && th.title === "" && role === "user") th.title = content.slice(0, 60);
+      return append(threadId, role, content);
+    },
     release: () => release(),
     releasePartial: () => releasePartial(),
     /** Holds every thread read from now until the returned function is called. */

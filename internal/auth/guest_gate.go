@@ -162,8 +162,9 @@ var guestProcedures = map[string]GuestPosture{
 	managementv1connect.SessionServiceSearchHighlightsProcedure: GuestWith(RightHighlightsRead),
 
 	// ── planning.use ────────────────────────────────────────────────────────
-	// All of ChatService, in threads the guest created. An exchange spends the
-	// HOST Tenant's LLM budget — that is what granting the right means.
+	// The typed chat of ChatService, in threads the guest created. An exchange
+	// spends the HOST Tenant's LLM budget — that is what granting the right
+	// means. The Planning Call procedures are GM-only (below).
 	managementv1connect.ChatServiceListPlanningThreadsProcedure:  GuestWith(RightPlanningUse),
 	managementv1connect.ChatServiceGetPlanningThreadProcedure:    GuestWith(RightPlanningUse),
 	managementv1connect.ChatServiceCreatePlanningThreadProcedure: GuestWith(RightPlanningUse),
@@ -282,6 +283,15 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.SessionServiceSetSceneProcedure:       {},
 	managementv1connect.SessionServiceSpeakRecapProcedure:     {},
 	managementv1connect.SessionServicePostRecapProcedure:      {},
+
+	// The Planning Call (ADR-0074): the Bot joins a voice channel and the
+	// Butler answers a planning thread aloud, on the HOST Tenant's one voice
+	// presence and budget. Starting, stopping and watching it are the GM's,
+	// like the console above — planning.use covers the typed chat only. These
+	// are the only GM-only procedures of ChatService.
+	managementv1connect.ChatServiceGetPlanningCallProcedure:   {},
+	managementv1connect.ChatServiceStartPlanningCallProcedure: {},
+	managementv1connect.ChatServiceStopPlanningCallProcedure:  {},
 
 	// Curating and sharing Highlights.
 	managementv1connect.SessionServicePromoteHighlightProcedure:  {},

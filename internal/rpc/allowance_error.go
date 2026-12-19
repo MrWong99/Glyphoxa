@@ -65,6 +65,18 @@ const (
 	reasonNoActiveSession       = "no_active_session"
 	reasonStopPending           = "stop_pending"
 
+	// The Planning Call refusals (chat_planning_call.go, ADR-0074), beside the
+	// start refusals above, which a Planning Call start shares with a Voice
+	// Session start. reasonPlanningCallActive is also what StartSession answers
+	// while the Tenant's Planning Call runs; reasonPlanningCallLive is what a
+	// typed exchange and a thread delete answer for the thread a running call
+	// is bound to. The web matches on them (web/src/screens/campaign,
+	// web/src/screens/session/startStopError.ts): do not reword.
+	reasonPlanningCallActive = "planning_call_active"
+	reasonPlanningCallLive   = "planning_call_live"
+	reasonNoPlanningCall     = "no_planning_call"
+	reasonThreadGuestOwned   = "thread_guest_owned"
+
 	// The SetStandIn refusals (session.go, ADR-0066): each names the one thing
 	// the GM has to fix before a Stand-in can start. The web matches on them
 	// (web/src/screens/session): do not reword.

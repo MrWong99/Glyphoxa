@@ -59,6 +59,10 @@ describe("classifyExchangeError", () => {
       message: "check the key",
     });
     expect(classifyExchangeError(new ConnectError("no key", Code.FailedPrecondition)).kind).toBe("noKey");
+    // A Planning Call answering this conversation shares the missing key's
+    // code; it must not send the GM to Setup.
+    const callLive = new ConnectError("x", Code.FailedPrecondition, { "Glyphoxa-Error-Reason": "planning_call_live" });
+    expect(classifyExchangeError(callLive).kind).toBe("callLive");
     expect(classifyExchangeError(new ConnectError("thread not found", Code.NotFound)).kind).toBe("gone");
     expect(classifyExchangeError(new Error("network")).kind).toBe("generic");
   });

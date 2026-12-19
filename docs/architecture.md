@@ -476,10 +476,11 @@ One polymorphic `agents` table holds both Agent Roles — `butler` and `characte
 **The Butler is live in the voice loop.** It is auto-created by the
 `00002_auto_butler.sql` trigger with `address_only = true` (a partial unique
 index forbids a second) and is editable in the console — Persona, Voice, Tool
-Grants. The loop loads it alongside the Campaign's Character NPCs
+Grants. A Voice Session's loop loads it alongside the Campaign's Character NPCs
 (`butlerSpec`, `internal/wirenpc/agentspec.go`) as an Address-Only Agent that
 only the GM can voice-address (§2.2). It also answers the Butler planning chat
-in the console (ADR-0062, `ChatService`). `/roll` stays a Bot-binary command
+in the console (ADR-0062, `ChatService`), typed or by voice in a Planning Call,
+whose loop loads the Butler alone and not Address-Only (ADR-0074). `/roll` stays a Bot-binary command
 that runs the built-in `dice` Tool directly, never a Butler turn, and the Roll
 Table Action reaches the same Tool through `SessionService.RollDice` (§5).
 

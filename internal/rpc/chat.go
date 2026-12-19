@@ -33,6 +33,15 @@ type ChatServer struct {
 	store  chatStore
 	engine ChatEngine // nil until SetEngine: exchange reports CodeUnimplemented
 	log    *slog.Logger
+
+	// calls and voiceChannels back the Planning Call procedures (ADR-0074,
+	// chat_planning_call.go); wired by SetPlanningCalls and SetVoiceChannels
+	// after construction. Without calls (a web tier with no voice of its own)
+	// a start is refused as voice_unavailable and GetPlanningCall reports
+	// available=false; without voiceChannels a start that names a voice
+	// channel is refused, because the channel cannot be checked.
+	calls         PlanningCallControl
+	voiceChannels VoiceChannelLister
 }
 
 // chatStore is the narrow store surface the handlers need; *storage.Store
@@ -53,6 +62,11 @@ type chatStore interface {
 	ListPlanningThreadsBy(ctx context.Context, campaignID, createdBy uuid.UUID) ([]storage.PlanningThread, error)
 	RenamePlanningThreadBy(ctx context.Context, campaignID, id, createdBy uuid.UUID, title string) (storage.PlanningThread, error)
 	DeletePlanningThreadBy(ctx context.Context, campaignID, id, createdBy uuid.UUID) error
+	// GetCampaignGuest tells a thread a Campaign Guest started from a GM's own:
+	// both record their creator, so a Planning Call start (ADR-0074) asks
+	// whether that creator is a guest of the Campaign. storage.ErrNotFound when
+	// they are not.
+	GetCampaignGuest(ctx context.Context, campaignID, userID uuid.UUID) (storage.CampaignGuest, error)
 }
 
 // guestThreadOwner returns the user a Campaign Guest's thread access is
@@ -288,6 +302,11 @@ func (s *ChatServer) DeletePlanningThread(
 	if terr != nil {
 		return nil, terr
 	}
+	// The thread a running Planning Call writes to cannot be deleted from
+	// under it (ADR-0074): end the call first.
+	if cerr := s.refuseThreadInCall(ctx, c.ID, threadID); cerr != nil {
+		return nil, cerr
+	}
 	var err error
 	if owner, guest := guestThreadOwner(ctx); guest {
 		err = s.store.DeletePlanningThreadBy(ctx, c.ID, threadID, owner)
@@ -377,6 +396,13 @@ func (s *ChatServer) PlanningExchange(
 			s.log.Error("PlanningExchange: load thread failed", "thread_id", threadID, "err", err)
 			return connect.NewError(connect.CodeInternal, errors.New("internal error"))
 		}
+	}
+	// A typed exchange and a Planning Call's spoken ones would interleave their
+	// rows in one thread (ADR-0074): while a call runs on this thread, it is
+	// the only writer. After the guest check, so a guest learns nothing about a
+	// thread that is not theirs.
+	if cerr := s.refuseThreadInCall(ctx, c.ID, threadID); cerr != nil {
+		return cerr
 	}
 	// planning.use reveals the wiki, secrets included — that is in the right's
 	// definition. It does not reveal the spoken record: without

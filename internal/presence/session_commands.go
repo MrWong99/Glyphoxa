@@ -257,6 +257,11 @@ func startErrorMessage(err error) (string, bool) {
 	switch {
 	case errors.Is(err, session.ErrSessionActive):
 		return "A voice session is already running. End it with `/glyphoxa end` first.", true
+	case errors.Is(err, session.ErrPlanningCallActive):
+		// The Tenant's one voice presence is held by a Planning Call (ADR-0074).
+		// `/glyphoxa end` does not end one — it is not a Voice Session — so the
+		// reply points at the place that does.
+		return "A planning call with the Butler is running. End it in the web app's Planning view first.", true
 	case errors.Is(err, session.ErrSessionLimit):
 		// #488: the process is at its concurrent-session cap
 		// (GLYPHOXA_MAX_VOICE_SESSIONS). A distinct, user-visible refusal — retryable

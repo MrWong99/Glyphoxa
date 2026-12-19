@@ -245,6 +245,27 @@ func TestGuestGate_TableActionsAreGMOnly(t *testing.T) {
 	}
 }
 
+// TestGuestGate_PlanningCallIsGMOnly pins ADR-0074: planning.use opens the
+// typed chat of ChatService to a Campaign Guest, never the Planning Call. A
+// guest holding every right can neither start one (it takes the host Tenant's
+// one voice presence and spends its budget), nor stop one, nor watch it.
+func TestGuestGate_PlanningCallIsGMOnly(t *testing.T) {
+	t.Parallel()
+	everyRight := auth.NewRightSet(auth.GuestRights()...)
+	for _, proc := range []string{
+		"/glyphoxa.management.v1.ChatService/GetPlanningCall",
+		"/glyphoxa.management.v1.ChatService/StartPlanningCall",
+		"/glyphoxa.management.v1.ChatService/StopPlanningCall",
+	} {
+		if !auth.GMOnlyProcedure(proc) {
+			t.Errorf("%s is not classified GM-only", proc)
+		}
+		if posture := auth.GuestProcedurePosture(proc); posture.Reachable() || posture.Admits(everyRight) {
+			t.Errorf("%s is guest-reachable", proc)
+		}
+	}
+}
+
 // TestGuestGate_AdminServiceIgnoresTheWorkspace: a Platform Admin who is
 // acting as someone's guest must still be able to administer the instance, so
 // the gate lets every AdminService procedure through for any guest. (Its

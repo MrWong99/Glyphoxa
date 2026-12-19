@@ -1,6 +1,7 @@
 // Butler planning chat strings (#592, ADR-0062): the Campaign screen's Planning
-// tab (threads, message pane, composer, exchange errors) plus the Setup screen's
-// planning chat model choice. `en` is the key source of truth; `de` must cover every key
+// tab (threads, message pane, composer, exchange errors), the Planning Call bar
+// (ADR-0074) and the Setup screen's two model choices, for the planning chat and
+// for planning calls. `en` is the key source of truth; `de` must cover every key
 // (compile-checked in i18n/index.tsx). "GM" and product names (Butler, Groq)
 // stay untranslated; tool names are wire values and ride in as {tool}.
 
@@ -156,6 +157,68 @@ export const en = {
   "chat.configUnsaved": "Not saved yet.",
   "chat.configSave": "Save chat model",
   "chat.configLoadError": "Couldn't load the planning chat model: {message}",
+
+  // ── Planning Call: talking to the Butler in a voice channel (ADR-0074) ───
+  // The bar above the composer. A Planning Call is not a Voice Session: the
+  // copy says "call" and never "session".
+  "chat.callStart": "Talk to the Butler",
+  "chat.callDialogTitle": "Start a voice call",
+  "chat.callDialogBody":
+    "The Butler joins the voice channel and answers this conversation out loud. What is said to it and what it answers is saved here, in this conversation.",
+  "chat.callChannelsError": "Couldn't load the voice channels: {message}",
+  "chat.callOpenToAll": "Let everyone in the channel talk to the Butler",
+  "chat.callOpenToAllHint":
+    "Off: only you are heard. On: anyone in the channel, bots included, can ask what you can ask, GM-only entries included, and everyone hears the answers. Everything said in the channel is transcribed and saved in this conversation. Scenes can't be prepared while the call is open to everyone.",
+  "chat.callStartConfirm": "Start call",
+  "chat.callStop": "End call",
+  "chat.callBadge": "Voice call",
+  // {channel} is the voice channel's name, or chat.callChannelFallback when
+  // the channel list does not know it.
+  "chat.callConnecting": "Joining {channel}…",
+  "chat.callWaitingGm": "Waiting for you in {channel}",
+  "chat.callWaitingAnyone": "Waiting for someone in {channel}",
+  "chat.callLive": "In a call in {channel}",
+  "chat.callChannelFallback": "the voice channel",
+  // The last message of the conversation is a spoken question the Butler has
+  // not answered yet.
+  "chat.callThinking": "The Butler is thinking…",
+  "chat.callLiveOpen": "Everyone in the channel can talk to the Butler.",
+  "chat.callElsewhere": "A voice call is running in another conversation.",
+  "chat.callElsewhereCampaign": "A voice call is running in another campaign.",
+  "chat.callTypingPaused": "Sending is paused while the call runs in this conversation.",
+  "chat.callSessionLive": "A Voice Session is live. End it before starting a call.",
+  "chat.callWaitReply": "Wait for the Butler's reply before starting a call.",
+  "chat.callStartError": "Couldn't start the call: {message}",
+  "chat.callStopError": "Couldn't end the call: {message}",
+  // Why a call ended (planningCallReason.ts maps the server's code to a key).
+  "chat.callEndedStopped": "Call ended.",
+  "chat.callEndedIdle": "Call ended: nobody spoke for a while.",
+  "chat.callEndedSpend": "Call ended: the estimated spend reached your spending limit.",
+  "chat.callEndedAllowance": "Call ended: this month's included usage is used up.",
+  "chat.callEndedPlatform": "Call ended: this server's AI budget for the month is used up.",
+  "chat.callEndedModel": "Call ended: the planning voice model has no usable key. Check it in Setup.",
+  "chat.callEndedConnection": "Call ended: the voice connection to Discord was lost.",
+  "chat.callEndedCapacity": "Call ended: the voice server ran out of headroom.",
+  "chat.callEndedFailed": "Call ended with an error: {detail}",
+  "chat.callEndedFailedBare": "Call ended with an error.",
+  // Refusals the server marks with a reason (startStopError.ts maps them).
+  "chat.errPlanningCallLive": "A voice call is running in this conversation. End it first.",
+  "chat.errNoPlanningCall": "No voice call is running.",
+  "chat.errThreadGuestOwned": "This conversation belongs to a guest. Start the call from one of your own.",
+
+  // ── Setup screen: the Planning Voice Model choice (ADR-0074) ─────────────
+  "chat.pvKind": "Planning voice model",
+  "chat.pvSlotName": "Planning call",
+  "chat.pvSlotDesc":
+    "The model that answers when you talk to the Butler in a planning call. A faster model shortens the wait.",
+  "chat.pvProviderAria": "Planning voice provider",
+  "chat.pvSameAsChat": "Same as planning chat ({provider} / {model})",
+  "chat.pvSameAsChatBare": "Same as planning chat",
+  "chat.pvOptionNoKey": "{provider} · no key available",
+  "chat.pvKeyNone":
+    "No {provider} key is available, so the Butler can't answer in a planning call yet. Add a {provider} key or pick another model.",
+  "chat.pvChainChat": "You haven't picked a separate model for calls, so they use the planning chat's model.",
+  "chat.pvSave": "Save planning voice model",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -301,4 +364,60 @@ export const de: Record<keyof typeof en, string> = {
   "chat.configUnsaved": "Noch nicht gespeichert.",
   "chat.configSave": "Chat-Modell speichern",
   "chat.configLoadError": "Das Modell für den Planungs-Chat konnte nicht geladen werden: {message}",
+
+  // ── Planning Call ────────────────────────────────────────────────────────
+  "chat.callStart": "Mit dem Butler sprechen",
+  "chat.callDialogTitle": "Sprachanruf starten",
+  "chat.callDialogBody":
+    "Der Butler kommt in den Sprachkanal und antwortet in dieser Unterhaltung mündlich. Was ihm gesagt wird und was er antwortet, wird hier in der Unterhaltung gespeichert.",
+  "chat.callChannelsError": "Die Sprachkanäle konnten nicht geladen werden: {message}",
+  "chat.callOpenToAll": "Alle im Kanal dürfen mit dem Butler sprechen",
+  "chat.callOpenToAllHint":
+    "Aus: Nur du wirst gehört. An: Alle im Kanal, auch Bots, können fragen, was du fragen kannst, auch nach Einträgen nur für GM, und alle hören die Antworten. Alles, was im Kanal gesagt wird, wird transkribiert und in dieser Unterhaltung gespeichert. Szenen lassen sich nicht vorbereiten, solange der Anruf für alle offen ist.",
+  "chat.callStartConfirm": "Anruf starten",
+  "chat.callStop": "Anruf beenden",
+  "chat.callBadge": "Sprachanruf",
+  "chat.callConnecting": "Tritt {channel} bei…",
+  "chat.callWaitingGm": "Wartet in {channel} auf dich",
+  "chat.callWaitingAnyone": "Wartet in {channel} auf jemanden",
+  "chat.callLive": "Im Anruf in {channel}",
+  "chat.callChannelFallback": "dem Sprachkanal",
+  "chat.callThinking": "Der Butler denkt nach…",
+  "chat.callLiveOpen": "Alle im Kanal können mit dem Butler sprechen.",
+  "chat.callElsewhere": "In einer anderen Unterhaltung läuft ein Sprachanruf.",
+  "chat.callElsewhereCampaign": "In einer anderen Kampagne läuft ein Sprachanruf.",
+  "chat.callTypingPaused": "Senden ist pausiert, solange der Anruf in dieser Unterhaltung läuft.",
+  "chat.callSessionLive": "Eine Voice Session läuft. Beende sie, bevor du einen Anruf startest.",
+  "chat.callWaitReply": "Warte die Antwort des Butlers ab, bevor du einen Anruf startest.",
+  "chat.callStartError": "Der Anruf konnte nicht gestartet werden: {message}",
+  "chat.callStopError": "Der Anruf konnte nicht beendet werden: {message}",
+  "chat.callEndedStopped": "Anruf beendet.",
+  "chat.callEndedIdle": "Anruf beendet: Eine Weile hat niemand gesprochen.",
+  "chat.callEndedSpend": "Anruf beendet: Die geschätzten Ausgaben haben dein Ausgabenlimit erreicht.",
+  "chat.callEndedAllowance": "Anruf beendet: Das inklusive Kontingent für diesen Monat ist aufgebraucht.",
+  "chat.callEndedPlatform": "Anruf beendet: Das KI-Budget dieses Servers für diesen Monat ist aufgebraucht.",
+  "chat.callEndedModel":
+    "Anruf beendet: Für das Modell der Planungsanrufe gibt es keinen nutzbaren Schlüssel. Prüfe es in der Einrichtung.",
+  "chat.callEndedConnection": "Anruf beendet: Die Sprachverbindung zu Discord ist abgebrochen.",
+  "chat.callEndedCapacity": "Anruf beendet: Dem Sprachserver gingen die Reserven aus.",
+  "chat.callEndedFailed": "Anruf mit einem Fehler beendet: {detail}",
+  "chat.callEndedFailedBare": "Anruf mit einem Fehler beendet.",
+  "chat.errPlanningCallLive": "In dieser Unterhaltung läuft ein Sprachanruf. Beende ihn zuerst.",
+  "chat.errNoPlanningCall": "Es läuft kein Sprachanruf.",
+  "chat.errThreadGuestOwned": "Diese Unterhaltung gehört einem Gast. Starte den Anruf aus einer eigenen.",
+
+  // ── Setup screen: the Planning Voice Model choice ────────────────────────
+  "chat.pvKind": "Modell für Planungsanrufe",
+  "chat.pvSlotName": "Planungsanruf",
+  "chat.pvSlotDesc":
+    "Das Modell, das antwortet, wenn du im Planungsanruf mit dem Butler sprichst. Ein schnelleres Modell verkürzt die Wartezeit.",
+  "chat.pvProviderAria": "Anbieter für Planungsanrufe",
+  "chat.pvSameAsChat": "Wie der Planungs-Chat ({provider} / {model})",
+  "chat.pvSameAsChatBare": "Wie der Planungs-Chat",
+  "chat.pvOptionNoKey": "{provider} · kein Schlüssel verfügbar",
+  "chat.pvKeyNone":
+    "Es ist kein {provider}-Schlüssel verfügbar, deshalb kann der Butler im Planungsanruf noch nicht antworten. Füge einen {provider}-Schlüssel hinzu oder wähle ein anderes Modell.",
+  "chat.pvChainChat":
+    "Du hast kein eigenes Modell für Anrufe gewählt, deshalb nutzen sie das Modell des Planungs-Chats.",
+  "chat.pvSave": "Modell für Planungsanrufe speichern",
 };

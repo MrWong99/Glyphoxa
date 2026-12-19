@@ -32,6 +32,10 @@
 //     history; no roster, no volatile tail (see prompt.go).
 //   - Tools: the chat belt (tools.go) hydrated from the Butler's CHAT-surface
 //     grant rows — disjoint from the voice grants (ADR-0029/0062).
+//   - Voice: a Planning Call (ADR-0074) answers a planning thread out loud
+//     through this same engine. [Engine.VoiceExchange] is the same exchange
+//     path with a spoken-style addendum to the prompt and the Planning Voice
+//     Model in front of the model ladder (voice.go).
 package planchat
 
 import (
@@ -101,6 +105,10 @@ var ErrAllowanceExhausted = billing.ErrAllowanceExhausted
 // rate instead of its real one. The exchange is refused before anything spends
 // or persists; saving the choice again (a listed model, or a key of its own)
 // clears it.
+//
+// A Planning Call exchange returns it for the Planning Voice Model choice
+// (ADR-0074) under the same rule: that choice holds a free-text model too, and
+// has no key of its own at all.
 var ErrUnpricedOnPlatformKey = errors.New("planchat: the chat model has no price on record and cannot run on the platform key")
 
 // ErrStopped is returned when the client went away mid-exchange — the GM
@@ -232,6 +240,16 @@ func NewEngine(store Store, cipher *crypto.Cipher, searcher Searcher, writer too
 // ledger flush and the attribution log run on success AND failure, so metered
 // tokens are never orphaned (the #272 review rule).
 func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign storage.Campaign, threadID uuid.UUID, text string, ev Events) (Result, error) {
+	return e.exchange(ctx, tenantID, campaign, threadID, text, ev, exchangeMode{})
+}
+
+// exchange is the ONE exchange path (ADR-0062), shared by the typed chat
+// ([Engine.Exchange]) and a Planning Call ([Engine.VoiceExchange], ADR-0074).
+// mode carries the few things a Planning Call does differently (see
+// [exchangeMode]); the zero mode is the typed chat. The allowance gate, the
+// chat-surface grants, the tool belt, the persistence rules, the auto-title
+// and the ledger flush are the same for both.
+func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign storage.Campaign, threadID uuid.UUID, text string, ev Events, mode exchangeMode) (Result, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Result{}, fmt.Errorf("planchat: empty message")
@@ -265,6 +283,13 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	// explicit Close below flushes first; this second one is a no-op then.
 	defer call.Close(ctx)
 	rec := call.Recorder()
+	// A Planning Call's exchanges are also the call's spend: their LLM usage
+	// reaches the call's meter too, so its ADR-0046 caps count what the Butler
+	// thinks as well as what it hears and says. The ledger above still sees it
+	// exactly once.
+	if mode.usage != nil {
+		rec = observe.TeeUsage(rec, mode.usage)
+	}
 
 	butler, err := e.store.GetButler(ctx, campaign.ID)
 	if err != nil {
@@ -280,8 +305,9 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	// same function names them on the Configuration screen. A chat choice with
 	// no reachable key stops HERE with ErrNoPlatformKeyEntitlement — before the
 	// user message is persisted or a provider is built — and never runs on
-	// another provider instead.
-	sel, err := e.ResolveChatLLM(ctx, tenantID, butler)
+	// another provider instead. A Planning Call resolves through
+	// SelectPlanningVoice, the same ladder behind one more Tenant choice.
+	sel, err := e.resolveLLM(ctx, tenantID, butler, mode.voice)
 	if err != nil {
 		return Result{}, err
 	}
@@ -293,10 +319,12 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	// The Platform Key runs priced models only. The save path enforces that for
 	// a chat choice; this is the same rule at call time, because the key rung a
 	// keyless choice resolves to can change after the save
-	// ([ErrUnpricedOnPlatformKey]). Only the chat choice is checked: "same as
-	// voice" and the deployment default are the voice model, governed by the
-	// voice slot's own rule.
-	if sel.Source == llmbuild.ChatSourceChoice && sel.KeySource == llmbuild.ChatKeyPlatform &&
+	// ([ErrUnpricedOnPlatformKey]). Only a choice is checked — the chat choice
+	// and the Planning Voice Model choice, which stores a free-text model the
+	// same way: "same as voice" and the deployment default are the voice model,
+	// governed by the voice slot's own rule.
+	if (sel.Source == llmbuild.ChatSourceChoice || sel.Source == llmbuild.ChatSourcePlanningVoice) &&
+		sel.KeySource == llmbuild.ChatKeyPlatform &&
 		!spend.LLMPriced(observe.Provider(providerID), model) {
 		return Result{}, fmt.Errorf("planchat: model %q on %s: %w", model, providerID, ErrUnpricedOnPlatformKey)
 	}
@@ -337,14 +365,25 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 		}
 	}
 
-	registry, err := e.chatTools(ctx, campaign.ID)
+	grants, err := e.grantSet(ctx, campaign.ID, grantRows)
 	if err != nil {
 		return Result{}, err
 	}
-	grants := tool.NewGrantSet(registry, storage.GrantsFromRows(grantRows)...)
 
+	// rounds is nil for the typed chat; on a Planning Call it watches the
+	// provider rounds for one that is cut before its usage arrives (see
+	// [roundWatch]).
+	var rounds *roundWatch
+	roundRec := rec
+	if mode.voice {
+		rounds = &roundWatch{}
+		roundRec = observe.TeeUsage(rec, rounds)
+	}
 	adapter := agenttool.NewToolProvider(provider, model, chatMaxTokensFor(providerID),
-		agenttool.WithMetrics(rec, llmcall.ProviderLabel(providerID)))
+		agenttool.WithMetrics(roundRec, llmcall.ProviderLabel(providerID)))
+	if rounds != nil {
+		adapter = rounds.watch(adapter)
+	}
 	loop := tool.NewLoop(adapter, grants)
 	if e.maxRounds > 0 {
 		loop.MaxRounds = e.maxRounds
@@ -379,7 +418,19 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 		return nil
 	}
 
-	answer, runErr := loop.RunStream(runCtx, buildMessages(butler, history, text), onText)
+	answer, runErr := loop.RunStream(runCtx, buildMessages(mode.systemPrompt(butler), history, text), onText)
+
+	// A Planning Call's turn is routinely cut while the model is still
+	// answering: with no wake word, the next thing anyone says supersedes it.
+	// The cancelled request never delivers its usage, yet the provider bills
+	// what it was sent, so the round is metered by an estimate of its input
+	// instead of by nothing (ADR-0074; the typed chat keeps ADR-0045's
+	// reported-usage-only rule, where Stop is the rare path).
+	if rounds != nil && runErr != nil && (sinkErr != nil || ctx.Err() != nil) {
+		if tokens := rounds.cutInputTokens(); tokens > 0 {
+			rec.LLMTokens(llmcall.ProviderLabel(providerID), model, tokens, 0)
+		}
+	}
 
 	// Flush + attribute on BOTH paths: usage may have accrued before a failure,
 	// and losing it silently is the one thing the ledger may not do. Close
@@ -390,6 +441,7 @@ func (e *Engine) Exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 		"tenant_id", tenantID,
 		"campaign_id", campaign.ID,
 		"thread_id", threadID,
+		"surface", mode.surface(),
 		"provider", providerID,
 		"model", model,
 		"llm_source", string(sel.Source),
@@ -466,6 +518,14 @@ func chatMaxTokensFor(providerID string) int {
 // owns the ladder. It resolves no key and builds nothing. Exported so the
 // composition root can pin that the engine and the Configuration read agree.
 func (e *Engine) ResolveChatLLM(ctx context.Context, tenantID uuid.UUID, butler storage.Agent) (llmbuild.ChatLLM, error) {
+	return e.resolveLLM(ctx, tenantID, butler, false)
+}
+
+// resolveLLM loads the rows both ladders read — the Butler-bound row (if any)
+// and the Tenant's Provider Configs — and runs the ladder of the surface:
+// [llmbuild.DeploymentDefault.SelectPlanningVoice] for a Planning Call, else
+// [llmbuild.DeploymentDefault.SelectChat].
+func (e *Engine) resolveLLM(ctx context.Context, tenantID uuid.UUID, butler storage.Agent, voice bool) (llmbuild.ChatLLM, error) {
 	var bound *storage.ProviderConfig
 	if butler.ChatLLMProviderConfigID.Valid {
 		pc, err := e.store.GetProviderConfig(ctx, butler.ChatLLMProviderConfigID.UUID)
@@ -482,7 +542,22 @@ func (e *Engine) ResolveChatLLM(ctx context.Context, tenantID uuid.UUID, butler 
 	if err != nil {
 		return llmbuild.ChatLLM{}, fmt.Errorf("planchat: load tenant provider configs: %w", err)
 	}
+	if voice {
+		return e.llmDefault.SelectPlanningVoice(bound, configs), nil
+	}
 	return e.llmDefault.SelectChat(bound, configs), nil
+}
+
+// grantSet is the Butler's chat tool belt as one exchange may use it: the
+// registry of this ctx (which leaves out what [WithoutTranscripts] and
+// [WithoutScenes] withhold) narrowed to the chat-surface grant rows. A grant
+// naming an unregistered tool grants nothing (ADR-0029).
+func (e *Engine) grantSet(ctx context.Context, campaignID uuid.UUID, grantRows []storage.ToolGrant) (*tool.GrantSet, error) {
+	registry, err := e.chatTools(ctx, campaignID)
+	if err != nil {
+		return nil, err
+	}
+	return tool.NewGrantSet(registry, storage.GrantsFromRows(grantRows)...), nil
 }
 
 // autoTitle derives an unnamed thread's title from its first user message.

@@ -3,6 +3,8 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 
 	"connectrpc.com/connect"
@@ -51,19 +53,48 @@ func (s *SessionServer) checkVoiceChannelLinked(ctx context.Context, channelID s
 	if s.voiceChannels == nil {
 		return nil
 	}
-	channels, err := s.voiceChannels.ListVoiceChannels(ctx)
+	return voiceChannelLinked(ctx, s.voiceChannels, s.log, "StartSession", channelID)
+}
+
+// voiceChannelLinked is the R9 tenancy check behind every start that joins a
+// voice channel the caller named — a Voice Session (StartSession) and a
+// Planning Call (StartPlanningCall, ADR-0074): channelID must be one of the
+// voice channels lister reports for the request Tenant's linked guild. With a
+// shared central Bot token (ADR-0057) any snowflake would be joinable, so the
+// picker's list is re-read here instead of trusted. Not linked is
+// CodeInvalidArgument with a GM-readable message; a missing token and an
+// unlinked guild are CodeFailedPrecondition. op names the RPC in the log.
+func voiceChannelLinked(ctx context.Context, lister VoiceChannelLister, log *slog.Logger, op, channelID string) error {
+	channels, err := lister.ListVoiceChannels(ctx)
 	switch {
 	case errors.Is(err, ErrNoDiscordToken):
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("save a Discord Bot token first"))
 	case errors.Is(err, ErrNoGuildLinked):
 		return connect.NewError(connect.CodeFailedPrecondition, errors.New("link a Discord server first"))
 	case err != nil:
-		return s.discordError("StartSession", err)
+		return discordCallError(log, op, err)
 	}
 	if !slices.ContainsFunc(channels, func(c discordshare.Channel) bool { return c.ID == channelID }) {
 		return connect.NewError(connect.CodeInvalidArgument, errVoiceChannelNotLinked)
 	}
 	return nil
+}
+
+// discordCallError maps a Discord REST failure onto its Connect error for any
+// server of this package: a rejected request and a guild the Bot cannot reach
+// are a readable CodeUnavailable, anything else (build/transport) is a logged
+// CodeInternal. [SessionServer.discordError] is this with the server's logger.
+func discordCallError(log *slog.Logger, op string, err error) *connect.Error {
+	var apiErr *discordshare.APIError
+	if errors.As(err, &apiErr) {
+		log.Warn(op+": Discord API error", "status", apiErr.Status)
+		return connect.NewError(connect.CodeUnavailable, fmt.Errorf("the Discord request was rejected (HTTP %d)", apiErr.Status))
+	}
+	if errors.Is(err, discordshare.ErrNoAccess) {
+		return connect.NewError(connect.CodeUnavailable, errors.New("the Bot cannot access that Discord guild"))
+	}
+	log.Error(op+": Discord call failed", "err", err)
+	return connect.NewError(connect.CodeInternal, errors.New("internal error"))
 }
 
 // ListSessionVoiceChannels lists the linked guild's voice channels for the

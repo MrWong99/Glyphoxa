@@ -159,6 +159,17 @@ func TestPlanningChatEngine_RowlessTenantRunsTheDeploymentDefault(t *testing.T) 
 			sel.Provider, sel.Model, sel.Source, wantProvider, wantModel)
 	}
 
+	// A Planning Call (ADR-0074) answers with the Planning Chat Model until the
+	// Tenant picks a Planning Voice Model: same provider, model and source.
+	voice, err := eng.ResolvePlanningVoiceLLM(ctx, tenantID, butler)
+	if err != nil {
+		t.Fatalf("ResolvePlanningVoiceLLM: %v", err)
+	}
+	if voice.Provider != sel.Provider || voice.Model != sel.Model || voice.Source != sel.Source {
+		t.Errorf("a planning call resolves %s/%s (%s), want the planning chat's %s/%s (%s)",
+			voice.Provider, voice.Model, voice.Source, sel.Provider, sel.Model, sel.Source)
+	}
+
 	_, err = eng.Exchange(ctx, tenantID, campaign, thread.ID, "Plan the next session.", discardChatEvents{})
 	if err == nil {
 		t.Fatal("Exchange succeeded with no LLM key in the process")

@@ -241,7 +241,7 @@ says which are wired into the live loop.
 | Maps, Pins and the Party Marker | [ADR-0060](docs/adr/0060-maps-and-pins.md) |
 | Transcripts and search | [ADR-0040](docs/adr/0040-transcript-line-persistence.md) |
 | Highlights, audio consent and retention | [ADR-0051](docs/adr/0051-rollover-tape-consent-retention.md) |
-| Planning chat with the Butler | [ADR-0062](docs/adr/0062-butler-planning-chat.md) |
+| Planning chat with the Butler, typed or as a voice call | [ADR-0062](docs/adr/0062-butler-planning-chat.md), [ADR-0074](docs/adr/0074-planning-call.md) |
 | The Butler's web search | [ADR-0071](docs/adr/0071-butler-web-search.md) |
 | Player Profiles, Stand-ins and the Session Journal | [ADR-0066](docs/adr/0066-player-profiles-stand-ins-session-journal.md) |
 | Foundry VTT import (console or `glyphoxa convert foundry`) | [ADR-0067](docs/adr/0067-foundry-file-import-converter-to-campaign-bundle.md) |

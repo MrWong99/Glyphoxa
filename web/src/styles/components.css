@@ -636,6 +636,14 @@ button.gx-select__item:focus-visible {
   background: rgba(144, 89, 255, 0.18);
   color: var(--text-strong);
 }
+/* An option that cannot be picked (Select's `disabled` option): still
+ * readable, because its label says why, but plainly not a choice. */
+/* By value, not by presence: a Combobox's cmdk items always carry the
+ * attribute, as data-disabled="false" on every option that can be picked. */
+.gx-select__item[data-disabled]:not([data-disabled="false"]) {
+  color: var(--text-subtle);
+  cursor: not-allowed;
+}
 /* A Radix Select popup is as wide as its longest option (Radix puts
  * min-width: max-content on the popper wrapper), so one long label — a
  * provider with a model id in it — ran past the edge of a phone screen and

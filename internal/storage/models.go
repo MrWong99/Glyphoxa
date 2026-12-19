@@ -34,6 +34,15 @@ const (
 	// quality-over-latency model without re-pricing the live voice loop. The
 	// 00053 migration adds the enum value.
 	ComponentChatLLM Component = "chat_llm"
+	// ComponentPlanningVoiceLLM is the Tenant's Planning Voice Model choice
+	// (ADR-0074): the provider and model a Planning Call's exchanges run, read
+	// in front of the Planning chat ladder; no row means "same as the Planning
+	// chat". It is a choice only: a row of it never stores a key
+	// ([Store.SavePlanningVoiceLLMChoice]), it is not a credential slot of the
+	// Configuration screen, and usage is never ledgered under it (a Planning
+	// Call's LLM usage is ComponentLLM like every other). The 00069 migration
+	// adds the enum value.
+	ComponentPlanningVoiceLLM Component = "planning_voice_llm"
 )
 
 // Tenant is the top-level isolation boundary.
@@ -109,7 +118,8 @@ type ProviderConfig struct {
 // of its own: the key resolution reads it as "use another key". This is the
 // one definition; llmbuild.EnvPlaceholderLast4 and the rpc package's name for
 // it are aliases of it (storage cannot import either). A keyless chat choice
-// ([Store.SaveChatLLMChoice]) carries it.
+// ([Store.SaveChatLLMChoice]) carries it, and so does every Planning Voice
+// Model choice ([Store.SavePlanningVoiceLLMChoice]).
 const KeylessLast4 = "env"
 
 // ChatLLMChoice is the input to [Store.SaveChatLLMChoice]: the Tenant's

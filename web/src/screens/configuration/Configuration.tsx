@@ -25,6 +25,7 @@ import { invalidateMethodQueries } from "@/lib/queryClient";
 import { deriveOptionalSetupItems, deriveSetupSteps, SETUP_ANCHORS } from "@/lib/readiness";
 import { useI18n, type MessageKey } from "@/i18n";
 import { ChatModelCard } from "./ChatModelCard";
+import { PLANNING_VOICE_SLOT, PlanningVoiceModelCard } from "./PlanningVoiceModelCard";
 import { DiscordCard } from "./DiscordCard";
 import { llmProviderLabel } from "./llmProviders";
 import { PlanUsageCard } from "./PlanUsageCard";
@@ -354,6 +355,10 @@ function KeysSection({
   // instances, so a refused chat save paints the chat card and never a key row.
   const saveChatModel = useMutation(ProviderService.method.saveProviderConfig, { onSuccess: onChanged });
   const resetChatModel = useMutation(ProviderService.method.deleteProviderConfig, { onSuccess: onChanged });
+  // The Planning Voice Model choice (ADR-0074): its own instances again, so a
+  // refused save paints its own card.
+  const savePlanningVoice = useMutation(ProviderService.method.saveProviderConfig, { onSuccess: onChanged });
+  const resetPlanningVoice = useMutation(ProviderService.method.deleteProviderConfig, { onSuccess: onChanged });
   // Removing a voice LLM key (ADR-0004 amendment 2026-11-26): one slot from
   // its row, or both with Back to platform default. Two mutation instances, so
   // a row's removal never spins (or paints its error on) the group's button.
@@ -456,6 +461,17 @@ function KeysSection({
             voice={effectiveLlm}
             onSave={(provider, model, secret) => saveChatModel.mutateAsync({ slot: "chat", provider, model, secret })}
             onReset={() => resetChatModel.mutateAsync({ slot: "chat" })}
+          />
+          {/* The Planning Voice Model: what answers in a Planning Call, which
+            follows the planning chat's model unless chosen here (ADR-0074).
+            It stores no key, so the save sends none. */}
+          <PlanningVoiceModelCard
+            effective={config.effectivePlanningVoiceLlm}
+            chat={config.effectiveChatLlm}
+            onSave={(provider, model) =>
+              savePlanningVoice.mutateAsync({ slot: PLANNING_VOICE_SLOT, provider, model, secret: "" })
+            }
+            onReset={() => resetPlanningVoice.mutateAsync({ slot: PLANNING_VOICE_SLOT })}
           />
         </div>
       </section>

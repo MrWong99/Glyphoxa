@@ -149,8 +149,11 @@ func (s *ProviderServer) platformKeyPresent(provider string) bool {
 
 // DeleteProviderConfig removes a stored choice. Slot "chat" removes the
 // Tenant's Planning chat model choice, and a chat-only key stored with it,
-// returning the chat to "same as voice"; the voice LLM slots are removed by
-// deleteVoiceLLM (provider.go, ADR-0004 amendment 2026-11-26). Idempotent.
+// returning the chat to "same as voice"; slot "planning_voice" removes its
+// Planning Voice Model choice, returning Planning Calls to "same as planning
+// chat" (provider_planning_voice.go, ADR-0074); the voice LLM slots are
+// removed by deleteVoiceLLM (provider.go, ADR-0004 amendment 2026-11-26).
+// Idempotent.
 func (s *ProviderServer) DeleteProviderConfig(
 	ctx context.Context,
 	req *connect.Request[managementv1.DeleteProviderConfigRequest],
@@ -162,13 +165,19 @@ func (s *ProviderServer) DeleteProviderConfig(
 	if providers, ok := voiceLLMDeleteSlot(req.Msg.GetSlot()); ok {
 		return s.deleteVoiceLLM(ctx, tenantID, providers)
 	}
-	if req.Msg.GetSlot() != chatSlot {
+	switch req.Msg.GetSlot() {
+	case chatSlot:
+		if err := s.store.DeleteChatLLMConfig(ctx, tenantID); err != nil {
+			return nil, internalErr(s.log, "DeleteProviderConfig: delete chat choice failed", err)
+		}
+	case planningVoiceSlot:
+		if err := s.store.DeletePlanningVoiceLLMConfig(ctx, tenantID); err != nil {
+			return nil, internalErr(s.log, "DeleteProviderConfig: delete planning voice choice failed", err)
+		}
+	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument,
-			fmt.Errorf("slot %q cannot be deleted (only %q, %q, %q or %q can)", req.Msg.GetSlot(),
-				chatSlot, "groq", "anthropic", voiceLLMSlot))
-	}
-	if err := s.store.DeleteChatLLMConfig(ctx, tenantID); err != nil {
-		return nil, internalErr(s.log, "DeleteProviderConfig: delete chat choice failed", err)
+			fmt.Errorf("slot %q cannot be deleted (only %q, %q, %q, %q or %q can)", req.Msg.GetSlot(),
+				chatSlot, planningVoiceSlot, "groq", "anthropic", voiceLLMSlot))
 	}
 	return connect.NewResponse(&managementv1.DeleteProviderConfigResponse{}), nil
 }
@@ -179,24 +188,13 @@ func (s *ProviderServer) DeleteProviderConfig(
 // key_source is NONE when the resolution lands on the Platform Key and the
 // deployment lacks it or the plan excludes it — an exchange would be refused.
 func (s *ProviderServer) effectiveChatLLM(configs []storage.ProviderConfig, platform func(storage.Component) bool) *managementv1.EffectiveChatLlm {
-	wireKey := func(source llmbuild.ChatKeySource, provider string) managementv1.ChatLlmKeySource {
-		switch source {
-		case llmbuild.ChatKeyChat:
-			return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_CHAT_KEY
-		case llmbuild.ChatKeyProvider:
-			return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_PROVIDER_KEY
-		}
-		if s.platformKeyPresent(provider) && platform(storage.ComponentChatLLM) {
-			return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_PLATFORM
-		}
-		return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_NONE
-	}
-
 	sel := s.llmDefault.SelectChat(nil, configs)
 	eff := &managementv1.EffectiveChatLlm{
 		Provider:  sel.Provider,
 		Model:     sel.Model,
-		KeySource: wireKey(sel.KeySource, sel.Provider),
+		KeySource: s.chatKeySource(sel.KeySource, sel.Provider, platform),
+		KeyLast4:  chatKeyLast4(sel),
+		Providers: s.chatProviderOptions(configs, platform, llmbuild.DefaultChatModel),
 	}
 	switch sel.Source {
 	case llmbuild.ChatSourceChoice:
@@ -207,18 +205,54 @@ func (s *ProviderServer) effectiveChatLLM(configs []storage.ProviderConfig, plat
 	default:
 		eff.Source = managementv1.ChatLlmSource_CHAT_LLM_SOURCE_PLATFORM_DEFAULT
 	}
-	if sel.KeySource != llmbuild.ChatKeyPlatform && sel.KeyConfig != nil {
-		eff.KeyLast4 = sel.KeyConfig.CredentialsLast4
+	return eff
+}
+
+// chatKeySource maps a rung of the chat key ladder onto the wire, for provider.
+// The platform rung is only a claim on the Platform Key: it is PLATFORM when
+// the deployment has that provider's key and the plan includes it, else NONE.
+// Shared by the Planning chat and the Planning Voice Model reads, which walk
+// the same ladder ([llmbuild.ChatKeyFor]).
+func (s *ProviderServer) chatKeySource(source llmbuild.ChatKeySource, provider string, platform func(storage.Component) bool) managementv1.ChatLlmKeySource {
+	switch source {
+	case llmbuild.ChatKeyChat:
+		return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_CHAT_KEY
+	case llmbuild.ChatKeyProvider:
+		return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_PROVIDER_KEY
 	}
+	if s.platformKeyPresent(provider) && platform(storage.ComponentChatLLM) {
+		return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_PLATFORM
+	}
+	return managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_NONE
+}
+
+// chatKeyLast4 is the last four of the Tenant's own key sel runs on, "" on the
+// Platform Key.
+func chatKeyLast4(sel llmbuild.ChatLLM) string {
+	if sel.KeySource != llmbuild.ChatKeyPlatform && sel.KeyConfig != nil {
+		return sel.KeyConfig.CredentialsLast4
+	}
+	return ""
+}
+
+// chatProviderOptions lists every provider a choice over the chat key ladder
+// can be put on, in display order, each with the key it would run on if
+// chosen and — from defaultModel — the model it runs when it names none.
+func (s *ProviderServer) chatProviderOptions(
+	configs []storage.ProviderConfig,
+	platform func(storage.Component) bool,
+	defaultModel func(provider string) string,
+) []*managementv1.ChatProviderOption {
+	options := make([]*managementv1.ChatProviderOption, 0, len(llmbuild.ChatProviders))
 	for _, provider := range llmbuild.ChatProviders {
 		source, _, _ := llmbuild.ChatKeyFor(provider, configs)
-		key := wireKey(source, provider)
-		eff.Providers = append(eff.Providers, &managementv1.ChatProviderOption{
+		key := s.chatKeySource(source, provider, platform)
+		options = append(options, &managementv1.ChatProviderOption{
 			Provider:     provider,
 			Available:    key != managementv1.ChatLlmKeySource_CHAT_LLM_KEY_SOURCE_NONE,
 			KeySource:    key,
-			DefaultModel: llmbuild.DefaultChatModel(provider),
+			DefaultModel: defaultModel(provider),
 		})
 	}
-	return eff
+	return options
 }

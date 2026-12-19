@@ -349,15 +349,29 @@ func (s *SessionServer) startCampaign(ctx context.Context) (storage.Campaign, er
 	return resolveActiveCampaign(ctx, live, s.store)
 }
 
-// startError maps a manager Start failure onto a Connect status code: the
-// single-active guard is AlreadyExists, the configuration/mode preconditions are
-// FailedPrecondition, anything else is a logged Internal. Every classified
-// refusal also carries a stable reason (allowance_error.go) the Session screen
-// translates on, since the message is English only (#695).
+// startError maps a manager Start failure onto its Connect status code
+// ([voiceStartError]).
 func (s *SessionServer) startError(err error) error {
+	return voiceStartError(s.log, "StartSession", err)
+}
+
+// voiceStartError maps a failed start of the Tenant's voice presence — a Voice
+// Session (StartSession) or a Planning Call (StartPlanningCall, ADR-0074),
+// which share one presence and one admission — onto a Connect status code: the
+// single-presence guards are AlreadyExists, the configuration/mode
+// preconditions are FailedPrecondition, anything else is a logged Internal.
+// Every classified refusal also carries a stable reason (allowance_error.go)
+// the web translates on, since the message is English only (#695). op names
+// the RPC in the log lines.
+func voiceStartError(log *slog.Logger, op string, err error) error {
 	switch {
 	case errors.Is(err, session.ErrSessionActive):
 		return reasonErr(connect.CodeAlreadyExists, reasonSessionActive, "a voice session is already active")
+	case errors.Is(err, session.ErrPlanningCallActive):
+		// The Tenant's one voice presence is taken by a Planning Call
+		// (ADR-0074): its own reason, so each screen can say which of the two
+		// has to end first.
+		return reasonErr(connect.CodeAlreadyExists, reasonPlanningCallActive, "a planning call is already running")
 	case errors.Is(err, session.ErrDiscordNotConfigured):
 		return reasonErr(connect.CodeFailedPrecondition, reasonDiscordNotConfigured,
 			"no Discord voice channel resolved — link a Discord server in Configuration, then pick a voice channel")
@@ -366,10 +380,12 @@ func (s *SessionServer) startError(err error) error {
 	case errors.Is(err, session.ErrDiscordTokenUndecryptable):
 		// The full decrypt detail stays in the manager/server log; the client gets a
 		// static, actionable hint (no underlying error echoed).
-		s.log.Error("StartSession: saved Discord bot token could not be decrypted", "err", err)
+		log.Error(op+": saved Discord bot token could not be decrypted", "err", err)
 		return reasonErr(connect.CodeFailedPrecondition, reasonBotTokenUndecryptable,
 			"the saved Discord bot token could not be decrypted; ensure the server $GLYPHOXA_SECRET is set correctly (ADR-0004)")
-	case errors.Is(err, session.ErrVoiceUnavailable):
+	case errors.Is(err, session.ErrVoiceUnavailable), errors.Is(err, session.ErrSplitMode):
+		// ErrSplitMode is what a control answers that only the process holding
+		// the voice loop can serve: to the caller, voice is not available here.
 		return reasonErr(connect.CodeFailedPrecondition, reasonVoiceUnavailable, "voice is not available in this mode")
 	case errors.Is(err, session.ErrAllowanceExhausted):
 		// ADR-0055 gate (b): a deliberate policy refusal — the same one, with the
@@ -398,7 +414,7 @@ func (s *SessionServer) startError(err error) error {
 		// it — a distinct cancelled outcome, not a fault and not still-pending.
 		return reasonErr(connect.CodeAborted, reasonStartCancelled, "the voice session start was cancelled before it began")
 	default:
-		s.log.Error("StartSession: manager start failed", "err", err)
+		log.Error(op+": manager start failed", "err", err)
 		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
 }

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { timestampDate } from "@bufbuild/protobuf/wkt";
+import { timestampDate, timestampMs } from "@bufbuild/protobuf/wkt";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { toast } from "sonner";
 import {
@@ -45,8 +45,10 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { Textarea } from "@/components/ui/Textarea";
 import { CHAT_MODEL_ANCHOR } from "@/screens/configuration/chatModelAnchor";
 import { llmProviderLabel } from "@/screens/configuration/llmProviders";
+import { sessionActionErrorMessage } from "@/screens/session/startStopError";
 
 import "./planning.css";
+import { PlanningCallBar } from "./PlanningCallBar";
 import { loadDraft, saveDraft, messageLength, MESSAGE_COUNTER_FROM, MESSAGE_MAX } from "./planningDrafts";
 import {
   busyExchange,
@@ -66,6 +68,7 @@ import {
   type ExchangeErrorKind,
   type ToolChip,
 } from "./planningStream";
+import { usePlanningCall } from "./usePlanningCall";
 
 // The Planning panel (#592, ADR-0062) backs the Campaign screen's "Planning"
 // view: the Butler as a GM-only prep chat over the ChatService RPCs.
@@ -82,6 +85,17 @@ import {
 //   - The composer's text is a draft per campaign and thread
 //     (planningDrafts.ts), and it stays editable while the Butler replies —
 //     only sending waits.
+//   - A Planning Call (ADR-0074) has the Butler answer the open conversation
+//     by voice in a Discord voice channel; PlanningCallBar starts and ends it.
+//     What is said in the call is written to the conversation by the server,
+//     so while a call runs here the conversation is re-read every few seconds
+//     and typed messages wait: a typed exchange is lined up against the saved
+//     rows by position, and spoken turns landing in between would misplace it.
+
+// How often the open conversation is re-read while a Planning Call writes to
+// it. A spoken answer takes seconds to generate, so a row showing up within
+// this of being saved reads as "live" without polling harder.
+export const CALL_THREAD_REFETCH_MS = 2_500;
 
 // TITLE_MAX mirrors maxThreadTitleRunes (internal/rpc/chat.go) — the input
 // stops where the server would reject.
@@ -250,11 +264,28 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
 
   const selected = threads.find((th) => th.id === selectedId) ?? null;
 
+  // ── The Planning Call ───────────────────────────────────────────────────
+  // The Tenant's one call, wherever it runs; `callHere` is it running on the
+  // conversation that is open.
+  const planning = usePlanningCall(campaignId);
+  const callHere =
+    planning.running &&
+    selectedId !== null &&
+    planning.call?.campaignId === campaignId &&
+    planning.call.threadId === selectedId;
+  const pausedHintId = useId();
+
   const threadQuery = useQuery(
     ChatService.method.getPlanningThread,
     { campaignId, threadId: selectedId ?? "" },
-    // A conversation that is gone stays gone: no retries before falling back.
-    { enabled: selectedId !== null, retry: (count, err) => !isNotFound(err) && count < 3 },
+    {
+      enabled: selectedId !== null,
+      // A conversation that is gone stays gone: no retries before falling back.
+      retry: (count, err) => !isNotFound(err) && count < 3,
+      // No event stream carries a call's spoken turns: while one runs here the
+      // conversation is re-read, so they appear a moment after they are said.
+      refetchInterval: callHere ? CALL_THREAD_REFETCH_MS : false,
+    },
   );
   const messages: PlanningMessage[] = useMemo(
     () => (selectedId !== null && threadQuery.data ? threadQuery.data.messages : []),
@@ -298,7 +329,9 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
       }
       void invalidateThreads();
     },
-    onError: (err) => toast.error(t("chat.deleteError", { message: errorMessage(err) })),
+    // A conversation with a Planning Call running on it is refused with a
+    // reason of its own; the mapping falls back to the server's sentence.
+    onError: (err) => toast.error(t("chat.deleteError", { message: sessionActionErrorMessage(err, t) })),
   });
 
   // The thread a delete has been requested for; drives the confirm dialog —
@@ -398,16 +431,70 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchange, userPersisted, threadCurrent, campaignId]);
 
+  // What a call says lands in the conversation without this panel asking for
+  // it. The rail's entry follows: its title is filled from the first thing
+  // said, and it moves to the top. Each new row re-reads the list.
+  const callRows = useRef<number | null>(null);
+  useEffect(() => {
+    if (!callHere || !threadQuery.isSuccess) {
+      callRows.current = null;
+      return;
+    }
+    if (callRows.current !== null && messages.length > callRows.current) void invalidateThreads();
+    callRows.current = messages.length;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callHere, threadQuery.isSuccess, messages.length]);
+  // A call that has just ended here may have saved its last answer after the
+  // last re-read: read the conversation and the list once more.
+  const hadCallHere = useRef(callHere);
+  useEffect(() => {
+    if (hadCallHere.current && !callHere) {
+      void invalidateThread();
+      void invalidateThreads();
+    }
+    hadCallHere.current = callHere;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callHere]);
+
   const length = messageLength(draft);
   const tooLong = length > MESSAGE_MAX;
   // An open conversation's rows must be in before a message is lined up
   // against them.
   const threadReady = selectedId === null || threadQuery.isSuccess;
-  const canSend = length > 0 && !tooLong && !busy && !creating && threadReady;
+  // While a call runs here its spoken turns are being written into this
+  // conversation, and typing waits (the bar says so).
+  const canSend = length > 0 && !tooLong && !busy && !creating && threadReady && !callHere;
+
+  // createEmptyThread makes the conversation that a first message, or a call
+  // started from "New conversation", needs. Null when it could not be made.
+  const createEmptyThread = async (): Promise<string | null> => {
+    setCreating(true);
+    try {
+      const res = await createThread.mutateAsync({ campaignId, title: "" });
+      return res.thread?.id ?? null;
+    } catch {
+      return null; // the mutation's onError toast already spoke
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // The conversation a call is started on: the open one, or a new one made
+  // the way a first message makes it. What is in the composer comes along.
+  const ensureCallThread = async (): Promise<string | null> => {
+    if (selectedId !== null) return selectedId;
+    const threadId = await createEmptyThread();
+    if (threadId === null) return null;
+    saveDraft(campaignId, null, "");
+    saveDraft(campaignId, threadId, draft);
+    setComposingNew(false);
+    select(threadId, { replace: true });
+    return threadId;
+  };
 
   const send = async (override?: string) => {
     const text = (override ?? draft).trim();
-    if (text === "" || messageLength(text) > MESSAGE_MAX || busy || creating || !threadReady) return;
+    if (text === "" || messageLength(text) > MESSAGE_MAX || busy || creating || !threadReady || callHere) return;
     const fromComposer = override === undefined;
 
     // No conversation yet: the first message creates it (it auto-titles from
@@ -416,15 +503,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     let persisted = messages;
     let current = false;
     if (threadId === null) {
-      setCreating(true);
-      try {
-        const res = await createThread.mutateAsync({ campaignId, title: "" });
-        threadId = res.thread?.id ?? null;
-      } catch {
-        return; // the mutation's onError toast already spoke
-      } finally {
-        setCreating(false);
-      }
+      threadId = await createEmptyThread();
       if (threadId === null) return;
       if (fromComposer) saveDraft(campaignId, null, "");
       persisted = [];
@@ -602,7 +681,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
             )}
             {showStarters && (
               <li className="gx-planning__notice-item">
-                <Starters disabled={busy || creating} guest={can.guest} onPick={pickStarter} />
+                <Starters disabled={busy || creating || callHere} guest={can.guest} onPick={pickStarter} />
               </li>
             )}
 
@@ -628,7 +707,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
                 showReply={view.showReply}
                 showTools={view.persistedReplyId === null}
                 onReview={onReview}
-                retryDisabled={busy}
+                retryDisabled={busy || callHere}
                 onRetry={() => retry(exchange)}
                 onOpenSetup={onOpenSetup}
                 onDismiss={() => dismissNotice(campaignId, exchange.threadId)}
@@ -671,6 +750,17 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
           {announcement}
         </p>
 
+        <PlanningCallBar
+          campaignId={campaignId}
+          threadId={selectedId}
+          planning={planning}
+          lastRole={messages[messages.length - 1]?.role}
+          lastAt={lastMessageMs(messages)}
+          busy={busy}
+          pausedHintId={pausedHintId}
+          ensureThread={ensureCallThread}
+        />
+
         <Composer
           inputRef={composerRef}
           value={draft}
@@ -679,6 +769,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
           canSend={canSend}
           streaming={streamingHere}
           sending={creating || settling}
+          sendHintId={callHere ? pausedHintId : undefined}
           onChange={setDraft}
           onSend={() => void send()}
           onStop={stop}
@@ -829,6 +920,13 @@ function ToolChips({ tools, onReview }: { tools: ToolChip[]; onReview?: () => vo
   );
 }
 
+// lastMessageMs is when the conversation's last message was stored (epoch ms),
+// or undefined for an empty conversation or a row without a time.
+function lastMessageMs(messages: readonly { createdAt?: Timestamp }[]): number | undefined {
+  const at = messages[messages.length - 1]?.createdAt;
+  return at ? Number(timestampMs(at)) : undefined;
+}
+
 const ERROR_TITLE: Record<ExchangeErrorKind, MessageKey> = {
   allowance: "chat.errAllowanceTitle",
   platformBudget: "chat.errGenericTitle",
@@ -836,6 +934,7 @@ const ERROR_TITLE: Record<ExchangeErrorKind, MessageKey> = {
   noKey: "chat.errNoKeyTitle",
   provider: "chat.errProviderTitle",
   gone: "chat.errGenericTitle",
+  callLive: "chat.errGenericTitle",
   generic: "chat.errGenericTitle",
 };
 
@@ -869,7 +968,11 @@ function ExchangeTail({
   // Refused before anything was written (ADR-0055 gate, key resolution), or
   // stopped before the server had saved the message.
   const notSent =
-    (status === "failed" && (kind === "allowance" || kind === "platformBudget" || kind === "busy" || kind === "noKey")) ||
+    (status === "failed" && (kind === "allowance" ||
+        kind === "platformBudget" ||
+        kind === "busy" ||
+        kind === "noKey" ||
+        kind === "callLive")) ||
     (status === "stopped" && !exchange.awaitingRead);
   // The month's refusals: no retry until it resets.
   const monthly = kind === "allowance" || kind === "platformBudget";
@@ -884,7 +987,9 @@ function ExchangeTail({
         ? t("common.errPlatformBudget")
         : kind === "busy"
           ? t("common.errPaidCallsBusy")
-          : error?.message || (kind === "noKey" ? t("chat.errNoKey") : t("chat.errGeneric"));
+          : kind === "callLive"
+            ? t("chat.errPlanningCallLive")
+            : error?.message || (kind === "noKey" ? t("chat.errNoKey") : t("chat.errGeneric"));
   return (
     <>
       {showUser && <UserMessage content={exchange.userMessage} pending notSent={notSent} />}
@@ -998,6 +1103,7 @@ function Composer({
   canSend,
   streaming,
   sending,
+  sendHintId,
   onChange,
   onSend,
   onStop,
@@ -1009,6 +1115,8 @@ function Composer({
   canSend: boolean;
   streaming: boolean;
   sending: boolean;
+  /** The id of the sentence that says why Send is held, when one is on screen. */
+  sendHintId?: string;
   onChange: (text: string) => void;
   onSend: () => void;
   onStop: () => void;
@@ -1082,7 +1190,14 @@ function Composer({
           {t("chat.stop")}
         </Button>
       ) : (
-        <Button type="submit" variant="primary" iconStart={<SendHorizontal size={14} />} disabled={!canSend} loading={sending}>
+        <Button
+          type="submit"
+          variant="primary"
+          iconStart={<SendHorizontal size={14} />}
+          disabled={!canSend}
+          loading={sending}
+          aria-describedby={sendHintId}
+        >
           {t("chat.send")}
         </Button>
       )}

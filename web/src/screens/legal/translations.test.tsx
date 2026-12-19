@@ -71,6 +71,8 @@ describe("English legal documents", () => {
       "transcribed",
       "embeddings",
       "Session Highlights",
+      "planning call",
+      "without attributing it to the person speaking",
       "ElevenLabs",
       "Groq",
       "Anthropic",

@@ -16,6 +16,10 @@ import (
 // "same as voice". The engine (internal/planchat), the Configuration read, the
 // chat model catalog and the chat health probe all call [DeploymentDefault.SelectChat],
 // so the screen cannot name a model the engine does not run.
+//
+// The Planning Voice Model (ADR-0074) is resolved here too, by
+// [DeploymentDefault.SelectPlanningVoice]: one more Tenant-level choice in
+// front of the same ladder, for the exchanges of a Planning Call.
 
 // ChatSource says which rung of the chat ladder produced a [ChatLLM].
 type ChatSource string
@@ -30,6 +34,10 @@ const (
 	ChatSourceVoice ChatSource = "voice"
 	// ChatSourceDefault is the deployment default: the Tenant has no row at all.
 	ChatSourceDefault ChatSource = "default"
+	// ChatSourcePlanningVoice is the Tenant's Planning Voice Model choice, its
+	// planning_voice_llm row (ADR-0074). Only
+	// [DeploymentDefault.SelectPlanningVoice] returns it.
+	ChatSourcePlanningVoice ChatSource = "planning_voice"
 )
 
 // ChatKeySource says whose key a [ChatLLM] runs on.
@@ -55,6 +63,8 @@ type ChatLLM struct {
 	Source   ChatSource
 	// StoredModel is the model the chat choice itself names: "" when the choice
 	// leaves it to [DefaultChatModel], and always "" off [ChatSourceChoice].
+	// On [ChatSourcePlanningVoice] it is the model the Planning Voice Model
+	// choice names, "" when that is left to [DefaultPlanningVoiceModel].
 	StoredModel string
 
 	KeySource    ChatKeySource
@@ -95,6 +105,17 @@ func DefaultChatModel(providerID string) string {
 	default: // "" and groq
 		return groq.DefaultModel
 	}
+}
+
+// DefaultPlanningVoiceModel names the model a Planning Voice Model choice on
+// providerID runs when it names none (ADR-0074). It is the provider's voice
+// default ([DefaultVoiceModel]), not its chat default: the reason to choose a
+// model for Planning Calls at all is the wait before the Butler starts to
+// speak. It applies ONLY to that choice; with no choice a Planning Call runs
+// whatever the Planning chat runs. Every value returned here must be priced
+// (TestDefaultPlanningVoiceModelsArePriced): it can run on the Platform Key.
+func DefaultPlanningVoiceModel(providerID string) string {
+	return DefaultVoiceModel(providerID)
 }
 
 // NewChat is [New] for the Planning chat: the same dispatch and the same
@@ -165,6 +186,38 @@ func (d DeploymentDefault) SelectChat(bound *storage.ProviderConfig, tenantConfi
 	}
 }
 
+// SelectPlanningVoice resolves the LLM a Planning Call's exchanges run
+// (ADR-0074) from the Butler-bound chat row (nil = none) and ALL of the
+// Tenant's Provider Configs. Pure, like [DeploymentDefault.SelectChat], which
+// it puts one rung in front of:
+//
+//  0. the Tenant's Planning Voice Model choice (newest planning_voice_llm
+//     row): its provider, its model or else [DefaultPlanningVoiceModel], and a
+//     key from [ChatKeyFor];
+//  1. everything else: SelectChat(bound, tenantConfigs), returned unchanged.
+//     "No choice" is "same as the Planning chat".
+//
+// The choice stores no key of its own, so its key is the one a chat choice on
+// the same provider would run on: a chat-only key on that provider, the
+// Tenant's key in that provider's LLM slot, else the Platform Key of the SAME
+// provider. Like a chat choice it never falls back to another provider.
+//
+// A row naming a provider that is not a chat provider ([IsChatProvider]) is
+// not a choice this binary can run: it is ignored, the ladder falls through.
+func (d DeploymentDefault) SelectPlanningVoice(bound *storage.ProviderConfig, tenantConfigs []storage.ProviderConfig) ChatLLM {
+	choice := newestConfig(tenantConfigs, storage.ComponentPlanningVoiceLLM)
+	if choice == nil || !IsChatProvider(choice.Provider) {
+		return d.SelectChat(bound, tenantConfigs)
+	}
+	model := choice.Model
+	if model == "" {
+		model = DefaultPlanningVoiceModel(choice.Provider)
+	}
+	sel := ChatLLM{Provider: choice.Provider, Model: model, Source: ChatSourcePlanningVoice, StoredModel: choice.Model}
+	sel.KeySource, sel.KeyConfig, sel.KeyComponent = ChatKeyFor(choice.Provider, tenantConfigs)
+	return sel
+}
+
 // ChatKeyFor walks the key ladder of a chat choice on providerID:
 //
 //	(a) the chat row's own key, when the chat row is on providerID and holds one;
@@ -174,6 +227,8 @@ func (d DeploymentDefault) SelectChat(bound *storage.ProviderConfig, tenantConfi
 // It also answers "what would this provider run on if chosen" for a provider
 // the Tenant has NOT chosen, which is how the Configuration screen labels each
 // option. component labels key-resolution errors with the slot the key is in.
+// A Planning Voice Model choice on providerID walks the same ladder
+// ([DeploymentDefault.SelectPlanningVoice]): its own row is never a rung.
 func ChatKeyFor(providerID string, tenantConfigs []storage.ProviderConfig) (source ChatKeySource, cfg *storage.ProviderConfig, component storage.Component) {
 	if chat := newestConfig(tenantConfigs, storage.ComponentChatLLM); chat != nil &&
 		chat.Provider == providerID && keySaved(chat.CredentialsLast4) {

@@ -274,6 +274,67 @@ func (s *Store) DeleteChatLLMConfig(ctx context.Context, tenantID uuid.UUID) err
 	return nil
 }
 
+// SavePlanningVoiceLLMChoice stores the Tenant's Planning Voice Model choice
+// as its ONE planning_voice_llm Provider Config (ADR-0074) and returns the
+// row. model "" means the provider's planning-voice default. In one
+// transaction it removes the Tenant's planning_voice_llm rows on any OTHER
+// provider, then creates the row for provider or, when it exists, changes its
+// model.
+//
+// The row is always keyless ([KeylessLast4]): this choice has no key of its
+// own, a Planning Call runs on the key the Planning chat would use for that
+// provider. It is the keyless branch of [Store.SaveChatLLMChoice], except that
+// the update also writes the keyless credential, so no row of this Component
+// can hold a key whatever put it there. The single-row caveat is the same: two
+// concurrent saves on different providers can leave two rows, readers take the
+// newest and the next save removes the other. No other Component's rows are
+// touched.
+func (s *Store) SavePlanningVoiceLLMChoice(ctx context.Context, tenantID uuid.UUID, provider, model string) (ProviderConfig, error) {
+	var out ProviderConfig
+	err := s.InTx(ctx, func(tx *Store) error {
+		if _, err := tx.db.Exec(ctx,
+			`DELETE FROM provider_config
+			  WHERE tenant_id = $1 AND component = $2 AND provider <> $3`,
+			tenantID, ComponentPlanningVoiceLLM, provider); err != nil {
+			return fmt.Errorf("storage: save planning voice llm choice: drop other providers: %w", err)
+		}
+		row := tx.db.QueryRow(ctx,
+			`INSERT INTO provider_config
+			   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4)
+			 VALUES ($1, $2, $3, $4, ''::bytea, $5)
+			 ON CONFLICT (tenant_id, component, provider) DO UPDATE
+			   SET model = EXCLUDED.model,
+			       credentials_ciphertext = EXCLUDED.credentials_ciphertext,
+			       credentials_last4 = EXCLUDED.credentials_last4,
+			       updated_at = now()
+			 RETURNING `+providerConfigColumns,
+			tenantID, ComponentPlanningVoiceLLM, provider, model, KeylessLast4)
+		pc, err := scanProviderConfig(row)
+		if err != nil {
+			return fmt.Errorf("storage: save planning voice llm choice (%s): %w", provider, err)
+		}
+		out = pc
+		return nil
+	})
+	if err != nil {
+		return ProviderConfig{}, err
+	}
+	return out, nil
+}
+
+// DeletePlanningVoiceLLMConfig removes the Tenant's Planning Voice Model
+// choice — every planning_voice_llm row it has — returning Planning Calls to
+// "same as the Planning chat". Idempotent: deleting nothing is not an error.
+// No other Component's rows are touched.
+func (s *Store) DeletePlanningVoiceLLMConfig(ctx context.Context, tenantID uuid.UUID) error {
+	if _, err := s.db.Exec(ctx,
+		`DELETE FROM provider_config WHERE tenant_id = $1 AND component = $2`,
+		tenantID, ComponentPlanningVoiceLLM); err != nil {
+		return fmt.Errorf("storage: delete planning voice llm config for tenant %s: %w", tenantID, err)
+	}
+	return nil
+}
+
 // InsertKeylessProviderConfig stores a keyless Provider Config — the "ride the
 // Platform Key" choice ([KeylessLast4]) a Tenant makes by activating a slot it
 // never saved a key for (#702) — ONLY when the Tenant has no row for that

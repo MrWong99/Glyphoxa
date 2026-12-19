@@ -963,10 +963,14 @@ func TestSessionStartStopRefusalsCarryReason(t *testing.T) {
 		wantReason string
 	}{
 		{"session active", &fakeSessionManager{startErr: session.ErrSessionActive}, connect.CodeAlreadyExists, "session_active"},
+		// The Tenant's one voice presence is taken by a Planning Call (ADR-0074):
+		// the same code, its own reason, so the screen can say what to end first.
+		{"planning call active", &fakeSessionManager{startErr: session.ErrPlanningCallActive}, connect.CodeAlreadyExists, "planning_call_active"},
 		{"discord not configured", &fakeSessionManager{startErr: session.ErrDiscordNotConfigured}, connect.CodeFailedPrecondition, "discord_not_configured"},
 		{"bot token missing", &fakeSessionManager{startErr: session.ErrDiscordTokenMissing}, connect.CodeFailedPrecondition, "bot_token_missing"},
 		{"bot token undecryptable", &fakeSessionManager{startErr: wrapped(session.ErrDiscordTokenUndecryptable)}, connect.CodeFailedPrecondition, "bot_token_undecryptable"},
 		{"voice unavailable", &fakeSessionManager{startErr: session.ErrVoiceUnavailable}, connect.CodeFailedPrecondition, "voice_unavailable"},
+		{"split mode", &fakeSessionManager{startErr: session.ErrSplitMode}, connect.CodeFailedPrecondition, "voice_unavailable"},
 		{"allowance exhausted", &fakeSessionManager{startErr: wrapped(session.ErrAllowanceExhausted)}, connect.CodeResourceExhausted, "allowance_exhausted"},
 		// The Platform Spend Ceiling (#685) keeps its own reason, in -mode all
 		// and as decoded from a split-mode worker's claim-plane record.

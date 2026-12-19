@@ -57,12 +57,29 @@ func chatFallbackCatalog(provider string) []string {
 	return pinFirst(llmbuild.DefaultChatModel(provider), models)
 }
 
+// planningVoiceCatalog shapes a raw provider catalog for the Planning Voice
+// Model select (ListModels with slot "planning_voice", ADR-0074): the chat
+// catalog, with the provider's planning-voice default moved to the front —
+// the fast model, the reason to choose one for Planning Calls at all.
+func planningVoiceCatalog(provider string, models []string) []string {
+	return pinFirst(llmbuild.DefaultPlanningVoiceModel(provider), chatCatalog(provider, models))
+}
+
+// planningVoiceFallbackCatalog is the Planning Voice Model catalog when the
+// live list is unavailable: the chat fallback behind the planning-voice
+// default. Every id in it must be priced (TestOfferedDefaultModelsArePriced).
+func planningVoiceFallbackCatalog(provider string) []string {
+	return pinFirst(llmbuild.DefaultPlanningVoiceModel(provider), chatFallbackCatalog(provider))
+}
+
 // resolveChatSlotKey resolves the key a chat choice of provider would run on,
 // through the chat key ladder ([llmbuild.ChatKeyFor]): the chat row's own key
 // when the chat is on that provider, else the Tenant's key in that provider's
 // LLM slot, else the Platform Key behind the entitlement ("" — gated like
 // every other env fallback). It answers for a provider the Tenant has not
-// chosen yet, so the select can list models before the choice is saved.
+// chosen yet, so the select can list models before the choice is saved. A
+// Planning Voice Model choice runs on the same key (ADR-0074), so its catalog
+// is fetched with it too.
 func (s *VoiceServer) resolveChatSlotKey(ctx context.Context, tenantID uuid.UUID, provider string) (string, error) {
 	configs, err := s.store.ListProviderConfigs(ctx, tenantID)
 	if err != nil {
