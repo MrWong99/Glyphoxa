@@ -15,6 +15,11 @@ export const en = {
   "chat.threadsAria": "Planning conversations",
   "chat.newThread": "New conversation",
   "chat.untitledThread": "Untitled conversation",
+  // A conversation a Planning Call open to everyone has written to (ADR-0074):
+  // the badge on its row, and the line above its messages.
+  "chat.openCallBadge": "Open call",
+  "chat.openCallNote":
+    "This conversation holds speech from a voice call that was open to everyone. It is exported only together with the session history.",
   "chat.threadsEmpty": "No conversations yet. Ask the Butler something and one starts.",
   "chat.threadsLoadError": "Couldn't load conversations",
   "chat.threadLoadError": "Couldn't load this conversation",
@@ -232,6 +237,9 @@ export const de: Record<keyof typeof en, string> = {
   "chat.threadsAria": "Planungs-Unterhaltungen",
   "chat.newThread": "Neue Unterhaltung",
   "chat.untitledThread": "Unbenannte Unterhaltung",
+  "chat.openCallBadge": "Offener Anruf",
+  "chat.openCallNote":
+    "Diese Unterhaltung enthält Gesprochenes aus einem Sprachanruf, der für alle offen war. Sie wird nur zusammen mit dem Session-Verlauf exportiert.",
   "chat.threadsEmpty": "Noch keine Unterhaltungen. Frag den Butler etwas, dann beginnt eine.",
   "chat.threadsLoadError": "Unterhaltungen konnten nicht geladen werden",
   "chat.threadLoadError": "Diese Unterhaltung konnte nicht geladen werden",

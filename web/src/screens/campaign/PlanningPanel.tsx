@@ -37,6 +37,7 @@ import { useScreenNav } from "@/app/screenNav";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { apiErrorMessage, errorMessage, isNotFound } from "@/lib/connectError";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { CopyButton } from "@/components/ui/CopyButton";
@@ -296,6 +297,12 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     () => (selectedId !== null && threadQuery.data ? threadQuery.data.messages : []),
     [selectedId, threadQuery.data],
   );
+
+  // A call that was open to everyone has written to the open conversation
+  // (ADR-0074). The mark is permanent, so whichever read saw it is right: the
+  // conversation's own, or the list's.
+  const openCallSpeech =
+    selectedId !== null && (threadQuery.data?.thread?.openCallSpeech === true || selected?.openCallSpeech === true);
 
   const invalidateThreads = () => invalidateMethodQueries(queryClient, ChatService.method.listPlanningThreads);
   const invalidateThread = () => invalidateMethodQueries(queryClient, ChatService.method.getPlanningThread);
@@ -667,6 +674,8 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
             {t("chat.newThread")}
           </Button>
         </div>
+
+        {openCallSpeech && <p className="gx-field__hint gx-planning__open-call">{t("chat.openCallNote")}</p>}
 
         <div className="gx-planning__pane">
           <ol
@@ -1345,7 +1354,8 @@ function ThreadGroup({
   );
 }
 
-// ThreadRow is one conversation in the rail: title + last-touched stamp, and an
+// ThreadRow is one conversation in the rail: title + last-touched stamp, a
+// badge when it holds speech from a call that was open to everyone, and an
 // overflow menu with Rename (the row turns into a text field: Enter or the
 // check commits, Escape or the cross cancels) and Delete (arms the panel's
 // confirm dialog).
@@ -1443,8 +1453,15 @@ function ThreadRow({
         onClick={onSelect}
       >
         <span className="gx-planning__thread-title">{displayName}</span>
-        <span className="gx-planning__thread-when">
-          {streaming ? <span className="gx-planning__thread-live">{t("chat.working")}</span> : when}
+        <span className="gx-planning__thread-meta">
+          <span className="gx-planning__thread-when">
+            {streaming ? <span className="gx-planning__thread-live">{t("chat.working")}</span> : when}
+          </span>
+          {thread.openCallSpeech && (
+            <Badge variant="neutral" size="sm" title={t("chat.openCallNote")}>
+              {t("chat.openCallBadge")}
+            </Badge>
+          )}
         </span>
       </button>
       <Menu

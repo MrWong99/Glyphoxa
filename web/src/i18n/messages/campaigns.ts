@@ -81,6 +81,8 @@ export const en = {
     "Downloads a Campaign Bundle: one file with the campaign's NPCs, world wiki, maps, players and planning chats. API keys are never part of it.",
   "campaigns.exportHistory": "Session history",
   "campaigns.exportHistoryHint": "Every voice session with its transcript, and where each NPC appeared.",
+  "campaigns.exportHistoryOpenCallHint":
+    "Planning chats that hold speech from a voice call open to everyone are exported only together with the session history.",
   "campaigns.exportImages": "Map images",
   "campaigns.exportImagesHint":
     "The picture behind every map. Without them the maps keep their pins but arrive without an image.",
@@ -207,6 +209,8 @@ export const de: Record<keyof typeof en, string> = {
   "campaigns.exportHistory": "Session-Verlauf",
   "campaigns.exportHistoryHint":
     "Jede Session mit ihrer Mitschrift und den Auftritten der einzelnen NPCs.",
+  "campaigns.exportHistoryOpenCallHint":
+    "Planungs-Chats mit Gesprochenem aus einem für alle offenen Sprachanruf werden nur zusammen mit dem Session-Verlauf exportiert.",
   "campaigns.exportImages": "Kartenbilder",
   "campaigns.exportImagesHint":
     "Das Bild hinter jeder Karte. Ohne sie behalten die Karten ihre Pins, kommen aber ohne Bild an.",

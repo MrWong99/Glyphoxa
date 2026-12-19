@@ -20,7 +20,9 @@ import "./campaignRowActions.css";
 // map pictures in it — and nothing said so.
 //
 // Both are ON by default: someone exporting to keep a copy wants all of it.
-// They can be switched off for a lighter bundle to hand to another GM.
+// They can be switched off for a lighter bundle to hand to another GM. The
+// session history also decides over the planning chats a call open to everyone
+// wrote to (ADR-0074): they hold other people's speech and travel only with it.
 //
 // Mount it while open (the caller renders it conditionally), so every open
 // starts with both switches on.
@@ -84,7 +86,9 @@ export function CampaignExportDialog({
             label={t("campaigns.exportHistory")}
             disabled={busy}
           />
-          <span className="gx-field__hint">{t("campaigns.exportHistoryHint")}</span>
+          <span className="gx-field__hint">
+            {t("campaigns.exportHistoryHint")} {t("campaigns.exportHistoryOpenCallHint")}
+          </span>
         </div>
         <div className="gx-field">
           <Switch

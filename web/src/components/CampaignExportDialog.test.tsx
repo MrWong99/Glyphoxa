@@ -71,6 +71,19 @@ describe("CampaignExportDialog", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
+  // A planning chat an open call wrote to holds other people's speech: the
+  // bundle carries it only with the session history (ADR-0074), and the
+  // switch that decides it says so.
+  it("says under Session history that open-call planning chats travel only with it", () => {
+    const { dialog } = renderDialog();
+    const history = within(dialog).getByRole("switch", { name: "Session history" }).closest(".gx-field");
+    expect(history).toHaveTextContent(
+      "Every voice session with its transcript, and where each NPC appeared. Planning chats that hold speech from a voice call open to everyone are exported only together with the session history.",
+    );
+    const images = within(dialog).getByRole("switch", { name: "Map images" }).closest(".gx-field");
+    expect(images).not.toHaveTextContent("Planning chats");
+  });
+
   it("drops the parameter of a switch that is turned off", async () => {
     fetchMock.mockResolvedValue(ok());
     const { dialog } = renderDialog();
