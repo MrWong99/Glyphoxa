@@ -857,3 +857,75 @@ tests:
       - equal:
           path: spec.template.metadata.annotations["checksum/blob-keys"]
           value: e3d3ea06423e15e1b72ba945ee2a1dfe23480212d471919fb68dfc4f04097bcb
+
+  - it: omits GLYPHOXA_MAX_VOICE_SESSIONS at the default cap of 1
+    # The default renders no env var, so a stock worker keeps the binary's
+    # default of one voice presence.
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_MAX_VOICE_SESSIONS
+          any: true
+
+  - it: emits GLYPHOXA_MAX_VOICE_SESSIONS when the worker's cap is raised above 1
+    # A Planning Call takes a slot like a Voice Session (ADR-0074); a worker
+    # that should host both at once needs the cap raised (soak-gated, #493).
+    set:
+      voice:
+        maxVoiceSessions: 2
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_MAX_VOICE_SESSIONS
+            value: "2"
+
+  - it: does not take the web pod's cap for the worker's
+    # web.maxVoiceSessions is the cap of a web pod under web.mode=all.
+    set:
+      web:
+        maxVoiceSessions: 3
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_MAX_VOICE_SESSIONS
+          any: true
+
+  - it: leaves the Planning Call plane on for a claim-plane worker
+    # No static guild/channel: this pod is a claim-plane worker and hosts the
+    # calls the web pod offers. No env var means the binary's default, on.
+    set:
+      voice:
+        guild: ""
+        channel: ""
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+          any: true
+
+  - it: switches the Planning Call plane off when voice.planningCalls is false
+    set:
+      voice:
+        guild: ""
+        channel: ""
+        planningCalls: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+            value: "off"
+
+  - it: switches the Planning Call plane off for the standalone node
+    # With a static guild (this suite's default) the pod is the standalone node
+    # and claims nothing, so the release has no worker to host a call.
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+            value: "off"
