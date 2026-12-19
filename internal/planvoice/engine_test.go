@@ -30,6 +30,9 @@ type threadStore struct {
 	thread   storage.PlanningThread
 	messages []storage.PlanningMessage
 	usage    []storage.UsageRow
+	// journal is every write to the thread in the order it was made: "mark"
+	// for the open-call mark, "append <role>" for a stored row.
+	journal []string
 }
 
 func newThreadStore(grantedTools ...string) *threadStore {
@@ -68,6 +71,7 @@ func (s *threadStore) AppendPlanningMessage(ctx context.Context, _, _ uuid.UUID,
 	}
 	m := storage.PlanningMessage{ID: uuid.New(), Seq: int64(len(s.messages) + 1), Role: role, Content: content}
 	s.messages = append(s.messages, m)
+	s.journal = append(s.journal, "append "+role)
 	return m, nil
 }
 func (s *threadStore) RenamePlanningThread(_ context.Context, _, _ uuid.UUID, title string) (storage.PlanningThread, error) {
@@ -76,6 +80,7 @@ func (s *threadStore) RenamePlanningThread(_ context.Context, _, _ uuid.UUID, ti
 }
 func (s *threadStore) MarkPlanningThreadOpenCall(context.Context, uuid.UUID, uuid.UUID) error {
 	s.thread.OpenCallSpeech = true
+	s.journal = append(s.journal, "mark")
 	return nil
 }
 func (s *threadStore) ListNodeAppearances(context.Context, uuid.UUID, uuid.UUID, int) ([]storage.AppearanceHit, error) {
