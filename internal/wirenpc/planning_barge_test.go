@@ -218,6 +218,43 @@ func TestPlanningCallBarge_FollowUpDuringThinking(t *testing.T) {
 	}
 }
 
+// TestPlanningCallBarge_FollowUpStillSpokenWhenAudioStarts: the GM is in the
+// middle of a follow-up, and has been talking for longer than the confirm
+// window, when the Butler's next sentence starts. The Butler does not talk over
+// them for another window: it is cut on that sentence's first frame. The cut
+// is a barge, and the call is not left mute by it — the follow-up's transcript
+// is routed like any other and opens the turn that answers.
+func TestPlanningCallBarge_FollowUpStillSpokenWhenAudioStarts(t *testing.T) {
+	brain := newThinkingBrain("One moment.", "Bart was down there, and it was flooded.")
+	c, barges := thinkingCall(t, brain)
+
+	c.cycle.Hear(callGM, "t1", "What happened in the cellar last time?")
+	c.spoken("One moment.")
+	c.voicingStarts(callGM) // "And who was down there?", begun before the cue is heard
+	time.Sleep(pastTheWindow)
+	if reason := c.turnEnd("t1"); reason != "" {
+		t.Fatalf("the turn ended (%s) before any of it was on the wire", reason)
+	}
+
+	c.sentenceStarts("t1") // the cue starts under the GM
+	if reason := c.turnEnd("t1"); reason != voiceevent.TurnEndBarge {
+		t.Fatalf("turn end on the cue's first frame = %q, want %q: the GM has been talking for the whole window", reason, voiceevent.TurnEndBarge)
+	}
+	if n := barges.Load(); n != 1 {
+		t.Errorf("%d barges announced, want 1", n)
+	}
+
+	c.voicingStops(callGM)
+	c.cycle.Hear(callGM, "t2", "And who was down there?")
+	c.until("the engine to be asked again", func() bool { return len(brain.questions()) == 2 })
+	close(brain.release)
+	c.spoken("Bart was down there, and it was flooded.")
+	c.until("the follow-up's turn to end", func() bool { return c.turnEnd("t2") != "" })
+	if reason := c.turnEnd("t2"); reason != voiceevent.TurnEndCompleted {
+		t.Errorf("the follow-up's turn ended as %q, want it answered", reason)
+	}
+}
+
 // TestPlanningCallBarge_InterruptionDuringAnswerAudio: somebody who talks over
 // a sentence of the answer for the whole confirm window cuts the Butler, and
 // not sooner.
