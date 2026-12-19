@@ -115,13 +115,16 @@ type splitControl struct {
 // newSplitControl builds the web tier's claim-plane control over store. The
 // Planning Call half is always there, whatever GLYPHOXA_PLANNING_CALL_PLANE
 // says: switched off it refuses new calls, and still reports, guards and stops
-// one a Voice Instance is hosting.
-func newSplitControl(store *storage.Store, log *slog.Logger, getenv func(string) string) splitControl {
+// one a Voice Instance is hosting. What the switch says is logged here, once.
+// metrics counts the offers the web tier gives up unclaimed (nil counts
+// nothing).
+func newSplitControl(store *storage.Store, log *slog.Logger, getenv func(string) string, metrics session.PlanningClaimMetrics) splitControl {
+	logPlanningCallPlane(log, getenv)
 	ic := session.NewIntentControl(store, log, voiceIntentControlConfig(getenv))
 	ic.SetScenes(store) // names a relayed Scene switch's result (ADR-0072)
 	return splitControl{
 		IntentControl:         ic,
-		PlanningIntentControl: session.NewPlanningIntentControl(store, log, planningIntentControlConfig(getenv)),
+		PlanningIntentControl: session.NewPlanningIntentControl(store, log, planningIntentControlConfig(getenv, metrics)),
 	}
 }
 
@@ -129,11 +132,11 @@ func newSplitControl(store *storage.Store, log *slog.Logger, getenv func(string)
 // Planning Calls with. The choice pivots on withVoice: an all-Mode process
 // owns the voice loop and drives its own Manager, with no claim-plane row
 // written or read; a web-only one delegates to the plane.
-func webSessionControl(mgr *session.Manager, withVoice bool, store *storage.Store, log *slog.Logger, getenv func(string) string) sessionControl {
+func webSessionControl(mgr *session.Manager, withVoice bool, store *storage.Store, log *slog.Logger, getenv func(string) string, metrics session.PlanningClaimMetrics) sessionControl {
 	if withVoice {
 		return mgr
 	}
-	return newSplitControl(store, log, getenv)
+	return newSplitControl(store, log, getenv, metrics)
 }
 
 // planningCallReader is a control's Planning Call status read: the Manager's,

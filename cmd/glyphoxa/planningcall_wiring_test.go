@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -56,7 +57,7 @@ func TestIntentControlRunsNoPlanningCalls(t *testing.T) {
 func TestWebSessionControl_AllModeIsTheManager(t *testing.T) {
 	mgr := &session.Manager{}
 	for _, plane := range []string{"", "off"} {
-		ctl := webSessionControl(mgr, true, nil, nil, envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": plane}))
+		ctl := webSessionControl(mgr, true, nil, nil, envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": plane}), nil)
 		if got, ok := ctl.(*session.Manager); !ok || got != mgr {
 			t.Fatalf("plane %q: all Mode control is %T, want the Manager it was given", plane, ctl)
 		}
@@ -81,7 +82,7 @@ func TestWebSessionControl_SplitModeIsTheClaimPlanePair(t *testing.T) {
 		plane string
 		want  bool
 	}{{"", true}, {"on", true}, {"off", false}} {
-		ctl := webSessionControl(&session.Manager{}, false, nil, nil, envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": tc.plane}))
+		ctl := webSessionControl(&session.Manager{}, false, nil, nil, envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": tc.plane}), nil)
 		pair, ok := ctl.(splitControl)
 		if !ok || pair.IntentControl == nil || pair.PlanningIntentControl == nil {
 			t.Fatalf("plane %q: split control is %T, want a splitControl with both halves", tc.plane, ctl)
@@ -118,23 +119,88 @@ func TestPlanningCallPlaneEnabled(t *testing.T) {
 	}
 }
 
+// planeOutcomes is a session.PlanningClaimMetrics that counts nothing.
+type planeOutcomes struct{}
+
+func (*planeOutcomes) PlanningCallIntent(string) {}
+
 // The web tier judges a call's heartbeat by the expiry the Voice Instances
-// reap by, and takes its switch from the plane's env var. The poll and the
-// budgets are the control's own defaults: they are not the session knobs.
+// reap by, takes its switch from the plane's env var, and counts the offers
+// it gives up on the recorder it is handed. The poll and the budgets are the
+// control's own defaults: they are not the session knobs.
 func TestPlanningIntentControlConfig(t *testing.T) {
-	cfg := planningIntentControlConfig(envOf(nil))
-	if !cfg.AcceptStarts || cfg.Expiry != defaultVoiceHeartbeatExpiry {
-		t.Errorf("defaults = %+v, want starts accepted and the default heartbeat expiry", cfg)
+	cfg := planningIntentControlConfig(envOf(nil), nil)
+	if !cfg.AcceptStarts || cfg.Expiry != defaultVoiceHeartbeatExpiry || cfg.Metrics != nil {
+		t.Errorf("defaults = %+v, want starts accepted, the default heartbeat expiry and no recorder", cfg)
 	}
+	recorder := &planeOutcomes{}
 	cfg = planningIntentControlConfig(envOf(map[string]string{
 		"GLYPHOXA_PLANNING_CALL_PLANE":      "off",
 		"GLYPHOXA_VOICE_HEARTBEAT_EXPIRY":   "45s",
 		"GLYPHOXA_VOICE_CLAIM_POLL":         "9s",
 		"GLYPHOXA_VOICE_HEARTBEAT_INTERVAL": "9s",
-	}))
-	want := session.PlanningIntentControlConfig{AcceptStarts: false, Expiry: 45 * time.Second}
+	}), recorder)
+	want := session.PlanningIntentControlConfig{AcceptStarts: false, Expiry: 45 * time.Second, Metrics: recorder}
 	if cfg != want {
 		t.Errorf("config = %+v, want %+v", cfg, want)
+	}
+}
+
+// Each process of a split deployment says once at boot whether Planning Calls
+// are on for it, so an operator who flips the switch sees that it took. A
+// value that is set and is not "off" leaves the plane on and is warned about:
+// "false" or "0" was most likely meant to switch it off.
+func TestLogPlanningCallPlane(t *testing.T) {
+	for _, tc := range []struct {
+		value, state string
+		warns        int
+	}{
+		{"", "on", 0},
+		{"off", "off", 0},
+		{" OFF ", "off", 0},
+		{"false", "on", 1},
+		{"0", "on", 1},
+		{"disabled", "on", 1},
+		{"on", "on", 1},
+	} {
+		var buf bytes.Buffer
+		logPlanningCallPlane(slog.New(slog.NewTextHandler(&buf, nil)), envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": tc.value}))
+		got := buf.String()
+		if n := strings.Count(got, `level=INFO msg="planning call plane" state=`+tc.state+"\n"); n != 1 {
+			t.Errorf("GLYPHOXA_PLANNING_CALL_PLANE=%q logged %q, want one Info line with state=%s", tc.value, got, tc.state)
+		}
+		if n := strings.Count(got, "level=WARN"); n != tc.warns {
+			t.Errorf("GLYPHOXA_PLANNING_CALL_PLANE=%q warned %d times, want %d: %q", tc.value, n, tc.warns, got)
+		}
+		if tc.warns > 0 && !strings.Contains(got, "value="+tc.value) {
+			t.Errorf("the warning does not name the value %q: %q", tc.value, got)
+		}
+	}
+	// No logger is no reason to panic at boot.
+	logPlanningCallPlane(nil, envOf(nil))
+}
+
+// The web tier of a split deployment logs the plane's state when it builds
+// its control. All Mode has no plane and logs nothing of it.
+func TestWebSessionControl_LogsThePlaneStateInSplitModeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		withVoice bool
+		want      int
+	}{{false, 1}, {true, 0}} {
+		var buf bytes.Buffer
+		webSessionControl(&session.Manager{}, tc.withVoice, nil, slog.New(slog.NewTextHandler(&buf, nil)),
+			envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": "off"}), nil)
+		if n := strings.Count(buf.String(), `msg="planning call plane" state=off`); n != tc.want {
+			t.Errorf("withVoice=%v: the plane's state was logged %d times, want %d: %q", tc.withVoice, n, tc.want, buf.String())
+		}
+	}
+}
+
+// A Voice Instance logs the plane's state as well, read from its own
+// environment.
+func TestRunVoiceWorker_LogsThePlaneState(t *testing.T) {
+	if n := strings.Count(funcBody(t, "runVoiceWorker"), "logPlanningCallPlane(log, os.Getenv)"); n != 1 {
+		t.Errorf("runVoiceWorker logs the plane's state %d times, want once", n)
 	}
 }
 
@@ -343,7 +409,8 @@ func TestNewVoiceWorkerClaimLoop_WarnsAboutTheCadenceOnlyWithThePlaneOn(t *testi
 func TestRunWeb_ControlComesFromWebSessionControl(t *testing.T) {
 	body := funcBody(t, "runWeb")
 	for _, want := range []string{
-		"sessionCtl := webSessionControl(mgr, withVoice, store, log, os.Getenv)",
+		// The recorder is what counts the offers the web tier gives up.
+		"sessionCtl := webSessionControl(mgr, withVoice, store, log, os.Getenv, metrics)",
 		"if withVoice {\n\t\tplanEngine := newPlanningChatEngine(",
 	} {
 		if !strings.Contains(body, want) {

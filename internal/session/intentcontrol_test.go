@@ -655,6 +655,53 @@ func TestIntentControl_APlanningCallIsNotAVoiceSession(t *testing.T) {
 	}
 }
 
+// The web tier reads a row as a Voice Session only when its kind says so (or
+// says nothing, as a row written before the column did). A kind this binary
+// does not know is one a later release added while this one still runs: it is
+// no Voice Session, and no stop or control of the Voice Session touches it.
+func TestIntentControl_OnlyTheSessionKindIsAVoiceSession(t *testing.T) {
+	for _, tc := range []struct {
+		kind        storage.VoiceIntentKind
+		wantSession bool
+	}{
+		{"", true},
+		{storage.VoiceIntentKindSession, true},
+		{storage.VoiceIntentKindPlanning, false},
+		{"rehearsal", false},
+	} {
+		t.Run("kind "+string(tc.kind), func(t *testing.T) {
+			store := newFakeControlStore()
+			ctl := newIntentControl(t, store)
+			ctx := context.Background()
+			tenantID, campaignID := uuid.New(), uuid.New()
+			id := store.addPlanningCall(tenantID, campaignID)
+			store.intents_mu().Lock()
+			store.intents[id].Kind = tc.kind
+			store.intents_mu().Unlock()
+
+			bound, ok, err := ctl.BoundCampaign(ctx, tenantID)
+			if err != nil || ok != tc.wantSession || (ok && bound != campaignID) {
+				t.Fatalf("BoundCampaign = %s, ok %v, err %v; want ok %v", bound, ok, err, tc.wantSession)
+			}
+			if tc.wantSession {
+				return
+			}
+			if _, err := ctl.Stop(ctx, tenantID); !errors.Is(err, session.ErrNoActiveSession) {
+				t.Errorf("Stop = %v, want ErrNoActiveSession", err)
+			}
+			if _, err := ctl.SetAllMute(ctx, tenantID, true); !errors.Is(err, session.ErrNoActiveSession) {
+				t.Errorf("SetAllMute = %v, want ErrNoActiveSession", err)
+			}
+			if row := store.get(id); row.Status != storage.VoiceIntentClaimed || row.StopRequested {
+				t.Errorf("the row is %q stop_requested=%v, want it untouched", row.Status, row.StopRequested)
+			}
+			if n := len(store.controls); n != 0 {
+				t.Errorf("%d control rows were written against a row that is no Voice Session", n)
+			}
+		})
+	}
+}
+
 // A session start still reaps a dead worker's row when that row is a Planning
 // Call's, and then goes ahead.
 func TestIntentControl_StartReapsAStalePlanningCall(t *testing.T) {

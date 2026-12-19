@@ -66,7 +66,10 @@ func (s *ChatServer) SetPlanningCalls(ctl PlanningCallControl) {
 // planningCallStatus reads the Tenant's Planning Call from the wired control,
 // which the caller has checked is there. The error is only ever a failed read
 // of a control that reads from the database, and is CodeUnavailable: the call
-// may well be running.
+// may well be running. It carries [reasonUnclassified], as every storage fault
+// on the planning chat does: the guard below returns it from PlanningExchange,
+// where an Unavailable without that reason reads as a provider failure and
+// sends the GM to the provider settings.
 func (s *ChatServer) planningCallStatus(ctx context.Context, op string, tenantID uuid.UUID) (session.PlanningCall, bool, *connect.Error) {
 	reader, ok := s.calls.(planningCallStatusCtx)
 	if !ok {
@@ -76,8 +79,10 @@ func (s *ChatServer) planningCallStatus(ctx context.Context, op string, tenantID
 	call, has, err := reader.PlanningCallStatusContext(ctx, tenantID)
 	if err != nil {
 		s.log.Error(op+": planning call status read failed", "err", err)
-		return session.PlanningCall{}, false, connect.NewError(connect.CodeUnavailable,
+		cerr := connect.NewError(connect.CodeUnavailable,
 			errors.New("the planning call's status could not be read; try again shortly"))
+		cerr.Meta().Set(errorReasonHeader, reasonUnclassified)
+		return session.PlanningCall{}, false, cerr
 	}
 	return call, has, nil
 }
@@ -110,6 +115,22 @@ func (s *ChatServer) planningCallScope(ctx context.Context, rawCampaignID string
 	}
 	tenantID, _ := auth.TenantID(ctx) // present: chatCampaign already required it
 	return tenantID, c, nil
+}
+
+// clientGone reports whether err, a start's or a stop's, is the end of the
+// request itself: the client went away, or its own deadline passed, while the
+// control waited. On a split deployment that wait is the start or stop budget,
+// long enough for a closed tab to be routine. A deadline that is not the
+// request's own is a failure like any other.
+func clientGone(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+}
+
+// cancelledByClient answers a request clientGone is true of. Nothing failed,
+// so it is CodeCanceled and logged at Info, as a stopped PlanningExchange is.
+func (s *ChatServer) cancelledByClient(op string) *connect.Error {
+	s.log.Info(op + ": cancelled by the client")
+	return connect.NewError(connect.CodeCanceled, errors.New("the request was cancelled"))
 }
 
 // errVoiceUnavailable is the refusal of a Planning Call start on a server
@@ -173,7 +194,8 @@ func (s *ChatServer) GetPlanningCall(
 //
 // An empty voice channel id joins the guild's Default Voice Channel, which was
 // checked against the linked guild when it was saved. The Manager's refusals
-// are the Voice Session start's ([voiceStartError]).
+// are the Voice Session start's ([voiceStartError]). A client that went away
+// while the start waited is CodeCanceled.
 func (s *ChatServer) StartPlanningCall(
 	ctx context.Context,
 	req *connect.Request[managementv1.StartPlanningCallRequest],
@@ -225,6 +247,9 @@ func (s *ChatServer) StartPlanningCall(
 		OpenToAll: req.Msg.GetOpenToAll(),
 	})
 	if err != nil {
+		if clientGone(ctx, err) {
+			return nil, s.cancelledByClient("StartPlanningCall")
+		}
 		return nil, voiceStartError(s.log, "StartPlanningCall", err)
 	}
 	return connect.NewResponse(&managementv1.StartPlanningCallResponse{Call: toProtoPlanningCall(call)}), nil
@@ -256,7 +281,8 @@ func (s *ChatServer) refuseGuestThread(ctx context.Context, campaignID uuid.UUID
 // always be stoppable. With none running — or on a server that runs none — it
 // is CodeFailedPrecondition (no_planning_call). On a split deployment a stop
 // the hosting Voice Instance has not confirmed in time is CodeUnavailable
-// (stop_pending), as for StopSession: the call is still flagged to stop.
+// (stop_pending), as for StopSession: the call is still flagged to stop. A
+// client that went away while the stop waited is CodeCanceled.
 func (s *ChatServer) StopPlanningCall(
 	ctx context.Context,
 	req *connect.Request[managementv1.StopPlanningCallRequest],
@@ -280,6 +306,10 @@ func (s *ChatServer) StopPlanningCall(
 		return nil, reasonErr(connect.CodeUnavailable, reasonStopPending, "the voice worker has not confirmed the stop yet; try again shortly")
 	case errors.Is(err, session.ErrVoiceUnavailable), errors.Is(err, session.ErrSplitMode):
 		return nil, errVoiceUnavailable()
+	case clientGone(ctx, err):
+		// A call the stop had already flagged still ends; only the answer
+		// has nobody to go to.
+		return nil, s.cancelledByClient("StopPlanningCall")
 	default:
 		return nil, internalErr(s.log, "StopPlanningCall: manager stop failed", err)
 	}

@@ -72,6 +72,9 @@ type PlanningIntentControlConfig struct {
 	// ActivityFresh is how young a call's beat must be for its mirrored
 	// activity to be reported; an older one reads as idle. Default 5s.
 	ActivityFresh time.Duration
+	// Metrics counts the one outcome this side settles: an offer nobody
+	// claimed before the start budget ran out ("expired"). Nil counts nothing.
+	Metrics PlanningClaimMetrics
 }
 
 // PlanningIntentControl drives Planning Calls through the Postgres claim
@@ -106,6 +109,9 @@ func NewPlanningIntentControl(store PlanningIntentStore, log *slog.Logger, cfg P
 	if cfg.ActivityFresh <= 0 {
 		cfg.ActivityFresh = 5 * time.Second
 	}
+	if cfg.Metrics == nil {
+		cfg.Metrics = noPlanningClaimMetrics{}
+	}
 	return &PlanningIntentControl{store: store, log: log, cfg: cfg}
 }
 
@@ -136,7 +142,9 @@ func (c *PlanningIntentControl) PlanningAvailable() bool { return c.cfg.AcceptSt
 // within the start budget, and ErrIntentCancelled when the start was stopped
 // before the call began. In both the start has been withdrawn, so no call
 // appears later. If ctx ends first the start is withdrawn as well and ctx's
-// error returned.
+// error returned. A failed read of the plane withdraws the start too; if the
+// call was reported started before the withdrawal, a caller that is still
+// there gets the call and not the error.
 func (c *PlanningIntentControl) StartPlanningCall(ctx context.Context, tenantID, campaignID uuid.UUID, voiceChannelID string, opts PlanningOptions) (PlanningCall, error) {
 	if !c.cfg.AcceptStarts {
 		return PlanningCall{}, ErrVoiceUnavailable
@@ -170,9 +178,14 @@ func (c *PlanningIntentControl) StartPlanningCall(ctx context.Context, tenantID,
 			return PlanningCall{}, ErrIntentCancelled
 		case err != nil:
 			// Nobody watches the start from here on, so it must not go on.
-			_, _ = c.giveUp(offer.ID)
-			if ctx.Err() != nil {
+			call, gaveUp := c.giveUp(offer.ID, false)
+			switch {
+			case ctx.Err() != nil:
 				return PlanningCall{}, ctx.Err()
+			case gaveUp == nil:
+				// The Voice Instance reported the call started before the
+				// withdrawal: it is running, and the caller is told so.
+				return call, nil
 			}
 			return PlanningCall{}, fmt.Errorf("session: poll planning call offer: %w", err)
 		}
@@ -185,11 +198,11 @@ func (c *PlanningIntentControl) StartPlanningCall(ctx context.Context, tenantID,
 			}
 		}
 		if time.Now().After(deadline) {
-			return c.giveUp(offer.ID)
+			return c.giveUp(offer.ID, true)
 		}
 		select {
 		case <-ctx.Done():
-			_, _ = c.giveUp(offer.ID)
+			_, _ = c.giveUp(offer.ID, false)
 			return PlanningCall{}, ctx.Err()
 		case <-ticker.C:
 		}
@@ -326,7 +339,13 @@ func (c *PlanningIntentControl) yieldOffer(ctx context.Context, offer storage.Vo
 // It runs on a context of its own, so a caller that went away still withdraws
 // its start. If the writes fail too, the offer stops being claimable by its
 // age and the next start of the Tenant, or any Voice Instance, expires it.
-func (c *PlanningIntentControl) giveUp(id uuid.UUID) (PlanningCall, error) {
+//
+// budgetSpent says the start budget ran out, as opposed to a caller that went
+// away or a plane that could not be read. An offer cancelled then is one
+// nobody claimed in time, and is counted as expired: the cancel applies to an
+// offer at most once and shuts out a Voice Instance's expire sweep of it, so
+// each such offer is counted once, by whichever side settled it.
+func (c *PlanningIntentControl) giveUp(id uuid.UUID, budgetSpent bool) (PlanningCall, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), planningGiveUpTimeout)
 	defer cancel()
 
@@ -335,6 +354,9 @@ func (c *PlanningIntentControl) giveUp(id uuid.UUID) (PlanningCall, error) {
 		c.log.Warn("planning intent control: cancel offer on give-up", "intent", id, "err", err)
 	}
 	if withdrawn {
+		if budgetSpent {
+			c.cfg.Metrics.PlanningCallIntent(planningOutcomeExpired)
+		}
 		return PlanningCall{}, ErrIntentPending
 	}
 	abandoned, err := c.store.AbandonPlanningCallStart(ctx, id)
@@ -372,8 +394,9 @@ func (c *PlanningIntentControl) giveUp(id uuid.UUID) (PlanningCall, error) {
 // next beats its row.
 //
 // An offer nobody claimed is cancelled outright. A call whose host stopped
-// beating is reaped here, which frees the Tenant's presence when no Voice
-// Instance is left to do it.
+// beating is reaped here, before the wait and again when the stop budget ends
+// (the host may have died in between), which frees the Tenant's presence when
+// no Voice Instance is left to do it.
 func (c *PlanningIntentControl) StopPlanningCall(ctx context.Context, tenantID uuid.UUID) (PlanningCall, error) {
 	row, _, err := c.store.GetPlanningCallIntentForTenant(ctx, tenantID, c.cfg.Tombstone)
 	if errors.Is(err, storage.ErrNotFound) {
@@ -422,6 +445,13 @@ func (c *PlanningIntentControl) StopPlanningCall(ctx context.Context, tenantID u
 			return cur, err
 		}
 		if time.Now().After(deadline) {
+			if c.reapIfExpired(ctx, row.ID) {
+				// The host stopped beating during the wait; the reap settled
+				// the row.
+				if cur, done, err := c.stopRead(ctx, row); done {
+					return cur, err
+				}
+			}
 			// Not confirmed: the call may still be running, so it is not
 			// reported as ended.
 			return PlanningCall{}, ErrStopPending

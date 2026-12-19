@@ -588,6 +588,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// GLYPHOXA_PLANNING_CALL_PLANE: with it off this instance is given no
 	// runner and issues no planning query, and an offer waits for another one.
 	planningPlane := planningCallPlaneEnabled(os.Getenv)
+	logPlanningCallPlane(log, os.Getenv)
 	if planningPlane {
 		planEngine := newPlanningChatEngine(store, cipher, newCampaignSearch(store, log, embedProvider, embedModel),
 			recapEngine, vd.offSession, metrics, log, keyEnt, cfg.LLMDefault)
@@ -1436,7 +1437,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// Instance to host, reads its status from the row that instance beats, and
 	// stops it through that row. GLYPHOXA_PLANNING_CALL_PLANE=off on the web tier
 	// refuses new calls only.
-	sessionCtl := webSessionControl(mgr, withVoice, store, log, os.Getenv)
+	sessionCtl := webSessionControl(mgr, withVoice, store, log, os.Getenv, metrics)
 
 	// Background job runner (#286, ADR-0049): one DB-backed generic runner over the
 	// `job` table, safe across web/all replicas by construction (the claim is a

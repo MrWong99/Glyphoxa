@@ -1,9 +1,11 @@
 package rpc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -774,18 +776,17 @@ func TestPlanningCall_ThreadGuardFailsClosed(t *testing.T) {
 	client := r.exchangeClient(t, engine, func(context.Context) context.Context { return r.gm })
 	calls.statusErr = errors.New("connection reset")
 
-	if err := exchangeOn(t, client, r.campaign.ID, r.thread.ID); connect.CodeOf(err) != connect.CodeUnavailable {
-		t.Errorf("a typed exchange while the status is unreadable = %v, want Unavailable", err)
-	}
+	// The reason marks it as no provider failure: the Planning panel then
+	// asks for another try, and does not send the GM to the provider settings.
+	wantRefusal(t, "a typed exchange while the status is unreadable", exchangeOn(t, client, r.campaign.ID, r.thread.ID),
+		connect.CodeUnavailable, "unclassified")
 	if engine.calls != 0 {
 		t.Errorf("the engine was reached %d times", engine.calls)
 	}
 	_, err := r.srv.DeletePlanningThread(r.gm, connect.NewRequest(&managementv1.DeletePlanningThreadRequest{
 		CampaignId: r.campaign.ID.String(), ThreadId: r.thread.ID.String(),
 	}))
-	if connect.CodeOf(err) != connect.CodeUnavailable {
-		t.Errorf("a delete while the status is unreadable = %v, want Unavailable", err)
-	}
+	wantRefusal(t, "a delete while the status is unreadable", err, connect.CodeUnavailable, "unclassified")
 	if _, kept := r.store.threads[r.thread.ID]; !kept {
 		t.Error("the thread was deleted while the status was unreadable")
 	}
@@ -869,4 +870,76 @@ func TestPlanningCall_ClaimPlaneRefusals(t *testing.T) {
 		_, err := r.start(r.gm, r.startReq())
 		wantRefusal(t, "start", err, tc.code, tc.reason)
 	}
+}
+
+// A client that went away while a start or a stop waited (on a split
+// deployment, up to the start or stop budget) is no fault of the server:
+// CodeCanceled and an Info line, as for a stopped PlanningExchange. That needs
+// the request's own context to have ended: a deadline from anywhere else is a
+// failure like any other, and a refusal keeps its own code.
+func TestPlanningCall_ClientGoneIsCanceled(t *testing.T) {
+	t.Parallel()
+	cancelled := func(parent context.Context) context.Context {
+		ctx, cancel := context.WithCancel(parent)
+		cancel()
+		return ctx
+	}
+	pastDeadline := func(parent context.Context) context.Context {
+		ctx, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
+		t.Cleanup(cancel)
+		return ctx
+	}
+	alive := func(parent context.Context) context.Context { return parent }
+	for _, tc := range []struct {
+		name     string
+		ctx      func(context.Context) context.Context
+		err      error
+		code     connect.Code
+		reason   string
+		logLevel string
+	}{
+		{"the client cancelled", cancelled, context.Canceled, connect.CodeCanceled, "", "INFO"},
+		{"the client cancelled, a store read reports it", cancelled, fmt.Errorf("session: poll: %w", context.Canceled), connect.CodeCanceled, "", "INFO"},
+		{"the client's deadline passed", pastDeadline, context.DeadlineExceeded, connect.CodeCanceled, "", "INFO"},
+		{"a deadline that is not the client's", alive, fmt.Errorf("session: poll: %w", context.DeadlineExceeded), connect.CodeInternal, "", "ERROR"},
+	} {
+		for _, op := range []string{"start", "stop"} {
+			t.Run(op+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				r, logs := newLoggedPlanningRig(t)
+				r.calls.startErr, r.calls.stopErr = tc.err, tc.err
+				var err error
+				if op == "start" {
+					_, err = r.start(tc.ctx(r.gm), r.startReq())
+				} else {
+					_, err = r.stop(tc.ctx(r.gm))
+				}
+				wantRefusal(t, op, err, tc.code, tc.reason)
+				if got := logs.String(); strings.Count(got, "level=") != 1 || !strings.Contains(got, "level="+tc.logLevel) {
+					t.Errorf("%s logged %q, want one line at %s", op, got, tc.logLevel)
+				}
+			})
+		}
+	}
+
+	t.Run("a refusal keeps its code after the client left", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newLoggedPlanningRig(t)
+		r.calls.startErr, r.calls.stopErr = session.ErrIntentPending, session.ErrStopPending
+		_, err := r.start(cancelled(r.gm), r.startReq())
+		wantRefusal(t, "start", err, connect.CodeUnavailable, "worker_pending")
+		_, err = r.stop(cancelled(r.gm))
+		wantRefusal(t, "stop", err, connect.CodeUnavailable, "stop_pending")
+	})
+}
+
+// newLoggedPlanningRig is newPlanningRig with the server's log kept.
+func newLoggedPlanningRig(t *testing.T) (*planningRig, *bytes.Buffer) {
+	t.Helper()
+	r := newPlanningRig(t)
+	logs := &bytes.Buffer{}
+	r.srv = rpc.NewChatServer(r.store, slog.New(slog.NewTextHandler(logs, nil)))
+	r.srv.SetPlanningCalls(r.calls)
+	r.srv.SetVoiceChannels(&fakeChannelLister{channels: []discordshare.Channel{{ID: linkedChannel, Name: "Table"}}})
+	return r, logs
 }
