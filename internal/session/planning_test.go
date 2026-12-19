@@ -211,7 +211,8 @@ func TestStartPlanningCall_IsNotAVoiceSession(t *testing.T) {
 
 	want := session.PlanningCall{
 		ID: call.ID, TenantID: tenantID, CampaignID: campaignID, ThreadID: opts.ThreadID,
-		ChannelID: "444555666", OpenToAll: true, State: session.PlanningStateConnecting, StartedAt: call.StartedAt,
+		ChannelID: "444555666", OpenToAll: true, State: session.PlanningStateConnecting,
+		Activity: session.PlanningActivityIdle, StartedAt: call.StartedAt,
 	}
 	if call != want || call.ID == uuid.Nil || call.StartedAt.IsZero() {
 		t.Errorf("started call = %+v, want %+v with an id and a start time", call, want)

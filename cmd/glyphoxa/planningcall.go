@@ -78,6 +78,10 @@ func newPlanningRunner(campaigns planningCampaigns, pool *pgxpool.Pool, cipher *
 			End:       spec.End,
 			Log:       log,
 		})
+		// The call's status reads "thinking" from the brain.
+		if spec.SetThinking != nil {
+			spec.SetThinking(brain.Thinking)
+		}
 		return wirenpc.RunPlanningFromDB(ctx, cfg, pool, cipher, wirenpc.PlanningCall{
 			Engine:    brain,
 			Greeting:  brain.Greeting,

@@ -50,6 +50,23 @@ const (
 	PlanningStateEnded PlanningState = "ended"
 )
 
+// PlanningActivity is what the Butler is doing in a Planning Call right now:
+// "idle", "thinking" or "answering". A call that is not live is idle.
+type PlanningActivity string
+
+const (
+	// PlanningActivityIdle: nothing is being answered.
+	PlanningActivityIdle PlanningActivity = "idle"
+	// PlanningActivityThinking: the Butler has heard something and no text of
+	// its answer exists yet. It counts from the moment the sentence was heard,
+	// so the short wait in which follow-up sentences are merged is part of it.
+	PlanningActivityThinking PlanningActivity = "thinking"
+	// PlanningActivityAnswering: the Butler has a turn open and is not thinking:
+	// an answer is being generated or spoken, or it speaks unasked (its opening
+	// line).
+	PlanningActivityAnswering PlanningActivity = "answering"
+)
+
 // PlanningEndStopped is the EndReason of a Planning Call somebody stopped, as
 // opposed to one that ended by itself (Idle Close, a spend cap, a refusal, a
 // failure).
@@ -74,6 +91,9 @@ type PlanningCall struct {
 	ChannelID string
 	OpenToAll bool
 	State     PlanningState
+	// Activity is what the Butler is doing at the moment of the snapshot. It is
+	// always set, and [PlanningActivityIdle] unless State is live.
+	Activity PlanningActivity
 	// StartedAt is when the call was started. EndedAt is the zero time while
 	// it runs.
 	StartedAt, EndedAt time.Time
@@ -98,6 +118,14 @@ type PlanningSpec struct {
 	// policy end the Butler's brain asks for when it can no longer answer (an
 	// exhausted allowance, a model with no usable key). Never nil.
 	End func(reason string)
+	// SetThinking hands the Manager the reader behind
+	// [PlanningActivityThinking]: thinking reports whether the Butler's brain has
+	// heard something it has not begun to answer. The Manager calls it whenever
+	// it renders the call's status, under its own lock, so it must be a plain
+	// read (the Brain's is one atomic load) that neither blocks nor calls back
+	// into the Manager. A runner calls SetThinking once, when it has built the
+	// brain; one that never does leaves the call idle or answering. Never nil.
+	SetThinking func(thinking func() bool)
 }
 
 // PlanningRunner runs the voice loop of one Planning Call until ctx is

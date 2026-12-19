@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/planchat"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -168,5 +169,28 @@ func TestBuildVoiceDeps_PlanningCallsGetTheBoundOnlyVerdict(t *testing.T) {
 	}
 	if n := strings.Count(s, "presence.NewGate(gmID, "); n != 2 {
 		t.Errorf("main.go builds the slash-command Gate over gmID %d times, want 2 (worker and web boot)", n)
+	}
+}
+
+// The runner hands the Manager the reader behind the call's "thinking"
+// activity as soon as it has built the Butler's brain, before the voice loop
+// runs. Here the loop refuses to run (the config names no speaker predicate),
+// which is all this test needs of it.
+func TestPlanningRunner_HandsOverTheBrainsThinkingReader(t *testing.T) {
+	run := newPlanningRunner(&campaignsStub{}, nil, nil, &planchat.Engine{}, nil)
+	var readers []func() bool
+	spec := session.PlanningSpec{
+		TenantID: uuid.New(), CampaignID: uuid.New(), ThreadID: uuid.New(),
+		SetThinking: func(thinking func() bool) { readers = append(readers, thinking) },
+	}
+
+	if err := run(context.Background(), wirenpc.Config{}, spec); err == nil {
+		t.Fatal("the voice loop ran without a speaker predicate")
+	}
+	if len(readers) != 1 || readers[0] == nil {
+		t.Fatalf("SetThinking calls = %d, want one with the brain's reader", len(readers))
+	}
+	if readers[0]() {
+		t.Error("a brain that has heard nothing reports thinking")
 	}
 }

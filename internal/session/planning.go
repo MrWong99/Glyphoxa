@@ -87,6 +87,12 @@ type planningCall struct {
 	// endedAt and endReason are set together with state = ended.
 	endedAt   time.Time
 	endReason string
+	// thinking is the reader the runner handed over ([PlanningSpec.SetThinking]);
+	// nil until it did, and again once the call has ended.
+	thinking func() bool
+	// openTurns holds the TurnIDs of the Butler's turns that have begun and not
+	// ended, as the state watcher sees them on bus.
+	openTurns map[string]struct{}
 }
 
 // snapshotLocked renders pc as the status the RPC layer reports. Caller holds
@@ -100,9 +106,29 @@ func (pc *planningCall) snapshotLocked() PlanningCall {
 		ChannelID:  pc.channelID,
 		OpenToAll:  pc.openToAll,
 		State:      pc.state,
+		Activity:   pc.activityLocked(),
 		StartedAt:  pc.startedAt,
 		EndedAt:    pc.endedAt,
 		EndReason:  pc.endReason,
+	}
+}
+
+// activityLocked is what the Butler is doing right now. Only a live call does
+// anything. Thinking comes first: the brain says it has heard something it has
+// not begun to answer, which stays true through the thinking cue although that
+// is audio, and is true again when a follow-up arrives while the last answer
+// is still being spoken. Otherwise an open turn is an answer under way (or the
+// Butler's own opening line). Caller holds Manager.mu.
+func (pc *planningCall) activityLocked() PlanningActivity {
+	switch {
+	case pc.state != PlanningStateLive:
+		return PlanningActivityIdle
+	case pc.thinking != nil && pc.thinking():
+		return PlanningActivityThinking
+	case len(pc.openTurns) > 0:
+		return PlanningActivityAnswering
+	default:
+		return PlanningActivityIdle
 	}
 }
 
@@ -303,6 +329,13 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 			}
 			m.planningEnd(pc, reason)
 		},
+		SetThinking: func(thinking func() bool) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if pc.state != PlanningStateEnded {
+				pc.thinking = thinking
+			}
+		},
 	}
 
 	// Idle Close (ADR-0061): a call is enrolled like a Voice Session, so one
@@ -420,17 +453,60 @@ func planningSpeakerGate(gm func(speakerID string) bool, openToAll bool) func(sp
 // Bot joining the channel makes a connecting call waiting, and the first thing
 // said — by the Butler (its opening is a SpeakRequested) or to it (an
 // AddressRouted) — makes it live. The returned func detaches the watch.
+//
+// It also keeps pc.openTurns, the Butler's turns that have begun and not ended,
+// which is what "answering" is read from. Both events that make the call live
+// begin a turn, and every such turn is ended by exactly one TurnEnded with its
+// TurnID, whether it was spoken, cut, superseded or refused before it took the
+// floor. Nothing here waits for audio: a FirstAudio can arrive after its turn
+// ended. The watch is the bus's first subscriber (it is attached before the
+// loop exists), so it sees a turn's opening event before the TurnEnded a
+// reactor may publish from inside its own handling of that event.
 func (m *Manager) watchPlanningState(pc *planningCall) (stop func()) {
 	return pc.bus.Subscribe(func(e voiceevent.Event) {
 		switch ev := e.(type) {
 		case voiceevent.ConnectionStateChanged:
+			// No turn spans a connection cycle: its conversation is torn down with
+			// it. Forgetting them here means a turn that ever lost its TurnEnded
+			// cannot leave the next cycle answering for good.
+			m.planningTurns(pc, func(open map[string]struct{}) { clear(open) })
 			if ev.State == voiceevent.ConnectionConnected {
 				m.advancePlanning(pc, PlanningStateWaiting)
 			}
-		case voiceevent.SpeakRequested, voiceevent.AddressRouted:
+		case voiceevent.SpeakRequested:
 			m.advancePlanning(pc, PlanningStateLive)
+			m.planningTurnBegan(pc, ev.TurnID)
+		case voiceevent.AddressRouted:
+			m.advancePlanning(pc, PlanningStateLive)
+			m.planningTurnBegan(pc, ev.TurnID)
+		case voiceevent.TurnEnded:
+			m.planningTurns(pc, func(open map[string]struct{}) { delete(open, ev.TurnID) })
 		}
 	})
+}
+
+// planningTurnBegan records that the Butler's turn turnID has begun. A turn
+// without an id is not recorded: no TurnEnded could be matched to it.
+func (m *Manager) planningTurnBegan(pc *planningCall, turnID string) {
+	if turnID == "" {
+		return
+	}
+	m.planningTurns(pc, func(open map[string]struct{}) { open[turnID] = struct{}{} })
+}
+
+// planningTurns runs change on pc's open turns under Manager.mu. An ended call
+// has none and keeps none. Like advancePlanning it runs on the goroutine that
+// published the event, which never holds Manager.mu.
+func (m *Manager) planningTurns(pc *planningCall, change func(open map[string]struct{})) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if pc.state == PlanningStateEnded {
+		return
+	}
+	if pc.openTurns == nil {
+		pc.openTurns = map[string]struct{}{}
+	}
+	change(pc.openTurns)
 }
 
 // planningStateRank orders the states for advancePlanning.
@@ -512,6 +588,9 @@ func (m *Manager) runPlanningLoop(ctx context.Context, pc *planningCall, cfg wir
 	pc.state = PlanningStateEnded
 	pc.endedAt = time.Now()
 	pc.endReason = reason
+	// An ended call does nothing, and must not keep its brain reachable.
+	pc.thinking = nil
+	pc.openTurns = nil
 	m.mu.Unlock()
 
 	// The run ctx is cancelled by now, so the flush runs detached and bounded.

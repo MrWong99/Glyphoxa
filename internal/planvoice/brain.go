@@ -144,6 +144,9 @@ type Brain struct {
 
 	// slot is held by the turn whose exchange is running.
 	slot chan struct{}
+	// thinking counts the turns that were heard and have no answer text yet;
+	// see [Brain.Thinking].
+	thinking atomic.Int32
 
 	mu sync.Mutex
 	// heard is what has been said and not yet handed to an exchange, oldest
@@ -196,6 +199,24 @@ func liveSink(sink observe.UsageSink) observe.UsageSink {
 // ungreeted, and the first answer introduces the Butler instead.
 func (b *Brain) MarkGreeted() { b.greeted.Store(true) }
 
+// Thinking reports whether the Butler has heard something it has not begun to
+// answer: at least one turn is between the moment it was heard and the first
+// text of its answer. The settle delay and the wait for an earlier exchange to
+// unwind count, because to the caller they are the same silence. The thinking
+// cue and the failure line the Brain speaks itself are not answer text, so
+// neither ends it; a turn that returns without an answer (it was cut, refused
+// or failed) leaves the count when it returns. It is a single atomic read,
+// safe to call from any goroutine and under any lock.
+func (b *Brain) Thinking() bool { return b.thinking.Load() > 0 }
+
+// think counts one turn as thinking and returns the func that takes it out
+// again. Only the first call of that func counts.
+func (b *Brain) think() (done func()) {
+	b.thinking.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { b.thinking.Add(-1) }) }
+}
+
 // Generate is [Brain.GenerateStream] without a stream: the whole answer at
 // once.
 func (b *Brain) Generate(ctx context.Context, messages []llm.Message) (string, error) {
@@ -220,6 +241,10 @@ func (b *Brain) GenerateStream(ctx context.Context, messages []llm.Message, onTe
 		return "", nil
 	}
 	b.hear(text)
+	// The turn is thinking from here until its answer's first text, or until it
+	// returns without one.
+	answering := b.think()
+	defer answering()
 
 	// Settle: give the rest of the thought a moment to arrive. If it does, this
 	// turn is superseded here, before anything was sent or stored.
@@ -251,7 +276,7 @@ func (b *Brain) GenerateStream(ctx context.Context, messages []llm.Message, onTe
 		return "", nil
 	}
 
-	out := &speech{onText: onText}
+	out := &speech{onText: onText, onAnswer: answering}
 	stopCue := b.cueWhenSilent(ctx, out)
 	res, err := b.cfg.Engine.VoiceExchange(b.scoped(ctx), b.cfg.TenantID, b.cfg.Campaign, b.cfg.ThreadID, text, out,
 		planchat.VoiceOptions{Usage: b.cfg.Usage, Greeted: b.greeted.Load})
@@ -425,6 +450,10 @@ type speech struct {
 	spoke  bool // a delta or the cue went out
 	cued   bool // the cue went out
 	closed bool // the exchange returned; nothing may follow
+
+	// onAnswer, when set, is called for every delta of the answer that is more
+	// than white space, before the delta is forwarded. The cue is no such delta.
+	onAnswer func()
 }
 
 // Text forwards one delta of the answer. Its error (the turn was cut, or the
@@ -437,6 +466,9 @@ func (s *speech) Text(delta string) error {
 	}
 	if strings.TrimSpace(delta) != "" {
 		s.cued = false // an answer followed the cue, if there was one
+		if s.onAnswer != nil {
+			s.onAnswer()
+		}
 	}
 	if s.onText == nil {
 		return nil
