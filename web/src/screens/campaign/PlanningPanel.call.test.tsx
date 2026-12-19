@@ -58,6 +58,25 @@ function refusal(code: Code, reason: string, text: string) {
   return new ConnectError(text, code, new Headers({ "Glyphoxa-Error-Reason": reason }));
 }
 
+// For a test that counts reads against the clock: under vi.useFakeTimers()
+// without shouldAdvanceTime, time passes only when the test moves it. This
+// lets what is due about now happen (a read's answer, its render) until
+// `check` holds. A round moves the clock by one millisecond, because a
+// zero-delay timer set from inside a timer is due one millisecond later; the
+// whole wait is SETTLE_MS at most, however long the machine takes over it.
+const SETTLE_MS = 50;
+async function settled(check: () => void) {
+  for (let ms = 0; ms < SETTLE_MS; ms++) {
+    try {
+      check();
+      return;
+    } catch {
+      await act(() => vi.advanceTimersByTimeAsync(1));
+    }
+  }
+  check();
+}
+
 afterEach(() => {
   vi.useRealTimers();
   resetPlanningStreams();
@@ -509,35 +528,48 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
   // The answer's row is stored by the time the Butler has finished speaking:
   // the end of an exchange reads it without waiting for the next tick.
   it("re-reads the conversation at once when the Butler is done answering", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     const running = planningCall({ voiceChannelId: TAVERN.id, activity: PlanningCallActivity.ANSWERING });
     const chat = table(running);
     renderPanel(chat);
-    await screen.findByText("The Butler is answering…");
-    await screen.findByText("They learned the keeper is a smuggler.");
+    await settled(() => {
+      expect(screen.getByText("The Butler is answering…")).toBeInTheDocument();
+      expect(screen.getByText("They learned the keeper is a smuggler.")).toBeInTheDocument();
+    });
     const readsBefore = chat.calls.get;
 
     chat.speak("t-recent", "assistant", "The harbour master and two of his clerks.");
     chat.setCall(planningCall({ ...running, activity: PlanningCallActivity.IDLE }));
-    // One status read later, and before the conversation's own tick is due.
-    expect(RUNNING_CALL_REFETCH_MS + 100).toBeLessThan(CALL_THREAD_REFETCH_MS);
-    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 100));
+    // The clock goes as far as the next status read and stops short of the
+    // conversation's own tick, so a read of the conversation in that time is
+    // the status's doing.
+    expect(RUNNING_CALL_REFETCH_MS + 2 * SETTLE_MS).toBeLessThan(CALL_THREAD_REFETCH_MS);
+    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS));
+    await settled(() =>
+      expect(screen.getByText("The harbour master and two of his clerks.")).toBeInTheDocument(),
+    );
     expect(chat.calls.get).toBe(readsBefore + 1);
-    expect(await screen.findByText("The harbour master and two of his clerks.")).toBeInTheDocument();
   });
 
   it("does not re-read the conversation when 'thinking' turns into 'answering'", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     const running = planningCall({ voiceChannelId: TAVERN.id, activity: PlanningCallActivity.THINKING });
     const chat = table(running);
     renderPanel(chat);
-    await screen.findByText("The Butler is thinking…");
-    await screen.findByText("They learned the keeper is a smuggler.");
+    await settled(() => {
+      expect(screen.getByText("The Butler is thinking…")).toBeInTheDocument();
+      expect(screen.getByText("They learned the keeper is a smuggler.")).toBeInTheDocument();
+    });
     const readsBefore = chat.calls.get;
 
     chat.setCall(planningCall({ ...running, activity: PlanningCallActivity.ANSWERING }));
-    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 100));
-    expect(screen.getByText("The Butler is answering…")).toBeInTheDocument();
+    // The same stretch of time: one status read, and not yet the
+    // conversation's own tick.
+    expect(RUNNING_CALL_REFETCH_MS + 2 * SETTLE_MS).toBeLessThan(CALL_THREAD_REFETCH_MS);
+    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS));
+    await settled(() => expect(screen.getByText("The Butler is answering…")).toBeInTheDocument());
+    // A read the new label had set off would have gone out by now.
+    await act(() => vi.advanceTimersByTimeAsync(SETTLE_MS));
     expect(chat.calls.get).toBe(readsBefore);
   });
 
