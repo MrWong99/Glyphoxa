@@ -16,7 +16,9 @@ import (
 // ExportOptions controls what an [Export] writes. History (Voice Sessions +
 // their Transcript Lines/Chunks) is flag-gated and default off (ADR-0053 §1):
 // the default export shares/provisions a campaign SETUP; IncludeHistory serves
-// the backup/migration path.
+// the backup/migration path. The same flag gates the planning threads that
+// carry the open-call mark (ADR-0074): like the History they are a record of
+// what people said.
 type ExportOptions struct {
 	IncludeHistory bool
 	// IncludeImages embeds map image bytes as base64 (#547). A flag, not a
@@ -171,7 +173,7 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 	if err != nil {
 		return nil, err
 	}
-	bThreads, err := exportPlanningThreads(ctx, st, campaignID)
+	bThreads, err := exportPlanningThreads(ctx, st, campaignID, opts.IncludeHistory)
 	if err != nil {
 		return nil, err
 	}
@@ -423,21 +425,28 @@ func exportMaps(ctx context.Context, st ExportStore, campaignID uuid.UUID, withI
 // timestamps: nothing cross-references a thread, and seq is re-derived on
 // import by replaying the messages in order.
 //
-// Unconditional, like Boards: a planning thread is the GM's prep content, not a
-// record of play, so it does not ride the History flag. Prose only by
+// A planning thread is the GM's prep content, not a record of play, so it
+// exports like Boards and does not ride the History flag. Prose only by
 // construction — tool-call intermediates are never persisted (ADR-0062), so
 // there is nothing secret-shaped here to gate.
-func exportPlanningThreads(ctx context.Context, st ExportStore, campaignID uuid.UUID) ([]PlanningThread, error) {
+//
+// The exception is a thread with the open-call mark (ADR-0074): a Planning
+// Call open to everyone wrote to it, so it holds what other people said. Such
+// a thread is exported only when includeHistory is set, whole and with its
+// mark; without the flag it is left out entirely, title included. The gate is
+// the thread, not the turn: the GM's own typed turns in a marked thread stay
+// behind with it.
+func exportPlanningThreads(ctx context.Context, st ExportStore, campaignID uuid.UUID, includeHistory bool) ([]PlanningThread, error) {
 	threads, err := st.ListPlanningThreads(ctx, campaignID)
 	if err != nil {
 		return nil, fmt.Errorf("bundle: export: list planning threads: %w", err)
 	}
-	if len(threads) == 0 {
-		return nil, nil
-	}
-	out := make([]PlanningThread, 0, len(threads))
+	var out []PlanningThread
 	for _, th := range threads {
-		bt := PlanningThread{Title: th.Title}
+		if th.OpenCallSpeech && !includeHistory {
+			continue
+		}
+		bt := PlanningThread{Title: th.Title, OpenCallSpeech: th.OpenCallSpeech}
 		msgs, err := st.ListPlanningMessages(ctx, campaignID, th.ID)
 		if err != nil {
 			return nil, fmt.Errorf("bundle: export: list planning messages for thread %s: %w", th.ID, err)

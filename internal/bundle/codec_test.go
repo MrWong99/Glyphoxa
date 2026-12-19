@@ -56,6 +56,10 @@ func fullBundle() *Bundle {
 					{Role: "user", Content: "What did we leave hanging?"},
 					{Role: "assistant", Content: "The cellar door."},
 				}},
+				// v6 (ADR-0074): a thread with the open-call mark.
+				{Title: "table talk", OpenCallSpeech: true, Messages: []PlanningMessage{
+					{Role: "user", Content: "Who guards the docks?"},
+				}},
 			},
 			History: &History{
 				Sessions: []Session{
@@ -163,13 +167,13 @@ func TestDecodeNewerVersionMessage(t *testing.T) {
 	assertNamesBothVersions(t, err)
 }
 
-// TestCheckVersionAcceptsEveryShippedFormat: v5 (ADR-0072) is current, and
+// TestCheckVersionAcceptsEveryShippedFormat: v6 (ADR-0074) is current, and
 // every older format still imports — each bump was omitempty additions only.
 func TestCheckVersionAcceptsEveryShippedFormat(t *testing.T) {
-	if FormatVersion != 5 {
-		t.Fatalf("FormatVersion = %d, want 5", FormatVersion)
+	if FormatVersion != 6 {
+		t.Fatalf("FormatVersion = %d, want 6", FormatVersion)
 	}
-	for v := 1; v <= 5; v++ {
+	for v := 1; v <= 6; v++ {
 		if err := CheckVersion(v); err != nil {
 			t.Errorf("CheckVersion(%d) = %v, want nil", v, err)
 		}

@@ -31,7 +31,14 @@ import (
 // v5 (ADR-0072) added the scenes section: the GM's prepared Scenes with their
 // line-ups as Agent refs. Omitempty again, so a v1 to v4 bundle is a valid v5
 // bundle without Scenes.
-const FormatVersion = 5
+//
+// v6 (ADR-0074) added a planning thread's open-call mark, open_call_speech.
+// Omitempty again, so a v1 to v5 bundle is a valid v6 bundle whose threads are
+// unmarked. The bump is what makes an older build refuse a bundle that carries
+// the mark with "format is newer" instead of an unknown-field parse error. It
+// comes with a change of what the default export holds: a marked thread is
+// exported only together with the History.
+const FormatVersion = 6
 
 // MinSupportedVersion is the oldest format this build can import.
 const MinSupportedVersion = 1

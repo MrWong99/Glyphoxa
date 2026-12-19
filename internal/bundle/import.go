@@ -721,6 +721,11 @@ func importBoards(
 // bundle never carries a seq to get wrong. No remap is involved: nothing
 // cross-references a thread.
 //
+// A thread's open-call mark (ADR-0074, v6) is restored before its messages
+// are replayed, so the destination exports the thread under the same gate as
+// the source; a mark that cannot be written fails the import. A bundle of an
+// older format carries no mark and its threads arrive unmarked.
+//
 // A role outside the two-value chat vocabulary ('user' / 'assistant') is a
 // hard error that rolls the whole import back — the same all-or-nothing
 // discipline as an unknown ref. Letting it through would only defer the
@@ -735,6 +740,11 @@ func importPlanningThreads(ctx context.Context, tx ImportStore, campaignID uuid.
 			return fmt.Errorf("bundle: import: create planning thread %q: %w", pt.Title, err)
 		}
 		res.PlanningThreads++
+		if pt.OpenCallSpeech {
+			if err := tx.MarkPlanningThreadOpenCall(ctx, campaignID, created.ID); err != nil {
+				return fmt.Errorf("bundle: import: mark planning thread %q: %w", pt.Title, err)
+			}
+		}
 		for j := range pt.Messages {
 			m := &pt.Messages[j]
 			if m.Role != storage.PlanningRoleUser && m.Role != storage.PlanningRoleAssistant {

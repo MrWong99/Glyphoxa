@@ -66,6 +66,8 @@ type fakeStore struct {
 	// The Butler planning chat #592 added.
 	threads      []storage.PlanningThread
 	planningMsgs map[uuid.UUID][]storage.PlanningMessage
+	// markErr, when set, fails every MarkPlanningThreadOpenCall.
+	markErr error
 	// The Session Journal ADR-0066 added.
 	journal []storage.CharacterJournalEntry
 	// The Scenes ADR-0072 added.
@@ -364,6 +366,22 @@ func (f *fakeStore) AppendPlanningMessage(_ context.Context, campaignID, threadI
 	}
 	f.planningMsgs[threadID] = append(f.planningMsgs[threadID], m)
 	return m, nil
+}
+
+// MarkPlanningThreadOpenCall sets the open-call mark (ADR-0074) like the real
+// write: campaign-scoped, ErrNotFound for a thread outside the campaign, and
+// idempotent.
+func (f *fakeStore) MarkPlanningThreadOpenCall(_ context.Context, campaignID, id uuid.UUID) error {
+	if f.markErr != nil {
+		return f.markErr
+	}
+	for i := range f.threads {
+		if f.threads[i].ID == id && f.threads[i].CampaignID == campaignID {
+			f.threads[i].OpenCallSpeech = true
+			return nil
+		}
+	}
+	return storage.ErrNotFound
 }
 
 func (f *fakeStore) threadInCampaign(id, campaignID uuid.UUID) bool {
