@@ -20,7 +20,8 @@ import (
 )
 
 // The Planning Call's composition (ADR-0074): the runner the session Manager
-// starts for a call, and the two small seams the web tier needs around it.
+// starts for a call, the control the web tier drives a call with, and the two
+// small seams the web tier needs around it.
 
 // newCampaignSearch builds the campaign search engine (#591) both planning
 // surfaces use as their tool belt: the ChatService's engine and the Planning
@@ -101,7 +102,42 @@ func planningBrainConfig(spec session.PlanningSpec, campaign storage.Campaign, e
 	}
 }
 
-// planningCallReader is the Manager's Planning Call status read.
+// splitControl is the web tier's control in a split deployment (ADR-0057): the
+// claim-plane control of the Voice Session and the claim-plane control of the
+// Planning Call as one value, so the one control runWeb hands the mounts
+// serves both, as the Manager does in all Mode. The two halves share no method
+// name.
+type splitControl struct {
+	*session.IntentControl
+	*session.PlanningIntentControl
+}
+
+// newSplitControl builds the web tier's claim-plane control over store. The
+// Planning Call half is always there, whatever GLYPHOXA_PLANNING_CALL_PLANE
+// says: switched off it refuses new calls, and still reports, guards and stops
+// one a Voice Instance is hosting.
+func newSplitControl(store *storage.Store, log *slog.Logger, getenv func(string) string) splitControl {
+	ic := session.NewIntentControl(store, log, voiceIntentControlConfig(getenv))
+	ic.SetScenes(store) // names a relayed Scene switch's result (ADR-0072)
+	return splitControl{
+		IntentControl:         ic,
+		PlanningIntentControl: session.NewPlanningIntentControl(store, log, planningIntentControlConfig(getenv)),
+	}
+}
+
+// webSessionControl picks the control the web tier serves Voice Sessions and
+// Planning Calls with. The choice pivots on withVoice: an all-Mode process
+// owns the voice loop and drives its own Manager, with no claim-plane row
+// written or read; a web-only one delegates to the plane.
+func webSessionControl(mgr *session.Manager, withVoice bool, store *storage.Store, log *slog.Logger, getenv func(string) string) sessionControl {
+	if withVoice {
+		return mgr
+	}
+	return newSplitControl(store, log, getenv)
+}
+
+// planningCallReader is a control's Planning Call status read: the Manager's,
+// and the claim plane's on the web tier of a split deployment.
 type planningCallReader interface {
 	PlanningCallStatus(tenantID uuid.UUID) (session.PlanningCall, bool)
 }
@@ -115,8 +151,11 @@ type voicePresence struct {
 	calls    planningCallReader // nil when this process runs no calls
 }
 
-// newVoicePresence wraps mgr; a control that runs no Planning Calls (the
-// claim-plane IntentControl) leaves the Voice Session read as it was.
+// newVoicePresence wraps mgr; a control without a Planning Call read (the
+// claim-plane IntentControl alone) leaves the Voice Session read as it was.
+// On the web tier of a split deployment the call is read from its claim-plane
+// row; a read that fails there counts as no call, so the check may probe once
+// during a database blip.
 func newVoicePresence(mgr sessionControl) voicePresence {
 	calls, _ := mgr.(planningCallReader)
 	return voicePresence{sessions: mgr, calls: calls}
