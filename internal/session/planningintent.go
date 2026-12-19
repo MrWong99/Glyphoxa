@@ -73,7 +73,8 @@ type PlanningIntentControlConfig struct {
 	// activity to be reported; an older one reads as idle. Default 5s.
 	ActivityFresh time.Duration
 	// Metrics counts the one outcome this side settles: an offer nobody
-	// claimed before the start budget ran out ("expired"). Nil counts nothing.
+	// claimed ("expired"), withdrawn when the start budget ran out or found
+	// left behind by the sweep of the Tenant's next start. Nil counts nothing.
 	Metrics PlanningClaimMetrics
 }
 
@@ -215,8 +216,14 @@ func (c *PlanningIntentControl) StartPlanningCall(ctx context.Context, tenantID,
 // same for every Tenant.
 func (c *PlanningIntentControl) sweepTenant(ctx context.Context, tenantID uuid.UUID) {
 	tenant := uuid.NullUUID{UUID: tenantID, Valid: true}
-	if _, err := c.store.ExpirePlanningCallOffers(ctx, tenant, EncodeStartFailure(ErrIntentPending)); err != nil {
+	// An offer this sweep settles was left behind by a web process that went
+	// away; the UPDATE matches only offered rows, so no other side counts it.
+	if n, err := c.store.ExpirePlanningCallOffers(ctx, tenant, EncodeStartFailure(ErrIntentPending)); err != nil {
 		c.log.Warn("planning intent control: expire stale offers", "tenant", tenantID, "err", err)
+	} else {
+		for range n {
+			c.cfg.Metrics.PlanningCallIntent(planningOutcomeExpired)
+		}
 	}
 	if _, err := c.store.PurgeSettledPlanningCallIntents(ctx, tenant, planningSettledRetention); err != nil {
 		c.log.Warn("planning intent control: purge settled rows", "tenant", tenantID, "err", err)

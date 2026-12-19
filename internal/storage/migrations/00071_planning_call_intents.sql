@@ -30,8 +30,9 @@
 --
 -- Rolling back: roll the binaries back first. Never run Down while a process
 -- of this release is running. Down deletes every planning row and drops the
--- columns every claim-plane statement of this release names, so for such a
--- process the whole claim plane fails from then on, not only Planning Calls:
+-- columns this release's claim, insert, stop, finish and status statements
+-- name, so for such a process those fail from then on, for Voice Sessions as
+-- much as Planning Calls (the session heartbeat and the reapers still run):
 -- it can start, claim, stop or finish no Voice Session either, and a Voice
 -- Instance that still hosts a call loses its row under it.
 

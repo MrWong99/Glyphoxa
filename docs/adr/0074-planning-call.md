@@ -629,7 +629,7 @@ not do that. A start that was refused, cancelled or given up is never shown as
 a call. A failed read answers `unavailable`, not "no call". An ended call is
 reported for ten minutes, as in `all` Mode, and its row is deleted 24 hours
 after it ended, by a Voice Instance's sweep and by the Tenant's own next
-start. Every Voice Instance on the claim plane sweeps: it expires the offers
+start on a web tier that accepts starts. Every Voice Instance on the claim plane sweeps: it expires the offers
 nobody withdrew and deletes the old settled rows, whatever the switch below
 says.
 
@@ -870,8 +870,9 @@ The residuals below belong to a call on a split deployment (section 11).
   `session_limit` at once. In those 20 seconds a Voice Session start answers
   `planning_call_active`. The operator's signal is the metric outcome
   `expired`, counted by whichever side settles the unclaimed offer: the web
-  tier when it withdraws the offer at the end of its wait, a Voice Instance's
-  sweep otherwise.
+  tier when it withdraws the offer at the end of its wait; for an offer a web
+  process left behind, the sweep that reaches it first, a Voice Instance's or
+  the one the Tenant's next start runs.
 - **A call fills a Voice Instance at the default cap of 1**, for up to the Idle
   Close window, and can keep another Tenant's Voice Session waiting. A running
   call is never preempted. A cap above 1 is gated by the soak of #493, so the
@@ -911,9 +912,11 @@ The residuals below belong to a call on a split deployment (section 11).
   reserve.
 - **A call's status is a stored row for up to 24 hours.** It holds the Tenant,
   the Campaign, the thread, the channel and the end reason, and nothing that
-  was said. A Tenant that never starts again on a deployment with no Voice
-  Instance on the claim plane keeps its last rows until one runs. The switch
-  does not add to this: an instance sweeps with it on or off.
+  was said. With no Voice Instance on the claim plane a Tenant keeps its last
+  rows until one runs, or until the Tenant starts a call on a web tier that
+  accepts starts; where the chart switched the web tier off for want of an
+  instance, only an instance clears them. An instance sweeps whether its own
+  switch is on or off.
 - **A shutdown reads `stopped`.** A Voice Instance that is rolled during a
   call ends it with the reason `all` Mode records for a shutdown, which does
   not tell the GM the server restarted. A killed instance reads the

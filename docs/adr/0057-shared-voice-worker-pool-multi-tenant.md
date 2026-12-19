@@ -298,6 +298,6 @@ defaults, its reads list their columns, and no statement it issues can violate
 either CHECK. Roll binaries back before the schema. The Down deletes every
 planning row under a table lock, so that none is left to be read as a Voice
 Session Intent, and must not be run while a process of this release is up:
-the statements of this release name the columns the Down drops, so for such a
-process the whole claim plane fails from then on, the start, claim, stop and
-finish of a Voice Session as much as a Planning Call.
+most statements of this release name the columns the Down drops, so for such
+a process the start, claim, stop and finish of a Voice Session fail as much as
+a Planning Call's.

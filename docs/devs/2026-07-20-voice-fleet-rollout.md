@@ -382,7 +382,7 @@ or stop.
 
 **Never run `migrate down` past 00071 while a process of this release is up.**
 The Down step locks the table, deletes the planning rows and drops the columns
-every claim-plane statement of this release names. For a web pod or a worker of
+that most claim-plane statements of this release name. For a web pod or a worker of
 this release that is still running, the whole claim plane is then broken until
 it is replaced, Voice Sessions included, not only Planning Calls:
 
@@ -417,7 +417,7 @@ offer, which is usually the web pod:
 | `failed` | Ended by a fault |
 | `superseded` | The row was no longer the worker's; it ended the call and wrote nothing |
 | `fenced` | The worker could not beat for two thirds of the expiry and ended the call itself |
-| `expired` | An offer nobody claimed. Counted at most once per offer, by the side that settled it: the **web pod** when the start's 20 s ran out and its withdrawal of the offer applied, which is the usual case and is the start the Game Master saw fail with `worker_pending`; or a **voice pod**, when its sweep found an offer older than 20 s that its web pod never withdrew. Rising: no capable worker, or all at their cap |
+| `expired` | An offer nobody claimed. Counted at most once per offer, by the side that settled it: the **web pod** when the start's 20 s ran out and its withdrawal of the offer applied, which is the usual case and is the start the Game Master saw fail with `worker_pending`; or, for an offer older than 20 s that its web pod never withdrew, the sweep that settles it: a **voice pod**'s, or the **web pod**'s at that Tenant's next start. Rising: no capable worker, or all at their cap |
 
 A call that ran counts twice, once as `started` and once under how it ended.
 For the capacity signal, sum `expired` over the web and the voice pods. A start

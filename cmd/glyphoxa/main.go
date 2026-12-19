@@ -502,7 +502,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// NOT hang off this boot-time value ([workerAccessPolicy]).
 	admission := auth.AdmissionAllowlist
 	if res, aerr := resolveAdmissionMode(ctx, store, os.Getenv); aerr != nil {
-		log.Warn("voice worker: resolve admission mode; defaulting to allowlist gates", "err", aerr)
+		log.Warn("voice worker: resolve admission mode; defaulting to allowlist gates for the Voice Sessions and Planning Calls hosted here", "err", aerr)
 	} else {
 		admission = res.Effective
 	}

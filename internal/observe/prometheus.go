@@ -616,13 +616,14 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 	// settled the offer. That is the Voice Instance that handled it for every
 	// outcome but expired, which either side counts: the web tier when its
 	// start budget ran out and it withdrew the offer itself (the usual case),
-	// a Voice Instance when its sweep found an offer the web tier had left
-	// behind. Each expired offer is counted once, so the sum over all
+	// and for an offer a web process left behind whichever sweep settles it,
+	// a Voice Instance's or the one the Tenant's next start runs on the web
+	// tier. Each expired offer is counted once, so the sum over all
 	// processes is the number of starts nobody claimed.
 	r.planningCallIntents = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
 		Name:      "planning_call_intents_total",
-		Help:      "Planning Call offers by outcome, counted by the process that settled the offer. A Voice Instance counts the offers it handled: started, refused (start refused), aborted (start given up before it was reported), stopped, ended (the call ended by itself), failed, superseded (the row was reaped or removed), fenced (no heartbeat landed, the host stopped the call). expired (offers nobody claimed in time) is counted once per offer by the side that settled it, mostly the web tier that gave the start up, else a Voice Instance's sweep: sum it over all processes (ADR-0074).",
+		Help:      "Planning Call offers by outcome, counted by the process that settled the offer. A Voice Instance counts the offers it handled: started, refused (start refused), aborted (start given up before it was reported), stopped, ended (the call ended by itself), failed, superseded (the row was reaped or removed), fenced (no heartbeat landed, the host stopped the call). expired (offers nobody claimed in time) is counted once per offer by the side that settled it, mostly the web tier that gave the start up, else the sweep that found it (a Voice Instance's, or the web tier's at the Tenant's next start): sum it over all processes (ADR-0074).",
 	}, []string{"outcome"})
 	reg.MustRegister(r.planningCallIntents)
 	return r

@@ -30,8 +30,9 @@ const (
 // PlanningClaimMetrics counts what became of Planning Call offers, one
 // increment per offer and path. outcome is one of started, refused, aborted,
 // stopped, ended, failed, superseded, fenced and expired. A Voice Instance
-// counts all of them; the web tier counts only expired, for an offer it
-// withdrew itself because nobody claimed it within the start budget.
+// counts all of them; the web tier counts only expired: an offer it withdrew
+// because nobody claimed it within the start budget, or one a web process
+// left behind that the sweep of the Tenant's next start settled.
 // *observe.PrometheusRecorder satisfies it.
 type PlanningClaimMetrics interface {
 	PlanningCallIntent(outcome string)

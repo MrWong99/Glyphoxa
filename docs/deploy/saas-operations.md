@@ -1034,8 +1034,9 @@ Beside them:
   plane. `expired` is an offer nobody claimed, which the Game Master saw as a
   start that failed after 20 s with `worker_pending` ("try again"). It is
   counted by whichever pod settled the offer: normally the **web pod**, which
-  withdraws the offer when the start's 20 s run out, and a voice pod only for
-  an offer its web pod left behind. So read `expired` on the web pod and the
+  withdraws the offer when the start's 20 s run out; an offer a web pod left
+  behind is counted by the sweep that settles it, a voice pod's or the web
+  pod's at that Tenant's next start. So read `expired` on the web pod and the
   voice pods and add them up. Rising, it means starts time out because no
   worker is free to host a call: the default is one voice presence per
   worker, and a call nobody ends holds its worker until Idle Close, so add

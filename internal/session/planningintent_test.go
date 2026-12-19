@@ -841,6 +841,34 @@ func TestPlanningIntentControl_OnlyAnUnclaimedOfferRunningOutCountsExpired(t *te
 	}
 }
 
+// An offer a dead web pod left behind and the Tenant's next start settles is
+// counted expired by that start, once per offer, so the sum over all pods
+// counts every unclaimed offer exactly once.
+func TestPlanningIntentControl_SweepCountsTheOrphansItExpires(t *testing.T) {
+	store := newFakePlanningStore()
+	args := newStartArgs()
+	for range 2 {
+		store.put(storage.VoiceSessionIntent{
+			TenantID: args.tenant, Status: storage.VoiceIntentOffered, Kind: storage.VoiceIntentKindPlanning,
+			CreatedAt: time.Now().Add(-time.Minute),
+		})
+	}
+	store.onGet = func(n int, r *storage.VoiceSessionIntent) {
+		if n == 1 {
+			claimAndStart(r)
+		}
+	}
+	cfg := planningControlConfig()
+	outcomes := &outcomeLog{}
+	cfg.Metrics = outcomes
+	if _, err := args.start(context.Background(), newPlanningControl(store, cfg)); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := outcomes.all(); len(got) != 2 || got[0] != "expired" || got[1] != "expired" {
+		t.Errorf("outcomes counted = %v, want expired twice", got)
+	}
+}
+
 // A failed poll gives the start up before it returns, on a context of its own.
 func TestPlanningIntentControl_StartPollError(t *testing.T) {
 	store := newFakePlanningStore()
