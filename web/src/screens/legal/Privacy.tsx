@@ -142,9 +142,8 @@ function PrivacyDe() {
             das gesprochene Audio{" "}
             <strong>nur der Personen, die mit dem Butler sprechen dürfen</strong> —{" "}
             <em>ausschließlich transient</em>, zur Spracherkennung; es wird nicht
-            gespeichert. Sprechen darf in der Voreinstellung allein die Spielleitung (sowie,
-            falls im Kanal anwesend, ein Administrator dieser Instanz). Gibt sie den Anruf
-            beim Start für alle frei, sind es alle Personen im Sprachkanal.
+            gespeichert. Sprechen darf in der Voreinstellung allein die Spielleitung. Gibt
+            sie den Anruf beim Start für alle frei, sind es alle Personen im Sprachkanal.
             Das Audio aller anderen Personen im Kanal erreicht diese Instanz technisch
             bedingt ebenfalls, wird dort aber sofort verworfen: Es wird weder der
             Spracherkennung zugeführt noch transkribiert, gespeichert oder an einen
@@ -185,7 +184,8 @@ function PrivacyDe() {
           dort von der Spielleitung oder dem Betreiber zu löschen. Die Unterhaltungen des
           Planungs-Chats sind Teil des Kampagnenexports, den die Spielleitung erstellen
           kann — auch dann, wenn sie den Session-Verlauf mit den Transkripten nicht
-          mitexportiert.
+          mitexportiert. Eine Unterhaltung, in die ein für alle freigegebener Anruf
+          geschrieben hat, wird dagegen nur zusammen mit dem Session-Verlauf exportiert.
         </p>
       </Section>
 

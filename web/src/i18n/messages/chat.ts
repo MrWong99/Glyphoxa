@@ -173,7 +173,7 @@ export const en = {
   "chat.callChannelsError": "Couldn't load the voice channels: {message}",
   "chat.callOpenToAll": "Let everyone in the channel talk to the Butler",
   "chat.callOpenToAllHint":
-    "Off: only you are heard. On: anyone in the channel, bots included, can ask what you can ask, GM-only entries included, and everyone hears the answers. Everything said in the channel is transcribed and saved in this conversation. Scenes can't be prepared while the call is open to everyone.",
+    "Off: only you are heard. On: anyone in the channel, bots included, can ask what you can ask, GM-only entries included, and everyone hears the answers. Everything said in the channel is transcribed and saved in this conversation. While the call is open to everyone, the Butler prepares a scene only when you alone asked for it.",
   "chat.callStartConfirm": "Start call",
   "chat.callStop": "End call",
   "chat.callBadge": "Voice call",
@@ -382,7 +382,7 @@ export const de: Record<keyof typeof en, string> = {
   "chat.callChannelsError": "Die Sprachkanäle konnten nicht geladen werden: {message}",
   "chat.callOpenToAll": "Alle im Kanal dürfen mit dem Butler sprechen",
   "chat.callOpenToAllHint":
-    "Aus: Nur du wirst gehört. An: Alle im Kanal, auch Bots, können fragen, was du fragen kannst, auch nach Einträgen nur für GM, und alle hören die Antworten. Alles, was im Kanal gesagt wird, wird transkribiert und in dieser Unterhaltung gespeichert. Szenen lassen sich nicht vorbereiten, solange der Anruf für alle offen ist.",
+    "Aus: Nur du wirst gehört. An: Alle im Kanal, auch Bots, können fragen, was du fragen kannst, auch nach Einträgen nur für GM, und alle hören die Antworten. Alles, was im Kanal gesagt wird, wird transkribiert und in dieser Unterhaltung gespeichert. Solange der Anruf für alle offen ist, bereitet der Butler eine Szene nur vor, wenn du allein darum gebeten hast.",
   "chat.callStartConfirm": "Anruf starten",
   "chat.callStop": "Anruf beenden",
   "chat.callBadge": "Sprachanruf",

@@ -122,8 +122,7 @@ export function PrivacyEn() {
             the spoken audio{" "}
             <strong>only of the people who are allowed to talk to the Butler</strong> —{" "}
             <em>only transiently</em>, for speech recognition; it is not stored. By default
-            only the GM (and an administrator of this instance, if one is present in the
-            channel) is allowed to talk. If the GM opens the call to everyone when
+            only the GM is allowed to talk. If the GM opens the call to everyone when
             starting it, this is everyone in the voice channel. The audio of everyone else
             in the channel also reaches this instance for technical reasons, but is
             discarded there immediately: it is not passed to speech recognition, not
@@ -162,7 +161,8 @@ export function PrivacyEn() {
           separately from the conversation and is deleted there by the GM or the operator.
           Planning chat conversations are part of the campaign export the GM
           can create — even if the GM does not include the session history with the
-          transcripts in it.
+          transcripts in it. A conversation that a call opened to everyone wrote to,
+          however, is exported only together with the session history.
         </p>
       </Section>
 

@@ -101,12 +101,14 @@ describe("PlanningPanel call bar: starting a call", () => {
     const channel = await within(dialog).findByRole("combobox", { name: "Voice channel" });
     expect(channel).toHaveTextContent("The Tavern");
     // Only the GM is heard unless the GM says otherwise, and the switch says
-    // what "everyone" means, scenes included.
+    // what "everyone" means, and when the Butler still prepares a scene then.
     const everyone = within(dialog).getByRole("switch", { name: "Let everyone in the channel talk to the Butler" });
     expect(everyone).not.toBeChecked();
     expect(everyone).toHaveAccessibleDescription(/only you are heard/i);
     expect(everyone).toHaveAccessibleDescription(/GM-only entries included/);
-    expect(everyone).toHaveAccessibleDescription(/Scenes can't be prepared while the call is open to everyone/);
+    expect(everyone).toHaveAccessibleDescription(
+      /While the call is open to everyone, the Butler prepares a scene only when you alone asked for it\./,
+    );
 
     fireEvent.keyDown(channel, { key: "Enter" });
     fireEvent.click(await screen.findByRole("option", { name: "The Library" }));
@@ -128,6 +130,22 @@ describe("PlanningPanel call bar: starting a call", () => {
     // The button that opened the dialog is gone with the idle bar: focus moves
     // on to End call, not to <body>.
     await waitFor(() => expect(screen.getByRole("button", { name: "End call" })).toHaveFocus());
+  });
+
+  it("says the same about scenes in German", async () => {
+    localStorage.setItem("gx-lang", "de");
+    try {
+      renderPanel(table());
+      fireEvent.click(await screen.findByRole("button", { name: "Mit dem Butler sprechen" }));
+      const dialog = await screen.findByRole("dialog", { name: "Sprachanruf starten" });
+      expect(
+        within(dialog).getByRole("switch", { name: "Alle im Kanal dürfen mit dem Butler sprechen" }),
+      ).toHaveAccessibleDescription(
+        /Solange der Anruf für alle offen ist, bereitet der Butler eine Szene nur vor, wenn du allein darum gebeten hast\./,
+      );
+    } finally {
+      localStorage.removeItem("gx-lang");
+    }
   });
 
   it("starts with only the GM heard when the switch is left alone", async () => {
