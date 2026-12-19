@@ -586,7 +586,8 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// constructors over the same collaborators, and the claim loop below is
 	// told to claim the offers the web tier writes. Both hang off
 	// GLYPHOXA_PLANNING_CALL_PLANE: with it off this instance is given no
-	// runner and issues no planning query, and an offer waits for another one.
+	// runner and claims no offer (it still sweeps the planning rows), and an
+	// offer waits for another one.
 	planningPlane := planningCallPlaneEnabled(os.Getenv)
 	logPlanningCallPlane(log, os.Getenv)
 	if planningPlane {

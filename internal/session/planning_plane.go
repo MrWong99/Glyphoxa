@@ -27,10 +27,12 @@ const (
 	PlanningEndPlaneLost = "failed: lost contact with the claim plane"
 )
 
-// PlanningClaimMetrics counts what became of the Planning Call offers a Voice
-// Instance handled, one increment per offer and path. outcome is one of
-// started, refused, aborted, stopped, ended, failed, superseded, fenced and
-// expired. *observe.PrometheusRecorder satisfies it.
+// PlanningClaimMetrics counts what became of Planning Call offers, one
+// increment per offer and path. outcome is one of started, refused, aborted,
+// stopped, ended, failed, superseded, fenced and expired. A Voice Instance
+// counts all of them; the web tier counts only expired, for an offer it
+// withdrew itself because nobody claimed it within the start budget.
+// *observe.PrometheusRecorder satisfies it.
 type PlanningClaimMetrics interface {
 	PlanningCallIntent(outcome string)
 }
