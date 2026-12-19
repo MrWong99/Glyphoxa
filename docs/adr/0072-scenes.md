@@ -196,3 +196,28 @@ voice channel is the second such case: `prepare_scene` writes without a review
 queue, and an open call takes instructions from voices nobody authenticated.
 Its exchanges carry the same mark (`planchat.WithoutScenes`), and its greeting
 does not offer Scene preparation. A GM-only call keeps both tools.
+
+## Amendment: in an open Planning Call the Scene tools go to the GM's own exchanges (2026-12-19, #800, ADR-0074)
+
+The amendment above withheld `list_scenes` and `prepare_scene` from every
+exchange of a Planning Call the GM opened to the voice channel. That made the
+GM choose between letting the table listen in and preparing a Scene by voice.
+The tools are now decided per exchange (ADR-0074, section 3): an exchange of an
+open call carries them only when every speech fragment heard for it was said by
+the Tenant's GM, which in a call is the Tenant's operator and no Platform
+Admin. A speaker the voice loop could not attribute is nobody, a call without
+the predicate has no GM, and a fragment of somebody else that was merged in or
+dropped for length withholds the tools from that exchange. Every other
+exchange carries the guest mark (`planchat.WithoutScenes`) as before, and its
+prompt tells the Butler to say that in an open call a Scene is prepared only
+when the Game Master alone asked for it. The greeting of an open call still
+does not offer Scene preparation, and a GM-only call keeps both tools in every
+exchange.
+
+The reason for withholding has not changed: `prepare_scene` writes without a
+review queue. What the rule does not cover is the thread itself. It stores no
+speaker, so words another person spoke in an earlier exchange of the call are
+replayed to the model, unattributed, when the GM next speaks alone and the
+exchange can write a Scene. The owner accepted that on 2026-12-19; it is
+listed under ADR-0074's residuals. A Campaign Guest's typed exchange is
+unaffected and never carries the two tools.
