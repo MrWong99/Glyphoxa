@@ -160,3 +160,47 @@ func TestStart_VoiceSessionKeepsTheButlerGate(t *testing.T) {
 		t.Errorf("the Planning Call predicate was asked %d time(s) by a Voice Session, want 0", len(asked))
 	}
 }
+
+// TestPlanningCall_OpenCallGMIsTheTenantsOperator: in a call open to all
+// everyone is heard, and the predicate the Butler's brain gets for "who of
+// them is the Game Master" (it decides whether an exchange may use the Scene
+// tools) is the same bound-only one. A Platform Admin talking in a foreign
+// Tenant's open call is heard like everyone else and is not its GM.
+func TestPlanningCall_OpenCallGMIsTheTenantsOperator(t *testing.T) {
+	const (
+		operator = "190000000000000011"
+		admin    = "190000000000000012"
+	)
+	tenantA := uuid.New()
+	source := &operatorBindings{}
+	source.set(storage.TenantOperatorBinding{TenantID: tenantA, DiscordUserID: operator})
+	gmID := auth.NewGMIdentity(source, auth.ParseOperatorAllowlist(admin), nil)
+	if err := gmID.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	calls := newCallRunner()
+	mgr := planningManager(t, newFakeStore(), calls, session.Deps{
+		PlanningSpeakerForTenant: func(tenantID uuid.UUID, discordUserID string) bool {
+			return gmID.IsOperatorOfTenant(tenantID, discordUserID)
+		},
+	})
+	startCall(t, mgr, calls, tenantA, uuid.New())
+
+	heard, isGM := calls.cfg().GMSpeaker, calls.spec().IsGM
+	if heard == nil || isGM == nil {
+		t.Fatal("the open call's runner got no speaker predicate or no GM predicate")
+	}
+	if !heard(operator) || !heard(admin) {
+		t.Error("somebody in the channel is not heard in a call open to all")
+	}
+	if !isGM(operator) {
+		t.Error("the Tenant's operator is not the GM of their own open call")
+	}
+	if isGM(admin) {
+		t.Error("a Platform Admin is the GM of a foreign Tenant's open call")
+	}
+	if isGM("") {
+		t.Error("the unattributed speaker is the GM")
+	}
+}

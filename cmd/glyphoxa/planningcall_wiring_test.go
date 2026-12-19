@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/planchat"
+	"github.com/MrWong99/Glyphoxa/internal/planvoice"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -192,5 +193,42 @@ func TestPlanningRunner_HandsOverTheBrainsThinkingReader(t *testing.T) {
 	}
 	if readers[0]() {
 		t.Error("a brain that has heard nothing reports thinking")
+	}
+}
+
+// The Brain is built from the Manager's spec field by field: the call's ids,
+// whether it is open to all, the Game Master predicate (for an open call too:
+// it decides which exchanges may use the Scene tools), the spend meter and the
+// way to end the call.
+func TestPlanningBrainConfig(t *testing.T) {
+	ended := ""
+	spec := session.PlanningSpec{
+		TenantID: uuid.New(), CampaignID: uuid.New(), ThreadID: uuid.New(),
+		OpenToAll: true,
+		IsGM:      func(id string) bool { return id == "111" },
+		End:       func(reason string) { ended = reason },
+	}
+	campaign := storage.Campaign{ID: spec.CampaignID, Language: "de"}
+	engine := &planchat.Engine{}
+
+	cfg := planningBrainConfig(spec, campaign, engine, nil)
+
+	if cfg.Engine != planvoice.Exchanger(engine) || cfg.TenantID != spec.TenantID || cfg.ThreadID != spec.ThreadID ||
+		cfg.Campaign.ID != campaign.ID || cfg.Campaign.Language != "de" || !cfg.OpenToAll {
+		t.Errorf("brain config = %+v, want the spec's engine, ids, campaign and open flag", cfg)
+	}
+	if cfg.IsGM == nil || !cfg.IsGM("111") || cfg.IsGM("999") {
+		t.Error("the brain's GM predicate is not the spec's")
+	}
+	if cfg.Usage != nil {
+		t.Errorf("brain usage sink = %v, want a true nil for a call without a meter", cfg.Usage)
+	}
+	if cfg.End("allowance_exhausted"); ended != "allowance_exhausted" {
+		t.Error("the brain's End is not the spec's")
+	}
+
+	spec.OpenToAll, spec.IsGM = false, nil
+	if cfg := planningBrainConfig(spec, campaign, engine, nil); cfg.OpenToAll || cfg.IsGM != nil {
+		t.Errorf("brain config of a call without a predicate = open %v, predicate set %v; want neither", cfg.OpenToAll, cfg.IsGM != nil)
 	}
 }

@@ -607,12 +607,23 @@ func TestPlanningCall_WhoIsHeard(t *testing.T) {
 
 	t.Run("open to all hears every attributed speaker", func(t *testing.T) {
 		calls := newCallRunner()
-		gate := &gmGateSpy{}
-		mgr := planningManager(t, newFakeStore(), calls, session.Deps{GMSpeakerForTenant: gate.isGM})
-		if _, err := mgr.StartPlanningCall(ctx, uuid.New(), uuid.New(), "", openCall()); err != nil {
+		gate, callGM := &gmGateSpy{}, &gmGateSpy{}
+		mgr := planningManager(t, newFakeStore(), calls, session.Deps{
+			GMSpeakerForTenant:       gate.isGM,
+			PlanningSpeakerForTenant: callGM.isGM,
+		})
+		tenantID := uuid.New()
+		if _, err := mgr.StartPlanningCall(ctx, tenantID, uuid.New(), "", openCall()); err != nil {
 			t.Fatalf("StartPlanningCall: %v", err)
 		}
 		<-calls.started
+
+		// Who is heard does not depend on the call's GM predicate. The start asks
+		// it once all the same, for the reason a GM-only start does: the Brain
+		// judges the first exchange's speakers against a fresh identity snapshot.
+		if kicked := callGM.questions(); len(kicked) != 1 || kicked[0].tenantID != tenantID || kicked[0].user == planningTestGM {
+			t.Errorf("call GM predicate questions at start = %+v, want exactly one, for the call's Tenant and no real user", kicked)
+		}
 
 		heard := calls.cfg().GMSpeaker
 		if heard == nil {
@@ -625,9 +636,58 @@ func TestPlanningCall_WhoIsHeard(t *testing.T) {
 			t.Error("an unattributed speaker is heard: the empty id fails closed even in an open call")
 		}
 		if asked := gate.questions(); len(asked) != 0 {
-			t.Errorf("the GM gate was asked %d time(s) in an open call, want 0", len(asked))
+			t.Errorf("the Voice Session Butler gate was asked %d time(s) in an open call, want 0", len(asked))
+		}
+		if asked := callGM.questions(); len(asked) != 1 {
+			t.Errorf("the call GM predicate was asked %d time(s) by the hearing of an open call, want only the start's one", len(asked))
 		}
 	})
+}
+
+// TestPlanningCall_HandsTheRunnerTheGMPredicate: the runner gets the Tenant's
+// Game Master predicate for the Butler's brain, pinned to the call's Tenant.
+// In a GM-only call it is the predicate that decides who is heard. In a call
+// open to all everyone is heard and it only says who of them is the GM, which
+// decides whether an exchange may use the Scene tools. A Manager without the
+// predicate hands over none, and the open call still starts: its brain then
+// withholds the Scene tools from every exchange.
+func TestPlanningCall_HandsTheRunnerTheGMPredicate(t *testing.T) {
+	ctx := context.Background()
+	for _, open := range []bool{false, true} {
+		calls := newCallRunner()
+		callGM := &gmGateSpy{}
+		mgr := planningManager(t, newFakeStore(), calls, session.Deps{PlanningSpeakerForTenant: callGM.isGM})
+		tenantID := uuid.New()
+		opts := session.PlanningOptions{ThreadID: uuid.New(), OpenToAll: open}
+		if _, err := mgr.StartPlanningCall(ctx, tenantID, uuid.New(), "", opts); err != nil {
+			t.Fatalf("open=%v: StartPlanningCall: %v", open, err)
+		}
+		<-calls.started
+
+		isGM := calls.spec().IsGM
+		if isGM == nil {
+			t.Fatalf("open=%v: spec.IsGM is nil", open)
+		}
+		if !isGM(planningTestGM) || isGM("190000000000000002") || isGM("") {
+			t.Errorf("open=%v: spec.IsGM does not answer like the Tenant's GM predicate", open)
+		}
+		for _, q := range callGM.questions() {
+			if q.tenantID != tenantID {
+				t.Errorf("open=%v: predicate asked about Tenant %s, want the call's Tenant %s", open, q.tenantID, tenantID)
+			}
+		}
+		// Heard: only the GM in a GM-only call, everyone in an open one.
+		if got := calls.cfg().GMSpeaker("190000000000000002"); got != open {
+			t.Errorf("open=%v: a non-GM is heard = %v", open, got)
+		}
+	}
+
+	calls := newCallRunner()
+	mgr := planningManager(t, newFakeStore(), calls, session.Deps{})
+	startCall(t, mgr, calls, uuid.New(), uuid.New())
+	if calls.spec().IsGM != nil {
+		t.Error("spec.IsGM is set although the Manager has no GM predicate for Planning Calls")
+	}
 }
 
 // TestPlanningCall_StateFollowsItsOwnBus: connecting until the Bot is in the

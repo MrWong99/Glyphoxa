@@ -292,6 +292,34 @@ func TestBrainOverTheEngine_OpenToAllHasNoSceneTools(t *testing.T) {
 	}
 }
 
+// In a call open to all the model is offered the Scene tools for an exchange
+// only the Game Master was heard for, and not for one a player was heard for:
+// the belt is decided per exchange, from who the voice loop says spoke.
+func TestBrainOverTheEngine_OpenToAllOffersTheGMTheSceneTools(t *testing.T) {
+	st := newThreadStore("find_node", "list_scenes", "prepare_scene", "propose_knowledge")
+	m := &model{}
+	cfg := callConfig(st, engineOver(st, m, nil))
+	cfg.OpenToAll = true
+	cfg.IsGM = func(id string) bool { return id == sceneGM }
+	b := newTestBrain(cfg)
+
+	for i, tc := range []struct {
+		speaker string
+		want    []string
+	}{
+		{sceneGM, []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}},
+		{scenePlayer, []string{"find_node", "propose_knowledge"}},
+		{sceneGM, []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}},
+	} {
+		if _, err := b.GenerateStream(by(tc.speaker), turn("Prepare the harbour scene."), nil); err != nil {
+			t.Fatalf("exchange %d: GenerateStream: %v", i, err)
+		}
+		if got := declared(m.reqs[i]); !slices.Equal(got, tc.want) {
+			t.Errorf("exchange %d by %s: tools declared = %v, want %v", i, tc.speaker, got, tc.want)
+		}
+	}
+}
+
 // spentAllowance is a Tenant whose monthly allowance is used up.
 type spentAllowance struct{}
 

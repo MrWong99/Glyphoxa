@@ -109,6 +109,14 @@ type PlanningCall struct {
 type PlanningSpec struct {
 	CallID, TenantID, CampaignID, ThreadID uuid.UUID
 	OpenToAll                              bool
+	// IsGM is the Game Master predicate of Planning Calls
+	// ([Deps.PlanningSpeakerForTenant]) pinned to the call's Tenant. In a call
+	// that is not open to all it is what decides who is heard. In a call open
+	// to all everyone is heard, and the Butler's brain asks it who of them is
+	// the GM, to decide whether an exchange may use the Scene tools. It is nil
+	// when the Manager was given no such predicate, which only a call open to
+	// all can be started without; a runner then treats nobody as the GM.
+	IsGM func(discordUserID string) bool
 	// Usage is the call's spend meter, so the exchanges' LLM usage counts
 	// against the call's spend caps like its speech does. It is nil when the
 	// call has no meter (uncapped) — a true nil interface, never a nil meter

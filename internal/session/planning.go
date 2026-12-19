@@ -44,8 +44,9 @@ const planningSoftReason = "spend_cap_soft: estimated spend crossed the soft cap
 // fault rather than a stop or a policy: its loop returned by itself.
 const planningFailedCode = "failed"
 
-// planningGateKick is the speaker id StartPlanningCall asks the GM gate about
-// once, for the side effect only. It is no snowflake a Discord user has.
+// planningGateKick is the speaker id StartPlanningCall asks the call's GM
+// predicate about once, for the side effect only. It is no snowflake a Discord
+// user has.
 const planningGateKick = "0"
 
 // planningCall is the Manager's record of one running Planning Call: the twin of
@@ -283,11 +284,15 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 	// In a call this predicate is the whole answer to "who is heard", not only
 	// the Butler's address gate.
 	cfg.GMSpeaker = allow
-	// The gate reads a cached identity snapshot and reloads a stale one in the
-	// background of a call to it. Asking once now starts that reload before the
-	// Bot has even joined, so the Game Master's first words are judged against a
-	// fresh snapshot. The verdict itself is of no interest.
-	_ = allow(planningGateKick)
+	// The GM predicate reads a cached identity snapshot and reloads a stale one
+	// in the background of a call to it. Asking once now starts that reload
+	// before the Bot has even joined, so the Game Master's first words are judged
+	// against a fresh snapshot: by the hearing of a GM-only call, and by the
+	// Butler's brain in a call open to all, which asks it who the GM is. The
+	// verdict itself is of no interest.
+	if gm != nil {
+		_ = gm(planningGateKick)
+	}
 
 	if m.clients != nil {
 		clients := m.clients
@@ -323,6 +328,7 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 		CampaignID: campaignID,
 		ThreadID:   opts.ThreadID,
 		OpenToAll:  opts.OpenToAll,
+		IsGM:       gm,
 		End: func(reason string) {
 			if reason == "" {
 				reason = planningFailedCode

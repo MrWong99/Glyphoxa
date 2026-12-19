@@ -68,16 +68,7 @@ func newPlanningRunner(campaigns planningCampaigns, pool *pgxpool.Pool, cipher *
 		if err != nil {
 			return fmt.Errorf("planning call: load campaign: %w", err)
 		}
-		brain := planvoice.New(planvoice.Config{
-			Engine:    engine,
-			TenantID:  spec.TenantID,
-			Campaign:  campaign,
-			ThreadID:  spec.ThreadID,
-			OpenToAll: spec.OpenToAll,
-			Usage:     spec.Usage,
-			End:       spec.End,
-			Log:       log,
-		})
+		brain := planvoice.New(planningBrainConfig(spec, campaign, engine, log))
 		// The call's status reads "thinking" from the brain.
 		if spec.SetThinking != nil {
 			spec.SetThinking(brain.Thinking)
@@ -88,6 +79,24 @@ func newPlanningRunner(campaigns planningCampaigns, pool *pgxpool.Pool, cipher *
 			OnGreeted: brain.MarkGreeted,
 			OpenToAll: spec.OpenToAll,
 		})
+	}
+}
+
+// planningBrainConfig is the call the Manager described in spec as its Brain
+// sees it. The Game Master predicate goes along for every call: a GM-only call
+// does not ask it again, a call open to all asks it per exchange to decide
+// whether the Scene tools may be used.
+func planningBrainConfig(spec session.PlanningSpec, campaign storage.Campaign, engine planvoice.Exchanger, log *slog.Logger) planvoice.Config {
+	return planvoice.Config{
+		Engine:    engine,
+		TenantID:  spec.TenantID,
+		Campaign:  campaign,
+		ThreadID:  spec.ThreadID,
+		OpenToAll: spec.OpenToAll,
+		IsGM:      spec.IsGM,
+		Usage:     spec.Usage,
+		End:       spec.End,
+		Log:       log,
 	}
 }
 

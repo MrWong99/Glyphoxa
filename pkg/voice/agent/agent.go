@@ -757,6 +757,9 @@ func (r *Replier) ReplyStream() orchestrator.StreamReplyFunc {
 // silence: the turn's own TurnTimeout expiry reports OnError and — when nothing
 // was attempted — speaks the fallback (#473 review).
 func (r *Replier) streamTurn(ctx, parent context.Context, routeID, speakerID, text string, dispatch func(orchestrator.Reply) error) error {
+	// The engine is told who spoke through its context ([WithSpeaker]); nothing
+	// else of the turn reads it.
+	ctx = WithSpeaker(ctx, speakerID)
 	turn := r.appendUser(routeID, r.userLine(speakerID, text))
 
 	// The Hot Context recallers run BETWEEN the two lock sections, never under
