@@ -689,8 +689,9 @@ voice:
   # extraEnv, set the same value in voice.extraEnv and web.extraEnv. The web
   # pod judges a worker by the expiry: a smaller value there shows a healthy
   # Planning Call as ended during a database hiccup and lets a start or stop
-  # reap a worker that is alive. A worker whose claim poll comes near 15s
-  # lets Planning Call offers expire before it looks (it warns at boot).
+  # reap a worker that is alive. A Planning Call offer can be claimed for
+  # 15s; a worker whose claim poll is above 5s gets fewer than three looks at
+  # it and warns at boot.
   #
   # Streaming STT is ON by default (ADR-0042, amendment 2026-11-22). To put every
   # utterance back on batch STT — e.g. while debugging the realtime provider — set
