@@ -15,6 +15,11 @@ export const en = {
   "chat.threadsAria": "Planning conversations",
   "chat.newThread": "New conversation",
   "chat.untitledThread": "Untitled conversation",
+  // A conversation a Planning Call open to everyone has written to (ADR-0074):
+  // the badge on its row, and the line above its messages.
+  "chat.openCallBadge": "Open call",
+  "chat.openCallNote":
+    "This conversation holds speech from a voice call that was open to everyone. It is exported only together with the session history.",
   "chat.threadsEmpty": "No conversations yet. Ask the Butler something and one starts.",
   "chat.threadsLoadError": "Couldn't load conversations",
   "chat.threadLoadError": "Couldn't load this conversation",
@@ -168,7 +173,7 @@ export const en = {
   "chat.callChannelsError": "Couldn't load the voice channels: {message}",
   "chat.callOpenToAll": "Let everyone in the channel talk to the Butler",
   "chat.callOpenToAllHint":
-    "Off: only you are heard. On: anyone in the channel, bots included, can ask what you can ask, GM-only entries included, and everyone hears the answers. Everything said in the channel is transcribed and saved in this conversation. Scenes can't be prepared while the call is open to everyone.",
+    "Off: only you are heard. On: anyone in the channel, bots included, can ask what you can ask, GM-only entries included, and everyone hears the answers. Everything said in the channel is transcribed and saved in this conversation. While the call is open to everyone, the Butler prepares a scene only when you alone asked for it.",
   "chat.callStartConfirm": "Start call",
   "chat.callStop": "End call",
   "chat.callBadge": "Voice call",
@@ -179,9 +184,10 @@ export const en = {
   "chat.callWaitingAnyone": "Waiting for someone in {channel}",
   "chat.callLive": "In a call in {channel}",
   "chat.callChannelFallback": "the voice channel",
-  // The last message of the conversation is a spoken question the Butler has
-  // not answered yet.
+  // What the Butler is doing in a live call, as the server reports it: it has
+  // heard something and has no answer text yet, or it is answering.
   "chat.callThinking": "The Butler is thinking…",
+  "chat.callAnswering": "The Butler is answering…",
   "chat.callLiveOpen": "Everyone in the channel can talk to the Butler.",
   "chat.callElsewhere": "A voice call is running in another conversation.",
   "chat.callElsewhereCampaign": "A voice call is running in another campaign.",
@@ -231,6 +237,9 @@ export const de: Record<keyof typeof en, string> = {
   "chat.threadsAria": "Planungs-Unterhaltungen",
   "chat.newThread": "Neue Unterhaltung",
   "chat.untitledThread": "Unbenannte Unterhaltung",
+  "chat.openCallBadge": "Offener Anruf",
+  "chat.openCallNote":
+    "Diese Unterhaltung enthält Gesprochenes aus einem Sprachanruf, der für alle offen war. Sie wird nur zusammen mit dem Session-Verlauf exportiert.",
   "chat.threadsEmpty": "Noch keine Unterhaltungen. Frag den Butler etwas, dann beginnt eine.",
   "chat.threadsLoadError": "Unterhaltungen konnten nicht geladen werden",
   "chat.threadLoadError": "Diese Unterhaltung konnte nicht geladen werden",
@@ -373,7 +382,7 @@ export const de: Record<keyof typeof en, string> = {
   "chat.callChannelsError": "Die Sprachkanäle konnten nicht geladen werden: {message}",
   "chat.callOpenToAll": "Alle im Kanal dürfen mit dem Butler sprechen",
   "chat.callOpenToAllHint":
-    "Aus: Nur du wirst gehört. An: Alle im Kanal, auch Bots, können fragen, was du fragen kannst, auch nach Einträgen nur für GM, und alle hören die Antworten. Alles, was im Kanal gesagt wird, wird transkribiert und in dieser Unterhaltung gespeichert. Szenen lassen sich nicht vorbereiten, solange der Anruf für alle offen ist.",
+    "Aus: Nur du wirst gehört. An: Alle im Kanal, auch Bots, können fragen, was du fragen kannst, auch nach Einträgen nur für GM, und alle hören die Antworten. Alles, was im Kanal gesagt wird, wird transkribiert und in dieser Unterhaltung gespeichert. Solange der Anruf für alle offen ist, bereitet der Butler eine Szene nur vor, wenn du allein darum gebeten hast.",
   "chat.callStartConfirm": "Anruf starten",
   "chat.callStop": "Anruf beenden",
   "chat.callBadge": "Sprachanruf",
@@ -383,6 +392,7 @@ export const de: Record<keyof typeof en, string> = {
   "chat.callLive": "Im Anruf in {channel}",
   "chat.callChannelFallback": "dem Sprachkanal",
   "chat.callThinking": "Der Butler denkt nach…",
+  "chat.callAnswering": "Der Butler antwortet…",
   "chat.callLiveOpen": "Alle im Kanal können mit dem Butler sprechen.",
   "chat.callElsewhere": "In einer anderen Unterhaltung läuft ein Sprachanruf.",
   "chat.callElsewhereCampaign": "In einer anderen Kampagne läuft ein Sprachanruf.",

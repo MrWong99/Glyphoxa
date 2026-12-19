@@ -118,7 +118,7 @@ describe("legal routes", () => {
     // ADR-0074: a Planning Call is not a Voice Session, so section 3 does not
     // describe it. What differs has to be said: who is heard, that the text
     // lands in a planning conversation with no speaker recorded, that erasure
-    // therefore means deleting that conversation, and that it is exported.
+    // therefore means deleting that conversation, and how it is exported.
     renderAt("/datenschutz");
     await screen.findByRole("heading", { name: "Datenschutzerklärung", level: 1 });
     const section = document.getElementById("3a-planungsanruf-mit-dem-butler");
@@ -131,10 +131,18 @@ describe("legal routes", () => {
       "nicht im Transkript einer Voice Session",
       "Hinweis im Textkanal",
       "die betreffende Unterhaltung löscht",
+      // By default the GM alone is heard: nobody else, whatever their role on
+      // this instance.
+      "Sprechen darf in der Voreinstellung allein die Spielleitung.",
+      // A conversation is exported with the campaign; one that a call open to
+      // everyone wrote to holds other people's speech and travels only with
+      // the session history.
       "Teil des Kampagnenexports",
+      "Eine Unterhaltung, in die ein für alle freigegebener Anruf geschrieben hat, wird dagegen nur zusammen mit dem Session-Verlauf exportiert.",
     ]) {
       expect(text, `section 3a must say: ${claim}`).toContain(claim);
     }
+    expect(text).not.toContain("Administrator");
     // The storage period and the erasure route are repeated where a reader
     // looks for them.
     expect(document.getElementById("speicherdauer")).toHaveTextContent("Unterhaltungen des Planungs-Chats");
