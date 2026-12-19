@@ -38,3 +38,7 @@ const PlanningSettledRetention = planningSettledRetention
 // PlanningEndNoStatus is the end reason the loop records for a call the
 // Manager remembers nothing of. Test-only.
 const PlanningEndNoStatus = planningEndNoStatus
+
+// PlanningEndNotReported is the end reason the loop records for a call it
+// stopped because it could not report it started. Test-only.
+const PlanningEndNotReported = planningEndNotReported

@@ -27,6 +27,8 @@ const (
 	famClaimVoiceIntent      = "claim_voice_intent"
 	famClaimPlanningIntent   = "claim_planning_intent"
 	famPlanningCallStatus    = "planning_call_status"
+	famPlanningCallBeat      = "planning_call_beat"
+	famExpirePlanningOffers  = "expire_planning_offers"
 	famOther                 = "other"
 )
 

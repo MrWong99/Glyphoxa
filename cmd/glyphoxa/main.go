@@ -646,13 +646,10 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// close the standing clients. The Manager finishes its rows BEFORE the owner
 	// claim is released so no survivor starts dispatching for this instance's guilds
 	// mid-teardown.
-	claimCfg := voiceClaimLoopConfig(os.Getenv)
-	warnClaimCadence(claimCfg, log)
-	loop := session.NewClaimLoop(store, mgr, instanceID, log, claimCfg)
-	if planningPlane {
-		warnPlanningClaimCadence(claimCfg, log)
-		loop.SetPlanning(store, metrics)
-	}
+	// The loop sweeps the planning rows (stale offers, settled calls) on every
+	// instance; it claims offers only over a Manager with a Planning Call
+	// runner, which the plane switch decided above.
+	loop := newVoiceWorkerClaimLoop(store, mgr, instanceID, metrics, planningPlane, os.Getenv, log)
 	drainVoiceWorker(
 		func() { loop.Run(ctx) },
 		mgr.Shutdown,

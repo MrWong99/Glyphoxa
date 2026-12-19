@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,33 +174,167 @@ func funcBody(t *testing.T, name string) string {
 }
 
 // A Voice Instance hosts Planning Calls only with the plane on: the runner
-// that makes its Manager able to run one, and the claim loop's planning side,
-// both hang off the one switch. With it off the worker is the one it was
-// before, and an offer is never claimed.
+// that makes its Manager able to run one hangs off the switch, and is set
+// before the Manager is built from the dependency set it is copied out of. The
+// claim loop comes from newVoiceWorkerClaimLoop, which sweeps the planning
+// rows whatever the switch says.
 func TestRunVoiceWorker_PlanningHangsOffThePlaneSwitch(t *testing.T) {
 	body := funcBody(t, "runVoiceWorker")
 	for _, want := range []string{
 		"planningPlane := planningCallPlaneEnabled(os.Getenv)",
 		"if planningPlane {\n\t\tplanEngine := newPlanningChatEngine(",
-		"if planningPlane {\n\t\twarnPlanningClaimCadence(claimCfg, log)\n\t\tloop.SetPlanning(store, metrics)\n\t}",
+		"loop := newVoiceWorkerClaimLoop(store, mgr, instanceID, metrics, planningPlane, os.Getenv, log)",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("runVoiceWorker no longer contains %q", want)
 		}
 	}
-	for _, once := range []string{"deps.PlanningRun = ", "loop.SetPlanning(", "if planningPlane {"} {
-		want := 1
-		if once == "if planningPlane {" {
-			want = 2
+	for _, once := range []string{"deps.PlanningRun = ", "newVoiceWorkerClaimLoop(", "vd.newManager(", "if planningPlane {"} {
+		if n := strings.Count(body, once); n != 1 {
+			t.Errorf("runVoiceWorker contains %q %d times, want 1", once, n)
 		}
-		if n := strings.Count(body, once); n != want {
-			t.Errorf("runVoiceWorker contains %q %d times, want %d", once, n, want)
-		}
+	}
+	if strings.Contains(body, "session.NewClaimLoop(") || strings.Contains(body, "loop.SetPlanning(") {
+		t.Error("runVoiceWorker builds its claim loop itself, beside newVoiceWorkerClaimLoop")
+	}
+	// The Manager takes its dependency set by value: a runner set after it is
+	// built never reaches it, and the instance would claim no offer.
+	if runner, mgr := strings.Index(body, "deps.PlanningRun = "), strings.Index(body, "vd.newManager("); runner > mgr {
+		t.Error("runVoiceWorker sets the Planning Call runner after it built the Manager")
 	}
 	// The worker's own control stays the plain claim-plane one: its slash
 	// commands start and end Voice Sessions, never calls.
 	if strings.Contains(body, "splitControl") || strings.Contains(body, "NewPlanningIntentControl") {
 		t.Error("runVoiceWorker builds a Planning Call control; only the web tier has one")
+	}
+}
+
+// claimPlaneStub is an empty claim plane: nothing is pending or offered, and
+// it counts what a Voice Instance's claim loop asks of its planning side.
+// Every query a tick does not issue over an empty plane is the nil embedded
+// interface's.
+type claimPlaneStub struct {
+	session.IntentStore
+	session.PlanningClaimStore
+
+	mu                      sync.Mutex
+	claims, expires, purges int
+}
+
+func (*claimPlaneStub) ReapDeadVoiceSessionIntents(context.Context, time.Duration) (int64, error) {
+	return 0, nil
+}
+
+func (*claimPlaneStub) ReconcileWorkerOrphanedVoiceSessions(context.Context) (int64, error) {
+	return 0, nil
+}
+
+func (*claimPlaneStub) SweepOrphanedVoiceSessionControls(context.Context, time.Duration) (int64, error) {
+	return 0, nil
+}
+
+func (*claimPlaneStub) ScrubSettledVoiceSessionControlText(context.Context) (int64, error) {
+	return 0, nil
+}
+
+func (*claimPlaneStub) ClaimVoiceSessionIntent(context.Context, string) (storage.VoiceSessionIntent, error) {
+	return storage.VoiceSessionIntent{}, storage.ErrNotFound
+}
+
+func (s *claimPlaneStub) ClaimPlanningCallIntent(context.Context, string) (storage.VoiceSessionIntent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claims++
+	return storage.VoiceSessionIntent{}, storage.ErrNotFound
+}
+
+func (s *claimPlaneStub) ExpirePlanningCallOffers(context.Context, uuid.NullUUID, string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expires++
+	return 0, nil
+}
+
+func (s *claimPlaneStub) PurgeSettledPlanningCallIntents(context.Context, uuid.NullUUID, time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.purges++
+	return 0, nil
+}
+
+func (s *claimPlaneStub) counts() (claims, expires, purges int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.claims, s.expires, s.purges
+}
+
+// The claim loop of a Voice Instance sweeps the planning rows (expires stale
+// offers, purges settled rows) whatever the plane switch says, so their
+// retention holds while calls are switched off. It looks for offers only over
+// a Manager that was given a Planning Call runner, which is what the switch
+// decides in runVoiceWorker.
+func TestNewVoiceWorkerClaimLoop_SweepsWhateverThePlaneSwitchSays(t *testing.T) {
+	for name, planeOn := range map[string]bool{"plane on": true, "plane off": false} {
+		t.Run(name, func(t *testing.T) {
+			store, vd := unbackedVoiceDeps(nil)
+			log := slog.New(slog.DiscardHandler)
+			deps := vd.deps
+			if planeOn {
+				deps.PlanningRun = func(context.Context, wirenpc.Config, session.PlanningSpec) error { return nil }
+			}
+			mgr := vd.newManager(store, nil, wirenpc.Config{}, nil, log, true, deps)
+			t.Cleanup(mgr.Shutdown)
+			if got := mgr.PlanningAvailable(); got != planeOn {
+				t.Fatalf("Manager.PlanningAvailable() = %v, want %v", got, planeOn)
+			}
+
+			plane := &claimPlaneStub{}
+			loop := newVoiceWorkerClaimLoop(plane, mgr, "vi-test", nil, planeOn,
+				envOf(map[string]string{"GLYPHOXA_VOICE_CLAIM_POLL": "5ms"}), log)
+			ctx, cancel := context.WithCancel(context.Background())
+			ran := make(chan struct{})
+			go func() {
+				defer close(ran)
+				loop.Run(ctx)
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, expires, _ := plane.counts(); expires >= 3 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the claim loop did not expire offers on every tick")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			cancel()
+			<-ran
+
+			claims, _, purges := plane.counts()
+			if purges != 1 {
+				t.Errorf("purges of settled planning rows = %d, want 1: the first tick's", purges)
+			}
+			if planeOn && claims == 0 {
+				t.Error("an instance with the plane on never looked for an offer")
+			}
+			if !planeOn && claims != 0 {
+				t.Errorf("an instance with the plane off looked for an offer %d times", claims)
+			}
+		})
+	}
+}
+
+// The check of the claim poll against an offer's claim window is for an
+// instance that hosts calls: one with the plane off claims no offer, however
+// rarely it polls.
+func TestNewVoiceWorkerClaimLoop_WarnsAboutTheCadenceOnlyWithThePlaneOn(t *testing.T) {
+	for planeOn, want := range map[bool]int{true: 1, false: 0} {
+		h := &countingHandler{}
+		newVoiceWorkerClaimLoop(&claimPlaneStub{}, &session.Manager{}, "vi-test", nil, planeOn,
+			envOf(map[string]string{"GLYPHOXA_VOICE_CLAIM_POLL": "6s"}), slog.New(h))
+		if h.warns != want {
+			t.Errorf("plane on = %v: a 6s claim poll warned %d times, want %d", planeOn, h.warns, want)
+		}
 	}
 }
 

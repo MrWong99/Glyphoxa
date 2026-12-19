@@ -712,10 +712,10 @@ type splitWorkerOpts struct {
 }
 
 // worker boots a Voice Instance the way runVoiceWorker does, minus Discord:
-// the buildVoiceDeps set over its own Store, the Planning Call runner and the
-// planning side of the claim loop under the plane switch, the claim loop
-// config read from the environment, and the drain in drainVoiceWorker's
-// order.
+// the buildVoiceDeps set over its own Store, the Planning Call runner under
+// the plane switch, the claim loop runVoiceWorker builds
+// (newVoiceWorkerClaimLoop, its config read from the environment), and the
+// drain in drainVoiceWorker's order.
 func (w *splitWorld) worker(o splitWorkerOpts) *splitWorker {
 	w.t.Helper()
 	w.seq++
@@ -766,13 +766,7 @@ func (w *splitWorld) worker(o splitWorkerOpts) *splitWorker {
 	}
 	mgr := vd.newManager(store, sessions, wirenpc.Config{Token: "test-token"}, nil, log, true, deps)
 
-	claimCfg := voiceClaimLoopConfig(getenv)
-	warnClaimCadence(claimCfg, log)
-	loop := session.NewClaimLoop(store, mgr, id, log, claimCfg)
-	if planningPlane {
-		warnPlanningClaimCadence(claimCfg, log)
-		loop.SetPlanning(store, metrics)
-	}
+	loop := newVoiceWorkerClaimLoop(store, mgr, id, metrics, planningPlane, getenv, log)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	k := &splitWorker{w: w, id: id, pool: pool, mgr: mgr, calls: calls, gate: gate, metrics: metrics, admit: admit, cancel: cancel, drained: make(chan struct{})}
@@ -1883,7 +1877,9 @@ func TestPlanningSplit_GuardSourceFromTheOfferOn(t *testing.T) {
 
 // On the web tier "off" refuses new calls and nothing else: a call another
 // web process started is still reported, guarded and stopped. On a Voice
-// Instance "off" claims no offer.
+// Instance "off" claims no offer, and the instance still sweeps the plane: it
+// expires an offer past its time to live and purges a planning row past its
+// retention.
 func TestPlanningSplit_PlaneSwitch(t *testing.T) {
 	w := newSplitWorld(t)
 	on := w.web()
@@ -1891,6 +1887,26 @@ func TestPlanningSplit_PlaneSwitch(t *testing.T) {
 	tn := w.tenant("Switched")
 	ctx := context.Background()
 	opts := session.PlanningOptions{ThreadID: tn.thread}
+
+	// What a sweep finds, on two Tenants of their own: a planning row that
+	// settled 25 hours ago, and an offer nobody claimed for a minute.
+	settled, stale := w.tenant("Settled"), w.tenant("Stale")
+	old, err := w.store.CreatePlanningCallIntent(ctx, settled.id, settled.campaign, settled.thread, "", false)
+	if err != nil {
+		t.Fatalf("write the row to age: %v", err)
+	}
+	if _, err := w.pool.Exec(ctx,
+		`UPDATE voice_session_intents SET status = 'done', ended_at = now() - interval '25 hours' WHERE id = $1`, old.ID); err != nil {
+		t.Fatalf("settle and age the row: %v", err)
+	}
+	orphan, err := w.store.CreatePlanningCallIntent(ctx, stale.id, stale.campaign, stale.thread, "", false)
+	if err != nil {
+		t.Fatalf("write the offer to age: %v", err)
+	}
+	if _, err := w.pool.Exec(ctx,
+		`UPDATE voice_session_intents SET created_at = now() - interval '1 minute' WHERE id = $1`, orphan.ID); err != nil {
+		t.Fatalf("age the offer: %v", err)
+	}
 
 	// --- An instance with the plane off takes no offer.
 	deaf := w.worker(splitWorkerOpts{plane: "off"})
@@ -1901,7 +1917,19 @@ func TestPlanningSplit_PlaneSwitch(t *testing.T) {
 	if rows := w.intents(tn.id); len(rows) != 1 || rows[0].InstanceID != "" {
 		t.Fatalf("the plane-off instance touched the offer: %v", rows)
 	}
-	deaf.expectOutcomes(map[string]float64{})
+
+	// --- It sweeps all the same.
+	w.within(5*time.Second, "the plane-off instance to purge the row settled 25 hours ago", func() bool {
+		_, kept := w.intent(old.ID)
+		return !kept
+	})
+	w.within(5*time.Second, "the plane-off instance to expire the stale offer", func() bool {
+		return w.mustIntent(orphan.ID).Status == storage.VoiceIntentFailed
+	})
+	if row := w.mustIntent(orphan.ID); row.InstanceID != "" || row.LastError != session.EncodeStartFailure(session.ErrIntentPending) {
+		t.Errorf("the expired offer = {instance %q, last_error %q}, want never claimed and the worker_pending fail code", row.InstanceID, row.LastError)
+	}
+	deaf.expectOutcomes(map[string]float64{"expired": 1})
 	deaf.shutdown()
 
 	// --- A web process with the plane off.

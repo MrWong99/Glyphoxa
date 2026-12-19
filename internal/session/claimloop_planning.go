@@ -45,6 +45,12 @@ const planningSettledRetention = 24 * time.Hour
 // nothing of when its goroutine comes to finish the row.
 const planningEndNoStatus = planningFailedCode + ": the call ended without a status"
 
+// planningEndNotReported is the end reason of a call this worker stopped
+// because the mark that reports it started returned an error. The mark may
+// have landed all the same, and then the web tier shows this reason to the
+// Game Master, so it says nothing of the storage error behind it.
+const planningEndNotReported = planningFailedCode + ": the call could not be reported started"
+
 // The outcomes counted on [PlanningClaimMetrics].
 const (
 	planningOutcomeStarted    = "started"
@@ -76,10 +82,12 @@ type noPlanningClaimMetrics struct{}
 
 func (noPlanningClaimMetrics) PlanningCallIntent(string) {}
 
-// SetPlanning makes the loop claim and host Planning Calls through store,
-// counting their outcomes on metrics (nil counts nothing). Called once at
-// boot, before Run. A loop it was never called on, or one given a nil store,
-// issues no planning query at all.
+// SetPlanning gives the loop the planning side of the claim plane: through
+// store it sweeps (expires the offers nobody claimed, purges settled rows)
+// and, over a Manager that can run a Planning Call, claims and hosts the
+// offered calls, counting their outcomes on metrics (nil counts nothing).
+// Called once at boot, before Run. A loop it was never called on, or one given
+// a nil store, issues no planning query at all.
 //
 // It also fixes the two cadences of a hosted call: the row is beaten every
 // planningMirrorEvery, and a worker that has not landed a beat for two thirds
@@ -101,12 +109,17 @@ func (l *ClaimLoop) SetPlanning(store PlanningClaimStore, metrics PlanningClaimM
 // tickPlanning is the planning part of a tick: it expires the offers nobody
 // claimed in time, purges old settled rows on a slow cadence, and claims and
 // starts offered calls while the Manager has a free slot. It does nothing on a
-// loop without a planning store or over a Manager that cannot run a call.
+// loop without a planning store.
+//
+// The sweep needs the store only, so it also runs over a Manager that cannot
+// run a call (this worker's plane is switched off): the retention of settled
+// rows must not depend on a worker that hosts calls being up. Such a worker
+// claims nothing.
 //
 // It runs after the session claims, and a running call is counted by
 // HasCapacity like a Voice Session, so a call takes one slot of this worker.
 func (l *ClaimLoop) tickPlanning(ctx context.Context) {
-	if l.planning == nil || !l.mgr.PlanningAvailable() || ctx.Err() != nil {
+	if l.planning == nil || ctx.Err() != nil {
 		return
 	}
 
@@ -127,6 +140,9 @@ func (l *ClaimLoop) tickPlanning(ctx context.Context) {
 
 	l.purgeSettledPlanning(ctx)
 
+	if !l.mgr.PlanningAvailable() {
+		return
+	}
 	// As for sessions: no claim once shutdown has begun, and none without a
 	// free slot.
 	for ctx.Err() == nil && l.mgr.HasCapacity() {
@@ -224,6 +240,10 @@ func (l *ClaimLoop) startClaimedPlanning(ctx context.Context, intent storage.Voi
 
 	// Reported on a detached ctx: a shutdown that lands here must not turn a
 	// call that did start into a failed mark. Its goroutine ends it as stopped.
+	// The mark stamps the row's heartbeat, and the database does so no earlier
+	// than the mark is sent: that moment is where the call's goroutine starts
+	// counting its silence from.
+	markSentAt := l.now()
 	msCtx, cancelMS := context.WithTimeout(l.detached(), dbOpTimeout(l.cfg.Poll))
 	row, err := l.planning.MarkPlanningCallStarted(msCtx, intent.ID, l.instanceID, call.ChannelID, string(call.State))
 	cancelMS()
@@ -236,7 +256,7 @@ func (l *ClaimLoop) startClaimedPlanning(ctx context.Context, intent storage.Voi
 	}
 
 	l.wg.Add(1)
-	go l.runPlanningCall(ctx, row, call.ID)
+	go l.runPlanningCall(ctx, row, call.ID, markSentAt)
 	l.planningMetrics.PlanningCallIntent(planningOutcomeStarted)
 	l.log.Info("claim loop: planning call started",
 		"intent", intent.ID, "planning_call", call.ID, "tenant", intent.TenantID, "campaign", intent.CampaignID,
@@ -255,8 +275,9 @@ func (l *ClaimLoop) refusePlanningStart(intent storage.VoiceSessionIntent, cause
 // no longer this worker's to start: a stop was requested or the web tier gave
 // the start up, both of which read as stopped, or the row was reaped or is
 // gone, in which case the finish matches nothing. Any other error is a failed
-// start. The row stays 'claimed' while the call winds down, so the drain
-// heartbeat keeps it from being reaped as a dead worker's.
+// start, finished with planningEndNotReported: the error itself is logged and
+// kept out of the row. The row stays 'claimed' while the call winds down, so
+// the drain heartbeat keeps it from being reaped as a dead worker's.
 func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID uuid.UUID, cause error) {
 	defer l.wg.Done()
 	stopBeat := l.startDrainHeartbeat(intent.ID)
@@ -271,7 +292,7 @@ func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID
 	} else {
 		l.log.Warn("claim loop: mark planning call started; stopped the call and finishing failed",
 			"intent", intent.ID, "planning_call", callID, "tenant", intent.TenantID, "err", cause)
-		l.finish(intent.ID, storage.VoiceIntentFailed, "mark-started failed: "+cause.Error())
+		l.finish(intent.ID, storage.VoiceIntentFailed, planningEndNotReported)
 	}
 	l.planningMetrics.PlanningCallIntent(planningOutcomeAborted)
 }
@@ -281,20 +302,22 @@ func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID
 // the call's state and activity. It ends the call and finishes the row when a
 // stop is requested, when the call is over by itself, or on shutdown. It ends
 // the call and writes nothing when the row is no longer its own. It ends the
-// call by itself when no beat has landed for planningFenceAfter.
+// call by itself when no beat has landed for planningFenceAfter, counted from
+// markSentAt (when the mark that reported the call started was sent) until a
+// first beat lands.
 //
 // The call is always stopped by its id, never by its Tenant: this goroutine
 // can outlive its call, and the Tenant's next call on this Manager is not its
 // to end. A Planning Call has no live controls, so nothing is drained here.
-func (l *ClaimLoop) runPlanningCall(ctx context.Context, intent storage.VoiceSessionIntent, callID uuid.UUID) {
+func (l *ClaimLoop) runPlanningCall(ctx context.Context, intent storage.VoiceSessionIntent, callID uuid.UUID, markSentAt time.Time) {
 	defer l.wg.Done()
 	tenant := intent.TenantID
 	ticker := time.NewTicker(l.planningMirror)
 	defer ticker.Stop()
 
-	// When the last beat that landed was sent. The claim and the mark stamped
-	// the row just now.
-	lastBeatOK := l.now()
+	// When the last write that stamped the row's heartbeat was sent: the mark,
+	// then every beat that landed.
+	lastBeatOK := markSentAt
 	failedBeats := 0
 	for {
 		select {

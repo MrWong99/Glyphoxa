@@ -157,6 +157,7 @@ func (s *Store) BeatPlanningCallIntent(ctx context.Context, id uuid.UUID, instan
 	if state == "" {
 		return false, fmt.Errorf("storage: beat planning call intent %s: empty call state", id)
 	}
+	ctx = withQueryFamily(ctx, famPlanningCallBeat)
 	row := s.db.QueryRow(ctx,
 		`UPDATE voice_session_intents
 		    SET heartbeat_at = now(), call_state = $3, call_activity = $4
@@ -226,6 +227,7 @@ func (s *Store) AbandonPlanningCallStart(ctx context.Context, id uuid.UUID) (boo
 // An offer stops being claimable at PlanningCallOfferClaimWindow, before the
 // TTL, so no claim can be in flight for a row this ends.
 func (s *Store) ExpirePlanningCallOffers(ctx context.Context, tenantID uuid.NullUUID, lastError string) (int64, error) {
+	ctx = withQueryFamily(ctx, famExpirePlanningOffers)
 	tag, err := s.db.Exec(ctx,
 		`UPDATE voice_session_intents
 		    SET status = 'failed', last_error = $1, ended_at = now()
