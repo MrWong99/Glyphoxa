@@ -125,6 +125,19 @@ type ClaimLoop struct {
 	// never overlap.
 	lastTextScrub time.Time
 
+	// The planning side of the loop (claimloop_planning.go), all set by
+	// SetPlanning. planning is nil on a loop that hosts no Planning Calls, and
+	// such a loop issues no planning query.
+	planning        PlanningClaimStore
+	planningMetrics PlanningClaimMetrics
+	// planningMirror is how often a hosted call's row is beaten and its state
+	// mirrored. planningFenceAfter is how long a host may go without a
+	// successful beat before it stops its call itself.
+	planningMirror, planningFenceAfter time.Duration
+	// lastPlanningPurge is when settled planning rows were last purged (zero =
+	// never: the first tick runs it). Only tick reads and writes it.
+	lastPlanningPurge time.Time
+
 	wg sync.WaitGroup // tracks live per-session goroutines for the graceful drain
 }
 
