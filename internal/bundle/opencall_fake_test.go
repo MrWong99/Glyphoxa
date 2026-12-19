@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
 // The open-call mark in the bundle (ADR-0074, format v6). A Planning Thread a
@@ -309,5 +311,166 @@ func TestImport_OpenCallMarkIsHonouredWhateverTheVersionLabel(t *testing.T) {
 	}
 	if !threads[0].OpenCallSpeech {
 		t.Error("the thread's open_call_speech was dropped on import")
+	}
+}
+
+// openCallDuringExport is the fake store with a Planning Call open to everyone
+// that speaks for the first time while an export is reading the campaign's
+// planning threads: after the export listed the threads and before it reads
+// any thread's messages, the call marks the thread titled title and stores
+// what it heard, in the order the planning chat writes them.
+type openCallDuringExport struct {
+	*fakeStore
+	title string
+	// deleteAfter also deletes the thread once its messages were read, before
+	// the threads are listed again.
+	deleteAfter bool
+	lists       int
+	spoke       bool
+}
+
+const heardInTheCall = "Who is hiding behind the cellar door?"
+
+func (s *openCallDuringExport) thread(t *testing.T, campaignID uuid.UUID) storage.PlanningThread {
+	t.Helper()
+	threads, err := s.fakeStore.ListPlanningThreads(context.Background(), campaignID)
+	if err != nil {
+		t.Fatalf("ListPlanningThreads: %v", err)
+	}
+	for _, th := range threads {
+		if th.Title == s.title {
+			return th
+		}
+	}
+	t.Fatalf("no seeded thread titled %q", s.title)
+	return storage.PlanningThread{}
+}
+
+func (s *openCallDuringExport) ListPlanningThreads(ctx context.Context, campaignID uuid.UUID) ([]storage.PlanningThread, error) {
+	if s.lists++; s.lists > 1 && s.deleteAfter {
+		s.threads = slices.DeleteFunc(s.threads, func(th storage.PlanningThread) bool {
+			return th.CampaignID == campaignID && th.Title == s.title
+		})
+	}
+	return s.fakeStore.ListPlanningThreads(ctx, campaignID)
+}
+
+func (s *openCallDuringExport) ListPlanningMessages(ctx context.Context, campaignID, threadID uuid.UUID) ([]storage.PlanningMessage, error) {
+	if !s.spoke {
+		s.spoke = true
+		for _, th := range s.threads {
+			if th.CampaignID != campaignID || th.Title != s.title {
+				continue
+			}
+			if err := s.MarkPlanningThreadOpenCall(ctx, campaignID, th.ID); err != nil {
+				return nil, err
+			}
+			if _, err := s.AppendPlanningMessage(ctx, campaignID, th.ID, storage.PlanningRoleUser, heardInTheCall); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s.fakeStore.ListPlanningMessages(ctx, campaignID, threadID)
+}
+
+// An export and an open call's first exchange can overlap: the export lists a
+// thread while it is still unmarked, the call then marks it and stores what it
+// heard, and only then does the export read the thread's messages. The gate
+// and the exported mark are therefore decided after the messages were read. A
+// setup export leaves such a thread out, and nothing heard in the call is in
+// the bundle; an export with the history carries it whole and marked, so the
+// destination gates it too.
+func TestExport_AnOpenCallSpeakingDuringTheExportIsGatedLikeOneThatSpokeBefore(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		title string
+		// messages is what the thread holds once the call has spoken.
+		messages int
+	}{
+		{name: "a thread nothing was said in yet", title: "", messages: 1},
+		{name: "a thread with the GM's typed prep", title: prepTitle, messages: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, includeHistory := range []bool{false, true} {
+				src := newFakeStore()
+				campaignID, _ := seedFakeCampaign(t, src)
+				st := &openCallDuringExport{fakeStore: src, title: tc.title}
+				if st.thread(t, campaignID).OpenCallSpeech {
+					t.Fatal("the seeded thread is already marked")
+				}
+
+				b, err := bundle.Export(context.Background(), st, campaignID, bundle.ExportOptions{IncludeHistory: includeHistory})
+				if err != nil {
+					t.Fatalf("history = %v: export: %v", includeHistory, err)
+				}
+				if !st.spoke || !st.thread(t, campaignID).OpenCallSpeech {
+					t.Fatalf("history = %v: the call did not speak during the export", includeHistory)
+				}
+
+				marked, exported := threadTitles(b)[tc.title]
+				if !includeHistory {
+					if exported {
+						t.Errorf("a setup export carries the thread the call spoke in: %+v", b.Campaign.PlanningThreads)
+					}
+					if len(b.Campaign.PlanningThreads) != 1 {
+						t.Errorf("planning threads = %d in a setup export, want only the other one", len(b.Campaign.PlanningThreads))
+					}
+					raw, err := json.Marshal(b)
+					if err != nil {
+						t.Fatalf("marshal: %v", err)
+					}
+					if bytes.Contains(raw, []byte(heardInTheCall)) {
+						t.Error("a setup export carries what was heard in the call")
+					}
+					continue
+				}
+				if !exported || !marked {
+					t.Fatalf("with history: exported = %v, marked = %v, want the thread with its mark", exported, marked)
+				}
+				for _, th := range b.Campaign.PlanningThreads {
+					if th.Title != tc.title {
+						if th.OpenCallSpeech {
+							t.Errorf("the thread %q beside it was exported as marked", th.Title)
+						}
+						continue
+					}
+					if len(th.Messages) != tc.messages || th.Messages[len(th.Messages)-1].Content != heardInTheCall {
+						t.Errorf("the marked thread exported %d message(s), want its %d ending in what the call heard", len(th.Messages), tc.messages)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A thread that is gone when the marks are read again has no mark to be gated
+// by, so it is left out: what the export read of it may have been written by
+// an open call just before it was deleted.
+func TestExport_AThreadDeletedDuringTheExportIsLeftOut(t *testing.T) {
+	t.Parallel()
+	for _, includeHistory := range []bool{false, true} {
+		src := newFakeStore()
+		campaignID, _ := seedFakeCampaign(t, src)
+		st := &openCallDuringExport{fakeStore: src, title: prepTitle, deleteAfter: true}
+
+		b, err := bundle.Export(context.Background(), st, campaignID, bundle.ExportOptions{IncludeHistory: includeHistory})
+		if err != nil {
+			t.Fatalf("history = %v: export: %v", includeHistory, err)
+		}
+		if st.lists < 2 {
+			t.Fatalf("history = %v: the threads were listed %d time(s), want the marks read again after the messages", includeHistory, st.lists)
+		}
+		if _, exported := threadTitles(b)[prepTitle]; exported {
+			t.Errorf("history = %v: the export carries a thread that was deleted before its mark could be read again", includeHistory)
+		}
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if bytes.Contains(raw, []byte(heardInTheCall)) {
+			t.Errorf("history = %v: the export carries what was heard in the call", includeHistory)
+		}
 	}
 }

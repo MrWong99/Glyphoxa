@@ -436,25 +436,60 @@ func exportMaps(ctx context.Context, st ExportStore, campaignID uuid.UUID, withI
 // mark; without the flag it is left out entirely, title included. The gate is
 // the thread, not the turn: the GM's own typed turns in a marked thread stay
 // behind with it.
+//
+// The mark that gates a thread, and that is written into the bundle, is read
+// AFTER the thread's messages. The reads share no snapshot, and an open call
+// can speak in a thread for the first time while the export runs: a mark read
+// before the messages would let that thread into a setup export, or let it
+// travel unmarked. The call marks the thread before it stores what it heard,
+// so every message the export read was preceded by a mark the second listing
+// sees. A thread missing from that listing was deleted meanwhile and is left
+// out: nothing is left to say whether what was read of it may be exported.
 func exportPlanningThreads(ctx context.Context, st ExportStore, campaignID uuid.UUID, includeHistory bool) ([]PlanningThread, error) {
 	threads, err := st.ListPlanningThreads(ctx, campaignID)
 	if err != nil {
 		return nil, fmt.Errorf("bundle: export: list planning threads: %w", err)
 	}
-	var out []PlanningThread
+	type readThread struct {
+		id       uuid.UUID
+		messages []PlanningMessage
+	}
+	var read []readThread
 	for _, th := range threads {
+		// The mark is permanent: a thread that carries it now is not worth
+		// reading for an export that leaves it out.
 		if th.OpenCallSpeech && !includeHistory {
 			continue
 		}
-		bt := PlanningThread{Title: th.Title, OpenCallSpeech: th.OpenCallSpeech}
 		msgs, err := st.ListPlanningMessages(ctx, campaignID, th.ID)
 		if err != nil {
 			return nil, fmt.Errorf("bundle: export: list planning messages for thread %s: %w", th.ID, err)
 		}
+		rt := readThread{id: th.ID}
 		for _, m := range msgs {
-			bt.Messages = append(bt.Messages, PlanningMessage{Role: m.Role, Content: m.Content})
+			rt.messages = append(rt.messages, PlanningMessage{Role: m.Role, Content: m.Content})
 		}
-		out = append(out, bt)
+		read = append(read, rt)
+	}
+	if len(read) == 0 {
+		return nil, nil
+	}
+
+	again, err := st.ListPlanningThreads(ctx, campaignID)
+	if err != nil {
+		return nil, fmt.Errorf("bundle: export: read planning thread marks: %w", err)
+	}
+	now := make(map[uuid.UUID]storage.PlanningThread, len(again))
+	for _, th := range again {
+		now[th.ID] = th
+	}
+	var out []PlanningThread
+	for _, rt := range read {
+		th, ok := now[rt.id]
+		if !ok || (th.OpenCallSpeech && !includeHistory) {
+			continue
+		}
+		out = append(out, PlanningThread{Title: th.Title, OpenCallSpeech: th.OpenCallSpeech, Messages: rt.messages})
 	}
 	return out, nil
 }
