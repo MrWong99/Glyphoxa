@@ -23,6 +23,17 @@ const (
 	// audibleQuiet is how long a test watches for a cut that must not come:
 	// well past any window that could still be armed.
 	audibleQuiet = audibleConfirm + 150*time.Millisecond
+	// audibleWideConfirm is the window of the tests that sleep between arming
+	// it and the event that must land inside it. The window runs on wall time,
+	// so that sleep overshooting the window would cut the turn and fail the
+	// test for no fault of the code: these get audibleWideConfirm-audibleHead
+	// of slack instead of the 100 ms the short window would leave.
+	audibleWideConfirm = 400 * time.Millisecond
+	// audibleWideQuiet is [audibleQuiet] for a call with the wide window.
+	audibleWideQuiet = audibleWideConfirm + 150*time.Millisecond
+	// audibleHead is how long those tests let the armed window run before the
+	// event that must land inside it.
+	audibleHead = 50 * time.Millisecond
 	// audiblePublished is how long a test waits for the events of a cut it has
 	// already seen on the turn's ctx. The barge cancels the turn first and
 	// publishes second, on the window's timer goroutine, so the events can
@@ -110,17 +121,17 @@ func TestBargeInAudibleOnly_CoughDuringThinking(t *testing.T) {
 // window expires nothing is on the wire, so nothing is cut — also when the
 // sound itself goes on for longer than the window.
 func TestBargeInAudibleOnly_CoughOverTheCueTail(t *testing.T) {
-	c := newAudibleCall(t, audibleConfirm)
+	c := newAudibleCall(t, audibleWideConfirm)
 	c.sentenceStarts() // "One moment."
 	c.voicingStarts("gm")
-	time.Sleep(audibleConfirm / 3)
+	time.Sleep(audibleHead)
 	c.sentenceEnds() // the cue ends with the window still armed
 
-	c.staysAlive(audibleQuiet, "a window that expires in the silence after the cue must not cancel the pending answer")
+	c.staysAlive(audibleWideQuiet, "a window that expires in the silence after the cue must not cancel the pending answer")
 	c.voicingStops("gm")
 
 	c.sentenceStarts() // the answer
-	c.staysAlive(audibleQuiet, "a sound that ended before the answer must not cut the answer")
+	c.staysAlive(audibleWideQuiet, "a sound that ended before the answer must not cut the answer")
 }
 
 // TestBargeInAudibleOnly_BeforeAnyAudio: a turn that has made no sound at all
@@ -159,12 +170,12 @@ func TestBargeInAudibleOnly_InterruptionDuringAnswerAudio(t *testing.T) {
 // TestBargeInAudibleOnly_BackchannelDuringAnswerAudio: a sound over a playing
 // sentence that stops inside the confirm window cuts nothing.
 func TestBargeInAudibleOnly_BackchannelDuringAnswerAudio(t *testing.T) {
-	c := newAudibleCall(t, audibleConfirm)
+	c := newAudibleCall(t, audibleWideConfirm)
 	c.sentenceStarts()
 	c.voicingStarts("gm")
-	time.Sleep(audibleConfirm / 3)
+	time.Sleep(audibleHead)
 	c.voicingStops("gm")
-	c.staysAlive(audibleQuiet, "a backchannel shorter than the confirm window must not cut the Butler")
+	c.staysAlive(audibleWideQuiet, "a backchannel shorter than the confirm window must not cut the Butler")
 }
 
 // TestBargeInAudibleOnly_LongNoiseDuringAnswerAudioStillCuts records the
@@ -262,24 +273,24 @@ func TestBargeInAudibleOnly_ResumedVoicingCountsFromTheResume(t *testing.T) {
 // can lie across the silence between two sentences of one answer.
 func TestBargeInAudibleOnly_NoiseSpanningASentenceGap(t *testing.T) {
 	t.Run("ends in the gap: the next sentence plays", func(t *testing.T) {
-		c := newAudibleCall(t, audibleConfirm)
+		c := newAudibleCall(t, audibleWideConfirm)
 		c.sentenceStarts()
 		c.voicingStarts("gm")
-		time.Sleep(audibleConfirm / 3)
+		time.Sleep(audibleHead)
 		c.sentenceEnds()
 		c.voicingStops("gm")
 
 		c.sentenceStarts()
-		c.staysAlive(audibleQuiet, "a sound that ended in the gap must not cut the next sentence")
+		c.staysAlive(audibleWideQuiet, "a sound that ended in the gap must not cut the next sentence")
 	})
 
 	t.Run("window expires in the gap, still voicing: cut on the next sentence's first frame", func(t *testing.T) {
-		c := newAudibleCall(t, audibleConfirm)
+		c := newAudibleCall(t, audibleWideConfirm)
 		c.sentenceStarts()
 		c.voicingStarts("gm")
-		time.Sleep(audibleConfirm / 3)
+		time.Sleep(audibleHead)
 		c.sentenceEnds()
-		c.staysAlive(audibleConfirm, "the window expired in the gap, with nothing on the wire")
+		c.staysAlive(audibleWideConfirm, "the window expired in the gap, with nothing on the wire")
 
 		c.sentenceStarts()
 		if c.turn.Err() == nil {
