@@ -17,6 +17,7 @@ func (f *Floor) Yield() (turnID string, yielded bool) {
 	f.holderTurn = ""
 	f.holderAgent = ""
 	f.speaking = false
+	f.audible = false
 	f.mu.Unlock()
 	if c == nil {
 		return "", false

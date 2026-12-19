@@ -85,7 +85,8 @@ func (r ReplyStrategy) enabled() bool { return r.Whole != nil || r.Stream != nil
 //
 //   - Confirm/Coalesce shape the per-turn [Floor] the replier runs turns on;
 //     a [BargeIn] reactor yields it on a confirmed human interruption,
-//     cancelling the turn's TTS and playback.
+//     cancelling the turn's TTS and playback. AudibleOnly narrows when that
+//     reactor may fire.
 //   - Mutes gates the replier's routes (a muted addressee opens no turn) and —
 //     because the floor always exists inside this group — additionally binds a
 //     [MuteCut] reactor beside [BargeIn], so muting the Agent that is SPEAKING
@@ -120,6 +121,15 @@ type Barge struct {
 	// its own first turn mid-synthesis; a take for a different agent inside the
 	// window supersedes as normal (#146). 0 keeps plain supersession.
 	Coalesce time.Duration
+	// AudibleOnly makes a barge fire only while a sentence of the turn is on
+	// the wire ([AudibleOnly]): a turn that spoke and is silent now — thinking
+	// after a spoken cue, waiting on a Tool, between two sentences — cannot be
+	// cut by voicing alone. A Planning Call sets it (ADR-0074); false keeps the
+	// Voice Session's gate, where a turn is barge-able from its first frame on.
+	// It needs a playback path that publishes [voiceevent.PlaybackEnded] for
+	// every sentence, as [wire.PlaybackPump] does: without that event a turn
+	// stays audible from its first frame on, which is the default gate again.
+	AudibleOnly bool
 	// Mutes is the live authoritative mute view (#211); nil = feature off (the
 	// replier gates nothing, no MuteCut is bound).
 	Mutes MuteView
@@ -358,7 +368,11 @@ func (c *Conversation) Register(ctx context.Context) (cancel func()) {
 				c.floor = NewFloor()
 			}
 			replier.floor = c.floor
-			reactors = append(reactors, NewBargeIn(c.floor, c.barge.Confirm))
+			var bargeOpts []BargeInOption
+			if c.barge.AudibleOnly {
+				bargeOpts = append(bargeOpts, AudibleOnly())
+			}
+			reactors = append(reactors, NewBargeIn(c.floor, c.barge.Confirm, bargeOpts...))
 			// Mute cut (#211): muting the Agent that is speaking cuts its floor. Bound
 			// beside BargeIn (before the replier) on the same floor; only when a mute
 			// view is wired.

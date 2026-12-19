@@ -536,3 +536,135 @@ func TestFloor_YieldTurnSparesSilentHolder(t *testing.T) {
 		t.Fatal("the silent holder's ctx must stay alive")
 	}
 }
+
+// TestFloor_AudibleTurn pins the "audible now" read of the floor: a free floor
+// and a holder that has made no sound are not audible; the holder is audible
+// from a sentence's first frame until that sentence's playback has ended, and
+// again from the next sentence's first frame.
+func TestFloor_AudibleTurn(t *testing.T) {
+	f := orchestrator.NewFloor()
+	if id, audible := f.AudibleTurn(); audible || id != "" {
+		t.Fatalf("free floor: AudibleTurn = (%q, %v), want (\"\", false)", id, audible)
+	}
+
+	_, release, _ := f.Take(voiceevent.WithTurnID(context.Background(), "T1"), "butler")
+	defer release()
+	if id, audible := f.AudibleTurn(); audible || id != "" {
+		t.Fatalf("holder before its first frame: AudibleTurn = (%q, %v), want (\"\", false)", id, audible)
+	}
+
+	if !f.MarkAudible("T1") {
+		t.Fatal("MarkAudible(T1) = false for the holder T1")
+	}
+	if id, audible := f.AudibleTurn(); !audible || id != "T1" {
+		t.Fatalf("holder with a sentence on the wire: AudibleTurn = (%q, %v), want (\"T1\", true)", id, audible)
+	}
+
+	f.ClearAudible("T1")
+	if id, audible := f.AudibleTurn(); audible || id != "" {
+		t.Fatalf("holder between two sentences: AudibleTurn = (%q, %v), want (\"\", false)", id, audible)
+	}
+
+	f.MarkAudible("T1")
+	if _, audible := f.AudibleTurn(); !audible {
+		t.Fatal("the next sentence's first frame must make the holder audible again")
+	}
+}
+
+// TestFloor_AudibleIsNotTheSpeakingLatch: the end of a sentence clears
+// "audible now" and leaves the speaking latch alone, so [Floor.YieldTurn] — the
+// barge of a Voice Session — still cuts a holder that is between two sentences.
+func TestFloor_AudibleIsNotTheSpeakingLatch(t *testing.T) {
+	f := orchestrator.NewFloor()
+	ctx, release, _ := f.Take(voiceevent.WithTurnID(context.Background(), "T1"), "bart")
+	defer release()
+	f.MarkSpeaking("T1")
+	f.MarkAudible("T1")
+	f.ClearAudible("T1")
+
+	if id, speaking := f.SpeakingTurn(); !speaking || id != "T1" {
+		t.Fatalf("SpeakingTurn after the sentence ended = (%q, %v), want the latch to hold (\"T1\", true)", id, speaking)
+	}
+	if !f.Speaking() {
+		t.Fatal("Speaking() must stay true after the sentence ended")
+	}
+	if _, ok := f.YieldTurn("T1"); !ok {
+		t.Fatal("YieldTurn must still cut a holder that is between two sentences")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("YieldTurn must cancel the turn ctx")
+	}
+}
+
+// TestFloor_YieldAudibleTurn: the cut of a Planning Call's barge needs a
+// sentence of the named turn on the wire at that moment. Between two sentences
+// it is a no-op that leaves the turn alive; while one plays it cuts.
+func TestFloor_YieldAudibleTurn(t *testing.T) {
+	f := orchestrator.NewFloor()
+	ctx, release, _ := f.Take(voiceevent.WithTurnID(context.Background(), "T1"), "butler")
+	defer release()
+
+	if _, ok := f.YieldAudibleTurn("T1"); ok {
+		t.Fatal("YieldAudibleTurn must not cut a holder that has made no sound")
+	}
+	f.MarkSpeaking("T1")
+	f.MarkAudible("T1")
+	f.ClearAudible("T1")
+	if _, ok := f.YieldAudibleTurn("T1"); ok {
+		t.Fatal("YieldAudibleTurn must not cut a holder that is silent between two sentences")
+	}
+	if ctx.Err() != nil || !f.Active() {
+		t.Fatal("the silent holder must keep the floor and its ctx")
+	}
+
+	f.MarkAudible("T1")
+	if _, ok := f.YieldAudibleTurn("other"); ok {
+		t.Fatal("YieldAudibleTurn for another turn must not cut the holder")
+	}
+	agent, ok := f.YieldAudibleTurn("T1")
+	if !ok || agent != "butler" {
+		t.Fatalf("YieldAudibleTurn(T1) = (%q, %v), want the audible holder cut and named (\"butler\", true)", agent, ok)
+	}
+	if ctx.Err() == nil || f.Active() {
+		t.Fatal("YieldAudibleTurn must cancel the turn ctx and free the floor")
+	}
+	if _, audible := f.AudibleTurn(); audible {
+		t.Fatal("a yielded floor is not audible")
+	}
+}
+
+// TestFloor_AudibleMarksOfAnotherTurnIgnored: a late first frame or playback
+// end of a turn that no longer holds the floor must not touch the holder.
+func TestFloor_AudibleMarksOfAnotherTurnIgnored(t *testing.T) {
+	f := orchestrator.NewFloor()
+	_, release, _ := f.Take(voiceevent.WithTurnID(context.Background(), "T2"), "butler")
+	defer release()
+
+	if f.MarkAudible("T1") {
+		t.Fatal("MarkAudible(T1) = true while T2 holds the floor")
+	}
+	if _, audible := f.AudibleTurn(); audible {
+		t.Fatal("a first frame of a superseded turn made the new holder audible")
+	}
+
+	f.MarkAudible("T2")
+	f.ClearAudible("T1")
+	if id, audible := f.AudibleTurn(); !audible || id != "T2" {
+		t.Fatalf("a playback end of a superseded turn cleared the holder: AudibleTurn = (%q, %v)", id, audible)
+	}
+}
+
+// TestFloor_NewHolderStartsNotAudible: a take resets "audible now" with the
+// rest of the holder's state.
+func TestFloor_NewHolderStartsNotAudible(t *testing.T) {
+	f := orchestrator.NewFloor()
+	_, release1, _ := f.Take(voiceevent.WithTurnID(context.Background(), "T1"), "butler")
+	defer release1()
+	f.MarkAudible("T1")
+
+	_, release2, _ := f.Take(voiceevent.WithTurnID(context.Background(), "T2"), "butler")
+	defer release2()
+	if _, audible := f.AudibleTurn(); audible {
+		t.Fatal("a fresh holder must not inherit the superseded turn's audible mark")
+	}
+}
