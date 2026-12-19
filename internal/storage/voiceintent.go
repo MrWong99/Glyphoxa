@@ -18,6 +18,27 @@ import (
 // row 'dead' — the Tenant restarts, the session is never handed to another
 // instance. These queries mirror the job.go idiom: SKIP-LOCKED claim, instance
 // fencing on every terminal/heartbeat write, ErrNotFound for a superseded caller.
+//
+// The table holds a second kind of row since migration 00071: the Planning
+// Call of a split deployment (ADR-0074 section 11, kind 'planning', its own
+// queries in planningintent.go). Such a row moves offered -> claimed -> done |
+// failed | dead and never backwards. It is never 'pending' and never 'live',
+// which a CHECK enforces for every writer: those are the two statuses by which
+// a Voice Session is claimed and run, in this binary and in every released
+// one, so no Voice Instance of any release can take a Planning Call for a
+// Voice Session. 'offered' holds nothing: it is outside the one-live index,
+// and this file reads it in two places only, so that a Voice Session start
+// and the Campaign guard do not overlook a call start in flight. 'claimed' is
+// the call's whole life on its Voice Instance and is the Tenant's voice
+// presence, in the same one-live index as a Voice Session Intent.
+//
+// So the queries here fall into two groups. Those that ask "who holds the
+// Tenant's presence" or act on whoever does (the read for a Tenant, the stop
+// flag, the heartbeat, the finish, both reapers, the reconcile, the any-live
+// read) see a claimed call as they see a claimed Voice Session Intent, on
+// purpose: an older binary issues the same statements and must reap or stop a
+// call the same way. Those that start or hand back a Voice Session (the
+// insert, the claim, the release) are for rows of kind 'session' alone.
 
 // ErrIntentActive is returned by CreateVoiceSessionIntent when the Tenant already
 // has a non-terminal (pending/claimed/live) intent — the one-live-per-tenant
@@ -47,13 +68,30 @@ func scanVoiceSessionIntent(row pgx.Row) (VoiceSessionIntent, error) {
 // (pending/claimed/live) intent trips the one-live-per-tenant partial UNIQUE
 // index (23505) and yields ErrIntentActive — the per-Tenant single-active
 // guard, now durable in the DB rather than the in-process Manager.
+//
+// While the Tenant has a Planning Call start in flight (an 'offered' row
+// younger than PlanningCallOfferTTL) nothing is written and the answer is
+// ErrPlanningOfferActive: first come, first served, as in all Mode. An offer
+// is outside the one-live index, so without this the session would always
+// take the presence from a call that asked first. The check is best effort.
+// Two statements that run at the same moment do not see each other, and an
+// older web tier does not look for offers at all; the index then decides, the
+// session wins and the call's claim is refused.
 func (s *Store) CreateVoiceSessionIntent(ctx context.Context, tenantID, campaignID uuid.UUID, voiceChannelID string) (VoiceSessionIntent, error) {
 	row := s.db.QueryRow(ctx,
 		`INSERT INTO voice_session_intents (tenant_id, campaign_id, voice_channel_id)
-		 VALUES ($1, $2, $3)
+		 SELECT $1::uuid, $2::uuid, $3::text
+		  WHERE NOT EXISTS (
+		        SELECT 1 FROM voice_session_intents o
+		         WHERE o.tenant_id = $1 AND o.status = 'offered'
+		           AND o.created_at > now() - make_interval(secs => $4)
+		  )
 		 RETURNING `+voiceIntentColumns,
-		tenantID, campaignID, voiceChannelID)
+		tenantID, campaignID, voiceChannelID, PlanningCallOfferTTL.Seconds())
 	v, err := scanVoiceSessionIntent(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return VoiceSessionIntent{}, ErrPlanningOfferActive
+	}
 	if err != nil {
 		if code, ok := pgErrCode(err); ok && code == "23505" {
 			return VoiceSessionIntent{}, ErrIntentActive
@@ -75,6 +113,11 @@ func (s *Store) CreateVoiceSessionIntent(ctx context.Context, tenantID, campaign
 // row whose worker crashed is NEVER re-claimed here (ADR-0006/0057 (e) — no
 // mid-session takeover); ReapDeadVoiceSessionIntents marks such a row 'dead'
 // instead, and the Tenant restarts.
+//
+// It claims rows of kind 'session' only. A Planning Call is never 'pending',
+// so the status alone keeps it out; the kind predicate is for a kind this
+// binary does not know yet, which it must leave alone and not run as a Voice
+// Session.
 func (s *Store) ClaimVoiceSessionIntent(ctx context.Context, instanceID string) (VoiceSessionIntent, error) {
 	ctx = withQueryFamily(ctx, famClaimVoiceIntent) // #605
 	row := s.db.QueryRow(ctx,
@@ -85,7 +128,7 @@ func (s *Store) ClaimVoiceSessionIntent(ctx context.Context, instanceID string) 
 		        heartbeat_at = now()
 		  WHERE id = (
 		        SELECT id FROM voice_session_intents
-		         WHERE status = 'pending'
+		         WHERE status = 'pending' AND kind = 'session'
 		         ORDER BY created_at, id
 		         FOR UPDATE SKIP LOCKED
 		         LIMIT 1
@@ -202,12 +245,15 @@ func (s *Store) FinishVoiceSessionIntent(ctx context.Context, id uuid.UUID, inst
 // claiming worker is shutting down before the session started, which is not a
 // failed start. Fenced by instance_id like every claim-side write, and refused
 // once stop_requested is set (the GM no longer wants it started). ErrNotFound
-// when no such claimed row is held by instanceID.
+// when no such claimed row is held by instanceID. Only a row of kind 'session'
+// is handed back: a Planning Call never returns to an earlier status, and its
+// CHECK would refuse 'pending' anyway.
 func (s *Store) ReleaseVoiceSessionIntent(ctx context.Context, id uuid.UUID, instanceID string) error {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE voice_session_intents
 		    SET status = 'pending', instance_id = '', claimed_at = NULL, heartbeat_at = NULL
-		  WHERE id = $1 AND instance_id = $2 AND status = 'claimed' AND NOT stop_requested`,
+		  WHERE id = $1 AND instance_id = $2 AND kind = 'session'
+		    AND status = 'claimed' AND NOT stop_requested`,
 		id, instanceID)
 	if err != nil {
 		return fmt.Errorf("storage: release voice session intent %s: %w", id, err)
@@ -327,12 +373,19 @@ func (s *Store) GetVoiceSessionIntent(ctx context.Context, id uuid.UUID) (VoiceS
 // (#491): the web tier drives no in-process session, so "is this Campaign live"
 // is a claim-plane read rather than a Manager scan. Correct across the worker
 // pool.
+//
+// A Planning Call counts from its start: the claimed row as any presence does,
+// and an offer for as long as it may still become a call
+// (PlanningCallOfferTTL), so a Campaign is not archived under a call that is
+// about to join.
 func (s *Store) IsCampaignLiveIntent(ctx context.Context, campaignID uuid.UUID) (bool, error) {
 	var one int
 	err := s.db.QueryRow(ctx,
 		`SELECT 1 FROM voice_session_intents
-		  WHERE campaign_id = $1 AND status IN ('pending', 'claimed', 'live')
-		  LIMIT 1`, campaignID).Scan(&one)
+		  WHERE campaign_id = $1
+		    AND (status IN ('pending', 'claimed', 'live')
+		         OR (status = 'offered' AND created_at > now() - make_interval(secs => $2)))
+		  LIMIT 1`, campaignID, PlanningCallOfferTTL.Seconds()).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -363,7 +416,8 @@ func (s *Store) AnyLiveVoiceSessionIntent(ctx context.Context) (bool, error) {
 // (pending/claimed/live) intent, or ErrNotFound when the Tenant has none — the
 // per-Tenant read backing IntentControl.Active (the split-mode sibling of
 // Manager.Active). The one-live-per-tenant index guarantees at most one row
-// matches.
+// matches. The row is whatever holds the Tenant's voice presence, a claimed
+// Planning Call included: the caller reads Kind when it needs a Voice Session.
 func (s *Store) GetLiveVoiceSessionIntentForTenant(ctx context.Context, tenantID uuid.UUID) (VoiceSessionIntent, error) {
 	row := s.db.QueryRow(ctx,
 		`SELECT `+voiceIntentColumns+`
