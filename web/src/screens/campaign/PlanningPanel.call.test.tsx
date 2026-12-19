@@ -48,10 +48,33 @@ const startButton = () => screen.findByRole("button", { name: "Talk to the Butle
 const endButton = () => screen.findByRole("button", { name: "End call" });
 const composer = () => screen.getByRole("textbox", { name: "Message to the Butler" }) as HTMLTextAreaElement;
 const sendButton = () => screen.getByRole("button", { name: "Send" });
+// The sentence that says a call is live, in the bar's status region. It is in
+// the page for as long as the call is live; while the Butler is thinking or
+// answering it is there for a screen reader only.
+const liveSentence = () => screen.getByText("In a call in The Tavern");
 
 // A refusal as the server marks it: the reason rides the error's metadata.
 function refusal(code: Code, reason: string, text: string) {
   return new ConnectError(text, code, new Headers({ "Glyphoxa-Error-Reason": reason }));
+}
+
+// For a test that counts reads against the clock: under vi.useFakeTimers()
+// without shouldAdvanceTime, time passes only when the test moves it. This
+// lets what is due about now happen (a read's answer, its render) until
+// `check` holds. A round moves the clock by one millisecond, because a
+// zero-delay timer set from inside a timer is due one millisecond later; the
+// whole wait is SETTLE_MS at most, however long the machine takes over it.
+const SETTLE_MS = 50;
+async function settled(check: () => void) {
+  for (let ms = 0; ms < SETTLE_MS; ms++) {
+    try {
+      check();
+      return;
+    } catch {
+      await act(() => vi.advanceTimersByTimeAsync(1));
+    }
+  }
+  check();
 }
 
 afterEach(() => {
@@ -288,9 +311,13 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
   it("says the Butler is thinking while the server reports it", async () => {
     renderPanel(table(planningCall({ voiceChannelId: TAVERN.id, activity: PlanningCallActivity.THINKING })));
     const label = await screen.findByText("The Butler is thinking…");
-    expect(screen.queryByText("In a call in The Tavern")).not.toBeInTheDocument();
+    // The label takes the sentence's place on screen; the sentence stays for
+    // a screen reader, in the status region it has been in all along.
+    expect(liveSentence()).toHaveClass("gx-visually-hidden");
+    expect(label).not.toHaveClass("gx-visually-hidden");
     // It flips with every exchange: a screen reader is not made to read it.
     expect(label).not.toHaveAttribute("role");
+    expect(label.closest('[role="status"], [aria-live]')).toBeNull();
   });
 
   // The Butler is audible in Discord: a screen reader announcing the line
@@ -298,7 +325,7 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
   it("says the Butler is answering, without announcing it", async () => {
     renderPanel(table(planningCall({ voiceChannelId: TAVERN.id, activity: PlanningCallActivity.ANSWERING })));
     const label = await screen.findByText("The Butler is answering…");
-    expect(screen.queryByText("In a call in The Tavern")).not.toBeInTheDocument();
+    expect(liveSentence()).toHaveClass("gx-visually-hidden");
     expect(screen.queryByText("The Butler is thinking…")).not.toBeInTheDocument();
     expect(label).not.toHaveAttribute("role");
     expect(label.closest('[role="status"], [aria-live]')).toBeNull();
@@ -310,7 +337,9 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
     ["an activity it does not know", 99 as PlanningCallActivity],
   ])("shows neither label for %s", async (_name, activity) => {
     renderPanel(table(planningCall({ voiceChannelId: TAVERN.id, activity })));
-    expect(await screen.findByText("In a call in The Tavern")).toHaveAttribute("role", "status");
+    const status = await screen.findByText("In a call in The Tavern");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).not.toHaveClass("gx-visually-hidden");
     expect(screen.queryByText("The Butler is thinking…")).not.toBeInTheDocument();
     expect(screen.queryByText("The Butler is answering…")).not.toBeInTheDocument();
   });
@@ -334,6 +363,45 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
     expect(screen.queryByText("The Butler is thinking…")).not.toBeInTheDocument();
   });
 
+  // A screen reader announces a change inside a status region that is already
+  // there; one that arrives together with its text is left to the browser.
+  // The Butler's greeting makes a call live and answering in one status read,
+  // and every exchange after it flips the label twice.
+  it("keeps one status region whose text changes with the call's state only", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const waiting = planningCall({ state: PlanningCallState.WAITING, voiceChannelId: TAVERN.id });
+    const chat = table(waiting);
+    renderPanel(chat);
+    const status = await screen.findByText("Waiting for you in The Tavern");
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).not.toHaveClass("gx-visually-hidden");
+    const said: string[] = [];
+    const listener = new MutationObserver(() => said.push(status.textContent ?? ""));
+    listener.observe(status, { childList: true, characterData: true, subtree: true });
+
+    const live = { ...waiting, state: PlanningCallState.LIVE };
+    chat.setCall(planningCall({ ...live, activity: PlanningCallActivity.ANSWERING }));
+    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 50));
+    const label = await screen.findByText("The Butler is answering…");
+    // The live sentence is in the region that was there before the call went live.
+    expect(liveSentence()).toBe(status);
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).toHaveClass("gx-visually-hidden");
+    expect(label.closest('[role="status"], [aria-live]')).toBeNull();
+
+    chat.setCall(planningCall({ ...live, activity: PlanningCallActivity.IDLE }));
+    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 50));
+    await waitFor(() => expect(screen.queryByText("The Butler is answering…")).not.toBeInTheDocument());
+    expect(liveSentence()).toBe(status);
+    expect(status).toHaveAttribute("role", "status");
+    expect(status).not.toHaveClass("gx-visually-hidden");
+
+    // One thing was said in the region: the call went live. The exchange that
+    // ended changed nothing in it.
+    listener.disconnect();
+    expect(said).toEqual(["In a call in The Tavern"]);
+  });
+
   it("follows the activity from one status read to the next", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const running = planningCall({ voiceChannelId: TAVERN.id });
@@ -351,7 +419,8 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
 
     chat.setCall(running);
     await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 50));
-    expect(await screen.findByText("In a call in The Tavern")).toBeInTheDocument();
+    await waitFor(() => expect(liveSentence()).not.toHaveClass("gx-visually-hidden"));
+    expect(screen.queryByText("The Butler is answering…")).not.toBeInTheDocument();
   });
 
   // A failed read keeps the last answer so the bar does not flicker away. What
@@ -364,7 +433,7 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
 
     chat.failCallReads(new ConnectError("server restarting", Code.Unavailable));
     await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 50));
-    expect(await screen.findByText("In a call in The Tavern")).toBeInTheDocument();
+    await waitFor(() => expect(liveSentence()).not.toHaveClass("gx-visually-hidden"));
     expect(screen.queryByText("The Butler is thinking…")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "End call" })).toBeInTheDocument();
 
@@ -384,7 +453,7 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
 
     const answerAgain = chat.holdCallReads();
     await act(() => vi.advanceTimersByTimeAsync(ACTIVITY_FRESH_MS + 500));
-    expect(await screen.findByText("In a call in The Tavern")).toBeInTheDocument();
+    await waitFor(() => expect(liveSentence()).not.toHaveClass("gx-visually-hidden"));
     expect(screen.queryByText("The Butler is answering…")).not.toBeInTheDocument();
 
     answerAgain();
@@ -459,35 +528,48 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
   // The answer's row is stored by the time the Butler has finished speaking:
   // the end of an exchange reads it without waiting for the next tick.
   it("re-reads the conversation at once when the Butler is done answering", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     const running = planningCall({ voiceChannelId: TAVERN.id, activity: PlanningCallActivity.ANSWERING });
     const chat = table(running);
     renderPanel(chat);
-    await screen.findByText("The Butler is answering…");
-    await screen.findByText("They learned the keeper is a smuggler.");
+    await settled(() => {
+      expect(screen.getByText("The Butler is answering…")).toBeInTheDocument();
+      expect(screen.getByText("They learned the keeper is a smuggler.")).toBeInTheDocument();
+    });
     const readsBefore = chat.calls.get;
 
     chat.speak("t-recent", "assistant", "The harbour master and two of his clerks.");
     chat.setCall(planningCall({ ...running, activity: PlanningCallActivity.IDLE }));
-    // One status read later, and before the conversation's own tick is due.
-    expect(RUNNING_CALL_REFETCH_MS + 100).toBeLessThan(CALL_THREAD_REFETCH_MS);
-    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 100));
+    // The clock goes as far as the next status read and stops short of the
+    // conversation's own tick, so a read of the conversation in that time is
+    // the status's doing.
+    expect(RUNNING_CALL_REFETCH_MS + 2 * SETTLE_MS).toBeLessThan(CALL_THREAD_REFETCH_MS);
+    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS));
+    await settled(() =>
+      expect(screen.getByText("The harbour master and two of his clerks.")).toBeInTheDocument(),
+    );
     expect(chat.calls.get).toBe(readsBefore + 1);
-    expect(await screen.findByText("The harbour master and two of his clerks.")).toBeInTheDocument();
   });
 
   it("does not re-read the conversation when 'thinking' turns into 'answering'", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     const running = planningCall({ voiceChannelId: TAVERN.id, activity: PlanningCallActivity.THINKING });
     const chat = table(running);
     renderPanel(chat);
-    await screen.findByText("The Butler is thinking…");
-    await screen.findByText("They learned the keeper is a smuggler.");
+    await settled(() => {
+      expect(screen.getByText("The Butler is thinking…")).toBeInTheDocument();
+      expect(screen.getByText("They learned the keeper is a smuggler.")).toBeInTheDocument();
+    });
     const readsBefore = chat.calls.get;
 
     chat.setCall(planningCall({ ...running, activity: PlanningCallActivity.ANSWERING }));
-    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 100));
-    expect(screen.getByText("The Butler is answering…")).toBeInTheDocument();
+    // The same stretch of time: one status read, and not yet the
+    // conversation's own tick.
+    expect(RUNNING_CALL_REFETCH_MS + 2 * SETTLE_MS).toBeLessThan(CALL_THREAD_REFETCH_MS);
+    await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS));
+    await settled(() => expect(screen.getByText("The Butler is answering…")).toBeInTheDocument());
+    // A read the new label had set off would have gone out by now.
+    await act(() => vi.advanceTimersByTimeAsync(SETTLE_MS));
     expect(chat.calls.get).toBe(readsBefore);
   });
 
@@ -498,7 +580,7 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
     const chat = table(planningCall({ voiceChannelId: TAVERN.id, openToAll: true }));
     renderPanel(chat);
     await screen.findByText("In a call in The Tavern");
-    expect(screen.queryByText("Open call")).not.toBeInTheDocument();
+    expect(screen.queryByText("From an open call")).not.toBeInTheDocument();
     expect(screen.queryByText(/holds speech from a voice call that was open to everyone/)).not.toBeInTheDocument();
 
     chat.threads.find((th) => th.id === "t-recent")!.openCallSpeech = true;
@@ -506,7 +588,7 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
     await act(() => vi.advanceTimersByTimeAsync(CALL_THREAD_REFETCH_MS + 50));
     expect(await screen.findByText(/holds speech from a voice call that was open to everyone/)).toBeInTheDocument();
     // The new row re-reads the rail, which carries the mark too.
-    expect(await screen.findByText("Open call")).toBeInTheDocument();
+    expect(await screen.findByText("From an open call")).toBeInTheDocument();
   });
 
   it("does not poll the conversation when no call runs on it", async () => {

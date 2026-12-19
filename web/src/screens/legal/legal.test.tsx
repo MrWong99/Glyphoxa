@@ -138,7 +138,8 @@ describe("legal routes", () => {
       // everyone wrote to holds other people's speech and travels only with
       // the session history.
       "Teil des Kampagnenexports",
-      "Eine Unterhaltung, in die ein für alle freigegebener Anruf geschrieben hat, wird dagegen nur zusammen mit dem Session-Verlauf exportiert.",
+      "auch dann, wenn sie den Session-Verlauf mit den Transkripten nicht mitexportiert.",
+      "Enthält eine Unterhaltung jedoch Äußerungen aus einem für alle freigegebenen Anruf, wird sie nur zusammen mit dem Session-Verlauf exportiert.",
     ]) {
       expect(text, `section 3a must say: ${claim}`).toContain(claim);
     }

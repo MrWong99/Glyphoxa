@@ -175,9 +175,13 @@ describe("PlanningPanel threads", () => {
     );
     const rail = screen.getByRole("complementary", { name: "Planning conversations" });
     const marked = await within(rail).findByRole("button", { name: /^Act two loose ends/ });
-    expect(within(marked).getByText("Open call")).toHaveClass("gx-badge");
+    // The badge names what the conversation holds, not a call that is open
+    // now; the full sentence is its tooltip.
+    const badge = within(marked).getByText("From an open call");
+    expect(badge).toHaveClass("gx-badge");
+    expect(badge).toHaveAttribute("title", OPEN_CALL_NOTE);
     // Only that one.
-    expect(within(rail).getAllByText("Open call")).toHaveLength(1);
+    expect(within(rail).getAllByText("From an open call")).toHaveLength(1);
 
     // The conversation that is open is not marked: no line.
     expect(await screen.findByText(/the keeper is a smuggler/)).toBeInTheDocument();
@@ -198,7 +202,7 @@ describe("PlanningPanel threads", () => {
     try {
       renderPanel(mockChat({ threads: [markedOlder()] }));
       const rail = screen.getByRole("complementary");
-      expect(await within(rail).findByText("Offener Anruf")).toBeInTheDocument();
+      expect(await within(rail).findByText("Aus offenem Anruf")).toBeInTheDocument();
       expect(
         await screen.findByText(
           "Diese Unterhaltung enthält Gesprochenes aus einem Sprachanruf, der für alle offen war. Sie wird nur zusammen mit dem Session-Verlauf exportiert.",

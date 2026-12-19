@@ -137,22 +137,23 @@ function CallBar({ campaignId, threadId, planning, busy, pausedHintId, ensureThr
     );
   } else if (call && running) {
     const channel = channels.find((c) => c.id === call.voiceChannelId)?.name || t("chat.callChannelFallback");
+    const label = activityLabel(activity, t);
     bar = (
       <div className="gx-planning__call">
         <div className="gx-planning__call-main">
           <Badge variant="live" dot pulse={call.state === PlanningCallState.LIVE}>
             {t("chat.callBadge")}
           </Badge>
-          {/* The connecting, waiting and live transitions are announced. The
-              "thinking" and "answering" lines flip with every exchange, and a
-              screen reader speaking them would talk over the Butler's answer
-              in Discord. */}
-          <span
-            className="gx-planning__call-state"
-            role={activity === PlanningCallActivity.IDLE ? "status" : undefined}
-          >
-            {callStateText(call, activity, channel, t)}
+          {/* The connecting, waiting and live transitions are announced: their
+              sentence sits in a status region that is there for as long as the
+              call runs and changes with nothing else. The "thinking" and
+              "answering" labels flip with every exchange, and a screen reader
+              speaking them would talk over the Butler's answer in Discord, so
+              they sit next to the region and only take its place on screen. */}
+          <span className={label === null ? "gx-planning__call-state" : "gx-visually-hidden"} role="status">
+            {callStateText(call, channel, t)}
           </span>
+          {label !== null && <span className="gx-planning__call-state">{label}</span>}
           <Button
             ref={stopRef}
             variant="secondary"
@@ -246,21 +247,28 @@ function endedHere(call: PlanningCall, campaignId: string, threadId: string | nu
   return !call.endedAt || Date.now() - Number(timestampMs(call.endedAt)) < ENDED_CALL_SHOWN_MS;
 }
 
-// callStateText is the one sentence that says what a running call is doing.
-// `activity` is usePlanningCall's: it is idle unless the call is live.
-function callStateText(call: PlanningCall, activity: PlanningCallActivity, channel: string, t: TFunc): string {
+// callStateText is the one sentence that says which state a running call is
+// in, and where. It follows the call's state and the channel and nothing else:
+// it is what the bar's status region reads out.
+function callStateText(call: PlanningCall, channel: string, t: TFunc): string {
   switch (call.state) {
     case PlanningCallState.CONNECTING:
       return t("chat.callConnecting", { channel });
     case PlanningCallState.WAITING:
       return t(call.openToAll ? "chat.callWaitingAnyone" : "chat.callWaitingGm", { channel });
     default:
-      // Thinking is silence in the channel until the first sentence of the
-      // answer; answering is the Butler talking there.
-      if (activity === PlanningCallActivity.THINKING) return t("chat.callThinking");
-      if (activity === PlanningCallActivity.ANSWERING) return t("chat.callAnswering");
       return t("chat.callLive", { channel });
   }
+}
+
+// activityLabel is what the Butler is doing in a live call right now, or null
+// when it is doing nothing. Thinking is silence in the channel until the first
+// sentence of the answer; answering is the Butler talking there. `activity` is
+// usePlanningCall's: it is idle unless the call is live.
+function activityLabel(activity: PlanningCallActivity, t: TFunc): string | null {
+  if (activity === PlanningCallActivity.THINKING) return t("chat.callThinking");
+  if (activity === PlanningCallActivity.ANSWERING) return t("chat.callAnswering");
+  return null;
 }
 
 // StartCallDialog asks the two things a call needs: the voice channel to join

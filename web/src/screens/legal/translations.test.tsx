@@ -91,7 +91,8 @@ describe("English legal documents", () => {
     for (const claim of [
       "By default only the GM is allowed to talk.",
       "Planning chat conversations are part of the campaign export",
-      "A conversation that a call opened to everyone wrote to, however, is exported only together with the session history.",
+      "even if the GM does not include the session history with the transcripts in it.",
+      "However, if a conversation contains what was said in a call opened to everyone, it is exported only together with the session history.",
     ]) {
       expect(text, `section 3a must say: ${claim}`).toContain(claim);
     }
