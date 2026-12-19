@@ -36,7 +36,14 @@ type noScenesKey struct{}
 // WithoutScenes marks ctx so the exchange it starts runs without the Scene
 // tools. The RPC layer sets it for every Campaign Guest: Scenes are GM-only
 // (the guest gate), and prepare_scene writes directly, not through a review
-// queue the way propose_knowledge does.
+// queue the way propose_knowledge does. A Planning Call that is open to
+// everyone sets it for an exchange in which not every voice was the Game
+// Master's (ADR-0074); that exchange's prompt says so
+// ([voiceScenesWithheldLine]).
+//
+// The mark belongs to one exchange. The engine reads it from the ctx of each
+// exchange and keeps nothing between two, so the Scene tools can come and go
+// within one thread and one call.
 func WithoutScenes(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noScenesKey{}, true)
 }

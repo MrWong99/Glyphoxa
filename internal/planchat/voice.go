@@ -30,7 +30,10 @@ import (
 //
 //   - the model is resolved through SelectPlanningVoice instead of SelectChat
 //     (and the priced-only rule of the Platform Key covers that choice too);
-//   - the system prompt is the unchanged chat prefix plus [voiceInstructions];
+//   - the system prompt is the unchanged chat prefix plus [voiceInstructions],
+//     which say so when the exchange runs without the Scene tools;
+//   - an exchange of a call that is open to everyone marks the thread as
+//     holding other people's speech before it stores the user turn;
 //   - LLM usage is also handed to usage, the call's spend meter;
 //   - a round cut before its usage arrived is metered by an estimate;
 //   - the usage log line names the surface.
@@ -42,6 +45,8 @@ type exchangeMode struct {
 	// greeted reports whether the caller has heard the Butler's opening. nil
 	// reads as true.
 	greeted func() bool
+	// open says the call hears everyone in the channel ([VoiceOptions.OpenToAll]).
+	open bool
 }
 
 // surface names the mode in the usage log line.
@@ -53,12 +58,14 @@ func (m exchangeMode) surface() string {
 }
 
 // systemPrompt is the exchange's system message: the stable prefix, followed
-// on a Planning Call by the voice instructions.
-func (m exchangeMode) systemPrompt(butler storage.Agent) string {
+// on a Planning Call by the voice instructions. scenesWithheld is the
+// [ScenesWithheld] mark of this exchange's ctx, read anew for every exchange:
+// the typed chat's prompt ignores it, a Planning Call's says so.
+func (m exchangeMode) systemPrompt(butler storage.Agent, scenesWithheld bool) string {
 	if !m.voice {
 		return stablePrefix(butler)
 	}
-	return voicePrefix(butler, m.greeted == nil || m.greeted())
+	return voicePrefix(butler, m.greeted == nil || m.greeted(), scenesWithheld)
 }
 
 // VoiceOptions is what a Planning Call hands each of its exchanges.
@@ -75,8 +82,8 @@ type VoiceOptions struct {
 	// OpenToAll says the call this exchange belongs to hears everyone in the
 	// channel, not only the Game Master. The engine then marks the thread as
 	// holding other people's speech before it stores the user turn (ADR-0074,
-	// section 6). It says nothing about the Scene tools: those are withheld
-	// per exchange through [WithoutScenes].
+	// section 6), and fails the exchange when it cannot. It says nothing about
+	// the Scene tools: those are withheld per exchange through [WithoutScenes].
 	OpenToAll bool
 }
 
@@ -94,6 +101,7 @@ func (e *Engine) VoiceExchange(ctx context.Context, tenantID uuid.UUID, campaign
 		voice:   true,
 		usage:   liveSink(opts.Usage),
 		greeted: opts.Greeted,
+		open:    opts.OpenToAll,
 	})
 }
 

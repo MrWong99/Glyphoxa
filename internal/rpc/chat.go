@@ -486,14 +486,16 @@ func (s *ChatServer) chatExchangeErr(threadID uuid.UUID, err error) *connect.Err
 // failure no rule above could name.
 const reasonUnclassified = "unclassified"
 
-// toProtoPlanningThread maps a storage thread onto the wire.
+// toProtoPlanningThread maps a storage thread onto the wire, its open-call
+// mark included (ADR-0074).
 func toProtoPlanningThread(t storage.PlanningThread) *managementv1.PlanningThread {
 	return &managementv1.PlanningThread{
-		Id:         t.ID.String(),
-		CampaignId: t.CampaignID.String(),
-		Title:      t.Title,
-		CreatedAt:  timestamppb.New(t.CreatedAt),
-		UpdatedAt:  timestamppb.New(t.UpdatedAt),
+		Id:             t.ID.String(),
+		CampaignId:     t.CampaignID.String(),
+		Title:          t.Title,
+		CreatedAt:      timestamppb.New(t.CreatedAt),
+		UpdatedAt:      timestamppb.New(t.UpdatedAt),
+		OpenCallSpeech: t.OpenCallSpeech,
 	}
 }
 

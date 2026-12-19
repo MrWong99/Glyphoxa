@@ -47,9 +47,11 @@ type Campaign struct {
 	// Boards are the GM's session shortlists (#543). They reference Node ref keys.
 	Boards []Board `json:"boards,omitempty"`
 	// PlanningThreads are the Butler planning chat's conversations (#592,
-	// ADR-0062). They export UNCONDITIONALLY, like Boards: a thread is the GM's
-	// prep content — prose only, no tool-call intermediates — not a transcript of
-	// play, so it does not ride the History flag.
+	// ADR-0062). A thread is the GM's prep content — prose only, no tool-call
+	// intermediates — not a transcript of play, so it exports like Boards and
+	// does not ride the History flag. The exception is a thread that carries the
+	// open-call mark (ADR-0074, v6): it holds other people's speech and is
+	// exported only together with the History.
 	PlanningThreads []PlanningThread `json:"planning_threads,omitempty"`
 	// Scenes are the GM's prepared places with their line-ups (ADR-0072, v5).
 	// Unconditional, like Boards: prep content, not a record of play.
@@ -159,9 +161,14 @@ type Board struct {
 // nested (#592, ADR-0062): a Message has no meaning apart from its thread — the
 // Map.Pins rationale — so nesting keeps a hand-written bundle from producing an
 // orphan. There is no ref key: nothing cross-references a thread.
+//
+// OpenCallSpeech (v6) is the thread's open-call mark (ADR-0074): a Planning
+// Call open to everyone in the channel wrote to it. The import restores the
+// mark, so the destination gates the thread's export the same way.
 type PlanningThread struct {
-	Title    string            `json:"title,omitempty"`
-	Messages []PlanningMessage `json:"messages,omitempty"`
+	Title          string            `json:"title,omitempty"`
+	OpenCallSpeech bool              `json:"open_call_speech,omitempty"`
+	Messages       []PlanningMessage `json:"messages,omitempty"`
 }
 
 // PlanningMessage is one prose turn of a PlanningThread: role ('user' or

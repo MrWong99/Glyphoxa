@@ -44,6 +44,13 @@ type fakeStore struct {
 	// replyErr fails assistant-row writes only (the user turn still lands).
 	replyErr error
 	nextSeq  int64
+
+	// The open-call mark (ADR-0074): markErr fails the write, marks counts the
+	// writes that landed, and writes lists every thread write in order
+	// ("mark", "user", "assistant").
+	markErr error
+	marks   int
+	writes  []string
 }
 
 func newFakeStore(campaignID uuid.UUID) *fakeStore {
@@ -134,7 +141,21 @@ func (f *fakeStore) AppendPlanningMessage(ctx context.Context, campaignID, threa
 		Seq: f.nextSeq, Role: role, Content: content,
 	}
 	f.messages = append(f.messages, m)
+	f.writes = append(f.writes, role)
 	return m, nil
+}
+
+func (f *fakeStore) MarkPlanningThreadOpenCall(_ context.Context, campaignID, id uuid.UUID) error {
+	if f.markErr != nil {
+		return f.markErr
+	}
+	if id != f.thread.ID || campaignID != f.thread.CampaignID {
+		return storage.ErrNotFound
+	}
+	f.thread.OpenCallSpeech = true
+	f.marks++
+	f.writes = append(f.writes, "mark")
+	return nil
 }
 
 func (f *fakeStore) RenamePlanningThread(_ context.Context, _, _ uuid.UUID, title string) (storage.PlanningThread, error) {

@@ -195,3 +195,103 @@ func TestPlanningThreadsCampaignCascade(t *testing.T) {
 		t.Errorf("campaign delete left %d threads / %d messages", threads, messages)
 	}
 }
+
+// TestMarkPlanningThreadOpenCall pins the open-call mark of a Planning Thread
+// (ADR-0074): a thread starts unmarked, the mark is one idempotent write that
+// never moves the thread in the list (it does not touch updated_at), every
+// read of a thread returns it, and a thread outside the campaign is
+// ErrNotFound like its neighbours.
+func TestMarkPlanningThreadOpenCall(t *testing.T) {
+	w := newGuestWorld(t)
+	ctx := context.Background()
+	st, campaignID := w.st, w.alpha
+
+	plain, err := st.CreatePlanningThread(ctx, campaignID, "typed prep")
+	if err != nil || plain.OpenCallSpeech {
+		t.Fatalf("CreatePlanningThread = %+v, %v; want a new thread unmarked", plain, err)
+	}
+	spoken, err := st.CreatePlanningThreadBy(ctx, campaignID, "table talk", w.host.ID)
+	if err != nil || spoken.OpenCallSpeech {
+		t.Fatalf("CreatePlanningThreadBy = %+v, %v; want a new thread unmarked", spoken, err)
+	}
+
+	if err := st.MarkPlanningThreadOpenCall(ctx, campaignID, spoken.ID); err != nil {
+		t.Fatalf("MarkPlanningThreadOpenCall: %v", err)
+	}
+	marked, err := st.GetPlanningThread(ctx, campaignID, spoken.ID)
+	if err != nil || !marked.OpenCallSpeech {
+		t.Fatalf("GetPlanningThread after the mark = %+v, %v; want marked", marked, err)
+	}
+	if !marked.UpdatedAt.Equal(spoken.UpdatedAt) {
+		t.Errorf("the mark moved updated_at from %v to %v; it must not reorder the thread list", spoken.UpdatedAt, marked.UpdatedAt)
+	}
+
+	// Idempotent: a second mark is a no-op, not an error and not a new write.
+	xminOf := func() string {
+		t.Helper()
+		var xmin string
+		if err := w.pool.QueryRow(ctx, `SELECT xmin::text FROM planning_thread WHERE id = $1`, spoken.ID).Scan(&xmin); err != nil {
+			t.Fatalf("read xmin: %v", err)
+		}
+		return xmin
+	}
+	rowVersion := xminOf()
+	if err := st.MarkPlanningThreadOpenCall(ctx, campaignID, spoken.ID); err != nil {
+		t.Fatalf("second MarkPlanningThreadOpenCall: %v", err)
+	}
+	if got := xminOf(); got != rowVersion {
+		t.Errorf("marking a marked thread rewrote the row (xmin %s -> %s), want a no-op", rowVersion, got)
+	}
+
+	// Every read of a thread carries the mark.
+	if got, err := st.GetPlanningThreadBy(ctx, campaignID, spoken.ID, w.host.ID); err != nil || !got.OpenCallSpeech {
+		t.Errorf("GetPlanningThreadBy = %+v, %v; want marked", got, err)
+	}
+	byID := func(list []storage.PlanningThread) map[uuid.UUID]bool {
+		out := map[uuid.UUID]bool{}
+		for _, th := range list {
+			out[th.ID] = th.OpenCallSpeech
+		}
+		return out
+	}
+	all, err := st.ListPlanningThreads(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("ListPlanningThreads: %v", err)
+	}
+	if got := byID(all); len(got) != 2 || !got[spoken.ID] || got[plain.ID] {
+		t.Errorf("ListPlanningThreads marks = %v, want only the spoken thread marked", got)
+	}
+	own, err := st.ListPlanningThreadsBy(ctx, campaignID, w.host.ID)
+	if err != nil {
+		t.Fatalf("ListPlanningThreadsBy: %v", err)
+	}
+	if got := byID(own); len(got) != 1 || !got[spoken.ID] {
+		t.Errorf("ListPlanningThreadsBy marks = %v, want the spoken thread marked", got)
+	}
+	// A rename keeps it: the mark is permanent until the thread is deleted.
+	if got, err := st.RenamePlanningThread(ctx, campaignID, spoken.ID, "renamed"); err != nil || !got.OpenCallSpeech {
+		t.Errorf("RenamePlanningThread = %+v, %v; want still marked", got, err)
+	}
+	if got, err := st.RenamePlanningThreadBy(ctx, campaignID, spoken.ID, w.host.ID, "renamed again"); err != nil || !got.OpenCallSpeech {
+		t.Errorf("RenamePlanningThreadBy = %+v, %v; want still marked", got, err)
+	}
+	// An exchange after the mark keeps it too.
+	if _, err := st.AppendPlanningMessage(ctx, campaignID, spoken.ID, storage.PlanningRoleUser, "typed later"); err != nil {
+		t.Fatalf("AppendPlanningMessage: %v", err)
+	}
+	if got, err := st.GetPlanningThread(ctx, campaignID, spoken.ID); err != nil || !got.OpenCallSpeech {
+		t.Errorf("thread after a later message = %+v, %v; want still marked", got, err)
+	}
+
+	// Campaign scope: another campaign's id, or an unknown thread, is
+	// ErrNotFound and marks nothing.
+	if err := st.MarkPlanningThreadOpenCall(ctx, w.beta, plain.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("cross-campaign mark = %v, want ErrNotFound", err)
+	}
+	if err := st.MarkPlanningThreadOpenCall(ctx, campaignID, uuid.New()); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("mark of an unknown thread = %v, want ErrNotFound", err)
+	}
+	if got, err := st.GetPlanningThread(ctx, campaignID, plain.ID); err != nil || got.OpenCallSpeech {
+		t.Errorf("the typed thread after the refused marks = %+v, %v; want unmarked", got, err)
+	}
+}

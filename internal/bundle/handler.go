@@ -57,7 +57,8 @@ func (h *Handler) importRunner() TxRunner {
 // ServeExport streams a campaign bundle download: GET
 // /api/v1/campaigns/{id}/export. The {id} path value must parse as a UUID (400
 // otherwise); an unknown campaign is 404. ?include_history=true nests the
-// transcript payload (ADR-0053 §1, default off) and ?include_images=true embeds
+// transcript payload (ADR-0053 §1, default off) and lets the planning threads
+// with the open-call mark travel (ADR-0074), and ?include_images=true embeds
 // map image bytes (#547, default off — the blob cap is 32 MiB per image). Archived campaigns are
 // exportable — a backup must still capture a campaign after it is archived.
 //
