@@ -937,8 +937,30 @@ describe("Campaigns: Duplicate", () => {
     expect(question).toHaveTextContent("Creates “Beta Tale (copy)”");
     expect(question).toHaveTextContent("maps (with their images)");
     expect(question).toHaveTextContent("The session history is not copied.");
+    // A copy is made without the session history, and a planning chat an open
+    // call wrote to travels only with it (ADR-0074): the copy lacks that chat.
+    expect(question).toHaveTextContent(
+      "Planning chats that hold speech from a voice call open to everyone are not copied either.",
+    );
     fireEvent.click(within(question).getByRole("button", { name: "Duplicate" }));
   }
+
+  it("says in German, too, what a copy leaves out", async () => {
+    localStorage.setItem("gx-lang", "de");
+    try {
+      renderScreen({ campaigns: TWO, activeId: "a" });
+      const trigger = await screen.findByRole("button", { name: "Aktionen für Beta Tale" });
+      act(() => trigger.focus());
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      choose("Duplizieren…");
+      const question = await screen.findByRole("alertdialog", { name: "„Beta Tale“ duplizieren?" });
+      expect(question).toHaveTextContent(
+        "Der Session-Verlauf wird nicht kopiert. Planungs-Chats mit Gesprochenem aus einem für alle offenen Sprachanruf werden ebenfalls nicht kopiert.",
+      );
+    } finally {
+      localStorage.removeItem("gx-lang");
+    }
+  });
 
   it("copies the campaign as “<name> (copy)” with its system and language, and offers to open it", async () => {
     const h = renderScreen({

@@ -121,8 +121,10 @@ export const en = {
   // ── Duplicate ────────────────────────────────────────────────────────────
   "campaigns.duplicate": "Duplicate",
   "campaigns.duplicateTitle": "Duplicate “{name}”?",
+  // A copy is a bundle exported without the session history: what that leaves
+  // out (campaigns.exportHistoryOpenCallHint) is left out of the copy too.
   "campaigns.duplicateDesc":
-    "Creates “{copy}” with the same NPCs, world wiki, maps (with their images), players and planning chats. The session history is not copied.",
+    "Creates “{copy}” with the same NPCs, world wiki, maps (with their images), players and planning chats. The session history is not copied. Planning chats that hold speech from a voice call open to everyone are not copied either.",
   "campaigns.copyName": "{name} (copy)",
   "campaigns.duplicating": "Duplicating {name}…",
   "campaigns.duplicated": "Duplicated as {name}",
@@ -249,7 +251,7 @@ export const de: Record<keyof typeof en, string> = {
   "campaigns.duplicate": "Duplizieren",
   "campaigns.duplicateTitle": "„{name}“ duplizieren?",
   "campaigns.duplicateDesc":
-    "Erstellt „{copy}“ mit denselben NPCs, demselben Welt-Wiki, den Karten (samt Bildern), Spielern und Planungs-Chats. Der Session-Verlauf wird nicht kopiert.",
+    "Erstellt „{copy}“ mit denselben NPCs, demselben Welt-Wiki, den Karten (samt Bildern), Spielern und Planungs-Chats. Der Session-Verlauf wird nicht kopiert. Planungs-Chats mit Gesprochenem aus einem für alle offenen Sprachanruf werden ebenfalls nicht kopiert.",
   "campaigns.copyName": "{name} (Kopie)",
   "campaigns.duplicating": "{name} wird dupliziert…",
   "campaigns.duplicated": "Dupliziert als {name}",
