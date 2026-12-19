@@ -30,6 +30,8 @@ type fakePlanningStore struct {
 	writes []string
 
 	createErr, getErr, statusErr, liveErr error
+	// getErrOnce fails the next GetVoiceSessionIntent only.
+	getErrOnce error
 	// expireLastError is the last_error the last ExpirePlanningCallOffers was
 	// given.
 	expireLastError string
@@ -243,6 +245,10 @@ func (f *fakePlanningStore) GetVoiceSessionIntent(_ context.Context, id uuid.UUI
 	defer f.mu.Unlock()
 	if f.getErr != nil {
 		return storage.VoiceSessionIntent{}, f.getErr
+	}
+	if err := f.getErrOnce; err != nil {
+		f.getErrOnce = nil
+		return storage.VoiceSessionIntent{}, err
 	}
 	f.gets++
 	if r, ok := f.rows[id]; ok && f.onGet != nil {
@@ -707,7 +713,10 @@ func TestPlanningIntentControl_StartKeepsWaitingWhenTheWithdrawalLoses(t *testin
 // start answers worker_pending.
 func TestPlanningIntentControl_StartBudgetWithAnUnclaimedOffer(t *testing.T) {
 	store := newFakePlanningStore()
-	ctl := newPlanningControl(store, impatientPlanningControlConfig())
+	cfg := impatientPlanningControlConfig()
+	outcomes := &outcomeLog{}
+	cfg.Metrics = outcomes
+	ctl := newPlanningControl(store, cfg)
 	_, err := newStartArgs().start(context.Background(), ctl)
 	if !errors.Is(err, session.ErrIntentPending) {
 		t.Fatalf("Start err = %v, want ErrIntentPending", err)
@@ -715,6 +724,11 @@ func TestPlanningIntentControl_StartBudgetWithAnUnclaimedOffer(t *testing.T) {
 	offer := store.only(t)
 	if offer.Status != storage.VoiceIntentFailed || !strings.HasPrefix(offer.LastError, "code=worker_pending") {
 		t.Errorf("the offer is %q / %q, want failed with code=worker_pending", offer.Status, offer.LastError)
+	}
+	// Nobody claimed the offer and this side settled it: the one place that
+	// is counted when the web tier's give-up gets there before a sweep.
+	if got := outcomes.all(); !slices.Equal(got, []string{"expired"}) {
+		t.Errorf("outcomes counted = %v, want one expired", got)
 	}
 	if _, ok, err := ctl.PlanningCallStatusContext(context.Background(), offer.TenantID); ok || err != nil {
 		t.Errorf("a start that was given up reports a call (ok %v, err %v)", ok, err)
@@ -781,6 +795,52 @@ func TestPlanningIntentControl_StartBudgetAfterAStop(t *testing.T) {
 	}
 }
 
+// "expired" counts an offer nobody claimed whose start budget ran out. A start
+// given up for any other reason is not one: the offer was claimed, the caller
+// went away, or the plane could not be read.
+func TestPlanningIntentControl_OnlyAnUnclaimedOfferRunningOutCountsExpired(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cfg   session.PlanningIntentControlConfig
+		setup func(store *fakePlanningStore, cancel context.CancelFunc)
+	}{
+		{"the budget ends during admission", impatientPlanningControlConfig(), func(store *fakePlanningStore, _ context.CancelFunc) {
+			store.onGet = func(_ int, r *storage.VoiceSessionIntent) { claimOnly(r) }
+		}},
+		{"a Voice Instance's sweep expired the offer first", impatientPlanningControlConfig(), func(store *fakePlanningStore, _ context.CancelFunc) {
+			store.onCancel = func(r *storage.VoiceSessionIntent) {
+				now := time.Now()
+				r.Status, r.LastError, r.EndedAt = storage.VoiceIntentFailed, session.EncodeStartFailure(session.ErrIntentPending), &now
+			}
+		}},
+		{"the caller went away", planningControlConfig(), func(store *fakePlanningStore, cancel context.CancelFunc) {
+			store.onGet = func(n int, _ *storage.VoiceSessionIntent) {
+				if n == 2 {
+					cancel()
+				}
+			}
+		}},
+		{"a poll failed", planningControlConfig(), func(store *fakePlanningStore, _ context.CancelFunc) {
+			store.getErrOnce = errors.New("connection reset")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakePlanningStore()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tc.setup(store, cancel)
+			outcomes := &outcomeLog{}
+			tc.cfg.Metrics = outcomes
+			if _, err := newStartArgs().start(ctx, newPlanningControl(store, tc.cfg)); err == nil {
+				t.Fatal("Start succeeded, want the start given up")
+			}
+			if got := outcomes.all(); len(got) != 0 {
+				t.Errorf("outcomes counted = %v, want none", got)
+			}
+		})
+	}
+}
+
 // A failed poll gives the start up before it returns, on a context of its own.
 func TestPlanningIntentControl_StartPollError(t *testing.T) {
 	store := newFakePlanningStore()
@@ -792,6 +852,44 @@ func TestPlanningIntentControl_StartPollError(t *testing.T) {
 	}
 	if offer := store.only(t); offer.Status != storage.VoiceIntentFailed {
 		t.Errorf("the offer is %q after a failed poll, want failed", offer.Status)
+	}
+}
+
+// A poll fails just as the Voice Instance reports the call started: the
+// give-up finds the call running, and a caller that is still there is answered
+// with it. An error would deny a call that is on the air.
+func TestPlanningIntentControl_StartPollErrorAfterTheCallStarted(t *testing.T) {
+	store := newFakePlanningStore()
+	store.getErrOnce = errors.New("connection reset")
+	store.onCancel = claimAndStart
+
+	call, err := newStartArgs().start(context.Background(), newPlanningControl(store, planningControlConfig()))
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	row := store.only(t)
+	if call.ID != row.ID || call.State != session.PlanningStateConnecting {
+		t.Errorf("Start returned %+v, want the started call %s", call, row.ID)
+	}
+	if row.StopRequested || store.wroteAny("stop") {
+		t.Errorf("the started call was flagged to stop (stop_requested %v, writes %v)", row.StopRequested, store.wrote())
+	}
+}
+
+// The same race with the caller gone: nobody is there to be answered, so the
+// request's own error stands.
+func TestPlanningIntentControl_StartPollErrorAfterTheCallStartedCallerGone(t *testing.T) {
+	store := newFakePlanningStore()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store.getErrOnce = errors.New("connection reset")
+	store.onCancel = func(r *storage.VoiceSessionIntent) {
+		claimAndStart(r)
+		cancel()
+	}
+	_, err := newStartArgs().start(ctx, newPlanningControl(store, planningControlConfig()))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start err = %v, want context.Canceled", err)
 	}
 }
 
@@ -974,6 +1072,31 @@ func TestPlanningIntentControl_StopBudget(t *testing.T) {
 	}
 	if row, _ := store.row(id); !row.StopRequested || row.Status != storage.VoiceIntentClaimed {
 		t.Errorf("the row is %q stop_requested=%v, want claimed and flagged", row.Status, row.StopRequested)
+	}
+}
+
+// The host dies after the stop was flagged, with no other Voice Instance to
+// reap its row: when the budget ends the beat has run out, so the stop reaps
+// the row itself and answers the call as ended. stop_pending would leave the
+// Tenant's presence taken by a call nobody hosts.
+func TestPlanningIntentControl_StopBudgetReapsAHostThatDiedMeanwhile(t *testing.T) {
+	store := newFakePlanningStore()
+	tenantID := uuid.New()
+	id := store.put(planningRow(tenantID))
+	store.onGet = func(_ int, r *storage.VoiceSessionIntent) { r.HeartbeatAt = ago(time.Minute) }
+
+	call, err := newPlanningControl(store, impatientPlanningControlConfig()).StopPlanningCall(context.Background(), tenantID)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if call.ID != id || call.State != session.PlanningStateEnded || call.EndReason != session.PlanningEndWorkerLost {
+		t.Errorf("Stop returned %+v, want the call ended as worker lost", call)
+	}
+	if row, _ := store.row(id); row.Status != storage.VoiceIntentDead {
+		t.Errorf("the row is %q, want dead", row.Status)
+	}
+	if w := store.wrote(); !slices.Contains(w, "stop") || !slices.Contains(w, "reconcile") {
+		t.Errorf("writes = %v, want the stop flag, then a reap with its reconcile", w)
 	}
 }
 
