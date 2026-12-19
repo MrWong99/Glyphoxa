@@ -96,6 +96,15 @@ func TestFirstOpus_EventName(t *testing.T) {
 	}
 }
 
+func TestPlaybackEnded_EventName(t *testing.T) {
+	t.Parallel()
+
+	got := PlaybackEnded{}.EventName()
+	if got != "voice.playback_ended" {
+		t.Errorf("EventName = %q, want %q", got, "voice.playback_ended")
+	}
+}
+
 func TestTurnEnded_EventName(t *testing.T) {
 	t.Parallel()
 

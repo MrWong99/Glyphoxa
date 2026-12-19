@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
@@ -175,8 +176,11 @@ type callSetup struct {
 	// greet replaces the greeting source altogether.
 	greet func(ctx context.Context) string
 	brain *callBrain
-	synth *callSynth
-	cfg   func(*Config)
+	// engine replaces brain as the call's engine, for a test that needs an
+	// engine callBrain cannot script.
+	engine agent.StreamingEngine
+	synth  *callSynth
+	cfg    func(*Config)
 }
 
 // testCall is a running Planning Call.
@@ -225,6 +229,9 @@ func startCall(t *testing.T, s callSetup) *testCall {
 	voiceevent.On(c.bus, func(e voiceevent.TurnEnded) { c.record(func() { c.ended = append(c.ended, e) }) })
 
 	call := PlanningCall{Engine: c.brain, OpenToAll: s.open, OnGreeted: func() { c.greeted.Add(1) }}
+	if s.engine != nil {
+		call.Engine = s.engine
+	}
 	switch {
 	case s.greet != nil:
 		call.Greeting = func(ctx context.Context) string {

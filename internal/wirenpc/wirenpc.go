@@ -73,13 +73,14 @@ const (
 	bargeConfirmWindow = 250 * time.Millisecond
 
 	// planningBargeConfirmWindow is the confirm window of a Planning Call
-	// (ADR-0074). A call's Butler says "One moment." and then thinks in silence
-	// for seconds, with the turn still counted as speaking; at 250 ms an "mhm",
-	// a cough or a laugh in that silence cancelled the pending answer, and
-	// since such a sound opens no new turn, nothing was said at all. At 600 ms
-	// a backchannel ends (VADVoicingStopped disarms the window) before it
-	// fires. The price is that a real interruption cuts the Butler 350 ms
-	// later, which matters less at a desk than at the table.
+	// (ADR-0074). A call's barge fires only while a sentence of the answer is
+	// on the wire ([bargeGroup]), and a sound that cuts it there and is no
+	// speech — an "mhm", a cough, a laugh — opens no new turn: the rest of the
+	// answer is lost and nothing follows. The longer the window, the fewer
+	// such sounds outlast it: a backchannel of 350 ms, which a Voice Session's
+	// 250 ms would cut on, has ended (VADVoicingStopped disarms the window)
+	// before 600 ms. The price is that a real interruption cuts the Butler
+	// 350 ms later, which matters less at a desk than at the table.
 	planningBargeConfirmWindow = 600 * time.Millisecond
 
 	// floorCoalesceWindow closes root cause #2 of the latency investigation: a

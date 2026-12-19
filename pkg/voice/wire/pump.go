@@ -134,8 +134,9 @@ type playJob struct {
 // be non-nil. logger receives a warning per failed sentence playback (a mute
 // NPC must be diagnosable, not silent); nil discards them. bus is optional: when
 // non-nil, the first Opus frame of each turn publishes [voiceevent.FirstOpus] —
-// the audible-on-wire SLO boundary (task #7); nil disables it. opts add optional
-// taps (see [WithOutboundOpusTap]).
+// the audible-on-wire SLO boundary (task #7) — and the worker publishes
+// [voiceevent.PlaybackEnded] when a sentence it played is over; nil disables
+// both. opts add optional taps (see [WithOutboundOpusTap]).
 func NewPlaybackPump(sess *gxvoice.Session, codec Codec, logger *slog.Logger, bus *voiceevent.Bus, opts ...PumpOption) *PlaybackPump {
 	if sess == nil {
 		panic("wire.NewPlaybackPump: session must not be nil")
@@ -351,6 +352,11 @@ func (p *PlaybackPump) run() {
 				p.firstFrameStamp(turn, &audible))
 			stopWatch()
 			cancel()
+			// The sentence is off the wire, however it ended: say so before the next
+			// one is taken, so its PlaybackEnded always precedes the next FirstOpus.
+			// Unconditional on purpose — also for a sentence that put no frame on the
+			// wire — because the subscriber only clears a mark with it.
+			p.publishPlaybackEnded(turn)
 			if err != nil && !errors.Is(err, gxvoice.ErrInterrupted) && !errors.Is(err, context.Canceled) {
 				p.logger.Warn("wire: sentence playback failed", "err", err)
 			}
@@ -386,6 +392,18 @@ func (p *PlaybackPump) run() {
 			}
 		}
 	}
+}
+
+// publishPlaybackEnded announces that a sentence of turn has stopped playing
+// ([voiceevent.PlaybackEnded]) — the counterpart of the FirstOpus its playback
+// Source published. Like that one it needs a bus and a turn id; without either
+// there is nobody to tell and nothing to attribute it to. Called on the worker
+// goroutine only.
+func (p *PlaybackPump) publishPlaybackEnded(turn string) {
+	if p.bus == nil || turn == "" {
+		return
+	}
+	p.bus.Publish(voiceevent.PlaybackEnded{At: time.Now(), TurnID: turn})
 }
 
 // lookahead counts one look-ahead lane event, or nothing when no recorder is

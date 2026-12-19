@@ -47,6 +47,14 @@ type Floor struct {
 	// window is not a barge: the agent has made no sound to interrupt. Cleared on
 	// every Take (a new holder starts silent) and on Yield; set by [Floor.MarkSpeaking].
 	speaking bool
+	// audible is true while a sentence of the current holder is on the wire
+	// right now: set on a sentence's first frame ([Floor.MarkAudible]), cleared
+	// when that sentence's playback has ended ([Floor.ClearAudible]), on every
+	// Take and on Yield. Unlike speaking it is not a latch — a holder thinking
+	// in silence between two sentences is speaking but not audible. Only the
+	// barge-in of a Planning Call reads it ([Floor.AudibleTurn],
+	// [Floor.YieldAudibleTurn], ADR-0074); nothing sets it otherwise.
+	audible bool
 
 	// coalesce is the same-utterance debounce window; 0 disables it (plain
 	// supersession). now is the clock, overridable in tests.
@@ -174,6 +182,7 @@ func (f *Floor) take(parent context.Context, agentID string) (ctx context.Contex
 	f.holderTurn = voiceevent.TurnIDFrom(parent)
 	f.holderAgent = agentID
 	f.speaking = false // a fresh holder starts silent until it produces audio
+	f.audible = false
 	f.mu.Unlock()
 
 	// Publish the cut turn's terminal OUTSIDE f.mu (the bus fans out
@@ -216,8 +225,30 @@ func (f *Floor) take(parent context.Context, agentID string) (ctx context.Contex
 // as the yield itself so the attribution can never be stale. It is "" on a no-op
 // yield and on a holder taken with no target.
 func (f *Floor) YieldTurn(turnID string) (agentID string, yielded bool) {
+	return f.yieldTurn(turnID, false)
+}
+
+// YieldAudibleTurn is [Floor.YieldTurn] with a stricter gate: it cancels the
+// turn holding the floor ONLY when turnID is that turn AND a sentence of it is
+// on the wire at this moment ([Floor.AudibleTurn]). A holder that has spoken
+// and is now silent — thinking after a spoken cue, waiting on a Tool, between
+// two sentences — is left alone. It is the fire path of a Planning Call's
+// barge-in (ADR-0074), where cutting a silent turn would cancel an answer
+// nobody is listening to yet and leave the question unanswered.
+func (f *Floor) YieldAudibleTurn(turnID string) (agentID string, yielded bool) {
+	return f.yieldTurn(turnID, true)
+}
+
+// yieldTurn cuts the holder when it is turnID and passes the gate: audible now
+// when audibleNow, the speaking latch otherwise. Check and cut are one critical
+// section.
+func (f *Floor) yieldTurn(turnID string, audibleNow bool) (agentID string, yielded bool) {
 	f.mu.Lock()
-	if f.cancel == nil || f.holderTurn != turnID || !f.speaking {
+	open := f.speaking
+	if audibleNow {
+		open = f.audible
+	}
+	if f.cancel == nil || f.holderTurn != turnID || !open {
 		f.mu.Unlock()
 		return "", false
 	}
@@ -227,6 +258,7 @@ func (f *Floor) YieldTurn(turnID string) (agentID string, yielded bool) {
 	f.holderTurn = ""
 	f.holderAgent = ""
 	f.speaking = false
+	f.audible = false
 	f.mu.Unlock()
 	c()
 	return cut, true
@@ -272,6 +304,7 @@ func (f *Floor) YieldAgent(agentID string) (turnID string, yielded bool) {
 	f.holderTurn = ""
 	f.holderAgent = ""
 	f.speaking = false
+	f.audible = false
 	f.mu.Unlock()
 	c()
 	return turnID, true
@@ -302,4 +335,44 @@ func (f *Floor) Speaking() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.cancel != nil && f.speaking
+}
+
+// MarkAudible records that a sentence of the turn identified by turnID has put
+// its first frame on the wire: the holder is audible now, until
+// [Floor.ClearAudible]. Like [Floor.MarkSpeaking] it only takes effect for the
+// current holder, and reports whether it did — a late frame of a turn that was
+// superseded or yielded marks nothing.
+func (f *Floor) MarkAudible(turnID string) (marked bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cancel == nil || f.holderTurn != turnID {
+		return false
+	}
+	f.audible = true
+	return true
+}
+
+// ClearAudible records that the playback of a sentence of the turn identified
+// by turnID has ended: nothing of the holder is on the wire until its next
+// sentence's first frame. A no-op when turnID is not the current holder, and
+// when the holder was not audible (a sentence that never reached the wire).
+func (f *Floor) ClearAudible(turnID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cancel != nil && f.holderTurn == turnID {
+		f.audible = false
+	}
+}
+
+// AudibleTurn reports the TurnID of the floor's current holder when — and only
+// when — a sentence of it is on the wire right now. It is the arm-time read of
+// a Planning Call's barge-in, as [Floor.SpeakingTurn] is a Voice Session's.
+// Point-in-time.
+func (f *Floor) AudibleTurn() (turnID string, audible bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cancel == nil || !f.audible {
+		return "", false
+	}
+	return f.holderTurn, true
 }
