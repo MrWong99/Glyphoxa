@@ -71,7 +71,37 @@ type BargeIn struct {
 	// voicing began. Kept only with audibleOnly, which must know at a sentence's
 	// first frame who has been talking and for how long.
 	voicing map[string]time.Time
+	// now is the clock the voicing onsets are stamped and aged with: time.Now
+	// outside tests.
+	now func() time.Time
 }
+
+// bargeOnsetMaxAge is how old a voicing onset may be to count at a sentence's
+// first frame ([BargeIn.onAudible], [AudibleOnly] only). An older one is taken
+// for an onset whose stop event was lost, not for a speaker.
+//
+// A remembered onset is removed only by its speaker's stop event, and that
+// event can go missing for good: a client that drops mid-word sends no trailing
+// silence, so the lane's VAD stays in its speaking state, and a lane reaped in
+// that state publishes no stop at all. Without a bound such an onset would cut
+// every later sentence of the call on its first frame.
+//
+// The VAD offers no "still voicing" signal to check instead: it publishes
+// transitions only. Inside an utterance the onset is refreshed by
+// [voiceevent.VADVoicingResumed], which takes one frame under the silence
+// threshold and one back over it, so an onset's age is the length of the
+// current run of frames without a single sub-threshold one. Real speech breaks
+// such a run at every pause between phrases: the repo's two natural monologues
+// (tests/voice-clips/ttrpg-intro-{en,de}: 71 s of a real speaker over room
+// noise and music, production VAD settings) give 18 runs with a median of
+// 1.7 s and a longest of 6.3 s. The bound is more than twice that longest run.
+//
+// Both errors are bounded. A speaker who does voice for longer than this
+// without a break is not cut on the first frame; their next resume arms a
+// normal confirm window. An onset whose stop was lost still cuts a sentence
+// that starts while it is no older than this. The bound must stay well above
+// the confirm window: an onset is checked against it first.
+const bargeOnsetMaxAge = 15 * time.Second
 
 // BargeInOption configures a [BargeIn] at construction.
 type BargeInOption func(*BargeIn)
@@ -93,7 +123,8 @@ type BargeInOption func(*BargeIn)
 //     for the whole confirm window cuts the turn on that frame, anyone else
 //     gets a window for the remainder. So a follow-up begun in the silence is
 //     not talked over for a further window, and a window armed over one
-//     sentence survives the gap to the next.
+//     sentence survives the gap to the next. An onset older than
+//     [bargeOnsetMaxAge] is forgotten there instead: its stop event was lost.
 //
 // What cancels a SILENT pending answer is then only the routed transcript of a
 // follow-up ([Floor.Take] supersedes), which always opens a new turn.
@@ -112,6 +143,7 @@ func NewBargeIn(floor *Floor, confirmWindow time.Duration, opts ...BargeInOption
 		confirm: confirmWindow,
 		pending: make(map[string]chan struct{}),
 		voicing: make(map[string]time.Time),
+		now:     time.Now,
 	}
 	for _, o := range opts {
 		o(b)
@@ -207,7 +239,7 @@ func (b *BargeIn) onVoicing(bus *voiceevent.Bus, sp string) {
 		// on the VAD's and the sender's goroutines), at least one of them sees
 		// the other, so a speaker voicing over a playing sentence is always armed.
 		b.mu.Lock()
-		b.voicing[sp] = time.Now()
+		b.voicing[sp] = b.now()
 		b.mu.Unlock()
 		turnID, open = b.floor.AudibleTurn()
 	} else {
@@ -229,20 +261,26 @@ func (b *BargeIn) onVoicing(bus *voiceevent.Bus, sp string) {
 // voicing longest cuts the turn at once when that is the whole confirm window
 // or more; everybody else gets a window for what is left of theirs. A speaker
 // whose window was armed over the previous sentence is re-armed for the same
-// expiry, now against this turn.
+// expiry, now against this turn. An onset that no VAD event has refreshed for
+// longer than [bargeOnsetMaxAge] is dropped without cutting or arming.
 func (b *BargeIn) onAudible(bus *voiceevent.Bus, turnID string) {
 	if !b.floor.MarkAudible(turnID) {
 		return // a late frame of a turn that no longer holds the floor
 	}
-	now := time.Now()
 	var (
 		due      bool
 		dueSp    string
 		dueSince time.Time
 	)
 	b.mu.Lock()
+	now := b.now()
 	for sp, since := range b.voicing {
-		if rest := b.confirm - now.Sub(since); rest > 0 {
+		age := now.Sub(since)
+		if age > bargeOnsetMaxAge {
+			delete(b.voicing, sp)
+			continue
+		}
+		if rest := b.confirm - age; rest > 0 {
 			// Armed under b.mu, with the voicing read: a voicing_stopped cannot
 			// slip between the two and leave a window armed for a silent speaker.
 			b.armLocked(bus, sp, turnID, rest)

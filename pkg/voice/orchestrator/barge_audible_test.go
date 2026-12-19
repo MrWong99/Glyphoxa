@@ -2,6 +2,7 @@ package orchestrator_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,6 +48,7 @@ type audibleCall struct {
 	t     *testing.T
 	h     *voicetest.Harness
 	floor *orchestrator.Floor
+	barge *orchestrator.BargeIn
 	turn  context.Context
 }
 
@@ -56,8 +58,36 @@ func newAudibleCall(t *testing.T, confirm time.Duration) *audibleCall {
 	turn, release, _ := c.floor.Take(voiceevent.WithTurnID(context.Background(), "T1"), "butler")
 	t.Cleanup(release)
 	c.turn = turn
-	t.Cleanup(orchestrator.NewBargeIn(c.floor, confirm, orchestrator.AudibleOnly()).Bind(t.Context(), c.h.Bus))
+	c.barge = orchestrator.NewBargeIn(c.floor, confirm, orchestrator.AudibleOnly())
+	t.Cleanup(c.barge.Bind(t.Context(), c.h.Bus))
 	return c
+}
+
+// onsetClock is a hand-driven clock for the voicing onsets of a call, so a test
+// can age an onset past [orchestrator.BargeOnsetMaxAge] without sleeping for it.
+type onsetClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (k *onsetClock) now() time.Time {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.t
+}
+
+func (k *onsetClock) advance(d time.Duration) {
+	k.mu.Lock()
+	k.t = k.t.Add(d)
+	k.mu.Unlock()
+}
+
+// withOnsetClock puts the call's voicing onsets on a hand-driven clock. The
+// confirm-window timers stay on wall time.
+func (c *audibleCall) withOnsetClock() *onsetClock {
+	k := &onsetClock{t: time.Now()}
+	c.barge.SetClock(k.now)
+	return k
 }
 
 // sentenceStarts puts a sentence's first frame on the wire; sentenceEnds ends
@@ -335,6 +365,74 @@ func TestBargeInAudibleOnly_PerSpeaker(t *testing.T) {
 	voicetest.AssertEvent(t, c.h, func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "player" },
 		"barge.detected naming the speaker who was still talking")
 	voicetest.AssertEventCount[voiceevent.BargeDetected](t, c.h, 1)
+}
+
+// TestBargeInAudibleOnly_OnsetWithoutAStopIsDropped: a participant starts a
+// word and their client drops, so no frame ever tells the VAD they stopped and
+// their onset has no stop event. An onset that old is no speaker: the sentences
+// that follow are not cut, and the onset is forgotten at the first of them.
+func TestBargeInAudibleOnly_OnsetWithoutAStopIsDropped(t *testing.T) {
+	c := newAudibleCall(t, audibleConfirm)
+	clock := c.withOnsetClock()
+	c.sentenceStarts() // "One moment."
+	c.sentenceEnds()
+
+	c.voicingStarts("player") // the stop for this onset is lost
+	clock.advance(orchestrator.BargeOnsetMaxAge + time.Millisecond)
+
+	c.sentenceStarts() // the answer's first sentence
+	if c.turn.Err() != nil {
+		t.Fatal("an onset no VAD event has refreshed for longer than the bound cut the sentence on its first frame")
+	}
+	if n := c.barge.VoicingOnsets(); n != 0 {
+		t.Errorf("%d voicing onsets remembered after the sentence's first frame, want the stale one dropped", n)
+	}
+	c.sentenceEnds()
+
+	c.sentenceStarts() // the second sentence
+	c.staysAlive(audibleQuiet, "a dropped onset must cut no later sentence and arm no window")
+}
+
+// TestBargeInAudibleOnly_ContinuousSpeakerInsideTheBoundStillCuts: the bound
+// only drops what is older than it. A speaker whose unbroken voicing is as old
+// as the bound allows is still talking, and cuts the sentence that starts
+// under them on its first frame.
+func TestBargeInAudibleOnly_ContinuousSpeakerInsideTheBoundStillCuts(t *testing.T) {
+	c := newAudibleCall(t, audibleConfirm)
+	clock := c.withOnsetClock()
+	c.sentenceStarts() // "One moment."
+	c.sentenceEnds()
+
+	c.voicingStarts("gm")
+	clock.advance(orchestrator.BargeOnsetMaxAge)
+
+	c.sentenceStarts()
+	if c.turn.Err() == nil {
+		t.Fatal("a speaker voicing without a break for no longer than the bound must cut the sentence on its first frame")
+	}
+	voicetest.AssertEvent(t, c.h, func(e voiceevent.BargeDetected) bool {
+		return e.SpeakerID == "gm" && e.TurnID == "T1"
+	}, "barge.detected naming the speaker who was still talking")
+}
+
+// TestBargeInAudibleOnly_RefreshedOnsetIsNotStale: the age that counts is that
+// of the last VAD onset, not of the utterance. A speaker who has been talking
+// for longer than the bound but paused and picked up again is measured from
+// the resume, and cuts once that is a whole confirm window old.
+func TestBargeInAudibleOnly_RefreshedOnsetIsNotStale(t *testing.T) {
+	c := newAudibleCall(t, audibleConfirm)
+	clock := c.withOnsetClock()
+
+	c.voicingStarts("gm")
+	clock.advance(orchestrator.BargeOnsetMaxAge + time.Second)
+	c.voicingStops("gm")
+	c.h.Bus.Publish(voiceevent.VADVoicingResumed{At: time.Now(), SpeakerID: "gm"})
+	clock.advance(audibleConfirm)
+
+	c.sentenceStarts()
+	if c.turn.Err() == nil {
+		t.Fatal("a speaker whose voicing resumed a whole confirm window ago must cut the sentence on its first frame")
+	}
 }
 
 // TestBargeInAudibleOnly_FrameOfAnotherTurnIgnored: a late first frame of a
