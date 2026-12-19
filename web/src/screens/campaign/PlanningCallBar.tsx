@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Phone, PhoneOff } from "lucide-react";
 
 import {
+  PlanningCallActivity,
   PlanningCallState,
   ProviderService,
   SessionService,
@@ -73,10 +74,6 @@ type BarProps = {
   /** The open conversation; null while a new one is being composed. */
   threadId: string | null;
   planning: PlanningCallView;
-  /** The role of the open conversation's last message, if it has one. */
-  lastRole: string | undefined;
-  /** When that last message was stored (epoch ms), if known. */
-  lastAt?: number;
   /** A typed exchange is in flight in this campaign: a call would talk over it. */
   busy: boolean;
   /** The id the "sending is paused" hint carries, so Send can point at it. */
@@ -90,10 +87,9 @@ export function PlanningCallBar(props: BarProps) {
   return <CallBar {...props} />;
 }
 
-function CallBar({ campaignId, threadId, planning, lastRole, lastAt, busy, pausedHintId, ensureThread }: BarProps) {
+function CallBar({ campaignId, threadId, planning, busy, pausedHintId, ensureThread }: BarProps) {
   const { t } = useI18n();
-  const { call, running, stop } = planning;
-  const answerDue = useAnswerDue(lastRole, lastAt);
+  const { call, running, activity, stop } = planning;
   const { liveAnywhere } = useLiveSession();
   const blockedHintId = useId();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -141,9 +137,6 @@ function CallBar({ campaignId, threadId, planning, lastRole, lastAt, busy, pause
     );
   } else if (call && running) {
     const channel = channels.find((c) => c.id === call.voiceChannelId)?.name || t("chat.callChannelFallback");
-    // The conversation ends on a spoken question: the Butler is working on its
-    // answer, which is silence in the channel until the first sentence.
-    const thinking = call.state === PlanningCallState.LIVE && answerDue;
     bar = (
       <div className="gx-planning__call">
         <div className="gx-planning__call-main">
@@ -151,10 +144,14 @@ function CallBar({ campaignId, threadId, planning, lastRole, lastAt, busy, pause
             {t("chat.callBadge")}
           </Badge>
           {/* The connecting, waiting and live transitions are announced. The
-              "thinking" line flips with every exchange, and a screen reader
-              speaking it would talk over the Butler's answer in Discord. */}
-          <span className="gx-planning__call-state" role={thinking ? undefined : "status"}>
-            {callStateText(call, thinking, channel, t)}
+              "thinking" and "answering" lines flip with every exchange, and a
+              screen reader speaking them would talk over the Butler's answer
+              in Discord. */}
+          <span
+            className="gx-planning__call-state"
+            role={activity === PlanningCallActivity.IDLE ? "status" : undefined}
+          >
+            {callStateText(call, activity, channel, t)}
           </span>
           <Button
             ref={stopRef}
@@ -249,40 +246,20 @@ function endedHere(call: PlanningCall, campaignId: string, threadId: string | nu
   return !call.endedAt || Date.now() - Number(timestampMs(call.endedAt)) < ENDED_CALL_SHOWN_MS;
 }
 
-// THINKING_SHOWN_MS is how long a spoken question may stay the conversation's
-// last row and still read as "the Butler is thinking". An exchange that failed
-// or was cut leaves the question last for good (the next one answers it), and
-// the bar must not claim work that has stopped. Answers begin within seconds;
-// one with several tool rounds is stored well inside this bound.
-export const THINKING_SHOWN_MS = 90_000;
-
-// useAnswerDue reports whether the conversation ends on a question recent
-// enough that its answer is still to be expected, and re-renders when that
-// stops being so (the thread poll does not re-render on unchanged rows).
-function useAnswerDue(lastRole: string | undefined, lastAt: number | undefined): boolean {
-  const [, setTick] = useState(0);
-  const asked = lastRole === "user";
-  useEffect(() => {
-    if (!asked || lastAt === undefined) return;
-    const left = lastAt + THINKING_SHOWN_MS - Date.now();
-    if (left <= 0) return;
-    const id = window.setTimeout(() => setTick((n) => n + 1), left + 50);
-    return () => window.clearTimeout(id);
-  }, [asked, lastAt]);
-  // A row without a readable time is taken as fresh: saying "thinking" a
-  // little too long beats never saying it.
-  return asked && (lastAt === undefined || Date.now() - lastAt < THINKING_SHOWN_MS);
-}
-
 // callStateText is the one sentence that says what a running call is doing.
-function callStateText(call: PlanningCall, thinking: boolean, channel: string, t: TFunc): string {
+// `activity` is usePlanningCall's: it is idle unless the call is live.
+function callStateText(call: PlanningCall, activity: PlanningCallActivity, channel: string, t: TFunc): string {
   switch (call.state) {
     case PlanningCallState.CONNECTING:
       return t("chat.callConnecting", { channel });
     case PlanningCallState.WAITING:
       return t(call.openToAll ? "chat.callWaitingAnyone" : "chat.callWaitingGm", { channel });
     default:
-      return thinking ? t("chat.callThinking") : t("chat.callLive", { channel });
+      // Thinking is silence in the channel until the first sentence of the
+      // answer; answering is the Butler talking there.
+      if (activity === PlanningCallActivity.THINKING) return t("chat.callThinking");
+      if (activity === PlanningCallActivity.ANSWERING) return t("chat.callAnswering");
+      return t("chat.callLive", { channel });
   }
 }
 

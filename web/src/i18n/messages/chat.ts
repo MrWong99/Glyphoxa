@@ -179,9 +179,10 @@ export const en = {
   "chat.callWaitingAnyone": "Waiting for someone in {channel}",
   "chat.callLive": "In a call in {channel}",
   "chat.callChannelFallback": "the voice channel",
-  // The last message of the conversation is a spoken question the Butler has
-  // not answered yet.
+  // What the Butler is doing in a live call, as the server reports it: it has
+  // heard something and has no answer text yet, or it is answering.
   "chat.callThinking": "The Butler is thinking…",
+  "chat.callAnswering": "The Butler is answering…",
   "chat.callLiveOpen": "Everyone in the channel can talk to the Butler.",
   "chat.callElsewhere": "A voice call is running in another conversation.",
   "chat.callElsewhereCampaign": "A voice call is running in another campaign.",
@@ -383,6 +384,7 @@ export const de: Record<keyof typeof en, string> = {
   "chat.callLive": "Im Anruf in {channel}",
   "chat.callChannelFallback": "dem Sprachkanal",
   "chat.callThinking": "Der Butler denkt nach…",
+  "chat.callAnswering": "Der Butler antwortet…",
   "chat.callLiveOpen": "Alle im Kanal können mit dem Butler sprechen.",
   "chat.callElsewhere": "In einer anderen Unterhaltung läuft ein Sprachanruf.",
   "chat.callElsewhereCampaign": "In einer anderen Kampagne läuft ein Sprachanruf.",

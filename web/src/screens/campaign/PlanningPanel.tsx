@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { timestampDate, timestampMs } from "@bufbuild/protobuf/wkt";
+import { timestampDate } from "@bufbuild/protobuf/wkt";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { toast } from "sonner";
 import {
@@ -25,7 +25,12 @@ import {
   X,
 } from "lucide-react";
 
-import { ChatService, ChatLlmKeySource, ProviderService } from "@gen/glyphoxa/management/v1/management_pb";
+import {
+  ChatService,
+  ChatLlmKeySource,
+  PlanningCallActivity,
+  ProviderService,
+} from "@gen/glyphoxa/management/v1/management_pb";
 import type { PlanningMessage, PlanningThread } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 import { useScreenNav } from "@/app/screenNav";
@@ -444,6 +449,16 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     callRows.current = messages.length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callHere, threadQuery.isSuccess, messages.length]);
+  // The Butler has finished an exchange here: its answer is stored by the
+  // time it has been spoken, so the conversation is read now and not at the
+  // next tick.
+  const callBusy = callHere && planning.activity !== PlanningCallActivity.IDLE;
+  const wasCallBusy = useRef(callBusy);
+  useEffect(() => {
+    if (wasCallBusy.current && !callBusy && callHere) void invalidateThread();
+    wasCallBusy.current = callBusy;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [callBusy, callHere]);
   // A call that has just ended here may have saved its last answer after the
   // last re-read: read the conversation and the list once more.
   const hadCallHere = useRef(callHere);
@@ -754,8 +769,6 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
           campaignId={campaignId}
           threadId={selectedId}
           planning={planning}
-          lastRole={messages[messages.length - 1]?.role}
-          lastAt={lastMessageMs(messages)}
           busy={busy}
           pausedHintId={pausedHintId}
           ensureThread={ensureCallThread}
@@ -918,13 +931,6 @@ function ToolChips({ tools, onReview }: { tools: ToolChip[]; onReview?: () => vo
       )}
     </div>
   );
-}
-
-// lastMessageMs is when the conversation's last message was stored (epoch ms),
-// or undefined for an empty conversation or a row without a time.
-function lastMessageMs(messages: readonly { createdAt?: Timestamp }[]): number | undefined {
-  const at = messages[messages.length - 1]?.createdAt;
-  return at ? Number(timestampMs(at)) : undefined;
 }
 
 const ERROR_TITLE: Record<ExchangeErrorKind, MessageKey> = {
