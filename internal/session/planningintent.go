@@ -118,9 +118,6 @@ const (
 	// planningStatusTimeout bounds the status read of a caller without a
 	// context.
 	planningStatusTimeout = 2 * time.Second
-	// planningSettledRetention is how long a settled planning row is kept
-	// before a start of its Tenant deletes it.
-	planningSettledRetention = 24 * time.Hour
 )
 
 // PlanningAvailable reports whether a Planning Call can be started here: the
