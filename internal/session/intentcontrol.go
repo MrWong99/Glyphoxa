@@ -296,12 +296,16 @@ func (c *IntentControl) reapBlockingIfExpired(ctx context.Context, tenantID uuid
 // that is not a Voice Session, so it reads as none here, and no stop, control
 // or status of the Voice Session ever acts on a call. A call is stopped
 // through the Planning Call control.
+//
+// Only the session kind is admitted (an empty kind is a row from before the
+// column, a session's). A kind this binary does not know is one a later
+// release added while this one still runs, and is left alone like a call.
 func (c *IntentControl) liveSessionIntent(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSessionIntent, error) {
 	live, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
 	if err != nil {
 		return storage.VoiceSessionIntent{}, err
 	}
-	if live.Kind == storage.VoiceIntentKindPlanning {
+	if live.Kind != "" && live.Kind != storage.VoiceIntentKindSession {
 		return storage.VoiceSessionIntent{}, storage.ErrNotFound
 	}
 	return live, nil
