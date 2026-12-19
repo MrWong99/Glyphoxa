@@ -35,6 +35,23 @@ func newCampaignSearch(store *storage.Store, log *slog.Logger, embedProvider emb
 	return eng
 }
 
+// planningSpeakerGate builds the per-Tenant predicate that decides who a
+// Planning Call hears when it is not open to all, and who counts as the Game
+// Master inside an open one (ADR-0074). isOperator is the bound-only verdict
+// (auth.GMIdentity.IsOperatorOfTenant): the Tenant's own operator, without the
+// Platform Admin override the Butler's gate of a Voice Session has. The empty
+// (unattributed) speaker is refused before the verdict is asked. In dev mode
+// every speaker is the synthetic operator, so everyone is admitted, mirroring
+// [gmSpeakerGate].
+func planningSpeakerGate(dev bool, isOperator func(tenantID uuid.UUID, discordUserID string) bool) func(tenantID uuid.UUID, discordUserID string) bool {
+	if dev {
+		return func(uuid.UUID, string) bool { return true }
+	}
+	return func(tenantID uuid.UUID, discordUserID string) bool {
+		return discordUserID != "" && isOperator(tenantID, discordUserID)
+	}
+}
+
 // planningCampaigns is the one store read the runner makes itself.
 type planningCampaigns interface {
 	GetCampaignInTenant(ctx context.Context, tenantID, id uuid.UUID) (storage.Campaign, error)
@@ -51,22 +68,35 @@ func newPlanningRunner(campaigns planningCampaigns, pool *pgxpool.Pool, cipher *
 		if err != nil {
 			return fmt.Errorf("planning call: load campaign: %w", err)
 		}
-		brain := planvoice.New(planvoice.Config{
-			Engine:    engine,
-			TenantID:  spec.TenantID,
-			Campaign:  campaign,
-			ThreadID:  spec.ThreadID,
-			OpenToAll: spec.OpenToAll,
-			Usage:     spec.Usage,
-			End:       spec.End,
-			Log:       log,
-		})
+		brain := planvoice.New(planningBrainConfig(spec, campaign, engine, log))
+		// The call's status reads "thinking" from the brain.
+		if spec.SetThinking != nil {
+			spec.SetThinking(brain.Thinking)
+		}
 		return wirenpc.RunPlanningFromDB(ctx, cfg, pool, cipher, wirenpc.PlanningCall{
 			Engine:    brain,
 			Greeting:  brain.Greeting,
 			OnGreeted: brain.MarkGreeted,
 			OpenToAll: spec.OpenToAll,
 		})
+	}
+}
+
+// planningBrainConfig is the call the Manager described in spec as its Brain
+// sees it. The Game Master predicate goes along for every call: a GM-only call
+// does not ask it again, a call open to all asks it per exchange to decide
+// whether the Scene tools may be used.
+func planningBrainConfig(spec session.PlanningSpec, campaign storage.Campaign, engine planvoice.Exchanger, log *slog.Logger) planvoice.Config {
+	return planvoice.Config{
+		Engine:    engine,
+		TenantID:  spec.TenantID,
+		Campaign:  campaign,
+		ThreadID:  spec.ThreadID,
+		OpenToAll: spec.OpenToAll,
+		IsGM:      spec.IsGM,
+		Usage:     spec.Usage,
+		End:       spec.End,
+		Log:       log,
 	}
 }
 

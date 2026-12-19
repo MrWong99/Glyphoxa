@@ -44,8 +44,9 @@ const planningSoftReason = "spend_cap_soft: estimated spend crossed the soft cap
 // fault rather than a stop or a policy: its loop returned by itself.
 const planningFailedCode = "failed"
 
-// planningGateKick is the speaker id StartPlanningCall asks the GM gate about
-// once, for the side effect only. It is no snowflake a Discord user has.
+// planningGateKick is the speaker id StartPlanningCall asks the call's GM
+// predicate about once, for the side effect only. It is no snowflake a Discord
+// user has.
 const planningGateKick = "0"
 
 // planningCall is the Manager's record of one running Planning Call: the twin of
@@ -87,6 +88,12 @@ type planningCall struct {
 	// endedAt and endReason are set together with state = ended.
 	endedAt   time.Time
 	endReason string
+	// thinking is the reader the runner handed over ([PlanningSpec.SetThinking]);
+	// nil until it did, and again once the call has ended.
+	thinking func() bool
+	// openTurns holds the TurnIDs of the Butler's turns that have begun and not
+	// ended, as the state watcher sees them on bus.
+	openTurns map[string]struct{}
 }
 
 // snapshotLocked renders pc as the status the RPC layer reports. Caller holds
@@ -100,9 +107,29 @@ func (pc *planningCall) snapshotLocked() PlanningCall {
 		ChannelID:  pc.channelID,
 		OpenToAll:  pc.openToAll,
 		State:      pc.state,
+		Activity:   pc.activityLocked(),
 		StartedAt:  pc.startedAt,
 		EndedAt:    pc.endedAt,
 		EndReason:  pc.endReason,
+	}
+}
+
+// activityLocked is what the Butler is doing right now. Only a live call does
+// anything. Thinking comes first: the brain says it has heard something it has
+// not begun to answer, which stays true through the thinking cue although that
+// is audio, and is true again when a follow-up arrives while the last answer
+// is still being spoken. Otherwise an open turn is an answer under way (or the
+// Butler's own opening line). Caller holds Manager.mu.
+func (pc *planningCall) activityLocked() PlanningActivity {
+	switch {
+	case pc.state != PlanningStateLive:
+		return PlanningActivityIdle
+	case pc.thinking != nil && pc.thinking():
+		return PlanningActivityThinking
+	case len(pc.openTurns) > 0:
+		return PlanningActivityAnswering
+	default:
+		return PlanningActivityIdle
 	}
 }
 
@@ -127,12 +154,14 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 	}
 
 	// Who is heard is decided before anything is reserved, and it fails CLOSED:
-	// a call that is not open to all needs a real GM gate. Without one the only
-	// honest answers are "nobody" or "everybody", and a Butler holding the GM's
-	// notes must not fall back to everybody.
-	allow := m.planningSpeakerGate(tenantID, opts.OpenToAll)
+	// a call that is not open to all needs the call's own GM predicate. Without
+	// it the only honest answers are "nobody" or "everybody", and a Butler
+	// holding the GM's notes must not fall back to everybody — nor to one of the
+	// wider gates a Voice Session has.
+	gm := m.planningGMGate(tenantID)
+	allow := planningSpeakerGate(gm, opts.OpenToAll)
 	if allow == nil {
-		m.log.Warn("planning call refused: no Game Master gate is wired and the call is not open to all",
+		m.log.Warn("planning call refused: no Game Master predicate is wired for Planning Calls and the call is not open to all",
 			"tenant", tenantID, "campaign", campaignID)
 		return PlanningCall{}, ErrVoiceUnavailable
 	}
@@ -255,11 +284,15 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 	// In a call this predicate is the whole answer to "who is heard", not only
 	// the Butler's address gate.
 	cfg.GMSpeaker = allow
-	// The gate reads a cached identity snapshot and reloads a stale one in the
-	// background of a call to it. Asking once now starts that reload before the
-	// Bot has even joined, so the Game Master's first words are judged against a
-	// fresh snapshot. The verdict itself is of no interest.
-	_ = allow(planningGateKick)
+	// The GM predicate reads a cached identity snapshot and reloads a stale one
+	// in the background of a call to it. Asking once now starts that reload
+	// before the Bot has even joined, so the Game Master's first words are judged
+	// against a fresh snapshot: by the hearing of a GM-only call, and by the
+	// Butler's brain in a call open to all, which asks it who the GM is. The
+	// verdict itself is of no interest.
+	if gm != nil {
+		_ = gm(planningGateKick)
+	}
 
 	if m.clients != nil {
 		clients := m.clients
@@ -295,11 +328,19 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 		CampaignID: campaignID,
 		ThreadID:   opts.ThreadID,
 		OpenToAll:  opts.OpenToAll,
+		IsGM:       gm,
 		End: func(reason string) {
 			if reason == "" {
 				reason = planningFailedCode
 			}
 			m.planningEnd(pc, reason)
+		},
+		SetThinking: func(thinking func() bool) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if pc.state != PlanningStateEnded {
+				pc.thinking = thinking
+			}
 		},
 	}
 
@@ -388,37 +429,90 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 	return snap, nil
 }
 
+// planningGMGate returns the Game Master predicate of a Planning Call pinned to
+// the call's Tenant ([Deps.PlanningSpeakerForTenant]: the Tenant's own
+// operator), or nil when none is wired.
+func (m *Manager) planningGMGate(tenantID uuid.UUID) func(speakerID string) bool {
+	gate := m.planningGM
+	if gate == nil {
+		return nil
+	}
+	return func(speakerID string) bool { return gate(tenantID, speakerID) }
+}
+
 // planningSpeakerGate returns the predicate deciding whose voice a Planning Call
-// processes, or nil when a GM-only call has no gate to ask. Open to all admits
-// every attributed speaker. Otherwise it is the per-Tenant GM verdict
-// ([Deps.GMSpeakerForTenant]) pinned to the call's Tenant, else the base
-// config's deployment-wide gate — the same order Start overlays cfg.GMSpeaker
-// in — and never a fallback that admits everyone.
-func (m *Manager) planningSpeakerGate(tenantID uuid.UUID, openToAll bool) func(speakerID string) bool {
+// processes, or nil when a GM-only call has no predicate to ask. Open to all
+// admits every attributed speaker. Otherwise it is gm, the call's own Game
+// Master predicate, and nothing else: neither the Butler's per-Tenant gate of a
+// Voice Session ([Deps.GMSpeakerForTenant], which admits the Platform Admins in
+// every Tenant) nor the base config's deployment-wide one (any Tenant's
+// operator) is a fallback, because either would hear people the call's notice
+// and the Tenant's privacy text say are not heard.
+func planningSpeakerGate(gm func(speakerID string) bool, openToAll bool) func(speakerID string) bool {
 	if openToAll {
 		return func(speakerID string) bool { return speakerID != "" }
 	}
-	if gate := m.gmSpeakerForTenant; gate != nil {
-		return func(speakerID string) bool { return gate(tenantID, speakerID) }
-	}
-	return m.base.GMSpeaker
+	return gm
 }
 
 // watchPlanningState advances pc's state from the events on its own bus: the
 // Bot joining the channel makes a connecting call waiting, and the first thing
 // said — by the Butler (its opening is a SpeakRequested) or to it (an
 // AddressRouted) — makes it live. The returned func detaches the watch.
+//
+// It also keeps pc.openTurns, the Butler's turns that have begun and not ended,
+// which is what "answering" is read from. Both events that make the call live
+// begin a turn, and every such turn is ended by exactly one TurnEnded with its
+// TurnID, whether it was spoken, cut, superseded or refused before it took the
+// floor. Nothing here waits for audio: a FirstAudio can arrive after its turn
+// ended. The watch is the bus's first subscriber (it is attached before the
+// loop exists), so it sees a turn's opening event before the TurnEnded a
+// reactor may publish from inside its own handling of that event.
 func (m *Manager) watchPlanningState(pc *planningCall) (stop func()) {
 	return pc.bus.Subscribe(func(e voiceevent.Event) {
 		switch ev := e.(type) {
 		case voiceevent.ConnectionStateChanged:
+			// No turn spans a connection cycle: its conversation is torn down with
+			// it. Forgetting them here means a turn that ever lost its TurnEnded
+			// cannot leave the next cycle answering for good.
+			m.planningTurns(pc, func(open map[string]struct{}) { clear(open) })
 			if ev.State == voiceevent.ConnectionConnected {
 				m.advancePlanning(pc, PlanningStateWaiting)
 			}
-		case voiceevent.SpeakRequested, voiceevent.AddressRouted:
+		case voiceevent.SpeakRequested:
 			m.advancePlanning(pc, PlanningStateLive)
+			m.planningTurnBegan(pc, ev.TurnID)
+		case voiceevent.AddressRouted:
+			m.advancePlanning(pc, PlanningStateLive)
+			m.planningTurnBegan(pc, ev.TurnID)
+		case voiceevent.TurnEnded:
+			m.planningTurns(pc, func(open map[string]struct{}) { delete(open, ev.TurnID) })
 		}
 	})
+}
+
+// planningTurnBegan records that the Butler's turn turnID has begun. A turn
+// without an id is not recorded: no TurnEnded could be matched to it.
+func (m *Manager) planningTurnBegan(pc *planningCall, turnID string) {
+	if turnID == "" {
+		return
+	}
+	m.planningTurns(pc, func(open map[string]struct{}) { open[turnID] = struct{}{} })
+}
+
+// planningTurns runs change on pc's open turns under Manager.mu. An ended call
+// has none and keeps none. Like advancePlanning it runs on the goroutine that
+// published the event, which never holds Manager.mu.
+func (m *Manager) planningTurns(pc *planningCall, change func(open map[string]struct{})) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if pc.state == PlanningStateEnded {
+		return
+	}
+	if pc.openTurns == nil {
+		pc.openTurns = map[string]struct{}{}
+	}
+	change(pc.openTurns)
 }
 
 // planningStateRank orders the states for advancePlanning.
@@ -500,6 +594,9 @@ func (m *Manager) runPlanningLoop(ctx context.Context, pc *planningCall, cfg wir
 	pc.state = PlanningStateEnded
 	pc.endedAt = time.Now()
 	pc.endReason = reason
+	// An ended call does nothing, and must not keep its brain reachable.
+	pc.thinking = nil
+	pc.openTurns = nil
 	m.mu.Unlock()
 
 	// The run ctx is cancelled by now, so the flush runs detached and bounded.

@@ -233,7 +233,9 @@ var openBelt = []string{"search_transcripts", "find_node", "appearances_of", "re
 // loop's to say ([Brain.MarkGreeted]).
 func (b *Brain) Greeting(ctx context.Context) string {
 	language := b.cfg.Campaign.Language
-	ctx, cancel := context.WithTimeout(b.scoped(ctx), b.factsTimeout)
+	// Nobody has spoken yet, so a call open to all words its opening without the
+	// Scene tools whoever is in the channel.
+	ctx, cancel := context.WithTimeout(b.scoped(ctx, !b.cfg.OpenToAll), b.factsTimeout)
 	defer cancel()
 	facts, err := b.cfg.Engine.VoiceGreetingFacts(ctx, b.cfg.TenantID, b.cfg.Campaign)
 	if err != nil {

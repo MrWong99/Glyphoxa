@@ -438,6 +438,43 @@ func TestGetPlanningCall_StateMapping(t *testing.T) {
 	}
 }
 
+// Every activity of the Manager's snapshot has its wire value. A reported call
+// always says what the Butler is doing: a snapshot without an activity, and one
+// this binary does not know, read as IDLE and never as UNSPECIFIED, which is
+// what a server that reports no activity at all sends. The start and the stop
+// carry it like the status read does.
+func TestGetPlanningCall_ActivityMapping(t *testing.T) {
+	t.Parallel()
+	for activity, want := range map[session.PlanningActivity]managementv1.PlanningCallActivity{
+		session.PlanningActivityIdle:         managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_IDLE,
+		session.PlanningActivityThinking:     managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_THINKING,
+		session.PlanningActivityAnswering:    managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_ANSWERING,
+		session.PlanningActivity(""):         managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_IDLE,
+		session.PlanningActivity("dreaming"): managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_IDLE,
+	} {
+		r := newPlanningRig(t)
+		r.calls.call, r.calls.has = session.PlanningCall{
+			ID: uuid.New(), State: session.PlanningStateLive, Activity: activity, StartedAt: callStartedAt,
+		}, true
+		got, err := r.get(r.gm)
+		if err != nil {
+			t.Fatalf("GetPlanningCall(%s): %v", activity, err)
+		}
+		if got.GetCall().GetActivity() != want {
+			t.Errorf("activity %q = %v, want %v", activity, got.GetCall().GetActivity(), want)
+		}
+	}
+
+	r := newPlanningRig(t)
+	started, err := r.start(r.gm, r.startReq())
+	if err != nil {
+		t.Fatalf("StartPlanningCall: %v", err)
+	}
+	if got := started.GetActivity(); got != managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_IDLE {
+		t.Errorf("activity of a started call = %v, want IDLE", got)
+	}
+}
+
 // A server that runs no voice answers the poll with available=false and no
 // error, whether no control is wired or the wired one cannot run a call.
 func TestGetPlanningCall_Unavailable(t *testing.T) {

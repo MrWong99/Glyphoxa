@@ -261,7 +261,9 @@ func (s *ChatServer) refuseThreadInCall(ctx context.Context, campaignID, threadI
 
 // toProtoPlanningCall maps a Planning Call snapshot onto the wire. ended_at is
 // set only once the call has ended; end_reason is passed through verbatim (a
-// stable code, optionally followed by ": " and a detail).
+// stable code, optionally followed by ": " and a detail). activity is always
+// one of the three real values; when it is anything but idle is the Manager's
+// to decide (only a live call is).
 func toProtoPlanningCall(c session.PlanningCall) *managementv1.PlanningCall {
 	pb := &managementv1.PlanningCall{
 		Id:             c.ID.String(),
@@ -271,6 +273,7 @@ func toProtoPlanningCall(c session.PlanningCall) *managementv1.PlanningCall {
 		OpenToAll:      c.OpenToAll,
 		State:          toProtoPlanningCallState(c.State),
 		EndReason:      c.EndReason,
+		Activity:       toProtoPlanningCallActivity(c.Activity),
 	}
 	if !c.StartedAt.IsZero() {
 		pb.StartedAt = timestamppb.New(c.StartedAt)
@@ -295,5 +298,20 @@ func toProtoPlanningCallState(s session.PlanningState) managementv1.PlanningCall
 		return managementv1.PlanningCallState_PLANNING_CALL_STATE_ENDED
 	default:
 		return managementv1.PlanningCallState_PLANNING_CALL_STATE_UNSPECIFIED
+	}
+}
+
+// toProtoPlanningCallActivity maps what the Butler is doing onto its wire enum.
+// A reported call always carries an activity: a snapshot without one, or with
+// one this binary does not know, is IDLE. UNSPECIFIED is left to mean a server
+// that reports no activity at all.
+func toProtoPlanningCallActivity(a session.PlanningActivity) managementv1.PlanningCallActivity {
+	switch a {
+	case session.PlanningActivityThinking:
+		return managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_THINKING
+	case session.PlanningActivityAnswering:
+		return managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_ANSWERING
+	default:
+		return managementv1.PlanningCallActivity_PLANNING_CALL_ACTIVITY_IDLE
 	}
 }

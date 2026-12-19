@@ -35,7 +35,7 @@ type TenantOperatorLister interface {
 // voice-address gate, the speaker resolver's transcript GM labels, and the
 // presence gate's GM-only slash commands) from the Tenant binding instead of
 // env-allowlist membership alone (ADR-0055, amending ADR-0050's GM-identity
-// clause). It serves TWO shapes off one per-Tenant snapshot:
+// clause). It serves three verdicts off one per-Tenant snapshot:
 //
 //   - IsGMInTenant(tenantID, id) — the PER-TENANT verdict (#490): id is GM when it
 //     is bound as THIS Tenant's operator, OR on the GLYPHOXA_OPERATOR_IDS
@@ -50,6 +50,10 @@ type TenantOperatorLister interface {
 //     per Start with the Tenant-scoped gate. The transcript GM label
 //     (speaker.Resolver) reads IsGMInTenant. Never use IsGM to AUTHORIZE a
 //     cross-tenant action — that is IsGMInTenant's job.
+//   - IsOperatorOfTenant(tenantID, id) — the BOUND-ONLY verdict: id is bound as
+//     THIS Tenant's operator, and the allowlist plays no part. It decides who a
+//     Planning Call hears (ADR-0074), where a Platform Admin sitting in another
+//     Tenant's channel must not be transcribed into that Tenant's notes.
 //
 // The union is the transitional semantics the self-signup design note requires —
 // it keeps GM working for an operator who never completed a web login
@@ -175,6 +179,29 @@ func (g *GMIdentity) IsGMInTenant(tenantID uuid.UUID, discordUserID string) bool
 	g.mu.Unlock()
 
 	return boundHere || g.allow.Contains(discordUserID)
+}
+
+// IsOperatorOfTenant is the BOUND-ONLY verdict: the snowflake is bound as THIS
+// Tenant's operator in the snapshot. The GLYPHOXA_OPERATOR_IDS allowlist plays
+// no part, so a Platform Admin passes only in a Tenant they operate themselves.
+// It decides who a Planning Call hears (ADR-0074): a call transcribes its
+// speakers into the Tenant's planning notes and lets them drive the Butler's
+// full tool belt, which is the Tenant's own business and not a platform
+// override. Unlike IsGMInTenant it has no fallback while the snapshot is
+// empty: until the binding has loaded, nobody passes. Same never-block posture
+// as IsGMInTenant, with the same background reload; the empty (unattributed)
+// user never passes.
+func (g *GMIdentity) IsOperatorOfTenant(tenantID uuid.UUID, discordUserID string) bool {
+	if discordUserID == "" {
+		return false
+	}
+
+	g.mu.Lock()
+	_, boundHere := g.bound[discordUserID][tenantID]
+	g.kickRefreshLocked()
+	g.mu.Unlock()
+
+	return boundHere
 }
 
 // kickRefreshLocked spawns ONE deduplicated background reload when the snapshot has
