@@ -30,6 +30,12 @@ type PlanningThread struct {
 	// thread from before the column, or one a Campaign Bundle import created:
 	// those belong to the GM and no Campaign Guest ever sees them.
 	CreatedBy uuid.NullUUID
+	// OpenCallSpeech is the open-call mark (ADR-0074): a Planning Call that was
+	// open to everyone in the channel has written to this thread, so it may hold
+	// what other people said. Set once by [Store.MarkPlanningThreadOpenCall] and
+	// never cleared; a marked thread is exported in the Campaign Bundle only
+	// together with the session history.
+	OpenCallSpeech bool
 }
 
 // PlanningMessage is one prose turn of a planning thread. Role is the two-value
@@ -52,11 +58,11 @@ const (
 )
 
 const planningThreadColumns = `
-	id, campaign_id, title, created_at, updated_at, created_by`
+	id, campaign_id, title, created_at, updated_at, created_by, open_call_speech`
 
 func scanPlanningThread(row pgx.Row) (PlanningThread, error) {
 	var t PlanningThread
-	err := row.Scan(&t.ID, &t.CampaignID, &t.Title, &t.CreatedAt, &t.UpdatedAt, &t.CreatedBy)
+	err := row.Scan(&t.ID, &t.CampaignID, &t.Title, &t.CreatedAt, &t.UpdatedAt, &t.CreatedBy, &t.OpenCallSpeech)
 	return t, err
 }
 
@@ -243,6 +249,34 @@ func (s *Store) DeletePlanningThread(ctx context.Context, campaignID, id uuid.UU
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// MarkPlanningThreadOpenCall sets the open-call mark of a thread (ADR-0074):
+// from now on it counts as holding other people's speech. Idempotent, and a
+// thread that is already marked is not written at all. updated_at is left
+// alone, so the mark never moves a thread in the list. There is no way to
+// clear the mark. A thread outside the campaign yields ErrNotFound.
+func (s *Store) MarkPlanningThreadOpenCall(ctx context.Context, campaignID, id uuid.UUID) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE planning_thread SET open_call_speech = true
+		  WHERE id = $1 AND campaign_id = $2 AND NOT open_call_speech`, id, campaignID)
+	if err != nil {
+		return fmt.Errorf("storage: mark planning thread %s: %w", id, err)
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	// Nothing written: the thread is already marked, or it is not there.
+	var one int
+	err = s.db.QueryRow(ctx,
+		`SELECT 1 FROM planning_thread WHERE id = $1 AND campaign_id = $2`, id, campaignID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("storage: mark planning thread %s: %w", id, err)
 	}
 	return nil
 }

@@ -4606,6 +4606,11 @@ message PlanningThread {
   string title = 3;
   google.protobuf.Timestamp created_at = 4;
   google.protobuf.Timestamp updated_at = 5;
+  // open_call_speech is true once a Planning Call that was open to everyone in
+  // the channel has written to this thread (ADR-0074): it then holds
+  // transcribed speech of people other than the Game Master. The mark is
+  // permanent; such a thread is exported only with the session history.
+  bool open_call_speech = 6;
 }
 
 // PlanningMessage is one prose turn of a planning thread. Tool-call
@@ -4736,6 +4741,25 @@ enum PlanningCallState {
   PLANNING_CALL_STATE_ENDED = 4;
 }
 
+// PlanningCallActivity is what the Butler is doing in a running Planning Call
+// right now (ADR-0074). It is reported by the server, not derived from the
+// thread's messages.
+enum PlanningCallActivity {
+  // PLANNING_CALL_ACTIVITY_UNSPECIFIED is sent by a server that does not
+  // report an activity; a client reads it, and any value it does not know,
+  // like idle.
+  PLANNING_CALL_ACTIVITY_UNSPECIFIED = 0;
+  // PLANNING_CALL_ACTIVITY_IDLE: nothing is being answered.
+  PLANNING_CALL_ACTIVITY_IDLE = 1;
+  // PLANNING_CALL_ACTIVITY_THINKING: the Butler has heard something and no
+  // text of its answer exists yet. It counts from the moment the sentence was
+  // heard, so it includes the short wait in which follow-up sentences are
+  // merged.
+  PLANNING_CALL_ACTIVITY_THINKING = 2;
+  // PLANNING_CALL_ACTIVITY_ANSWERING: the answer is being generated or spoken.
+  PLANNING_CALL_ACTIVITY_ANSWERING = 3;
+}
+
 // PlanningCall is one Planning Call (ADR-0074): the Bot's presence in a voice
 // channel in which the Butler answers the planning thread the call was started
 // from. It is held in memory only: it is not a Voice Session and has no row.
@@ -4765,6 +4789,9 @@ message PlanningCall {
   // "resource_ceiling" and "failed"; a client treats a code it does not know
   // like "failed".
   string end_reason = 9;
+  // activity is what the Butler is doing right now. It is idle unless the
+  // call is live.
+  PlanningCallActivity activity = 10;
 }
 
 // GetPlanningCallRequest asks for the Tenant's Planning Call. campaign_id is

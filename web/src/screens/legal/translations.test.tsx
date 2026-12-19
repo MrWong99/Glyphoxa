@@ -85,6 +85,20 @@ describe("English legal documents", () => {
     }
   });
 
+  it("says who a planning call hears and how its conversation is exported, as the German text does", async () => {
+    await open("/privacy", "en");
+    const text = document.getElementById("3a-planungsanruf-mit-dem-butler")?.textContent ?? "";
+    for (const claim of [
+      "By default only the GM is allowed to talk.",
+      "Planning chat conversations are part of the campaign export",
+      "even if the GM does not include the session history with the transcripts in it.",
+      "However, if a conversation contains what was said in a call opened to everyone, it is exported only together with the session history.",
+    ]) {
+      expect(text, `section 3a must say: ${claim}`).toContain(claim);
+    }
+    expect(text).not.toContain("administrator");
+  });
+
   it("words the operator's prose fields in English, falling back to the German value", async () => {
     await open("/privacy", "en");
     expect(document.body.textContent).toContain(OPERATOR.hostingLocationEn);

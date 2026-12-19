@@ -294,6 +294,52 @@ func TestChatThreadCRUD(t *testing.T) {
 	}
 }
 
+// A thread's open-call mark (ADR-0074) reaches the wire on every thread the
+// service returns: the list (where the web shows the badge), the single read
+// and a rename. A thread without the mark reads false.
+func TestChatThreadCarriesTheOpenCallMark(t *testing.T) {
+	t.Parallel()
+	store := newFakeChatStore(uuid.New())
+	c := store.addCampaign()
+	spoken := storage.PlanningThread{ID: uuid.New(), CampaignID: c.ID, Title: "Table talk", OpenCallSpeech: true}
+	typed := storage.PlanningThread{ID: uuid.New(), CampaignID: c.ID, Title: "Typed prep"}
+	store.threads[spoken.ID] = spoken
+	store.threads[typed.ID] = typed
+	client := newChatClient(t, store, nil)
+	ctx := context.Background()
+
+	listed, err := client.ListPlanningThreads(ctx, connect.NewRequest(&managementv1.ListPlanningThreadsRequest{CampaignId: c.ID.String()}))
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	marks := map[string]bool{}
+	for _, th := range listed.Msg.GetThreads() {
+		marks[th.GetId()] = th.GetOpenCallSpeech()
+	}
+	if len(marks) != 2 || !marks[spoken.ID.String()] || marks[typed.ID.String()] {
+		t.Errorf("listed marks = %v, want only the spoken thread marked", marks)
+	}
+
+	for id, want := range map[uuid.UUID]bool{spoken.ID: true, typed.ID: false} {
+		got, err := client.GetPlanningThread(ctx, connect.NewRequest(&managementv1.GetPlanningThreadRequest{
+			CampaignId: c.ID.String(), ThreadId: id.String(),
+		}))
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if got.Msg.GetThread().GetOpenCallSpeech() != want {
+			t.Errorf("Get(%s).open_call_speech = %v, want %v", id, got.Msg.GetThread().GetOpenCallSpeech(), want)
+		}
+	}
+
+	renamed, err := client.RenamePlanningThread(ctx, connect.NewRequest(&managementv1.RenamePlanningThreadRequest{
+		CampaignId: c.ID.String(), ThreadId: spoken.ID.String(), Title: "Renamed",
+	}))
+	if err != nil || !renamed.Msg.GetThread().GetOpenCallSpeech() {
+		t.Errorf("Rename: %v, open_call_speech = %v; want the mark kept", err, renamed.Msg.GetThread().GetOpenCallSpeech())
+	}
+}
+
 func TestChatCampaignScoping(t *testing.T) {
 	t.Parallel()
 	store := newFakeChatStore(uuid.New())

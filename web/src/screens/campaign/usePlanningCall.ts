@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createConnectQueryKey, useMutation, useQuery, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { create } from "@bufbuild/protobuf";
@@ -6,6 +6,7 @@ import { create } from "@bufbuild/protobuf";
 import {
   ChatService,
   GetPlanningCallResponseSchema,
+  PlanningCallActivity,
   PlanningCallState,
   type GetPlanningCallResponse,
   type PlanningCall,
@@ -29,11 +30,21 @@ import { invalidateMethodQueries } from "@/lib/queryClient";
 // that does not answer the read at all. A poll that fails LATER keeps the last
 // answer instead: a server restarting under a live call must not flicker the
 // bar away and hand the composer back for a few seconds.
+//
+// The status also carries what the Butler is doing right now (thinking,
+// answering). That part is only worth showing from a read that just answered:
+// a kept answer says what the Butler was doing when the reads still worked.
 
 /** GetPlanningCall poll cadence while a call is joining, waiting or live. */
 export const RUNNING_CALL_REFETCH_MS = 2_000;
 /** GetPlanningCall poll cadence while no call runs. */
 export const IDLE_CALL_REFETCH_MS = 20_000;
+
+/**
+ * How old the last answered read may be and still say what the Butler is
+ * doing right now: two polls may go missing before the activity is dropped.
+ */
+export const ACTIVITY_FRESH_MS = 3 * RUNNING_CALL_REFETCH_MS;
 
 /** True while the call holds the Tenant's voice presence: any state but ended. */
 export function planningCallRunning(call: Pick<PlanningCall, "state"> | undefined): boolean {
@@ -49,6 +60,39 @@ export function planningCallRefetchInterval(query: {
   state: { data?: { call?: Pick<PlanningCall, "state"> } };
 }): number {
   return planningCallRunning(query.state.data?.call) ? RUNNING_CALL_REFETCH_MS : IDLE_CALL_REFETCH_MS;
+}
+
+/**
+ * What the Butler is doing in the call, as far as the status can be trusted
+ * with it: thinking or answering only from a live call's fresh status, idle
+ * otherwise. A server that reports no activity, and a value this build does
+ * not know, read as idle.
+ */
+export function planningCallActivity(
+  call: Pick<PlanningCall, "state" | "activity"> | undefined,
+  fresh: boolean,
+): PlanningCallActivity {
+  if (!fresh || call?.state !== PlanningCallState.LIVE) return PlanningCallActivity.IDLE;
+  switch (call.activity) {
+    case PlanningCallActivity.THINKING:
+    case PlanningCallActivity.ANSWERING:
+      return call.activity;
+    default:
+      return PlanningCallActivity.IDLE;
+  }
+}
+
+// useFresh reports whether `at` (epoch ms, this browser's clock) is less than
+// `maxAge` ago, and re-renders when that stops being so.
+function useFresh(at: number, maxAge: number): boolean {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const left = at + maxAge - Date.now();
+    if (left <= 0) return;
+    const id = window.setTimeout(() => setTick((n) => n + 1), left + 50);
+    return () => window.clearTimeout(id);
+  }, [at, maxAge]);
+  return Date.now() - at < maxAge;
 }
 
 export function usePlanningCall(campaignId: string) {
@@ -96,6 +140,11 @@ export function usePlanningCall(campaignId: string) {
 
   const data = manage ? query.data : undefined;
   const call = data?.call;
+  // The last read answered, and not long ago. A read that hangs or is paused
+  // (a dead connection, a browser gone offline) fails nothing, so the age of
+  // the answer is checked as well as the error.
+  const recent = useFresh(query.dataUpdatedAt, ACTIVITY_FRESH_MS);
+  const fresh = !query.isError && recent;
   return {
     /** False for a guest, a deployment without voice, or a read that never answered. */
     available: data?.available ?? false,
@@ -103,6 +152,8 @@ export function usePlanningCall(campaignId: string) {
     call,
     /** True while `call` is joining, waiting or live. */
     running: planningCallRunning(call),
+    /** What the Butler is doing right now: thinking, answering, or idle when that is not known. */
+    activity: planningCallActivity(call, fresh),
     start,
     stop,
   };

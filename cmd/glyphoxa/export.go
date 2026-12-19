@@ -27,11 +27,17 @@ import (
 // -include-images: the images are encrypted (ADR-0073), so it needs the
 // deployment's $GLYPHOXA_SECRET or $GLYPHOXA_BLOB_KEY. Output defaults to
 // stdout; -o writes the gzipped bundle to a file.
+//
+// -include-history decides two things: whether the Voice Sessions and their
+// transcripts are exported, and whether the Planning Threads marked as holding
+// the speech of a Planning Call that was open to everyone are (ADR-0074).
+// Without it such a thread is left out whole; every other Planning Thread is
+// exported either way.
 func RunExport(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	campaignStr := fs.String("campaign", "", "campaign UUID to export (required)")
-	includeHistory := fs.Bool("include-history", false, "include Voice Session transcripts (default off; backup/migration)")
+	includeHistory := fs.Bool("include-history", false, "include Voice Session transcripts, and the Planning Threads a Planning Call open to everyone wrote to, which are left out without it (default off; backup/migration)")
 	includeImages := fs.Bool("include-images", false, "embed map images as base64 (default off; the blob cap is 32 MiB per image and base64 inflates by a third)")
 	outPath := fs.String("o", "", "output file (default stdout)")
 	if err := fs.Parse(args); err != nil {

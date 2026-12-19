@@ -161,6 +161,58 @@ describe("PlanningPanel threads", () => {
     expect(composer()).toHaveFocus();
   });
 
+  // A conversation a call open to everyone wrote to holds other people's
+  // speech (ADR-0074). The rail marks it, and the open conversation says what
+  // that means for the Campaign Bundle.
+  const OPEN_CALL_NOTE =
+    "This conversation holds speech from a voice call that was open to everyone. It is exported only together with the session history.";
+  const markedOlder = () =>
+    thread("t-older", "Act two loose ends", new Date(Date.now() - 3 * 24 * HOUR), { openCallSpeech: true });
+
+  it("marks a conversation that holds speech from a call open to everyone", async () => {
+    renderPanel(
+      mockChat({ threads: [recent(), markedOlder(), ancient()], messages: { "t-recent": recentMessages() } }),
+    );
+    const rail = screen.getByRole("complementary", { name: "Planning conversations" });
+    const marked = await within(rail).findByRole("button", { name: /^Act two loose ends/ });
+    // The badge names what the conversation holds, not a call that is open
+    // now; the full sentence is its tooltip.
+    const badge = within(marked).getByText("From an open call");
+    expect(badge).toHaveClass("gx-badge");
+    expect(badge).toHaveAttribute("title", OPEN_CALL_NOTE);
+    // Only that one.
+    expect(within(rail).getAllByText("From an open call")).toHaveLength(1);
+
+    // The conversation that is open is not marked: no line.
+    expect(await screen.findByText(/the keeper is a smuggler/)).toBeInTheDocument();
+    expect(screen.queryByText(OPEN_CALL_NOTE)).not.toBeInTheDocument();
+
+    // Opened, it says what the mark means. A plain line: nothing to announce.
+    fireEvent.click(marked);
+    const note = await screen.findByText(OPEN_CALL_NOTE);
+    expect(note).toHaveClass("gx-field__hint");
+    expect(note.closest('[role="status"], [role="alert"], [aria-live]')).toBeNull();
+
+    fireEvent.click(within(rail).getByRole("button", { name: /^Harbour heist prep/ }));
+    await waitFor(() => expect(screen.queryByText(OPEN_CALL_NOTE)).not.toBeInTheDocument());
+  });
+
+  it("says the same in German", async () => {
+    localStorage.setItem("gx-lang", "de");
+    try {
+      renderPanel(mockChat({ threads: [markedOlder()] }));
+      const rail = screen.getByRole("complementary");
+      expect(await within(rail).findByText("Aus offenem Anruf")).toBeInTheDocument();
+      expect(
+        await screen.findByText(
+          "Diese Unterhaltung enthält Gesprochenes aus einem Sprachanruf, der für alle offen war. Sie wird nur zusammen mit dem Session-Verlauf exportiert.",
+        ),
+      ).toBeInTheDocument();
+    } finally {
+      localStorage.removeItem("gx-lang");
+    }
+  });
+
   it("speaks German", async () => {
     localStorage.setItem("gx-lang", "de");
     try {

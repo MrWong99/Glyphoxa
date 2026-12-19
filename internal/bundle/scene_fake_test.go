@@ -68,8 +68,8 @@ func TestExportImport_ScenesRoundTripWithRemappedMembers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
-	if b.FormatVersion != 5 {
-		t.Errorf("format_version = %d, want 5", b.FormatVersion)
+	if b.FormatVersion != bundle.FormatVersion {
+		t.Errorf("format_version = %d, want %d", b.FormatVersion, bundle.FormatVersion)
 	}
 	if len(b.Campaign.Scenes) != 1 {
 		t.Fatalf("scenes = %+v, want the pub", b.Campaign.Scenes)

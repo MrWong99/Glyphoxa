@@ -63,7 +63,9 @@ type ExportStore interface {
 	ListSessionAppearances(ctx context.Context, sessionID uuid.UUID) ([]storage.SessionAppearance, error)
 	// The Butler planning chat (#592, ADR-0062). Stable orders an adapter must
 	// reproduce: ListPlanningThreads (updated_at DESC, id); ListPlanningMessages
-	// (seq — the append order the exchange loop wrote under).
+	// (seq — the append order the exchange loop wrote under). ListPlanningThreads
+	// must project each thread's open-call mark (PlanningThread.OpenCallSpeech,
+	// ADR-0074): the export gates on it.
 	ListPlanningThreads(ctx context.Context, campaignID uuid.UUID) ([]storage.PlanningThread, error)
 	ListPlanningMessages(ctx context.Context, campaignID, threadID uuid.UUID) ([]storage.PlanningMessage, error)
 	// The Session Journal (ADR-0066), read only when history is requested.
@@ -151,6 +153,8 @@ type ImportStore interface {
 	// opens a nested InTx in storage — the flatten contract on [TxRunner] covers it).
 	CreatePlanningThread(ctx context.Context, campaignID uuid.UUID, title string) (storage.PlanningThread, error)
 	AppendPlanningMessage(ctx context.Context, campaignID, threadID uuid.UUID, role, content string) (storage.PlanningMessage, error)
+	// MarkPlanningThreadOpenCall restores a thread's open-call mark (ADR-0074).
+	MarkPlanningThreadOpenCall(ctx context.Context, campaignID, id uuid.UUID) error
 	// The Scenes (ADR-0072). CreateScene refuses a member that is not a
 	// Character NPC of the Campaign (storage.ErrSceneAgentInvalid) and flattens
 	// into the ambient import transaction.

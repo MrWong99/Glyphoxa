@@ -52,6 +52,9 @@ func WithSessionID(e Event, sessionID string) Event {
 	case FirstOpus:
 		ev.SessionID = sessionID
 		return ev
+	case PlaybackEnded:
+		ev.SessionID = sessionID
+		return ev
 	case TurnEnded:
 		ev.SessionID = sessionID
 		return ev
@@ -113,6 +116,8 @@ func SessionIDOf(e Event) string {
 	case FirstAudio:
 		return ev.SessionID
 	case FirstOpus:
+		return ev.SessionID
+	case PlaybackEnded:
 		return ev.SessionID
 	case TurnEnded:
 		return ev.SessionID

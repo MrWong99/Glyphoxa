@@ -78,9 +78,10 @@ func TestExport_CarriesEverythingTheEpicAdded(t *testing.T) {
 	if len(b.Campaign.Boards) == 0 || len(b.Campaign.Boards[0].NodeIDs) == 0 {
 		t.Errorf("boards were dropped: %+v", b.Campaign.Boards)
 	}
-	// v3 (#592): planning threads export UNCONDITIONALLY — this is a SETUP-shaped
-	// assertion even though the fixture asked for history, and the dedicated
-	// no-flag check lives in TestExport_PlanningThreadsAreNotHistoryGated.
+	// v3 (#592): planning threads without the open-call mark export whatever the
+	// flag says — this is a SETUP-shaped assertion even though the fixture asked
+	// for history, and the dedicated no-flag check lives in
+	// TestExport_PlanningThreadsAreNotHistoryGated.
 	if len(b.Campaign.PlanningThreads) != 2 {
 		t.Fatalf("planning threads = %d, want 2", len(b.Campaign.PlanningThreads))
 	}
@@ -99,7 +100,9 @@ func TestExport_CarriesEverythingTheEpicAdded(t *testing.T) {
 
 // TestExport_PlanningThreadsAreNotHistoryGated: a planning thread is the GM's
 // prep content (#592, ADR-0062), not a record of play, so it travels in the
-// DEFAULT setup export — unlike sessions, which stay behind the flag.
+// DEFAULT setup export — unlike sessions, which stay behind the flag. Only a
+// thread with the open-call mark is gated (ADR-0074, opencall_fake_test.go);
+// neither seeded thread carries it.
 func TestExport_PlanningThreadsAreNotHistoryGated(t *testing.T) {
 	t.Parallel()
 	b, _, _ := exportSeeded(t, bundle.ExportOptions{})
@@ -107,7 +110,7 @@ func TestExport_PlanningThreadsAreNotHistoryGated(t *testing.T) {
 		t.Fatal("a setup export carried history")
 	}
 	if len(b.Campaign.PlanningThreads) != 2 {
-		t.Errorf("planning threads = %d in a setup export, want 2 (unconditional)", len(b.Campaign.PlanningThreads))
+		t.Errorf("planning threads = %d in a setup export, want 2 (unmarked threads are not gated)", len(b.Campaign.PlanningThreads))
 	}
 }
 

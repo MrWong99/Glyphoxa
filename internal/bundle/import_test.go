@@ -1011,9 +1011,9 @@ func TestPGRoundTrip_V2SectionsSurviveRealConstraints(t *testing.T) {
 // ADR-0062) sibling of the v2 test above, against a REAL Postgres: the
 // composite planning FKs, the role CHECK, and the seq derivation (max+1 under
 // the UNIQUE (thread_id, seq) key) are actually enforced there. It seeds a
-// thread through the real writer, exports WITHOUT any flag (threads are
-// unconditional), imports into a fresh tenant, and asserts the conversation
-// replays verbatim with seq re-derived densely from 1.
+// thread through the real writer, exports WITHOUT any flag (a thread without
+// the open-call mark is not gated), imports into a fresh tenant, and asserts
+// the conversation replays verbatim with seq re-derived densely from 1.
 func TestPGRoundTrip_PlanningThreadsSurviveRealConstraints(t *testing.T) {
 	ctx := context.Background()
 	src, cid, _ := seededCampaign(t)
@@ -1082,6 +1082,104 @@ func TestPGRoundTrip_PlanningThreadsSurviveRealConstraints(t *testing.T) {
 	if msgs[0].Content != "What loose ends did the harbour heist leave?" ||
 		msgs[1].Content != "Three: the ledger, the tide charts, and Bart's debt." {
 		t.Errorf("content not verbatim: %+v", msgs)
+	}
+}
+
+// TestPGRoundTrip_OpenCallMarkGatesTheExportAndSurvivesTheImport is the v6
+// (ADR-0074) round trip against a REAL Postgres. A thread carrying the
+// open-call mark stays out of the default setup export and travels with the
+// History; the import restores the mark inside its own transaction (the
+// column, the campaign scope and the real list read are all exercised), so
+// the destination's setup export leaves the thread out again.
+func TestPGRoundTrip_OpenCallMarkGatesTheExportAndSurvivesTheImport(t *testing.T) {
+	ctx := context.Background()
+	src, cid, _ := seededCampaign(t)
+
+	spoken, err := src.CreatePlanningThread(ctx, cid, "table talk")
+	if err != nil {
+		t.Fatalf("CreatePlanningThread: %v", err)
+	}
+	if err := src.MarkPlanningThreadOpenCall(ctx, cid, spoken.ID); err != nil {
+		t.Fatalf("MarkPlanningThreadOpenCall: %v", err)
+	}
+	if _, err := src.AppendPlanningMessage(ctx, cid, spoken.ID,
+		storage.PlanningRoleUser, "Who guards the docks?"); err != nil {
+		t.Fatalf("AppendPlanningMessage user: %v", err)
+	}
+	if _, err := src.AppendPlanningMessage(ctx, cid, spoken.ID,
+		storage.PlanningRoleAssistant, "The night watch."); err != nil {
+		t.Fatalf("AppendPlanningMessage assistant: %v", err)
+	}
+	typed, err := src.CreatePlanningThread(ctx, cid, "typed prep")
+	if err != nil {
+		t.Fatalf("CreatePlanningThread typed: %v", err)
+	}
+	if _, err := src.AppendPlanningMessage(ctx, cid, typed.ID,
+		storage.PlanningRoleUser, "Draft three hooks."); err != nil {
+		t.Fatalf("AppendPlanningMessage typed: %v", err)
+	}
+
+	titles := func(b *bundle.Bundle) map[string]bool {
+		out := map[string]bool{}
+		for _, th := range b.Campaign.PlanningThreads {
+			out[th.Title] = th.OpenCallSpeech
+		}
+		return out
+	}
+
+	// The default setup export: the typed thread only.
+	setup, err := bundle.Export(ctx, bundle.PGStore{Store: src}, cid, bundle.ExportOptions{})
+	if err != nil {
+		t.Fatalf("Export (setup): %v", err)
+	}
+	if got := titles(setup); len(got) != 1 || got["typed prep"] {
+		t.Fatalf("setup export threads = %v, want only the unmarked typed thread", got)
+	}
+
+	// With the History: both, the spoken one marked.
+	full, err := bundle.Export(ctx, bundle.PGStore{Store: src}, cid, bundle.ExportOptions{IncludeHistory: true})
+	if err != nil {
+		t.Fatalf("Export (history): %v", err)
+	}
+	if got := titles(full); len(got) != 2 || !got["table talk"] || got["typed prep"] {
+		t.Fatalf("history export threads = %v, want both and only the spoken one marked", got)
+	}
+
+	dst, tid := freshTenant(t)
+	res, err := bundle.Import(ctx, bundle.PGStore{Store: dst}, tid, full)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if res.PlanningThreads != 2 || res.PlanningMessages != 3 {
+		t.Fatalf("planning counts = %d threads / %d messages, want 2/3", res.PlanningThreads, res.PlanningMessages)
+	}
+	threads, err := dst.ListPlanningThreads(ctx, res.CampaignID)
+	if err != nil {
+		t.Fatalf("ListPlanningThreads: %v", err)
+	}
+	if len(threads) != 2 {
+		t.Fatalf("imported threads = %d, want 2", len(threads))
+	}
+	for _, th := range threads {
+		if want := th.Title == "table talk"; th.OpenCallSpeech != want {
+			t.Errorf("imported thread %q: marked = %v, want %v", th.Title, th.OpenCallSpeech, want)
+		}
+		if th.Title == "table talk" {
+			msgs, err := dst.ListPlanningMessages(ctx, res.CampaignID, th.ID)
+			if err != nil || len(msgs) != 2 || msgs[0].Content != "Who guards the docks?" {
+				t.Errorf("the marked thread's messages = %+v, %v; want its two turns verbatim", msgs, err)
+			}
+		}
+	}
+
+	// The destination gates it like the source: the import did not launder
+	// the mark.
+	again, err := bundle.Export(ctx, bundle.PGStore{Store: dst}, res.CampaignID, bundle.ExportOptions{})
+	if err != nil {
+		t.Fatalf("re-export (setup): %v", err)
+	}
+	if got := titles(again); len(got) != 1 || got["typed prep"] {
+		t.Errorf("destination setup export threads = %v, want only the unmarked typed thread", got)
 	}
 }
 

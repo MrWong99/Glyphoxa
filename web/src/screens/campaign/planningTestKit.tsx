@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import {
   ChatService,
   SessionService,
+  PlanningCallActivity,
   PlanningCallState,
   PlanningCallSchema,
   GetPlanningCallResponseSchema,
@@ -48,8 +49,13 @@ import { PlanningPanel } from "./PlanningPanel";
 
 export const CAMPAIGN_ID = "c-1";
 
-export function thread(id: string, title: string, updated: Date): PlanningThread {
-  return create(PlanningThreadSchema, { id, campaignId: CAMPAIGN_ID, title, updatedAt: timestampFromDate(updated) });
+export function thread(
+  id: string,
+  title: string,
+  updated: Date,
+  over: Partial<Pick<PlanningThread, "openCallSpeech">> = {},
+): PlanningThread {
+  return create(PlanningThreadSchema, { id, campaignId: CAMPAIGN_ID, title, updatedAt: timestampFromDate(updated), ...over });
 }
 
 export function message(
@@ -61,7 +67,10 @@ export function message(
   return create(PlanningMessageSchema, { id, role, content, createdAt: timestampFromDate(at) });
 }
 
-/** A Planning Call as GetPlanningCall reports it; running in CAMPAIGN_ID's "t-recent" unless told otherwise. */
+/**
+ * A Planning Call as GetPlanningCall reports it; live in CAMPAIGN_ID's
+ * "t-recent" with the Butler idle unless told otherwise.
+ */
 export function planningCall(over: Partial<Omit<PlanningCall, "$typeName" | "$unknown">> = {}): PlanningCall {
   return create(PlanningCallSchema, {
     id: "call-1",
@@ -69,6 +78,7 @@ export function planningCall(over: Partial<Omit<PlanningCall, "$typeName" | "$un
     threadId: "t-recent",
     voiceChannelId: "111111111111111111",
     state: PlanningCallState.LIVE,
+    activity: PlanningCallActivity.IDLE,
     startedAt: timestampFromDate(new Date()),
     ...over,
   });
@@ -141,6 +151,10 @@ export function mockChat(
   // While set, thread reads wait for it: a slow re-read.
   let readGate: Promise<void> | null = null;
   let openReads: () => void = () => {};
+  // The same for the call's status reads, and the error they fail with.
+  let callReadGate: Promise<void> | null = null;
+  let openCallReads: () => void = () => {};
+  let callReadError: ConnectError | null = null;
 
   const append = (threadId: string, role: "user" | "assistant", content: string) => {
     // A row the server writes during the test is stored now.
@@ -231,8 +245,10 @@ export function mockChat(
           frame: { case: "done", value: create(PlanningExchangeDoneSchema, { assistantMessage: reply, thread: th }) },
         });
       },
-      getPlanningCall: () => {
+      getPlanningCall: async () => {
         calls.getCall++;
+        if (callReadGate) await callReadGate;
+        if (callReadError) throw callReadError;
         return create(GetPlanningCallResponseSchema, { call: currentCall, available: callOpts.available ?? false });
       },
       startPlanningCall: (req) => {
@@ -305,6 +321,18 @@ export function mockChat(
       return () => {
         readGate = null;
         openReads();
+      };
+    },
+    /** Makes every status read of the call fail with `err` from now on; null lets them answer again. */
+    failCallReads: (err: ConnectError | null) => {
+      callReadError = err;
+    },
+    /** Holds every status read of the call from now until the returned function is called. */
+    holdCallReads: () => {
+      callReadGate = new Promise<void>((resolve) => (openCallReads = resolve));
+      return () => {
+        callReadGate = null;
+        openCallReads();
       };
     },
     userTurns: (threadId: string, text: string) =>

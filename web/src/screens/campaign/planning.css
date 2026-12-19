@@ -140,6 +140,14 @@
   white-space: nowrap;
 }
 
+/* The row's second line: the stamp, and the open-call badge beside it. */
+.gx-planning__thread-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--spacing-xs);
+}
+
 .gx-planning__thread-when {
   font-size: var(--body-xs);
   color: var(--text-muted);
@@ -173,6 +181,12 @@
 /* Only on a phone: the rail lives behind this bar's button. */
 .gx-planning__phonebar {
   display: none;
+}
+
+/* Above the messages of a conversation an open call wrote to. */
+.gx-planning__open-call {
+  flex: none;
+  margin: 0;
 }
 
 .gx-planning__pane {

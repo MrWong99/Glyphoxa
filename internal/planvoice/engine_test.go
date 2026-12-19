@@ -30,6 +30,9 @@ type threadStore struct {
 	thread   storage.PlanningThread
 	messages []storage.PlanningMessage
 	usage    []storage.UsageRow
+	// journal is every write to the thread in the order it was made: "mark"
+	// for the open-call mark, "append <role>" for a stored row.
+	journal []string
 }
 
 func newThreadStore(grantedTools ...string) *threadStore {
@@ -68,11 +71,17 @@ func (s *threadStore) AppendPlanningMessage(ctx context.Context, _, _ uuid.UUID,
 	}
 	m := storage.PlanningMessage{ID: uuid.New(), Seq: int64(len(s.messages) + 1), Role: role, Content: content}
 	s.messages = append(s.messages, m)
+	s.journal = append(s.journal, "append "+role)
 	return m, nil
 }
 func (s *threadStore) RenamePlanningThread(_ context.Context, _, _ uuid.UUID, title string) (storage.PlanningThread, error) {
 	s.thread.Title = title
 	return s.thread, nil
+}
+func (s *threadStore) MarkPlanningThreadOpenCall(context.Context, uuid.UUID, uuid.UUID) error {
+	s.thread.OpenCallSpeech = true
+	s.journal = append(s.journal, "mark")
+	return nil
 }
 func (s *threadStore) ListNodeAppearances(context.Context, uuid.UUID, uuid.UUID, int) ([]storage.AppearanceHit, error) {
 	return nil, nil
@@ -132,20 +141,38 @@ type noRecap struct{}
 func (noRecap) RecapLastSessions(context.Context, int) (string, error) { return "", nil }
 
 // model answers every request with one sentence and records what it was sent.
-// before, when set, runs before the n-th answer (from 0) is given.
+// before, when set, runs before the n-th answer (from 0) is given. fail, when
+// set, is asked after it with the request's ctx: an error it returns is the
+// request's outcome and no answer is given. deltas, when set, gives the text
+// deltas of the n-th answer; nil from it leaves the one sentence.
 type model struct {
 	reqs   []llm.Request
 	before func(n int)
+	fail   func(ctx context.Context, n int) error
+	deltas func(n int) []string
 }
 
-func (m *model) Complete(_ context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
+func (m *model) Complete(ctx context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
 	n := len(m.reqs)
 	m.reqs = append(m.reqs, req)
 	if m.before != nil {
 		m.before(n)
 	}
-	ch := make(chan llm.StreamEvent, 3)
-	ch <- llm.StreamEvent{Type: llm.EventText, Text: "The night watch."}
+	if m.fail != nil {
+		if err := m.fail(ctx, n); err != nil {
+			return nil, err
+		}
+	}
+	texts := []string{"The night watch."}
+	if m.deltas != nil {
+		if d := m.deltas(n); d != nil {
+			texts = d
+		}
+	}
+	ch := make(chan llm.StreamEvent, len(texts)+2)
+	for _, text := range texts {
+		ch <- llm.StreamEvent{Type: llm.EventText, Text: text}
+	}
 	ch <- llm.StreamEvent{Type: llm.EventUsage, Usage: llm.Usage{InputTokens: 10, OutputTokens: 5}}
 	ch <- llm.StreamEvent{Type: llm.EventDone, StopReason: "end_turn"}
 	close(ch)
@@ -288,6 +315,34 @@ func TestBrainOverTheEngine_OpenToAllHasNoSceneTools(t *testing.T) {
 		}
 		if got := declared(m.reqs[0]); !slices.Equal(got, want) {
 			t.Errorf("open = %v: tools declared = %v, want %v", open, got, want)
+		}
+	}
+}
+
+// In a call open to all the model is offered the Scene tools for an exchange
+// only the Game Master was heard for, and not for one a player was heard for:
+// the belt is decided per exchange, from who the voice loop says spoke.
+func TestBrainOverTheEngine_OpenToAllOffersTheGMTheSceneTools(t *testing.T) {
+	st := newThreadStore("find_node", "list_scenes", "prepare_scene", "propose_knowledge")
+	m := &model{}
+	cfg := callConfig(st, engineOver(st, m, nil))
+	cfg.OpenToAll = true
+	cfg.IsGM = func(id string) bool { return id == sceneGM }
+	b := newTestBrain(cfg)
+
+	for i, tc := range []struct {
+		speaker string
+		want    []string
+	}{
+		{sceneGM, []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}},
+		{scenePlayer, []string{"find_node", "propose_knowledge"}},
+		{sceneGM, []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}},
+	} {
+		if _, err := b.GenerateStream(by(tc.speaker), turn("Prepare the harbour scene."), nil); err != nil {
+			t.Fatalf("exchange %d: GenerateStream: %v", i, err)
+		}
+		if got := declared(m.reqs[i]); !slices.Equal(got, tc.want) {
+			t.Errorf("exchange %d by %s: tools declared = %v, want %v", i, tc.speaker, got, tc.want)
 		}
 	}
 }

@@ -17,6 +17,7 @@ func (f *Floor) Yield() (turnID string, yielded bool) {
 	f.holderTurn = ""
 	f.holderAgent = ""
 	f.speaking = false
+	f.audible = false
 	f.mu.Unlock()
 	if c == nil {
 		return "", false
@@ -136,3 +137,25 @@ func (m *StreamManager) WaitStreamUp(timeout time.Duration) bool {
 // Highlight voice-replay tests (external test package, #310). Production wiring
 // sets it inside Conversation.Register from the same floor the barge path uses.
 func (r *ClipReplay) SetFloor(floor *Floor) { r.floor = floor }
+
+// BargeOnsetMaxAge exposes the bound on how old a voicing onset may be to count
+// at a sentence's first frame (external test package, ADR-0074).
+const BargeOnsetMaxAge = bargeOnsetMaxAge
+
+// SetClock overrides the clock the barge-in reactor stamps and ages voicing
+// onsets with, so the onset-age tests need not sleep for the bound (external
+// test package). The confirm-window timers stay on wall time. Production code
+// always uses the real time.Now.
+func (b *BargeIn) SetClock(now func() time.Time) {
+	b.mu.Lock()
+	b.now = now
+	b.mu.Unlock()
+}
+
+// VoicingOnsets reports how many speakers the reactor currently remembers a
+// voicing onset for (test-only probe; always 0 without [AudibleOnly]).
+func (b *BargeIn) VoicingOnsets() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.voicing)
+}

@@ -239,16 +239,25 @@ type conversationDeps struct {
 // drop real speech — the short tail of a question ("…oder?"), a "hallo" right
 // after the greeting — with nothing left to answer it. With no window the tail
 // supersedes the turn before it, and the call's engine merges the two
-// utterances into one exchange. It also confirms a barge-in later
-// ([planningBargeConfirmWindow]).
+// utterances into one exchange.
+//
+// A call also barges differently (ADR-0074). Its Butler says "One moment." and
+// then thinks in silence, and the sentence before a Tool call is spoken too, so
+// a call's turn is silent for seconds after it was first heard. A Voice
+// Session's barge would cut it there on any sustained sound, and a sound that
+// is no speech opens no new turn: the question would go unanswered. So a call's
+// barge fires only while a sentence is on the wire (AudibleOnly), and confirms
+// later ([planningBargeConfirmWindow]). In the silence the pending answer is
+// cancelled by a routed follow-up alone, which supersedes it.
 func bargeGroup(d conversationDeps) orchestrator.Barge {
 	confirm, coalesce := bargeConfirmWindow, floorCoalesceWindow
 	if d.planning != nil {
 		confirm, coalesce = planningBargeConfirmWindow, 0
 	}
 	return orchestrator.Barge{
-		Confirm:  confirm,
-		Coalesce: coalesce,
+		Confirm:     confirm,
+		Coalesce:    coalesce,
+		AudibleOnly: d.planning != nil,
 		// Per-Agent mute (#211): the replier discards a muted addressee's route
 		// before taking the floor, and a MuteCut reactor cuts the floor when the
 		// speaking Agent is muted. A nil view is the feature-off default (voice
