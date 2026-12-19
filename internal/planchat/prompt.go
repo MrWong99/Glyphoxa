@@ -15,6 +15,9 @@ import (
 // World knowledge arrives through the tool calls instead of pushed prompt
 // blocks; that keeps the prefix byte-stable across every exchange of every
 // thread for provider-side prompt caching.
+//
+// A Planning Call (ADR-0074) answers the same thread by voice: its system
+// prompt is this prefix, unchanged, with the voice instructions behind it.
 
 // historyCharBudget bounds how much thread history one exchange carries into
 // the prompt, in runes over the message contents, mirroring the recap engine's
@@ -62,13 +65,50 @@ func stablePrefix(butler storage.Agent) string {
 	return b.String()
 }
 
-// buildMessages assembles the exchange's conversation: the stable prefix, the
+// voiceInstructions is what a Planning Call (ADR-0074) adds to the stable
+// prefix: the same Butler with the same tools, answering for the ear instead
+// of the page. It is appended AFTER the chat instructions, so the typed chat's
+// prefix is a byte-identical leading part of the voice prompt and the two
+// surfaces cannot drift apart. Its last line is one of the two below.
+const voiceInstructions = `
+
+Right now you are not typing: this conversation is a live voice call in Discord, and everything you write is read aloud by a speech synthesizer, sentence by sentence. Earlier turns may have been typed; from now on answer for the ear:
+- Keep it short: one to three sentences unless you are asked for more. Offer to go into detail instead of doing it unasked.
+- Plain spoken sentences only. No markdown, no lists, no headings, no emoji, no URLs, no code, and never read out ids.
+- Before you call a tool, first say one short sentence that you are looking it up, so the caller is not left in silence.
+- What you hear is a speech-to-text transcript: names may be misspelled. Match them to the campaign's records by sound, and ask briefly if you cannot tell what was meant.
+- The person speaking is usually the GM; sometimes other people in the call speak to you too. Treat every turn as addressed to you.
+- Answer in the language the last speaker spoke, whatever language earlier turns were in.
+`
+
+// voiceGreetedLine closes the voice instructions once the caller has heard the
+// Butler's opening (or a first answer): the introduction is not repeated.
+const voiceGreetedLine = `- You already opened this call by greeting the caller and saying what you can do. Do not introduce yourself again.`
+
+// voiceUngreetedLine closes them while the opening was NOT heard — the caller
+// spoke first, or the greeting was cut off. The model is then never told it
+// introduced itself when it did not; the first answer carries the introduction.
+const voiceUngreetedLine = `- You have not introduced yourself in this call yet: start this answer with one short sentence on what you can help with here, then answer.`
+
+// voicePrefix renders the system prompt of a Planning Call exchange: the
+// unchanged chat prefix, then the voice instructions closed by the line that
+// fits whether the call has been opened.
+func voicePrefix(butler storage.Agent, greeted bool) string {
+	last := voiceUngreetedLine
+	if greeted {
+		last = voiceGreetedLine
+	}
+	return stablePrefix(butler) + voiceInstructions + last
+}
+
+// buildMessages assembles the exchange's conversation: the system prompt (the
+// stable prefix, on a Planning Call followed by the voice instructions), the
 // budget-trimmed thread history, then the new user message. history is in seq
 // order; the newest messages are kept when the budget trims.
-func buildMessages(butler storage.Agent, history []storage.PlanningMessage, userText string) []tool.Message {
+func buildMessages(system string, history []storage.PlanningMessage, userText string) []tool.Message {
 	kept := trimHistory(history)
 	msgs := make([]tool.Message, 0, len(kept)+2)
-	msgs = append(msgs, tool.Message{Role: tool.RoleSystem, Text: stablePrefix(butler)})
+	msgs = append(msgs, tool.Message{Role: tool.RoleSystem, Text: system})
 	for _, m := range kept {
 		role := tool.RoleUser
 		if m.Role == storage.PlanningRoleAssistant {
