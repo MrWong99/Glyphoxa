@@ -91,6 +91,41 @@ func resolveProviderKeys(ctx context.Context, ent llmbuild.PlatformKeyEntitlemen
 	return providerKeys{llm: llm, tts: tts, stt: stt}, nil
 }
 
+// speechKeys resolves the two keys a Planning Call's loop needs: TTS and STT,
+// each behind the tenant's platform-key entitlement exactly as
+// [resolveProviderKeys] resolves them. It never resolves a voice-LLM key: the
+// call's answers come from the planning chat engine, which resolves its own
+// model and key per exchange. Asking for one here would refuse a Tenant whose
+// voice LLM slot has no usable key although the call never uses that slot.
+func speechKeys(ctx context.Context, ent llmbuild.PlatformKeyEntitlement, tenantID uuid.UUID, cipher *crypto.Cipher, ttsCfg, sttCfg *storage.ProviderConfig) (providerKeys, error) {
+	tts, err := resolveKey(ctx, ent, tenantID, cipher, ttsCfg, storage.ComponentTTS)
+	if err != nil {
+		return providerKeys{}, err
+	}
+	stt, err := resolveKey(ctx, ent, tenantID, cipher, sttCfg, storage.ComponentSTT)
+	if err != nil {
+		return providerKeys{}, err
+	}
+	return providerKeys{tts: tts, stt: stt}, nil
+}
+
+// resolveSpeechKeys is the DB-side seam [RunPlanningFromDB] drives, the
+// Planning Call's counterpart of [resolveSessionKeys]: the TTS key from the
+// Butler's bound config, else the Tenant's TTS row; the STT key from the
+// Tenant's STT row; a missing config is the env fallback. See [speechKeys] for
+// why no LLM key is resolved.
+func resolveSpeechKeys(ctx context.Context, st *storage.Store, tenantID uuid.UUID, butler storage.LoadedAgent, cipher *crypto.Cipher, ent llmbuild.PlatformKeyEntitlement) (providerKeys, error) {
+	ttsCfg, err := effectiveComponentConfig(ctx, st, tenantID, butler.TTSConfig, storage.ComponentTTS)
+	if err != nil {
+		return providerKeys{}, err
+	}
+	sttCfg, err := effectiveComponentConfig(ctx, st, tenantID, nil, storage.ComponentSTT)
+	if err != nil {
+		return providerKeys{}, err
+	}
+	return speechKeys(ctx, ent, tenantID, cipher, ttsCfg, sttCfg)
+}
+
 // effectiveComponentConfig resolves ONE component's Provider Config the way
 // every other tenant-scoped path already does (assist/recap resolveLLMConfig,
 // gate #271): the Agent-bound config when present, else the Tenant's

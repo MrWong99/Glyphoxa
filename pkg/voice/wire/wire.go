@@ -22,6 +22,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/disgoorg/snowflake/v2"
+
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/audio"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
@@ -113,6 +115,31 @@ type Pipeline struct {
 	// samples the counter on its own cadence and reads the clock there. Same
 	// must-not-block contract as the taps above.
 	activityTap func()
+
+	// speakerFilter, when set, decides per non-silence inbound frame whether its
+	// speaker is heard at all; see [WithInboundSpeakerFilter]. Nil hears everyone.
+	speakerFilter func(userID snowflake.ID) bool
+}
+
+// WithInboundSpeakerFilter makes the loop deaf to everyone allow rejects: a
+// non-silence inbound frame whose UserID allow reports false for is dropped
+// where it arrives — before the silence clock is disarmed or reset, before the
+// Idle Close activity mark ([WithInboundActivityTap]), before the tape tap
+// ([WithInboundTap]) and before it is decoded. So a speaker who is not allowed
+// never reaches the VAD or the recognizer, never ends up on a tape, and does
+// not keep an otherwise idle loop alive. A frame with no UserID yet (an SSRC
+// Discord has not announced) is offered to allow like any other, as the zero
+// id.
+//
+// Discord's explicit silence frames are NOT filtered: they carry no audio, and
+// all one does is arm the bounded silence clock. Letting them through keeps a
+// speaker's utterance endpointing even when their verdict changes while they
+// talk.
+//
+// allow runs inline on the audio loop for every real frame and MUST NOT block.
+// Without this option the loop is unchanged.
+func WithInboundSpeakerFilter(allow func(userID snowflake.ID) bool) Option {
+	return func(p *Pipeline) { p.speakerFilter = allow }
 }
 
 // WithInboundTap installs a tap called with every non-silence inbound Opus frame
@@ -369,6 +396,12 @@ func (p *Pipeline) run(ctx context.Context, inbound <-chan gxvoice.Frame) error 
 				// gap that follows, so the utterance endpoints (issue #91). Pre-#91
 				// this `continue` dropped the frame with nothing left to advance the VAD.
 				armed = true
+				continue
+			}
+			// A speaker this loop does not hear ([WithInboundSpeakerFilter]): the
+			// frame ends here, with the clock, the activity mark and the taps all
+			// untouched — as far as the loop is concerned nothing arrived.
+			if p.speakerFilter != nil && !p.speakerFilter(frame.UserID) {
 				continue
 			}
 			// Real audio arrived: the speaker is talking again. Disarm, clear the

@@ -319,6 +319,18 @@ type Config struct {
 	// from the fields above ([resolveSTTHints]) so every reconnect cycle of the
 	// session sends the same list on both STT transports.
 	sttHints sttHints
+	// sttExtraNPCs are Agents whose names the recognizer is told about although
+	// this loop does not voice them: a Planning Call's roster is the Butler alone,
+	// but the GM talks to it about the Campaign's Character NPCs. They feed the
+	// keyterm list ([keytermSpecs]) and nothing else — they are never routed to.
+	sttExtraNPCs []npcSpec
+	// planning, when non-nil, makes this loop a Planning Call (ADR-0074) instead
+	// of a Voice Session: [RunPlanningFromDB] sets it, and every cycle reads its
+	// mode off it — the Butler-only roster answered by the call's engine, the
+	// inbound speaker filter, the planning notice and the opening. It is one value
+	// for the whole call, shared by every reconnect cycle. nil is a Voice Session,
+	// byte-identical to before Planning Calls existed.
+	planning *planningRun
 
 	// Memory is the NPC memory recaller injected into every NPC's Agent loop
 	// (#122, ADR-0011/0042): it fills the Hot Context memory slot each turn. The
@@ -481,6 +493,13 @@ type Config struct {
 	// nil is the feature-off default (the -hardcoded no-DB smoke path / the
 	// benchmark), so the gate is absent and every Butler route publishes as
 	// before.
+	//
+	// For a Planning Call ([RunPlanningFromDB]) it is REQUIRED and decides who
+	// the call hears at all: the session Manager sets it per call — this GM
+	// check, or "anyone" for a call opened to all — and the loop applies it to
+	// the inbound audio as well as to both address gates, always refusing the
+	// empty id. There it runs on the audio loop too, so the no-blocking rule
+	// holds doubly.
 	GMSpeaker func(speakerID string) bool
 
 	// Activity, when non-nil, is called once per audio frame this Voice Session

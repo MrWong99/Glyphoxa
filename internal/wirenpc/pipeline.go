@@ -217,6 +217,12 @@ type conversationDeps struct {
 	// replyCompleteMark builds every NPC engine with the reply_complete mark
 	// (#687, [Config.ReplyCompleteMark]). false is the pre-#687 default.
 	replyCompleteMark bool
+
+	// planning is the Planning Call this cycle belongs to ([Config.planning],
+	// ADR-0074): with it the roster is assembled by [rosterDepsForPlanning] — the
+	// Butler answered by the call's engine — no voice LLM is built, and the floor
+	// does not coalesce. nil is a Voice Session.
+	planning *planningRun
 }
 
 // bargeGroup builds the barge-in group (ADR-0027) and everything that rides its
@@ -225,10 +231,23 @@ type conversationDeps struct {
 //
 // The live matcher is single-target (Config.MaxTargets unset ⇒ 1, ADR-0038):
 // one utterance opens one turn. Ensemble Turns (ADR-0025) are not implemented.
+//
+// A Planning Call (d.planning) runs the floor WITHOUT the coalesce window. In a
+// game session a same-target take inside the window is almost always one
+// utterance the VAD split in two, and dropping the second half is the lesser
+// evil. In a call every final is addressed to the Butler, so the window would
+// drop real speech — the short tail of a question ("…oder?"), a "hallo" right
+// after the greeting — with nothing left to answer it. With no window the tail
+// supersedes the turn before it, and the call's engine merges the two
+// utterances into one exchange.
 func bargeGroup(d conversationDeps) orchestrator.Barge {
+	coalesce := floorCoalesceWindow
+	if d.planning != nil {
+		coalesce = 0
+	}
 	return orchestrator.Barge{
 		Confirm:  bargeConfirmWindow,
-		Coalesce: floorCoalesceWindow,
+		Coalesce: coalesce,
 		// Per-Agent mute (#211): the replier discards a muted addressee's route
 		// before taking the floor, and a MuteCut reactor cuts the floor when the
 		// speaking Agent is muted. A nil view is the feature-off default (voice
@@ -345,18 +364,28 @@ func buildConversation(d conversationDeps) (*orchestrator.Conversation, *Roster,
 	// ([Config.withSessionLLM]) — Groq when the deployment names none (ADR-0036),
 	// so the seed's groq config and the keyless cassette gate are unchanged. The
 	// bare "" a unit test may hand in here is still the code default.
-	provider, err := newLLM(d.llmProviderID, d.keys.llm)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("wirenpc: build LLM provider: %w", err)
+	//
+	// A Planning Call (ADR-0074) builds none of that: its Butler is answered by
+	// the call's own engine, so there is no voice LLM to construct, no voice-LLM
+	// key to hold and no Tool registry of the voice surface.
+	var deps rosterDeps
+	if d.planning != nil {
+		deps = rosterDepsForPlanning(d, newTTS(d.keys.tts))
+	} else {
+		provider, err := newLLM(d.llmProviderID, d.keys.llm)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("wirenpc: build LLM provider: %w", err)
+		}
+		reg := tool.BuiltinRegistry(d.toolDeps)
+		engineFor := cycleEngineFactory(d, provider, reg, stageMetrics, retryPolicy)
+		deps = rosterDepsForLive(d, engineFor, newTTS(d.keys.tts), 16)
 	}
-	reg := tool.BuiltinRegistry(d.toolDeps)
-	engineFor := cycleEngineFactory(d, provider, reg, stageMetrics, retryPolicy)
 
 	// Assemble the initial roster: each AddNPC registers the NPC's routing Agent
 	// in the Matcher and its Replier (over a per-NPC engine carrying that NPC's
 	// GrantSet) in the Cast. The Matcher is built from the first NPC and grown for
 	// the rest.
-	roster := newRoster(rosterDepsForLive(d, engineFor, newTTS(d.keys.tts), 16))
+	roster := newRoster(deps)
 	for _, npc := range d.npcs {
 		roster.AddNPC(npc)
 	}
@@ -645,6 +674,7 @@ func cycleConversationDeps(bus *voiceevent.Bus, log *slog.Logger, cfg Config, sy
 		lookahead:         pump,
 		tableTalk:         cfg.tableTalk,
 		replyCompleteMark: cfg.ReplyCompleteMark,
+		planning:          cfg.planning,
 	}
 }
 

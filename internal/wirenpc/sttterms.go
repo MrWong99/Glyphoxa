@@ -1,6 +1,7 @@
 package wirenpc
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -54,7 +55,7 @@ func (h sttHints) streamOptions() []orchestrator.StreamManagerOption {
 // 50-term cap cut.
 func resolveSTTHints(cfg Config) (h sttHints, dropped int) {
 	if cfg.STTKeyterms {
-		offered := sessionSTTTerms(cfg.npcs, cfg.players, cfg.language)
+		offered := sessionSTTTerms(keytermSpecs(cfg), cfg.players, cfg.language)
 		h.terms = stteleven.Keyterms(offered)
 		dropped = len(offered) - len(h.terms)
 	}
@@ -62,6 +63,17 @@ func resolveSTTHints(cfg Config) (h sttHints, dropped int) {
 		h.language = sttLanguageCode(cfg.language)
 	}
 	return h, dropped
+}
+
+// keytermSpecs are the Agents whose names go into the keyterm list: the roster
+// the loop voices, preceded by the ones it only hears about
+// ([Config.sttExtraNPCs] — a Planning Call's Character NPCs). In a Voice Session
+// that is the roster itself.
+func keytermSpecs(cfg Config) []npcSpec {
+	if len(cfg.sttExtraNPCs) == 0 {
+		return cfg.npcs
+	}
+	return append(slices.Clone(cfg.sttExtraNPCs), cfg.npcs...)
 }
 
 // sttLanguageCode reduces a Campaign Language to the primary subtag the

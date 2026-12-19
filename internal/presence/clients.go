@@ -835,6 +835,13 @@ func defaultClientBuilder(reg *Registry, log *slog.Logger, onDead func(dead *bot
 					onDead(client, cerr)
 				}),
 			),
+			// Keep the voice states the intent above delivers: without the cache
+			// flag disgo drops them, and both readers of this client's voice-state
+			// cache — the member picker ([Clients.VoiceChannelMembers]) and a
+			// Planning Call's opening in the session that borrows this client —
+			// would find it empty. Shared with wirenpc's per-cycle client so the
+			// two cannot drift.
+			wirenpc.ClientCacheOpt(),
 			gxvoice.DaveOption(),
 			// Voice UDP transport hardening (#633): keepalives + the speaking-event
 			// observer, mirroring wirenpc's per-cycle client. Every Voice Session
