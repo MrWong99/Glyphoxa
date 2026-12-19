@@ -23,6 +23,11 @@ const (
 	// audibleQuiet is how long a test watches for a cut that must not come:
 	// well past any window that could still be armed.
 	audibleQuiet = audibleConfirm + 150*time.Millisecond
+	// audiblePublished is how long a test waits for the events of a cut it has
+	// already seen on the turn's ctx. The barge cancels the turn first and
+	// publishes second, on the window's timer goroutine, so the events can
+	// trail the cut by however long that goroutine is descheduled.
+	audiblePublished = 5 * time.Second
 )
 
 // audibleCall is one Butler turn holding the floor of a call, with the barge-in
@@ -141,10 +146,12 @@ func TestBargeInAudibleOnly_InterruptionDuringAnswerAudio(t *testing.T) {
 	if c.floor.Active() {
 		t.Error("the barge must free the floor")
 	}
-	voicetest.AssertEvent(t, c.h, func(e voiceevent.BargeDetected) bool {
+	// The window fired on its timer goroutine, which cancels the turn BEFORE it
+	// publishes: the cut wakes this test ahead of the two events, so wait for them.
+	voicetest.WaitEvent(t, c.h, audiblePublished, func(e voiceevent.BargeDetected) bool {
 		return e.SpeakerID == "gm" && e.AgentID == "butler" && e.TurnID == "T1"
 	}, "barge.detected naming the speaker, the Butler and the cut turn")
-	voicetest.AssertEvent(t, c.h, func(e voiceevent.TurnEnded) bool {
+	voicetest.WaitEvent(t, c.h, audiblePublished, func(e voiceevent.TurnEnded) bool {
 		return e.TurnID == "T1" && e.Reason == voiceevent.TurnEndBarge
 	}, "turn.ended (barge) for the cut turn")
 }
@@ -373,6 +380,10 @@ func TestBargeIn_VoiceSession_PlaybackEndedDoesNotCloseTheGate(t *testing.T) {
 	case <-time.After(audibleConfirm + 2*time.Second):
 		t.Fatal("a Voice Session's barge must still cut a turn that spoke and is silent now")
 	}
+	// The timer goroutine cancels the turn before it publishes the barge: wait
+	// for the event, then count.
+	voicetest.WaitEvent(t, h, audiblePublished, func(voiceevent.BargeDetected) bool { return true },
+		"barge.detected for the cut turn")
 	voicetest.AssertEventCount[voiceevent.BargeDetected](t, h, 1)
 }
 
