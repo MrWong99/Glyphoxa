@@ -580,7 +580,7 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
     const chat = table(planningCall({ voiceChannelId: TAVERN.id, openToAll: true }));
     renderPanel(chat);
     await screen.findByText("In a call in The Tavern");
-    expect(screen.queryByText("Open call")).not.toBeInTheDocument();
+    expect(screen.queryByText("From an open call")).not.toBeInTheDocument();
     expect(screen.queryByText(/holds speech from a voice call that was open to everyone/)).not.toBeInTheDocument();
 
     chat.threads.find((th) => th.id === "t-recent")!.openCallSpeech = true;
@@ -588,7 +588,7 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
     await act(() => vi.advanceTimersByTimeAsync(CALL_THREAD_REFETCH_MS + 50));
     expect(await screen.findByText(/holds speech from a voice call that was open to everyone/)).toBeInTheDocument();
     // The new row re-reads the rail, which carries the mark too.
-    expect(await screen.findByText("Open call")).toBeInTheDocument();
+    expect(await screen.findByText("From an open call")).toBeInTheDocument();
   });
 
   it("does not poll the conversation when no call runs on it", async () => {
