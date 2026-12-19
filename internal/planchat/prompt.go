@@ -97,9 +97,11 @@ const voiceUngreetedLine = `- You have not introduced yourself in this call yet:
 // neither is declared; without this line the model could only improvise a
 // refusal, or claim a save it never made. The reason it gives is the one case
 // in which a call withholds them: the call is open to everyone and not every
-// voice in this exchange was the Game Master's. The typed chat never gets the
-// line, so its prefix stays byte-identical.
-const voiceScenesWithheldLine = `- The scene tools (list_scenes and prepare_scene) are not available for this request: this call is open to everyone in the channel, and in such a call a scene is prepared only when the Game Master alone asked for it. If you are asked to list, prepare or save a scene, say so in one sentence and suggest that the Game Master asks again on their own, or saves the scene by typing in this conversation.
+// voice in this exchange was the Game Master's. The two ways out it names are
+// the two that work: typing into this conversation is refused for as long as
+// the call runs in it, so typing is offered for after the call. The typed chat
+// never gets the line, so its prefix stays byte-identical.
+const voiceScenesWithheldLine = `- The scene tools (list_scenes and prepare_scene) are not available for this request: this call is open to everyone in the channel, and in such a call a scene is prepared only when the Game Master alone asked for it. If you are asked to list, prepare or save a scene, say so in one sentence and suggest that the Game Master asks again on their own, or prepares the scene by typing once the call has ended.
 `
 
 // voicePrefix renders the system prompt of a Planning Call exchange: the
