@@ -121,18 +121,57 @@ shared central Bot token any channel id would otherwise be joinable.
   is put back. The decision fails closed: a speaker the loop could not
   attribute is nobody, a call that was given no predicate has no GM, and a
   fragment of somebody else that was heard for the exchange and then dropped
-  for length still counts, although its words are not sent. What earlier
-  exchanges stored in the thread is not judged (see the residuals). Each
-  exchange of an open call logs the verdict in one line, without anything that
-  was said and without anybody's id.
+  for length still counts, although its words are not sent. Each exchange of
+  an open call logs the verdict in one line, without anything that was said
+  and without anybody's id.
+- **Speakers are carried until an exchange completes.** The engine stores what
+  was heard before it asks the model, and every exchange replays the thread
+  without speakers. An exchange that does not complete therefore leaves a
+  request in front of the next one: with no reply behind it when it was cut
+  before the first answer text or failed, and with the start of a reply when
+  it was cut after part of its answer. The speakers heard for such an exchange
+  are judged again with the next one, together with those it was carrying
+  itself, until one exchange completes, that is, returns without an error. A
+  reply that was cut short does not end the carry: a player's Scene request
+  whose refusal the GM interrupted after one word must not reach the Scene
+  tools through the GM's next sentence. That next exchange runs without the
+  tools and says so, and the one the GM asks alone after it has them. What
+  lies before a completed exchange is answered history and is not judged (see
+  the residuals). The carry has three limits:
+  - It lives in the call brain's memory (`planvoice.Brain`) and does not
+    survive the call. A new call on the same thread starts without it.
+  - The brain cannot tell whether the engine got as far as storing the user
+    turn, so it carries every exchange that returned an error, except one
+    whose words it put back into the merge buffer and one that ends the call.
+    A failure before the turn was stored withholds the tools from one
+    exchange that did not need it.
+  - A turn the rate cap refuses (section 4) starts no exchange, so the carried
+    speakers stay, and with them the speakers of fragments that were dropped
+    for length before the refusal.
+
+  The last two carry more than is needed, on the closed side.
+- **The GM verdict is asked when a sentence is heard.** The predicate answers
+  from an identity snapshot and reloads it in the background once it is older
+  than a minute, after the answer was given. In an open call nothing else asks
+  it between two exchanges, so after a quiet stretch the first verdict would
+  come from the old snapshot. The brain therefore asks once about the speaker
+  of every attributed sentence it hears and discards the answer. The reload
+  then starts at least one debounce (600 ms, section 4) before the exchange
+  takes its verdict. The verdict is as fresh as that reload: one that takes
+  longer than the debounce, or fails, still leaves one exchange judged against
+  the old snapshot. An unattributed sentence asks nobody; its exchange gets no
+  Scene tools anyway.
 - **An exchange without the Scene tools says so.** It is marked the way a
   Campaign Guest's is (`planchat.WithoutScenes`), so neither Scene tool is
   declared, and its spoken-style addendum gains one line: asked to list,
   prepare or save a Scene, the Butler says in one sentence that in an open
   call a Scene is prepared only when the Game Master alone asked for it, and
-  suggests asking again alone or typing in the conversation. The engine reads
-  the mark from each exchange's context and keeps nothing per thread or per
-  call, so the tools can come and go between two exchanges of one call.
+  suggests that the Game Master asks again on their own, or prepares the
+  Scene by typing once the call has ended. Typing is offered for afterwards
+  because the typed chat on the thread is refused while the call runs
+  (section 2). The engine reads the mark from each exchange's context and
+  keeps nothing per thread or per call, so the tools can come and go between
+  two exchanges of one call.
   `propose_knowledge` stays in every exchange, because it only files Knowledge
   Proposals. The read tools stay too: they read at the GM's level, GM-private
   entries included, and the answers are spoken to the whole channel. The start
@@ -205,6 +244,28 @@ A Barge-in (ADR-0027) differs from a Voice Session's in two ways:
   of the answer is lost. At 600 ms a backchannel has ended before the window
   fires. A real interruption cuts the Butler 350 ms later than at the table.
 
+**The onset rule has a bound of 15 seconds.** An onset that no VAD event has
+refreshed for longer than that (`bargeOnsetMaxAge` in
+`pkg/voice/orchestrator/barge.go`) is dropped at a sentence's first frame,
+without cutting and without arming a window. The reason is a stop event that
+never comes. A remembered onset is removed only by its speaker's
+`vad.voicing_stopped` or `vad.speech_end`, and that event can be lost for good:
+a client that drops in the middle of a word sends no trailing silence, and a
+Speaker Lane that is reaped in its speaking state publishes no stop. Without a
+bound such an onset would cut every later sentence of the call on its first
+frame. The VAD publishes transitions only, so there is no "still voicing"
+signal to read instead. Inside an utterance the onset is refreshed by
+`vad.voicing_resumed`, which takes one frame under the silence threshold and
+one back over it, so an onset's age is the length of the current run of voicing
+without a single such frame. Speech breaks that run at the pauses between
+phrases. A one-off measurement of 2026-12-19 on the two natural monologues
+among the corpus clips under `tests/voice-clips` (71 seconds, production VAD
+settings) found 18 runs with a median of 1.7 seconds and a longest of 6.3, so
+the bound is more than twice the longest run seen. The measurement is not in
+the repository and no test checks the figures. The bound trades one error for
+two smaller ones, both listed under the residuals. A Voice Session keeps no
+onsets and is not affected.
+
 ### 5. The Butler opens the call
 
 A silent Bot in a channel reads as broken, and the caller should hear what can
@@ -269,13 +330,31 @@ be asked.
   (ADR-0053, format v6). The gate is the thread: the GM's own typed turns in a
   marked thread stay behind with it. An import restores the mark, so the
   destination gates the thread the same way.
-- **The GM is shown the mark.** The conversation list carries an "Open call"
-  badge on a marked thread, the open conversation says in one line that it
-  holds speech from an open call and is exported only together with the
-  session history, and the export dialog says the same under its Session
-  history option. The privacy policy states the rule. Erasing what somebody
-  said in an open call means deleting the conversation; there is no speaker to
-  delete by.
+- **The export reads the mark after the messages.** The export's reads share
+  no snapshot, and an open call can speak in a thread for the first time
+  while an export runs. A mark read before the messages would let that thread
+  into an export without the History, or let it travel unmarked. The export
+  therefore lists the threads, reads their messages, and then lists the
+  threads a second time; gate, exported mark and title are taken from the
+  second listing. This rests on the order of the call's two writes: the mark
+  is stored before what was heard, so every message the export read was
+  preceded by a mark the second listing sees. A thread that is missing from
+  the second listing was deleted meanwhile and is left out. A thread created
+  while the export runs is not in it. The cost is one more list query per
+  export.
+- **Duplicate Campaign does not copy a marked thread.** Duplicating exports
+  without the History and imports the result, so a marked conversation stays
+  behind, its title and the GM's own typed turns included. That follows from
+  the gate and is intended. The Duplicate dialog says so, in English and
+  German.
+- **The GM is shown the mark.** The conversation list carries a "From an open
+  call" badge on a marked thread ("Aus offenem Anruf" in German). The badge
+  names what the conversation holds, not a call that is open now. The open
+  conversation says in one line that it holds speech from an open call and is
+  exported only together with the session history, and the export dialog says
+  the same under its Session history option. The privacy policy states the
+  rule. Erasing what somebody said in an open call means deleting the
+  conversation; there is no speaker to delete by.
 
 ### 7. The Planning Voice Model
 
@@ -389,10 +468,20 @@ The Manager reads the brain's count when it renders the status, so nothing is
 pushed. The Planning view shows "The Butler is thinking…" and "The Butler is
 answering…" from this field, up to one status poll late, and only from a fresh
 status: while the status read fails, or when the last answer is older than six
-seconds, it shows the plain line of a running call. Neither label is announced
-to a screen reader, because the Butler is audible in Discord. When the activity
-returns to idle the view reads the thread again at once, without waiting for
-its next poll.
+seconds, it shows the plain line of a running call. When the activity returns
+to idle the view reads the thread again at once, without waiting for its next
+poll.
+
+**A screen reader hears the call's state and not the labels.** The call bar
+has one status region that is there for as long as the call runs. Its text is
+the state sentence (joining, waiting, in a call in a named channel) and changes
+with the call's state and channel only. The thinking and answering labels sit
+next to the region, outside any live region, and are not announced: they flip
+with every exchange, and a screen reader speaking them would talk over the
+Butler's answer in Discord. While a label is shown the state sentence is
+hidden on screen and stays in the region. The first release added and removed
+the region's role together with its thinking line, so the state sentence could
+be announced again after every answer.
 
 ### 11. `all` Mode only
 
@@ -447,7 +536,9 @@ of misreading, after which this section can be lifted.
   The third is the evidence a GM-only call already rests on, with the full
   belt. The second stands in one half and is the residual: the engine is now
   told who spoke, the thread still is not, so what others said in earlier
-  exchanges is replayed to the model without a speaker (see the residuals).
+  exchanges is replayed to the model without a speaker. The call brain covers
+  the exchanges that did not complete by carrying their speakers (section 3);
+  what was said in completed ones is the residual.
 - **Extracting the admission checks out of `Manager.Start`** to share them — it
   would rewrite the Voice Session start path for a feature that must not touch
   it. The call's start carries a copy with a comment pointing at its twin, and
@@ -473,12 +564,36 @@ of misreading, after which this section can be lifted.
   whole confirm window while a sentence plays cuts the Butler, and because it
   opens no new turn the rest of the answer is not said. The exposure is now
   the time audio plays, not the thinking pause.
-- **A continuous sound that is still going when a sentence starts cuts on that
-  sentence's first frame**, the thinking cue included, once it has lasted
-  600 ms. A follow-up that is still being spoken is meant to do that, and its
-  transcript then opens the turn that answers. A noise does it too, and then
-  nothing is said. In an open call a bot that voices without a break (music)
-  would cut every sentence at its first frame.
+- **A sound that is still going when a sentence starts cuts on that sentence's
+  first frame**, the thinking cue included, once it has lasted 600 ms and
+  while its onset is no older than 15 seconds. A follow-up that is still being
+  spoken is meant to do that, and its transcript then opens the turn that
+  answers. A noise does it too, and then nothing is said.
+- **Constant background noise no longer cuts after 15 seconds.** A sound that
+  holds a Speaker Lane's VAD in its speaking state without a break (an open
+  microphone with music or a fan, or in an open call a bot that plays music)
+  cuts the sentences that start in its first 15 seconds. Once its onset is
+  older than that, the next sentence's first frame drops it and nothing is
+  cut; without the bound it cut every sentence of the call. This came with
+  the bound and was not a goal of its own. A fresh onset or a resume from
+  that lane while a sentence plays still arms a window as before.
+- **A lost stop event still cuts sentences that start within 15 seconds.** An
+  onset whose stop never arrives (the client dropped in the middle of a word,
+  or its Speaker Lane was reaped while speaking) counts until it is 15 seconds
+  old. A sentence whose first frame goes out in that time is cut, and the
+  Barge-in names a speaker who is no longer talking. The cut cancels the whole
+  turn, and since nobody is speaking no new turn opens, so that answer is
+  lost. A further turn that starts inside the same 15 seconds is cut the same
+  way. The first sentence that starts later drops the onset, as does a real
+  stop that arrives first. The Segmenter still publishes no stop when it reaps
+  a lane; that was left alone so a Voice Session behaves as before.
+- **A speaker who voices for more than 15 seconds without a break is not cut
+  on a sentence's first frame.** Their onset is taken for a lost one and
+  dropped. The Butler talks over them until their next pause and resume, which
+  arms an ordinary 600 ms window. The measurement behind the bound (section 4)
+  found no run longer than 6.3 seconds, on two clips, once; no test repeats
+  it, so a change of the VAD model or its thresholds calls for measuring
+  again.
 - **A Platform Admin can be deaf in their own call for a moment.** The call's
   predicate has no allowlist to fall back on. A Platform Admin whose own
   Tenant binding is not yet in the identity snapshot (the Tenant was founded
@@ -488,24 +603,60 @@ of misreading, after which this section can be lifted.
   so they are heard as soon as it has loaded. For the same reason a Tenant
   with no bound operator has nobody who passes: a GM-only call there hears
   nobody, where the Butler's gate would still admit a Platform Admin.
-- **In an open call, earlier words of others can steer a Scene write.** The
-  thread stores no speaker, and every exchange replays the thread to the
-  model. What somebody else said in an earlier exchange of an open call is
-  therefore in front of the model, unattributed, when the GM next speaks alone
-  and the exchange has the Scene tools. Only the fragments of the current
-  exchange are judged. The owner accepted this on 2026-12-19.
+- **In an open call, answered earlier words of others can steer a Scene
+  write.** The thread stores no speaker, and every exchange replays the thread
+  to the model. What somebody else said in an earlier exchange that completed
+  is therefore in front of the model, unattributed, when the GM next speaks
+  alone and the exchange has the Scene tools. Judged are the fragments of the
+  current exchange and the speakers carried from the exchanges before it that
+  did not complete (section 3), so a request that got no answer, or only the
+  start of one, is not part of this residual while its call runs. The turns
+  of an earlier call on the same thread are part of it, a request that call
+  left unanswered included: the carry ends with its call, and nothing is
+  carried into a typed exchange after it. The owner accepted the exposure to
+  earlier turns on 2026-12-19.
+- **The carry can withhold the Scene tools from an exchange that did not need
+  it.** An exchange that failed before its user turn was stored is carried
+  like one that failed after, and a turn the rate cap refused leaves the
+  carried speakers in place, together with the speakers of fragments dropped
+  for length before it (section 3). In both cases the GM's next exchange alone
+  runs without the Scene tools once more than the rule requires. It says so,
+  and the exchange after it has them.
+- **The GM verdict of an open call can be one reload late.** The predicate
+  serves its snapshot first and reloads it afterwards. The call brain starts
+  that reload when a sentence is heard, 600 ms before the verdict is taken
+  (section 3). A reload that takes longer, or fails, leaves one exchange
+  judged against the old snapshot, so an operator who was unbound a moment
+  ago can still get the Scene tools for it. "Fails closed" is bounded by the
+  reload's latency for that case.
 - **A silent tool round after spoken text reads as answering.** Thinking ends
   with the first text of the answer, which can be the sentence the Butler
   says before a tool call. The engine reports no start of a tool round, so the
   silence that follows shows "answering". The label on screen is also up to
   one status poll (2 seconds) late, and a thinking phase shorter than a poll
   may never be shown.
-- **Threads an open call wrote to before this release are not marked.** Nothing
-  recorded which earlier call was open, so migration 00070 marks nothing.
-  Such a thread shows no badge and is still exported without the History
-  flag, while the privacy policy states the rule without that exception. An
-  operator can mark one by hand
-  ([saas-operations.md](../deploy/saas-operations.md), section 8).
+- **Threads an open call wrote to before this release are not marked, and
+  neither are such threads that come in through an older bundle.** Nothing
+  recorded which earlier call was open, so migration 00070 marks nothing, and
+  a bundle of format v5 or older has no field for the mark, so its threads are
+  imported unmarked. Such a thread carries no mark until an operator sets it
+  ([saas-operations.md](../deploy/saas-operations.md), section 8). Until then
+  it shows no badge, is exported without the History flag and is copied by
+  Duplicate Campaign, while the privacy policy, the export dialog and the
+  Duplicate dialog state the rule without that exception.
+- **The Duplicate toast does not name the conversations left out.** The
+  Duplicate dialog says before the copy that conversations holding speech from
+  an open call are not copied. The message after it reports the copy and
+  neither counts nor names what stayed behind.
+- **The badge's explanation is a title attribute.** What "From an open call"
+  means is a tooltip on the badge, which touch and screen-reader users do not
+  get. The full sentence is shown above the messages once the conversation is
+  open.
+- **The call bar's announcements are verified in jsdom only.** The tests pin
+  that the status region is one node with a permanent role whose text changes
+  only with the call's state, and that the labels are outside it. What a
+  screen reader announces through one exchange was not measured; the step is
+  on the checklist in [voice-tests.md](../devs/voice-tests.md).
 - **The mark and the user turn are two writes**, not one transaction. If the
   mark lands and the turn then fails to store, the thread is marked without
   holding open-call speech. That errs on the gated side, and there is no
@@ -585,26 +736,41 @@ unchanged: a call still needs `all` Mode.
   table listen in and preparing a Scene by voice. The tools now go to an
   exchange when every fragment heard for it was the GM's, and to no other.
   This is the per-speaker tool belt the first release rejected, adopted per
-  exchange and failing closed. That the thread replays earlier words of other
-  speakers without attribution was weighed and accepted by the owner.
+  exchange and failing closed. The speakers of an exchange that did not
+  complete are judged again with the next one, until one completes; a reply
+  that was cut short does not count as completing. That the thread replays
+  the answered earlier words of other speakers without attribution was
+  weighed and accepted by the owner. The Butler's advice for a withheld Scene
+  request is to ask again alone, or to type once the call has ended.
 - **A thread an open call wrote to is marked, and the export honours the mark**
   (section 6). The first release exported every Planning Thread whatever the
   History flag said and stated that in the privacy policy. A marked thread is
-  now exported only together with the History, in bundle format v6. Existing
-  threads are not marked, because nothing recorded which earlier call was
-  open.
+  now exported only together with the History, in bundle format v6. The
+  export takes the gate, the mark and the title from a second listing of the
+  threads, made after it read their messages, so a call that speaks while an
+  export runs cannot slip a thread past the gate. Duplicate Campaign exports
+  without the History and therefore leaves a marked conversation behind; its
+  dialog says so. The badge on a marked conversation reads "From an open
+  call" ("Aus offenem Anruf"). Existing threads are not marked, because
+  nothing recorded which earlier call was open, and threads imported from an
+  older bundle are not marked either.
 - **A Barge-in fires only while the Butler is audible** (section 4). The longer
   confirm window of the first release stopped a short backchannel in the
   thinking pause from cancelling the answer, but not a laugh or a noise of more
   than 600 ms. The gate now reads "a sentence is on the wire", so no sound
   cancels a silent pending answer; only a routed follow-up does. The window
   stays at 600 ms for a different reason: a noise over a playing sentence
-  loses the rest of the answer. A Voice Session's Barge-in is unchanged.
+  loses the rest of the answer. A voicing onset counts for 15 seconds without
+  a refresh (`bargeOnsetMaxAge`), so an onset whose stop event was lost cannot
+  cut every later sentence of the call. A Voice Session's Barge-in is
+  unchanged.
 - **The server reports what the Butler is doing** (section 10). The web guessed
   "thinking" from the thread's last row and stopped guessing after 90 seconds,
   so a question whose answer was cut showed "thinking" for a minute and a
   half. `PlanningCall.activity` replaces the guess, and the web shows a label
-  for thinking and one for answering.
+  for thinking and one for answering. Neither label is announced: the call
+  bar keeps one permanent status region whose text is the call's state
+  sentence.
 
 The Scene tools and the addendum line can now differ between two exchanges of
 one open call. The typed chat's stable prefix and the fixed voice instructions
