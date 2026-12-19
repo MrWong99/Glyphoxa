@@ -2679,6 +2679,8 @@ service ProviderService {
   //   - "chat" removes the Tenant's Planning chat model choice (and a
   //     chat-only key stored with it), returning the chat to "same as voice"
   //     (ADR-0062 amendment 2026-11-22);
+  //   - "planning_voice" removes the Tenant's Planning Voice Model choice,
+  //     returning Planning Calls to "same as planning chat" (ADR-0074);
   //   - "groq" / "anthropic" remove that voice LLM slot's key (or its keyless
   //     platform choice), and "voice_llm" removes both, putting the Tenant back
   //     on the platform default LLM (ADR-0004 amendment 2026-11-26). The
@@ -2818,7 +2820,9 @@ message EffectiveLlm {
 }
 
 // ChatLlmSource says which rung of the Planning chat ladder decides the model
-// (ADR-0062 amendment 2026-11-22).
+// (ADR-0062 amendment 2026-11-22). The Planning Voice Model (ADR-0074) reports
+// through the same enum: its own choice is CHOICE, and with no choice it is
+// PLANNING_CHAT, whatever rung the Planning chat itself is on.
 enum ChatLlmSource {
   // CHAT_LLM_SOURCE_UNSPECIFIED is never sent by a current server.
   CHAT_LLM_SOURCE_UNSPECIFIED = 0;
@@ -2829,6 +2833,10 @@ enum ChatLlmSource {
   // CHAT_LLM_SOURCE_PLATFORM_DEFAULT: the Tenant has neither a chat choice nor
   // a voice LLM of its own; the chat runs the deployment default.
   CHAT_LLM_SOURCE_PLATFORM_DEFAULT = 3;
+  // CHAT_LLM_SOURCE_PLANNING_CHAT: the Tenant has no Planning Voice Model
+  // choice; a Planning Call runs the model the Planning chat runs (ADR-0074).
+  // Only ever sent in effective_planning_voice_llm.
+  CHAT_LLM_SOURCE_PLANNING_CHAT = 4;
 }
 
 // ChatLlmKeySource says whose key the Planning chat runs on.
@@ -2869,6 +2877,12 @@ message ChatProviderOption {
 // chat engine runs, so the screen cannot name a model the engine does not use.
 // It is Tenant-scoped: a Butler bound to its own chat config (reserved, nothing
 // writes that binding) is not reflected.
+//
+// The same shape reports the Planning Voice Model (ADR-0074) in
+// effective_planning_voice_llm: read "the chat" below as "a Planning Call",
+// and "chat choice" as the Planning Voice Model choice. That choice stores no
+// key of its own, so key_source is never CHAT_KEY of its own making: CHAT_KEY
+// there means the Planning chat's chat-only key on the same provider.
 message EffectiveChatLlm {
   // provider is the LLM provider id in effect ("groq", "anthropic", "gemini").
   string provider = 1;
@@ -2898,7 +2912,8 @@ message ListProviderConfigsRequest {}
 message ListProviderConfigsResponse {
   // credentials are the Discord bot token and the provider key slots (Groq,
   // Anthropic, ElevenLabs, Gemini). The Planning chat is NOT among them: it is
-  // a choice, not a key slot, and is reported in effective_chat_llm.
+  // a choice, not a key slot, and is reported in effective_chat_llm. Nor is the
+  // Planning Voice Model (effective_planning_voice_llm).
   repeated ProviderCredential credentials = 1;
   // guild_id is the Discord server the Bot serves (non-secret; may be empty).
   string guild_id = 2;
@@ -2928,13 +2943,20 @@ message ListProviderConfigsResponse {
   // cleared on release). Empty when no server is linked, or for a link made
   // before the name was stored: the screen then shows guild_id.
   string guild_name = 9;
+  // effective_planning_voice_llm is the LLM a Planning Call answers with for
+  // the Tenant (ADR-0074): its Planning Voice Model choice (source CHOICE), or
+  // with no choice the Planning chat's model (source PLANNING_CHAT), with the
+  // key it runs on and the providers it can be put on.
+  EffectiveChatLlm effective_planning_voice_llm = 10;
 }
 
 // SaveProviderConfigRequest seals one BYOK provider key, or — with slot "chat"
-// — stores the Tenant's Planning chat model choice.
+// — stores the Tenant's Planning chat model choice, or — with slot
+// "planning_voice" — its Planning Voice Model choice.
 message SaveProviderConfigRequest {
   // provider is the BYOK slot to save: "groq", "anthropic", "elevenlabs" or
-  // "gemini". With slot "chat" it is the provider the Planning chat is put on:
+  // "gemini". With slot "chat" it is the provider the Planning chat is put on,
+  // and with slot "planning_voice" the provider Planning Calls are put on:
   // "groq" or "anthropic", anything else is InvalidArgument.
   string provider = 1 [(limit) = {max_len: 64}];
   // secret is the plaintext API key to seal. Write-only: never returned. An
@@ -2942,7 +2964,8 @@ message SaveProviderConfigRequest {
   // stored ciphertext is re-upserted verbatim and only model changes — safe to
   // key on emptiness because an empty string is never a valid API key. Empty
   // secret with no stored rows is rejected (a model alone cannot create a
-  // credential slot); empty secret AND empty model is a read-back no-op.
+  // credential slot); empty secret AND empty model is a read-back no-op. With
+  // slot "planning_voice" it must be empty: that choice stores no key.
   string secret = 2 [(limit) = {max_len: 4096}];
   // model is the selected model id (optional; free-text — it need not appear
   // in the ListModels catalog, #227).
@@ -2960,6 +2983,15 @@ message SaveProviderConfigRequest {
   //     plan), else InvalidArgument asking for a key.
   // A choice that would run on the Platform Key may only name a priced model
   // (or none, which is the provider's chat default).
+  //
+  // "planning_voice" stores the Planning Voice Model choice (ADR-0074) as the
+  // Tenant's single planning-voice row, replacing a choice on another
+  // provider. It never stores a key: a secret is InvalidArgument. It is
+  // allowed when a key is reachable for the provider (a chat-only key on that
+  // provider, the Tenant's own key for it, or the Platform Key within its
+  // plan), else InvalidArgument asking for a key; on the Platform Key it may
+  // only name a priced model (or none, which is the provider's planning-voice
+  // default). Any other non-empty slot is InvalidArgument.
   string slot = 4 [(limit) = {max_len: 32}];
   // activate makes this LLM slot the one in effect for the Tenant (#702): the
   // Tenant's most recently saved LLM row decides its provider, so activating
@@ -2967,15 +2999,17 @@ message SaveProviderConfigRequest {
   // platform provides and the Tenant never saved a key for gets a keyless row
   // that keeps riding the platform key. Saving a secret always activates; this
   // flag is for switching WITHOUT re-entering one. Ignored on non-LLM slots
-  // and on slot "chat" (a chat choice never changes the voice LLM).
+  // and on slots "chat" and "planning_voice" (neither choice ever changes the
+  // voice LLM).
   bool activate = 5;
 }
 
 // DeleteProviderConfigRequest names the stored choice to remove.
 message DeleteProviderConfigRequest {
-  // slot is what to remove: "chat" (the Planning chat model choice), "groq" or
-  // "anthropic" (that voice LLM slot's key), or "voice_llm" (every voice LLM
-  // slot: back to the platform default). Anything else is InvalidArgument.
+  // slot is what to remove: "chat" (the Planning chat model choice),
+  // "planning_voice" (the Planning Voice Model choice), "groq" or "anthropic"
+  // (that voice LLM slot's key), or "voice_llm" (every voice LLM slot: back to
+  // the platform default). Anything else is InvalidArgument.
   string slot = 1 [(limit) = {max_len: 32}];
 }
 
@@ -4110,7 +4144,9 @@ message ListModelsRequest {
   // the Planning chat (ADR-0062 amendment 2026-11-22): the list is fetched
   // with the key a chat choice of this provider would run on, the provider's
   // chat default is first, and on the Platform Key only priced models are
-  // listed. Any other value is InvalidArgument.
+  // listed. "planning_voice" is the Planning Voice Model (ADR-0074): the same
+  // catalog and key as "chat", with the provider's planning-voice default
+  // first. Any other value is InvalidArgument.
   string slot = 2 [(limit) = {max_len: 32}];
 }
 
@@ -4531,6 +4567,34 @@ service ChatService {
   // are CodeUnavailable. State-changing: the auth + CSRF interceptors guard
   // it (the policy runs on the stream's request headers).
   rpc PlanningExchange(PlanningExchangeRequest) returns (stream PlanningExchangeResponse);
+
+  // GetPlanningCall reports the Tenant's Planning Call (ADR-0074): the one
+  // running now, in whichever Campaign it was started, or one that ended a
+  // short while ago, and whether this deployment can run one at all. GM-only:
+  // a Campaign Guest is refused whatever rights they hold (ADR-0065). A read
+  // (NO_SIDE_EFFECTS), so the CSRF check is exempt; the screen polls it.
+  rpc GetPlanningCall(GetPlanningCallRequest) returns (GetPlanningCallResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // StartPlanningCall has the Bot join a voice channel so the Campaign's
+  // Butler answers one planning thread by voice (ADR-0074). A Planning Call is
+  // NOT a Voice Session: nothing said in it reaches the Transcript; what is
+  // said to the Butler and what it answers are stored as that thread's
+  // messages. A Tenant has one voice presence at a time, so a running Voice
+  // Session or Planning Call refuses the start (CodeAlreadyExists). An unknown
+  // thread is CodeNotFound and a voice channel outside the Tenant's linked
+  // Guild is CodeInvalidArgument. The other refusals are the ones StartSession
+  // gives (no voice in this deployment, Discord not set up, the allowance used
+  // up, the server at its presence limit), each with its reason in the
+  // Glyphoxa-Error-Reason header. GM-only (ADR-0065). State-changing: the auth
+  // + CSRF interceptors guard it.
+  rpc StartPlanningCall(StartPlanningCallRequest) returns (StartPlanningCallResponse);
+
+  // StopPlanningCall ends the Tenant's running Planning Call and returns it as
+  // ended. With none running it is CodeFailedPrecondition. GM-only (ADR-0065).
+  // State-changing.
+  rpc StopPlanningCall(StopPlanningCallRequest) returns (StopPlanningCallResponse);
 }
 
 // PlanningThread is one persisted Butler planning chat conversation (ADR-0062).
@@ -4654,4 +4718,100 @@ message PlanningToolActivity {
 message PlanningExchangeDone {
   PlanningMessage assistant_message = 1;
   PlanningThread thread = 2;
+}
+
+// PlanningCallState is where a Planning Call is in its life (ADR-0074). It
+// only ever moves forward.
+enum PlanningCallState {
+  // PLANNING_CALL_STATE_UNSPECIFIED is never sent by a current server.
+  PLANNING_CALL_STATE_UNSPECIFIED = 0;
+  // PLANNING_CALL_STATE_CONNECTING: the Bot is joining the voice channel.
+  PLANNING_CALL_STATE_CONNECTING = 1;
+  // PLANNING_CALL_STATE_WAITING: the Bot is in the channel and nothing has
+  // been said yet, by the Butler or to it.
+  PLANNING_CALL_STATE_WAITING = 2;
+  // PLANNING_CALL_STATE_LIVE: the Butler has spoken or been spoken to.
+  PLANNING_CALL_STATE_LIVE = 3;
+  // PLANNING_CALL_STATE_ENDED: the call is over; end_reason says why.
+  PLANNING_CALL_STATE_ENDED = 4;
+}
+
+// PlanningCall is one Planning Call (ADR-0074): the Bot's presence in a voice
+// channel in which the Butler answers the planning thread the call was started
+// from. It is held in memory only: it is not a Voice Session and has no row.
+message PlanningCall {
+  // id identifies this call for as long as it is reported.
+  string id = 1;
+  // campaign_id is the Campaign the call was started from.
+  string campaign_id = 2;
+  // thread_id is the planning thread the Butler answers and writes to.
+  string thread_id = 3;
+  // voice_channel_id is the Discord voice channel the Bot joined.
+  string voice_channel_id = 4;
+  // open_to_all is true when everyone in the channel is heard, false when only
+  // the Game Master is.
+  bool open_to_all = 5;
+  // state is where the call is in its life.
+  PlanningCallState state = 6;
+  // started_at is when the call was started.
+  google.protobuf.Timestamp started_at = 7;
+  // ended_at is when the call ended; unset while it runs.
+  google.protobuf.Timestamp ended_at = 8;
+  // end_reason says why the call ended; empty while it runs. It is a stable
+  // code, optionally followed by ": " and a detail for people. The codes are
+  // "stopped", "idle_no_audio", "spend_cap_soft", "spend_cap_hard",
+  // "allowance_exhausted", "platform_budget_exhausted",
+  // "planning_model_unavailable", "reconnect_churn", "media_path_dead",
+  // "resource_ceiling" and "failed"; a client treats a code it does not know
+  // like "failed".
+  string end_reason = 9;
+}
+
+// GetPlanningCallRequest asks for the Tenant's Planning Call. campaign_id is
+// the Campaign the caller is looking at (tenant-checked server-side); the call
+// reported may belong to another Campaign of the same Tenant.
+message GetPlanningCallRequest {
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
+
+// GetPlanningCallResponse carries the Tenant's Planning Call, if any.
+message GetPlanningCallResponse {
+  // call is the Tenant's running Planning Call, or one that ended less than
+  // ten minutes ago; unset when there is neither.
+  PlanningCall call = 1;
+  // available is true when this deployment can run a Planning Call. It is
+  // false where the web tier has no voice of its own (web-only and split
+  // deployments): StartPlanningCall would be refused.
+  bool available = 2;
+}
+
+// StartPlanningCallRequest starts a Planning Call on one planning thread.
+message StartPlanningCallRequest {
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  // thread_id is the planning thread the Butler answers: one of this Campaign,
+  // and not one a Campaign Guest created.
+  string thread_id = 2 [(limit) = {max_len: 64}];
+  // voice_channel_id is the Discord voice channel to join: one of the Tenant's
+  // linked Guild (SessionService.ListSessionVoiceChannels lists them).
+  string voice_channel_id = 3 [(limit) = {max_len: 64}];
+  // open_to_all lets everyone in the channel talk to the Butler. False means
+  // only the Game Master is heard.
+  bool open_to_all = 4;
+}
+
+// StartPlanningCallResponse carries the started call.
+message StartPlanningCallResponse {
+  PlanningCall call = 1;
+}
+
+// StopPlanningCallRequest ends the Tenant's running Planning Call. campaign_id
+// is the Campaign the caller is looking at (tenant-checked server-side); the
+// call ended may have been started from another Campaign of the same Tenant.
+message StopPlanningCallRequest {
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
+
+// StopPlanningCallResponse carries the call as it ended.
+message StopPlanningCallResponse {
+  PlanningCall call = 1;
 }

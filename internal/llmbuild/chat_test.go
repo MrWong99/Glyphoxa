@@ -1,6 +1,7 @@
 package llmbuild
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -314,5 +315,231 @@ func TestChatKeyFor_UnchosenProvider(t *testing.T) {
 	}
 	if src, cfg, _ := ChatKeyFor("gemini", configs); src != ChatKeyPlatform || cfg != nil {
 		t.Errorf("gemini: %q %+v, want the platform rung", src, cfg)
+	}
+}
+
+func TestDefaultPlanningVoiceModel(t *testing.T) {
+	t.Parallel()
+	// The fast model of each provider, not its chat default (ADR-0074).
+	for id, want := range map[string]string{
+		anthropic.ProviderID: "claude-haiku-5-5",
+		groq.ProviderID:      groq.DefaultModel,
+		gemini.ProviderID:    gemini.DefaultModel,
+		"":                   groq.DefaultModel,
+	} {
+		if got := DefaultPlanningVoiceModel(id); got != want {
+			t.Errorf("DefaultPlanningVoiceModel(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+// A planning-voice default can run on the Platform Key with nobody naming it,
+// exactly like a chat default: an unpriced one is refused there, and a
+// model-less choice would end every Planning Call it is meant to speed up.
+func TestDefaultPlanningVoiceModelsArePriced(t *testing.T) {
+	t.Parallel()
+	for provider := range platformKeyEnv {
+		model := DefaultPlanningVoiceModel(provider)
+		if !spend.LLMPriced(observe.Provider(provider), model) {
+			t.Errorf("planning-voice default (%s, %s) has no price row in internal/spend/prices.go", provider, model)
+		}
+	}
+}
+
+// SelectPlanningVoice is SelectChat with one rung in front (ADR-0074): the
+// Tenant's Planning Voice Model choice. Without that row the two must agree
+// on every rung, field for field; with it the choice decides provider and
+// model and borrows the key a chat choice on that provider would run on.
+func TestSelectPlanningVoice_Ladder(t *testing.T) {
+	t.Parallel()
+	anthropicDefault, err := DeploymentDefaultFromEnv(env(map[string]string{
+		EnvDefaultProvider: "anthropic", EnvDefaultModel: "claude-haiku-5-5", anthropic.APIKeyEnv: "k",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groqDefault DeploymentDefault
+
+	voiceAnthropicKeyed := row(storage.ComponentLLM, "anthropic", "", "1234", time.Hour)
+	voiceGroqKeyed := row(storage.ComponentLLM, "groq", "", "9999", time.Hour)
+	chatAnthropicKeyed := row(storage.ComponentChatLLM, "anthropic", "", "4321", time.Minute)
+	chatAnthropicOpus := row(storage.ComponentChatLLM, "anthropic", "claude-opus-5-5", "env", time.Minute)
+	butlerRow := row(storage.ComponentChatLLM, "groq", "openai/gpt-oss-20b", "5555", 3*time.Hour)
+
+	t.Run("no planning-voice row: identical to SelectChat on every rung", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			d       DeploymentDefault
+			bound   *storage.ProviderConfig
+			configs []storage.ProviderConfig
+			source  ChatSource
+		}{
+			{"the Butler-bound row", anthropicDefault, &butlerRow, []storage.ProviderConfig{chatAnthropicKeyed, voiceAnthropicKeyed}, ChatSourceButler},
+			{"the chat choice", groqDefault, nil, []storage.ProviderConfig{chatAnthropicOpus, voiceGroqKeyed}, ChatSourceChoice},
+			{"same as voice", groqDefault, nil, []storage.ProviderConfig{voiceAnthropicKeyed}, ChatSourceVoice},
+			{"the deployment default", anthropicDefault, nil, nil, ChatSourceDefault},
+			{"the deployment default beside other components", groqDefault, nil, []storage.ProviderConfig{
+				row(storage.ComponentTTS, "elevenlabs", "", "7777", time.Second),
+			}, ChatSourceDefault},
+		} {
+			want := tc.d.SelectChat(tc.bound, tc.configs)
+			if want.Source != tc.source {
+				t.Fatalf("%s: SelectChat source = %q, want %q (the case does not cover its rung)", tc.name, want.Source, tc.source)
+			}
+			if got := tc.d.SelectPlanningVoice(tc.bound, tc.configs); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: SelectPlanningVoice = %+v, want SelectChat's %+v", tc.name, got, want)
+			}
+		}
+	})
+
+	type want struct {
+		provider, model, storedModel string
+		keySource                    ChatKeySource
+		keyConfig                    *storage.ProviderConfig // nil = the Platform Key
+		keyComponent                 storage.Component
+	}
+	pvAnthropic := row(storage.ComponentPlanningVoiceLLM, "anthropic", "", "env", time.Second)
+	pvAnthropicSonnet := row(storage.ComponentPlanningVoiceLLM, "anthropic", "claude-sonnet-5-5", "env", time.Second)
+	pvGroq := row(storage.ComponentPlanningVoiceLLM, "groq", "", "env", time.Second)
+	pvGroqOld := row(storage.ComponentPlanningVoiceLLM, "groq", "qwen/qwen3-32b", "env", 2*time.Hour)
+	// A planning-voice row never stores a key (storage.SavePlanningVoiceLLMChoice);
+	// should one ever carry a last4 that looks saved, it is still not a rung.
+	pvAnthropicLooksKeyed := row(storage.ComponentPlanningVoiceLLM, "anthropic", "", "7777", time.Second)
+
+	for _, tc := range []struct {
+		name    string
+		d       DeploymentDefault
+		bound   *storage.ProviderConfig
+		configs []storage.ProviderConfig
+		want    want
+	}{
+		{
+			name:    "a choice without a model runs the provider's planning-voice default",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{pvAnthropic},
+			want:    want{"anthropic", "claude-haiku-5-5", "", ChatKeyPlatform, nil, storage.ComponentChatLLM},
+		},
+		{
+			name:    "a stored model is kept",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{pvAnthropicSonnet},
+			want:    want{"anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5", ChatKeyPlatform, nil, storage.ComponentChatLLM},
+		},
+		{
+			name:    "on the deployment-default provider it still takes the planning-voice default, not the deployment model",
+			d:       anthropicDefault,
+			configs: []storage.ProviderConfig{pvGroq},
+			want:    want{"groq", groq.DefaultModel, "", ChatKeyPlatform, nil, storage.ComponentChatLLM},
+		},
+		{
+			name:    "key rung 1: a chat-only key on the same provider",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{pvAnthropic, chatAnthropicKeyed, voiceAnthropicKeyed},
+			want:    want{"anthropic", "claude-haiku-5-5", "", ChatKeyChat, &chatAnthropicKeyed, storage.ComponentChatLLM},
+		},
+		{
+			name:    "key rung 2: the Tenant's key in that provider's LLM slot",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{pvAnthropic, chatAnthropicOpus, voiceAnthropicKeyed},
+			want:    want{"anthropic", "claude-haiku-5-5", "", ChatKeyProvider, &voiceAnthropicKeyed, storage.ComponentLLM},
+		},
+		{
+			name:    "key rung 3: the Platform Key of the same provider, never another provider's key",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{pvGroq, chatAnthropicKeyed, voiceAnthropicKeyed},
+			want:    want{"groq", groq.DefaultModel, "", ChatKeyPlatform, nil, storage.ComponentChatLLM},
+		},
+		{
+			name:    "the choice wins over the chat choice and the Butler-bound row",
+			d:       anthropicDefault,
+			bound:   &butlerRow,
+			configs: []storage.ProviderConfig{chatAnthropicOpus, pvGroq, voiceGroqKeyed},
+			want:    want{"groq", groq.DefaultModel, "", ChatKeyProvider, &voiceGroqKeyed, storage.ComponentLLM},
+		},
+		{
+			name:    "two planning-voice rows: the newest wins",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{pvGroqOld, pvAnthropicSonnet},
+			want:    want{"anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5", ChatKeyPlatform, nil, storage.ComponentChatLLM},
+		},
+		{
+			name:    "the planning-voice row itself is never a key rung",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{pvAnthropicLooksKeyed},
+			want:    want{"anthropic", "claude-haiku-5-5", "", ChatKeyPlatform, nil, storage.ComponentChatLLM},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := tc.d.SelectPlanningVoice(tc.bound, tc.configs)
+			if got.Source != ChatSourcePlanningVoice {
+				t.Fatalf("source = %q, want %q", got.Source, ChatSourcePlanningVoice)
+			}
+			if got.Provider != tc.want.provider || got.Model != tc.want.model {
+				t.Errorf("resolved %s/%s, want %s/%s", got.Provider, got.Model, tc.want.provider, tc.want.model)
+			}
+			if got.StoredModel != tc.want.storedModel {
+				t.Errorf("stored model = %q, want %q", got.StoredModel, tc.want.storedModel)
+			}
+			if got.KeySource != tc.want.keySource {
+				t.Errorf("key source = %q, want %q", got.KeySource, tc.want.keySource)
+			}
+			if got.KeyComponent != tc.want.keyComponent {
+				t.Errorf("key component = %q, want %q", got.KeyComponent, tc.want.keyComponent)
+			}
+			// The platform rung hands ResolveKey nothing to decrypt.
+			if tc.want.keyConfig == nil {
+				if got.KeyConfig != nil {
+					t.Errorf("key config = %+v, want none (the Platform Key)", got.KeyConfig)
+				}
+				if key, err := ResolveKey(nil, got.KeyConfig, got.KeyComponent); err != nil || key != "" {
+					t.Errorf("platform rung resolved key %q, err %v; want the env fallback", key, err)
+				}
+				return
+			}
+			if got.KeyConfig == nil || got.KeyConfig.ID != tc.want.keyConfig.ID {
+				t.Errorf("key config = %+v, want row %s", got.KeyConfig, tc.want.keyConfig.ID)
+			}
+		})
+	}
+
+	// A row naming a provider no chat can be put on is not a choice this
+	// binary can run: the resolution is the Planning chat's, as if it were
+	// not there. Gemini is buildable but not a chat provider; the other two
+	// are a provider id a later release might add and a blank one.
+	t.Run("a row naming a non-chat provider is ignored", func(t *testing.T) {
+		t.Parallel()
+		for _, provider := range []string{"gemini", "some-later-provider", ""} {
+			stray := row(storage.ComponentPlanningVoiceLLM, provider, "some-model", "env", time.Second)
+			for _, configs := range [][]storage.ProviderConfig{
+				{stray},
+				{stray, chatAnthropicOpus, voiceGroqKeyed},
+				{stray, voiceAnthropicKeyed},
+			} {
+				want := groqDefault.SelectChat(nil, configs)
+				if got := groqDefault.SelectPlanningVoice(nil, configs); !reflect.DeepEqual(got, want) {
+					t.Errorf("provider %q: SelectPlanningVoice = %+v, want SelectChat's %+v", provider, got, want)
+				}
+			}
+		}
+	})
+}
+
+// A planning-voice row is invisible to the Planning chat itself: SelectChat
+// and ChatKeyFor resolve exactly as they do without it.
+func TestSelectChat_IgnoresThePlanningVoiceRow(t *testing.T) {
+	t.Parallel()
+	pv := row(storage.ComponentPlanningVoiceLLM, "anthropic", "claude-opus-5-5", "7777", time.Second)
+	voice := row(storage.ComponentLLM, "groq", "", "9999", time.Hour)
+	var d DeploymentDefault
+
+	with, without := []storage.ProviderConfig{pv, voice}, []storage.ProviderConfig{voice}
+	got, want := d.SelectChat(nil, with), d.SelectChat(nil, without)
+	if got.Provider != want.Provider || got.Model != want.Model || got.Source != want.Source || got.KeySource != want.KeySource {
+		t.Errorf("SelectChat with a planning-voice row = %+v, want %+v", got, want)
+	}
+	if src, cfg, _ := ChatKeyFor("anthropic", with); src != ChatKeyPlatform || cfg != nil {
+		t.Errorf("ChatKeyFor(anthropic) = %q %+v, want the platform rung: a planning-voice row holds no key", src, cfg)
 	}
 }

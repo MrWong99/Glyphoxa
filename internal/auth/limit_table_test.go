@@ -84,6 +84,7 @@ var wantByClass = map[limits.Class][]string{
 		"/glyphoxa.management.v1.CampaignService/GeneratePersona",
 		"/glyphoxa.management.v1.CampaignService/SuggestMapPins",
 		"/glyphoxa.management.v1.ChatService/PlanningExchange",
+		"/glyphoxa.management.v1.ChatService/StartPlanningCall",
 		"/glyphoxa.management.v1.SessionService/GenerateRecap",
 		"/glyphoxa.management.v1.SessionService/PromoteHighlight",
 		"/glyphoxa.management.v1.SessionService/SetHighlightSound",
@@ -175,6 +176,7 @@ var wantQuota = map[string][]limits.Resource{
 	"/glyphoxa.management.v1.CampaignService/GenerateMapImage":         {limits.MaxBlobBytes},
 	"/glyphoxa.management.v1.ChatService/CreatePlanningThread":         {limits.MaxPlanningThreads},
 	"/glyphoxa.management.v1.ChatService/PlanningExchange":             {limits.MaxTextBytes},
+	"/glyphoxa.management.v1.ChatService/StartPlanningCall":            {limits.MaxTextBytes},
 	"/glyphoxa.management.v1.CampaignService/AddCampaignGuest":         {limits.MaxGuests},
 	"/glyphoxa.management.v1.CampaignService/CreateCampaignInvitation": {limits.MaxGuests},
 }
