@@ -4,6 +4,7 @@ package storage_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -174,5 +175,35 @@ func TestQueryTracerRecordsWriteFamilies(t *testing.T) {
 	}
 	if got := rec.count("claim_voice_intent"); got != 1 {
 		t.Errorf("claim_voice_intent records = %d, want 1 (all: %v)", got, rec.records)
+	}
+}
+
+// TestQueryTracerRecordsPlanningBeatAndExpire: the two planning statements a
+// Voice Instance issues on a clock, the beat of a hosted Planning Call (once a
+// second per call) and the expiry of unclaimed offers (every tick of every
+// instance), record under families of their own, so a slow beat can be told
+// from everything else that is "other" (ADR-0074, ADR-0057).
+func TestQueryTracerRecordsPlanningBeatAndExpire(t *testing.T) {
+	dsn := startPostgres(t)
+	seedCampaign(t, dsn)
+
+	rec := &recordingQueryMetrics{}
+	st := storage.New(openTracedPool(t, dsn, rec))
+	ctx := context.Background()
+
+	rec.reset()
+	if _, err := st.BeatPlanningCallIntent(ctx, uuid.New(), "vi-1", "live", "idle"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("BeatPlanningCallIntent: %v", err)
+	}
+	if got := rec.count("planning_call_beat"); got != 1 {
+		t.Errorf("planning_call_beat records = %d, want 1 (all: %v)", got, rec.records)
+	}
+
+	rec.reset()
+	if _, err := st.ExpirePlanningCallOffers(ctx, uuid.NullUUID{}, "code=worker_pending: test"); err != nil {
+		t.Fatalf("ExpirePlanningCallOffers: %v", err)
+	}
+	if got := rec.count("expire_planning_offers"); got != 1 {
+		t.Errorf("expire_planning_offers records = %d, want 1 (all: %v)", got, rec.records)
 	}
 }
