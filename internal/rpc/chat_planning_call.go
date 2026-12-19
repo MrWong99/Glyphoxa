@@ -16,16 +16,19 @@ import (
 
 // The Planning Call procedures of ChatService (ADR-0074): the Bot joins a
 // voice channel and the Campaign's Butler answers one planning thread by
-// voice. A Planning Call is not a Voice Session — it has no row and lives in
-// the session Manager's memory — but it takes the Tenant's one voice presence,
-// so its start shares the Voice Session start's admission and refusals
+// voice. A Planning Call is not a Voice Session — it has no voice_sessions row
+// and no Transcript — but it takes the Tenant's one voice presence, so its
+// start shares the Voice Session start's admission and refusals
 // ([voiceStartError]) and its voice-channel tenancy check
 // ([voiceChannelLinked]). All three procedures are GM-only (the guest gate).
 
-// PlanningCallControl is the in-process control surface of the Tenant's
-// Planning Call. *session.Manager satisfies it; a web tier with no voice of
-// its own wires none. Tests use a fake so the handlers are exercised without
-// Discord.
+// PlanningCallControl is the control surface of the Tenant's Planning Call.
+// Two things satisfy it: *session.Manager, where the process runs voice itself
+// (all Mode) and the call lives in its memory, and
+// *session.PlanningIntentControl on the web tier of a split deployment, where
+// a Voice Instance hosts the call and this side drives it through the claim
+// plane. A web tier with neither wires none. Tests use a fake so the handlers
+// are exercised without Discord.
 type PlanningCallControl interface {
 	// StartPlanningCall has the Bot join voiceChannelID ("" = the guild's
 	// Default Voice Channel) for a call on opts.ThreadID. Its refusals are the
@@ -37,15 +40,46 @@ type PlanningCallControl interface {
 	// PlanningCallStatus reports tenantID's running call, else one that ended a
 	// short while ago. ok is false when there is neither.
 	PlanningCallStatus(tenantID uuid.UUID) (session.PlanningCall, bool)
-	// PlanningAvailable reports whether this process can run a Planning Call.
+	// PlanningAvailable reports whether a Planning Call can be started
+	// through this control.
 	PlanningAvailable() bool
 }
 
-// SetPlanningCalls wires the Planning Call control. Called once at boot, and
-// only where the process runs voice itself; unwired, StartPlanningCall is
-// refused as voice_unavailable and GetPlanningCall reports available=false.
+// planningCallStatusCtx is the status read of a control for which that read
+// can fail and should end with the request: the claim-plane control, whose
+// status is a database row. The handlers use it in place of
+// PlanningCallStatus when the control has it, so a failed read is an error
+// and never "no call". *session.Manager does not have it; its read is a
+// lookup in its own memory.
+type planningCallStatusCtx interface {
+	PlanningCallStatusContext(ctx context.Context, tenantID uuid.UUID) (session.PlanningCall, bool, error)
+}
+
+// SetPlanningCalls wires the Planning Call control. Called once at boot,
+// where the process runs voice itself or drives the claim plane; unwired,
+// StartPlanningCall is refused as voice_unavailable and GetPlanningCall
+// reports available=false.
 func (s *ChatServer) SetPlanningCalls(ctl PlanningCallControl) {
 	s.calls = ctl
+}
+
+// planningCallStatus reads the Tenant's Planning Call from the wired control,
+// which the caller has checked is there. The error is only ever a failed read
+// of a control that reads from the database, and is CodeUnavailable: the call
+// may well be running.
+func (s *ChatServer) planningCallStatus(ctx context.Context, op string, tenantID uuid.UUID) (session.PlanningCall, bool, *connect.Error) {
+	reader, ok := s.calls.(planningCallStatusCtx)
+	if !ok {
+		call, has := s.calls.PlanningCallStatus(tenantID)
+		return call, has, nil
+	}
+	call, has, err := reader.PlanningCallStatusContext(ctx, tenantID)
+	if err != nil {
+		s.log.Error(op+": planning call status read failed", "err", err)
+		return session.PlanningCall{}, false, connect.NewError(connect.CodeUnavailable,
+			errors.New("the planning call's status could not be read; try again shortly"))
+	}
+	return call, has, nil
 }
 
 // SetVoiceChannels wires the lister a Planning Call start checks its voice
@@ -90,6 +124,15 @@ func errVoiceUnavailable() *connect.Error {
 // only tenant-checked. A server without the control answers available=false
 // and no call, never an error: the screen polls this to decide whether to
 // offer the feature.
+//
+// available is also true for as long as a call runs, whatever the control
+// says about new ones: the screen hides the call's bar, and with it the way
+// to end the call, when available is false. That only matters where new calls
+// can be switched off under a running one (a split deployment); a Manager
+// that has a call can always run one.
+//
+// A status the control could not read is CodeUnavailable, not an empty
+// answer: the screen keeps what it shows on an error.
 func (s *ChatServer) GetPlanningCall(
 	ctx context.Context,
 	req *connect.Request[managementv1.GetPlanningCallRequest],
@@ -102,9 +145,16 @@ func (s *ChatServer) GetPlanningCall(
 	if s.calls == nil {
 		return connect.NewResponse(resp), nil
 	}
+	call, ok, cerr := s.planningCallStatus(ctx, "GetPlanningCall", tenantID)
+	if cerr != nil {
+		return nil, cerr
+	}
 	resp.Available = s.calls.PlanningAvailable()
-	if call, ok := s.calls.PlanningCallStatus(tenantID); ok {
+	if ok {
 		resp.Call = toProtoPlanningCall(call)
+		if call.State != session.PlanningStateEnded {
+			resp.Available = true
+		}
 	}
 	return connect.NewResponse(resp), nil
 }
@@ -204,7 +254,9 @@ func (s *ChatServer) refuseGuestThread(ctx context.Context, campaignID uuid.UUID
 // it was started from, and returns it as ended. The request's Campaign is only
 // tenant-checked, and an archived one is no obstacle: a running call must
 // always be stoppable. With none running — or on a server that runs none — it
-// is CodeFailedPrecondition (no_planning_call).
+// is CodeFailedPrecondition (no_planning_call). On a split deployment a stop
+// the hosting Voice Instance has not confirmed in time is CodeUnavailable
+// (stop_pending), as for StopSession: the call is still flagged to stop.
 func (s *ChatServer) StopPlanningCall(
 	ctx context.Context,
 	req *connect.Request[managementv1.StopPlanningCallRequest],
@@ -224,6 +276,8 @@ func (s *ChatServer) StopPlanningCall(
 	case err == nil:
 	case errors.Is(err, session.ErrNoPlanningCall):
 		return nil, noCall()
+	case errors.Is(err, session.ErrStopPending):
+		return nil, reasonErr(connect.CodeUnavailable, reasonStopPending, "the voice worker has not confirmed the stop yet; try again shortly")
 	case errors.Is(err, session.ErrVoiceUnavailable), errors.Is(err, session.ErrSplitMode):
 		return nil, errVoiceUnavailable()
 	default:
@@ -238,12 +292,19 @@ func (s *ChatServer) StopPlanningCall(
 // call that has ended, a call on another thread and a server without the
 // control refuse nothing. For a Campaign Guest a thread that is not theirs
 // still reads as absent, so the refusal is no hint that the id exists.
+//
+// It fails closed: when the call's status cannot be read (a control that
+// reads it from the database), the exchange or delete is refused as
+// CodeUnavailable, whichever thread it names.
 func (s *ChatServer) refuseThreadInCall(ctx context.Context, campaignID, threadID uuid.UUID) *connect.Error {
 	if s.calls == nil {
 		return nil
 	}
 	tenantID, _ := auth.TenantID(ctx) // present: chatCampaign already required it
-	call, ok := s.calls.PlanningCallStatus(tenantID)
+	call, ok, cerr := s.planningCallStatus(ctx, "planning call guard", tenantID)
+	if cerr != nil {
+		return cerr
+	}
 	if !ok || call.State == session.PlanningStateEnded || call.CampaignID != campaignID || call.ThreadID != threadID {
 		return nil
 	}

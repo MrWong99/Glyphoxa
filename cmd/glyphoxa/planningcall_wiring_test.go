@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,16 +20,203 @@ import (
 )
 
 // The in-process Manager is what managementMounts hands the ChatService as its
-// Planning Call control (ADR-0074), through a type assertion: if the Manager's
-// method set drifts from the RPC seam, that assertion quietly fails and every
-// deployment reports calls unavailable. The claim-plane control deliberately
-// does not satisfy it: a split deployment runs no calls.
-var _ rpc.PlanningCallControl = (*session.Manager)(nil)
+// Planning Call control in all Mode (ADR-0074), through a type assertion: if
+// the Manager's method set drifts from the RPC seam, that assertion quietly
+// fails and the deployment reports calls unavailable. On the web tier of a
+// split deployment the same assertion must find the claim-plane pair
+// (splitControl), which is also what the Discord health check reads a call
+// from.
+var (
+	_ rpc.PlanningCallControl = (*session.Manager)(nil)
+	_ sessionControl          = splitControl{}
+	_ rpc.PlanningCallControl = splitControl{}
+	_ planningCallReader      = splitControl{}
+)
 
+// planningStatusCtx is the optional ctx-aware status read of the RPC layer
+// (rpc.planningCallStatusCtx), restated here because that one is unexported.
+type planningStatusCtx interface {
+	PlanningCallStatusContext(ctx context.Context, tenantID uuid.UUID) (session.PlanningCall, bool, error)
+}
+
+// The claim-plane control of Voice Sessions runs no Planning Calls by itself:
+// a Voice Instance wires it alone, and must offer none.
 func TestIntentControlRunsNoPlanningCalls(t *testing.T) {
 	var ctl sessionControl = (*session.IntentControl)(nil)
 	if _, ok := ctl.(rpc.PlanningCallControl); ok {
-		t.Fatal("the claim-plane IntentControl satisfies rpc.PlanningCallControl: a split deployment would offer Planning Calls no worker can run")
+		t.Fatal("the claim-plane IntentControl satisfies rpc.PlanningCallControl by itself")
+	}
+}
+
+// All Mode is wired as it was: the web tier's control is the Manager itself,
+// the ChatService finds its Planning Call control on it, and it has no
+// ctx-aware status read, so the handlers read its memory as before. The plane
+// switch does not reach it.
+func TestWebSessionControl_AllModeIsTheManager(t *testing.T) {
+	mgr := &session.Manager{}
+	for _, plane := range []string{"", "off"} {
+		ctl := webSessionControl(mgr, true, nil, nil, envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": plane}))
+		if got, ok := ctl.(*session.Manager); !ok || got != mgr {
+			t.Fatalf("plane %q: all Mode control is %T, want the Manager it was given", plane, ctl)
+		}
+		if _, ok := ctl.(rpc.PlanningCallControl); !ok {
+			t.Errorf("plane %q: the Manager is not found as the Planning Call control", plane)
+		}
+		if _, ok := ctl.(planningStatusCtx); ok {
+			t.Errorf("plane %q: the Manager has the claim plane's ctx-aware status read", plane)
+		}
+		if newVoicePresence(ctl).calls == nil {
+			t.Errorf("plane %q: the health check does not read the Manager's calls", plane)
+		}
+	}
+}
+
+// The web tier of a split deployment drives both the Voice Session and the
+// Planning Call through the claim plane, as one control. With the plane
+// switched off it is still that pair, so a running call is reported, guarded
+// and can be stopped; only new calls are refused.
+func TestWebSessionControl_SplitModeIsTheClaimPlanePair(t *testing.T) {
+	for _, tc := range []struct {
+		plane string
+		want  bool
+	}{{"", true}, {"on", true}, {"off", false}} {
+		ctl := webSessionControl(&session.Manager{}, false, nil, nil, envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": tc.plane}))
+		pair, ok := ctl.(splitControl)
+		if !ok || pair.IntentControl == nil || pair.PlanningIntentControl == nil {
+			t.Fatalf("plane %q: split control is %T, want a splitControl with both halves", tc.plane, ctl)
+		}
+		calls, ok := ctl.(rpc.PlanningCallControl)
+		if !ok {
+			t.Fatalf("plane %q: the split control is not found as the Planning Call control", tc.plane)
+		}
+		if got := calls.PlanningAvailable(); got != tc.want {
+			t.Errorf("plane %q: PlanningAvailable = %v, want %v", tc.plane, got, tc.want)
+		}
+		if _, ok := ctl.(planningStatusCtx); !ok {
+			t.Errorf("plane %q: the split control has no ctx-aware status read", tc.plane)
+		}
+		if newVoicePresence(ctl).calls == nil {
+			t.Errorf("plane %q: the health check does not read the plane's calls", tc.plane)
+		}
+		if !tc.want {
+			// Refused before the store (nil here) is touched.
+			if _, err := calls.StartPlanningCall(context.Background(), uuid.New(), uuid.New(), "", session.PlanningOptions{}); !errors.Is(err, session.ErrVoiceUnavailable) {
+				t.Errorf("plane off: Start = %v, want ErrVoiceUnavailable", err)
+			}
+		}
+	}
+}
+
+// GLYPHOXA_PLANNING_CALL_PLANE: "off" switches new calls off, anything else
+// (unset included) leaves them on.
+func TestPlanningCallPlaneEnabled(t *testing.T) {
+	for v, want := range map[string]bool{"": true, "on": true, "true": true, "0": true, "off": false, " OFF ": false, "Off": false} {
+		if got := planningCallPlaneEnabled(envOf(map[string]string{"GLYPHOXA_PLANNING_CALL_PLANE": v})); got != want {
+			t.Errorf("GLYPHOXA_PLANNING_CALL_PLANE=%q: enabled = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// The web tier judges a call's heartbeat by the expiry the Voice Instances
+// reap by, and takes its switch from the plane's env var. The poll and the
+// budgets are the control's own defaults: they are not the session knobs.
+func TestPlanningIntentControlConfig(t *testing.T) {
+	cfg := planningIntentControlConfig(envOf(nil))
+	if !cfg.AcceptStarts || cfg.Expiry != defaultVoiceHeartbeatExpiry {
+		t.Errorf("defaults = %+v, want starts accepted and the default heartbeat expiry", cfg)
+	}
+	cfg = planningIntentControlConfig(envOf(map[string]string{
+		"GLYPHOXA_PLANNING_CALL_PLANE":      "off",
+		"GLYPHOXA_VOICE_HEARTBEAT_EXPIRY":   "45s",
+		"GLYPHOXA_VOICE_CLAIM_POLL":         "9s",
+		"GLYPHOXA_VOICE_HEARTBEAT_INTERVAL": "9s",
+	}))
+	want := session.PlanningIntentControlConfig{AcceptStarts: false, Expiry: 45 * time.Second}
+	if cfg != want {
+		t.Errorf("config = %+v, want %+v", cfg, want)
+	}
+}
+
+// A Voice Instance that polls too rarely lets offers run out of their claim
+// window before it looks: warned at boot, not clamped.
+func TestWarnPlanningClaimCadence(t *testing.T) {
+	warns := func(poll time.Duration) int {
+		h := &countingHandler{}
+		warnPlanningClaimCadence(session.ClaimLoopConfig{Poll: poll}, slog.New(h))
+		return h.warns
+	}
+	if n := warns(defaultVoiceClaimPoll); n != 0 {
+		t.Errorf("the default claim poll warned %d times, want 0", n)
+	}
+	if n := warns(5 * time.Second); n != 0 {
+		t.Errorf("a 5s claim poll (three polls inside the window) warned %d times, want 0", n)
+	}
+	if n := warns(6 * time.Second); n != 1 {
+		t.Errorf("a 6s claim poll warned %d times, want 1", n)
+	}
+}
+
+// funcBody returns the source of the named top-level function of main.go.
+func funcBody(t *testing.T, name string) string {
+	t.Helper()
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	s := string(src)
+	i := strings.Index(s, "\nfunc "+name+"(")
+	if i < 0 {
+		t.Fatalf("main.go has no func %s", name)
+	}
+	body := s[i:]
+	return body[:strings.Index(body, "\n}\n")]
+}
+
+// A Voice Instance hosts Planning Calls only with the plane on: the runner
+// that makes its Manager able to run one, and the claim loop's planning side,
+// both hang off the one switch. With it off the worker is the one it was
+// before, and an offer is never claimed.
+func TestRunVoiceWorker_PlanningHangsOffThePlaneSwitch(t *testing.T) {
+	body := funcBody(t, "runVoiceWorker")
+	for _, want := range []string{
+		"planningPlane := planningCallPlaneEnabled(os.Getenv)",
+		"if planningPlane {\n\t\tplanEngine := newPlanningChatEngine(",
+		"if planningPlane {\n\t\twarnPlanningClaimCadence(claimCfg, log)\n\t\tloop.SetPlanning(store, metrics)\n\t}",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("runVoiceWorker no longer contains %q", want)
+		}
+	}
+	for _, once := range []string{"deps.PlanningRun = ", "loop.SetPlanning(", "if planningPlane {"} {
+		want := 1
+		if once == "if planningPlane {" {
+			want = 2
+		}
+		if n := strings.Count(body, once); n != want {
+			t.Errorf("runVoiceWorker contains %q %d times, want %d", once, n, want)
+		}
+	}
+	// The worker's own control stays the plain claim-plane one: its slash
+	// commands start and end Voice Sessions, never calls.
+	if strings.Contains(body, "splitControl") || strings.Contains(body, "NewPlanningIntentControl") {
+		t.Error("runVoiceWorker builds a Planning Call control; only the web tier has one")
+	}
+}
+
+// runWeb takes its control from webSessionControl and nowhere else, and gives
+// its own Manager a Planning Call runner only in all Mode.
+func TestRunWeb_ControlComesFromWebSessionControl(t *testing.T) {
+	body := funcBody(t, "runWeb")
+	for _, want := range []string{
+		"sessionCtl := webSessionControl(mgr, withVoice, store, log, os.Getenv)",
+		"if withVoice {\n\t\tplanEngine := newPlanningChatEngine(",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("runWeb no longer contains %q", want)
+		}
+	}
+	if strings.Contains(body, "NewIntentControl(") || strings.Contains(body, "NewPlanningIntentControl(") {
+		t.Error("runWeb builds a claim-plane control itself, beside webSessionControl")
 	}
 }
 

@@ -4806,9 +4806,15 @@ message GetPlanningCallResponse {
   // call is the Tenant's running Planning Call, or one that ended less than
   // ten minutes ago; unset when there is neither.
   PlanningCall call = 1;
-  // available is true when this deployment can run a Planning Call. It is
-  // false where the web tier has no voice of its own (web-only and split
-  // deployments): StartPlanningCall would be refused.
+  // available is true when a Planning Call can be started here: where the
+  // server runs voice itself, and on the web tier of a split deployment (the
+  // call is then hosted by a Voice Instance) unless new calls are switched
+  // off there. When it is false, StartPlanningCall would be refused. It is
+  // also true for as long as call is running, whatever else holds, so a
+  // client that hides its call controls on false never hides them from a
+  // call that can still be ended. On a split deployment true does not
+  // promise that a Voice Instance is free to take the call: a start nobody
+  // takes is refused with the reason worker_pending.
   bool available = 2;
 }
 
