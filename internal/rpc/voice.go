@@ -329,12 +329,16 @@ func (s *VoiceServer) ListModels(
 	}
 	// slot "chat" is the Planning chat's catalog (ADR-0062 amendment
 	// 2026-11-22, voice_chat.go): the key of the chat key ladder, the chat
-	// default pinned first. Empty is the voice LLM slot, unchanged.
-	chat := false
+	// default pinned first. slot "planning_voice" is the Planning Voice
+	// Model's (ADR-0074): the same key and catalog, with the planning-voice
+	// default in front. Empty is the voice LLM slot, unchanged.
+	chat, planningVoice := false, false
 	switch req.Msg.GetSlot() {
 	case "":
 	case chatSlot:
 		chat = true
+	case planningVoiceSlot:
+		chat, planningVoice = true, true
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument,
 			fmt.Errorf("no model catalog for slot %q", req.Msg.GetSlot()))
@@ -345,6 +349,9 @@ func (s *VoiceServer) ListModels(
 	}
 
 	fallback := func() *connect.Response[managementv1.ListModelsResponse] {
+		if planningVoice {
+			return connect.NewResponse(&managementv1.ListModelsResponse{Models: planningVoiceFallbackCatalog(provider)})
+		}
 		if chat {
 			return connect.NewResponse(&managementv1.ListModelsResponse{Models: chatFallbackCatalog(provider)})
 		}
@@ -355,6 +362,9 @@ func (s *VoiceServer) ListModels(
 		return connect.NewResponse(&managementv1.ListModelsResponse{Models: pinFirst(s.llmDefault.VoiceModel(provider, ""), models)})
 	}
 	shape := func(models []string) []string {
+		if planningVoice {
+			return planningVoiceCatalog(provider, models)
+		}
 		if chat {
 			return chatCatalog(provider, models)
 		}

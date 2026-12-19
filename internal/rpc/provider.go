@@ -58,6 +58,10 @@ type providerStore interface {
 	// Planning chat model choice (ADR-0062 amendment 2026-11-22).
 	SaveChatLLMChoice(ctx context.Context, c storage.ChatLLMChoice) (storage.ProviderConfig, error)
 	DeleteChatLLMConfig(ctx context.Context, tenantID uuid.UUID) error
+	// SavePlanningVoiceLLMChoice / DeletePlanningVoiceLLMConfig write the
+	// Tenant's single, always keyless Planning Voice Model choice (ADR-0074).
+	SavePlanningVoiceLLMChoice(ctx context.Context, tenantID uuid.UUID, provider, model string) (storage.ProviderConfig, error)
+	DeletePlanningVoiceLLMConfig(ctx context.Context, tenantID uuid.UUID) error
 	GetDeploymentConfig(ctx context.Context, tenantID uuid.UUID) (storage.DeploymentConfig, error)
 	SaveDiscordBotToken(ctx context.Context, tenantID uuid.UUID, ciphertext []byte, last4 string) (storage.DeploymentConfig, error)
 	SaveDiscordChannels(ctx context.Context, tenantID uuid.UUID, guildID, voiceChannelID string) (storage.DeploymentConfig, error)
@@ -379,6 +383,8 @@ func (s *ProviderServer) ListProviderConfigs(
 		IntegrationDetail:    integrationDetail,
 		EffectiveLlm:         effective,
 		EffectiveChatLlm:     s.effectiveChatLLM(configs, platform),
+		// The Planning Voice Model (ADR-0074, provider_planning_voice.go).
+		EffectivePlanningVoiceLlm: s.effectivePlanningVoiceLLM(configs, platform),
 	}), nil
 }
 
@@ -474,11 +480,14 @@ func (s *ProviderServer) SaveProviderConfig(
 	}
 
 	// The Planning chat is a choice, not a key slot: its own handler, its own
-	// single row, and it never touches the voice LLM (ADR-0062 amendment).
+	// single row, and it never touches the voice LLM (ADR-0062 amendment). So
+	// is the Planning Voice Model (ADR-0074).
 	switch req.Msg.GetSlot() {
 	case "":
 	case chatSlot:
 		return s.saveChatModel(ctx, tenantID, req.Msg.GetProvider(), req.Msg.GetModel(), req.Msg.GetSecret())
+	case planningVoiceSlot:
+		return s.savePlanningVoiceModel(ctx, tenantID, req.Msg.GetProvider(), req.Msg.GetModel(), req.Msg.GetSecret())
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument,
 			fmt.Errorf("unknown slot %q", req.Msg.GetSlot()))

@@ -304,18 +304,9 @@ func (s *SessionServer) replayToVoice(
 
 // discordError maps a Discord REST failure to a readable CodeUnavailable so the GM
 // sees "Discord rejected the upload" rather than a raw transport error. A non-API
-// error (build/transport) is CodeInternal.
+// error (build/transport) is CodeInternal. The mapping is [discordCallError].
 func (s *SessionServer) discordError(op string, err error) *connect.Error {
-	var apiErr *discordshare.APIError
-	if errors.As(err, &apiErr) {
-		s.log.Warn(op+": Discord API error", "status", apiErr.Status)
-		return connect.NewError(connect.CodeUnavailable, fmt.Errorf("the Discord request was rejected (HTTP %d)", apiErr.Status))
-	}
-	if errors.Is(err, discordshare.ErrNoAccess) {
-		return connect.NewError(connect.CodeUnavailable, errors.New("the Bot cannot access that Discord guild"))
-	}
-	s.log.Error(op+": Discord call failed", "err", err)
-	return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+	return discordCallError(s.log, op, err)
 }
 
 // truncateRunes clamps s to at most n runes (rune-safe, never splits a codepoint).

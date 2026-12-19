@@ -34,6 +34,10 @@ type fakeChatStore struct {
 	campaigns map[uuid.UUID]storage.Campaign
 	threads   map[uuid.UUID]storage.PlanningThread
 	messages  map[uuid.UUID][]storage.PlanningMessage
+	// guests are the Campaign Guests, as campaign id + user id; guestErr
+	// scripts a failed guest read.
+	guests   map[[2]uuid.UUID]bool
+	guestErr error
 }
 
 func newFakeChatStore(tenantID uuid.UUID) *fakeChatStore {
@@ -42,7 +46,20 @@ func newFakeChatStore(tenantID uuid.UUID) *fakeChatStore {
 		campaigns: map[uuid.UUID]storage.Campaign{},
 		threads:   map[uuid.UUID]storage.PlanningThread{},
 		messages:  map[uuid.UUID][]storage.PlanningMessage{},
+		guests:    map[[2]uuid.UUID]bool{},
 	}
+}
+
+// GetCampaignGuest mirrors the store: a user who is no guest of the Campaign
+// is storage.ErrNotFound.
+func (f *fakeChatStore) GetCampaignGuest(_ context.Context, campaignID, userID uuid.UUID) (storage.CampaignGuest, error) {
+	if f.guestErr != nil {
+		return storage.CampaignGuest{}, f.guestErr
+	}
+	if !f.guests[[2]uuid.UUID{campaignID, userID}] {
+		return storage.CampaignGuest{}, storage.ErrNotFound
+	}
+	return storage.CampaignGuest{CampaignID: campaignID, UserID: userID}, nil
 }
 
 func (f *fakeChatStore) addCampaign() storage.Campaign {
