@@ -366,7 +366,10 @@ SELECT id, status, instance_id, call_state, call_activity, stop_requested,
       is `dead`; a new start then works and is hosted by the other pod.
 - [ ] **(f) No worker.** Scale voice to 0 and start a call: it fails after
       20 s with `worker_pending`, and no row of the Tenant is `claimed`,
-      `pending` or `live`. Scale back.
+      `pending` or `live`. The offer's row is `failed` and its `last_error`
+      starts with `code=worker_pending`, and the web pod's
+      `glyphoxa_planning_call_intents_total{outcome="expired"}` has gone up by
+      one. Scale back.
 - [ ] **(g) Older worker.** With voice at one replica on the previous
       release's image, a start ends in `worker_pending`, that pod's log shows
       no claim and the Bot joins nothing. With one old and one new pod, the new
@@ -378,10 +381,21 @@ SELECT id, status, instance_id, call_state, call_activity, stop_requested,
       planning row is left `claimed`.
 - [ ] **(j) GM only.** One call with the box off and yourself as the GM,
       started with an explicit channel pick: you are heard, the probe is not.
-- [ ] **(k) Switch.** During a call, `helm upgrade --set
-      voice.planningCalls=false` with the voice Deployment left as it is (or
-      set `GLYPHOXA_PLANNING_CALL_PLANE=off` in `web.extraEnv`): the bar stays
-      and "End call" works; after that a new start answers `voice_unavailable`.
+- [ ] **(k) Switch, web pod only.** During a call, add
+      `GLYPHOXA_PLANNING_CALL_PLANE=off` to `web.extraEnv` and `helm upgrade`.
+      Only the web Deployment rolls: `kubectl get pods` shows the voice pods
+      with their old age and no restart. The new web pod's log has `planning
+      call plane` with `state=off`. The bar stays, the row keeps its `beat_age`
+      under two seconds, and "End call" works. Once the call has ended, "Talk
+      to the Butler" is gone from the Planning view, and a `StartPlanningCall`
+      sent by hand answers `voice_unavailable`. Remove the variable again
+      afterwards.
+- [ ] **(k2) Switch, chart value.** During a call, `helm upgrade --set
+      voice.planningCalls=false`. This rolls the voice Deployment as well: the
+      call ends on the drain and its row is `done` / `stopped`, like (h). Both
+      the web pod and the new voice pods log `planning call plane` with
+      `state=off`, and "Talk to the Butler" is gone. Set the value back to
+      `true` afterwards and check that both logs read `state=on`.
 - [ ] **(l) Row deleted.** During a call, `DELETE FROM voice_session_intents
       WHERE id = '<the call's row>';` in psql: the Bot leaves the channel
       within about 2 s.

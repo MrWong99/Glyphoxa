@@ -553,10 +553,22 @@ voice:
   # Planning Calls on a split deployment (ADR-0074, ADR-0057): the web pod
   # offers a call start on the claim plane and a claim-plane worker hosts the
   # call. `false` sets GLYPHOXA_PLANNING_CALL_PLANE=off on both pods, which
-  # stops NEW calls: the web pod refuses a start and the workers claim none. A
-  # call that is running stays visible and can be ended from the Planning view,
-  # and the guards on its thread and Campaign keep working. Applied to the web
-  # pod alone it takes effect without restarting the workers.
+  # stops NEW calls: the web pod refuses a start and the workers claim none.
+  # A worker with it off still expires stale offers and deletes the settled
+  # Planning Call rows after 24 hours, like every claim-plane worker.
+  #
+  # CHANGING THIS VALUE RESTARTS THE WORKERS. It has no web-only form: the
+  # variable is part of the voice pod template too, so the voice Deployment
+  # rolls and each worker's drain ends the Planning Calls AND the Voice
+  # Sessions it hosts. To stop new calls without touching the workers, leave
+  # this at true and add GLYPHOXA_PLANNING_CALL_PLANE=off to web.extraEnv
+  # only: the web pod alone rolls, a call that is running stays visible and
+  # can be ended from the Planning view, and the guards on its thread and
+  # Campaign keep working.
+  #
+  # Only the value `off` switches the plane off. The web pod and each worker
+  # log the state they booted with (`planning call plane`, state=on|off) and
+  # warn about any other value that was set, which leaves the plane on.
   #
   # The chart also switches it off by itself where no claim-plane worker can
   # exist to host a call: under `web.mode: web` with `voice.enabled: false`, or
@@ -691,7 +703,8 @@ voice:
   # Planning Call as ended during a database hiccup and lets a start or stop
   # reap a worker that is alive. A Planning Call offer can be claimed for
   # 15s; a worker whose claim poll is above 5s gets fewer than three looks at
-  # it and warns at boot.
+  # it and warns at boot. The web pod's own wait for a Planning Call start or
+  # stop reads the row every 500ms, whatever GLYPHOXA_VOICE_CLAIM_POLL says.
   #
   # Streaming STT is ON by default (ADR-0042, amendment 2026-11-22). To put every
   # utterance back on batch STT — e.g. while debugging the realtime provider — set
