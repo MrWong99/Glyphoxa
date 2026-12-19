@@ -485,3 +485,163 @@ func TestReconcileWorkerOrphanedUnboundGap(t *testing.T) {
 		t.Fatalf("orphan row status = %q, want ended", got.Status)
 	}
 }
+
+// TestCreateVoiceSessionIntentUnderPlanningOffer: a Voice Session start waits
+// its turn while the Tenant has a Planning Call start in flight, and only
+// then. An offer past its TTL no longer counts, and a claimed call refuses
+// the start through the one-live index as any other presence does.
+func TestCreateVoiceSessionIntentUnderPlanningOffer(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	offer := offerCall(t, pool, st)
+	if _, err := st.CreateVoiceSessionIntent(ctx, offer.TenantID, offer.CampaignID, ""); !errors.Is(err, storage.ErrPlanningOfferActive) {
+		t.Fatalf("session start under a fresh offer: err = %v, want ErrPlanningOfferActive", err)
+	}
+	if n := presenceRows(t, pool, offer.TenantID); n != 0 {
+		t.Fatalf("a refused session start left %d presence rows", n)
+	}
+	// Another Tenant's offer is no reason to refuse.
+	otherTenant, otherCampaign, _ := planningSeed(t, pool)
+	if _, err := st.CreateVoiceSessionIntent(ctx, otherTenant, otherCampaign, "123"); err != nil {
+		t.Fatalf("session start of a Tenant without an offer: %v", err)
+	}
+
+	// Past the TTL the offer is nobody's call any more.
+	ageIntent(t, pool, offer.ID, "created_at", storage.PlanningCallOfferTTL+time.Second)
+	intent, err := st.CreateVoiceSessionIntent(ctx, offer.TenantID, offer.CampaignID, "777888999")
+	if err != nil {
+		t.Fatalf("session start under an expired offer: %v", err)
+	}
+	if intent.Status != storage.VoiceIntentPending || intent.Kind != storage.VoiceIntentKindSession ||
+		intent.VoiceChannelID != "777888999" || intent.ThreadID.Valid {
+		t.Fatalf("session intent = %+v, want a pending session row with the channel pick", intent)
+	}
+	if _, err := st.CreateVoiceSessionIntent(ctx, offer.TenantID, offer.CampaignID, ""); !errors.Is(err, storage.ErrIntentActive) {
+		t.Fatalf("second session start: err = %v, want ErrIntentActive", err)
+	}
+
+	// A claimed call holds the presence: the index refuses, as for a session.
+	resetIntents(t, pool)
+	claimed := claimedCall(t, pool, st, "vi-1")
+	if _, err := st.CreateVoiceSessionIntent(ctx, claimed.TenantID, claimed.CampaignID, ""); !errors.Is(err, storage.ErrIntentActive) {
+		t.Fatalf("session start during a claimed call: err = %v, want ErrIntentActive", err)
+	}
+}
+
+// TestSessionClaimAndReleaseAreForSessionRows: the Voice Session claim and the
+// release-back take rows of kind session only. Planning rows are already kept
+// out by their statuses; the kind predicate is what keeps out a row of a kind
+// this binary does not know, which a later release may write as 'pending'.
+func TestSessionClaimAndReleaseAreForSessionRows(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, campaignID := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	claimedPlanning := claimedCall(t, pool, st, "vi-1")
+	offered := offerCall(t, pool, st)
+	var unknown uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO voice_session_intents (tenant_id, campaign_id, kind) VALUES ($1, $2, 'rehearsal') RETURNING id`,
+		tenantID, campaignID).Scan(&unknown); err != nil {
+		t.Fatalf("insert a row of an unknown kind: %v", err)
+	}
+
+	if got, err := st.ClaimVoiceSessionIntent(ctx, "vi-1"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("session claim = (%s kind %q, %v), want ErrNotFound", got.ID, got.Kind, err)
+	}
+	for name, id := range map[string]uuid.UUID{"offered call": offered.ID, "unknown kind": unknown} {
+		if got := mustGetIntent(t, st, id); got.InstanceID != "" {
+			t.Errorf("the session claim took the %s row", name)
+		}
+	}
+
+	// The release-back: a claimed call is not handed back as a pending row,
+	// and neither is a claimed row of an unknown kind.
+	if err := st.ReleaseVoiceSessionIntent(ctx, claimedPlanning.ID, "vi-1"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("release of a claimed call: err = %v, want ErrNotFound", err)
+	}
+	if got := mustGetIntent(t, st, claimedPlanning.ID); got.Status != storage.VoiceIntentClaimed || got.InstanceID != "vi-1" {
+		t.Fatalf("claimed call after the release attempt = (%q, %q), want it untouched", got.Status, got.InstanceID)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE voice_session_intents SET status = 'claimed', instance_id = 'vi-1', heartbeat_at = now() WHERE id = $1`, unknown); err != nil {
+		t.Fatalf("claim the unknown row by hand: %v", err)
+	}
+	if err := st.ReleaseVoiceSessionIntent(ctx, unknown, "vi-1"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("release of a row of an unknown kind: err = %v, want ErrNotFound", err)
+	}
+
+	// A session row is claimed and released as before.
+	if _, err := pool.Exec(ctx, `DELETE FROM voice_session_intents WHERE id = $1`, unknown); err != nil {
+		t.Fatalf("delete the unknown row: %v", err)
+	}
+	intent, err := st.CreateVoiceSessionIntent(ctx, tenantID, campaignID, "")
+	if err != nil {
+		t.Fatalf("create session intent: %v", err)
+	}
+	if got, err := st.ClaimVoiceSessionIntent(ctx, "vi-1"); err != nil || got.ID != intent.ID {
+		t.Fatalf("session claim = (%s, %v), want %s", got.ID, err, intent.ID)
+	}
+	if err := st.ReleaseVoiceSessionIntent(ctx, intent.ID, "vi-1"); err != nil {
+		t.Fatalf("release of a claimed session intent: %v", err)
+	}
+	if got := mustGetIntent(t, st, intent.ID); got.Status != storage.VoiceIntentPending || got.InstanceID != "" {
+		t.Fatalf("released intent = (%q, %q), want pending and unclaimed", got.Status, got.InstanceID)
+	}
+}
+
+// TestIsCampaignLiveIntentCountsPlanningCalls: a Campaign with a claimed
+// Planning Call, or with a call start still in flight, can be neither
+// archived nor deleted; an offer past its TTL and an ended call do not hold
+// it.
+func TestIsCampaignLiveIntentCountsPlanningCalls(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+	live := func(campaignID uuid.UUID) bool {
+		t.Helper()
+		got, err := st.IsCampaignLiveIntent(ctx, campaignID)
+		if err != nil {
+			t.Fatalf("IsCampaignLiveIntent: %v", err)
+		}
+		return got
+	}
+
+	offer := offerCall(t, pool, st)
+	if !live(offer.CampaignID) {
+		t.Error("a Campaign with a fresh offer reads as not live")
+	}
+	_, idleCampaign, _ := planningSeed(t, pool)
+	if live(idleCampaign) {
+		t.Error("a Campaign with no intent reads as live")
+	}
+	ageIntent(t, pool, offer.ID, "created_at", storage.PlanningCallOfferTTL+time.Second)
+	if live(offer.CampaignID) {
+		t.Error("a Campaign with only an expired offer reads as live")
+	}
+
+	resetIntents(t, pool)
+	started := startedCall(t, pool, st, "vi-1")
+	if !live(started.CampaignID) {
+		t.Error("a Campaign with a claimed call reads as not live")
+	}
+	if _, err := st.FinishVoiceSessionIntent(ctx, started.ID, "vi-1", storage.VoiceIntentDone, "stopped"); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	if live(started.CampaignID) {
+		t.Error("a Campaign whose call ended reads as live")
+	}
+
+	// A Voice Session Intent counts as before.
+	if _, err := st.CreateVoiceSessionIntent(ctx, started.TenantID, started.CampaignID, ""); err != nil {
+		t.Fatalf("create session intent: %v", err)
+	}
+	if !live(started.CampaignID) {
+		t.Error("a Campaign with a pending Voice Session Intent reads as not live")
+	}
+}

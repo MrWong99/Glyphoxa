@@ -25,6 +25,8 @@ const (
 	famUpsertTranscriptLine  = "upsert_transcript_line"
 	famInsertTranscriptChunk = "insert_transcript_chunk"
 	famClaimVoiceIntent      = "claim_voice_intent"
+	famClaimPlanningIntent   = "claim_planning_intent"
+	famPlanningCallStatus    = "planning_call_status"
 	famOther                 = "other"
 )
 
