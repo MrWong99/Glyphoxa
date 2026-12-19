@@ -2,6 +2,7 @@ package orchestrator_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,22 @@ const (
 	// audibleQuiet is how long a test watches for a cut that must not come:
 	// well past any window that could still be armed.
 	audibleQuiet = audibleConfirm + 150*time.Millisecond
+	// audibleWideConfirm is the window of the tests that sleep between arming
+	// it and the event that must land inside it. The window runs on wall time,
+	// so that sleep overshooting the window would cut the turn and fail the
+	// test for no fault of the code: these get audibleWideConfirm-audibleHead
+	// of slack instead of the 100 ms the short window would leave.
+	audibleWideConfirm = 400 * time.Millisecond
+	// audibleWideQuiet is [audibleQuiet] for a call with the wide window.
+	audibleWideQuiet = audibleWideConfirm + 150*time.Millisecond
+	// audibleHead is how long those tests let the armed window run before the
+	// event that must land inside it.
+	audibleHead = 50 * time.Millisecond
+	// audiblePublished is how long a test waits for the events of a cut it has
+	// already seen on the turn's ctx. The barge cancels the turn first and
+	// publishes second, on the window's timer goroutine, so the events can
+	// trail the cut by however long that goroutine is descheduled.
+	audiblePublished = 5 * time.Second
 )
 
 // audibleCall is one Butler turn holding the floor of a call, with the barge-in
@@ -31,6 +48,7 @@ type audibleCall struct {
 	t     *testing.T
 	h     *voicetest.Harness
 	floor *orchestrator.Floor
+	barge *orchestrator.BargeIn
 	turn  context.Context
 }
 
@@ -40,8 +58,36 @@ func newAudibleCall(t *testing.T, confirm time.Duration) *audibleCall {
 	turn, release, _ := c.floor.Take(voiceevent.WithTurnID(context.Background(), "T1"), "butler")
 	t.Cleanup(release)
 	c.turn = turn
-	t.Cleanup(orchestrator.NewBargeIn(c.floor, confirm, orchestrator.AudibleOnly()).Bind(t.Context(), c.h.Bus))
+	c.barge = orchestrator.NewBargeIn(c.floor, confirm, orchestrator.AudibleOnly())
+	t.Cleanup(c.barge.Bind(t.Context(), c.h.Bus))
 	return c
+}
+
+// onsetClock is a hand-driven clock for the voicing onsets of a call, so a test
+// can age an onset past [orchestrator.BargeOnsetMaxAge] without sleeping for it.
+type onsetClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (k *onsetClock) now() time.Time {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.t
+}
+
+func (k *onsetClock) advance(d time.Duration) {
+	k.mu.Lock()
+	k.t = k.t.Add(d)
+	k.mu.Unlock()
+}
+
+// withOnsetClock puts the call's voicing onsets on a hand-driven clock. The
+// confirm-window timers stay on wall time.
+func (c *audibleCall) withOnsetClock() *onsetClock {
+	k := &onsetClock{t: time.Now()}
+	c.barge.SetClock(k.now)
+	return k
 }
 
 // sentenceStarts puts a sentence's first frame on the wire; sentenceEnds ends
@@ -105,17 +151,17 @@ func TestBargeInAudibleOnly_CoughDuringThinking(t *testing.T) {
 // window expires nothing is on the wire, so nothing is cut — also when the
 // sound itself goes on for longer than the window.
 func TestBargeInAudibleOnly_CoughOverTheCueTail(t *testing.T) {
-	c := newAudibleCall(t, audibleConfirm)
+	c := newAudibleCall(t, audibleWideConfirm)
 	c.sentenceStarts() // "One moment."
 	c.voicingStarts("gm")
-	time.Sleep(audibleConfirm / 3)
+	time.Sleep(audibleHead)
 	c.sentenceEnds() // the cue ends with the window still armed
 
-	c.staysAlive(audibleQuiet, "a window that expires in the silence after the cue must not cancel the pending answer")
+	c.staysAlive(audibleWideQuiet, "a window that expires in the silence after the cue must not cancel the pending answer")
 	c.voicingStops("gm")
 
 	c.sentenceStarts() // the answer
-	c.staysAlive(audibleQuiet, "a sound that ended before the answer must not cut the answer")
+	c.staysAlive(audibleWideQuiet, "a sound that ended before the answer must not cut the answer")
 }
 
 // TestBargeInAudibleOnly_BeforeAnyAudio: a turn that has made no sound at all
@@ -141,10 +187,12 @@ func TestBargeInAudibleOnly_InterruptionDuringAnswerAudio(t *testing.T) {
 	if c.floor.Active() {
 		t.Error("the barge must free the floor")
 	}
-	voicetest.AssertEvent(t, c.h, func(e voiceevent.BargeDetected) bool {
+	// The window fired on its timer goroutine, which cancels the turn BEFORE it
+	// publishes: the cut wakes this test ahead of the two events, so wait for them.
+	voicetest.WaitEvent(t, c.h, audiblePublished, func(e voiceevent.BargeDetected) bool {
 		return e.SpeakerID == "gm" && e.AgentID == "butler" && e.TurnID == "T1"
 	}, "barge.detected naming the speaker, the Butler and the cut turn")
-	voicetest.AssertEvent(t, c.h, func(e voiceevent.TurnEnded) bool {
+	voicetest.WaitEvent(t, c.h, audiblePublished, func(e voiceevent.TurnEnded) bool {
 		return e.TurnID == "T1" && e.Reason == voiceevent.TurnEndBarge
 	}, "turn.ended (barge) for the cut turn")
 }
@@ -152,12 +200,12 @@ func TestBargeInAudibleOnly_InterruptionDuringAnswerAudio(t *testing.T) {
 // TestBargeInAudibleOnly_BackchannelDuringAnswerAudio: a sound over a playing
 // sentence that stops inside the confirm window cuts nothing.
 func TestBargeInAudibleOnly_BackchannelDuringAnswerAudio(t *testing.T) {
-	c := newAudibleCall(t, audibleConfirm)
+	c := newAudibleCall(t, audibleWideConfirm)
 	c.sentenceStarts()
 	c.voicingStarts("gm")
-	time.Sleep(audibleConfirm / 3)
+	time.Sleep(audibleHead)
 	c.voicingStops("gm")
-	c.staysAlive(audibleQuiet, "a backchannel shorter than the confirm window must not cut the Butler")
+	c.staysAlive(audibleWideQuiet, "a backchannel shorter than the confirm window must not cut the Butler")
 }
 
 // TestBargeInAudibleOnly_LongNoiseDuringAnswerAudioStillCuts records the
@@ -255,24 +303,24 @@ func TestBargeInAudibleOnly_ResumedVoicingCountsFromTheResume(t *testing.T) {
 // can lie across the silence between two sentences of one answer.
 func TestBargeInAudibleOnly_NoiseSpanningASentenceGap(t *testing.T) {
 	t.Run("ends in the gap: the next sentence plays", func(t *testing.T) {
-		c := newAudibleCall(t, audibleConfirm)
+		c := newAudibleCall(t, audibleWideConfirm)
 		c.sentenceStarts()
 		c.voicingStarts("gm")
-		time.Sleep(audibleConfirm / 3)
+		time.Sleep(audibleHead)
 		c.sentenceEnds()
 		c.voicingStops("gm")
 
 		c.sentenceStarts()
-		c.staysAlive(audibleQuiet, "a sound that ended in the gap must not cut the next sentence")
+		c.staysAlive(audibleWideQuiet, "a sound that ended in the gap must not cut the next sentence")
 	})
 
 	t.Run("window expires in the gap, still voicing: cut on the next sentence's first frame", func(t *testing.T) {
-		c := newAudibleCall(t, audibleConfirm)
+		c := newAudibleCall(t, audibleWideConfirm)
 		c.sentenceStarts()
 		c.voicingStarts("gm")
-		time.Sleep(audibleConfirm / 3)
+		time.Sleep(audibleHead)
 		c.sentenceEnds()
-		c.staysAlive(audibleConfirm, "the window expired in the gap, with nothing on the wire")
+		c.staysAlive(audibleWideConfirm, "the window expired in the gap, with nothing on the wire")
 
 		c.sentenceStarts()
 		if c.turn.Err() == nil {
@@ -317,6 +365,74 @@ func TestBargeInAudibleOnly_PerSpeaker(t *testing.T) {
 	voicetest.AssertEvent(t, c.h, func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "player" },
 		"barge.detected naming the speaker who was still talking")
 	voicetest.AssertEventCount[voiceevent.BargeDetected](t, c.h, 1)
+}
+
+// TestBargeInAudibleOnly_OnsetWithoutAStopIsDropped: a participant starts a
+// word and their client drops, so no frame ever tells the VAD they stopped and
+// their onset has no stop event. An onset that old is no speaker: the sentences
+// that follow are not cut, and the onset is forgotten at the first of them.
+func TestBargeInAudibleOnly_OnsetWithoutAStopIsDropped(t *testing.T) {
+	c := newAudibleCall(t, audibleConfirm)
+	clock := c.withOnsetClock()
+	c.sentenceStarts() // "One moment."
+	c.sentenceEnds()
+
+	c.voicingStarts("player") // the stop for this onset is lost
+	clock.advance(orchestrator.BargeOnsetMaxAge + time.Millisecond)
+
+	c.sentenceStarts() // the answer's first sentence
+	if c.turn.Err() != nil {
+		t.Fatal("an onset no VAD event has refreshed for longer than the bound cut the sentence on its first frame")
+	}
+	if n := c.barge.VoicingOnsets(); n != 0 {
+		t.Errorf("%d voicing onsets remembered after the sentence's first frame, want the stale one dropped", n)
+	}
+	c.sentenceEnds()
+
+	c.sentenceStarts() // the second sentence
+	c.staysAlive(audibleQuiet, "a dropped onset must cut no later sentence and arm no window")
+}
+
+// TestBargeInAudibleOnly_ContinuousSpeakerInsideTheBoundStillCuts: the bound
+// only drops what is older than it. A speaker whose unbroken voicing is as old
+// as the bound allows is still talking, and cuts the sentence that starts
+// under them on its first frame.
+func TestBargeInAudibleOnly_ContinuousSpeakerInsideTheBoundStillCuts(t *testing.T) {
+	c := newAudibleCall(t, audibleConfirm)
+	clock := c.withOnsetClock()
+	c.sentenceStarts() // "One moment."
+	c.sentenceEnds()
+
+	c.voicingStarts("gm")
+	clock.advance(orchestrator.BargeOnsetMaxAge)
+
+	c.sentenceStarts()
+	if c.turn.Err() == nil {
+		t.Fatal("a speaker voicing without a break for no longer than the bound must cut the sentence on its first frame")
+	}
+	voicetest.AssertEvent(t, c.h, func(e voiceevent.BargeDetected) bool {
+		return e.SpeakerID == "gm" && e.TurnID == "T1"
+	}, "barge.detected naming the speaker who was still talking")
+}
+
+// TestBargeInAudibleOnly_RefreshedOnsetIsNotStale: the age that counts is that
+// of the last VAD onset, not of the utterance. A speaker who has been talking
+// for longer than the bound but paused and picked up again is measured from
+// the resume, and cuts once that is a whole confirm window old.
+func TestBargeInAudibleOnly_RefreshedOnsetIsNotStale(t *testing.T) {
+	c := newAudibleCall(t, audibleConfirm)
+	clock := c.withOnsetClock()
+
+	c.voicingStarts("gm")
+	clock.advance(orchestrator.BargeOnsetMaxAge + time.Second)
+	c.voicingStops("gm")
+	c.h.Bus.Publish(voiceevent.VADVoicingResumed{At: time.Now(), SpeakerID: "gm"})
+	clock.advance(audibleConfirm)
+
+	c.sentenceStarts()
+	if c.turn.Err() == nil {
+		t.Fatal("a speaker whose voicing resumed a whole confirm window ago must cut the sentence on its first frame")
+	}
 }
 
 // TestBargeInAudibleOnly_FrameOfAnotherTurnIgnored: a late first frame of a
@@ -373,6 +489,10 @@ func TestBargeIn_VoiceSession_PlaybackEndedDoesNotCloseTheGate(t *testing.T) {
 	case <-time.After(audibleConfirm + 2*time.Second):
 		t.Fatal("a Voice Session's barge must still cut a turn that spoke and is silent now")
 	}
+	// The timer goroutine cancels the turn before it publishes the barge: wait
+	// for the event, then count.
+	voicetest.WaitEvent(t, h, audiblePublished, func(voiceevent.BargeDetected) bool { return true },
+		"barge.detected for the cut turn")
 	voicetest.AssertEventCount[voiceevent.BargeDetected](t, h, 1)
 }
 
