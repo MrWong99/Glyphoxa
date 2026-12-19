@@ -256,12 +256,24 @@ func TestBargeGroup_PlanningCallDoesNotCoalesce(t *testing.T) {
 	}
 }
 
-// TestBargeGroup_PlanningCallConfirmsABargeLater: a call's Butler says "One
-// moment." and then thinks in silence with its turn still counted as speaking.
-// A backchannel in that silence ("mhm", a cough: a few hundred milliseconds of
-// voicing) must not cancel the pending answer, as it would at a Voice
-// Session's window, because such a sound opens no new turn and the Butler
-// would then say nothing at all. A sustained interruption still cuts it.
+// TestBargeGroup_PlanningCallBargesOnlyWhileAudible: a call's barge group asks
+// for the audible-only gate; a Voice Session's does not. What the gate does is
+// pinned over the call's real loop in planning_barge_test.go.
+func TestBargeGroup_PlanningCallBargesOnlyWhileAudible(t *testing.T) {
+	if bargeGroup(conversationDeps{}).AudibleOnly {
+		t.Error("a Voice Session's barge group is audible-only; its turns must stay barge-able from their first frame on")
+	}
+	run := newPlanningRun(PlanningCall{Engine: silentEngine{}}, anyone)
+	if !bargeGroup(conversationDeps{planning: run}).AudibleOnly {
+		t.Error("a Planning Call's barge group is not audible-only: a sound in the thinking pause would cancel the pending answer")
+	}
+}
+
+// TestBargeGroup_PlanningCallConfirmsABargeLater: a sound that cuts a call's
+// Butler mid-sentence and is no speech opens no new turn, so the rest of the
+// answer is lost. A backchannel over a playing sentence ("mhm", a cough: a few
+// hundred milliseconds of voicing) must therefore not cut it, as it would at a
+// Voice Session's window. A sustained interruption still does.
 func TestBargeGroup_PlanningCallConfirmsABargeLater(t *testing.T) {
 	if got := bargeGroup(conversationDeps{}).Confirm; got != bargeConfirmWindow {
 		t.Errorf("a Voice Session's confirm window = %v, want %v", got, bargeConfirmWindow)
@@ -273,7 +285,7 @@ func TestBargeGroup_PlanningCallConfirmsABargeLater(t *testing.T) {
 	}
 
 	// A backchannel longer than a Voice Session's window and shorter than the
-	// call's, replayed with production VAD timing against a real BargeIn.
+	// call's, replayed with production VAD timing against the BargeIn of a call.
 	const burst = 350 * time.Millisecond
 	if burst <= bargeConfirmWindow || burst+prodFrame >= confirm {
 		t.Fatalf("premise broken: a %v burst must outlast %v and stop (%v) inside %v", burst, bargeConfirmWindow, burst+prodFrame, confirm)
@@ -282,15 +294,15 @@ func TestBargeGroup_PlanningCallConfirmsABargeLater(t *testing.T) {
 	floor := orchestrator.NewFloor()
 	turnCtx, release, _ := floor.Take(voiceevent.WithTurnID(context.Background(), "T1"), "butler")
 	defer release()
-	t.Cleanup(orchestrator.NewBargeIn(floor, confirm).Bind(context.Background(), bus))
+	t.Cleanup(orchestrator.NewBargeIn(floor, confirm, orchestrator.AudibleOnly()).Bind(context.Background(), bus))
 
-	bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the cue was heard; the model is still thinking
+	bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // a sentence of the answer is playing
 	bus.Publish(voiceevent.VADSpeechStart{At: time.Now()})
 	time.Sleep(burst + prodFrame)
 	bus.Publish(voiceevent.VADVoicingStopped{At: time.Now()})
 	time.Sleep(confirm) // well past where the window would have fired
 	if turnCtx.Err() != nil {
-		t.Fatal("a backchannel during the thinking pause cancelled the Planning Call's pending answer")
+		t.Fatal("a backchannel over a playing sentence cut the Planning Call's answer")
 	}
 
 	// Someone who keeps talking still interrupts.
