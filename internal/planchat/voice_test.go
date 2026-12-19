@@ -632,7 +632,7 @@ func TestVoiceExchange_CutBeforeUsageRecordsAnInputEstimate(t *testing.T) {
 	}
 	// No tools are granted, so the request was the system prompt and the
 	// utterance.
-	want := llmcall.EstimateTokens(utf8.RuneCountInString(voicePrefix(st.butler, true)) + utf8.RuneCountInString(utterance))
+	want := llmcall.EstimateTokens(utf8.RuneCountInString(voicePrefix(st.butler, true, false)) + utf8.RuneCountInString(utterance))
 	if in, out := ledgerTokens(st); in != int64(want) || out != 0 {
 		t.Errorf("ledger tokens = %d/%d, want the input estimate %d and no output", in, out, want)
 	}
@@ -675,7 +675,7 @@ func TestVoiceExchange_CutInALaterRoundEstimatesThatRoundOnly(t *testing.T) {
 	// with the system prompt in front the second request estimates to far more
 	// than the first round's reported 40.
 	estimate := in - 40
-	if floor := int64(llmcall.EstimateTokens(utf8.RuneCountInString(voicePrefix(st.butler, true)))); estimate <= floor {
+	if floor := int64(llmcall.EstimateTokens(utf8.RuneCountInString(voicePrefix(st.butler, true, false)))); estimate <= floor {
 		t.Errorf("estimate for the cut round = %d tokens, want more than the system prompt's %d (the tool result and declarations count)", estimate, floor)
 	}
 }

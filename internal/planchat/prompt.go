@@ -69,7 +69,8 @@ func stablePrefix(butler storage.Agent) string {
 // prefix: the same Butler with the same tools, answering for the ear instead
 // of the page. It is appended AFTER the chat instructions, so the typed chat's
 // prefix is a byte-identical leading part of the voice prompt and the two
-// surfaces cannot drift apart. Its last line is one of the two below.
+// surfaces cannot drift apart. Its last line is one of the two below; an
+// exchange without the Scene tools gets [voiceScenesWithheldLine] before it.
 const voiceInstructions = `
 
 Right now you are not typing: this conversation is a live voice call in Discord, and everything you write is read aloud by a speech synthesizer, sentence by sentence. Earlier turns may have been typed; from now on answer for the ear:
@@ -90,15 +91,36 @@ const voiceGreetedLine = `- You already opened this call by greeting the caller 
 // introduced itself when it did not; the first answer carries the introduction.
 const voiceUngreetedLine = `- You have not introduced yourself in this call yet: start this answer with one short sentence on what you can help with here, then answer.`
 
+// voiceScenesWithheldLine is added for a Planning Call exchange that runs
+// without the Scene tools ([WithoutScenes]). The stable prefix above it tells
+// the model to use list_scenes and prepare_scene, and on such an exchange
+// neither is declared; without this line the model could only improvise a
+// refusal, or claim a save it never made. The reason it gives is the one case
+// in which a call withholds them: the call is open to everyone and not every
+// voice in this exchange was the Game Master's. The typed chat never gets the
+// line, so its prefix stays byte-identical.
+const voiceScenesWithheldLine = `- The scene tools (list_scenes and prepare_scene) are not available for this request: this call is open to everyone in the channel, and in such a call a scene is prepared only when the Game Master alone asked for it. If you are asked to list, prepare or save a scene, say so in one sentence and suggest that the Game Master asks again on their own, or saves the scene by typing in this conversation.
+`
+
 // voicePrefix renders the system prompt of a Planning Call exchange: the
-// unchanged chat prefix, then the voice instructions closed by the line that
-// fits whether the call has been opened.
-func voicePrefix(butler storage.Agent, greeted bool) string {
-	last := voiceUngreetedLine
-	if greeted {
-		last = voiceGreetedLine
+// unchanged chat prefix, then the voice instructions, then
+// [voiceScenesWithheldLine] when this exchange runs without the Scene tools,
+// closed by the line that fits whether the call has been opened. Everything
+// that can differ between two exchanges of one call sits behind the stable
+// part.
+func voicePrefix(butler storage.Agent, greeted, scenesWithheld bool) string {
+	var b strings.Builder
+	b.WriteString(stablePrefix(butler))
+	b.WriteString(voiceInstructions)
+	if scenesWithheld {
+		b.WriteString(voiceScenesWithheldLine)
 	}
-	return stablePrefix(butler) + voiceInstructions + last
+	if greeted {
+		b.WriteString(voiceGreetedLine)
+	} else {
+		b.WriteString(voiceUngreetedLine)
+	}
+	return b.String()
 }
 
 // buildMessages assembles the exchange's conversation: the system prompt (the

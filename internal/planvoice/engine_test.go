@@ -74,6 +74,10 @@ func (s *threadStore) RenamePlanningThread(_ context.Context, _, _ uuid.UUID, ti
 	s.thread.Title = title
 	return s.thread, nil
 }
+func (s *threadStore) MarkPlanningThreadOpenCall(context.Context, uuid.UUID, uuid.UUID) error {
+	s.thread.OpenCallSpeech = true
+	return nil
+}
 func (s *threadStore) ListNodeAppearances(context.Context, uuid.UUID, uuid.UUID, int) ([]storage.AppearanceHit, error) {
 	return nil, nil
 }

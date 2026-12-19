@@ -35,7 +35,8 @@
 //   - Voice: a Planning Call (ADR-0074) answers a planning thread out loud
 //     through this same engine. [Engine.VoiceExchange] is the same exchange
 //     path with a spoken-style addendum to the prompt and the Planning Voice
-//     Model in front of the model ladder (voice.go).
+//     Model in front of the model ladder (voice.go). An exchange of a call
+//     that is open to everyone marks the thread before it stores the turn.
 package planchat
 
 import (
@@ -131,6 +132,8 @@ type Store interface {
 	ListPlanningMessages(ctx context.Context, campaignID, threadID uuid.UUID) ([]storage.PlanningMessage, error)
 	AppendPlanningMessage(ctx context.Context, campaignID, threadID uuid.UUID, role, content string) (storage.PlanningMessage, error)
 	RenamePlanningThread(ctx context.Context, campaignID, id uuid.UUID, title string) (storage.PlanningThread, error)
+	// MarkPlanningThreadOpenCall sets the thread's open-call mark (ADR-0074).
+	MarkPlanningThreadOpenCall(ctx context.Context, campaignID, id uuid.UUID) error
 	ListNodeAppearances(ctx context.Context, campaignID, nodeID uuid.UUID, limit int) ([]storage.AppearanceHit, error)
 	// The Scene tools (ADR-0072).
 	sceneStore
@@ -342,6 +345,19 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 		return Result{}, fmt.Errorf("planchat: load history: %w", err)
 	}
 
+	// An exchange of a Planning Call that is open to everyone stores what other
+	// people said. The thread is marked for it BEFORE the first such turn is
+	// stored, and the exchange fails closed when the mark cannot be written:
+	// the Campaign Bundle exports a marked thread only with the session history
+	// (ADR-0074), so an unmarked thread must never hold that speech. The mark is
+	// permanent, so a thread that already carries it is not written again.
+	if mode.open && !thread.OpenCallSpeech {
+		if err := e.store.MarkPlanningThreadOpenCall(ctx, campaign.ID, threadID); err != nil {
+			return Result{}, fmt.Errorf("planchat: mark thread as holding open-call speech: %w", err)
+		}
+		thread.OpenCallSpeech = true
+	}
+
 	// Persist the user message BEFORE the provider call: a crash mid-exchange
 	// keeps the GM's words (ADR-0062's crash-safe posture). A failed exchange
 	// leaves it in the thread as a dangling turn (no reply after it); sending
@@ -418,7 +434,7 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 		return nil
 	}
 
-	answer, runErr := loop.RunStream(runCtx, buildMessages(mode.systemPrompt(butler), history, text), onText)
+	answer, runErr := loop.RunStream(runCtx, buildMessages(mode.systemPrompt(butler, ScenesWithheld(ctx)), history, text), onText)
 
 	// A Planning Call's turn is routinely cut while the model is still
 	// answering: with no wake word, the next thing anyone says supersedes it.
