@@ -27,6 +27,7 @@ func taxonomy() []Event {
 		TTSStreamFailed{},
 		FirstAudio{},
 		FirstOpus{},
+		PlaybackEnded{},
 		TurnEnded{},
 		BargeDetected{},
 		MuteChanged{},

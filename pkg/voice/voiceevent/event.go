@@ -365,8 +365,10 @@ func (FirstAudio) EventName() string { return "voice.first_audio" }
 // it includes the codec encode and the pump's real-time pacing that FirstAudio
 // excludes, so the span finally measures what the user experiences.
 //
-// Published once per turn by the wire playback path's Source decorator on the
-// first non-EOF frame it yields. It runs on disgo's sender goroutine, so a
+// Published by the wire playback path's Source decorator on the first non-EOF
+// frame it yields. Every SENTENCE's Source is decorated, so a turn of several
+// sentences publishes one per sentence; a consumer that wants the turn's first
+// takes the first per TurnID. It runs on disgo's sender goroutine, so a
 // metrics subscriber may receive it concurrently and must lock its per-turn
 // state. A turn whose audio is barge-cancelled before any frame reaches the wire
 // never emits it (correctly: nothing was audible).
@@ -382,6 +384,33 @@ type FirstOpus struct {
 
 // EventName implements [Event].
 func (FirstOpus) EventName() string { return "voice.first_opus" }
+
+// PlaybackEnded marks the moment the playback of ONE sentence of a turn has
+// ended on the wire: its audio played out, it was interrupted, or it failed. It
+// is the counterpart of the [FirstOpus] the playback path publishes for every
+// sentence's first frame: between the two a sentence of the turn is audible,
+// after it nothing of the turn is on the wire until the next sentence's
+// FirstOpus. The barge-in reactor of a Planning Call reads the pair as "audible
+// now" (ADR-0074); nothing else consumes it.
+//
+// Published by the wire playback pump's worker for every sentence it played or
+// tried to play, whether or not a frame of it reached the wire, and always
+// before the next sentence's playback starts — so a turn's PlaybackEnded for
+// sentence N precedes its FirstOpus for sentence N+1. A sentence dropped
+// unplayed (the pump was closed, a look-ahead sentence was discarded) publishes
+// nothing: it never was audible.
+type PlaybackEnded struct {
+	At     time.Time
+	TurnID string
+	// SessionID is the voice_sessions uuid string of the Voice Session this event
+	// originated in (#487, session-scoped attribution). "" means session-local /
+	// pre-stamp — the single-session default before [Forward] stamps it onto the
+	// process bus. Additive per ADR-0020 (wire names unchanged).
+	SessionID string
+}
+
+// EventName implements [Event].
+func (PlaybackEnded) EventName() string { return "voice.playback_ended" }
 
 // TurnEndReason is the bounded cause a turn ended without (or after) audio,
 // carried on [TurnEnded]. It is published by the seam that KNOWS the cause — the
