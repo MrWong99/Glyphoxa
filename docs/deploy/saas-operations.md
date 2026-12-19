@@ -696,14 +696,18 @@ Three limits to know when you answer a request:
 
 - **Threads from before the mark are not marked.** The first release with
   Planning Calls already had open calls, and nothing recorded which call was
-  open, so migration 00070 marks nothing. If you know such a thread, mark it
-  by hand so its export is gated too:
+  open, so migration 00070 marks nothing. The same holds for such a thread
+  that was imported from a bundle of that release (format v5): the bundle has
+  no field for the mark. Until it is marked, the thread shows no badge, is
+  exported without the session history and is copied by Duplicate Campaign.
+  If you know such a thread, mark it by hand so it is gated too:
   `UPDATE planning_thread SET open_call_speech = true WHERE id = '<thread uuid>';`
   The mark cannot be taken back from the web.
 - **The mark gates the Campaign Bundle, not a database dump.** A marked thread
-  leaves an export only when the GM includes the session history. An export
-  file a GM already downloaded with the session history contains it, and so do
-  the nightly dumps until the backup retention deletes them
+  leaves an export only when the GM includes the session history, and
+  Duplicate Campaign, which exports without it, does not copy the thread. An
+  export file a GM already downloaded with the session history contains it,
+  and so do the nightly dumps until the backup retention deletes them
   ([backup-restore.md](backup-restore.md)).
 - **The mark means an open call wrote to the thread**, not that somebody other
   than the GM spoke. A marked thread can hold the GM's words alone.

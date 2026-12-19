@@ -207,17 +207,24 @@ open call carries them only when every speech fragment heard for it was said by
 the Tenant's GM, which in a call is the Tenant's operator and no Platform
 Admin. A speaker the voice loop could not attribute is nobody, a call without
 the predicate has no GM, and a fragment of somebody else that was merged in or
-dropped for length withholds the tools from that exchange. Every other
-exchange carries the guest mark (`planchat.WithoutScenes`) as before, and its
-prompt tells the Butler to say that in an open call a Scene is prepared only
-when the Game Master alone asked for it. The greeting of an open call still
-does not offer Scene preparation, and a GM-only call keeps both tools in every
-exchange.
+dropped for length withholds the tools from that exchange. The speakers of an
+exchange that did not complete count for the next one too, until one exchange
+completes: an exchange that failed or was cut leaves its request in the
+thread unanswered, or with the cut-off start of an answer, and the next
+exchange replays it. So a player's Scene request whose refusal the GM
+interrupted does not reach the tools through the GM's next sentence. Every
+other exchange carries the guest mark (`planchat.WithoutScenes`) as before,
+and its prompt tells the Butler to say that in an open call a Scene is
+prepared only when the Game Master alone asked for it, and to suggest that
+the Game Master asks again on their own or prepares the Scene by typing once
+the call has ended. The greeting of an open call still does not offer Scene
+preparation, and a GM-only call keeps both tools in every exchange.
 
 The reason for withholding has not changed: `prepare_scene` writes without a
 review queue. What the rule does not cover is the thread itself. It stores no
-speaker, so words another person spoke in an earlier exchange of the call are
-replayed to the model, unattributed, when the GM next speaks alone and the
-exchange can write a Scene. The owner accepted that on 2026-12-19; it is
-listed under ADR-0074's residuals. A Campaign Guest's typed exchange is
-unaffected and never carries the two tools.
+speaker, so words another person spoke in an earlier exchange that completed,
+or in an earlier call on the same thread, are replayed to the model,
+unattributed, when the GM next speaks alone and the exchange can write a
+Scene. The owner accepted that on 2026-12-19; it is listed under ADR-0074's
+residuals. A Campaign Guest's typed exchange is unaffected and never carries
+the two tools.

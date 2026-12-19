@@ -289,16 +289,39 @@ switch on:
       few words just as you finish), so both land in one exchange. The Butler
       says it cannot prepare a Scene here and why (the call is open to
       everyone, and a Scene is prepared only when the Game Master alone
-      asked), and no Scene appears. *Proves:* a mixed exchange fails closed
-      and says so. If the two sentences were answered one after the other
-      instead, your request was an exchange of yours alone and is rightly
-      saved; repeat with less of a gap. The log line
-      `planvoice: exchange in a call open to all` carries `scene_tools` false
-      for the mixed exchange and true for the one before.
-- [ ] **The conversation shows the "Open call" badge** in the list and the
-      one-line note above its messages, already during the call. *Proves:* the
-      open-call mark was written with the first exchange and reaches the web.
-      The GM-only call before it must not have set it.
+      asked), suggests asking again alone or typing after the call, and no
+      Scene appears. *Proves:* a mixed exchange fails closed and says so. If
+      the two sentences were answered one after the other instead, your
+      request was an exchange of yours alone and is rightly saved; repeat with
+      less of a gap. The log line `planvoice: exchange in a call open to all`
+      carries `scene_tools` false for the mixed exchange and true for the one
+      before.
+- [ ] **You ask again alone, and it is saved.** Let the Butler finish the
+      sentence in which it declined, then ask for the same Scene again while
+      nobody else speaks. The Scene is saved (check the **Scenes** tab).
+      *Proves:* the Butler's advice works: once the declined exchange has
+      completed, the other speaker no longer counts. If you talked over the
+      refusal while it was still being generated, that exchange did not
+      complete and your next request is declined once more; let that answer
+      finish and ask a third time. In that case the log line of the request
+      that was declined again carries `speakers_without_fragment` above 0.
+      The saved request's line carries `scene_tools` true.
+- [ ] **The conversation shows the "From an open call" badge** in the list
+      and the one-line note above its messages, already during the call.
+      *Proves:* the open-call mark was written with the first exchange and
+      reaches the web. The GM-only call before it must not have set it.
+
+Optional, for accessibility:
+
+- [ ] **One exchange with a screen reader** (NVDA, Orca or VoiceOver) while
+      the Planning view has the focus, in either call. The screen reader says
+      the bar's state sentence when the call's state changes ("Joining …",
+      "Waiting for you in …", "In a call in …"). It says nothing when the bar
+      shows "The Butler is thinking…" or "The Butler is answering…", and does
+      not repeat "In a call in …" after the answer. *Proves:* the bar has one
+      status region that holds the state sentence only. The unit tests check
+      this in jsdom; no screen reader has confirmed it yet (ADR-0074, known
+      residuals), so note the result in the release notes.
 
 What runs on every PR instead: the probe's reply detection and recording
 timeline (untagged tests, synthetic frames) and, in the `audio` job, a real

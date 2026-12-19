@@ -91,10 +91,14 @@ type BargeIn struct {
 // [voiceevent.VADVoicingResumed], which takes one frame under the silence
 // threshold and one back over it, so an onset's age is the length of the
 // current run of frames without a single sub-threshold one. Real speech breaks
-// such a run at every pause between phrases: the repo's two natural monologues
-// (tests/voice-clips/ttrpg-intro-{en,de}: 71 s of a real speaker over room
-// noise and music, production VAD settings) give 18 runs with a median of
-// 1.7 s and a longest of 6.3 s. The bound is more than twice that longest run.
+// such a run at every pause between phrases. The bound was chosen from a
+// one-off measurement of 2026-12-19 on the two natural monologues among the
+// corpus clips under tests/voice-clips (ttrpg-intro-en and ttrpg-intro-de:
+// 71 s of a real speaker over room noise and music, production VAD settings):
+// 18 runs, a median of 1.7 s, a longest of 6.3 s, so the bound is more than
+// twice the longest run seen. The measurement is not in the repo and no test
+// checks these figures: they are not an invariant, and a change of the VAD
+// model or its thresholds calls for measuring again.
 //
 // Both errors are bounded. A speaker who does voice for longer than this
 // without a break is not cut on the first frame; their next resume arms a

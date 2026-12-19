@@ -416,16 +416,18 @@ func TestBargeInAudibleOnly_ContinuousSpeakerInsideTheBoundStillCuts(t *testing.
 }
 
 // TestBargeInAudibleOnly_RefreshedOnsetIsNotStale: the age that counts is that
-// of the last VAD onset, not of the utterance. A speaker who has been talking
-// for longer than the bound but paused and picked up again is measured from
-// the resume, and cuts once that is a whole confirm window old.
+// of the last VAD onset, not of the utterance. A speaker whose remembered
+// onset is older than the bound and whose voicing then resumes is measured
+// from the resume: the resume overwrites the old onset, and the speaker cuts
+// once the resume is a whole confirm window old. No stop is published in
+// between, so the onset the resume finds is the stale one; were it kept, the
+// sentence's first frame would drop it instead of cutting.
 func TestBargeInAudibleOnly_RefreshedOnsetIsNotStale(t *testing.T) {
 	c := newAudibleCall(t, audibleConfirm)
 	clock := c.withOnsetClock()
 
 	c.voicingStarts("gm")
 	clock.advance(orchestrator.BargeOnsetMaxAge + time.Second)
-	c.voicingStops("gm")
 	c.h.Bus.Publish(voiceevent.VADVoicingResumed{At: time.Now(), SpeakerID: "gm"})
 	clock.advance(audibleConfirm)
 

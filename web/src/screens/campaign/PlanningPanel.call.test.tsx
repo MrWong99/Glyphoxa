@@ -564,8 +564,9 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
 
     chat.setCall(planningCall({ ...running, activity: PlanningCallActivity.ANSWERING }));
     // The same stretch of time: one status read, and not yet the
-    // conversation's own tick.
-    expect(RUNNING_CALL_REFETCH_MS + 2 * SETTLE_MS).toBeLessThan(CALL_THREAD_REFETCH_MS);
+    // conversation's own tick. This test moves the clock through three settle
+    // stretches: the two settled() waits and the fixed one at the end.
+    expect(RUNNING_CALL_REFETCH_MS + 3 * SETTLE_MS).toBeLessThan(CALL_THREAD_REFETCH_MS);
     await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS));
     await settled(() => expect(screen.getByText("The Butler is answering…")).toBeInTheDocument());
     // A read the new label had set off would have gone out by now.

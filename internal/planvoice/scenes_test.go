@@ -320,7 +320,7 @@ func unanswered() (planchat.Result, error) {
 }
 
 // The speakers of an unanswered exchange are carried until an exchange has
-// stored a reply, not for one exchange only: a second failure in a row leaves
+// completed, not for one exchange only: a second failure in a row leaves
 // the player's request in the thread as unanswered as the first did.
 func TestOpenCall_UnansweredSpeakersAreCarriedUntilAnExchangeIsAnswered(t *testing.T) {
 	eng := newFakeEngine()
@@ -352,12 +352,15 @@ func TestOpenCall_UnansweredSpeakersAreCarriedUntilAnExchangeIsAnswered(t *testi
 	}
 }
 
-// A reply that was cut short is a stored reply: the request in front of it was
-// answered, as far as the caller let it be. Its speakers are not carried.
-func TestOpenCall_ACutReplyIsAnAnswer(t *testing.T) {
+// A reply that was cut short is no completed exchange, although part of it was
+// stored: the request in front of it got the start of an answer, not an
+// answer. Its speakers are carried like those of an exchange that stored no
+// reply, together with the ones that exchange was already carrying, until an
+// exchange completes.
+func TestOpenCall_ACutReplyIsNoAnswer(t *testing.T) {
 	eng := newFakeEngine()
 	eng.answer = func(n int, x exchange) (planchat.Result, error) {
-		if n == 0 {
+		if n < 2 {
 			res, _ := say(x.ev, "The harbour")
 			return res, fmt.Errorf("%w: %w", planchat.ErrStopped, context.Canceled)
 		}
@@ -365,14 +368,23 @@ func TestOpenCall_ACutReplyIsAnAnswer(t *testing.T) {
 	}
 	b := newTestBrain(openConfig(eng))
 
-	if _, err := b.GenerateStream(by(scenePlayer), turn("Tell me about the harbour."), nil); !errors.Is(err, planchat.ErrStopped) {
-		t.Fatalf("cut turn err = %v, want ErrStopped", err)
-	}
-	if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err != nil {
-		t.Fatalf("the GM's turn: %v", err)
-	}
-	if planchat.ScenesWithheld(eng.seen()[1].ctx) {
-		t.Error("the Scene tools are withheld from the GM behind a player's request that was answered")
+	for i, tc := range []struct {
+		speaker  string
+		cut      bool
+		withheld bool
+	}{
+		{scenePlayer, true, true}, // the player's request, its answer cut
+		{sceneGM, true, true},     // the GM behind it, cut as well: the player is carried on
+		{sceneGM, false, true},    // completed: the player's request is still in front of it
+		{sceneGM, false, false},   // the GM alone, behind a completed exchange
+	} {
+		_, err := b.GenerateStream(by(tc.speaker), turn("Prepare the harbour scene."), nil)
+		if errors.Is(err, planchat.ErrStopped) != tc.cut || (err != nil) != tc.cut {
+			t.Fatalf("exchange %d: err = %v, want cut = %v", i, err, tc.cut)
+		}
+		if got := planchat.ScenesWithheld(eng.seen()[i].ctx); got != tc.withheld {
+			t.Errorf("exchange %d: Scene tools withheld = %v, want %v", i, got, tc.withheld)
+		}
 	}
 }
 
