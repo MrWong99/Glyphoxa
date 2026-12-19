@@ -154,8 +154,8 @@ func TestExport_OnlyMarkedThreadsMeansNoSection(t *testing.T) {
 }
 
 // The mark is one omitempty JSON member of a thread: present and true on a
-// marked thread, absent on every other, so a bundle without marked threads is
-// byte-compatible with what format v5 wrote.
+// marked thread, absent on every other, so a thread without the mark is
+// written exactly as format v5 wrote it.
 func TestBundle_OpenCallSpeechJSON(t *testing.T) {
 	t.Parallel()
 	raw, err := json.Marshal(bundle.Campaign{PlanningThreads: []bundle.PlanningThread{
