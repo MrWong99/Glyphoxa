@@ -229,6 +229,41 @@ const (
 	// VoiceIntentFailed: terminal — the claiming worker could not run the session
 	// (e.g. the Manager refused it), last_error carries the readable cause.
 	VoiceIntentFailed VoiceSessionIntentStatus = "failed"
+	// VoiceIntentOffered: a Planning Call start written by the web tier and not
+	// yet claimed (ADR-0074). Only a row of kind planning has it. It is outside
+	// the one-live-per-tenant index and in no predicate of a release that does
+	// not know Planning Calls on the claim plane, so an offer holds nothing and
+	// such a binary cannot claim it.
+	VoiceIntentOffered VoiceSessionIntentStatus = "offered"
+)
+
+// VoiceIntentKind says what a claim-plane row asks a Voice Instance to host
+// (ADR-0057): a Voice Session or a Planning Call (ADR-0074). The two share the
+// table because they share the Tenant's one voice presence.
+type VoiceIntentKind string
+
+const (
+	// VoiceIntentKindSession: a Voice Session. The column default, so every row
+	// written by a binary that does not name the column is one.
+	VoiceIntentKindSession VoiceIntentKind = "session"
+	// VoiceIntentKindPlanning: a Planning Call. Such a row moves offered →
+	// claimed → done / failed / dead and never backwards. It is never 'pending'
+	// or 'live' and never bound to a voice_sessions row (a CHECK enforces all
+	// three), which is what keeps any binary from running it as a Voice Session.
+	VoiceIntentKindPlanning VoiceIntentKind = "planning"
+)
+
+// The two ages a Planning Call offer is judged by, both on the database clock.
+// The claim window is the shorter one, so a Voice Instance never claims an
+// offer the web tier is about to give up on.
+const (
+	// PlanningCallOfferClaimWindow: a Voice Instance claims only offers younger
+	// than this.
+	PlanningCallOfferClaimWindow = 15 * time.Second
+	// PlanningCallOfferTTL: an offer older than this has expired. It is no
+	// longer reported as a call, no longer counts for the Campaign guard or
+	// against a Voice Session start, and is marked failed by the next sweep.
+	PlanningCallOfferTTL = 20 * time.Second
 )
 
 // VoiceSessionIntent is one row of the voice-session claim plane (#491): a
@@ -253,6 +288,25 @@ type VoiceSessionIntent struct {
 	ClaimedAt      *time.Time
 	HeartbeatAt    *time.Time
 	EndedAt        *time.Time
+
+	// Kind is what the row asks for: a Voice Session or a Planning Call.
+	Kind VoiceIntentKind
+	// The fields below belong to a row of kind planning (ADR-0074) and are
+	// their zero values on a session row.
+
+	// ThreadID is the Planning Thread the call answers.
+	ThreadID uuid.NullUUID
+	// OpenToAll: everyone in the voice channel is heard, not only the Game
+	// Master.
+	OpenToAll bool
+	// CallState is "" until the hosting Voice Instance reported the call
+	// started, then the call's state as that instance mirrors it (connecting,
+	// waiting, live). On a terminal row a non-empty value says the call had
+	// started, and LastError is then its end reason and not a start refusal.
+	CallState string
+	// CallActivity is what the Butler is doing (idle, thinking, answering),
+	// mirrored with CallState; "" before the call started.
+	CallActivity string
 }
 
 // Agent is an AI-controlled persona — Butler or Character NPC (ADR-0009).

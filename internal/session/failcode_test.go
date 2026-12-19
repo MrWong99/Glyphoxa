@@ -55,3 +55,46 @@ func TestStartFailure_PlatformBudget(t *testing.T) {
 		t.Fatalf("plain allowance encoded = %q, want allowance_exhausted", plain)
 	}
 }
+
+// TestStartFailure_PlanningCodes: the two refusals a Planning Call adds to the
+// claim plane cross it under their own codes and decode to the same sentinel:
+// a worker that already hosts the Tenant's call, and a start no worker took in
+// time.
+func TestStartFailure_PlanningCodes(t *testing.T) {
+	for code, sentinel := range map[string]error{
+		"planning_call_active": session.ErrPlanningCallActive,
+		"worker_pending":       session.ErrIntentPending,
+	} {
+		encoded := session.EncodeStartFailure(fmt.Errorf("wrap: %w", sentinel))
+		if !strings.HasPrefix(encoded, "code="+code+":") {
+			t.Errorf("encoded %v = %q, want the %s code", sentinel, encoded, code)
+		}
+		got, ok := session.DecodeStartFailure(encoded)
+		if !ok || !errors.Is(got, sentinel) {
+			t.Errorf("roundtrip(%v) = (%v, %v), want the sentinel back", sentinel, got, ok)
+		}
+	}
+}
+
+// TestStartFailure_EarlierCodesKeepTheirSentinel: adding codes moved none of
+// the ones a released binary writes.
+func TestStartFailure_EarlierCodesKeepTheirSentinel(t *testing.T) {
+	for code, sentinel := range map[string]error{
+		"session_active":              session.ErrSessionActive,
+		"session_limit":               session.ErrSessionLimit,
+		"discord_not_configured":      session.ErrDiscordNotConfigured,
+		"discord_token_missing":       session.ErrDiscordTokenMissing,
+		"discord_token_undecryptable": session.ErrDiscordTokenUndecryptable,
+		"voice_unavailable":           session.ErrVoiceUnavailable,
+		"platform_budget_exhausted":   session.ErrPlatformBudgetExhausted,
+		"allowance_exhausted":         session.ErrAllowanceExhausted,
+		"manager_closed":              session.ErrManagerClosed,
+	} {
+		if encoded := session.EncodeStartFailure(sentinel); !strings.HasPrefix(encoded, "code="+code+":") {
+			t.Errorf("encoded %v = %q, want the %s code", sentinel, encoded, code)
+		}
+		if got, ok := session.DecodeStartFailure("code=" + code + ": x"); !ok || !errors.Is(got, sentinel) {
+			t.Errorf("decode %s = (%v, %v), want %v", code, got, ok, sentinel)
+		}
+	}
+}

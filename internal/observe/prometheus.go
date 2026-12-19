@@ -211,6 +211,12 @@ type PrometheusRecorder struct {
 	// (an upload in flight, an open SSE stream). kind is a closed enum; the
 	// user is never a label (ADR-0032).
 	concurrencyRefused *prometheus.CounterVec // kind
+
+	// Planning Call on the claim plane (ADR-0074, ADR-0057): what became of
+	// the call offers a Voice Instance handled. Process-level; outcome is a
+	// closed enum, and the tenant, campaign and thread are never labels
+	// (ADR-0032).
+	planningCallIntents *prometheus.CounterVec // outcome
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -604,6 +610,15 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "Requests refused because a memory-bound Gate was full, by kind: upload (uploads in flight) or sse (open event streams per actor) (ADR-0069).",
 	}, []string{"kind"})
 	reg.MustRegister(r.concurrencyRefused)
+
+	// Planning Call claim plane (ADR-0074): recorded by the Voice Instance
+	// that handled the offer, so the web tier's series stay at zero.
+	r.planningCallIntents = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "planning_call_intents_total",
+		Help:      "Planning Call offers handled by this Voice Instance, by outcome: started, refused (start refused), aborted (start given up before it was reported), stopped, ended (the call ended by itself), failed, superseded (the row was reaped or removed), fenced (no heartbeat landed, the host stopped the call), expired (offers nobody claimed in time) (ADR-0074).",
+	}, []string{"outcome"})
+	reg.MustRegister(r.planningCallIntents)
 	return r
 }
 
@@ -997,4 +1012,22 @@ func (r *PrometheusRecorder) ConcurrencyRefused(kind string) {
 		kind = "other"
 	}
 	r.concurrencyRefused.WithLabelValues(kind).Inc()
+}
+
+// --- ADR-0074 Planning Call claim plane (session.PlanningClaimMetrics) ---
+
+// planningCallIntentOutcomes is the closed outcome label set; anything else is
+// clamped to "other" (ADR-0032).
+var planningCallIntentOutcomes = map[string]bool{
+	"started": true, "refused": true, "aborted": true, "stopped": true, "ended": true,
+	"failed": true, "superseded": true, "fenced": true, "expired": true,
+}
+
+// PlanningCallIntent counts one Planning Call offer this Voice Instance
+// handled, by what became of it.
+func (r *PrometheusRecorder) PlanningCallIntent(outcome string) {
+	if !planningCallIntentOutcomes[outcome] {
+		outcome = "other"
+	}
+	r.planningCallIntents.WithLabelValues(outcome).Inc()
 }

@@ -604,3 +604,33 @@ func TestSignupThrottleMetrics(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanningCallIntentMetric pins the Planning Call claim-plane series
+// (ADR-0074): a process-level name, the closed outcome label, and an unknown
+// outcome clamped to "other" so a caller bug cannot mint a series.
+func TestPlanningCallIntentMetric(t *testing.T) {
+	rec := NewPrometheusRecorder()
+	outcomes := []string{"started", "refused", "aborted", "stopped", "ended", "failed", "superseded", "fenced", "expired"}
+	for _, o := range outcomes {
+		rec.PlanningCallIntent(o)
+	}
+	rec.PlanningCallIntent("started")
+	rec.PlanningCallIntent("tenant:1234")
+
+	out := scrape(t, rec)
+	for _, o := range outcomes {
+		n := "1"
+		if o == "started" {
+			n = "2"
+		}
+		if want := `glyphoxa_planning_call_intents_total{outcome="` + o + `"} ` + n; !strings.Contains(out, want) {
+			t.Errorf("scrape missing %q", want)
+		}
+	}
+	if want := `glyphoxa_planning_call_intents_total{outcome="other"} 1`; !strings.Contains(out, want) {
+		t.Errorf("scrape missing %q", want)
+	}
+	if strings.Contains(out, "tenant:1234") {
+		t.Error("an unknown outcome reached the label set")
+	}
+}

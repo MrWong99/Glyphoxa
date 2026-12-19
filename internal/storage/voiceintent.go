@@ -27,13 +27,15 @@ var ErrIntentActive = errors.New("storage: a voice session intent is already act
 
 const voiceIntentColumns = `
 	id, tenant_id, campaign_id, voice_channel_id, status, instance_id, voice_session_id,
-	stop_requested, last_error, created_at, claimed_at, heartbeat_at, ended_at`
+	stop_requested, last_error, created_at, claimed_at, heartbeat_at, ended_at,
+	kind, thread_id, open_to_all, call_state, call_activity`
 
 func scanVoiceSessionIntent(row pgx.Row) (VoiceSessionIntent, error) {
 	var v VoiceSessionIntent
 	err := row.Scan(
 		&v.ID, &v.TenantID, &v.CampaignID, &v.VoiceChannelID, &v.Status, &v.InstanceID, &v.VoiceSessionID,
 		&v.StopRequested, &v.LastError, &v.CreatedAt, &v.ClaimedAt, &v.HeartbeatAt, &v.EndedAt,
+		&v.Kind, &v.ThreadID, &v.OpenToAll, &v.CallState, &v.CallActivity,
 	)
 	return v, err
 }
