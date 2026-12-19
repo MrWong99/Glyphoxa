@@ -1024,6 +1024,17 @@ Beside them:
   The `slash` class of `glyphoxa_rate_limited_total` follows the same rule:
   slash commands are limited in the process that runs the voice loop, so with
   `web.mode: web` read it on the voice pods.
+- `glyphoxa_planning_call_intents_total{outcome}`, on the voice pods of a
+  split deployment only (`web.mode: all` runs Planning Calls in-process and
+  never counts here): what became of the Planning Call starts the workers
+  handled. `expired` rising means starts time out because no worker is free
+  to host a call: the default is one voice presence per worker, and a call
+  nobody ends holds its worker until Idle Close, so add `voice.replicas`.
+  `fenced` means a worker lost the database for 20 s and ended its call;
+  `superseded` that a call's row was reaped or deleted under a living worker.
+  The outcomes, the workers' `claim loop: planning call …` log lines, the
+  `voice.planningCalls` switch and the rollback order are in
+  [the fleet rollout notes](../devs/2026-07-20-voice-fleet-rollout.md#planning-calls-in-the-fleet-800-adr-0074).
 
 ### Pre-flip checklist
 

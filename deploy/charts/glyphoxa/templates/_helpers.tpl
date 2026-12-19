@@ -510,6 +510,32 @@ and is refused; any other non-string is refused.
 {{- end }}
 
 {{/*
+Planning Call plane switch (ADR-0074, ADR-0057), shared by the voice and web
+pods of a split deployment. It renders GLYPHOXA_PLANNING_CALL_PLANE=off, which
+stops new Planning Calls (a running one stays stoppable), in two cases:
+
+- the operator set voice.planningCalls to false;
+- web.mode is `web` and the release has no claim-plane worker that could host
+  a call: the voice Deployment is disabled, or it has a static guild and is
+  therefore the standalone node. A start could then only time out, so the web
+  pod is told not to offer one.
+
+Otherwise it renders nothing and the binary's default (on) applies. A web pod
+under `web.mode: all` does not read the variable: it runs calls in-process.
+Only a literal false switches it off, so a values file that leaves the key out
+keeps the default. Include it inside a container's `env:` list.
+*/}}
+{{- define "glyphoxa.planningCallPlaneEnv" -}}
+{{- $switchedOff := eq (toString .Values.voice.planningCalls) "false" }}
+{{- $noWorker := and (eq .Values.web.mode "web") (or (not .Values.voice.enabled) (ne (toString .Values.voice.guild) "")) }}
+{{- if or $switchedOff $noWorker }}
+# No new Planning Calls through the claim plane (see voice.planningCalls).
+- name: GLYPHOXA_PLANNING_CALL_PLANE
+  value: "off"
+{{- end }}
+{{- end }}
+
+{{/*
 Idle Close env (ADR-0061), shared by the voice and web pods so a split
 deployment and an `all`-Mode one cannot drift: the voice loop runs in the voice
 pod under `mode: split` and in the web pod under `mode: all`, and the watchdog

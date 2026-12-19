@@ -252,6 +252,7 @@ spec:
             # JSON logs for cluster log aggregation (ADR-0032).
             - name: GLYPHOXA_LOG_FORMAT
               value: json
+            {{- include "glyphoxa.planningCallPlaneEnv" . | nindent 12 }}
             {{- include "glyphoxa.idleCloseEnv" . | nindent 12 }}
             {{- include "glyphoxa.platformSpendCeilingEnv" . | nindent 12 }}
             {{- include "glyphoxa.llmDefaultEnv" . | nindent 12 }}

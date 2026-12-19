@@ -892,3 +892,83 @@ tests:
               secretKeyRef:
                 name: RELEASE-NAME-glyphoxa-db
                 key: blob-key-previous
+
+  - it: leaves the Planning Call plane on beside a claim-plane worker
+    # web.mode=web with a voice Deployment that has no static guild: the worker
+    # hosts the calls this pod offers. No env var means the binary's default, on.
+    set:
+      web:
+        mode: web
+      voice:
+        enabled: true
+        guild: ""
+        channel: ""
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+          any: true
+
+  - it: switches the Planning Call plane off when voice.planningCalls is false
+    # Stops new calls. The pod keeps its control of a running call, so this env
+    # var is the whole difference.
+    set:
+      web:
+        mode: web
+      voice:
+        enabled: true
+        guild: ""
+        channel: ""
+        planningCalls: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+            value: "off"
+
+  - it: switches the Planning Call plane off without a voice Deployment
+    # Nobody could claim an offer, so the pod is told not to make one.
+    set:
+      web:
+        mode: web
+      voice:
+        enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+            value: "off"
+
+  - it: switches the Planning Call plane off beside the standalone voice node
+    # A voice pod with a static guild is the standalone node: it claims nothing.
+    set:
+      web:
+        mode: web
+      voice:
+        enabled: true
+        guild: "111111111111111111"
+        channel: "222222222222222222"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+            value: "off"
+
+  - it: renders no Planning Call plane switch under web.mode=all
+    # All Mode runs calls in-process and has no worker to wait for: a release
+    # without a voice Deployment must render exactly what it rendered before.
+    set:
+      web:
+        mode: all
+      voice:
+        enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PLANNING_CALL_PLANE
+          any: true
