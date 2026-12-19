@@ -227,6 +227,79 @@ The transcripts alone, without Discord, come from
 `TestLive_Keyterms_BothTransports` in `pkg/voice/stt/elevenlabs` (`-tags=live`,
 both STT transports, with and without the list).
 
+### Live checklist: Planning Call, GM only (human)
+
+The probe bot is not a GM, so it cannot cover a Planning Call that hears only
+the Game Master ([ADR-0074](../adr/0074-planning-call.md)), and it cannot be
+the GM who prepares a Scene in an open call. A human runs this after every
+deploy that touches the call, the Barge-in, the GM identity or the planning
+chat engine. You need: a deployment in `all` Mode; yourself signed in as the
+Tenant's own operator and sitting in a voice channel of the linked Guild; a
+second participant (another person, or the probe bot speaking a clip); and, for
+one step, a Platform Admin account that is not this Tenant's operator. Use a
+fresh conversation in the **Planning** tab so the badge step starts unmarked.
+
+GM-only call:
+
+- [ ] **Start a call that is not open.** "Talk to the Butler", pick your
+      channel, leave "Let everyone in the channel talk to the Butler" off,
+      "Start call". The bar reads "Waiting for you in …" or "In a call in …".
+      *Proves:* the call's GM predicate is wired; without it the start is
+      refused as unavailable.
+- [ ] **The greeting comes** within a few seconds, without you saying
+      anything. *Proves:* you pass the Tenant-operator predicate (the greeting
+      waits for an allowed participant) and DAVE is up.
+- [ ] **Ask something without a name**, for example what the party promised
+      somebody last session. The Butler answers, the bar shows "The Butler is
+      thinking…" and then "The Butler is answering…", and your question and
+      the answer appear in the conversation. *Proves:* you are heard, no wake
+      word is needed, and the server reports the activity.
+- [ ] **Ask for a Scene to be prepared**, with a name and one or two NPCs, then
+      open the **Scenes** tab. The Scene exists with that line-up. *Proves:* a
+      GM-only call keeps the Scene tools.
+- [ ] **Make noise in the thinking pause.** Ask a question that needs a lookup,
+      and while the Butler is silent (also after "One moment.") cough, laugh
+      briefly or type on a loud keyboard. The answer still comes. *Proves:* in
+      a call a Barge-in fires only while a sentence is audible; before this
+      rule the answer was cancelled and nothing was said.
+- [ ] **Interrupt the answer.** Ask for something long and talk over it. The
+      Butler stops after about half a second, and what you said is answered
+      next. *Proves:* a real interruption still cuts, at the 600 ms window.
+- [ ] **A second participant is not heard.** Have the other person, or the
+      probe bot, ask the Butler something. No answer, nothing of it in the
+      conversation, and the bar does not change to "thinking". *Proves:* the
+      inbound filter drops everyone but the GM before speech recognition.
+- [ ] **A Platform Admin who is not this Tenant's operator is not heard.** Same
+      step with that account in the channel. *Proves:* the call uses the
+      Tenant's operator alone, not the Butler's GM gate of a Voice Session,
+      which admits Platform Admins. Skip it if no such account is at hand and
+      say so in the release notes; `TestPlanningCall_HeardIsTheTenantsOperator`
+      covers it without Discord.
+
+End the call, then start one **open call** on the same conversation, with the
+switch on:
+
+- [ ] **You alone ask for a Scene.** Nobody else speaks before or during your
+      request. The Scene is saved (check the **Scenes** tab). *Proves:* an
+      exchange only the GM was heard for carries the Scene tools in an open
+      call.
+- [ ] **You ask in the same breath as somebody else.** You ask for a Scene
+      and the other participant speaks so that both sentences end within about
+      half a second of each other (talk at the same time, or have them add a
+      few words just as you finish), so both land in one exchange. The Butler
+      says it cannot prepare a Scene here and why (the call is open to
+      everyone, and a Scene is prepared only when the Game Master alone
+      asked), and no Scene appears. *Proves:* a mixed exchange fails closed
+      and says so. If the two sentences were answered one after the other
+      instead, your request was an exchange of yours alone and is rightly
+      saved; repeat with less of a gap. The log line
+      `planvoice: exchange in a call open to all` carries `scene_tools` false
+      for the mixed exchange and true for the one before.
+- [ ] **The conversation shows the "Open call" badge** in the list and the
+      one-line note above its messages, already during the call. *Proves:* the
+      open-call mark was written with the first exchange and reaches the web.
+      The GM-only call before it must not have set it.
+
 What runs on every PR instead: the probe's reply detection and recording
 timeline (untagged tests, synthetic frames) and, in the `audio` job, a real
 clip through encode → decode.
