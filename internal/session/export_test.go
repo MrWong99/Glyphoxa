@@ -133,3 +133,37 @@ func (m *Manager) DeactivateStandInForTest(tenantID, characterID uuid.UUID, reas
 		m.deactivateStandIn(as, characterID, reason, still)
 	}
 }
+
+// PlanningTombstoneTTL is how long an ended Planning Call stays readable, so a
+// test can age one past it. Test-only.
+const PlanningTombstoneTTL = planningTombstoneTTL
+
+// AgePlanningTombstoneForTest moves the end of tenantID's remembered Planning
+// Call d further into the past, standing in for d of wall-clock time passing.
+// Test-only.
+func (m *Manager) AgePlanningTombstoneForTest(tenantID uuid.UUID, d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if last, ok := m.lastPlanning[tenantID]; ok {
+		last.EndedAt = last.EndedAt.Add(-d)
+		m.lastPlanning[tenantID] = last
+	}
+}
+
+// PlanningTombstonesForTest reports how many ended Planning Calls the Manager
+// still remembers, across all Tenants. Test-only.
+func (m *Manager) PlanningTombstonesForTest() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.lastPlanning)
+}
+
+// AnyPlanningCall reports whether any Planning Call still holds its slot —
+// including one in its end window. The slot is released last, after the usage
+// flush, so "no planning call" is the tests' wait condition for "the call is
+// over". Test-only.
+func (m *Manager) AnyPlanningCall() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.planning) > 0
+}
