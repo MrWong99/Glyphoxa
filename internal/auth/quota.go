@@ -21,7 +21,9 @@ import (
 // check; a stream (PlanningExchange) is checked without the lock, because it
 // is long-lived and would stall the Tenant's other writes. So is a call that
 // counts only blob bytes (the uploads and the image renders): blob Put is
-// exact by itself, and a render holds a provider call of up to 90 s.
+// exact by itself, and a render holds a provider call of up to 90 s. And so is
+// a row marked CheckOnly (StartPlanningCall): it writes nothing that counts,
+// and its handler waits on Discord.
 
 // WithQuota makes the Connect adapter enforce the Plan Limits (ADR-0069). A
 // nil quota leaves the policy unlimited. Returns p for chaining.
@@ -71,7 +73,13 @@ func (i policyInterceptor) quotaRow(v Verdict, procedure string, idem connect.Id
 // across its handler. A row counting only blob bytes does not: Put is exact on
 // its own, and the generate procedures would otherwise hold every other gated
 // write of the Tenant across a provider call of up to 90 s.
+//
+// Nor does a CheckOnly row: there is no write of its own for the lock to keep
+// exact.
 func needsTenantLock(row ProcedureLimit) bool {
+	if row.CheckOnly {
+		return false
+	}
 	for _, r := range row.Quota {
 		if r != limits.MaxBlobBytes {
 			return true

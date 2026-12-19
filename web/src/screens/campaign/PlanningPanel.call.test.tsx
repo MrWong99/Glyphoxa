@@ -8,6 +8,7 @@ import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
 import { AsGuest } from "@/test/guest";
 import { CALL_THREAD_REFETCH_MS, PlanningPanel } from "./PlanningPanel";
+import { THINKING_SHOWN_MS } from "./PlanningCallBar";
 import { CAMPAIGN_ID, message, mockChat, planningCall, renderPanel, thread, type CallOptions } from "./planningTestKit";
 import { resetPlanningStreams } from "./planningStream";
 import { RUNNING_CALL_REFETCH_MS } from "./usePlanningCall";
@@ -263,10 +264,30 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
   // Silence in the channel while the answer is generated: the bar says the
   // Butler has heard the question.
   it("says the Butler is thinking while the conversation ends on a spoken question", async () => {
-    const asked = [...answered(), message("m-c", "user", "And who was involved?")];
+    const asked = [...answered(), message("m-c", "user", "And who was involved?", new Date())];
     renderPanel(table(planningCall({ voiceChannelId: TAVERN.id }), {}, asked));
     expect(await screen.findByText("The Butler is thinking…")).toBeInTheDocument();
     expect(screen.queryByText("In a call in The Tavern")).not.toBeInTheDocument();
+  });
+
+  // An exchange that failed or was cut leaves the question as the last row
+  // for good. The bar must not go on claiming the Butler is at work.
+  it("stops saying 'thinking' once the question is too old to still be answered", async () => {
+    const stale = new Date(Date.now() - THINKING_SHOWN_MS - 1000);
+    const asked = [...answered(), message("m-c", "user", "And who was involved?", stale)];
+    renderPanel(table(planningCall({ voiceChannelId: TAVERN.id }), {}, asked));
+    expect(await screen.findByText("In a call in The Tavern")).toBeInTheDocument();
+    expect(screen.queryByText("The Butler is thinking…")).not.toBeInTheDocument();
+  });
+
+  it("drops 'thinking' by itself when the answer does not come", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const asked = [...answered(), message("m-c", "user", "And who was involved?", new Date())];
+    renderPanel(table(planningCall({ voiceChannelId: TAVERN.id }), {}, asked));
+    expect(await screen.findByText("The Butler is thinking…")).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(THINKING_SHOWN_MS + 500));
+    expect(await screen.findByText("In a call in The Tavern")).toBeInTheDocument();
+    expect(screen.queryByText("The Butler is thinking…")).not.toBeInTheDocument();
   });
 
   it("does not call a waiting call 'thinking' over an older unanswered question", async () => {
@@ -374,8 +395,12 @@ describe("PlanningPanel call bar: a call on the open conversation", () => {
     await act(() => vi.advanceTimersByTimeAsync(RUNNING_CALL_REFETCH_MS + 50));
 
     const ended = await screen.findByText("Call ended: nobody spoke for a while.");
-    // An end nobody asked for is announced.
-    expect(ended.closest('[role="alert"]')).not.toBeNull();
+    // An end nobody asked for is a warning to the eye, announced at the next
+    // pause: the panel remounts on every return to this view, and an alert
+    // would interrupt with the same sentence each time until dismissed.
+    expect(ended.closest('[role="status"]')).not.toBeNull();
+    expect(ended.closest('[role="alert"]')).toBeNull();
+    expect(ended.closest(".gx-alert--warning")).not.toBeNull();
     expect(await screen.findByText("That is everything on the lighthouse.")).toBeInTheDocument();
     expect(await startButton()).toBeEnabled();
   });

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { timestampDate } from "@bufbuild/protobuf/wkt";
+import { timestampDate, timestampMs } from "@bufbuild/protobuf/wkt";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { toast } from "sonner";
 import {
@@ -755,6 +755,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
           threadId={selectedId}
           planning={planning}
           lastRole={messages[messages.length - 1]?.role}
+          lastAt={lastMessageMs(messages)}
           busy={busy}
           pausedHintId={pausedHintId}
           ensureThread={ensureCallThread}
@@ -919,6 +920,13 @@ function ToolChips({ tools, onReview }: { tools: ToolChip[]; onReview?: () => vo
   );
 }
 
+// lastMessageMs is when the conversation's last message was stored (epoch ms),
+// or undefined for an empty conversation or a row without a time.
+function lastMessageMs(messages: readonly { createdAt?: Timestamp }[]): number | undefined {
+  const at = messages[messages.length - 1]?.createdAt;
+  return at ? Number(timestampMs(at)) : undefined;
+}
+
 const ERROR_TITLE: Record<ExchangeErrorKind, MessageKey> = {
   allowance: "chat.errAllowanceTitle",
   platformBudget: "chat.errGenericTitle",
@@ -926,6 +934,7 @@ const ERROR_TITLE: Record<ExchangeErrorKind, MessageKey> = {
   noKey: "chat.errNoKeyTitle",
   provider: "chat.errProviderTitle",
   gone: "chat.errGenericTitle",
+  callLive: "chat.errGenericTitle",
   generic: "chat.errGenericTitle",
 };
 
@@ -959,7 +968,11 @@ function ExchangeTail({
   // Refused before anything was written (ADR-0055 gate, key resolution), or
   // stopped before the server had saved the message.
   const notSent =
-    (status === "failed" && (kind === "allowance" || kind === "platformBudget" || kind === "busy" || kind === "noKey")) ||
+    (status === "failed" && (kind === "allowance" ||
+        kind === "platformBudget" ||
+        kind === "busy" ||
+        kind === "noKey" ||
+        kind === "callLive")) ||
     (status === "stopped" && !exchange.awaitingRead);
   // The month's refusals: no retry until it resets.
   const monthly = kind === "allowance" || kind === "platformBudget";
@@ -974,7 +987,9 @@ function ExchangeTail({
         ? t("common.errPlatformBudget")
         : kind === "busy"
           ? t("common.errPaidCallsBusy")
-          : error?.message || (kind === "noKey" ? t("chat.errNoKey") : t("chat.errGeneric"));
+          : kind === "callLive"
+            ? t("chat.errPlanningCallLive")
+            : error?.message || (kind === "noKey" ? t("chat.errNoKey") : t("chat.errGeneric"));
   return (
     <>
       {showUser && <UserMessage content={exchange.userMessage} pending notSent={notSent} />}

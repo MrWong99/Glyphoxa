@@ -256,6 +256,52 @@ func TestBargeGroup_PlanningCallDoesNotCoalesce(t *testing.T) {
 	}
 }
 
+// TestBargeGroup_PlanningCallConfirmsABargeLater: a call's Butler says "One
+// moment." and then thinks in silence with its turn still counted as speaking.
+// A backchannel in that silence ("mhm", a cough: a few hundred milliseconds of
+// voicing) must not cancel the pending answer, as it would at a Voice
+// Session's window, because such a sound opens no new turn and the Butler
+// would then say nothing at all. A sustained interruption still cuts it.
+func TestBargeGroup_PlanningCallConfirmsABargeLater(t *testing.T) {
+	if got := bargeGroup(conversationDeps{}).Confirm; got != bargeConfirmWindow {
+		t.Errorf("a Voice Session's confirm window = %v, want %v", got, bargeConfirmWindow)
+	}
+	run := newPlanningRun(PlanningCall{Engine: silentEngine{}}, anyone)
+	confirm := bargeGroup(conversationDeps{planning: run}).Confirm
+	if confirm != planningBargeConfirmWindow {
+		t.Fatalf("a Planning Call's confirm window = %v, want %v", confirm, planningBargeConfirmWindow)
+	}
+
+	// A backchannel longer than a Voice Session's window and shorter than the
+	// call's, replayed with production VAD timing against a real BargeIn.
+	const burst = 350 * time.Millisecond
+	if burst <= bargeConfirmWindow || burst+prodFrame >= confirm {
+		t.Fatalf("premise broken: a %v burst must outlast %v and stop (%v) inside %v", burst, bargeConfirmWindow, burst+prodFrame, confirm)
+	}
+	bus := voiceevent.NewBus()
+	floor := orchestrator.NewFloor()
+	turnCtx, release, _ := floor.Take(voiceevent.WithTurnID(context.Background(), "T1"), "butler")
+	defer release()
+	t.Cleanup(orchestrator.NewBargeIn(floor, confirm).Bind(context.Background(), bus))
+
+	bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the cue was heard; the model is still thinking
+	bus.Publish(voiceevent.VADSpeechStart{At: time.Now()})
+	time.Sleep(burst + prodFrame)
+	bus.Publish(voiceevent.VADVoicingStopped{At: time.Now()})
+	time.Sleep(confirm) // well past where the window would have fired
+	if turnCtx.Err() != nil {
+		t.Fatal("a backchannel during the thinking pause cancelled the Planning Call's pending answer")
+	}
+
+	// Someone who keeps talking still interrupts.
+	bus.Publish(voiceevent.VADSpeechStart{At: time.Now()})
+	select {
+	case <-turnCtx.Done():
+	case <-time.After(confirm + 2*time.Second):
+		t.Fatal("sustained speech past the confirm window must still cut the Butler")
+	}
+}
+
 // TestPlanningDisclosure_SaysWhoIsHeard: the notice names the GM, or everyone
 // present, by whom the call hears — and tells the channel where the words go
 // and where they do not.
@@ -263,13 +309,13 @@ func TestPlanningDisclosure_SaysWhoIsHeard(t *testing.T) {
 	const url = "https://glyphoxa.example/privacy"
 	gm, open := planningDisclosure(url, false), planningDisclosure(url, true)
 
-	if !strings.Contains(gm, "What the GM says to it is transcribed by AI services") {
+	if !strings.Contains(gm, "Everything the GM says in this channel during the call, also when it is not addressed to the assistant, is transcribed by AI services") {
 		t.Errorf("GM-only notice = %q, want it to say the GM is who is heard", gm)
 	}
 	if strings.Contains(gm, "anyone here") {
 		t.Errorf("GM-only notice = %q, must not claim everyone is heard", gm)
 	}
-	if !strings.Contains(open, "What anyone here says to it is transcribed by AI services") {
+	if !strings.Contains(open, "Everything anyone here says in this channel during the call, also when it is not addressed to the assistant, is transcribed by AI services") {
 		t.Errorf("open notice = %q, want it to say everyone present is heard", open)
 	}
 	for name, notice := range map[string]string{"GM-only": gm, "open": open} {

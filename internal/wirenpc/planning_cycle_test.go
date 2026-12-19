@@ -586,6 +586,29 @@ func TestPlanningCall_NeverGreetsOverSomebody(t *testing.T) {
 	}
 }
 
+// TestPlanningCall_AShortWordBetweenTwoLooksHoldsTheGreeting: a short "hallo?"
+// can open and close between two looks at the room. Its transcript is still on
+// its way, so the greeting must wait the settle time from the END of that
+// segment, not from when the room became ready; otherwise the Butler starts
+// its greeting and is cut a syllable in by the answer to the "hallo?".
+func TestPlanningCall_AShortWordBetweenTwoLooksHoldsTheGreeting(t *testing.T) {
+	const settle = 200 * time.Millisecond
+	FastOpening(t, settle)
+	c := startCall(t, callSetup{greeting: "Hello."})
+
+	c.cycles.SetRoom(true, true)
+	time.Sleep(settle * 6 / 10) // the room has been ready for most of the settle time
+	// A whole segment, start to end, inside one poll interval.
+	c.bus.Publish(voiceevent.VADSpeechStart{At: time.Now(), SpeakerID: callGM})
+	doneAt := time.Now()
+	c.bus.Publish(voiceevent.VADSpeechEnd{At: doneAt, SpeakerID: callGM})
+
+	c.until("the greeting", func() bool { return len(c.greetings()) == 1 })
+	if held := c.greetings()[0].At.Sub(doneAt); held < settle {
+		t.Errorf("the greeting came %v after a short utterance ended, want the settle time %v to pass first", held, settle)
+	}
+}
+
 // TestPlanningCall_LooksAgainRightBeforeGreeting: fetching the greeting takes
 // time. If the room emptied meanwhile the greeting is not spoken into it; the
 // call greets when somebody is back.

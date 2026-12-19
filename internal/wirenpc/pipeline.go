@@ -239,14 +239,15 @@ type conversationDeps struct {
 // drop real speech — the short tail of a question ("…oder?"), a "hallo" right
 // after the greeting — with nothing left to answer it. With no window the tail
 // supersedes the turn before it, and the call's engine merges the two
-// utterances into one exchange.
+// utterances into one exchange. It also confirms a barge-in later
+// ([planningBargeConfirmWindow]).
 func bargeGroup(d conversationDeps) orchestrator.Barge {
-	coalesce := floorCoalesceWindow
+	confirm, coalesce := bargeConfirmWindow, floorCoalesceWindow
 	if d.planning != nil {
-		coalesce = 0
+		confirm, coalesce = planningBargeConfirmWindow, 0
 	}
 	return orchestrator.Barge{
-		Confirm:  bargeConfirmWindow,
+		Confirm:  confirm,
 		Coalesce: coalesce,
 		// Per-Agent mute (#211): the replier discards a muted addressee's route
 		// before taking the floor, and a MuteCut reactor cuts the floor when the

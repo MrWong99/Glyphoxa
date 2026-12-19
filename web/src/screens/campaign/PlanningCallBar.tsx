@@ -75,6 +75,8 @@ type BarProps = {
   planning: PlanningCallView;
   /** The role of the open conversation's last message, if it has one. */
   lastRole: string | undefined;
+  /** When that last message was stored (epoch ms), if known. */
+  lastAt?: number;
   /** A typed exchange is in flight in this campaign: a call would talk over it. */
   busy: boolean;
   /** The id the "sending is paused" hint carries, so Send can point at it. */
@@ -88,9 +90,10 @@ export function PlanningCallBar(props: BarProps) {
   return <CallBar {...props} />;
 }
 
-function CallBar({ campaignId, threadId, planning, lastRole, busy, pausedHintId, ensureThread }: BarProps) {
+function CallBar({ campaignId, threadId, planning, lastRole, lastAt, busy, pausedHintId, ensureThread }: BarProps) {
   const { t } = useI18n();
   const { call, running, stop } = planning;
+  const answerDue = useAnswerDue(lastRole, lastAt);
   const { liveAnywhere } = useLiveSession();
   const blockedHintId = useId();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -138,14 +141,20 @@ function CallBar({ campaignId, threadId, planning, lastRole, busy, pausedHintId,
     );
   } else if (call && running) {
     const channel = channels.find((c) => c.id === call.voiceChannelId)?.name || t("chat.callChannelFallback");
+    // The conversation ends on a spoken question: the Butler is working on its
+    // answer, which is silence in the channel until the first sentence.
+    const thinking = call.state === PlanningCallState.LIVE && answerDue;
     bar = (
       <div className="gx-planning__call">
         <div className="gx-planning__call-main">
           <Badge variant="live" dot pulse={call.state === PlanningCallState.LIVE}>
             {t("chat.callBadge")}
           </Badge>
-          <span className="gx-planning__call-state" role="status">
-            {callStateText(call, lastRole, channel, t)}
+          {/* The connecting, waiting and live transitions are announced. The
+              "thinking" line flips with every exchange, and a screen reader
+              speaking it would talk over the Butler's answer in Discord. */}
+          <span className="gx-planning__call-state" role={thinking ? undefined : "status"}>
+            {callStateText(call, thinking, channel, t)}
           </span>
           <Button
             ref={stopRef}
@@ -173,9 +182,12 @@ function CallBar({ campaignId, threadId, planning, lastRole, busy, pausedHintId,
       <div className="gx-planning__call">
         {ended && (
           <Alert
-            // An end the GM asked for is news of no urgency; one the call came
-            // to by itself is announced at once.
+            // An end the call came to by itself is a warning to the eye. It is
+            // read out at the next pause all the same: the panel remounts on
+            // every return to this view, and an interrupting alert would
+            // repeat itself each time until dismissed.
             tone={planningCallEndCode(ended.endReason) === "stopped" ? "info" : "warning"}
+            role="status"
             onDismiss={() => {
               writeDismissed(ended.id);
               setDismissedId(ended.id);
@@ -237,22 +249,40 @@ function endedHere(call: PlanningCall, campaignId: string, threadId: string | nu
   return !call.endedAt || Date.now() - Number(timestampMs(call.endedAt)) < ENDED_CALL_SHOWN_MS;
 }
 
+// THINKING_SHOWN_MS is how long a spoken question may stay the conversation's
+// last row and still read as "the Butler is thinking". An exchange that failed
+// or was cut leaves the question last for good (the next one answers it), and
+// the bar must not claim work that has stopped. Answers begin within seconds;
+// one with several tool rounds is stored well inside this bound.
+export const THINKING_SHOWN_MS = 90_000;
+
+// useAnswerDue reports whether the conversation ends on a question recent
+// enough that its answer is still to be expected, and re-renders when that
+// stops being so (the thread poll does not re-render on unchanged rows).
+function useAnswerDue(lastRole: string | undefined, lastAt: number | undefined): boolean {
+  const [, setTick] = useState(0);
+  const asked = lastRole === "user";
+  useEffect(() => {
+    if (!asked || lastAt === undefined) return;
+    const left = lastAt + THINKING_SHOWN_MS - Date.now();
+    if (left <= 0) return;
+    const id = window.setTimeout(() => setTick((n) => n + 1), left + 50);
+    return () => window.clearTimeout(id);
+  }, [asked, lastAt]);
+  // A row without a readable time is taken as fresh: saying "thinking" a
+  // little too long beats never saying it.
+  return asked && (lastAt === undefined || Date.now() - lastAt < THINKING_SHOWN_MS);
+}
+
 // callStateText is the one sentence that says what a running call is doing.
-function callStateText(
-  call: PlanningCall,
-  lastRole: string | undefined,
-  channel: string,
-  t: TFunc,
-): string {
+function callStateText(call: PlanningCall, thinking: boolean, channel: string, t: TFunc): string {
   switch (call.state) {
     case PlanningCallState.CONNECTING:
       return t("chat.callConnecting", { channel });
     case PlanningCallState.WAITING:
       return t(call.openToAll ? "chat.callWaitingAnyone" : "chat.callWaitingGm", { channel });
     default:
-      // The conversation ends on a spoken question: the Butler is working on
-      // its answer, which is silence in the channel until the first sentence.
-      return lastRole === "user" ? t("chat.callThinking") : t("chat.callLive", { channel });
+      return thinking ? t("chat.callThinking") : t("chat.callLive", { channel });
   }
 }
 
@@ -289,11 +319,12 @@ function StartCallDialog({
   const [startError, setStartError] = useState<string | null>(null);
 
   // The channel a call joins, by the Session screen's own precedence: picked →
-  // the channel last started in (remembered per Discord server in this
-  // browser) → the Tenant's Default Voice Channel → none. The guild id that
+  // the channel a call last started in (remembered per Discord server in this
+  // browser, apart from the session's) → the Tenant's Default Voice Channel →
+  // none. The guild id that
   // keys the memory rides the provider config read the panel already issues.
   const guildId = useQuery(ProviderService.method.listProviderConfigs, {}, { retry: false }).data?.guildId ?? "";
-  const lastChannelId = useMemo(() => readLastVoiceChannel(guildId), [guildId]);
+  const lastChannelId = useMemo(() => readLastVoiceChannel(guildId, "planning"), [guildId]);
   const selectedChannelId = startChannel({ channels, picked, lastChannelId, defaultChannelId });
   // Only a loaded, non-empty list can demand a pick: silently joining whichever
   // channel Discord lists first would put the Bot in the wrong room.
@@ -316,7 +347,7 @@ function StartCallDialog({
       if (threadId === null) return; // the create's own toast already spoke
       await planning.start.mutateAsync({ campaignId, threadId, voiceChannelId: selectedChannelId, openToAll });
       // Only a start that worked is worth remembering the channel of.
-      rememberVoiceChannel(guildId, selectedChannelId);
+      rememberVoiceChannel(guildId, selectedChannelId, "planning");
       onStarted();
     } catch (err) {
       setStartError(sessionActionErrorMessage(err, t));

@@ -52,8 +52,13 @@ export function thread(id: string, title: string, updated: Date): PlanningThread
   return create(PlanningThreadSchema, { id, campaignId: CAMPAIGN_ID, title, updatedAt: timestampFromDate(updated) });
 }
 
-export function message(id: string, role: "user" | "assistant", content: string): PlanningMessage {
-  return create(PlanningMessageSchema, { id, role, content, createdAt: timestampFromDate(new Date("2026-08-12T20:00:00Z")) });
+export function message(
+  id: string,
+  role: "user" | "assistant",
+  content: string,
+  at: Date = new Date("2026-08-12T20:00:00Z"),
+): PlanningMessage {
+  return create(PlanningMessageSchema, { id, role, content, createdAt: timestampFromDate(at) });
 }
 
 /** A Planning Call as GetPlanningCall reports it; running in CAMPAIGN_ID's "t-recent" unless told otherwise. */
@@ -138,7 +143,8 @@ export function mockChat(
   let openReads: () => void = () => {};
 
   const append = (threadId: string, role: "user" | "assistant", content: string) => {
-    const m = message(`m-${++seq}`, role, content);
+    // A row the server writes during the test is stored now.
+    const m = message(`m-${++seq}`, role, content, new Date());
     messages.get(threadId)?.push(m);
     return m;
   };

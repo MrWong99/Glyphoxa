@@ -72,6 +72,16 @@ const (
 	// barge on speaker != the turn's addresser.
 	bargeConfirmWindow = 250 * time.Millisecond
 
+	// planningBargeConfirmWindow is the confirm window of a Planning Call
+	// (ADR-0074). A call's Butler says "One moment." and then thinks in silence
+	// for seconds, with the turn still counted as speaking; at 250 ms an "mhm",
+	// a cough or a laugh in that silence cancelled the pending answer, and
+	// since such a sound opens no new turn, nothing was said at all. At 600 ms
+	// a backchannel ends (VADVoicingStopped disarms the window) before it
+	// fires. The price is that a real interruption cuts the Butler 350 ms
+	// later, which matters less at a desk than at the table.
+	planningBargeConfirmWindow = 600 * time.Millisecond
+
 	// floorCoalesceWindow closes root cause #2 of the latency investigation: a
 	// turn's unit is a VAD segment, not a user utterance, so one utterance split by
 	// VAD into two STT segments opens two turns and the second's Floor.Take cancels

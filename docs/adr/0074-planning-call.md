@@ -106,8 +106,9 @@ shared central Bot token any channel id would otherwise be joinable.
   dialog says so. A GM-only call keeps the full belt.
 - **The channel is told.** Once per call the Bot posts a notice in the voice
   channel's text chat: who is listened to (the GM, or anyone in the channel),
-  that what is said to the assistant is transcribed by AI services and saved in
-  the GM's planning notes, that it is not added to the session transcript, and
+  that everything they say in the channel during the call, addressed to the
+  assistant or not, is transcribed by AI services and saved in the GM's
+  planning notes, that it is not added to the session transcript, and
   the privacy policy link. There are no consent buttons, because no audio is
   kept.
 - **`open_to_all` is not in the Audit Trail**, which records identifier fields
@@ -139,6 +140,12 @@ Three things deal with it:
   it started, the Butler says one short sentence ("Einen Moment." / "One
   moment."), at most once per exchange. It does not pass through the engine
   and is never stored.
+- **A longer Barge-in confirm window: 600 ms** instead of a Voice Session's
+  250 ms. After the cue the Butler is silent while the turn still counts as
+  speaking, and at 250 ms an "mhm" or a cough in that silence cancelled the
+  pending answer. Such a sound opens no new turn, so nothing was said at all.
+  At 600 ms a backchannel has ended before the window fires. A real
+  interruption cuts the Butler 350 ms later than at the table.
 
 ### 5. The Butler opens the call
 
@@ -153,7 +160,8 @@ be asked.
   grants cannot be read, a generic text is spoken.
 - **It is spoken once**, when an allowed participant is in the channel, DAVE is
   ready (before that a playback would hang and hold the floor), both have held
-  for a moment and nobody is in the middle of a sentence. If somebody speaks to
+  for a moment, nobody is in the middle of a sentence and nobody has just
+  finished one (its transcript may still be on its way). If somebody speaks to
   the Butler first, there is no greeting. It is one TTS dispatch that a
   Barge-in can cut and the spend gate can refuse.
 - **Presence is read from the voice-state cache.** Neither Discord client
@@ -215,7 +223,9 @@ nothing else; it is the feature's whole schema footprint.
 ### 8. Metering and gates
 
 - **At the start:** the `paid` Rate Limit Class, headroom in the text quota
-  (`max_text_bytes`, since a call appends planning messages), and the allowance
+  (`max_text_bytes`, since a call appends planning messages; checked without
+  the Tenant's quota lock, because the start writes nothing counted and waits
+  on Discord for the channel check), and the allowance
   and Platform Spend Ceiling checks of a Voice Session start (ADR-0055,
   ADR-0069).
 - **STT seconds and TTS characters** go to the call's spend meter and to a
@@ -241,7 +251,9 @@ nothing else; it is the feature's whole schema footprint.
 - **A refusal that cannot recover ends the call:** the allowance or the
   Platform Spend Ceiling used up, or a Planning Voice Model without a usable
   key. Every other failure of an exchange is answered with the spoken fallback
-  line.
+  line. After the thinking cue the call brain speaks that line itself, because
+  the voice loop counts the cue as speech of the turn. After part of an answer
+  the turn ends without one.
 
 ### 9. How a call ends
 
@@ -335,6 +347,15 @@ of misreading, after which this section can be lifted.
   export honour the flag for it.
 - **A typed exchange that is already streaming when a call starts on its
   thread is not stopped.** Its turns can interleave with the call's first ones.
+- **"Only the GM" follows the Butler's GM gate** (ADR-0024): the Tenant's
+  operator and the deployment's Platform Admins. A Platform Admin sitting in
+  another Tenant's channel is heard by a default call there. The privacy text
+  says so; a gate bound to the Tenant alone is the follow-up.
+- **A long sound that is no speech still cancels a pending answer.** A laugh
+  or noise of more than 600 ms during the thinking pause cuts the turn, and
+  because it opens no new one the Butler says nothing. The follow-up is to make
+  the Barge-in gate mean "audible now" for a call. The Planning view stops
+  showing "thinking" 90 seconds after a question that got no answer.
 - **A Planning Voice Model that loses its key is not reset.** A choice with an
   unpriced model borrows the Tenant's key; if that key is removed, every call
   ends with `planning_model_unavailable` until the GM changes the choice.

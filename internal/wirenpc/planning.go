@@ -374,8 +374,9 @@ func planningFallbackLine(language string) string {
 // planningDisclosureLead and planningDisclosureTail are the planning notice
 // around the one clause that depends on who the call hears.
 const (
-	planningDisclosureLead = "**Planning call:** this campaign's assistant is listening in this voice channel to help the GM prepare. What "
-	planningDisclosureTail = " to it is transcribed by AI services and saved in the GM's planning notes. " +
+	planningDisclosureLead = "**Planning call:** this campaign's assistant is listening in this voice channel to help the GM prepare. Everything "
+	planningDisclosureTail = " in this channel during the call, also when it is not addressed to the assistant, " +
+		"is transcribed by AI services and saved in the GM's planning notes. " +
 		"It is not added to the session transcript. The GM can end the call at any time."
 )
 

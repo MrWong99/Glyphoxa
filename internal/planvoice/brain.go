@@ -277,6 +277,16 @@ func (b *Brain) GenerateStream(ctx context.Context, messages []llm.Message, onTe
 		// nothing, so the text goes back in front of whatever was heard since.
 		b.rehear(text)
 	}
+	if ctx.Err() == nil && out.onlyCued() {
+		// The Butler said it needed a moment and then the exchange failed. The
+		// voice loop counts the cue as speech of the turn and would say nothing
+		// more, leaving the GM waiting for an answer that never comes. So the
+		// failure is spoken here, and the turn ends as one that was answered.
+		b.log.Warn("planvoice: the exchange failed after the thinking cue; saying so",
+			"tenant_id", b.cfg.TenantID, "campaign_id", b.cfg.Campaign.ID, "thread_id", b.cfg.ThreadID, "err", err)
+		_ = onText(b.failureText())
+		return "", nil
+	}
 	return "", err
 }
 
@@ -413,6 +423,7 @@ type speech struct {
 	mu     sync.Mutex
 	onText func(delta string) error
 	spoke  bool // a delta or the cue went out
+	cued   bool // the cue went out
 	closed bool // the exchange returned; nothing may follow
 }
 
@@ -423,6 +434,9 @@ func (s *speech) Text(delta string) error {
 	defer s.mu.Unlock()
 	if delta != "" {
 		s.spoke = true
+	}
+	if strings.TrimSpace(delta) != "" {
+		s.cued = false // an answer followed the cue, if there was one
 	}
 	if s.onText == nil {
 		return nil
@@ -443,9 +457,18 @@ func (s *speech) cue(text string) {
 		return
 	}
 	s.spoke = true
+	s.cued = true
 	// A sink error means the turn is being cut; the exchange learns it from
 	// its own ctx or its next delta.
 	_ = s.onText(text)
+}
+
+// onlyCued reports whether the cue is all this turn said: it went out and no
+// delta of an answer followed.
+func (s *speech) onlyCued() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cued
 }
 
 // close ends the stream: a cue timer firing late finds it closed.
@@ -493,6 +516,17 @@ func (b *Brain) cueText() string {
 		return "Einen Moment. "
 	}
 	return "One moment. "
+}
+
+// failureText is what the Butler says when an exchange failed after the
+// thinking cue, in the campaign's language. It is the voice loop's own
+// fallback line for a Planning Call, which the loop no longer speaks once the
+// cue went out.
+func (b *Brain) failureText() string {
+	if b.german {
+		return "Entschuldige, das hat gerade nicht geklappt. Frag mich bitte noch einmal."
+	}
+	return "Sorry, that did not work. Please ask me again."
 }
 
 // Compile-time pins: the Brain is the engine the voice loop streams from, and

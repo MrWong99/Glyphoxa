@@ -131,10 +131,21 @@ func allowedOccupant(caches cache.Caches, self, guild, channel snowflake.ID, all
 }
 
 // openingWatch is one cycle's view of the bus for the opening: which speakers
-// have a speech segment open.
+// have a speech segment open, and when a segment last started or ended.
 type openingWatch struct {
 	mu   sync.Mutex
 	open map[string]time.Time // speaker → when their open segment started
+	last time.Time            // the latest segment start or end; zero before any
+}
+
+// quiet reports whether no speech segment started or ended in the last d. The
+// poll alone cannot tell: a short "hallo?" can open and close between two
+// looks, and its transcript is still on its way when the next look finds
+// nobody speaking.
+func (w *openingWatch) quiet(now time.Time, d time.Duration) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.last.IsZero() || now.Sub(w.last) >= d
 }
 
 // speechOpen reports whether anybody is mid-utterance at now. A segment open
@@ -154,12 +165,14 @@ func (w *openingWatch) started(speaker string, at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.open[speaker] = at
+	w.last = at
 }
 
-func (w *openingWatch) ended(speaker string) {
+func (w *openingWatch) ended(speaker string, at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	delete(w.open, speaker)
+	w.last = at
 }
 
 // wireOpening subscribes one cycle to what the opening has to know from the
@@ -187,7 +200,7 @@ func (p *planningRun) wireOpening(bus *voiceevent.Bus) (w *openingWatch, unwire 
 		p.openMu.Unlock()
 	})
 	offStart := voiceevent.On(bus, func(e voiceevent.VADSpeechStart) { w.started(e.SpeakerID, time.Now()) })
-	offEnd := voiceevent.On(bus, func(e voiceevent.VADSpeechEnd) { w.ended(e.SpeakerID) })
+	offEnd := voiceevent.On(bus, func(e voiceevent.VADSpeechEnd) { w.ended(e.SpeakerID, time.Now()) })
 	offAudio := voiceevent.On(bus, func(e voiceevent.FirstAudio) { p.heard(e.TurnID) })
 	offTurn := voiceevent.On(bus, func(e voiceevent.TurnEnded) {
 		if e.Reason == voiceevent.TurnEndCompleted {
@@ -263,7 +276,7 @@ func (p *planningRun) runOpening(ctx context.Context, bus *voiceevent.Bus, log *
 		case since.IsZero():
 			since = now
 		}
-		if !since.IsZero() && now.Sub(since) >= pace.settle {
+		if !since.IsZero() && now.Sub(since) >= pace.settle && w.quiet(now, pace.settle) {
 			if p.greet(ctx, bus, log, target, probe, w) {
 				return
 			}
@@ -294,7 +307,7 @@ func (p *planningRun) greet(ctx context.Context, bus *voiceevent.Bus, log *slog.
 	}
 	// Fetching the greeting may have taken a while. Look again, right before
 	// speaking: is there still somebody to greet, and are they still quiet?
-	if !probe.ready() || w.speechOpen(time.Now()) {
+	if now := time.Now(); !probe.ready() || w.speechOpen(now) || !w.quiet(now, openingPace.settle) {
 		return false
 	}
 

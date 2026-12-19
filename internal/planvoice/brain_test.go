@@ -689,6 +689,75 @@ func TestGenerateStream_SaysOneMomentWhenTheModelIsSlow(t *testing.T) {
 	}
 }
 
+// An exchange that fails after the cue went out is not left hanging: the
+// voice loop counts the cue as speech and would add nothing, so the Brain says
+// that it did not work, and the turn ends as an answered one.
+func TestGenerateStream_FailureAfterTheCueIsSpoken(t *testing.T) {
+	for _, tc := range []struct{ language, cue, failure string }{
+		{"en", "One moment. ", "Sorry, that did not work. Please ask me again."},
+		{"de-DE", "Einen Moment. ", "Entschuldige, das hat gerade nicht geklappt. Frag mich bitte noch einmal."},
+	} {
+		t.Run(tc.language, func(t *testing.T) {
+			eng := newFakeEngine()
+			fail := make(chan struct{})
+			eng.answer = func(int, exchange) (planchat.Result, error) {
+				<-fail
+				return planchat.Result{}, errors.New("provider: 529 overloaded")
+			}
+			tm := newTimers()
+			cfg := testConfig(eng)
+			cfg.Campaign.Language = tc.language
+			b := cueBrain(cfg, tm)
+
+			var out spoken
+			done := async(b, context.Background(), "Who guards the docks?", out.onText)
+			awaitEntered(t, eng)
+			tm.fire(t, thinkingCueDelay, 1)
+			out.awaitFirst(t)
+			close(fail)
+			r := await(t, done)
+			if r.err != nil {
+				t.Fatalf("GenerateStream err = %v, want nil: the failure was spoken", r.err)
+			}
+			if got := out.all(); !slices.Equal(got, []string{tc.cue, tc.failure}) {
+				t.Errorf("voice loop heard %q, want the cue and then the failure line", got)
+			}
+		})
+	}
+}
+
+// Without the cue the failure goes back to the voice loop unchanged, which
+// speaks its own fallback line; and after part of an answer nothing is added.
+func TestGenerateStream_FailureWithoutTheCueIsReturned(t *testing.T) {
+	boom := errors.New("provider: 529 overloaded")
+	for name, answer := range map[string]func(int, exchange) (planchat.Result, error){
+		"nothing said": func(int, exchange) (planchat.Result, error) { return planchat.Result{}, boom },
+		"part of an answer": func(_ int, x exchange) (planchat.Result, error) {
+			if err := x.ev.Text("The night "); err != nil {
+				return planchat.Result{}, err
+			}
+			return planchat.Result{}, boom
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng := newFakeEngine()
+			eng.answer = answer
+			b := cueBrain(testConfig(eng), newTimers())
+
+			var out spoken
+			_, err := b.GenerateStream(context.Background(), turn("Who guards the docks?"), out.onText)
+			if !errors.Is(err, boom) {
+				t.Fatalf("GenerateStream err = %v, want the exchange's own error", err)
+			}
+			for _, said := range out.all() {
+				if strings.Contains(said, "did not work") {
+					t.Errorf("voice loop heard %q, want no failure line from the Brain", out.all())
+				}
+			}
+		})
+	}
+}
+
 // A model that has started to answer is not interrupted by the cue, however
 // long the rest takes.
 func TestGenerateStream_NoCueOnceTheAnswerHasStarted(t *testing.T) {

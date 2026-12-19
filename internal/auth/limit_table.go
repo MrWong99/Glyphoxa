@@ -17,10 +17,15 @@ import (
 
 // ProcedureLimit is one row of the table. Quota and Count are the Plan Limit
 // half (S3): which per-Tenant maximums a call counts against, and by how much.
+//
+// CheckOnly marks a call that must find headroom but writes no counted row
+// itself: it is checked without the Tenant's in-process lock, which a handler
+// doing network I/O would otherwise hold against the Tenant's other writes.
 type ProcedureLimit struct {
-	Class limits.Class
-	Quota []limits.Resource
-	Count func(proto.Message) limits.Usage
+	Class     limits.Class
+	Quota     []limits.Resource
+	Count     func(proto.Message) limits.Usage
+	CheckOnly bool
 }
 
 // procedureLimits classifies every state-changing procedure, plus the reads
@@ -42,8 +47,10 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.ChatServicePlanningExchangeProcedure:         {Class: limits.ClassPaid, Quota: []limits.Resource{limits.MaxTextBytes}},
 	// A Planning Call (ADR-0074) spends from the moment it starts, and every
 	// exchange in it appends to the thread without passing this table again:
-	// the start is where a Tenant over its text quota is refused.
-	managementv1connect.ChatServiceStartPlanningCallProcedure: {Class: limits.ClassPaid, Quota: []limits.Resource{limits.MaxTextBytes}},
+	// the start is where a Tenant over its text quota is refused. The start
+	// writes no counted row itself and asks Discord about the voice channel,
+	// so it only checks for headroom.
+	managementv1connect.ChatServiceStartPlanningCallProcedure: {Class: limits.ClassPaid, Quota: []limits.Resource{limits.MaxTextBytes}, CheckOnly: true},
 
 	// ── heavy: a large upload or a media render ────────────────────────────
 	managementv1connect.CampaignServiceCreateMapProcedure:       {Class: limits.ClassHeavy, Quota: []limits.Resource{limits.MaxMaps, limits.MaxBlobBytes}},

@@ -122,7 +122,8 @@ export function PrivacyEn() {
             the spoken audio{" "}
             <strong>only of the people who are allowed to talk to the Butler</strong> —{" "}
             <em>only transiently</em>, for speech recognition; it is not stored. By default
-            only the GM is allowed to talk. If the GM opens the call to everyone when
+            only the GM (and an administrator of this instance, if one is present in the
+            channel) is allowed to talk. If the GM opens the call to everyone when
             starting it, this is everyone in the voice channel. The audio of everyone else
             in the channel also reaches this instance for technical reasons, but is
             discarded there immediately: it is not passed to speech recognition, not
@@ -143,9 +144,11 @@ export function PrivacyEn() {
           audio and text are sent to the providers named in section 5 for speech
           recognition, the language model and speech synthesis; everyone in the voice
           channel hears the Butler's answers. The legal basis is Art. 6(1)(b) GDPR towards
-          the GM and — in a call opened to everyone — Art. 6(1)(f) GDPR towards the other
-          people in the channel (legitimate interest in preparing the game together), who
-          are informed by the notice in the text channel. If you do not want to be
+          the GM and Art. 6(1)(f) GDPR towards the other people in the channel (legitimate
+          interest in preparing the game): in every call for briefly receiving and
+          immediately discarding their audio, and in a call opened to everyone also for
+          transcription and storage. The people in the channel are informed by the notice
+          in the text channel. If you do not want to be
           transcribed, please stay out of the voice channel during a call that is open to
           everyone and talk to your GM — they can end the call at any time.
         </p>
@@ -154,7 +157,10 @@ export function PrivacyEn() {
           campaign (section 7). Because what was said is not attributed to a person, one
           particular person's statements cannot be picked out separately; they are
           therefore erased by the GM or the operator deleting the conversation concerned
-          (section 8). Planning chat conversations are part of the campaign export the GM
+          (section 8). If the Butler, when asked during the call, files something as a
+          proposal for the campaign knowledge or prepares a scene, that entry is stored
+          separately from the conversation and is deleted there by the GM or the operator.
+          Planning chat conversations are part of the campaign export the GM
           can create — even if the GM does not include the session history with the
           transcripts in it.
         </p>
@@ -368,8 +374,8 @@ export function PrivacyEn() {
         <p>
           To do so, contact <OperatorValue value={operator.email} />. What was said in a
           planning call (section 3a) is stored without attributing it to a person; it is
-          erased by the GM or the operator deleting the conversation concerned.
-          Independently of this, you
+          erased by the GM or the operator deleting the conversation concerned and any
+          proposals or entries created from it. Independently of this, you
           have the right to lodge a complaint with a supervisory authority (Art. 77 GDPR). The
           competent authority is: <OperatorValue value={operator.supervisoryAuthority} />.
         </p>

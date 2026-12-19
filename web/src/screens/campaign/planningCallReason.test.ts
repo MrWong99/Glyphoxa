@@ -75,9 +75,24 @@ describe("planningCallEndMessage", () => {
     }
   });
 
-  it("shows a failure with the server's own detail", () => {
-    expect(planningCallEndMessage("failed: voice_join_timeout: the Bot could not join the channel", tEn)).toBe(
-      "Call ended with an error: voice_join_timeout: the Bot could not join the channel",
+  // The detail of a failed call is the voice loop's failure reason, the one a
+  // Voice Session ends with. A code the Session screen has a sentence for reads
+  // as that sentence, in the GM's language, not as a code and an English error
+  // chain.
+  it("says a voice-loop failure it knows in the GM's language", () => {
+    const reason = "failed: voice_join_timeout: the Bot could not join the voice channel (3 attempts): wirenpc: no answer";
+    expect(planningCallEndMessage(reason, tEn)).toBe(
+      `Call ended with an error: ${tEn("session.reasonVoiceJoinTimeout")}`,
+    );
+    const german = planningCallEndMessage(reason, tDe);
+    expect(german).toBe(`Anruf mit einem Fehler beendet: ${tDe("session.reasonVoiceJoinTimeout")}`);
+    expect(german).not.toContain("voice_join_timeout");
+    expect(german).not.toContain("wirenpc");
+  });
+
+  it("shows a failure it has no sentence for with the server's own detail", () => {
+    expect(planningCallEndMessage("failed: loop_error: the pipeline stopped", tEn)).toBe(
+      "Call ended with an error: loop_error: the pipeline stopped",
     );
     expect(planningCallEndMessage("failed: Discord hat die Verbindung abgelehnt", tDe)).toBe(
       "Anruf mit einem Fehler beendet: Discord hat die Verbindung abgelehnt",

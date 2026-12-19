@@ -1,4 +1,5 @@
 import type { MessageKey, TFunc } from "@/i18n";
+import { failureText } from "@/screens/session/failureText";
 
 // Why a Planning Call ended, in the GM's language (ADR-0074).
 //
@@ -44,8 +45,12 @@ export function planningCallEndMessage(reason: string, t: TFunc): string {
   const key = END_KEYS[code];
   if (key) return t(key);
   if (code === "failed") {
-    // "failed: <what went wrong>": the detail is the server's own sentence.
-    const detail = trimmed.slice(trimmed.indexOf(":") + 1).trim();
+    // "failed: <what went wrong>". The detail is the voice loop's own failure
+    // reason, the one a Voice Session ends with: "<code>: <sentence>". The
+    // codes the Session screen has a sentence for (the Bot cannot join the
+    // channel, a rejected token) read the same here; anything else is shown
+    // as the server wrote it.
+    const detail = failureText(trimmed.slice(trimmed.indexOf(":") + 1).trim(), t);
     return trimmed.includes(":") && detail !== ""
       ? t("chat.callEndedFailed", { detail })
       : t("chat.callEndedFailedBare");

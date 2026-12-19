@@ -142,8 +142,9 @@ function PrivacyDe() {
             das gesprochene Audio{" "}
             <strong>nur der Personen, die mit dem Butler sprechen dürfen</strong> —{" "}
             <em>ausschließlich transient</em>, zur Spracherkennung; es wird nicht
-            gespeichert. Sprechen darf in der Voreinstellung allein die Spielleitung. Gibt
-            sie den Anruf beim Start für alle frei, sind es alle Personen im Sprachkanal.
+            gespeichert. Sprechen darf in der Voreinstellung allein die Spielleitung (sowie,
+            falls im Kanal anwesend, ein Administrator dieser Instanz). Gibt sie den Anruf
+            beim Start für alle frei, sind es alle Personen im Sprachkanal.
             Das Audio aller anderen Personen im Kanal erreicht diese Instanz technisch
             bedingt ebenfalls, wird dort aber sofort verworfen: Es wird weder der
             Spracherkennung zugeführt noch transkribiert, gespeichert oder an einen
@@ -165,10 +166,11 @@ function PrivacyDe() {
           werden dazu an die unter Ziffer 5 genannten Anbieter für Spracherkennung,
           Sprachmodell und Sprachsynthese übermittelt; die Antworten des Butlers hören alle
           im Sprachkanal. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO gegenüber der
-          Spielleitung und — in einem für alle freigegebenen Anruf — Art. 6 Abs. 1 lit. f
-          DSGVO gegenüber den übrigen Personen im Kanal (berechtigtes Interesse an der
-          gemeinsamen Vorbereitung des Spiels), die durch den Hinweis im Textkanal
-          informiert werden. Wer nicht transkribiert werden möchte, sollte dem Sprachkanal
+          Spielleitung und Art. 6 Abs. 1 lit. f DSGVO gegenüber den übrigen Personen im
+          Kanal (berechtigtes Interesse an der Vorbereitung des Spiels): in jedem Anruf
+          für den kurzzeitigen Empfang und das sofortige Verwerfen ihres Audios, in einem
+          für alle freigegebenen Anruf zusätzlich für Transkription und Speicherung. Die
+          Personen im Kanal werden durch den Hinweis im Textkanal informiert. Wer nicht transkribiert werden möchte, sollte dem Sprachkanal
           während eines freigegebenen Anrufs fernbleiben und die Spielleitung ansprechen —
           sie kann den Anruf jederzeit beenden.
         </p>
@@ -177,7 +179,10 @@ function PrivacyDe() {
           die Kampagne löscht (Ziffer 7). Weil die Äußerungen keiner Person zugeordnet
           sind, lassen sich die Äußerungen einer bestimmten Person nicht gesondert
           heraussuchen; eine Löschung erfolgt deshalb, indem die Spielleitung oder der
-          Betreiber die betreffende Unterhaltung löscht (Ziffer 8). Die Unterhaltungen des
+          Betreiber die betreffende Unterhaltung löscht (Ziffer 8). Hält der Butler auf
+          Zuruf etwas als Vorschlag für das Kampagnenwissen fest oder bereitet er eine
+          Szene vor, wird dieser Eintrag getrennt von der Unterhaltung gespeichert und ist
+          dort von der Spielleitung oder dem Betreiber zu löschen. Die Unterhaltungen des
           Planungs-Chats sind Teil des Kampagnenexports, den die Spielleitung erstellen
           kann — auch dann, wenn sie den Session-Verlauf mit den Transkripten nicht
           mitexportiert.
@@ -400,7 +405,8 @@ function PrivacyDe() {
           Wenden Sie sich dafür an <OperatorValue value={OPERATOR.email} />. Was in einem
           Planungsanruf gesagt wurde (Ziffer 3a), ist keiner Person zugeordnet
           gespeichert; gelöscht wird es, indem die Spielleitung oder der Betreiber die
-          betreffende Unterhaltung löscht. Unabhängig
+          betreffende Unterhaltung sowie etwaige daraus entstandene Vorschläge oder
+          Einträge löscht. Unabhängig
           davon steht Ihnen ein Beschwerderecht bei einer Aufsichtsbehörde zu (Art. 77
           DSGVO), zuständig ist:{" "}
           <OperatorValue value={OPERATOR.supervisoryAuthority} />.
