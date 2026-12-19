@@ -1038,9 +1038,10 @@ func TestPlanningSplit_HappyPath(t *testing.T) {
 // What the hosting instance's Manager refuses crosses the plane as a fail
 // code and reaches the web tier's caller as the sentinel the same Manager
 // answers a start with directly, which is what all Mode serves. A call whose
-// loop fails after the start is reported as an ended call with the Manager's
-// reason. A full process cap is the one refusal that does not cross: the
-// instance does not claim what it cannot run.
+// loop fails after the start, and one that ends by itself for a policy
+// reason, are reported as ended calls with the Manager's reason. A full
+// process cap is the one refusal that does not cross: the instance does not
+// claim what it cannot run.
 func TestPlanningSplit_WorkerRefusalsReachTheCaller(t *testing.T) {
 	w := newSplitWorld(t)
 	web := w.web()
@@ -1121,6 +1122,25 @@ func TestPlanningSplit_WorkerRefusalsReachTheCaller(t *testing.T) {
 	w.expectRow(w.mustIntent(begun.ID), storage.VoiceIntentFailed, "connecting", hosted.EndReason)
 	w.expectNoPresence(broken)
 
+	// --- The call ends by itself for a policy reason (the shape Idle Close
+	// records). The row is done, not failed, and carries the reason verbatim.
+	quiet := w.tenant("Quiet")
+	unattended := web.startCall(quiet, session.PlanningOptions{})
+	quietCall := worker.call(quiet)
+	quietCall.joined()
+	web.mirrored(quiet, unattended.ID, session.PlanningStateWaiting, session.PlanningActivityIdle)
+	const idleReason = "idle_no_audio: no audio was processed for 30m0s"
+	quietCall.spec.End(idleReason)
+	w.within(splitMirrorBudget, "the row of the call that ended by itself is terminal", func() bool {
+		return w.mustIntent(unattended.ID).Status == storage.VoiceIntentDone
+	})
+	if hosted, ok := worker.hosted(quiet); !ok || hosted.State != session.PlanningStateEnded || hosted.EndReason != idleReason {
+		t.Errorf("the voice instance reports %+v (ok=%v), want its call ended with %q", hosted, ok, idleReason)
+	}
+	w.expectRow(w.mustIntent(unattended.ID), storage.VoiceIntentDone, "waiting", idleReason)
+	web.expectEnded(quiet, unattended.ID, idleReason)
+	w.expectNoPresence(quiet)
+
 	// --- The process cap is full. All Mode answers session_limit. On the plane
 	// the instance checks its capacity before it claims, so the offer is not
 	// taken and the start runs out as worker_pending; it works once a slot is
@@ -1151,8 +1171,8 @@ func TestPlanningSplit_WorkerRefusalsReachTheCaller(t *testing.T) {
 	worker.mgr.Shutdown()
 	refused(w.tenant("Late"), session.ErrManagerClosed, "manager_closed")
 
-	// started: Broken, First, Queued. refused: Unlinked, Spent, Late.
-	worker.expectOutcomes(map[string]float64{"started": 3, "refused": 3, "failed": 1, "stopped": 2})
+	// started: Broken, Quiet, First, Queued. refused: Unlinked, Spent, Late.
+	worker.expectOutcomes(map[string]float64{"started": 4, "refused": 3, "failed": 1, "ended": 1, "stopped": 2})
 }
 
 // ---------------------------------------------------------------------------
@@ -1160,7 +1180,9 @@ func TestPlanningSplit_WorkerRefusalsReachTheCaller(t *testing.T) {
 
 // With nobody to claim the offer the start answers worker_pending when its
 // budget is spent, withdraws the offer, and leaves nothing that holds the
-// Tenant's presence: a Voice Session start right after is taken.
+// Tenant's presence: a Voice Session start right after is taken. A start
+// whose request goes away withdraws its offer too, and an offer for a
+// Campaign that has been archived is claimed by nobody.
 func TestPlanningSplit_NoWorker(t *testing.T) {
 	w := newSplitWorld(t)
 	const budget = 2 * time.Second
@@ -1191,8 +1213,23 @@ func TestPlanningSplit_NoWorker(t *testing.T) {
 		t.Error("the Campaign guard still counts the withdrawn start")
 	}
 
-	// A Voice Session start right after: its intent is written, not refused,
-	// and goes live as soon as an instance is there.
+	// --- The request goes away while its offer waits (the browser closed, the
+	// web process is shutting down): the start withdraws its offer on a context
+	// of its own.
+	gone := w.tenant("Gone")
+	patient := w.web()
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	abandoned := patient.startAsync(reqCtx, gone, session.PlanningOptions{ThreadID: gone.thread})
+	offer := w.offered(gone)
+	cancelReq()
+	if res := w.await("the start whose request went away", abandoned); !errors.Is(res.err, context.Canceled) {
+		t.Fatalf("the start whose request went away = %+v, %v; want context.Canceled", res.call, res.err)
+	}
+	w.expectRow(w.mustIntent(offer.ID), storage.VoiceIntentFailed, "", session.EncodeStartFailure(session.ErrIntentPending))
+	patient.expectNoCall(gone)
+
+	// --- A Voice Session start right after: its intent is written, not
+	// refused, and goes live as soon as an instance is there.
 	type sessionResult struct {
 		vs  storage.VoiceSession
 		err error
@@ -1225,8 +1262,28 @@ func TestPlanningSplit_NoWorker(t *testing.T) {
 	if _, err := web.Stop(ctx, tn.id); err != nil {
 		t.Errorf("stop the session: %v", err)
 	}
+
+	// --- An instance is there now, but the Campaign was archived after the web
+	// tier checked it (its RPC does; an older web tier's guard does not count an
+	// offer): the claim leaves the offer alone.
+	shelved := w.tenant("Shelved")
+	if _, err := w.store.ArchiveCampaign(ctx, shelved.id, shelved.campaign); err != nil {
+		t.Fatalf("archive the campaign: %v", err)
+	}
+	if _, err := web.StartPlanningCall(ctx, shelved.id, shelved.campaign, "", session.PlanningOptions{ThreadID: shelved.thread}); !errors.Is(err, session.ErrIntentPending) {
+		t.Fatalf("a start for an archived Campaign = %v, want ErrIntentPending: the instance must not claim it", err)
+	}
+	rows = w.intents(shelved.id)
+	if len(rows) != 1 {
+		t.Fatalf("%d rows for the archived Campaign's Tenant, want one", len(rows))
+	}
+	w.expectRow(rows[0], storage.VoiceIntentFailed, "", session.EncodeStartFailure(session.ErrIntentPending))
+	if rows[0].InstanceID != "" {
+		t.Errorf("an instance claimed the call of an archived Campaign: %s", describeIntent(rows[0]))
+	}
+
 	if n := worker.calls.started(); n != 0 {
-		t.Errorf("the instance ran %d Planning Calls; the withdrawn offer must never start", n)
+		t.Errorf("the instance ran %d Planning Calls; none of these offers may ever start", n)
 	}
 }
 
@@ -1309,6 +1366,7 @@ func TestPlanningSplit_SessionAndCallExcludeEachOther(t *testing.T) {
 
 	// --- Both at once. Whatever the order of the two inserts and the claim,
 	// one gets the presence and the other is refused with the winner's name.
+	sessionWins, callWins := 0, 0
 	for round := range 6 {
 		type sessionResult struct {
 			vs  storage.VoiceSession
@@ -1330,6 +1388,7 @@ func TestPlanningSplit_SessionAndCallExcludeEachOther(t *testing.T) {
 
 		switch {
 		case sess.err == nil && errors.Is(call.err, session.ErrSessionActive):
+			sessionWins++
 			if held, ok := w.presence(tn.id); !ok || held.Kind != storage.VoiceIntentKindSession {
 				t.Fatalf("round %d: the session won but the presence is %v (held=%v)", round, held, ok)
 			}
@@ -1337,6 +1396,7 @@ func TestPlanningSplit_SessionAndCallExcludeEachOther(t *testing.T) {
 				t.Fatalf("round %d: stop the winning session: %v", round, err)
 			}
 		case call.err == nil && errors.Is(sess.err, session.ErrPlanningCallActive):
+			callWins++
 			if held, ok := w.presence(tn.id); !ok || held.ID != call.call.ID {
 				t.Fatalf("round %d: the call won but the presence is %v (held=%v)", round, held, ok)
 			}
@@ -1352,6 +1412,7 @@ func TestPlanningSplit_SessionAndCallExcludeEachOther(t *testing.T) {
 			}
 		}
 	}
+	t.Logf("started in the same moment: the session won %d rounds, the call %d", sessionWins, callWins)
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,18 +1420,20 @@ func TestPlanningSplit_SessionAndCallExcludeEachOther(t *testing.T) {
 
 // When the host stops beating, the web tier shows the call as ended with the
 // worker-lost reason from the heartbeat expiry on, and writes nothing to do
-// so. The row is reaped by the Tenant's next stop or start, also with no
-// instance running, and the Tenant can start again.
+// so. The row is reaped by the Tenant's next stop or start (of a call or of a
+// Voice Session), also with no instance running, and the Tenant can start
+// again.
 func TestPlanningSplit_WorkerDeath(t *testing.T) {
 	w := newSplitWorld(t)
 	const expiry = splitShortExpiry
 	web := w.webWith(expiry, func(*session.PlanningIntentControlConfig) {})
-	doomed := w.worker(splitWorkerOpts{expiry: expiry, slots: 2})
-	stopper, starter := w.tenant("Stopper"), w.tenant("Starter")
+	doomed := w.worker(splitWorkerOpts{expiry: expiry, slots: 3})
+	stopper, starter, switcher := w.tenant("Stopper"), w.tenant("Starter"), w.tenant("Switcher")
+	all := []splitTenant{stopper, starter, switcher}
 	ctx := context.Background()
 
 	calls := map[uuid.UUID]session.PlanningCall{}
-	for _, tn := range []splitTenant{stopper, starter} {
+	for _, tn := range all {
 		calls[tn.id] = web.startCall(tn, session.PlanningOptions{})
 		c := doomed.call(tn)
 		c.joined()
@@ -1380,17 +1443,19 @@ func TestPlanningSplit_WorkerDeath(t *testing.T) {
 
 	doomed.kill()
 	atDeath := map[uuid.UUID]storage.VoiceSessionIntent{}
-	for _, tn := range []splitTenant{stopper, starter} {
+	for _, tn := range all {
 		atDeath[tn.id] = w.mustIntent(calls[tn.id].ID)
 		w.expectRow(atDeath[tn.id], storage.VoiceIntentClaimed, "live", "")
-		// The beat is still fresh: nothing says the host is gone yet.
-		if got, ok := web.status(tn); !ok || got.State != session.PlanningStateLive {
+		// While the last beat is young nothing says the host is gone. (Checked
+		// only when the test got here well inside the expiry.)
+		got, ok := web.status(tn)
+		if time.Since(*atDeath[tn.id].HeartbeatAt) < expiry-time.Second && (!ok || got.State != session.PlanningStateLive) {
 			t.Errorf("right after the host died the web tier reports %+v (ok=%v) for %s, want the call still live", got, ok, tn.name)
 		}
 	}
 
 	// --- From the expiry on: ended, worker lost, and not a write.
-	for _, tn := range []splitTenant{stopper, starter} {
+	for _, tn := range all {
 		id := calls[tn.id].ID
 		w.within(expiry+5*time.Second, "the web tier reports "+tn.name+"'s call as ended", func() bool {
 			got, ok := web.status(tn)
@@ -1434,8 +1499,25 @@ func TestPlanningSplit_WorkerDeath(t *testing.T) {
 	w.expectRow(w.mustIntent(calls[starter.id].ID), storage.VoiceIntentDead, "live", "worker heartbeat expired")
 	w.expectNoPresence(starter)
 
-	// --- A new instance: both Tenants run a call again.
-	fresh := w.worker(splitWorkerOpts{expiry: expiry, slots: 2})
+	// --- A Voice Session start reaps the row just the same: the dead host's
+	// call does not keep the Tenant from playing.
+	type sessionResult struct {
+		vs  storage.VoiceSession
+		err error
+	}
+	sessionStart := make(chan sessionResult, 1)
+	go func() {
+		vs, err := web.Start(ctx, switcher.id, switcher.campaign, "")
+		sessionStart <- sessionResult{vs, err}
+	}()
+	w.within(splitSoon, "the session start reaped the dead host's call and wrote its intent", func() bool {
+		held, ok := w.presence(switcher.id)
+		return ok && held.Kind == storage.VoiceIntentKindSession
+	})
+	w.expectRow(w.mustIntent(calls[switcher.id].ID), storage.VoiceIntentDead, "live", "worker heartbeat expired")
+
+	// --- A new instance: every Tenant has its presence back.
+	fresh := w.worker(splitWorkerOpts{expiry: expiry, slots: 3})
 	res := w.await("the start after the host died", restart)
 	if res.err != nil || res.call.ID != offer.ID || res.call.State == session.PlanningStateEnded {
 		t.Fatalf("the start after the host died = %+v, %v; want the new call", res.call, res.err)
@@ -1450,8 +1532,21 @@ func TestPlanningSplit_WorkerDeath(t *testing.T) {
 	if !fresh.hosting(stopper) || !fresh.hosting(starter) {
 		t.Error("the new instance does not host both Tenants' calls")
 	}
+	var sess sessionResult
+	select {
+	case sess = <-sessionStart:
+	case <-time.After(45 * time.Second):
+		t.Fatal("the session start after the host died did not return")
+	}
+	if sess.err != nil || sess.vs.CampaignID != switcher.campaign {
+		t.Fatalf("the session start after the host died = %+v, %v; want the running session", sess.vs, sess.err)
+	}
+	web.expectEnded(switcher, calls[switcher.id].ID, session.PlanningEndWorkerLost)
 	web.stopCall(stopper, again.ID)
 	web.stopCall(starter, offer.ID)
+	if _, err := web.Stop(ctx, switcher.id); err != nil {
+		t.Errorf("stop the session: %v", err)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1552,13 +1647,81 @@ func TestPlanningSplit_StopBeforeTheCallStarted(t *testing.T) {
 	web.stopCall(tn, next.ID)
 }
 
+// The web tier's start budget runs out while the claiming instance is still
+// admitting the call. The give-up and the instance's started-report are
+// writes to the same row, and the give-up came first: the caller is told
+// worker_pending, no call is ever reported for the row, and until the
+// instance has noticed, the row answers the Tenant's next start honestly.
+func TestPlanningSplit_StartGivenUpDuringAdmission(t *testing.T) {
+	w := newSplitWorld(t)
+	const budget = 2 * time.Second
+	hurried := w.webWith(0, func(cfg *session.PlanningIntentControlConfig) { cfg.StartBudget = budget })
+	web := w.web()
+	worker := w.worker(splitWorkerOpts{holdAdmission: true})
+	defer worker.admit()
+	tn := w.tenant("Slow")
+	ctx := context.Background()
+	opts := session.PlanningOptions{ThreadID: tn.thread}
+
+	if _, err := hurried.StartPlanningCall(ctx, tn.id, tn.campaign, "", opts); !errors.Is(err, session.ErrIntentPending) {
+		t.Fatalf("a start whose budget ends during admission = %v, want ErrIntentPending (worker_pending)", err)
+	}
+	rows := w.intents(tn.id)
+	if len(rows) != 1 {
+		t.Fatalf("%d rows, want the one abandoned start", len(rows))
+	}
+	id := rows[0].ID
+	w.expectRow(rows[0], storage.VoiceIntentClaimed, "", "")
+	if !rows[0].StopRequested || rows[0].InstanceID != worker.id {
+		t.Fatalf("the abandoned start's row is %s, want it claimed by %s and flagged", describeIntent(rows[0]), worker.id)
+	}
+	// The instance still holds the row, and so the Tenant's presence. No call
+	// is reported, and each control says what it can.
+	web.expectNoCall(tn)
+	if web.guards(tn, tn.thread) {
+		t.Error("the thread guard holds for a start that was given up")
+	}
+	if _, err := web.StartPlanningCall(ctx, tn.id, tn.campaign, "", opts); !errors.Is(err, session.ErrIntentPending) {
+		t.Errorf("the next call start while the instance still holds the abandoned row = %v, want ErrIntentPending", err)
+	}
+	if _, err := web.Start(ctx, tn.id, tn.campaign, ""); !errors.Is(err, session.ErrPlanningCallActive) {
+		t.Errorf("a session start while the instance still holds the abandoned row = %v, want ErrPlanningCallActive", err)
+	}
+	if _, err := web.StopPlanningCall(ctx, tn.id); !errors.Is(err, session.ErrNoPlanningCall) {
+		t.Errorf("a stop of a start that was given up = %v, want ErrNoPlanningCall", err)
+	}
+	if rows := w.intents(tn.id); len(rows) != 1 {
+		t.Fatalf("the refused starts wrote rows: %v", rows)
+	}
+
+	worker.admit() // admission ends; the started-report matches nothing
+	w.within(splitSoon, "the instance settled the abandoned row", func() bool {
+		return w.mustIntent(id).Status != storage.VoiceIntentClaimed
+	})
+	w.expectRow(w.mustIntent(id), storage.VoiceIntentDone, "", session.PlanningEndStopped)
+	w.expectNoPresence(tn)
+	web.expectNoCall(tn)
+	if worker.hosting(tn) {
+		t.Error("the instance hosts the call whose start was given up")
+	}
+	for _, c := range worker.calls.all() {
+		if !c.left() {
+			t.Errorf("the runner of call %s is still in the channel", c.spec.CallID)
+		}
+	}
+	worker.expectOutcomes(map[string]float64{"aborted": 1})
+
+	next := web.startCall(tn, session.PlanningOptions{})
+	web.stopCall(tn, next.ID)
+}
+
 // ---------------------------------------------------------------------------
 // Case 7: the call's thread is deleted.
 
 // The row goes with its thread (the foreign key's cascade). Under an offer the
 // start answers cancelled. Under a running call the host's next beat finds no
 // row: it stops the call and writes nothing, and nothing is left on either
-// side.
+// side. The same holds when the whole Campaign is deleted.
 func TestPlanningSplit_ThreadDeleted(t *testing.T) {
 	w := newSplitWorld(t)
 	web := w.web()
@@ -1609,6 +1772,31 @@ func TestPlanningSplit_ThreadDeleted(t *testing.T) {
 	// The Tenant is not stuck, on this same instance.
 	next := web.startCall(tn, session.PlanningOptions{ThreadID: w.newThread(tn)})
 	web.stopCall(tn, next.ID)
+
+	// --- The whole Campaign is deleted under a running call, beside the
+	// tombstone of an earlier one (an older web tier's guard does not stop
+	// that). The rows have two cascading paths to the Campaign, through the
+	// thread and directly; both go, and the host leaves.
+	razed := w.tenant("Razed")
+	earlier := web.startCall(razed, session.PlanningOptions{})
+	web.stopCall(razed, earlier.ID)
+	current := web.startCall(razed, session.PlanningOptions{})
+	razedCall := worker.call(razed)
+	razedCall.joined()
+	web.mirrored(razed, current.ID, session.PlanningStateWaiting, session.PlanningActivityIdle)
+	if _, err := w.store.ArchiveCampaign(ctx, razed.id, razed.campaign); err != nil {
+		t.Fatalf("archive the campaign: %v", err)
+	}
+	if err := w.store.DeleteCampaign(ctx, razed.id, razed.campaign); err != nil {
+		t.Fatalf("delete the campaign under a running call: %v", err)
+	}
+	if rows := w.intents(razed.id); len(rows) != 0 {
+		t.Fatalf("rows left after the Campaign was deleted: %v", rows)
+	}
+	w.within(splitMirrorBudget, "the host stopped the call whose Campaign is gone", func() bool { return razedCall.left() && !worker.hosting(razed) })
+	web.expectNoCall(razed)
+	// started: Tidy's two and Razed's two. Two rows vanished under their host.
+	worker.expectOutcomes(map[string]float64{"started": 4, "superseded": 2, "stopped": 2})
 }
 
 // ---------------------------------------------------------------------------
