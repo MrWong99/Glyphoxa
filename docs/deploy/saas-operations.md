@@ -657,6 +657,57 @@ Rows older than `GLYPHOXA_AUDIT_RETENTION` (default 180 days) are purged daily.
 Older activity is gone from the trail but may still show in the backups that
 remain.
 
+### Data-subject requests: Planning Threads that hold open-call speech
+
+A Planning Call the GM opened to everyone in the voice channel stores what
+other people said in the Planning Thread it was started from, transcribed and
+**with no speaker recorded**
+([ADR-0074](../adr/0074-planning-call.md), section 6). Such a thread carries a
+permanent mark, `planning_thread.open_call_speech` (migration 00070). When
+somebody asks what is stored of them, or asks for it to be erased, you cannot
+search by person: narrow it down by Tenant, Campaign and time, and list the
+marked threads. Run it like the queries above:
+
+```sql
+-- Planning Threads marked as holding open-call speech, per Tenant
+SELECT t.id AS tenant_id, t.name AS tenant, c.id AS campaign_id, c.name AS campaign,
+       pt.id AS thread_id, pt.title, pt.created_at, pt.updated_at,
+       (SELECT count(*) FROM planning_message m WHERE m.thread_id = pt.id) AS messages
+  FROM planning_thread pt
+  JOIN campaign c ON c.id = pt.campaign_id
+  JOIN tenant t ON t.id = c.tenant_id
+ WHERE pt.open_call_speech
+   -- AND t.id = '<tenant uuid>'   -- one Tenant only
+ ORDER BY t.name, c.name, pt.updated_at DESC;
+
+-- How many per Tenant
+SELECT c.tenant_id, count(*) FROM planning_thread pt
+  JOIN campaign c ON c.id = pt.campaign_id
+ WHERE pt.open_call_speech GROUP BY c.tenant_id;
+```
+
+Deleting the conversation is the erasure path: the GM deletes it in the
+Planning view, or you run
+`DELETE FROM planning_thread WHERE id = '<thread uuid>';` (its messages go
+with it). There is no way to remove one person's sentences from a thread,
+because nothing says which they are.
+
+Three limits to know when you answer a request:
+
+- **Threads from before the mark are not marked.** The first release with
+  Planning Calls already had open calls, and nothing recorded which call was
+  open, so migration 00070 marks nothing. If you know such a thread, mark it
+  by hand so its export is gated too:
+  `UPDATE planning_thread SET open_call_speech = true WHERE id = '<thread uuid>';`
+  The mark cannot be taken back from the web.
+- **The mark gates the Campaign Bundle, not a database dump.** A marked thread
+  leaves an export only when the GM includes the session history. An export
+  file a GM already downloaded with the session history contains it, and so do
+  the nightly dumps until the backup retention deletes them
+  ([backup-restore.md](backup-restore.md)).
+- **The mark means an open call wrote to the thread**, not that somebody other
+  than the GM spoke. A marked thread can hold the GM's words alone.
+
 ## 9. Flipping to `open` admission (runbook)
 
 What changes when `allowlist` becomes `open`, beyond "anyone can sign up"

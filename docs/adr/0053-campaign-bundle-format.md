@@ -130,3 +130,17 @@ The import result (`ImportResult`, and the HTTP response) gains four counters: `
 ## Amendment: a planning thread can hold transcribed speech (2026-12-19, ADR-0074)
 
 The v3 amendment exports threads unconditionally on the premise that a thread is the GM's prep, "not a record of what was said at the table". A Planning Call ([ADR-0074](0074-planning-call.md)) weakens that premise: what is said to the Butler in a call is stored as the thread's `user` messages, and in a call the GM opened to the whole voice channel those are other people's words, transcribed, with no speaker recorded. The format does not change and threads still export unconditionally, so a bundle exported without History can carry such speech. That is accepted for now and stated in the privacy policy. The follow-up is to mark a thread a call wrote to and put it behind the History flag.
+
+## Amendment: format v6 — the open-call mark gates a planning thread (2026-12-19, #800, ADR-0074)
+
+This is the follow-up the amendment above names, and it withdraws that amendment's acceptance: a bundle exported without History no longer carries a thread a call open to the whole voice channel wrote to. [ADR-0074](0074-planning-call.md) (section 6) sets a permanent mark on such a thread, `planning_thread.open_call_speech`, before the call stores its first turn there.
+
+**What v6 adds.** One field on a planning thread, `open_call_speech` (boolean, `omitempty`). Nothing else in the format moves.
+
+**A marked thread travels only with the History flag.** With the flag it is exported whole (title, mark and messages), still inside `campaign.planning_threads` and not under `history`. Without the flag it is left out entirely, its title included, and a Campaign whose threads are all marked writes no `planning_threads` section. The gate is the thread, not the turn: the GM's own typed turns in a marked thread stay behind with it. **Unmarked threads export unconditionally**, as since v3, and the v3 reasoning still holds for them.
+
+**The import restores the mark** inside the import transaction, before it replays the thread's messages, so the destination gates the thread the same way. A mark that cannot be written fails the whole import. The field is honoured whatever `format_version` the bundle states: the import reads no section by version, and gating a thread that carries the mark is the safe reading. The import result gains no counter.
+
+**v1 to v5 bundles import unchanged**, their threads unmarked. **Older readers refuse v6:** a build that knows formats up to v5 rejects a bundle exported by this release with the "format is newer" error, the rule of decision 7. That is why the field comes with a bump although it is `omitempty`: the decoder rejects unknown fields, so without one an older build would fail on a marked thread with a parse error instead of the clear refusal. The bump also marks a change of content: the default export no longer holds every thread.
+
+**Known and accepted.** Threads an open call wrote to before migration 00070 are not marked, because nothing recorded which earlier call was open; they still export without History. The mark means "an open call wrote here", not "somebody other than the GM spoke", so it can gate a thread in which only the GM talked. A default export gives no sign that threads were left out; the GM learns it from the badge on the thread and the hint in the export dialog. And the exported file belongs to the GM: a hand-edited bundle can drop the field, and the import then restores the thread unmarked.

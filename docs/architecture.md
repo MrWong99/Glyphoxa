@@ -306,6 +306,15 @@ cancel the upstream TTS and LLM. Delivered sentences commit per ADR-0012. There 
 **no auto-resume**: the human's interruption is just the next utterance through the
 same pipeline.
 
+Gate 1 is a latch in a Voice Session: after its first frame a turn stays
+barge-able until it ends, its silent stretches included. A **Planning Call**
+(ADR-0074) runs the same reactor with `Barge.AudibleOnly`: a barge fires only
+while a sentence is on the wire, from its `voice.first_opus` to the
+`voice.playback_ended` the playback pump publishes when that sentence is over,
+and the confirm window is `planningBargeConfirmWindow = 600 * time.Millisecond`.
+The Butler's silent thinking can then be cancelled only by a routed follow-up,
+which supersedes it (ADR-0027 amendment 2026-12-19).
+
 **Tree vs ADR.** ADR-0027 specifies the confirm window as a **per-Agent tunable**
 measured **per participant**. Neither ships:
 

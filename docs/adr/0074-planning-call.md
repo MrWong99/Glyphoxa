@@ -54,14 +54,17 @@ Barge-in) with a roster of one, the Butler. Only the reply engine is swapped:
 second one, so ADR-0062 keeps a single exchange path: the chat Tool Grants and
 tool belt, the allowance gate, the persisted turns, the automatic thread title
 and the per-exchange ledger flush are the same code. A voice exchange differs
-in four places:
+in five places:
 
 - The model is resolved through the Planning Voice Model (section 7).
 - A spoken-style addendum follows the chat instructions: short answers, plain
   sentences without markup, links or ids, one short sentence before a tool
   call, names matched by sound because the input is a speech transcript, and
   the reply in the language the last speaker used. It is appended, so the
-  typed chat's stable prefix stays byte-identical.
+  typed chat's stable prefix stays byte-identical. An exchange that runs
+  without the Scene tools gets one more line in the addendum (section 3).
+- An exchange of a call that is open to everyone marks the thread before it
+  stores the user turn (section 6).
 - Usage is also reported to the call's spend meter (section 8).
 - A cancelled exchange records estimated usage (section 8).
 
@@ -81,10 +84,21 @@ shared central Bot token any channel id would otherwise be joinable.
 
 ### 3. Who is heard
 
-- **By default only the GM.** The predicate is the Tenant's GM gate of
-  ADR-0024: the Tenant's operator, and the deployment's Platform Admins. It
-  fails closed. Where no gate is wired the start is refused
-  (`voice_unavailable`); a GM-only call never degrades to "anyone".
+- **By default only the GM, and in a call that is the Tenant's own operator.**
+  The predicate is `auth.GMIdentity.IsOperatorOfTenant`: the Discord User
+  bound as this Tenant's operator, and nobody else. It is not the Butler's GM
+  gate of ADR-0024, which also admits the deployment's Platform Admins in
+  every Tenant. That gate still decides who the Butler answers in a Voice
+  Session, who may use the GM-only slash commands and who the Transcript
+  labels as GM; none of those was narrowed. A call transcribes its speakers
+  into the Tenant's planning notes and lets them drive the Butler's whole tool
+  belt, which is the Tenant's own business and not a platform override. So a
+  Platform Admin sitting in another Tenant's channel is not heard by a default
+  call there, and is heard in a Tenant they operate themselves. The predicate
+  fails closed. Where it is not wired the start is refused
+  (`voice_unavailable`); a GM-only call never degrades to "anyone", and it
+  does not fall back to one of the wider gates either. Dev mode admits every
+  speaker, as it does for the Butler's gate.
 - **Opened per call, everyone in the channel is heard**, bots included: every
   speaker Discord attributes to a user id. With no wake word (section 4) that
   is everything they say in the channel, talk among themselves included. The
@@ -96,14 +110,35 @@ shared central Bot token any channel id would otherwise be joinable.
   Idle Close activity mark. Behind it the matcher-side and detector-side gates
   of ADR-0024 still apply. The filter caches positive verdicts only, so a GM
   whose identity snapshot was cold at the start is heard as soon as it loaded.
-- **Opening a call withholds the Scene tools.** `prepare_scene` writes
-  directly, without a review queue (ADR-0072), and an open call takes its
-  instructions from voices nobody authenticated. The exchange is marked the way
-  a Campaign Guest's is (`planchat.WithoutScenes`), so neither Scene tool is
-  declared. `propose_knowledge` stays, because it only files Knowledge
+- **In an open call the Scene tools are decided per exchange.** `prepare_scene`
+  writes directly, without a review queue (ADR-0072), and an open call takes
+  its instructions from voices nobody authenticated. An exchange of an open
+  call therefore gets `list_scenes` and `prepare_scene` only when every speech
+  fragment heard for it was said by the Tenant's GM, by the predicate above.
+  The voice loop stamps the speaker of each turn on the context it hands the
+  engine (`agent.WithSpeaker`), and the call brain keeps every fragment in its
+  merge buffer (section 4) together with its speaker, also when a cut exchange
+  is put back. The decision fails closed: a speaker the loop could not
+  attribute is nobody, a call that was given no predicate has no GM, and a
+  fragment of somebody else that was heard for the exchange and then dropped
+  for length still counts, although its words are not sent. What earlier
+  exchanges stored in the thread is not judged (see the residuals). Each
+  exchange of an open call logs the verdict in one line, without anything that
+  was said and without anybody's id.
+- **An exchange without the Scene tools says so.** It is marked the way a
+  Campaign Guest's is (`planchat.WithoutScenes`), so neither Scene tool is
+  declared, and its spoken-style addendum gains one line: asked to list,
+  prepare or save a Scene, the Butler says in one sentence that in an open
+  call a Scene is prepared only when the Game Master alone asked for it, and
+  suggests asking again alone or typing in the conversation. The engine reads
+  the mark from each exchange's context and keeps nothing per thread or per
+  call, so the tools can come and go between two exchanges of one call.
+  `propose_knowledge` stays in every exchange, because it only files Knowledge
   Proposals. The read tools stay too: they read at the GM's level, GM-private
   entries included, and the answers are spoken to the whole channel. The start
-  dialog says so. A GM-only call keeps the full belt.
+  dialog says so, and states the Scene rule. A GM-only call keeps the full
+  belt and does not ask the predicate per exchange: everyone it hears has
+  passed it.
 - **The channel is told.** Once per call the Bot posts a notice in the voice
   channel's text chat: who is listened to (the GM, or anyone in the channel),
   that everything they say in the channel during the call, addressed to the
@@ -140,12 +175,35 @@ Three things deal with it:
   it started, the Butler says one short sentence ("Einen Moment." / "One
   moment."), at most once per exchange. It does not pass through the engine
   and is never stored.
-- **A longer Barge-in confirm window: 600 ms** instead of a Voice Session's
-  250 ms. After the cue the Butler is silent while the turn still counts as
-  speaking, and at 250 ms an "mhm" or a cough in that silence cancelled the
-  pending answer. Such a sound opens no new turn, so nothing was said at all.
-  At 600 ms a backchannel has ended before the window fires. A real
-  interruption cuts the Butler 350 ms later than at the table.
+
+A Barge-in (ADR-0027) differs from a Voice Session's in two ways:
+
+- **It fires only while the Butler is audible.** In a Voice Session a turn can
+  be cut from its first audio until it ends, the silent stretches in between
+  included. A call's Butler is silent for seconds inside one turn: after the
+  thinking cue, after the sentence it speaks before a tool call, and between
+  two sentences. With the Voice Session's gate an "mhm" or a cough in that
+  silence cancelled the pending answer, and since such a sound opens no new
+  turn, nothing was said at all. In a call the gate therefore means "a
+  sentence is on the wire now" (`orchestrator.Barge.AudibleOnly`, which
+  `internal/wirenpc` sets for a Planning Call and for nothing else). A
+  sentence is audible from its first Opus frame (`voice.first_opus`) until its
+  playback has ended (`voice.playback_ended`, a new event the playback pump
+  publishes for every sentence it played). Three rules follow. A confirm
+  window arms only on voicing that begins while a sentence plays. A window
+  that expires while nothing plays cuts nothing. And when a sentence's first
+  frame goes out, every speaker who is voicing at that moment is measured from
+  their own onset: unbroken voicing for the whole window cuts the turn on that
+  frame, less arms a window for the remainder. So a follow-up that is still
+  being spoken when the answer starts is not talked over for a further window,
+  and a window armed over one sentence survives the gap to the next. In the
+  silent stretches voicing alone cancels nothing: a pending answer gives way
+  only to the routed transcript of a follow-up, which supersedes it and is
+  merged as above.
+- **The confirm window is 600 ms** instead of a Voice Session's 250 ms. A sound
+  that cuts a playing sentence and is no speech opens no new turn, so the rest
+  of the answer is lost. At 600 ms a backchannel has ended before the window
+  fires. A real interruption cuts the Butler 350 ms later than at the table.
 
 ### 5. The Butler opens the call
 
@@ -156,8 +214,10 @@ be asked.
   when the Campaign Language starts with `de` and in English otherwise: one
   sentence naming the Butler, one or two on what it can do, and two or three
   things the caller could simply say. It names only the capabilities whose
-  chat tools the Butler is granted and the call does not withhold. If the
-  grants cannot be read, a generic text is spoken.
+  chat tools the Butler is granted and the call does not withhold. The
+  greeting of an open call never offers Scene preparation: nobody has spoken
+  yet, so there is no exchange the GM alone asked for. If the grants cannot be
+  read, a generic text is spoken.
 - **It is spoken once**, when an allowed participant is in the channel, DAVE is
   ready (before that a playback would hang and hold the floor), both have held
   for a moment, nobody is in the middle of a sentence and nobody has just
@@ -190,11 +250,32 @@ be asked.
 - **Not stored:** the greeting, the thinking cue, the fallback line, and what
   the model says before a tool call. That sentence is spoken, but the stored
   turn is the final round's text, as in the typed chat.
-- **The thread is exported with the Campaign Bundle whatever the History flag
-  says** (ADR-0053, format v3), because a Planning Thread used to be the GM's
-  own prep and nothing else. After an open call it also holds other people's
-  transcribed speech. This release does not gate that. It is stated in the
-  privacy policy and in ADR-0053, and listed under the residuals below.
+- **A thread an open call wrote to carries a permanent mark.** A Planning
+  Thread used to be the GM's own prep and nothing else. After an open call it
+  also holds other people's transcribed speech. The first exchange of a call
+  that is open to everyone therefore sets the open-call mark on the thread
+  (`planning_thread.open_call_speech`, migration 00070) before it stores what
+  was heard. If the mark cannot be written the exchange fails: nothing is
+  stored, the model is not called and the caller hears the fallback line. The
+  mark belongs to the thread, not to a turn or a speaker. It is set once, the
+  GM cannot clear it, and it ends only with the thread's deletion. It follows
+  the call being open, not who spoke: an open call in which only the GM spoke
+  marks its thread too. A typed exchange and a GM-only call never set it, and
+  a typed exchange in a marked thread leaves it marked.
+- **The mark gates the export.** An unmarked thread is exported with the
+  Campaign Bundle whatever the History flag says (ADR-0053, format v3). A
+  marked thread is exported only together with the History, whole and with its
+  mark, and is otherwise left out of the bundle entirely, its title included
+  (ADR-0053, format v6). The gate is the thread: the GM's own typed turns in a
+  marked thread stay behind with it. An import restores the mark, so the
+  destination gates the thread the same way.
+- **The GM is shown the mark.** The conversation list carries an "Open call"
+  badge on a marked thread, the open conversation says in one line that it
+  holds speech from an open call and is exported only together with the
+  session history, and the export dialog says the same under its Session
+  history option. The privacy policy states the rule. Erasing what somebody
+  said in an open call means deleting the conversation; there is no speaker to
+  delete by.
 
 ### 7. The Planning Voice Model
 
@@ -202,7 +283,8 @@ A call wants a fast model more than the typed chat does. The **Planning Voice
 Model** is a third Tenant-level choice beside the voice LLM and the Planning
 Chat Model: a provider (Groq or Anthropic) and a model, stored as one
 `planning_voice_llm` Provider Config. Migration 00069 adds the enum value and
-nothing else; it is the feature's whole schema footprint.
+nothing else. With the open-call mark of section 6 (migration 00070, one
+boolean column) it is the feature's whole schema footprint.
 
 - **No choice means the Planning Chat Model**, through the unchanged `SelectChat`
   ladder of ADR-0062. `SelectPlanningVoice` is the one function the engine, the
@@ -282,6 +364,36 @@ SSE relay (ADR-0014) is keyed by Voice Session id and fed from the process bus,
 and a call has neither. A second push channel was not worth building for one
 status line and a few rows a minute.
 
+**The status says what the Butler is doing.** `PlanningCall.activity` is
+`IDLE`, `THINKING` or `ANSWERING`. The server reports it; the web does not
+derive it from the thread's rows.
+
+- **Thinking** is counted by the call brain (`planvoice.Brain.Thinking`): at
+  least one turn is between the moment its sentence was heard and the first
+  text of its answer. The 600 ms debounce and the wait for a running exchange
+  to unwind count, because to the caller they are the same silence. The
+  thinking cue and the fallback line the brain speaks itself are not answer
+  text and do not end it. A turn that is superseded, cut, refused by the rate
+  cap or failed leaves the count when it returns.
+- **Answering** is an open turn of the Butler that is not thinking: an answer
+  is being generated or spoken, or the Butler speaks its opening line. The
+  Manager follows the turns on the call's own bus, from `address.routed` or
+  `speak.requested` to the turn's `turn.ended`, and waits for no audio.
+  Thinking wins when a follow-up is heard while the last answer is still being
+  spoken.
+- **Idle** is everything else, and every call that is not `live`. A reported
+  call always carries one of the three; the unspecified value means a server
+  that reports no activity.
+
+The Manager reads the brain's count when it renders the status, so nothing is
+pushed. The Planning view shows "The Butler is thinking…" and "The Butler is
+answering…" from this field, up to one status poll late, and only from a fresh
+status: while the status read fails, or when the last answer is older than six
+seconds, it shows the plain line of a running call. Neither label is announced
+to a screen reader, because the Butler is audible in Discord. When the activity
+returns to idle the view reads the thread again at once, without waiting for
+its next poll.
+
 ### 11. `all` Mode only
 
 A call is hosted by the Manager inside the process that serves the web API.
@@ -322,10 +434,20 @@ of misreading, after which this section can be lifted.
   (ADR-0024), and saying a name before every sentence is not thinking out loud.
   The price is the supersede handling of section 4.
 - **A per-speaker tool belt** in an open call, the GM's voice with every tool
-  and other voices with fewer — a merged exchange can hold text from several
-  speakers, neither the engine nor the thread carries a speaker, and a Discord
-  id on an audio stream is weaker evidence than a signed-in web request for a
-  tool that overwrites data. The belt is narrowed per call instead.
+  and other voices with fewer — rejected in the first release for three
+  reasons: a merged exchange can hold text from several speakers, neither the
+  engine nor the thread carries a speaker, and a Discord id on an audio stream
+  is weaker evidence than a signed-in web request for a tool that overwrites
+  data. The belt was narrowed per call instead. **Partly adopted on
+  2026-12-19**, per exchange and failing closed (section 3): the Scene tools
+  go to an exchange only when every fragment merged into it was the GM's. The
+  first reason is met by carrying each fragment's speaker through the merge
+  and judging the exchange as a whole, so a mixed exchange gets no Scene
+  tools; there is still no belt that differs by speaker inside one exchange.
+  The third is the evidence a GM-only call already rests on, with the full
+  belt. The second stands in one half and is the residual: the engine is now
+  told who spoke, the thread still is not, so what others said in earlier
+  exchanges is replayed to the model without a speaker (see the residuals).
 - **Extracting the admission checks out of `Manager.Start`** to share them — it
   would rewrite the Voice Session start path for a feature that must not touch
   it. The call's start carries a copy with a comment pointing at its twin, and
@@ -341,21 +463,53 @@ of misreading, after which this section can be lifted.
   that long, and with the default process cap of 1 it holds everybody's.
 - **The GM-only voice path cannot be covered by the live test bot**, which is
   not a GM. It is covered by unit tests and by the negative probe (the bot is
-  not heard and gets no greeting); a human GM check belongs to a release.
-- **Threads with other people's speech export without the History flag**
-  (section 6). The follow-up is to mark a thread a call wrote to and let the
-  export honour the flag for it.
+  not heard and gets no greeting); a human GM check belongs to a release. The
+  same holds for a GM preparing a Scene in an open call. The checklist is in
+  [voice-tests.md](../devs/voice-tests.md).
 - **A typed exchange that is already streaming when a call starts on its
   thread is not stopped.** Its turns can interleave with the call's first ones.
-- **"Only the GM" follows the Butler's GM gate** (ADR-0024): the Tenant's
-  operator and the deployment's Platform Admins. A Platform Admin sitting in
-  another Tenant's channel is heard by a default call there. The privacy text
-  says so; a gate bound to the Tenant alone is the follow-up.
-- **A long sound that is no speech still cancels a pending answer.** A laugh
-  or noise of more than 600 ms during the thinking pause cuts the turn, and
-  because it opens no new one the Butler says nothing. The follow-up is to make
-  the Barge-in gate mean "audible now" for a call. The Planning view stops
-  showing "thinking" 90 seconds after a question that got no answer.
+- **A noise of 600 ms or more over a spoken answer still cuts it.** The gate
+  reads voicing only, never a transcript. A laugh or a noise that lasts the
+  whole confirm window while a sentence plays cuts the Butler, and because it
+  opens no new turn the rest of the answer is not said. The exposure is now
+  the time audio plays, not the thinking pause.
+- **A continuous sound that is still going when a sentence starts cuts on that
+  sentence's first frame**, the thinking cue included, once it has lasted
+  600 ms. A follow-up that is still being spoken is meant to do that, and its
+  transcript then opens the turn that answers. A noise does it too, and then
+  nothing is said. In an open call a bot that voices without a break (music)
+  would cut every sentence at its first frame.
+- **A Platform Admin can be deaf in their own call for a moment.** The call's
+  predicate has no allowlist to fall back on. A Platform Admin whose own
+  Tenant binding is not yet in the identity snapshot (the Tenant was founded
+  less than a minute ago, or the load at boot failed) is not heard in their
+  own GM-only call until the reload lands. The start asks the predicate once
+  to begin that reload, and the inbound filter caches positive verdicts only,
+  so they are heard as soon as it has loaded. For the same reason a Tenant
+  with no bound operator has nobody who passes: a GM-only call there hears
+  nobody, where the Butler's gate would still admit a Platform Admin.
+- **In an open call, earlier words of others can steer a Scene write.** The
+  thread stores no speaker, and every exchange replays the thread to the
+  model. What somebody else said in an earlier exchange of an open call is
+  therefore in front of the model, unattributed, when the GM next speaks alone
+  and the exchange has the Scene tools. Only the fragments of the current
+  exchange are judged. The owner accepted this on 2026-12-19.
+- **A silent tool round after spoken text reads as answering.** Thinking ends
+  with the first text of the answer, which can be the sentence the Butler
+  says before a tool call. The engine reports no start of a tool round, so the
+  silence that follows shows "answering". The label on screen is also up to
+  one status poll (2 seconds) late, and a thinking phase shorter than a poll
+  may never be shown.
+- **Threads an open call wrote to before this release are not marked.** Nothing
+  recorded which earlier call was open, so migration 00070 marks nothing.
+  Such a thread shows no badge and is still exported without the History
+  flag, while the privacy policy states the rule without that exception. An
+  operator can mark one by hand
+  ([saas-operations.md](../deploy/saas-operations.md), section 8).
+- **The mark and the user turn are two writes**, not one transaction. If the
+  mark lands and the turn then fails to store, the thread is marked without
+  holding open-call speech. That errs on the gated side, and there is no
+  unmark.
 - **A Planning Voice Model that loses its key is not reset.** A choice with an
   unpriced model borrows the Tenant's key; if that key is removed, every call
   ends with `planning_model_unavailable` until the GM changes the choice.
@@ -363,14 +517,19 @@ of misreading, after which this section can be lifted.
 ## Amendments made by this ADR
 
 - ADR-0062: a voice surface on the one exchange path, a third model choice,
-  and the estimate for a cancelled voice exchange.
+  the estimate for a cancelled voice exchange, and the open-call mark on a
+  Planning Thread.
 - ADR-0024: in a Planning Call the Butler is the sole Agent and not
-  Address-Only; the gate predicate is chosen per call.
+  Address-Only; the gate predicate is chosen per call, and by default it is
+  the Tenant's operator alone, without the Platform Admins.
+- ADR-0027: in a Planning Call a Barge-in fires only while a sentence of the
+  Butler is on the wire, with a 600 ms confirm window.
 - ADR-0061: a Planning Call is enrolled in the Idle Close guard; only allowed
   speakers' audio is activity.
-- ADR-0072: an open call withholds the Scene tools.
-- ADR-0053: a Planning Thread can hold transcribed speech and still exports
-  unconditionally.
+- ADR-0072: an open call gives the Scene tools only to an exchange the GM
+  alone was heard for.
+- ADR-0053: format v6. A Planning Thread an open call wrote to carries a mark
+  and is exported only together with the History.
 
 ## Consequences
 
@@ -389,12 +548,70 @@ of misreading, after which this section can be lifted.
 ## Relationship to other ADRs
 
 ADR-0062 (the engine, the thread and the chat model this builds on), ADR-0024
-(the GM gate and the matcher), ADR-0061 (Idle Close), ADR-0046, ADR-0054 and
-ADR-0055 (caps, ledger and allowance), ADR-0069 (limit rows, Field Caps, the
-Platform Spend Ceiling), ADR-0065 (GM-only procedures, no new Guest Right),
-ADR-0068 (what the Audit Trail holds), ADR-0012 and ADR-0040 (the rules for a
+(the matcher, and the Butler's GM gate, which a call runs with its own
+predicate), ADR-0027 (the Barge-in a call narrows to "audible now"), ADR-0061
+(Idle Close), ADR-0046, ADR-0054 and ADR-0055 (caps, ledger and allowance;
+ADR-0055 also for the Tenant's operator binding the call's predicate reads),
+ADR-0069 (limit rows, Field Caps, the Platform Spend Ceiling), ADR-0065
+(GM-only procedures, no new Guest Right; who a Platform Admin is), ADR-0068
+(what the Audit Trail holds), ADR-0012 and ADR-0040 (the rules for a
 Transcript, which a call never writes), ADR-0051, ADR-0066, ADR-0071 and
 ADR-0072 (tape, Highlights, Stand-ins, journal, Web Search and the live Scene
-are all absent in a call), ADR-0053 (the export), ADR-0004 and ADR-0031 (no new
-key, one additive migration), ADR-0014 (no SSE), ADR-0057 (the split deployment
+are all absent in a call; ADR-0072 also for the Scene tools an open call
+limits), ADR-0053 (the export, format v6), ADR-0004 and ADR-0031 (no new key,
+two additive migrations), ADR-0014 (no SSE), ADR-0057 (the split deployment
 this does not serve yet).
+
+## Amendment: who is heard, Scenes in an open call, the open-call mark, Barge-in and activity (2026-12-19, #800)
+
+This amendment closes four residuals the first release recorded and takes
+back part of one rejection. The sections above are revised in place and read
+as the current rule; this section says what changed and why. Section 11 is
+unchanged: a call still needs `all` Mode.
+
+- **"Only the GM" is the Tenant's operator, without the Platform Admins**
+  (section 3). The first release used the Butler's GM gate of ADR-0024, which
+  admits the Platform Admins in every Tenant, so a Platform Admin sitting in
+  another Tenant's channel was heard by a default call there and transcribed
+  into that Tenant's notes. A call now has a predicate of its own
+  (`session.Deps.PlanningSpeakerForTenant`, wired to
+  `auth.GMIdentity.IsOperatorOfTenant`) and no fallback to a wider gate. The
+  Butler's gate in a Voice Session, the slash commands and the Transcript's GM
+  label are untouched. The decision is "any GM of the Tenant". A Tenant has one
+  operator today; once a Tenant can have several GMs, each of them is meant to
+  be heard.
+- **An open call no longer withholds the Scene tools from the GM** (section 3).
+  Withholding them for the whole call made the GM choose between letting the
+  table listen in and preparing a Scene by voice. The tools now go to an
+  exchange when every fragment heard for it was the GM's, and to no other.
+  This is the per-speaker tool belt the first release rejected, adopted per
+  exchange and failing closed. That the thread replays earlier words of other
+  speakers without attribution was weighed and accepted by the owner.
+- **A thread an open call wrote to is marked, and the export honours the mark**
+  (section 6). The first release exported every Planning Thread whatever the
+  History flag said and stated that in the privacy policy. A marked thread is
+  now exported only together with the History, in bundle format v6. Existing
+  threads are not marked, because nothing recorded which earlier call was
+  open.
+- **A Barge-in fires only while the Butler is audible** (section 4). The longer
+  confirm window of the first release stopped a short backchannel in the
+  thinking pause from cancelling the answer, but not a laugh or a noise of more
+  than 600 ms. The gate now reads "a sentence is on the wire", so no sound
+  cancels a silent pending answer; only a routed follow-up does. The window
+  stays at 600 ms for a different reason: a noise over a playing sentence
+  loses the rest of the answer. A Voice Session's Barge-in is unchanged.
+- **The server reports what the Butler is doing** (section 10). The web guessed
+  "thinking" from the thread's last row and stopped guessing after 90 seconds,
+  so a question whose answer was cut showed "thinking" for a minute and a
+  half. `PlanningCall.activity` replaces the guess, and the web shows a label
+  for thinking and one for answering.
+
+The Scene tools and the addendum line can now differ between two exchanges of
+one open call. The typed chat's stable prefix and the fixed voice instructions
+stay the same; the tool list and the last lines of the system prompt change,
+which can cost a provider's prompt cache for those exchanges.
+
+A bundle exported by this release is refused by an older build as a newer
+format. An older build on the new schema keeps working and never sets the
+mark, so a rollback of the binary leaves the threads of its open calls
+unmarked.
