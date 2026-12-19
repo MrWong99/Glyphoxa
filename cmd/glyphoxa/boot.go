@@ -975,16 +975,38 @@ func planningCallPlaneEnabled(getenv func(string) string) bool {
 	return !strings.EqualFold(strings.TrimSpace(getenv(planningCallPlaneEnv)), "off")
 }
 
+// logPlanningCallPlane logs, once at boot, what planningCallPlaneEnabled
+// decided for this process of a split deployment: the switch is set per
+// process, and an operator who flips it reads here that it took. A value that
+// is set and is not "off" leaves the plane on (the rule above) and is warned
+// about: "false" or "0" was most likely meant to switch the plane off.
+func logPlanningCallPlane(log *slog.Logger, getenv func(string) string) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if !planningCallPlaneEnabled(getenv) {
+		log.Info("planning call plane", "state", "off")
+		return
+	}
+	log.Info("planning call plane", "state", "on")
+	if value := strings.TrimSpace(getenv(planningCallPlaneEnv)); value != "" {
+		log.Warn(planningCallPlaneEnv+` is set to something other than "off", the only value that switches the plane off: it stays on`,
+			"value", value)
+	}
+}
+
 // planningIntentControlConfig reads the web tier's Planning Call control
 // config. The expiry is the Voice Instances' GLYPHOXA_VOICE_HEARTBEAT_EXPIRY,
 // so this side calls a call's host lost on the horizon a reaper uses. The
 // poll and the budgets stay the control's own defaults on purpose: a call's
 // row is beaten every second whatever the session cadence is set to, and the
-// start budget is the lifetime of an offer.
-func planningIntentControlConfig(getenv func(string) string) session.PlanningIntentControlConfig {
+// start budget is the lifetime of an offer. metrics counts the offers this
+// side gives up unclaimed (nil counts nothing).
+func planningIntentControlConfig(getenv func(string) string, metrics session.PlanningClaimMetrics) session.PlanningIntentControlConfig {
 	return session.PlanningIntentControlConfig{
 		AcceptStarts: planningCallPlaneEnabled(getenv),
 		Expiry:       envDuration(getenv, "GLYPHOXA_VOICE_HEARTBEAT_EXPIRY", defaultVoiceHeartbeatExpiry),
+		Metrics:      metrics,
 	}
 }
 

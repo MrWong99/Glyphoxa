@@ -356,10 +356,11 @@ func (w *splitWorld) voiceSessionRows(campaignID uuid.UUID) int {
 // The web tier.
 
 // splitWeb is one web process: the control runWeb serves in a split
-// deployment, over a pool of its own.
+// deployment, over a pool of its own, counting on a recorder of its own.
 type splitWeb struct {
 	splitControl
-	w *splitWorld
+	w       *splitWorld
+	metrics *observe.PrometheusRecorder
 }
 
 func splitWebEnv(expiry time.Duration, plane string) func(string) string {
@@ -384,7 +385,8 @@ func (w *splitWorld) web() splitWeb {
 func (w *splitWorld) webEnv(getenv func(string) string) splitWeb {
 	w.t.Helper()
 	store := storage.New(w.processPool())
-	return splitWeb{splitControl: newSplitControl(store, w.log.With("proc", "web"), getenv), w: w}
+	metrics := observe.NewPrometheusRecorder()
+	return splitWeb{splitControl: newSplitControl(store, w.log.With("proc", "web"), getenv, metrics), w: w, metrics: metrics}
 }
 
 // webWith is a web process whose Planning Call control has its exported
@@ -395,7 +397,8 @@ func (w *splitWorld) webWith(expiry time.Duration, tune func(cfg *session.Planni
 	store := storage.New(w.processPool())
 	log := w.log.With("proc", "web")
 	getenv := splitWebEnv(expiry, "")
-	cfg := planningIntentControlConfig(getenv)
+	metrics := observe.NewPrometheusRecorder()
+	cfg := planningIntentControlConfig(getenv, metrics)
 	cfg.Poll = splitWebPoll
 	tune(&cfg)
 	ic := session.NewIntentControl(store, log, voiceIntentControlConfig(getenv))
@@ -403,6 +406,18 @@ func (w *splitWorld) webWith(expiry time.Duration, tune func(cfg *session.Planni
 	return splitWeb{
 		splitControl: splitControl{IntentControl: ic, PlanningIntentControl: session.NewPlanningIntentControl(store, log, cfg)},
 		w:            w,
+		metrics:      metrics,
+	}
+}
+
+// expectExpired checks how many offers this web process counted as expired:
+// the ones nobody claimed before its own start budget ran out, which it
+// settled itself. It counts no other outcome.
+func (s splitWeb) expectExpired(want float64) {
+	s.w.t.Helper()
+	got := planningIntentOutcomes(s.w.t, s.metrics)
+	if got["expired"] != want || len(got) > 1 {
+		s.w.t.Errorf("the web process counted %v, want expired=%v and nothing else", got, want)
 	}
 }
 
@@ -842,9 +857,16 @@ func (k *splitWorker) expectHosted(tn splitTenant, state session.PlanningState, 
 // outcomes reads glyphoxa_planning_call_intents_total by outcome.
 func (k *splitWorker) outcomes() map[string]float64 {
 	k.w.t.Helper()
-	families, err := k.metrics.Registry().Gather()
+	return planningIntentOutcomes(k.w.t, k.metrics)
+}
+
+// planningIntentOutcomes reads glyphoxa_planning_call_intents_total by
+// outcome off one process's recorder.
+func planningIntentOutcomes(t *testing.T, metrics *observe.PrometheusRecorder) map[string]float64 {
+	t.Helper()
+	families, err := metrics.Registry().Gather()
 	if err != nil {
-		k.w.t.Fatalf("gather metrics: %v", err)
+		t.Fatalf("gather metrics: %v", err)
 	}
 	out := map[string]float64{}
 	for _, f := range families {
@@ -1162,6 +1184,9 @@ func TestPlanningSplit_WorkerRefusalsReachTheCaller(t *testing.T) {
 	if rows[0].InstanceID != "" {
 		t.Errorf("the instance claimed an offer it had no slot for: %s", describeIntent(rows[0]))
 	}
+	// The signal for "no instance had a slot" is counted where the start ran
+	// out: on the web tier.
+	hurried.expectExpired(1)
 	web.stopCall(first, running.ID)
 	later := web.startCall(queued, session.PlanningOptions{})
 	web.stopCall(queued, later.ID)
@@ -1212,6 +1237,8 @@ func TestPlanningSplit_NoWorker(t *testing.T) {
 	if web.IsCampaignLive(tn.campaign) {
 		t.Error("the Campaign guard still counts the withdrawn start")
 	}
+	// The web tier settled the offer, so the web tier counts it.
+	web.expectExpired(1)
 
 	// --- The request goes away while its offer waits (the browser closed, the
 	// web process is shutting down): the start withdraws its offer on a context
@@ -1227,6 +1254,8 @@ func TestPlanningSplit_NoWorker(t *testing.T) {
 	}
 	w.expectRow(w.mustIntent(offer.ID), storage.VoiceIntentFailed, "", session.EncodeStartFailure(session.ErrIntentPending))
 	patient.expectNoCall(gone)
+	// A request that went away is not an offer nobody claimed in time.
+	patient.expectExpired(0)
 
 	// --- A Voice Session start right after: its intent is written, not
 	// refused, and goes live as soon as an instance is there.
@@ -1285,6 +1314,11 @@ func TestPlanningSplit_NoWorker(t *testing.T) {
 	if n := worker.calls.started(); n != 0 {
 		t.Errorf("the instance ran %d Planning Calls; none of these offers may ever start", n)
 	}
+	// Each of the two offers that ran out was counted once, by the side that
+	// settled it: the web tier, whose budget ended before the instance's sweep
+	// would have expired the offer.
+	web.expectExpired(2)
+	worker.expectOutcomes(nil)
 }
 
 // ---------------------------------------------------------------------------
