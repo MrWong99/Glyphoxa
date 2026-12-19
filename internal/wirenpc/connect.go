@@ -9,6 +9,7 @@ import (
 
 	"github.com/disgoorg/disgo"
 	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
 	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/snowflake/v2"
 
@@ -41,6 +42,25 @@ func countBargeCancels(bus *voiceevent.Bus, m gxvoice.MetricsRecorder, guild str
 		return func() {}
 	}
 	return voiceevent.On(bus, func(voiceevent.BargeDetected) { m.BargeCancelled(guild) })
+}
+
+// ClientCacheOpt is the cache configuration every Discord client that can carry
+// a voice loop is built with: it keeps voice states.
+//
+// disgo caches NOTHING unless told to — a client's cache flags default to none,
+// and a put into a cache whose flag is missing is silently dropped. The
+// GuildVoiceStates intent alone therefore delivers who is in which voice
+// channel and then forgets it, and every read of the voice-state cache finds it
+// empty: a Planning Call's opening would wait forever for somebody who is
+// sitting right there ([allowedOccupant]), and the web app's member picker
+// would list nobody. Voice states are the only cache switched on; they are one
+// small entry per connected member, kept current by the gateway.
+//
+// It is exported because the standing shared client is built in
+// internal/presence, and the two builders must not drift apart: a session that
+// borrows the standing client reads that client's cache.
+func ClientCacheOpt() bot.ConfigOpt {
+	return bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagVoiceStates))
 }
 
 // connectAndServe runs ONE connect-and-serve cycle: build the Discord client,
@@ -94,6 +114,8 @@ func acquireClient(ctx context.Context, cfg Config, bus *voiceevent.Bus, log *sl
 		bot.WithGatewayConfigOpts(gateway.WithIntents(
 			gateway.IntentGuilds | gateway.IntentGuildVoiceStates,
 		)),
+		// Keep the voice states that intent delivers ([ClientCacheOpt]).
+		ClientCacheOpt(),
 		gxvoice.DaveOption(),
 		// Voice UDP transport hardening (#633): keepalive datagrams for the whole
 		// connection lifetime (without them Discord silently stops routing inbound
@@ -288,7 +310,7 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// Everything above is the Discord side of the cycle; from here on it serves
 	// the Conversation [serveJoined] hands it.
 	return serveJoined(bus, log, cfg, teeSynth, pump, textPoster, func(conv *orchestrator.Conversation, _ *Roster) error {
-		return servePipeline(cycleCtx, cfg, bus, log, client, channel, disclosed, conv, cdc, sess)
+		return servePipeline(cycleCtx, cfg, bus, log, client, guild, channel, disclosed, conv, cdc, sess)
 	})
 }
 
@@ -310,8 +332,10 @@ func serveJoined(bus *voiceevent.Bus, log *slog.Logger, cfg Config, synth tts.Sy
 
 // servePipeline is the Discord side of serving a built Conversation: the tape
 // consent wiring, the session-start disclosure, the highlight detector and the
-// inbound pipeline, which runs until the cycle ends.
-func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, log *slog.Logger, client *bot.Client, channel snowflake.ID, disclosed *sessionOnce, conv *orchestrator.Conversation, cdc *codec.Codec, sess *gxvoice.Session) error {
+// inbound pipeline, which runs until the cycle ends. For a Planning Call
+// ([Config.planning]) it also runs the cycle's opening and makes the inbound
+// loop deaf to everyone the call does not hear.
+func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, log *slog.Logger, client *bot.Client, guild, channel snowflake.ID, disclosed *sessionOnce, conv *orchestrator.Conversation, cdc *codec.Codec, sess *gxvoice.Session) error {
 	// Rollover-tape consent (#306, ADR-0051): reseed the tape from the durable
 	// consent rows at cycle start and reconcile on every (campaign-filtered)
 	// TapeConsentChanged. A nil Tape (campaign not armed) makes it inert. The
@@ -360,7 +384,20 @@ func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, lo
 	pipeOpts := append([]wire.Option{wire.WithSilenceClock(vadSampleRate, vadFrameMs)}, tapeInboundOptions(cfg.Tape)...)
 	pipeOpts = append(pipeOpts, highlightPCMOptions(detector)...)
 	pipeOpts = append(pipeOpts, activityInboundOptions(cfg.Activity)...)
+	// planningInboundOptions adds a Planning Call's speaker filter (ADR-0074); a
+	// Voice Session gets no option and hears everyone, as before.
+	pipeOpts = append(pipeOpts, planningInboundOptions(cfg.planning)...)
 	pipe := wire.NewPipeline(conv, cdc, log, cfg.Guild, cfg.Metrics, pipeOpts...)
+
+	// A Planning Call opens itself (ADR-0074): the Butler greets once somebody it
+	// hears is in the channel and audio can go out. The subscriptions are made
+	// HERE, before pipe.Run registers the Conversation's reactors — the order
+	// [planningRun.wireOpening] depends on — and the loop is bound to the cycle,
+	// so a dropped connection ends it and the next cycle resumes the wait.
+	if run := cfg.planning; run != nil {
+		probe := liveOpeningProbe(client.Caches, client.ApplicationID, guild, channel, sess.MediaLiveness, run)
+		defer run.startOpening(cycleCtx, bus, log, cfg.butlerTarget(), probe)()
+	}
 	return resolveStallCause(cycleCtx, pipe.Run(cycleCtx, sess))
 }
 

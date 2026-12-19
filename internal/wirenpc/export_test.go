@@ -5,11 +5,13 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
@@ -27,6 +29,18 @@ import (
 type TestCycles struct {
 	synth tts.Synthesizer
 	up    chan *TestCycle
+
+	// occupied and mediaReady are what a Planning Call's opening is told about
+	// the room in place of the Discord voice-state cache and the DAVE session:
+	// see [TestCycles.SetRoom]. Both start false — an empty channel.
+	occupied, mediaReady atomic.Bool
+}
+
+// SetRoom sets what a Planning Call's opening sees of the room: whether somebody
+// the call hears is in the channel, and whether audio played now would go out.
+func (tc *TestCycles) SetRoom(occupied, mediaReady bool) {
+	tc.occupied.Store(occupied)
+	tc.mediaReady.Store(mediaReady)
 }
 
 // TestCycle is one connect cycle that is up and serving.
@@ -58,6 +72,12 @@ func ServeCyclesWithoutDiscord(t *testing.T, provider llm.Provider, synth tts.Sy
 
 func (tc *TestCycles) serve(ctx context.Context, cfg Config, _, _ snowflake.ID, log *slog.Logger, connected func(), _ *sessionOnce) error {
 	return serveJoined(cfg.Bus, log, cfg, tc.synth, &fakeCyclePump{}, nil, func(conv *orchestrator.Conversation, roster *Roster) error {
+		// A Planning Call's opening, wired where [servePipeline] wires it: before
+		// the Conversation registers, and stopped after it unregistered.
+		if run := cfg.planning; run != nil {
+			defer run.startOpening(ctx, cfg.Bus, log, cfg.butlerTarget(),
+				openingProbe{occupied: tc.occupied.Load, mediaReady: tc.mediaReady.Load})()
+		}
 		defer conv.Register(ctx)()
 		connected()
 
@@ -141,4 +161,34 @@ func RunWithNPCsForTest(ctx context.Context, cfg Config, names ...string) error 
 		cfg.npcs = append(cfg.npcs, specFor("npc-"+name, name, ""))
 	}
 	return Run(ctx, cfg)
+}
+
+// RunPlanningForTest is a Planning Call's loop below the database — what
+// [RunPlanningFromDB] runs once it loaded the Campaign: a Butler named
+// butlerName, with a voice of its own when voiced, in a Campaign whose language
+// is language, with the named Character NPCs and player characters around it.
+func RunPlanningForTest(ctx context.Context, cfg Config, call PlanningCall, butlerName string, voiced bool, language string, npcNames, playerNames []string) error {
+	butler := specFor("butler", butlerName, "")
+	butler.role, butler.addressOnly = "butler", true
+	if !voiced {
+		butler.voice = tts.Voice{}
+	}
+	roster := planningRoster{butler: butler, language: language}
+	for _, name := range npcNames {
+		roster.cast = append(roster.cast, npcSpec{agentID: "npc-" + name, name: name})
+	}
+	for _, name := range playerNames {
+		roster.players = append(roster.players, storage.Character{Name: name})
+	}
+	return runPlanning(ctx, cfg, call, roster)
+}
+
+// FastOpening runs a Planning Call's opening at test pace for the test's
+// lifetime: it looks at the room every few milliseconds and speaks once the
+// room has been ready for settle.
+func FastOpening(t *testing.T, settle time.Duration) {
+	t.Helper()
+	orig := openingPace
+	t.Cleanup(func() { openingPace = orig })
+	openingPace = openingTiming{poll: 2 * time.Millisecond, settle: settle}
 }

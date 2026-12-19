@@ -150,14 +150,25 @@ func disclosureFailureRemedy(err error) string {
 // is logged and the session continues serving; capture stays consent-gated
 // either way — but the guard arms only once a post LANDS, so a failure is tried
 // again on the next reconnect cycle.
+//
+// A Planning Call ([Config.planning], ADR-0074) posts its own notice through the
+// same guard instead ([planningDisclosure]): nothing it hears becomes a
+// Transcript, so the transcription notice would be false, and it has no tape, so
+// there are never consent buttons.
 func discloseSession(ctx context.Context, client *bot.Client, channel snowflake.ID, cfg Config, disclosed *sessionOnce, log *slog.Logger) {
 	disclosed.do(func() bool {
 		tapeArmed := cfg.Tape != nil
 		content := sessionDisclosureContent(cfg.PrivacyPolicyURL, tapeArmed)
+		failure := "players were not shown the transcription notice: posting it to the voice channel's text chat failed"
+		if cfg.planning != nil {
+			tapeArmed = false
+			content = planningDisclosure(cfg.PrivacyPolicyURL, cfg.planning.call.OpenToAll)
+			failure = "the voice channel was not shown the planning call notice: posting it to the channel's text chat failed"
+		}
 		postCtx, cancel := context.WithTimeout(ctx, disclosurePostTimeout)
 		defer cancel()
 		if err := postSessionDisclosure(postCtx, client, channel, cfg.CampaignID, content, tapeArmed, disclosed.nonceValue()); err != nil {
-			log.Error("players were not shown the transcription notice: posting it to the voice channel's text chat failed",
+			log.Error(failure,
 				"err", err, "channel", channel, "campaign", cfg.CampaignID, "tape_armed", tapeArmed,
 				"remedy", disclosureFailureRemedy(err))
 			return false
