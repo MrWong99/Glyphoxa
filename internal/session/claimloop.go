@@ -134,6 +134,8 @@ type ClaimLoop struct {
 	// mirrored. planningFenceAfter is how long a host may go without a
 	// successful beat before it stops its call itself.
 	planningMirror, planningFenceAfter time.Duration
+	// planningAdmission bounds the admission reads of a claimed call's start.
+	planningAdmission time.Duration
 	// lastPlanningPurge is when settled planning rows were last purged (zero =
 	// never: the first tick runs it). Only tick reads and writes it.
 	lastPlanningPurge time.Time
@@ -189,7 +191,8 @@ func (l *ClaimLoop) Run(ctx context.Context) {
 
 // tick reaps stale claims, then claims and starts pending intents while the
 // Manager has a free slot (#491). Capacity is checked BEFORE each claim so the
-// loop never claims work it cannot run.
+// loop never claims work it cannot run. A loop that hosts Planning Calls
+// (SetPlanning) then does the same for the offered calls.
 func (l *ClaimLoop) tick(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -237,6 +240,15 @@ func (l *ClaimLoop) tick(ctx context.Context) {
 
 	l.scrubSettledText(ctx)
 
+	// Voice Sessions are claimed before Planning Calls: when both wait for the
+	// last free slot, the session gets it.
+	l.claimSessions(ctx)
+	l.tickPlanning(ctx)
+}
+
+// claimSessions claims and starts pending Voice Session Intents while the
+// Manager has a free slot.
+func (l *ClaimLoop) claimSessions(ctx context.Context) {
 	// Stop claiming once shutdown begins: a claim made now could only be
 	// released straight back (startClaimed), and claimed again.
 	for ctx.Err() == nil && l.mgr.HasCapacity() {
@@ -288,7 +300,21 @@ func (l *ClaimLoop) scrubSettledText(ctx context.Context) {
 // intent 'failed' with the reason (so it is never stranded 'claimed'); a MarkLive
 // that finds no row (the reaper already marked it dead) stops the session it just
 // started (ADR-0006 — no running a session the plane believes dead).
+//
+// Only a Voice Session Intent is started here. A row of any other kind is
+// finished 'failed' and never reaches Manager.Start, which would run it as a
+// Voice Session with a Transcript: a Planning Call (ADR-0074) must never
+// become one. The session claim does not return such a row (it filters on the
+// kind, and a planning row is never 'pending'); this check is the worker's own
+// refusal, independent of the query (ADR-0057). A row from before the kind
+// column reads as "".
 func (l *ClaimLoop) startClaimed(ctx context.Context, intent storage.VoiceSessionIntent) {
+	if intent.Kind != "" && intent.Kind != storage.VoiceIntentKindSession {
+		l.log.Error("claim loop: claimed an intent of a kind that is no Voice Session; refusing it",
+			"intent", intent.ID, "kind", intent.Kind, "tenant", intent.TenantID)
+		l.finish(intent.ID, storage.VoiceIntentFailed, unknownIntentKind(intent.Kind))
+		return
+	}
 	vs, err := l.mgr.Start(ctx, intent.TenantID, intent.CampaignID, intent.VoiceChannelID)
 	if err != nil && (ctx.Err() != nil || errors.Is(err, ErrManagerClosed)) {
 		// Shutdown landed between the claim and the start (S13): the start never
@@ -343,6 +369,16 @@ func (l *ClaimLoop) startClaimed(ctx context.Context, intent storage.VoiceSessio
 
 	l.wg.Add(1)
 	go l.runSession(ctx, live)
+}
+
+// unknownIntentKindCode is the fail code of a claimed row whose kind the
+// claiming side of the loop does not run. No binary decodes it to a sentinel:
+// the web tier reports it as the plain failure it is.
+const unknownIntentKindCode = "unknown_intent_kind"
+
+// unknownIntentKind renders the last_error of such a row.
+func unknownIntentKind(kind storage.VoiceIntentKind) string {
+	return fmt.Sprintf("%s%s: this voice worker does not run an intent of kind %q here", failCodePrefix, unknownIntentKindCode, kind)
 }
 
 // release hands a claimed intent whose start was cut short by shutdown back to
