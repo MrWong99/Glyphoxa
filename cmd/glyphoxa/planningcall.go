@@ -1,0 +1,106 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MrWong99/Glyphoxa/internal/observe"
+	"github.com/MrWong99/Glyphoxa/internal/planchat"
+	"github.com/MrWong99/Glyphoxa/internal/planvoice"
+	"github.com/MrWong99/Glyphoxa/internal/search"
+	"github.com/MrWong99/Glyphoxa/internal/session"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
+	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/embeddings"
+)
+
+// The Planning Call's composition (ADR-0074): the runner the session Manager
+// starts for a call, and the two small seams the web tier needs around it.
+
+// newCampaignSearch builds the campaign search engine (#591) both planning
+// surfaces use as their tool belt: the ChatService's engine and the Planning
+// Call runner's. One function, so the typed chat and the call cannot end up
+// with a different transcript tier. Without an embeddings provider the engine
+// degrades to the keyword Line search.
+func newCampaignSearch(store *storage.Store, log *slog.Logger, embedProvider embeddings.Provider, embedModel string) *search.Engine {
+	eng := search.New(store, log)
+	if embedProvider != nil {
+		eng.SetEmbedder(embedProvider, observe.ProviderOllama, embedModel)
+	}
+	return eng
+}
+
+// planningCampaigns is the one store read the runner makes itself.
+type planningCampaigns interface {
+	GetCampaignInTenant(ctx context.Context, tenantID, id uuid.UUID) (storage.Campaign, error)
+}
+
+// newPlanningRunner builds the session Manager's PlanningRunner: per call it
+// loads the Campaign, gives the Butler its call brain over the planning chat
+// engine, and runs the voice loop in planning mode until ctx ends. The engine
+// is the same kind the ChatService serves (newPlanningChatEngine), so a spoken
+// exchange goes down the typed chat's path.
+func newPlanningRunner(campaigns planningCampaigns, pool *pgxpool.Pool, cipher *crypto.Cipher, engine *planchat.Engine, log *slog.Logger) session.PlanningRunner {
+	return func(ctx context.Context, cfg wirenpc.Config, spec session.PlanningSpec) error {
+		campaign, err := campaigns.GetCampaignInTenant(ctx, spec.TenantID, spec.CampaignID)
+		if err != nil {
+			return fmt.Errorf("planning call: load campaign: %w", err)
+		}
+		brain := planvoice.New(planvoice.Config{
+			Engine:    engine,
+			TenantID:  spec.TenantID,
+			Campaign:  campaign,
+			ThreadID:  spec.ThreadID,
+			OpenToAll: spec.OpenToAll,
+			Usage:     spec.Usage,
+			End:       spec.End,
+			Log:       log,
+		})
+		return wirenpc.RunPlanningFromDB(ctx, cfg, pool, cipher, wirenpc.PlanningCall{
+			Engine:    brain,
+			Greeting:  brain.Greeting,
+			OnGreeted: brain.MarkGreeted,
+			OpenToAll: spec.OpenToAll,
+		})
+	}
+}
+
+// planningCallReader is the Manager's Planning Call status read.
+type planningCallReader interface {
+	PlanningCallStatus(tenantID uuid.UUID) (session.PlanningCall, bool)
+}
+
+// voicePresence is the live source the Discord health check consults (#150),
+// widened to a Planning Call: the check short-circuits to healthy while the
+// Tenant has ANY voice presence, because probing Discord then would spend an
+// IDENTIFY against the gateway budget the running loop depends on.
+type voicePresence struct {
+	sessions sessionControl
+	calls    planningCallReader // nil when this process runs no calls
+}
+
+// newVoicePresence wraps mgr; a control that runs no Planning Calls (the
+// claim-plane IntentControl) leaves the Voice Session read as it was.
+func newVoicePresence(mgr sessionControl) voicePresence {
+	calls, _ := mgr.(planningCallReader)
+	return voicePresence{sessions: mgr, calls: calls}
+}
+
+// Active reports the Tenant's live Voice Session; while a Planning Call runs
+// instead it reports live with a zero session, which is all the health check
+// reads.
+func (p voicePresence) Active(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSession, bool, error) {
+	vs, live, err := p.sessions.Active(ctx, tenantID)
+	if err != nil || live || p.calls == nil {
+		return vs, live, err
+	}
+	if call, ok := p.calls.PlanningCallStatus(tenantID); ok && call.State != session.PlanningStateEnded {
+		return storage.VoiceSession{}, true, nil
+	}
+	return vs, false, nil
+}

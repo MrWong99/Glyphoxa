@@ -1361,6 +1361,17 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		withMemoryRecall(&deps, recaller)
 	}
 
+	// Planning Call (ADR-0074): the Manager starts this runner for a call, in
+	// `all` Mode only: a web-only replica drives no voice loop, and leaving
+	// PlanningRun nil is what makes the ChatService report calls unavailable.
+	// Its engine is built by the function the ChatService's is, over the same
+	// collaborators, so a spoken exchange cannot drift from a typed one.
+	if withVoice {
+		planEngine := newPlanningChatEngine(store, cipher, newCampaignSearch(store, log, embedProvider, embedModel),
+			recapEngine, offSession, metrics, log, keyEnt, cfg.LLMDefault)
+		deps.PlanningRun = newPlanningRunner(store, pool, cipher, planEngine, log)
+	}
+
 	mgr := vd.newManager(store, runner, cfg, cipher, log, withVoice, deps)
 	// Mixed-deployment guard (#483 M3): -mode all must never share a database a
 	// split (-mode web + -mode voice) deployment is driving — the broad reconcile
@@ -2123,7 +2134,8 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	voiceSrv := rpc.NewVoiceServer(store, cipher, log)
 	// While a session is live, the Discord health check short-circuits to
 	// healthy off the manager's Snapshot instead of touching Discord (#150).
-	voiceSrv.SetSessions(mgr)
+	// A Planning Call counts as live here too (ADR-0074).
+	voiceSrv.SetSessions(newVoicePresence(mgr))
 	// The same entitlement the voice/recap/image consumers share gates the RPC
 	// tier's provider-key resolution (ADR-0054 seam (a) — the closed phase-B
 	// gap): health pings, model/voice catalogs, and the TTS preview refuse the
@@ -2220,10 +2232,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// recall; without one (or on any embed failure) the engine degrades to the
 	// keyword Line search and says so on the wire. v1.0's only embeddings
 	// provider is local Ollama (ADR-0011), hence the fixed spend label.
-	searchEngine := search.New(store, log)
-	if embedProvider != nil {
-		searchEngine.SetEmbedder(embedProvider, observe.ProviderOllama, embedModel)
-	}
+	searchEngine := newCampaignSearch(store, log, embedProvider, embedModel)
 	sessionSrv.SetSearch(searchEngine)
 	sessionPath, sessionHandler := stack.Handler(sessionSrv.Handler)
 
@@ -2238,6 +2247,15 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	chatEngine := newPlanningChatEngine(store, cipher, searchEngine, recapEngine, offSession, metrics, log, keyEnt, llmDefault)
 	chatSrv := rpc.NewChatServer(store, log)
 	chatSrv.SetEngine(chatEngine)
+	// Planning Call (ADR-0074): the start checks the voice channel against the
+	// linked Guild like StartSession does, and the Manager runs the call. A
+	// control that runs none (the claim-plane IntentControl, or a web-only
+	// Manager without a runner) leaves the ChatService reporting calls
+	// unavailable.
+	chatSrv.SetVoiceChannels(deploymentSharer)
+	if calls, ok := mgr.(rpc.PlanningCallControl); ok {
+		chatSrv.SetPlanningCalls(calls)
+	}
 	chatPath, chatHandler := stack.Handler(chatSrv.Handler)
 
 	// Session Highlight clip serve (#308/#309): GET /api/v1/highlights/{id}/clip, a
