@@ -72,6 +72,12 @@ type VoiceOptions struct {
 	// one-sentence introduction at the start of the answer instead of
 	// forbidding one. nil is treated as greeted.
 	Greeted func() bool
+	// OpenToAll says the call this exchange belongs to hears everyone in the
+	// channel, not only the Game Master. The engine then marks the thread as
+	// holding other people's speech before it stores the user turn (ADR-0074,
+	// section 6). It says nothing about the Scene tools: those are withheld
+	// per exchange through [WithoutScenes].
+	OpenToAll bool
 }
 
 // VoiceExchange runs one exchange of a Planning Call (ADR-0074) in thread
