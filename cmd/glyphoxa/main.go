@@ -502,7 +502,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// NOT hang off this boot-time value ([workerAccessPolicy]).
 	admission := auth.AdmissionAllowlist
 	if res, aerr := resolveAdmissionMode(ctx, store, os.Getenv); aerr != nil {
-		log.Warn("voice worker: resolve admission mode; defaulting to allowlist gates", "err", aerr)
+		log.Warn("voice worker: resolve admission mode; defaulting to allowlist gates for the Voice Sessions and Planning Calls hosted here", "err", aerr)
 	} else {
 		admission = res.Effective
 	}
@@ -563,10 +563,15 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 
 	// NPC memory recall (#122): resolved once over the shared embeddings provider.
 	// An unavailable provider leaves recall off (loud-but-non-fatal), exactly as in
-	// the web/all boot.
-	if provider, _, err := embedworker.ResolveProvider(ctx, store); err != nil {
+	// the web/all boot. The provider and its model are kept for the Planning
+	// Call's campaign search below; without them that search degrades to the
+	// keyword Line search.
+	var embedProvider embeddings.Provider
+	var embedModel string
+	if provider, model, err := embedworker.ResolveProvider(ctx, store); err != nil {
 		log.Error("voice worker: embeddings provider unavailable; NPC memory recall disabled", "err", err)
 	} else {
+		embedProvider, embedModel = provider, model
 		recaller := recall.New(provider, store, sessions, eventBus, metrics, log, recall.Config{
 			Budget: envDuration(os.Getenv, "GLYPHOXA_RECALL_BUDGET", 0),
 		})
@@ -574,6 +579,21 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 		context.AfterFunc(ctx, recaller.Close)
 		// The Agents' recall and the Stand-ins' (ADR-0066), from the one recaller.
 		withMemoryRecall(&deps, recaller)
+	}
+
+	// Planning Call (ADR-0074): in a split deployment the call is hosted here.
+	// The Manager gets the runner all Mode gives it, built by the same
+	// constructors over the same collaborators, and the claim loop below is
+	// told to claim the offers the web tier writes. Both hang off
+	// GLYPHOXA_PLANNING_CALL_PLANE: with it off this instance is given no
+	// runner and claims no offer (it still sweeps the planning rows), and an
+	// offer waits for another one.
+	planningPlane := planningCallPlaneEnabled(os.Getenv)
+	logPlanningCallPlane(log, os.Getenv)
+	if planningPlane {
+		planEngine := newPlanningChatEngine(store, cipher, newCampaignSearch(store, log, embedProvider, embedModel),
+			recapEngine, vd.offSession, metrics, log, keyEnt, cfg.LLMDefault)
+		deps.PlanningRun = newPlanningRunner(store, pool, cipher, planEngine, log)
 	}
 
 	runner := func(rctx context.Context, c wirenpc.Config) error {
@@ -628,9 +648,10 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// close the standing clients. The Manager finishes its rows BEFORE the owner
 	// claim is released so no survivor starts dispatching for this instance's guilds
 	// mid-teardown.
-	claimCfg := voiceClaimLoopConfig(os.Getenv)
-	warnClaimCadence(claimCfg, log)
-	loop := session.NewClaimLoop(store, mgr, instanceID, log, claimCfg)
+	// The loop sweeps the planning rows (stale offers, settled calls) on every
+	// instance; it claims offers only over a Manager with a Planning Call
+	// runner, which the plane switch decided above.
+	loop := newVoiceWorkerClaimLoop(store, mgr, instanceID, metrics, planningPlane, os.Getenv, log)
 	drainVoiceWorker(
 		func() { loop.Run(ctx) },
 		mgr.Shutdown,
@@ -1365,8 +1386,10 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	}
 
 	// Planning Call (ADR-0074): the Manager starts this runner for a call, in
-	// `all` Mode only: a web-only replica drives no voice loop, and leaving
-	// PlanningRun nil is what makes the ChatService report calls unavailable.
+	// `all` Mode only: a web-only replica drives no voice loop, so its own
+	// Manager is given no runner and runs no call. (In a split deployment the
+	// call is hosted by a Voice Instance, which builds the same runner in
+	// runVoiceWorker; the web tier drives it through webSessionControl below.)
 	// Its engine is built by the function the ChatService's is, over the same
 	// collaborators, so a spoken exchange cannot drift from a typed one.
 	if withVoice {
@@ -1409,12 +1432,13 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// and the muted-set and spend-meter reads answer empty (GetSession shows no
 	// muted Agent and a zero spend). The choice pivots on withVoice: an all-mode
 	// process owns the loop; a web-only one delegates to the plane.
-	var sessionCtl sessionControl = mgr
-	if !withVoice {
-		ic := session.NewIntentControl(store, log, voiceIntentControlConfig(os.Getenv))
-		ic.SetScenes(store) // names a relayed Scene switch's result (ADR-0072)
-		sessionCtl = ic
-	}
+	//
+	// A Planning Call (ADR-0074) goes the same two ways: the Manager runs it in
+	// all Mode, and a split web tier offers it on the claim plane for a Voice
+	// Instance to host, reads its status from the row that instance beats, and
+	// stops it through that row. GLYPHOXA_PLANNING_CALL_PLANE=off on the web tier
+	// refuses new calls only.
+	sessionCtl := webSessionControl(mgr, withVoice, store, log, os.Getenv, metrics)
 
 	// Background job runner (#286, ADR-0049): one DB-backed generic runner over the
 	// `job` table, safe across web/all replicas by construction (the claim is a
@@ -2251,9 +2275,10 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	chatSrv := rpc.NewChatServer(store, log)
 	chatSrv.SetEngine(chatEngine)
 	// Planning Call (ADR-0074): the start checks the voice channel against the
-	// linked Guild like StartSession does, and the Manager runs the call. A
-	// control that runs none (the claim-plane IntentControl, or a web-only
-	// Manager without a runner) leaves the ChatService reporting calls
+	// linked Guild like StartSession does, and the control runs the call: the
+	// Manager in all Mode, the claim-plane pair (splitControl) on the web tier
+	// of a split deployment. A control without the Planning Call methods (the
+	// claim-plane IntentControl alone) leaves the ChatService reporting calls
 	// unavailable.
 	chatSrv.SetVoiceChannels(deploymentSharer)
 	if calls, ok := mgr.(rpc.PlanningCallControl); ok {

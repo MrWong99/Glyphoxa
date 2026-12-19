@@ -211,6 +211,13 @@ type PrometheusRecorder struct {
 	// (an upload in flight, an open SSE stream). kind is a closed enum; the
 	// user is never a label (ADR-0032).
 	concurrencyRefused *prometheus.CounterVec // kind
+
+	// Planning Call on the claim plane (ADR-0074, ADR-0057): what became of
+	// the call offers this process settled (a Voice Instance the ones it
+	// handled, either side the ones nobody claimed). Process-level; outcome
+	// is a closed enum, and the tenant, campaign and thread are never labels
+	// (ADR-0032).
+	planningCallIntents *prometheus.CounterVec // outcome
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -604,6 +611,21 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "Requests refused because a memory-bound Gate was full, by kind: upload (uploads in flight) or sse (open event streams per actor) (ADR-0069).",
 	}, []string{"kind"})
 	reg.MustRegister(r.concurrencyRefused)
+
+	// Planning Call claim plane (ADR-0074): recorded by the process that
+	// settled the offer. That is the Voice Instance that handled it for every
+	// outcome but expired, which either side counts: the web tier when its
+	// start budget ran out and it withdrew the offer itself (the usual case),
+	// and for an offer a web process left behind whichever sweep settles it,
+	// a Voice Instance's or the one the Tenant's next start runs on the web
+	// tier. Each expired offer is counted once, so the sum over all
+	// processes is the number of starts nobody claimed.
+	r.planningCallIntents = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "planning_call_intents_total",
+		Help:      "Planning Call offers by outcome, counted by the process that settled the offer. A Voice Instance counts the offers it handled: started, refused (start refused), aborted (start given up before it was reported), stopped, ended (the call ended by itself), failed, superseded (the row was reaped or removed), fenced (no heartbeat landed, the host stopped the call). expired (offers nobody claimed in time) is counted once per offer by the side that settled it, mostly the web tier that gave the start up, else the sweep that found it (a Voice Instance's, or the web tier's at the Tenant's next start): sum it over all processes (ADR-0074).",
+	}, []string{"outcome"})
+	reg.MustRegister(r.planningCallIntents)
 	return r
 }
 
@@ -997,4 +1019,23 @@ func (r *PrometheusRecorder) ConcurrencyRefused(kind string) {
 		kind = "other"
 	}
 	r.concurrencyRefused.WithLabelValues(kind).Inc()
+}
+
+// --- ADR-0074 Planning Call claim plane (session.PlanningClaimMetrics) ---
+
+// planningCallIntentOutcomes is the closed outcome label set; anything else is
+// clamped to "other" (ADR-0032).
+var planningCallIntentOutcomes = map[string]bool{
+	"started": true, "refused": true, "aborted": true, "stopped": true, "ended": true,
+	"failed": true, "superseded": true, "fenced": true, "expired": true,
+}
+
+// PlanningCallIntent counts one Planning Call offer this process settled, by
+// what became of it: a Voice Instance for the offers it handled, and either
+// side for an offer nobody claimed ("expired").
+func (r *PrometheusRecorder) PlanningCallIntent(outcome string) {
+	if !planningCallIntentOutcomes[outcome] {
+		outcome = "other"
+	}
+	r.planningCallIntents.WithLabelValues(outcome).Inc()
 }

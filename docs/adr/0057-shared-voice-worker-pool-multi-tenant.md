@@ -217,3 +217,87 @@ the activation notice is posted by whichever process handles the activation
 through that Tenant's standing Discord client: a process with no Discord
 clients has no notifier, so activation there fails closed with
 `standin_notice_failed`.
+
+**Amendment (2026-12-19, #800, ADR-0074): intent kinds, the `offered` status,
+and how a new kind enters the plane.** A Voice Instance now hosts Planning
+Calls beside Voice Sessions, and a call crosses the claim plane as a row of
+`voice_session_intents` (migration 00071). ADR-0074 flagged this ADR for "an
+intent kind that an older Voice Instance refuses instead of misreading"; this
+amendment is that follow-up. ADR-0074 section 11 holds the call's own
+lifecycle; what changes for the plane is recorded here.
+
+- **A row has a `kind`**: `session` (the default, and every row written before
+  the column) or `planning`. Text, not an enum, as `status` is. The Tenant's
+  one voice presence stays what decision (b) made it, the partial unique index
+  over `pending`, `claimed` and `live`, and the index is not changed. A
+  planning row shares the table for the sake of that index: two kinds of
+  presence exclude each other across processes because they meet in one
+  index, with no binary having to look.
+- **A new status, `offered`.** A planning row is written `offered` and moves
+  `offered` → `claimed` → `done`, `failed` or `dead`, never backwards. `offered`
+  is in no predicate of any released binary and not in the presence index, so
+  an offer holds nothing and is invisible to an older fleet. `claimed` means
+  for a planning row what it means for a session row: one Voice Instance
+  holds it, beats it, and it is the Tenant's presence. Only planning rows may
+  be `offered` (CHECK `voice_session_intents_offered_is_planning`), and a
+  Tenant has one offer at a time
+  (`voice_session_intents_one_offer_per_tenant`).
+- **A planning row can be neither `pending` nor `live`, nor bound to a
+  `voice_sessions` row** (CHECK `voice_session_intents_planning_shape`, a
+  whitelist of its five statuses). Those are the statuses and the binding by
+  which a Voice Session is claimed and run. Every release since the table was
+  added claims by `status = 'pending'` and nothing else, so no Voice Instance
+  of any release can take a planning row and run it as a Voice Session.
+- **The claim is by kind, and an unknown kind is refused.** From this release
+  on the Voice Session claim takes rows of kind `session` only, and so does
+  the release-back of decision (b). The planning claim is a statement of its
+  own, for `offered` rows of kind `planning`. A row of any other kind that
+  reaches the claim loop is finished `failed` (`unknown_intent_kind`) and is
+  never started. A later kind therefore has two guards against a binary of
+  this release, where the planning kind had the CHECK alone against the
+  releases before it.
+- **Decision (e) holds for a call.** No takeover: a claimed call whose
+  heartbeat is older than the expiry is marked `dead` by the same reapers, old
+  or new, and the GM starts again. A call adds one rule a Voice Session does
+  not have. Its host beats every second, whatever the heartbeat interval is
+  set to, and ends the call itself after two thirds of the expiry without a
+  beat that landed, so it has left the channel before a reaper may give the
+  presence to someone else. A Voice Session's heartbeat and its behaviour in a
+  database outage are unchanged.
+- **Reads of the plane are of two sorts.** Those that ask who holds a Tenant's
+  presence, or act on whoever does (the read for a Tenant, the stop flag, the
+  heartbeat, the finish, both reapers, the orphan reconcile, the mixed-mode
+  boot guard), see a claimed call as they see a claimed Voice Session Intent.
+  That is intended: an older binary issues the same statements, and reaping
+  or stopping a call through them is correct. Those that start or hand back a
+  Voice Session are for kind `session` alone. The web tier's own reading of
+  that row as a Voice Session (its status, its stop, its live controls, the
+  Campaign it is bound to) admits kind `session` only, or the empty kind of a
+  row from before the column: a row of any other kind is no session to it,
+  the planning kind and any later one. The control queue of the #503
+  amendment is never written against a call, because a relay requires a
+  `live` row.
+- **The Campaign guard counts a call from its offer.** A Campaign with a
+  claimed call, or with an offer younger than 20 seconds, is live for archive
+  and delete. A Voice Session start is refused while the Tenant has such an
+  offer, so the one who asked first is served first; where two statements
+  race, or an older web tier writes the session intent, the index decides and
+  the session wins.
+
+**The rule for the next kind.** A released binary cannot be taught to refuse a
+row. A new kind must therefore enter the plane under a status that no released
+binary claims, and must be kept by a constraint from ever taking a status one
+does. Whatever a new kind needs, it does not get by reusing `pending`. The
+statements of the released binaries are frozen in
+`internal/storage/voiceintent_legacy_compat_test.go` and run against the new
+rows; a new kind extends that test before it ships.
+
+**Rolling back.** Migration 00071 is additive: an older binary's insert names
+its three columns and takes kind `session` and status `pending` from the
+defaults, its reads list their columns, and no statement it issues can violate
+either CHECK. Roll binaries back before the schema. The Down deletes every
+planning row under a table lock, so that none is left to be read as a Voice
+Session Intent, and must not be run while a process of this release is up:
+most statements of this release name the columns the Down drops, so for such
+a process the start, claim, stop and finish of a Voice Session fail as much as
+a Planning Call's.

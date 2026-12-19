@@ -1374,3 +1374,65 @@ func TestClaimLoop_SigtermDuringFailedSelfExitCarriesFailure(t *testing.T) {
 	}
 	loop.DrainForTest()
 }
+
+// TestClaimLoop_UnknownKindIsNeverStartedAsASession: the session claim hands
+// out Voice Session Intents only, and the loop does not rely on that. A
+// claimed row of any other kind is refused before the Manager is asked: it is
+// finished failed and no Voice Session, with its Transcript, is started for
+// it. A row of kind "session", and one from before the kind existed, start.
+func TestClaimLoop_UnknownKindIsNeverStartedAsASession(t *testing.T) {
+	for _, kind := range []storage.VoiceIntentKind{storage.VoiceIntentKindPlanning, "broadcast"} {
+		t.Run("refuses "+string(kind), func(t *testing.T) {
+			mstore := newFakeStore()
+			mgr := newManager(t, mstore, newBlockingRunner().run, true)
+			istore := newFakeIntentStore()
+			loop := newClaimLoop(t, istore, mgr)
+			tenantID := uuid.New()
+			intent := istore.add(tenantID, uuid.New())
+			istore.mu.Lock()
+			intent.Kind = kind
+			istore.mu.Unlock()
+
+			loop.TickForTest(context.Background())
+			loop.DrainForTest()
+
+			got := istore.get(intent.ID)
+			if got.Status != storage.VoiceIntentFailed || !strings.HasPrefix(got.LastError, "code=unknown_intent_kind: ") {
+				t.Errorf("intent = {%q, %q}, want failed with code unknown_intent_kind", got.Status, got.LastError)
+			}
+			if !strings.Contains(got.LastError, string(kind)) {
+				t.Errorf("last_error %q does not name the kind %q", got.LastError, kind)
+			}
+			if created, _ := mstore.counts(); created != 0 {
+				t.Errorf("voice_sessions rows created = %d, want 0", created)
+			}
+			mstore.mu.Lock()
+			depReads := mstore.depReads
+			mstore.mu.Unlock()
+			if depReads != 0 || mgr.AnyActive() {
+				t.Errorf("the Manager was asked to start a session (deployment reads %d, active %v)", depReads, mgr.AnyActive())
+			}
+		})
+	}
+	for _, kind := range []storage.VoiceIntentKind{"", storage.VoiceIntentKindSession} {
+		t.Run("starts kind "+string(kind), func(t *testing.T) {
+			mstore := newFakeStore()
+			runner := newBlockingRunner()
+			mgr := newManager(t, mstore, runner.run, true)
+			istore := newFakeIntentStore()
+			loop := newClaimLoop(t, istore, mgr)
+			intent := istore.add(uuid.New(), uuid.New())
+			istore.mu.Lock()
+			intent.Kind = kind
+			istore.mu.Unlock()
+
+			loop.TickForTest(context.Background())
+			<-runner.started
+			if got := istore.get(intent.ID).Status; got != storage.VoiceIntentLive {
+				t.Errorf("intent status = %q, want live", got)
+			}
+			mgr.Shutdown()
+			loop.DrainForTest()
+		})
+	}
+}

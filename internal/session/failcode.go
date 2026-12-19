@@ -34,6 +34,12 @@ var startFailCodes = []struct {
 	{"platform_budget_exhausted", ErrPlatformBudgetExhausted},
 	{"allowance_exhausted", ErrAllowanceExhausted},
 	{"manager_closed", ErrManagerClosed},
+	// The two a Planning Call on the claim plane adds (ADR-0074): the worker
+	// already hosts the Tenant's call, and no worker took the start in time.
+	// Appended last: a binary that does not know them reads the row's
+	// last_error as an uncoded message.
+	{"planning_call_active", ErrPlanningCallActive},
+	{"worker_pending", ErrIntentPending},
 }
 
 // EncodeStartFailure renders a Manager.Start refusal for intent.last_error:

@@ -534,6 +534,52 @@ voice:
   # and unaffected.
   replicas: 1
 
+  # How many voice presences ONE Voice Instance hosts at once
+  # (GLYPHOXA_MAX_VOICE_SESSIONS on the voice pod, ADR-0057's per-process K).
+  # A Voice Session takes one slot and so does a Planning Call (ADR-0074): at
+  # the default 1 a worker that hosts a call claims nothing else until the call
+  # is over, which for a call nobody ends is the Idle Close window. A worker
+  # claims waiting Voice Sessions before waiting calls, but a running call is
+  # never cut short for a session. The pool's capacity is replicas times this
+  # value.
+  #
+  # The default 1 renders no env var. Above 1 one process holds several Discord
+  # voice connections at once, which is soak-gated for DAVE and central-token
+  # deployments (#493): until that soak has passed for your deployment, add
+  # capacity with `replicas` instead. This is the voice pod's cap;
+  # `web.maxVoiceSessions` is the same cap of a web pod under `web.mode: all`.
+  maxVoiceSessions: 1
+
+  # Planning Calls on a split deployment (ADR-0074, ADR-0057): the web pod
+  # offers a call start on the claim plane and a claim-plane worker hosts the
+  # call. `false` sets GLYPHOXA_PLANNING_CALL_PLANE=off on both pods, which
+  # stops NEW calls: the web pod refuses a start and the workers claim none.
+  # A worker with it off still expires stale offers and deletes the settled
+  # Planning Call rows after 24 hours, like every claim-plane worker.
+  #
+  # CHANGING THIS VALUE RESTARTS THE WORKERS. It has no web-only form: the
+  # variable is part of the voice pod template too, so the voice Deployment
+  # rolls and each worker's drain ends the Planning Calls AND the Voice
+  # Sessions it hosts. To stop new calls without touching the workers, leave
+  # this at true and add GLYPHOXA_PLANNING_CALL_PLANE=off to web.extraEnv
+  # only: the web pod alone rolls, a call that is running stays visible and
+  # can be ended from the Planning view, and the guards on its thread and
+  # Campaign keep working.
+  #
+  # Only the value `off` switches the plane off. The web pod and each worker
+  # log the state they booted with (`planning call plane`, state=on|off) and
+  # warn about any other value that was set, which leaves the plane on.
+  #
+  # The chart also switches it off by itself where no claim-plane worker can
+  # exist to host a call: under `web.mode: web` with `voice.enabled: false`, or
+  # with `voice.guild` set (that voice pod is the standalone node, which claims
+  # nothing). The Planning view then hides the call button instead of offering
+  # a start that could only time out.
+  #
+  # It has no meaning under `web.mode: all`: there the web pod runs the call
+  # in-process and does not read the switch.
+  planningCalls: true
+
   # Termination grace period (#492, ADR-0006/0057): SIGTERM stops the worker
   # claiming, drains its live Voice Sessions cleanly (each intent Finished 'done'),
   # releases its presence-owner claim, and closes its clients. Sized generously so
@@ -649,6 +695,17 @@ voice:
   # writable emptyDir at /tmp (the rootfs is read-only), so do not add a second
   # mount there.
   #
+  # KEEP THE CLAIM-PLANE CADENCE THE SAME ON BOTH PODS. The chart renders
+  # neither GLYPHOXA_VOICE_HEARTBEAT_EXPIRY nor GLYPHOXA_VOICE_CLAIM_POLL, so
+  # both pods run the binary's defaults (30s, 2s). If you set either through
+  # extraEnv, set the same value in voice.extraEnv and web.extraEnv. The web
+  # pod judges a worker by the expiry: a smaller value there shows a healthy
+  # Planning Call as ended during a database hiccup and lets a start or stop
+  # reap a worker that is alive. A Planning Call offer can be claimed for
+  # 15s; a worker whose claim poll is above 5s gets fewer than three looks at
+  # it and warns at boot. The web pod's own wait for a Planning Call start or
+  # stop reads the row every 500ms, whatever GLYPHOXA_VOICE_CLAIM_POLL says.
+  #
   # Streaming STT is ON by default (ADR-0042, amendment 2026-11-22). To put every
   # utterance back on batch STT — e.g. while debugging the realtime provider — set
   # the off-switch on the pod that runs voice (here in a split deployment; under
@@ -686,7 +743,9 @@ web:
   # through the Postgres claim plane (ADR-0057, #491): Start writes a
   # voice_session_intents row that a `voice` pod (voice.enabled, run as the
   # claim-plane worker) claims and drives; the mute/say/replay live controls
-  # are not available from a `web` pod in that split. Must be `web` or `all`;
+  # are not available from a `web` pod in that split. A Planning Call
+  # (ADR-0074) takes the same road: the web pod offers it and a claim-plane
+  # worker hosts it, see voice.planningCalls. Must be `web` or `all`;
   # any other value fails the render.
   mode: web
 

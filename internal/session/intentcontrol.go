@@ -147,7 +147,9 @@ func (c *IntentControl) StopBudget() time.Duration { return c.cfg.StopBudget }
 // joins the picked channel; empty falls back to the Default Voice Channel. A
 // duplicate live-per-tenant intent (storage.ErrIntentActive) surfaces as
 // ErrSessionActive so the RPC maps it to CodeAlreadyExists exactly like the
-// in-process Manager's per-Tenant guard.
+// in-process Manager's per-Tenant guard. When what holds the Tenant's voice
+// presence is a Planning Call (ADR-0074), or a call start is in flight, the
+// refusal is ErrPlanningCallActive, as the Manager's is.
 func (c *IntentControl) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voiceChannelID string) (storage.VoiceSession, error) {
 	intent, err := c.store.CreateVoiceSessionIntent(ctx, tenantID, campaignID, voiceChannelID)
 	if errors.Is(err, storage.ErrIntentActive) {
@@ -155,12 +157,23 @@ func (c *IntentControl) Start(ctx context.Context, tenantID, campaignID uuid.UUI
 		// worker's claimed/live row that no tick will ever sweep. Reap it if its
 		// heartbeat is stale, then retry the create ONCE. A still-live row (fresh
 		// beat) or an in-flight pending Start is left alone → ErrSessionActive.
-		if reaped, rerr := c.reapBlockingIfExpired(ctx, tenantID); rerr == nil && reaped {
+		// The reap is the same for a Planning Call's row: it holds the presence
+		// the same way.
+		blocking, reaped, rerr := c.reapBlockingIfExpired(ctx, tenantID)
+		if rerr == nil && reaped {
 			intent, err = c.store.CreateVoiceSessionIntent(ctx, tenantID, campaignID, voiceChannelID)
 		}
 		if errors.Is(err, storage.ErrIntentActive) {
+			if !reaped && blocking.Kind == storage.VoiceIntentKindPlanning {
+				return storage.VoiceSession{}, ErrPlanningCallActive
+			}
 			return storage.VoiceSession{}, ErrSessionActive
 		}
+	}
+	if errors.Is(err, storage.ErrPlanningOfferActive) {
+		// A Planning Call start of this Tenant is waiting for a worker. It holds
+		// no presence yet, but it came first.
+		return storage.VoiceSession{}, ErrPlanningCallActive
 	}
 	if err != nil {
 		return storage.VoiceSession{}, fmt.Errorf("session: create voice session intent: %w", err)
@@ -247,21 +260,24 @@ func (c *IntentControl) cancelAbandonedIntent(intentID uuid.UUID) {
 // claimed/live row whose heartbeat is stale (its worker died) — the single-row
 // zero-worker escape (review item 4). A pending or fresh row is left untouched
 // (false). It is best-effort: any error is returned so Start falls back to the
-// plain ErrSessionActive.
-func (c *IntentControl) reapBlockingIfExpired(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+// plain ErrSessionActive. The blocking row is returned beside the verdict (the
+// zero row when there was none to read), so Start can name what refuses it. It
+// is read whatever its kind: a Planning Call's row blocks, and is reaped, like
+// a session's.
+func (c *IntentControl) reapBlockingIfExpired(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSessionIntent, bool, error) {
 	blocking, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
 	if errors.Is(err, storage.ErrNotFound) {
-		return false, nil // it already cleared — the retry will succeed
+		return storage.VoiceSessionIntent{}, false, nil // it already cleared — the retry will succeed
 	}
 	if err != nil {
-		return false, err
+		return storage.VoiceSessionIntent{}, false, err
 	}
 	if blocking.Status != storage.VoiceIntentClaimed && blocking.Status != storage.VoiceIntentLive {
-		return false, nil // pending: an in-flight Start owns it, not a dead worker
+		return blocking, false, nil // pending: an in-flight Start owns it, not a dead worker
 	}
 	reaped, err := c.store.ReapVoiceSessionIntentIfExpired(ctx, blocking.ID, c.cfg.Expiry)
 	if err != nil || !reaped {
-		return reaped, err
+		return blocking, reaped, err
 	}
 	// The reap just made the intent terminal: close the 'running' voice_sessions
 	// row it bound NOW (#483, mirroring the claim loop's after-reap reconcile) —
@@ -271,7 +287,28 @@ func (c *IntentControl) reapBlockingIfExpired(ctx context.Context, tenantID uuid
 	if _, rerr := c.store.ReconcileWorkerOrphanedVoiceSessions(ctx); rerr != nil {
 		c.log.Warn("intent control: reconcile orphaned sessions after reap", "err", rerr)
 	}
-	return true, nil
+	return blocking, true, nil
+}
+
+// liveSessionIntent returns the Tenant's non-terminal Voice Session intent
+// (pending, claimed or live), or storage.ErrNotFound when it has none. The row
+// holding the Tenant's voice presence may be a Planning Call's (ADR-0074):
+// that is not a Voice Session, so it reads as none here, and no stop, control
+// or status of the Voice Session ever acts on a call. A call is stopped
+// through the Planning Call control.
+//
+// Only the session kind is admitted (an empty kind is a row from before the
+// column, a session's). A kind this binary does not know is one a later
+// release added while this one still runs, and is left alone like a call.
+func (c *IntentControl) liveSessionIntent(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSessionIntent, error) {
+	live, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	if err != nil {
+		return storage.VoiceSessionIntent{}, err
+	}
+	if live.Kind != "" && live.Kind != storage.VoiceIntentKindSession {
+		return storage.VoiceSessionIntent{}, storage.ErrNotFound
+	}
+	return live, nil
 }
 
 // Stop flags the Tenant's live intent for the owning worker to wind down and
@@ -279,7 +316,7 @@ func (c *IntentControl) reapBlockingIfExpired(ctx context.Context, tenantID uuid
 // elapses, returning the closed voice_sessions row when one is bound. No live
 // intent for the Tenant is ErrNoActiveSession.
 func (c *IntentControl) Stop(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSession, error) {
-	live, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	live, err := c.liveSessionIntent(ctx, tenantID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return storage.VoiceSession{}, ErrNoActiveSession
 	}
@@ -341,7 +378,7 @@ func (c *IntentControl) Stop(ctx context.Context, tenantID uuid.UUID) (storage.V
 // view — so the web's Campaign Scope guard (#692) never refuses a scoped Stop
 // of a queued start. ok is false when the Tenant has none.
 func (c *IntentControl) BoundCampaign(ctx context.Context, tenantID uuid.UUID) (uuid.UUID, bool, error) {
-	live, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	live, err := c.liveSessionIntent(ctx, tenantID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return uuid.Nil, false, nil
 	}
@@ -356,7 +393,7 @@ func (c *IntentControl) BoundCampaign(ctx context.Context, tenantID uuid.UUID) (
 // A pending/claimed intent (not yet live) reports no active session — the screen
 // shows idle until the worker joins. No intent at all is likewise not-active.
 func (c *IntentControl) Active(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSession, bool, error) {
-	live, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	live, err := c.liveSessionIntent(ctx, tenantID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return storage.VoiceSession{}, false, nil
 	}
@@ -468,7 +505,7 @@ func (c *IntentControl) SetScene(ctx context.Context, tenantID uuid.UUID, sceneI
 		return st, nil
 	}
 	id, perr := uuid.Parse(sceneID)
-	live, lerr := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	live, lerr := c.liveSessionIntent(ctx, tenantID)
 	if perr != nil || lerr != nil {
 		return st, nil
 	}
@@ -527,7 +564,7 @@ func (c *IntentControl) SetScene(ctx context.Context, tenantID uuid.UUID, sceneI
 // (ADR-0012); a worker already mid-execute may still apply the control, which
 // the honest "not confirmed" wording covers.
 func (c *IntentControl) relayControl(ctx context.Context, tenantID uuid.UUID, ctrl storage.VoiceSessionControl) ([]string, error) {
-	intent, err := c.store.GetLiveVoiceSessionIntentForTenant(ctx, tenantID)
+	intent, err := c.liveSessionIntent(ctx, tenantID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil, ErrNoActiveSession
 	}
@@ -599,7 +636,7 @@ func (c *IntentControl) cancelPendingControl(id uuid.UUID) {
 // IsCampaignLive claim-plane read, and errors degrade to false (the
 // members read is a soft feature).
 func (c *IntentControl) ActiveVoiceChannelID(tenantID uuid.UUID) (string, bool) {
-	live, err := c.store.GetLiveVoiceSessionIntentForTenant(context.Background(), tenantID)
+	live, err := c.liveSessionIntent(context.Background(), tenantID)
 	if err != nil {
 		if !errors.Is(err, storage.ErrNotFound) {
 			c.log.Warn("intent control: active voice channel read", "tenant", tenantID, "err", err)

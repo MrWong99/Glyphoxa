@@ -1,11 +1,14 @@
 package rpc_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -685,4 +688,258 @@ func TestPlanningCall_LockedThreadStaysInvisibleToAGuest(t *testing.T) {
 	if engine.calls != 0 {
 		t.Errorf("the engine was reached %d times", engine.calls)
 	}
+}
+
+// ctxPlanningCalls is a control whose status read takes the request's context
+// and can fail: the claim-plane control of a split deployment, where the
+// status is a database read. The Manager of all Mode has no such read.
+type ctxPlanningCalls struct {
+	*fakePlanningCalls
+	statusErr error
+	ctxReads  int
+	// gotRequestCtx is whether the last read's context carried the request's
+	// marker value, i.e. was the request's own.
+	gotRequestCtx bool
+}
+
+type planningCtxMarker struct{}
+
+func (f *ctxPlanningCalls) PlanningCallStatusContext(ctx context.Context, tenantID uuid.UUID) (session.PlanningCall, bool, error) {
+	f.mu.Lock()
+	f.ctxReads++
+	f.gotRequestCtx = ctx.Value(planningCtxMarker{}) != nil
+	err := f.statusErr
+	f.mu.Unlock()
+	if err != nil {
+		return session.PlanningCall{}, false, err
+	}
+	call, ok := f.fakePlanningCalls.PlanningCallStatus(tenantID)
+	return call, ok, nil
+}
+
+// PlanningCallStatus must not be what a handler reads when the ctx-aware read
+// exists: it cannot report a failed read.
+func (f *ctxPlanningCalls) PlanningCallStatus(uuid.UUID) (session.PlanningCall, bool) {
+	panic("the handler read the status without the request's context")
+}
+
+func newCtxPlanningRig(t *testing.T) (*planningRig, *ctxPlanningCalls) {
+	t.Helper()
+	r := newPlanningRig(t)
+	calls := &ctxPlanningCalls{fakePlanningCalls: r.calls}
+	r.srv.SetPlanningCalls(calls)
+	return r, calls
+}
+
+// A control with a ctx-aware status read is read through it, under the
+// request's context.
+func TestGetPlanningCall_ReadsThroughTheCtxAwareStatus(t *testing.T) {
+	t.Parallel()
+	r, calls := newCtxPlanningRig(t)
+	if _, err := r.start(r.gm, r.startReq()); err != nil {
+		t.Fatalf("StartPlanningCall: %v", err)
+	}
+	got, err := r.get(context.WithValue(r.gm, planningCtxMarker{}, true))
+	if err != nil {
+		t.Fatalf("GetPlanningCall: %v", err)
+	}
+	if got.GetCall().GetId() != r.calls.call.ID.String() || !got.GetAvailable() {
+		t.Errorf("got call %v available %v, want the started call and available", got.GetCall(), got.GetAvailable())
+	}
+	if calls.ctxReads != 1 || !calls.gotRequestCtx {
+		t.Errorf("ctx-aware reads = %d, under the request's context = %v; want 1 and true", calls.ctxReads, calls.gotRequestCtx)
+	}
+}
+
+// A status read that fails is CodeUnavailable, never "no call": the Planning
+// view keeps its bar on an error, and would drop it on an empty answer.
+func TestGetPlanningCall_FailedStatusReadIsUnavailable(t *testing.T) {
+	t.Parallel()
+	r, calls := newCtxPlanningRig(t)
+	calls.statusErr = errors.New("connection reset by peer at 10.0.0.7")
+	_, err := r.get(r.gm)
+	if connect.CodeOf(err) != connect.CodeUnavailable {
+		t.Fatalf("GetPlanningCall err = %v, want Unavailable", err)
+	}
+	if strings.Contains(err.Error(), "10.0.0.7") {
+		t.Errorf("the client's error carries the store's message: %v", err)
+	}
+}
+
+// The guard on the call's thread fails closed: while the status cannot be
+// read, no typed exchange and no delete goes through, on any thread, because
+// any of them may be the one a running call writes to.
+func TestPlanningCall_ThreadGuardFailsClosed(t *testing.T) {
+	t.Parallel()
+	r, calls := newCtxPlanningRig(t)
+	engine := &markEngine{}
+	client := r.exchangeClient(t, engine, func(context.Context) context.Context { return r.gm })
+	calls.statusErr = errors.New("connection reset")
+
+	// The reason marks it as no provider failure: the Planning panel then
+	// asks for another try, and does not send the GM to the provider settings.
+	wantRefusal(t, "a typed exchange while the status is unreadable", exchangeOn(t, client, r.campaign.ID, r.thread.ID),
+		connect.CodeUnavailable, "unclassified")
+	if engine.calls != 0 {
+		t.Errorf("the engine was reached %d times", engine.calls)
+	}
+	_, err := r.srv.DeletePlanningThread(r.gm, connect.NewRequest(&managementv1.DeletePlanningThreadRequest{
+		CampaignId: r.campaign.ID.String(), ThreadId: r.thread.ID.String(),
+	}))
+	wantRefusal(t, "a delete while the status is unreadable", err, connect.CodeUnavailable, "unclassified")
+	if _, kept := r.store.threads[r.thread.ID]; !kept {
+		t.Error("the thread was deleted while the status was unreadable")
+	}
+
+	// Readable again: the guard is the one it was.
+	calls.mu.Lock()
+	calls.statusErr = nil
+	calls.mu.Unlock()
+	if _, err := r.start(r.gm, r.startReq()); err != nil {
+		t.Fatalf("StartPlanningCall: %v", err)
+	}
+	wantRefusal(t, "a typed exchange into the call's thread", exchangeOn(t, client, r.campaign.ID, r.thread.ID),
+		connect.CodeFailedPrecondition, "planning_call_live")
+}
+
+// available says whether the bar is shown at all. With new calls switched off
+// it stays true for as long as a call runs, so that call can still be ended;
+// an ended call does not keep it.
+func TestGetPlanningCall_AvailableWhileACallRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		call  *session.PlanningCall
+		want  bool
+		state managementv1.PlanningCallState
+	}{
+		{"starts off, no call", nil, false, managementv1.PlanningCallState_PLANNING_CALL_STATE_UNSPECIFIED},
+		{"starts off, a call is connecting", &session.PlanningCall{State: session.PlanningStateConnecting}, true, managementv1.PlanningCallState_PLANNING_CALL_STATE_CONNECTING},
+		{"starts off, a call is live", &session.PlanningCall{State: session.PlanningStateLive}, true, managementv1.PlanningCallState_PLANNING_CALL_STATE_LIVE},
+		{"starts off, the call has ended", &session.PlanningCall{State: session.PlanningStateEnded, EndReason: "stopped"}, false, managementv1.PlanningCallState_PLANNING_CALL_STATE_ENDED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlanningRig(t)
+			r.calls.unavailable = true
+			if tc.call != nil {
+				tc.call.ID, tc.call.StartedAt = uuid.New(), callStartedAt
+				r.calls.call, r.calls.has = *tc.call, true
+			}
+			got, err := r.get(r.gm)
+			if err != nil {
+				t.Fatalf("GetPlanningCall: %v", err)
+			}
+			if got.GetAvailable() != tc.want || got.GetCall().GetState() != tc.state {
+				t.Errorf("available = %v, call state %v; want %v, %v", got.GetAvailable(), got.GetCall().GetState(), tc.want, tc.state)
+			}
+		})
+	}
+
+	// A start stays refused while starts are off, whatever available says.
+	r := newPlanningRig(t)
+	r.calls.unavailable = true
+	r.calls.call, r.calls.has = session.PlanningCall{ID: uuid.New(), State: session.PlanningStateLive}, true
+	_, err := r.start(r.gm, r.startReq())
+	wantRefusal(t, "a start with starts off", err, connect.CodeFailedPrecondition, "voice_unavailable")
+	if r.calls.startCount() != 0 {
+		t.Error("the refused start reached the control")
+	}
+}
+
+// A stop the hosting worker has not confirmed in time is retryable, with the
+// reason StopSession gives for the same state; so are the refusals of a start
+// that only the claim plane produces.
+func TestPlanningCall_ClaimPlaneRefusals(t *testing.T) {
+	t.Parallel()
+	r := newPlanningRig(t)
+	r.calls.stopErr = session.ErrStopPending
+	_, err := r.stop(r.gm)
+	wantRefusal(t, "stop", err, connect.CodeUnavailable, "stop_pending")
+
+	for _, tc := range []struct {
+		err    error
+		code   connect.Code
+		reason string
+	}{
+		{session.ErrIntentPending, connect.CodeUnavailable, "worker_pending"},
+		{session.ErrIntentCancelled, connect.CodeAborted, "start_cancelled"},
+	} {
+		r := newPlanningRig(t)
+		r.calls.startErr = tc.err
+		_, err := r.start(r.gm, r.startReq())
+		wantRefusal(t, "start", err, tc.code, tc.reason)
+	}
+}
+
+// A client that went away while a start or a stop waited (on a split
+// deployment, up to the start or stop budget) is no fault of the server:
+// CodeCanceled and an Info line, as for a stopped PlanningExchange. That needs
+// the request's own context to have ended: a deadline from anywhere else is a
+// failure like any other, and a refusal keeps its own code.
+func TestPlanningCall_ClientGoneIsCanceled(t *testing.T) {
+	t.Parallel()
+	cancelled := func(parent context.Context) context.Context {
+		ctx, cancel := context.WithCancel(parent)
+		cancel()
+		return ctx
+	}
+	pastDeadline := func(parent context.Context) context.Context {
+		ctx, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
+		t.Cleanup(cancel)
+		return ctx
+	}
+	alive := func(parent context.Context) context.Context { return parent }
+	for _, tc := range []struct {
+		name     string
+		ctx      func(context.Context) context.Context
+		err      error
+		code     connect.Code
+		reason   string
+		logLevel string
+	}{
+		{"the client cancelled", cancelled, context.Canceled, connect.CodeCanceled, "", "INFO"},
+		{"the client cancelled, a store read reports it", cancelled, fmt.Errorf("session: poll: %w", context.Canceled), connect.CodeCanceled, "", "INFO"},
+		{"the client's deadline passed", pastDeadline, context.DeadlineExceeded, connect.CodeCanceled, "", "INFO"},
+		{"a deadline that is not the client's", alive, fmt.Errorf("session: poll: %w", context.DeadlineExceeded), connect.CodeInternal, "", "ERROR"},
+	} {
+		for _, op := range []string{"start", "stop"} {
+			t.Run(op+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				r, logs := newLoggedPlanningRig(t)
+				r.calls.startErr, r.calls.stopErr = tc.err, tc.err
+				var err error
+				if op == "start" {
+					_, err = r.start(tc.ctx(r.gm), r.startReq())
+				} else {
+					_, err = r.stop(tc.ctx(r.gm))
+				}
+				wantRefusal(t, op, err, tc.code, tc.reason)
+				if got := logs.String(); strings.Count(got, "level=") != 1 || !strings.Contains(got, "level="+tc.logLevel) {
+					t.Errorf("%s logged %q, want one line at %s", op, got, tc.logLevel)
+				}
+			})
+		}
+	}
+
+	t.Run("a refusal keeps its code after the client left", func(t *testing.T) {
+		t.Parallel()
+		r, _ := newLoggedPlanningRig(t)
+		r.calls.startErr, r.calls.stopErr = session.ErrIntentPending, session.ErrStopPending
+		_, err := r.start(cancelled(r.gm), r.startReq())
+		wantRefusal(t, "start", err, connect.CodeUnavailable, "worker_pending")
+		_, err = r.stop(cancelled(r.gm))
+		wantRefusal(t, "stop", err, connect.CodeUnavailable, "stop_pending")
+	})
+}
+
+// newLoggedPlanningRig is newPlanningRig with the server's log kept.
+func newLoggedPlanningRig(t *testing.T) (*planningRig, *bytes.Buffer) {
+	t.Helper()
+	r := newPlanningRig(t)
+	logs := &bytes.Buffer{}
+	r.srv = rpc.NewChatServer(r.store, slog.New(slog.NewTextHandler(logs, nil)))
+	r.srv.SetPlanningCalls(r.calls)
+	r.srv.SetVoiceChannels(&fakeChannelLister{channels: []discordshare.Channel{{ID: linkedChannel, Name: "Table"}}})
+	return r, logs
 }

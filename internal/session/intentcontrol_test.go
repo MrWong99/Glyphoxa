@@ -591,3 +591,150 @@ func TestIntentControl_StopReapsDeadWorker(t *testing.T) {
 		t.Fatalf("Stop returned row %+v, want the closed voice_sessions row (orphan reconciled)", vs)
 	}
 }
+
+// addPlanningCall puts a Planning Call's claim-plane row into the store for
+// tenantID: claimed, beaten just now, its call reported started. It holds the
+// Tenant's voice presence like a session intent does.
+func (f *fakeControlStore) addPlanningCall(tenantID, campaignID uuid.UUID) uuid.UUID {
+	f.intents_mu().Lock()
+	defer f.intents_mu().Unlock()
+	now := time.Now()
+	call := &storage.VoiceSessionIntent{
+		ID: uuid.New(), TenantID: tenantID, CampaignID: campaignID, VoiceChannelID: "200000000000000001",
+		Status: storage.VoiceIntentClaimed, InstanceID: "voice-1",
+		CreatedAt: now, ClaimedAt: &now, HeartbeatAt: &now,
+		Kind: storage.VoiceIntentKindPlanning, ThreadID: uuid.NullUUID{UUID: uuid.New(), Valid: true},
+		CallState: "live", CallActivity: "idle",
+	}
+	f.intents[call.ID] = call
+	return call.ID
+}
+
+// A Planning Call holds the Tenant's voice presence on the same rows a Voice
+// Session does (ADR-0074), but it is not one: every read and control of the
+// Voice Session answers as with no session, so StopSession and /glyphoxa end
+// never end a call, and a session start is refused with the call's own reason.
+func TestIntentControl_APlanningCallIsNotAVoiceSession(t *testing.T) {
+	store := newFakeControlStore()
+	ctl := newIntentControl(t, store)
+	ctx := context.Background()
+	tenantID, campaignID := uuid.New(), uuid.New()
+	callID := store.addPlanningCall(tenantID, campaignID)
+
+	if _, err := ctl.Stop(ctx, tenantID); !errors.Is(err, session.ErrNoActiveSession) {
+		t.Errorf("Stop = %v, want ErrNoActiveSession", err)
+	}
+	if _, ok, err := ctl.BoundCampaign(ctx, tenantID); ok || err != nil {
+		t.Errorf("BoundCampaign = ok %v, err %v; want no bound session", ok, err)
+	}
+	if _, active, err := ctl.Active(ctx, tenantID); active || err != nil {
+		t.Errorf("Active = %v, err %v; want no active session", active, err)
+	}
+	if _, err := ctl.SetAllMute(ctx, tenantID, true); !errors.Is(err, session.ErrNoActiveSession) {
+		t.Errorf("SetAllMute = %v, want ErrNoActiveSession", err)
+	}
+	if err := ctl.SayAs(ctx, tenantID, uuid.NewString(), "hello"); !errors.Is(err, session.ErrNoActiveSession) {
+		t.Errorf("SayAs = %v, want ErrNoActiveSession", err)
+	}
+	if _, err := ctl.SetScene(ctx, tenantID, uuid.NewString()); !errors.Is(err, session.ErrNoActiveSession) {
+		t.Errorf("SetScene = %v, want ErrNoActiveSession", err)
+	}
+	if ch, ok := ctl.ActiveVoiceChannelID(tenantID); ok {
+		t.Errorf("ActiveVoiceChannelID = %q, want none", ch)
+	}
+	if _, err := ctl.Start(ctx, tenantID, campaignID, ""); !errors.Is(err, session.ErrPlanningCallActive) {
+		t.Errorf("Start = %v, want ErrPlanningCallActive", err)
+	}
+
+	call := store.get(callID)
+	if call.Status != storage.VoiceIntentClaimed || call.StopRequested {
+		t.Errorf("the call's row is %q stop_requested=%v, want it untouched", call.Status, call.StopRequested)
+	}
+	if n := len(store.controls); n != 0 {
+		t.Errorf("%d control rows were written against a planning call", n)
+	}
+}
+
+// The web tier reads a row as a Voice Session only when its kind says so (or
+// says nothing, as a row written before the column did). A kind this binary
+// does not know is one a later release added while this one still runs: it is
+// no Voice Session, and no stop or control of the Voice Session touches it.
+func TestIntentControl_OnlyTheSessionKindIsAVoiceSession(t *testing.T) {
+	for _, tc := range []struct {
+		kind        storage.VoiceIntentKind
+		wantSession bool
+	}{
+		{"", true},
+		{storage.VoiceIntentKindSession, true},
+		{storage.VoiceIntentKindPlanning, false},
+		{"rehearsal", false},
+	} {
+		t.Run("kind "+string(tc.kind), func(t *testing.T) {
+			store := newFakeControlStore()
+			ctl := newIntentControl(t, store)
+			ctx := context.Background()
+			tenantID, campaignID := uuid.New(), uuid.New()
+			id := store.addPlanningCall(tenantID, campaignID)
+			store.intents_mu().Lock()
+			store.intents[id].Kind = tc.kind
+			store.intents_mu().Unlock()
+
+			bound, ok, err := ctl.BoundCampaign(ctx, tenantID)
+			if err != nil || ok != tc.wantSession || (ok && bound != campaignID) {
+				t.Fatalf("BoundCampaign = %s, ok %v, err %v; want ok %v", bound, ok, err, tc.wantSession)
+			}
+			if tc.wantSession {
+				return
+			}
+			if _, err := ctl.Stop(ctx, tenantID); !errors.Is(err, session.ErrNoActiveSession) {
+				t.Errorf("Stop = %v, want ErrNoActiveSession", err)
+			}
+			if _, err := ctl.SetAllMute(ctx, tenantID, true); !errors.Is(err, session.ErrNoActiveSession) {
+				t.Errorf("SetAllMute = %v, want ErrNoActiveSession", err)
+			}
+			if row := store.get(id); row.Status != storage.VoiceIntentClaimed || row.StopRequested {
+				t.Errorf("the row is %q stop_requested=%v, want it untouched", row.Status, row.StopRequested)
+			}
+			if n := len(store.controls); n != 0 {
+				t.Errorf("%d control rows were written against a row that is no Voice Session", n)
+			}
+		})
+	}
+}
+
+// A session start still reaps a dead worker's row when that row is a Planning
+// Call's, and then goes ahead.
+func TestIntentControl_StartReapsAStalePlanningCall(t *testing.T) {
+	store := newFakeControlStore()
+	ctl := session.NewIntentControl(store, slog.New(slog.DiscardHandler),
+		session.IntentControlConfig{Poll: time.Millisecond, StartBudget: 20 * time.Millisecond, StopBudget: time.Second, Expiry: time.Millisecond})
+	tenantID, campaignID := uuid.New(), uuid.New()
+	callID := store.addPlanningCall(tenantID, campaignID)
+	store.markStaleHeartbeat(callID)
+
+	_, err := ctl.Start(context.Background(), tenantID, campaignID, "")
+	if !errors.Is(err, session.ErrIntentPending) {
+		t.Fatalf("Start err = %v, want ErrIntentPending (reaped, then queued with no worker)", err)
+	}
+	if got := store.get(callID).Status; got != storage.VoiceIntentDead {
+		t.Fatalf("the stale call's row is %q, want dead", got)
+	}
+}
+
+// offerInFlightStore refuses a session intent the way the store does while a
+// Planning Call start of the Tenant is in flight.
+type offerInFlightStore struct{ *fakeControlStore }
+
+func (offerInFlightStore) CreateVoiceSessionIntent(context.Context, uuid.UUID, uuid.UUID, string) (storage.VoiceSessionIntent, error) {
+	return storage.VoiceSessionIntent{}, storage.ErrPlanningOfferActive
+}
+
+// A Planning Call start that is still an unclaimed offer holds no presence
+// yet, and refuses a session start all the same: first come, first served.
+func TestIntentControl_StartDuringAPlanningCallStart(t *testing.T) {
+	ctl := newIntentControl(t, offerInFlightStore{newFakeControlStore()})
+	_, err := ctl.Start(context.Background(), uuid.New(), uuid.New(), "")
+	if !errors.Is(err, session.ErrPlanningCallActive) {
+		t.Fatalf("Start err = %v, want ErrPlanningCallActive", err)
+	}
+}

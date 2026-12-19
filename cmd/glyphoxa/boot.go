@@ -961,6 +961,68 @@ func warnClaimCadence(cfg session.ClaimLoopConfig, log *slog.Logger) {
 	}
 }
 
+// planningCallPlaneEnv switches Planning Calls on the claim plane (ADR-0074,
+// ADR-0057) off for the process that reads it. "off" is the only value that
+// does; unset and everything else leave them on.
+const planningCallPlaneEnv = "GLYPHOXA_PLANNING_CALL_PLANE"
+
+// planningCallPlaneEnabled reports whether this process of a split deployment
+// takes part in new Planning Calls. Off means "no new calls", not "no calls":
+// a web tier still reports, guards and stops a call that is running, and
+// refuses only a start; a Voice Instance claims no offer and is given no
+// runner. All Mode does not read it.
+func planningCallPlaneEnabled(getenv func(string) string) bool {
+	return !strings.EqualFold(strings.TrimSpace(getenv(planningCallPlaneEnv)), "off")
+}
+
+// logPlanningCallPlane logs, once at boot, what planningCallPlaneEnabled
+// decided for this process of a split deployment: the switch is set per
+// process, and an operator who flips it reads here that it took. A value that
+// is set and is not "off" leaves the plane on (the rule above) and is warned
+// about: "false" or "0" was most likely meant to switch the plane off.
+func logPlanningCallPlane(log *slog.Logger, getenv func(string) string) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if !planningCallPlaneEnabled(getenv) {
+		log.Info("planning call plane", "state", "off")
+		return
+	}
+	log.Info("planning call plane", "state", "on")
+	if value := strings.TrimSpace(getenv(planningCallPlaneEnv)); value != "" {
+		log.Warn(planningCallPlaneEnv+` is set to something other than "off", the only value that switches the plane off: it stays on`,
+			"value", value)
+	}
+}
+
+// planningIntentControlConfig reads the web tier's Planning Call control
+// config. The expiry is the Voice Instances' GLYPHOXA_VOICE_HEARTBEAT_EXPIRY,
+// so this side calls a call's host lost on the horizon a reaper uses. The
+// poll and the budgets stay the control's own defaults on purpose: a call's
+// row is beaten every second whatever the session cadence is set to, and the
+// start budget is the lifetime of an offer. metrics counts the offers this
+// side gives up unclaimed (nil counts nothing).
+func planningIntentControlConfig(getenv func(string) string, metrics session.PlanningClaimMetrics) session.PlanningIntentControlConfig {
+	return session.PlanningIntentControlConfig{
+		AcceptStarts: planningCallPlaneEnabled(getenv),
+		Expiry:       envDuration(getenv, "GLYPHOXA_VOICE_HEARTBEAT_EXPIRY", defaultVoiceHeartbeatExpiry),
+		Metrics:      metrics,
+	}
+}
+
+// warnPlanningClaimCadence checks that a Voice Instance looks for Planning
+// Call offers often enough: an offer can be claimed for
+// storage.PlanningCallOfferClaimWindow only, and the web tier gives the start
+// up soon after. Below three polls inside that window a start can run out
+// with a free instance standing by. It warns and never clamps, like
+// warnClaimCadence. Called only with the plane on.
+func warnPlanningClaimCadence(cfg session.ClaimLoopConfig, log *slog.Logger) {
+	if cfg.Poll*3 > storage.PlanningCallOfferClaimWindow {
+		log.Warn("GLYPHOXA_VOICE_CLAIM_POLL is long for Planning Calls: an offer may expire unclaimed (worker_pending)",
+			"poll", cfg.Poll, "claim_window", time.Duration(storage.PlanningCallOfferClaimWindow))
+	}
+}
+
 // newVoiceInstanceID mints this Voice Instance's identity for the claim plane
 // (#491): hostname + "-" + the first 8 hex of a fresh uuid, minted once per boot.
 // It fences the worker's claim/heartbeat/finish writes and is the natural handle

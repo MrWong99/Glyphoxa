@@ -323,6 +323,83 @@ Optional, for accessibility:
       this in jsdom; no screen reader has confirmed it yet (ADR-0074, known
       residuals), so note the result in the release notes.
 
+### Live checklist: Planning Call on a split deployment (human)
+
+Production runs `all` Mode, so nothing there exercises a Planning Call that
+crosses the claim plane ([ADR-0074](../adr/0074-planning-call.md),
+[fleet notes](2026-07-20-voice-fleet-rollout.md)). Run this on a local k3d
+deployment after every change to the planning side of the claim loop, the
+planning intent queries, `PlanningIntentControl` or migration 00071. You need:
+the chart installed with `web.mode=web`, `voice.replicas=2`, no `voice.guild`
+and a real Bot token; the probe bot and the test voice channel (above); calls
+started with "Let everyone in the channel talk to the Butler" on, because the
+probe is not a GM; `kubectl` and `psql` against the deployment's database. For
+step (g) you also need the previous release's image, and for step (j) yourself
+as the Tenant's operator in the channel.
+
+Read the call's row with:
+
+```sql
+SELECT id, status, instance_id, call_state, call_activity, stop_requested,
+       last_error, now() - heartbeat_at AS beat_age
+  FROM voice_session_intents WHERE kind = 'planning' ORDER BY created_at DESC LIMIT 3;
+```
+
+- [ ] **(a) A call runs.** The Planning view offers "Talk to the Butler". Start
+      a call: the bar goes from joining to waiting to in a call, the greeting is
+      heard, a spoken clip is answered and both lines appear in the
+      conversation, and the bar shows the thinking and answering labels. The
+      row is `claimed` with `call_state = 'live'` and a `beat_age` under two
+      seconds.
+- [ ] **(b) Stop.** "End call" ends it within about 3 s. The row is `done`
+      with `last_error = 'stopped'`. `voice_sessions`, `transcript_line` and
+      `transcript_chunk` have gained no row since (a).
+- [ ] **(c) One presence.** During a call, "Start session" on the Session
+      screen and `/glyphoxa start` both answer `planning_call_active`. During a
+      Voice Session, a call start answers `session_active`.
+- [ ] **(d) Guards.** During a call, typing into the call's conversation and
+      deleting it both answer `planning_call_live`, and archiving the Campaign
+      is refused.
+- [ ] **(e) Worker killed.** `kubectl delete pod --grace-period=0 --force` on
+      the pod named in `instance_id`. About 30 s later the bar shows the call
+      as ended because the worker stopped responding; within about 35 s the row
+      is `dead`; a new start then works and is hosted by the other pod.
+- [ ] **(f) No worker.** Scale voice to 0 and start a call: it fails after
+      20 s with `worker_pending`, and no row of the Tenant is `claimed`,
+      `pending` or `live`. The offer's row is `failed` and its `last_error`
+      starts with `code=worker_pending`, and the web pod's
+      `glyphoxa_planning_call_intents_total{outcome="expired"}` has gone up by
+      one. Scale back.
+- [ ] **(g) Older worker.** With voice at one replica on the previous
+      release's image, a start ends in `worker_pending`, that pod's log shows
+      no claim and the Bot joins nothing. With one old and one new pod, the new
+      one hosts the call.
+- [ ] **(h) Rollout.** `kubectl rollout restart` of the voice Deployment
+      during a call ends it; the row is `done` / `stopped`.
+- [ ] **(i) Rollback.** `helm rollback` of the release during a call: the call
+      ends on the drain, a Voice Session start works afterwards, and no
+      planning row is left `claimed`.
+- [ ] **(j) GM only.** One call with the box off and yourself as the GM,
+      started with an explicit channel pick: you are heard, the probe is not.
+- [ ] **(k) Switch, web pod only.** During a call, add
+      `GLYPHOXA_PLANNING_CALL_PLANE=off` to `web.extraEnv` and `helm upgrade`.
+      Only the web Deployment rolls: `kubectl get pods` shows the voice pods
+      with their old age and no restart. The new web pod's log has `planning
+      call plane` with `state=off`. The bar stays, the row keeps its `beat_age`
+      under two seconds, and "End call" works. Once the call has ended, "Talk
+      to the Butler" is gone from the Planning view, and a `StartPlanningCall`
+      sent by hand answers `voice_unavailable`. Remove the variable again
+      afterwards.
+- [ ] **(k2) Switch, chart value.** During a call, `helm upgrade --set
+      voice.planningCalls=false`. This rolls the voice Deployment as well: the
+      call ends on the drain and its row is `done` / `stopped`, like (h). Both
+      the web pod and the new voice pods log `planning call plane` with
+      `state=off`, and "Talk to the Butler" is gone. Set the value back to
+      `true` afterwards and check that both logs read `state=on`.
+- [ ] **(l) Row deleted.** During a call, `DELETE FROM voice_session_intents
+      WHERE id = '<the call's row>';` in psql: the Bot leaves the channel
+      within about 2 s.
+
 What runs on every PR instead: the probe's reply detection and recording
 timeline (untagged tests, synthetic frames) and, in the `audio` job, a real
 clip through encode → decode.

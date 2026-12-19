@@ -884,13 +884,17 @@ Work through the *Pre-flip checklist* below before step 3.
    worker: `resolveAdmissionMode`, then `entitlementForMode`,
    `newOffSessionMetering`, `newPlanQuota`), and the flip does not roll it
    (the admission value lives in the Secret, and only the web Deployment
-   carries the Secret's checksum). Until it restarts, every Voice Session runs
-   on the `allowlist` gates: the keys follow the Platform Keys switch, which
-   is **on** for a signup's Tenant (`tenant.platform_keys` defaults to
-   `true`, `internal/storage/migrations/00062_instance_access.sql`), and
-   neither the allowance gate nor the Platform Spend Ceiling applies, so any
-   signup spends your Platform Keys unbounded. Once the web pod is Ready and
-   has logged the flip, pick a moment with no live Voice Session and run:
+   carries the Secret's checksum). Until it restarts, every Voice Session and
+   every Planning Call a voice pod hosts runs on the `allowlist` gates: the
+   keys follow the Platform Keys switch, which is **on** for a signup's Tenant
+   (`tenant.platform_keys` defaults to `true`,
+   `internal/storage/migrations/00062_instance_access.sql`), and neither the
+   allowance gate nor the Platform Spend Ceiling applies, so any signup spends
+   your Platform Keys unbounded. For a Planning Call that is the Planning
+   Voice Model answering on your key, while the same Tenant's typed planning
+   chat on the web pod is already gated. The restart ends what the workers
+   host, so once the web pod is Ready and has logged the flip, pick a moment
+   with no live Voice Session and no running Planning Call and run:
 
    ```sh
    kubectl -n glyphoxa rollout restart deploy/glyphoxa-voice
@@ -1024,6 +1028,29 @@ Beside them:
   The `slash` class of `glyphoxa_rate_limited_total` follows the same rule:
   slash commands are limited in the process that runs the voice loop, so with
   `web.mode: web` read it on the voice pods.
+- `glyphoxa_planning_call_intents_total{outcome}`, on a split deployment
+  only (`web.mode: all` runs Planning Calls in-process and never counts
+  here): what became of the Planning Call starts that crossed the claim
+  plane. `expired` is an offer nobody claimed, which the Game Master saw as a
+  start that failed after 20 s with `worker_pending` ("try again"). It is
+  counted by whichever pod settled the offer: normally the **web pod**, which
+  withdraws the offer when the start's 20 s run out; an offer a web pod left
+  behind is counted by the sweep that settles it, a voice pod's or the web
+  pod's at that Tenant's next start. So read `expired` on the web pod and the
+  voice pods and add them up. Rising, it means starts time out because no
+  worker is free to host a call: the default is one voice presence per
+  worker, and a call nobody ends holds its worker until Idle Close, so add
+  `voice.replicas`. Every other outcome is on the voice pods: `fenced` means
+  a worker lost the database for 20 s and ended its call; `superseded` that a
+  call's row was reaped or deleted under a living worker.
+  The outcomes, the workers' `claim loop: planning call …` log lines and the
+  rollback order are in
+  [the fleet rollout notes](../devs/2026-07-20-voice-fleet-rollout.md#planning-calls-in-the-fleet-800-adr-0074).
+  So is the switch: `voice.planningCalls: false` rolls the voice Deployment
+  and ends the calls and Voice Sessions those workers host, while
+  `GLYPHOXA_PLANNING_CALL_PLANE=off` in `web.extraEnv` alone stops new calls
+  and restarts no worker. Each pod logs `planning call plane` with
+  `state=on` or `state=off` at boot.
 
 ### Pre-flip checklist
 
