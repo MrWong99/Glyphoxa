@@ -456,6 +456,9 @@ type Manager struct {
 	// planningRun runs the voice loop of a Planning Call (ADR-0074); nil = this
 	// Manager starts none. The calls themselves live in planning.go.
 	planningRun PlanningRunner
+	// planningGM is the Game Master predicate of a Planning Call; nil refuses
+	// every call that is not open to all. See [Deps.PlanningSpeakerForTenant].
+	planningGM func(tenantID uuid.UUID, discordUserID string) bool
 	// planning holds the running Planning Calls, keyed by tenantID like active: a
 	// Tenant has one voice presence, so it is in at most one of the two maps, and
 	// both count toward maxSessions. Guarded by mu.
@@ -614,6 +617,16 @@ type Deps struct {
 	// without Planning Calls: StartPlanningCall refuses with ErrVoiceUnavailable
 	// and PlanningAvailable reports false.
 	PlanningRun PlanningRunner
+	// PlanningSpeakerForTenant is the Game Master predicate of a Planning Call
+	// (ADR-0074), wired to auth.GMIdentity.IsOperatorOfTenant: the Tenant's own
+	// operator and nobody else. It is deliberately not GMSpeakerForTenant, which
+	// also admits the Platform Admins in every Tenant: a call writes what it
+	// hears into the Tenant's planning notes and lets the speaker drive the
+	// Butler's full tool belt. Only Planning Calls read it; a Voice Session's
+	// Butler gate stays GMSpeakerForTenant. nil refuses every call that is not
+	// open to all with ErrVoiceUnavailable (there is no wider gate to fall back
+	// to), and withholds the Scene tools from every exchange of an open one.
+	PlanningSpeakerForTenant func(tenantID uuid.UUID, discordUserID string) bool
 }
 
 // NewManager wraps the store, loop runner, base config and collaborator deps in
@@ -665,6 +678,7 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 		active:                 map[uuid.UUID]*activeSession{},
 		reservations:           map[uuid.UUID]struct{}{},
 		planningRun:            deps.PlanningRun,
+		planningGM:             deps.PlanningSpeakerForTenant,
 		planning:               map[uuid.UUID]*planningCall{},
 		lastPlanning:           map[uuid.UUID]PlanningCall{},
 	}

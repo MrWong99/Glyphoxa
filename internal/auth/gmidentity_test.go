@@ -270,3 +270,102 @@ func TestGMIdentityEmpty(t *testing.T) {
 		t.Error("an allowlisted snowflake must clear Empty")
 	}
 }
+
+// TestIsOperatorOfTenant: the bound-only verdict a Planning Call is heard by
+// (ADR-0074). Only the Tenant's own operator passes; the Platform Admin
+// allowlist plays no part, so an admin is heard in the Tenant they operate and
+// in no other.
+func TestIsOperatorOfTenant(t *testing.T) {
+	tenantA := uuid.MustParse("aaaaaaaa-0000-0000-0000-000000000000")
+	tenantB := uuid.MustParse("bbbbbbbb-0000-0000-0000-000000000000")
+
+	// allowedGM is a Platform Admin who also operates tenant B.
+	bindings := &fakeBindings{bindings: []storage.TenantOperatorBinding{
+		{TenantID: tenantA, DiscordUserID: boundGM},
+		{TenantID: tenantB, DiscordUserID: allowedGM},
+	}}
+	g := NewGMIdentity(bindings, ParseOperatorAllowlist(allowedGM), nil)
+	if err := g.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	if !g.IsOperatorOfTenant(tenantA, boundGM) {
+		t.Error("tenant A's operator is not its operator")
+	}
+	if g.IsOperatorOfTenant(tenantB, boundGM) {
+		t.Error("tenant A's operator passes in tenant B")
+	}
+	if g.IsOperatorOfTenant(tenantA, allowedGM) {
+		t.Error("a Platform Admin passes in a Tenant they do not operate")
+	}
+	if !g.IsGMInTenant(tenantA, allowedGM) {
+		t.Error("the same Platform Admin is no longer GM in that Tenant: IsGMInTenant must not have narrowed")
+	}
+	if !g.IsOperatorOfTenant(tenantB, allowedGM) {
+		t.Error("a Platform Admin does not pass in the Tenant they operate")
+	}
+	if g.IsOperatorOfTenant(tenantA, strangerGM) {
+		t.Error("an unbound id passes")
+	}
+	if g.IsOperatorOfTenant(tenantA, "") {
+		t.Error("the empty (unattributed) speaker passes")
+	}
+}
+
+// TestIsOperatorOfTenant_FollowsTheSnapshot: the verdict never blocks. It
+// serves the snapshot it has and, once that is stale, kicks the one background
+// reload IsGMInTenant kicks: an operator who was suspended (their binding is
+// gone from the source) stops passing when the reload lands, and a newly
+// bound one starts to.
+func TestIsOperatorOfTenant_FollowsTheSnapshot(t *testing.T) {
+	bindings := &fakeBindings{ids: []string{boundGM}}
+	g := NewGMIdentity(bindings, ParseOperatorAllowlist(boundGM), nil)
+
+	base := time.Now()
+	now := base
+	var nowMu sync.Mutex
+	g.now = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+
+	// Before any load nobody passes, an allowlisted id included.
+	if g.IsOperatorOfTenant(defaultTenant, boundGM) {
+		t.Error("an id passes before the first snapshot loaded")
+	}
+	g.wg.Wait() // the never-loaded snapshot counts as stale: that call reloaded it
+	if got := bindings.callCount(); got != 1 {
+		t.Fatalf("list calls after the first verdict = %d, want 1 (the kicked reload)", got)
+	}
+	if !g.IsOperatorOfTenant(defaultTenant, boundGM) {
+		t.Error("the operator does not pass after the reload landed")
+	}
+
+	// The operator is suspended and another one bound. Within the TTL the old
+	// snapshot is served and nothing is listed.
+	bindings.set([]string{strangerGM}, nil)
+	if !g.IsOperatorOfTenant(defaultTenant, boundGM) || g.IsOperatorOfTenant(defaultTenant, strangerGM) {
+		t.Error("a fresh snapshot was not served as it is")
+	}
+	if got := bindings.callCount(); got != 1 {
+		t.Fatalf("list calls within the TTL = %d, want 1", got)
+	}
+
+	nowMu.Lock()
+	now = base.Add(gmSnapshotTTL + time.Second)
+	nowMu.Unlock()
+	if !g.IsOperatorOfTenant(defaultTenant, boundGM) {
+		t.Error("the stale snapshot was not served while the reload runs")
+	}
+	g.wg.Wait()
+	if got := bindings.callCount(); got != 2 {
+		t.Errorf("list calls after the stale verdict = %d, want 2", got)
+	}
+	if g.IsOperatorOfTenant(defaultTenant, boundGM) {
+		t.Error("the suspended operator still passes after the reload, although allowlisted")
+	}
+	if !g.IsOperatorOfTenant(defaultTenant, strangerGM) {
+		t.Error("the newly bound operator does not pass after the reload")
+	}
+}

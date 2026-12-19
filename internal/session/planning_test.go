@@ -504,10 +504,13 @@ func TestPlanningCall_WhoIsHeard(t *testing.T) {
 	ctx := context.Background()
 	gmOnly := func() session.PlanningOptions { return session.PlanningOptions{ThreadID: uuid.New()} }
 
-	t.Run("GM only asks the Tenant's gate", func(t *testing.T) {
+	t.Run("GM only asks the call's own gate for the Tenant", func(t *testing.T) {
 		calls := newCallRunner()
-		gate := &gmGateSpy{}
-		mgr := planningManager(t, newFakeStore(), calls, session.Deps{GMSpeakerForTenant: gate.isGM})
+		gate, butlerGate := &gmGateSpy{}, &gmGateSpy{}
+		mgr := planningManager(t, newFakeStore(), calls, session.Deps{
+			PlanningSpeakerForTenant: gate.isGM,
+			GMSpeakerForTenant:       butlerGate.isGM,
+		})
 		tenantID := uuid.New()
 		if _, err := mgr.StartPlanningCall(ctx, tenantID, uuid.New(), "", gmOnly()); err != nil {
 			t.Fatalf("StartPlanningCall: %v", err)
@@ -538,20 +541,41 @@ func TestPlanningCall_WhoIsHeard(t *testing.T) {
 				t.Errorf("gate asked about Tenant %s, want the call's Tenant %s", q.tenantID, tenantID)
 			}
 		}
+		// The Butler's gate of a Voice Session admits Platform Admins in every
+		// Tenant. A call never asks it.
+		if asked := butlerGate.questions(); len(asked) != 0 {
+			t.Errorf("the Voice Session Butler gate was asked %d time(s) by a Planning Call, want 0", len(asked))
+		}
 	})
 
-	t.Run("GM only falls back to the base gate", func(t *testing.T) {
+	t.Run("GM only never falls back to a wider gate", func(t *testing.T) {
+		// Both wider gates are wired and would admit the speaker: the Butler's
+		// per-Tenant gate (it includes the Platform Admins) and the base config's
+		// deployment-wide one (any Tenant's operator). Without the call's own
+		// predicate the start is refused instead of widened.
+		store := newFakeStore()
 		calls := newCallRunner()
-		base := wirenpc.Config{Token: "test-token", GMSpeaker: func(id string) bool { return id == planningTestGM }}
-		mgr := planningManagerBase(t, newFakeStore(), calls, base, session.Deps{})
-		if _, err := mgr.StartPlanningCall(ctx, uuid.New(), uuid.New(), "", gmOnly()); err != nil {
-			t.Fatalf("StartPlanningCall: %v", err)
-		}
-		<-calls.started
+		butlerGate := &gmGateSpy{}
+		var baseAsked atomic.Int32
+		base := wirenpc.Config{Token: "test-token", GMSpeaker: func(id string) bool {
+			baseAsked.Add(1)
+			return id == planningTestGM
+		}}
+		mgr := planningManagerBase(t, store, calls, base, session.Deps{GMSpeakerForTenant: butlerGate.isGM})
+		tenantID := uuid.New()
 
-		heard := calls.cfg().GMSpeaker
-		if heard == nil || !heard(planningTestGM) || heard("190000000000000002") {
-			t.Error("the base gate does not decide who is heard when no per-Tenant gate is wired")
+		_, err := mgr.StartPlanningCall(ctx, tenantID, uuid.New(), "", gmOnly())
+		if !errors.Is(err, session.ErrVoiceUnavailable) {
+			t.Fatalf("GM-only StartPlanningCall with only the wider gates = %v, want ErrVoiceUnavailable", err)
+		}
+		if calls.runCount() != 0 {
+			t.Error("the refused start ran the loop")
+		}
+		if n := len(butlerGate.questions()) + int(baseAsked.Load()); n != 0 {
+			t.Errorf("the wider gates were asked %d time(s), want 0", n)
+		}
+		if _, ok := mgr.PlanningCallStatus(tenantID); ok {
+			t.Error("the refused start left a call behind")
 		}
 	})
 

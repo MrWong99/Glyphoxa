@@ -35,6 +35,23 @@ func newCampaignSearch(store *storage.Store, log *slog.Logger, embedProvider emb
 	return eng
 }
 
+// planningSpeakerGate builds the per-Tenant predicate that decides who a
+// Planning Call hears when it is not open to all, and who counts as the Game
+// Master inside an open one (ADR-0074). isOperator is the bound-only verdict
+// (auth.GMIdentity.IsOperatorOfTenant): the Tenant's own operator, without the
+// Platform Admin override the Butler's gate of a Voice Session has. The empty
+// (unattributed) speaker is refused before the verdict is asked. In dev mode
+// every speaker is the synthetic operator, so everyone is admitted, mirroring
+// [gmSpeakerGate].
+func planningSpeakerGate(dev bool, isOperator func(tenantID uuid.UUID, discordUserID string) bool) func(tenantID uuid.UUID, discordUserID string) bool {
+	if dev {
+		return func(uuid.UUID, string) bool { return true }
+	}
+	return func(tenantID uuid.UUID, discordUserID string) bool {
+		return discordUserID != "" && isOperator(tenantID, discordUserID)
+	}
+}
+
 // planningCampaigns is the one store read the runner makes itself.
 type planningCampaigns interface {
 	GetCampaignInTenant(ctx context.Context, tenantID, id uuid.UUID) (storage.Campaign, error)

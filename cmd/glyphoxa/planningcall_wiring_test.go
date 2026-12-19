@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -108,5 +110,63 @@ func TestPlanningRunner_CampaignOutsideTheTenantNeverRuns(t *testing.T) {
 	if campaigns.gotTenant != spec.TenantID || campaigns.gotCampaign != spec.CampaignID {
 		t.Errorf("campaign read for tenant %s campaign %s, want the call's own %s / %s",
 			campaigns.gotTenant, campaigns.gotCampaign, spec.TenantID, spec.CampaignID)
+	}
+}
+
+// planningSpeakerGate is who a Planning Call hears when it is not open to all:
+// the verdict it is given, with the empty (unattributed) speaker refused before
+// the verdict is asked. Dev mode admits everyone, as the Butler's gate does.
+func TestPlanningSpeakerGate(t *testing.T) {
+	tenantA, tenantB := uuid.New(), uuid.New()
+	asked := 0
+	isOperator := func(tenantID uuid.UUID, id string) bool {
+		asked++
+		return tenantID == tenantA && id == "111"
+	}
+
+	gate := planningSpeakerGate(false, isOperator)
+	if !gate(tenantA, "111") {
+		t.Error("the Tenant's operator is not admitted")
+	}
+	if gate(tenantB, "111") || gate(tenantA, "999") {
+		t.Error("somebody the verdict refuses is admitted")
+	}
+	asked = 0
+	permissive := planningSpeakerGate(false, func(uuid.UUID, string) bool { asked++; return true })
+	if permissive(tenantA, "") || asked != 0 {
+		t.Errorf("the empty speaker: admitted or the verdict was asked %d time(s); want refused unasked", asked)
+	}
+
+	dev := planningSpeakerGate(true, isOperator)
+	if !dev(tenantB, "999") || !dev(tenantA, "glyphoxa-dev-operator") {
+		t.Error("dev mode does not admit every speaker")
+	}
+}
+
+// The composition root gives a Planning Call the bound-only verdict
+// (IsOperatorOfTenant: the Tenant's operator, no Platform Admin override) and
+// leaves the Butler's gate of a Voice Session and the slash-command Gate on the
+// per-Tenant GM verdict they had (IsGMInTenant).
+func TestBuildVoiceDeps_PlanningCallsGetTheBoundOnlyVerdict(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+	s := string(src)
+	body := s[strings.Index(s, "func buildVoiceDeps("):]
+	body = body[:strings.Index(body, "\n}\n")]
+	for _, want := range []string{
+		"deps.PlanningSpeakerForTenant = planningSpeakerGate(dev, gmID.IsOperatorOfTenant)",
+		"return discordUserID != \"\" && gmID.IsGMInTenant(tenantID, discordUserID)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("buildVoiceDeps no longer contains %q", want)
+		}
+	}
+	if n := strings.Count(s, "IsOperatorOfTenant"); n != 1 {
+		t.Errorf("main.go mentions IsOperatorOfTenant %d times, want 1: only Planning Calls read the bound-only verdict", n)
+	}
+	if n := strings.Count(s, "presence.NewGate(gmID, "); n != 2 {
+		t.Errorf("main.go builds the slash-command Gate over gmID %d times, want 2 (worker and web boot)", n)
 	}
 }

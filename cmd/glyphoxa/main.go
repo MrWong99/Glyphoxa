@@ -838,6 +838,9 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 			}
 			return discordUserID != "" && gmID.IsGMInTenant(tenantID, discordUserID)
 		}
+		// Planning Call (ADR-0074): who is heard is the Tenant's own operator,
+		// without the Platform Admin override of the gate above.
+		deps.PlanningSpeakerForTenant = planningSpeakerGate(dev, gmID.IsOperatorOfTenant)
 	}
 	return voiceDeps{recapEngine: recapEngine, offSession: offSession, speakerResolver: speakerResolver, relay: relay, deps: deps, idleGuard: idleGuard, standInCampaigns: standInCampaigns}
 }

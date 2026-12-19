@@ -127,12 +127,14 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 	}
 
 	// Who is heard is decided before anything is reserved, and it fails CLOSED:
-	// a call that is not open to all needs a real GM gate. Without one the only
-	// honest answers are "nobody" or "everybody", and a Butler holding the GM's
-	// notes must not fall back to everybody.
-	allow := m.planningSpeakerGate(tenantID, opts.OpenToAll)
+	// a call that is not open to all needs the call's own GM predicate. Without
+	// it the only honest answers are "nobody" or "everybody", and a Butler
+	// holding the GM's notes must not fall back to everybody — nor to one of the
+	// wider gates a Voice Session has.
+	gm := m.planningGMGate(tenantID)
+	allow := planningSpeakerGate(gm, opts.OpenToAll)
 	if allow == nil {
-		m.log.Warn("planning call refused: no Game Master gate is wired and the call is not open to all",
+		m.log.Warn("planning call refused: no Game Master predicate is wired for Planning Calls and the call is not open to all",
 			"tenant", tenantID, "campaign", campaignID)
 		return PlanningCall{}, ErrVoiceUnavailable
 	}
@@ -388,20 +390,30 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 	return snap, nil
 }
 
+// planningGMGate returns the Game Master predicate of a Planning Call pinned to
+// the call's Tenant ([Deps.PlanningSpeakerForTenant]: the Tenant's own
+// operator), or nil when none is wired.
+func (m *Manager) planningGMGate(tenantID uuid.UUID) func(speakerID string) bool {
+	gate := m.planningGM
+	if gate == nil {
+		return nil
+	}
+	return func(speakerID string) bool { return gate(tenantID, speakerID) }
+}
+
 // planningSpeakerGate returns the predicate deciding whose voice a Planning Call
-// processes, or nil when a GM-only call has no gate to ask. Open to all admits
-// every attributed speaker. Otherwise it is the per-Tenant GM verdict
-// ([Deps.GMSpeakerForTenant]) pinned to the call's Tenant, else the base
-// config's deployment-wide gate — the same order Start overlays cfg.GMSpeaker
-// in — and never a fallback that admits everyone.
-func (m *Manager) planningSpeakerGate(tenantID uuid.UUID, openToAll bool) func(speakerID string) bool {
+// processes, or nil when a GM-only call has no predicate to ask. Open to all
+// admits every attributed speaker. Otherwise it is gm, the call's own Game
+// Master predicate, and nothing else: neither the Butler's per-Tenant gate of a
+// Voice Session ([Deps.GMSpeakerForTenant], which admits the Platform Admins in
+// every Tenant) nor the base config's deployment-wide one (any Tenant's
+// operator) is a fallback, because either would hear people the call's notice
+// and the Tenant's privacy text say are not heard.
+func planningSpeakerGate(gm func(speakerID string) bool, openToAll bool) func(speakerID string) bool {
 	if openToAll {
 		return func(speakerID string) bool { return speakerID != "" }
 	}
-	if gate := m.gmSpeakerForTenant; gate != nil {
-		return func(speakerID string) bool { return gate(tenantID, speakerID) }
-	}
-	return m.base.GMSpeaker
+	return gm
 }
 
 // watchPlanningState advances pc's state from the events on its own bus: the
