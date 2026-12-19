@@ -28,9 +28,11 @@ type planningBeat struct{ state, activity string }
 // planningPlane is the claim plane of a worker that hosts Planning Calls: a
 // fakeIntentStore whose rows also answer the five queries of
 // session.PlanningClaimStore, with the fences the real statements have (id,
-// instance, kind, status). It is handed to the loop as both stores, so the
-// drain heartbeat and the finish of the session side act on the same rows.
-// Everything is guarded by the fakeIntentStore's mutex.
+// instance, kind, status) and their refusals: no empty call state is written,
+// and only a row that was reported started is beaten. It is handed to the
+// loop as both stores, so the drain heartbeat and the finish of the session
+// side act on the same rows. Everything is guarded by the fakeIntentStore's
+// mutex.
 type planningPlane struct {
 	*fakeIntentStore
 
@@ -39,9 +41,10 @@ type planningPlane struct {
 	// answer while set.
 	claimErr, markErr, beatErr error
 	// afterClaim runs once a claim has landed and beforeBeat at the start of
-	// each beat, both with no lock held. afterBeat runs when a beat has landed,
-	// before it answers, under the lock.
+	// each beat, both with no lock held. afterMark and afterBeat run when a
+	// mark or a beat has landed, before it answers, under the lock.
 	afterClaim func()
+	afterMark  func(p *planningPlane)
 	beforeBeat func()
 	afterBeat  func(p *planningPlane)
 	// beatHangs parks every beat until its ctx ends: a black-holed connection.
@@ -56,6 +59,11 @@ type planningPlane struct {
 	purgeOlderThan time.Duration
 	beats          []planningBeat
 }
+
+// errEmptyCallState is what the plane's mark and beat answer for an empty
+// state argument. The real statements refuse it too: it would make a started
+// call read as one that never started.
+var errEmptyCallState = errors.New("planning plane: empty call state")
 
 func newPlanningPlane() *planningPlane {
 	return &planningPlane{fakeIntentStore: newFakeIntentStore()}
@@ -134,6 +142,9 @@ func (p *planningPlane) MarkPlanningCallStarted(_ context.Context, id uuid.UUID,
 	if p.markErr != nil {
 		return storage.VoiceSessionIntent{}, p.markErr
 	}
+	if state == "" {
+		return storage.VoiceSessionIntent{}, errEmptyCallState
+	}
 	i, ok := p.intents[id]
 	if !ok || i.InstanceID != instanceID || i.Kind != storage.VoiceIntentKindPlanning ||
 		i.Status != storage.VoiceIntentClaimed || i.StopRequested {
@@ -141,6 +152,9 @@ func (p *planningPlane) MarkPlanningCallStarted(_ context.Context, id uuid.UUID,
 	}
 	now := time.Now()
 	i.CallState, i.CallActivity, i.VoiceChannelID, i.HeartbeatAt = state, "idle", channelID, &now
+	if p.afterMark != nil {
+		p.afterMark(p)
+	}
 	return *i, nil
 }
 
@@ -160,8 +174,12 @@ func (p *planningPlane) BeatPlanningCallIntent(ctx context.Context, id uuid.UUID
 	if p.beatErr != nil {
 		return false, p.beatErr
 	}
+	if state == "" {
+		return false, errEmptyCallState
+	}
 	i, ok := p.intents[id]
-	if !ok || i.InstanceID != instanceID || i.Kind != storage.VoiceIntentKindPlanning || i.Status != storage.VoiceIntentClaimed {
+	if !ok || i.InstanceID != instanceID || i.Kind != storage.VoiceIntentKindPlanning ||
+		i.Status != storage.VoiceIntentClaimed || i.CallState == "" {
 		return false, storage.ErrNotFound
 	}
 	now := time.Now()
@@ -349,38 +367,63 @@ func (r *planningRig) wantNoCall(tenantID uuid.UUID) {
 
 // --- tick ---
 
-// TestClaimLoopPlanning_OffIssuesNoPlanningQuery: a loop that was given no
-// planning store, and one whose Manager has no call runner, never touch the
-// planning side of the plane, whatever is offered there.
-func TestClaimLoopPlanning_OffIssuesNoPlanningQuery(t *testing.T) {
-	t.Run("nil store", func(t *testing.T) {
-		r := newPlanningRig(t, session.Deps{})
-		loop := session.NewClaimLoop(r.plane, r.mgr, "worker-test", slog.New(slog.DiscardHandler),
-			session.ClaimLoopConfig{Poll: time.Millisecond})
-		loop.SetPlanning(nil, nil)
-		offer := r.plane.offer(uuid.New(), uuid.New(), "", true)
-		loop.TickForTest(context.Background())
-		if got := r.plane.queries(); got != 0 {
-			t.Errorf("planning queries = %d, want 0", got)
+// TestClaimLoopPlanning_NoStoreIssuesNoPlanningQuery: a loop that was given no
+// planning store never touches the planning side of the plane, whatever is
+// offered there.
+func TestClaimLoopPlanning_NoStoreIssuesNoPlanningQuery(t *testing.T) {
+	r := newPlanningRig(t, session.Deps{})
+	loop := session.NewClaimLoop(r.plane, r.mgr, "worker-test", slog.New(slog.DiscardHandler),
+		session.ClaimLoopConfig{Poll: time.Millisecond})
+	loop.SetPlanning(nil, nil)
+	offer := r.plane.offer(uuid.New(), uuid.New(), "", true)
+	loop.TickForTest(context.Background())
+	if got := r.plane.queries(); got != 0 {
+		t.Errorf("planning queries = %d, want 0", got)
+	}
+	if got := r.plane.get(offer.ID).Status; got != storage.VoiceIntentOffered {
+		t.Errorf("offer status = %q, want it left offered", got)
+	}
+}
+
+// TestClaimLoopPlanning_NoRunnerSweepsAndClaimsNothing: a worker whose Manager
+// cannot run a call (the plane is switched off for it) still expires the
+// offers nobody claimed and purges settled rows, and counts what it expired.
+// It claims no offer.
+func TestClaimLoopPlanning_NoRunnerSweepsAndClaimsNothing(t *testing.T) {
+	plane, metrics := newPlanningPlane(), &outcomeLog{}
+	mgr := newManager(t, newFakeStore(), newBlockingRunner().run, true)
+	if mgr.PlanningAvailable() {
+		t.Fatal("a Manager without a call runner reports Planning Calls available")
+	}
+	loop := newClaimLoop(t, plane, mgr)
+	loop.SetPlanning(plane, metrics)
+	plane.set(func(p *planningPlane) { p.expireReturns = 1 })
+	offer := plane.offer(uuid.New(), uuid.New(), "", true)
+
+	loop.TickForTest(context.Background())
+	loop.TickForTest(context.Background())
+
+	claims, expires, purges := plane.counts()
+	if expires != 2 || purges != 1 {
+		t.Errorf("after two ticks: expires %d, purges %d, want 2 (every tick) and 1 (the first tick)", expires, purges)
+	}
+	if claims != 0 {
+		t.Errorf("planning claims = %d, want 0: this Manager cannot run a call", claims)
+	}
+	if got := plane.get(offer.ID).Status; got != storage.VoiceIntentOffered {
+		t.Errorf("offer status = %q, want it left offered", got)
+	}
+	plane.set(func(p *planningPlane) {
+		if p.expireTenant.Valid || p.purgeTenant.Valid {
+			t.Errorf("expire tenant %v, purge tenant %v, want both for all Tenants", p.expireTenant, p.purgeTenant)
 		}
-		if got := r.plane.get(offer.ID).Status; got != storage.VoiceIntentOffered {
-			t.Errorf("offer status = %q, want it left offered", got)
+		if p.purgeOlderThan != session.PlanningSettledRetention {
+			t.Errorf("purge horizon = %v, want the retention %v", p.purgeOlderThan, session.PlanningSettledRetention)
 		}
 	})
-	t.Run("no runner", func(t *testing.T) {
-		plane := newPlanningPlane()
-		mgr := newManager(t, newFakeStore(), newBlockingRunner().run, true)
-		loop := newClaimLoop(t, plane, mgr)
-		loop.SetPlanning(plane, nil)
-		offer := plane.offer(uuid.New(), uuid.New(), "", true)
-		loop.TickForTest(context.Background())
-		if got := plane.queries(); got != 0 {
-			t.Errorf("planning queries = %d, want 0: this Manager cannot run a call", got)
-		}
-		if got := plane.get(offer.ID).Status; got != storage.VoiceIntentOffered {
-			t.Errorf("offer status = %q, want it left offered", got)
-		}
-	})
+	if got := metrics.all(); !slices.Equal(got, []string{"expired", "expired"}) {
+		t.Errorf("metric outcomes = %v, want the two expired offers counted", got)
+	}
 }
 
 // TestClaimLoopPlanning_SessionsBeforeCalls: at a cap of one, a pending Voice
@@ -800,7 +843,10 @@ func TestClaimLoopPlanning_ShutdownBetweenClaimAndStart(t *testing.T) {
 // started the call must not stay. The tick hands the stop to a goroutine and
 // returns while the call is still winding down; the row is finished
 // done/stopped when the start was given up or stopped (no row matched), and
-// failed on a database error.
+// failed on a database error. The mark may have landed although its answer
+// was lost, and then the web tier shows the row's reason to the Game Master:
+// it is a fixed one in the shape of every end reason, and the storage error
+// goes to the worker's log only.
 func TestClaimLoopPlanning_MarkStartedFails(t *testing.T) {
 	for name, tc := range map[string]struct {
 		markErr    error
@@ -808,7 +854,7 @@ func TestClaimLoopPlanning_MarkStartedFails(t *testing.T) {
 		wantError  string
 	}{
 		"no row matched": {storage.ErrNotFound, storage.VoiceIntentDone, session.PlanningEndStopped},
-		"database error": {errors.New("connection reset"), storage.VoiceIntentFailed, "mark-started failed: connection reset"},
+		"database error": {errors.New("connection reset by db.internal:5432"), storage.VoiceIntentFailed, "failed: the call could not be reported started"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newPlanningRig(t, session.Deps{})
@@ -849,6 +895,14 @@ func TestClaimLoopPlanning_MarkStartedFails(t *testing.T) {
 				t.Error("the call's row was mirrored although it was never reported started")
 			}
 			r.wantOutcomes("aborted")
+			if name == "database error" {
+				if row.LastError != session.PlanningEndNotReported {
+					t.Errorf("last_error = %q, want the loop's reason %q", row.LastError, session.PlanningEndNotReported)
+				}
+				if logs := strings.Join(r.logs.lines(), "\n"); !strings.Contains(logs, "connection reset by db.internal:5432") {
+					t.Errorf("the storage error is not in the worker log:\n%s", logs)
+				}
+			}
 		})
 	}
 }
@@ -1001,6 +1055,50 @@ func TestClaimLoopPlanning_SelfFence(t *testing.T) {
 	if logs := strings.Join(r.logs.lines(), "\n"); !strings.Contains(logs, "lost contact with the claim plane") {
 		t.Errorf("the self-fence is not in the log:\n%s", logs)
 	}
+}
+
+// TestClaimLoopPlanning_SelfFenceFromTheMark: when no beat ever lands, the
+// fence duration counts from the moment the mark that reported the call
+// started was SENT. That is the last time the database can have stamped the
+// row, however long the mark took to answer.
+func TestClaimLoopPlanning_SelfFenceFromTheMark(t *testing.T) {
+	r := newPlanningRig(t, session.Deps{})
+	var clock atomic.Int64
+	clock.Store(time.Unix(1_700_000_000, 0).UnixNano())
+	r.loop.SetClockForTest(func() time.Time { return time.Unix(0, clock.Load()) })
+	const fence = 20 * time.Second
+	r.loop.SetPlanningFenceForTest(fence)
+	// The mark lands and takes 3 s to answer. Every beat fails from the start.
+	r.plane.set(func(p *planningPlane) {
+		p.beatErr = errors.New("connection refused")
+		p.afterMark = func(*planningPlane) { clock.Add(int64(3 * time.Second)) }
+	})
+	tenantID := uuid.New()
+	offer := r.host(tenantID)
+
+	// 19 s after the mark was sent: inside the fence, the call goes on.
+	clock.Add(int64(16 * time.Second))
+	time.Sleep(30 * time.Millisecond)
+	if call, ok := r.mgr.PlanningCallStatus(tenantID); !ok || call.State == session.PlanningStateEnded {
+		t.Fatalf("call = (%+v, %v) 19s after the mark was sent, want it running", call, ok)
+	}
+	if r.calls.wasCancelled() {
+		t.Fatal("the call was stopped inside the fence duration")
+	}
+
+	// 20 s after the mark was sent, which is only 17 s after it answered.
+	clock.Add(int64(time.Second))
+	waitUntil(t, "the worker to stop its own call", r.calls.wasCancelled)
+	r.loop.DrainForTest()
+
+	r.wantNoCall(tenantID)
+	if row := r.plane.get(offer.ID); row.Status != storage.VoiceIntentFailed || row.LastError != session.PlanningEndPlaneLost {
+		t.Errorf("row = {%q, %q}, want failed with the plane-lost reason", row.Status, row.LastError)
+	}
+	if n := len(r.plane.beatsCopy()); n != 0 {
+		t.Errorf("beats that landed = %d, want 0", n)
+	}
+	r.wantOutcomes("started", "fenced")
 }
 
 // TestClaimLoopPlanning_HangingBeatCannotCarryPastTheFence: a beat that never

@@ -126,8 +126,8 @@ type ClaimLoop struct {
 	lastTextScrub time.Time
 
 	// The planning side of the loop (claimloop_planning.go), all set by
-	// SetPlanning. planning is nil on a loop that hosts no Planning Calls, and
-	// such a loop issues no planning query.
+	// SetPlanning. planning is nil on a loop that was given no planning store,
+	// and such a loop issues no planning query.
 	planning        PlanningClaimStore
 	planningMetrics PlanningClaimMetrics
 	// planningMirror is how often a hosted call's row is beaten and its state
@@ -191,8 +191,9 @@ func (l *ClaimLoop) Run(ctx context.Context) {
 
 // tick reaps stale claims, then claims and starts pending intents while the
 // Manager has a free slot (#491). Capacity is checked BEFORE each claim so the
-// loop never claims work it cannot run. A loop that hosts Planning Calls
-// (SetPlanning) then does the same for the offered calls.
+// loop never claims work it cannot run. A loop with a planning store
+// (SetPlanning) then sweeps the planning rows and does the same for the
+// offered calls.
 func (l *ClaimLoop) tick(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
