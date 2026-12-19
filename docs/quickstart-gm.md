@@ -301,13 +301,14 @@ The **Readiness** segment at the top shows the same checks for the whole cast:
 "X of Y NPCs ready", a to-do list of the NPCs that need attention, and every
 check as a link to where it is fixed.
 
-> **The Butler answers only the GM, and only by name.** It is required and
-> undeletable ([ADR-0009](adr/0009-single-agent-table-auto-butler.md)), and it is
+> **In a Voice Session the Butler answers only the GM, and only by name.** It is
+> required and undeletable ([ADR-0009](adr/0009-single-agent-table-auto-butler.md)), and it is
 > loaded into every Voice Session as an **Address-Only** Agent: it replies when
 > the GM names it out loud and stays silent for everyone else (the GM gate,
 > [ADR-0024](adr/0024-address-detection-deterministic-fuzzy-chain.md) amendment).
-> It also answers the planning chat in the console. `/roll` is answered by the
-> built-in `dice` Tool directly, not by the Butler.
+> It also answers the planning chat in the console, typed or by voice in a
+> Planning Call, where it needs no name ([ADR-0074](adr/0074-planning-call.md)).
+> `/roll` is answered by the built-in `dice` Tool directly, not by the Butler.
 
 The editor pane on the right holds:
 

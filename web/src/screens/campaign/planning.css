@@ -422,6 +422,65 @@
   color: var(--text-default);
 }
 
+/* ── Planning Call bar (ADR-0074) ────────────────────────────────────────── */
+
+/* Between the messages and the composer: the way into a voice call with the
+   Butler, and the call's state while it runs. A call that runs in another
+   conversation reuses the "replying elsewhere" notice above. */
+.gx-planning__call {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+/* Idle: the button, and beside it the reason when it cannot be used. */
+.gx-planning__call-idle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+}
+
+/* Running here: the badge, what the call is doing, End call. */
+.gx-planning__call-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+/* The state sentence takes the room between the badge and the button, and
+   wraps under the badge on a phone: a channel name is as long as it likes. */
+.gx-planning__call-state {
+  flex: 1 1 12rem;
+  min-width: 0;
+  font-size: var(--body-sm);
+  color: var(--text-default);
+  overflow-wrap: anywhere;
+}
+
+.gx-planning__call-note {
+  margin: 0;
+}
+
+/* The start dialog: the voice channel, then who is heard. */
+.gx-planning__call-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.gx-planning__call-open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
 /* ── Starters ────────────────────────────────────────────────────────────── */
 
 .gx-planning__starters {

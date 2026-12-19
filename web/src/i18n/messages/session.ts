@@ -32,6 +32,9 @@ export const en = {
   // (internal/rpc/session.go; startStopError.ts maps reason to key). Each is
   // the {message} of couldntStart / couldntStop, so a whole sentence.
   "session.errSessionActive": "A Voice Session is already running.",
+  // A Tenant has one voice presence at a time: a Planning Call (ADR-0074)
+  // refuses a Voice Session's start, and a second call's.
+  "session.errPlanningCallActive": "A planning call with the Butler is running. End it under Planning first.",
   "session.errDiscordNotConfigured":
     "No voice channel is set. Link a Discord server under Setup, then pick a voice channel.",
   "session.errBotTokenMissing": "No Discord Bot token is saved. Add one under Setup.",
@@ -382,6 +385,7 @@ export const de: Record<keyof typeof en, string> = {
   "session.couldntStart": "Session konnte nicht gestartet werden: {message}",
   "session.couldntStop": "Session konnte nicht beendet werden: {message}",
   "session.errSessionActive": "Es läuft bereits eine Voice Session.",
+  "session.errPlanningCallActive": "Ein Planungsanruf mit dem Butler läuft. Beende ihn zuerst unter Planung.",
   "session.errDiscordNotConfigured":
     "Es ist kein Sprachkanal festgelegt. Verknüpfe unter Einrichtung einen Discord-Server und wähle dann einen Sprachkanal.",
   "session.errBotTokenMissing": "Es ist kein Discord-Bot-Token gespeichert. Hinterlege einen unter Einrichtung.",

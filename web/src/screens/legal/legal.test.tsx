@@ -86,6 +86,7 @@ describe("legal routes", () => {
       "transkribiert",
       "Einbettungen",
       "Session Highlights",
+      "Planungsanruf",
       "ElevenLabs",
       "Groq",
       "Anthropic",
@@ -111,6 +112,33 @@ describe("legal routes", () => {
       expect(doc.includes(claim), claim).toBe(OPERATOR.encryptedStorage);
     }
     expect(doc).toContain("nicht um eine Ende-zu-Ende-Verschlüsselung");
+  });
+
+  it("says what a Planning Call hears, how it is stored, and how it is erased", async () => {
+    // ADR-0074: a Planning Call is not a Voice Session, so section 3 does not
+    // describe it. What differs has to be said: who is heard, that the text
+    // lands in a planning conversation with no speaker recorded, that erasure
+    // therefore means deleting that conversation, and that it is exported.
+    renderAt("/datenschutz");
+    await screen.findByRole("heading", { name: "Datenschutzerklärung", level: 1 });
+    const section = document.getElementById("3a-planungsanruf-mit-dem-butler");
+    expect(section).not.toBeNull();
+    const text = section?.textContent ?? "";
+    for (const claim of [
+      "nur der Personen, die mit dem Butler sprechen dürfen",
+      "sofort verworfen",
+      "ohne Zuordnung zur sprechenden Person",
+      "nicht im Transkript einer Voice Session",
+      "Hinweis im Textkanal",
+      "die betreffende Unterhaltung löscht",
+      "Teil des Kampagnenexports",
+    ]) {
+      expect(text, `section 3a must say: ${claim}`).toContain(claim);
+    }
+    // The storage period and the erasure route are repeated where a reader
+    // looks for them.
+    expect(document.getElementById("speicherdauer")).toHaveTextContent("Unterhaltungen des Planungs-Chats");
+    expect(document.getElementById("ihre-rechte")).toHaveTextContent("keiner Person zugeordnet");
   });
 
   it("discloses the Butler's web search as its own data flow to Anthropic", async () => {

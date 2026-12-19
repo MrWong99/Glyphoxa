@@ -126,3 +126,7 @@ The import result (`ImportResult`, and the HTTP response) gains four counters: `
 ## Amendment: format v5 — Scenes (2026-12-11, ADR-0072)
 
 [ADR-0072](0072-scenes.md) bumps `FormatVersion` to 5 with a `scenes` section: each Scene with its name, note and members as Agent refs. The import creates the Scenes after the Agents and remaps the members; a ref the bundle does not carry, or a member that is not a Character NPC (the Butler), fails the import as an invalid bundle. Scenes export unconditionally, like Boards. The section is `omitempty`, so v1 to v4 bundles import unchanged. The import result gains `Scenes` / `scenes`. Which Scene is live is never exported: it is a session snapshot, not campaign data.
+
+## Amendment: a planning thread can hold transcribed speech (2026-12-19, ADR-0074)
+
+The v3 amendment exports threads unconditionally on the premise that a thread is the GM's prep, "not a record of what was said at the table". A Planning Call ([ADR-0074](0074-planning-call.md)) weakens that premise: what is said to the Butler in a call is stored as the thread's `user` messages, and in a call the GM opened to the whole voice channel those are other people's words, transcribed, with no speaker recorded. The format does not change and threads still export unconditionally, so a bundle exported without History can carry such speech. That is accepted for now and stated in the privacy policy. The follow-up is to mark a thread a call wrote to and put it behind the History flag.

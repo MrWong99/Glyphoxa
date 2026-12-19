@@ -73,3 +73,14 @@ Moving audio clears the flag on the next sweep, churn still outranks both, and
 everything downstream (Manager, storage, RPC, claim plane, bundle) already
 carries any reason string verbatim. Prod rows written before this amendment may
 record dead-media closes as `idle_no_audio`.
+
+## Amendment: a Planning Call is enrolled too (2026-12-19, ADR-0074)
+
+A Planning Call (ADR-0074) is the Bot in a voice channel without a Voice
+Session, and it can be forgotten the same way. It is enrolled in this guard
+with the same process-wide window and ceilings; there is no window per call. A
+breach ends the call with the same reason prefixes, kept in the call's
+in-memory status because it has no row. One thing differs: a call drops the
+frames of speakers who may not talk to the Butler before the activity tap, so
+only allowed speakers' audio counts. A GM-only call in a busy channel the GM
+has left is idle.

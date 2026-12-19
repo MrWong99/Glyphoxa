@@ -10,9 +10,11 @@ import { PrivacyEn } from "./PrivacyEn";
 //
 // The substance mirrors what the software really does, so keep it in step with
 // the code: Discord OAuth (ADR-0016), always-on transcription into Transcript
-// Lines/Chunks + embeddings (ADR-0011/0040), the opt-in Rollover Tape
-// (ADR-0051), the provider subprocessors (ADR-0004), and the
-// GM-as-controller / operator-as-processor framing for table participants.
+// Lines/Chunks + embeddings (ADR-0011/0040), the Planning Call, which is heard
+// selectively and stored without a speaker in a planning thread (ADR-0074),
+// the opt-in Rollover Tape (ADR-0051), the provider subprocessors (ADR-0004),
+// and the GM-as-controller / operator-as-processor framing for table
+// participants.
 
 /** The document in the display language; the German text is authoritative. */
 export function Privacy() {
@@ -120,7 +122,65 @@ function PrivacyDe() {
           Sprachsitzung nicht beitreten und die Spielleitung ansprechen — sie kann die
           Sitzung jederzeit beenden und die Kampagne samt aller Transkripte löschen.
           Die Löschung einzelner Transkriptpassagen können Sie beim Betreiber verlangen
-          (Ziffer 8).
+          (Ziffer 8). Für den Planungsanruf mit dem Butler, der keine Voice Session
+          ist, gilt Ziffer 3a.
+        </p>
+      </Section>
+
+      <Section heading="3a. Planungsanruf mit dem Butler">
+        <p>
+          Außerhalb einer Voice Session kann die Spielleitung den Butler, den
+          KI-Assistenten ihrer Kampagne, zu einem <strong>Planungsanruf</strong> in einen
+          Discord-Sprachkanal holen, um die Kampagne im Gespräch vorzubereiten. Ein
+          Planungsanruf ist keine Voice Session: Es entstehen weder ein Transkript nach
+          Ziffer 3 noch Einbettungen noch eine Audioaufnahme. Beim Start weist der Bot im
+          zugehörigen Textkanal einmalig darauf hin und nennt dabei, wem er zuhört.
+          Verarbeitet werden:
+        </p>
+        <ul>
+          <li>
+            das gesprochene Audio{" "}
+            <strong>nur der Personen, die mit dem Butler sprechen dürfen</strong> —{" "}
+            <em>ausschließlich transient</em>, zur Spracherkennung; es wird nicht
+            gespeichert. Sprechen darf in der Voreinstellung allein die Spielleitung. Gibt
+            sie den Anruf beim Start für alle frei, sind es alle Personen im Sprachkanal.
+            Das Audio aller anderen Personen im Kanal erreicht diese Instanz technisch
+            bedingt ebenfalls, wird dort aber sofort verworfen: Es wird weder der
+            Spracherkennung zugeführt noch transkribiert, gespeichert oder an einen
+            Anbieter übermittelt,
+          </li>
+          <li>
+            der daraus erzeugte <strong>Text</strong>: Was die zugelassenen Personen
+            während des Anrufs im Sprachkanal sagen, gilt als an den Butler gerichtet,
+            auch ohne dass er beim Namen genannt wird. Es wird transkribiert und zusammen
+            mit den Antworten des Butlers in der Unterhaltung des Planungs-Chats
+            gespeichert, aus der die Spielleitung den Anruf gestartet hat — nicht im
+            Transkript einer Voice Session und{" "}
+            <strong>ohne Zuordnung zur sprechenden Person</strong>: Zu einer Äußerung wird
+            weder eine Discord-Benutzer-ID noch ein Name gespeichert.
+          </li>
+        </ul>
+        <p>
+          Zweck ist die Vorbereitung des Spiels im Gespräch mit dem Butler. Audio und Text
+          werden dazu an die unter Ziffer 5 genannten Anbieter für Spracherkennung,
+          Sprachmodell und Sprachsynthese übermittelt; die Antworten des Butlers hören alle
+          im Sprachkanal. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO gegenüber der
+          Spielleitung und — in einem für alle freigegebenen Anruf — Art. 6 Abs. 1 lit. f
+          DSGVO gegenüber den übrigen Personen im Kanal (berechtigtes Interesse an der
+          gemeinsamen Vorbereitung des Spiels), die durch den Hinweis im Textkanal
+          informiert werden. Wer nicht transkribiert werden möchte, sollte dem Sprachkanal
+          während eines freigegebenen Anrufs fernbleiben und die Spielleitung ansprechen —
+          sie kann den Anruf jederzeit beenden.
+        </p>
+        <p>
+          Die Unterhaltung bleibt gespeichert, bis die Spielleitung diese Unterhaltung oder
+          die Kampagne löscht (Ziffer 7). Weil die Äußerungen keiner Person zugeordnet
+          sind, lassen sich die Äußerungen einer bestimmten Person nicht gesondert
+          heraussuchen; eine Löschung erfolgt deshalb, indem die Spielleitung oder der
+          Betreiber die betreffende Unterhaltung löscht (Ziffer 8). Die Unterhaltungen des
+          Planungs-Chats sind Teil des Kampagnenexports, den die Spielleitung erstellen
+          kann — auch dann, wenn sie den Session-Verlauf mit den Transkripten nicht
+          mitexportiert.
         </p>
       </Section>
 
@@ -297,6 +357,11 @@ function PrivacyDe() {
             Einbettungen und Highlights vollständig.
           </li>
           <li>
+            <strong>Unterhaltungen des Planungs-Chats (Ziffer 3a):</strong> bis die
+            Spielleitung die Unterhaltung oder die Kampagne löscht — das gilt auch für
+            das, was in einem Planungsanruf gesagt wurde.
+          </li>
+          <li>
             <strong>Spielerprofile und Sitzungsjournal:</strong> bis Sie bzw. die
             Spielleitung sie löschen oder die Kampagne gelöscht wird.
           </li>
@@ -332,7 +397,10 @@ function PrivacyDe() {
           Schaltfläche <strong> Revoke</strong> bzw. unter „Mein Charakter“.
         </p>
         <p>
-          Wenden Sie sich dafür an <OperatorValue value={OPERATOR.email} />. Unabhängig
+          Wenden Sie sich dafür an <OperatorValue value={OPERATOR.email} />. Was in einem
+          Planungsanruf gesagt wurde (Ziffer 3a), ist keiner Person zugeordnet
+          gespeichert; gelöscht wird es, indem die Spielleitung oder der Betreiber die
+          betreffende Unterhaltung löscht. Unabhängig
           davon steht Ihnen ein Beschwerderecht bei einer Aufsichtsbehörde zu (Art. 77
           DSGVO), zuständig ist:{" "}
           <OperatorValue value={OPERATOR.supervisoryAuthority} />.

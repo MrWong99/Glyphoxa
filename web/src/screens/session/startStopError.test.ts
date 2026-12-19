@@ -2,6 +2,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { describe, expect, it } from "vitest";
 
 import { en } from "@/i18n";
+import { de as chatDe } from "@/i18n/messages/chat";
 import { de as sessionDe } from "@/i18n/messages/session";
 import { sessionActionErrorMessage } from "./startStopError";
 import { tDe, tEn } from "./testT";
@@ -16,6 +17,7 @@ function refusal(message: string, code: Code, reason: string): ConnectError {
 // allowance_error.go), with the catalog key it must render.
 const SERVER_REASONS = {
   session_active: "session.errSessionActive",
+  planning_call_active: "session.errPlanningCallActive",
   discord_not_configured: "session.errDiscordNotConfigured",
   bot_token_missing: "session.errBotTokenMissing",
   bot_token_undecryptable: "session.errBotTokenUndecryptable",
@@ -66,6 +68,21 @@ describe("sessionActionErrorMessage", () => {
       "platform_budget_exhausted",
     );
     expect(sessionActionErrorMessage(err, tEn)).toBe(en["common.errPlatformBudget"]);
+  });
+
+  // The Planning Call's own refusals (internal/rpc/chat_planning_call.go) ride
+  // the same mapping; their sentences live in the planning chat's catalog.
+  it("translates the Planning Call refusals", () => {
+    const reasons = {
+      planning_call_live: "chat.errPlanningCallLive",
+      no_planning_call: "chat.errNoPlanningCall",
+      thread_guest_owned: "chat.errThreadGuestOwned",
+    } as const;
+    for (const [reason, key] of Object.entries(reasons)) {
+      const err = refusal("english server prose", Code.FailedPrecondition, reason);
+      expect(sessionActionErrorMessage(err, tEn), reason).toBe(en[key]);
+      expect(chatDe[key], reason).not.toBe(en[key]);
+    }
   });
 
   it("keeps the server's message for a reason it does not know", () => {

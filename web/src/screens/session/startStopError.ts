@@ -32,6 +32,14 @@ export const REASON_KEYS: ReadonlyMap<string, MessageKey> = new Map<string, Mess
   // StopSession.
   ["no_active_session", "session.errNoActiveSession"],
   ["stop_pending", "session.errStopPending"],
+  // A Planning Call (ADR-0074) holds the Tenant's one voice presence: it
+  // refuses StartSession and a second StartPlanningCall alike.
+  ["planning_call_active", "session.errPlanningCallActive"],
+  // StartPlanningCall / StopPlanningCall, and the typed exchange or delete a
+  // running call refuses on its conversation.
+  ["planning_call_live", "chat.errPlanningCallLive"],
+  ["no_planning_call", "chat.errNoPlanningCall"],
+  ["thread_guest_owned", "chat.errThreadGuestOwned"],
 ]);
 
 /**

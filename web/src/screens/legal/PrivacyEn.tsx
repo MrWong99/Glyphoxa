@@ -103,7 +103,60 @@ export function PrivacyEn() {
           the session starts. If you do not want to be transcribed, please do not join the
           voice session and talk to your GM — they can end the session at any time and delete
           the campaign including all transcripts. You can ask the operator to delete
-          individual transcript passages (section 8).
+          individual transcript passages (section 8). The planning call with the Butler is
+          not a voice session; section 3a applies to it.
+        </p>
+      </Section>
+
+      <Section heading="3a. Planning call with the Butler" id="3a-planungsanruf-mit-dem-butler">
+        <p>
+          Outside a voice session, the GM can bring the Butler, the AI assistant of their
+          campaign, into a Discord voice channel for a <strong>planning call</strong>, to
+          prepare the campaign by talking. A planning call is not a voice session: it
+          produces no transcript as described in section 3, no embeddings and no audio
+          recording. When it starts, the bot says so once in the channel's text chat and
+          states whom it listens to. The following is processed:
+        </p>
+        <ul>
+          <li>
+            the spoken audio{" "}
+            <strong>only of the people who are allowed to talk to the Butler</strong> —{" "}
+            <em>only transiently</em>, for speech recognition; it is not stored. By default
+            only the GM is allowed to talk. If the GM opens the call to everyone when
+            starting it, this is everyone in the voice channel. The audio of everyone else
+            in the channel also reaches this instance for technical reasons, but is
+            discarded there immediately: it is not passed to speech recognition, not
+            transcribed, not stored and not sent to any provider,
+          </li>
+          <li>
+            the resulting <strong>text</strong>: what the people allowed to talk say in the
+            voice channel during the call counts as addressed to the Butler, even if they
+            do not call it by name. It is transcribed and stored, together with the
+            Butler's answers, in the planning chat conversation from which the GM started
+            the call — not in the transcript of a voice session and{" "}
+            <strong>without attributing it to the person speaking</strong>: neither a
+            Discord user ID nor a name is stored with what was said.
+          </li>
+        </ul>
+        <p>
+          The purpose is to prepare the game in conversation with the Butler. For this,
+          audio and text are sent to the providers named in section 5 for speech
+          recognition, the language model and speech synthesis; everyone in the voice
+          channel hears the Butler's answers. The legal basis is Art. 6(1)(b) GDPR towards
+          the GM and — in a call opened to everyone — Art. 6(1)(f) GDPR towards the other
+          people in the channel (legitimate interest in preparing the game together), who
+          are informed by the notice in the text channel. If you do not want to be
+          transcribed, please stay out of the voice channel during a call that is open to
+          everyone and talk to your GM — they can end the call at any time.
+        </p>
+        <p>
+          The conversation stays stored until the GM deletes that conversation or the
+          campaign (section 7). Because what was said is not attributed to a person, one
+          particular person's statements cannot be picked out separately; they are
+          therefore erased by the GM or the operator deleting the conversation concerned
+          (section 8). Planning chat conversations are part of the campaign export the GM
+          can create — even if the GM does not include the session history with the
+          transcripts in it.
         </p>
       </Section>
 
@@ -274,6 +327,11 @@ export function PrivacyEn() {
             deleting a campaign removes its transcripts, embeddings and highlights completely.
           </li>
           <li>
+            <strong>Planning chat conversations (section 3a):</strong> until the GM deletes
+            the conversation or the campaign — this includes what was said in a planning
+            call.
+          </li>
+          <li>
             <strong>Player profiles and session journal:</strong> until you or the GM delete
             them or the campaign is deleted.
           </li>
@@ -308,7 +366,10 @@ export function PrivacyEn() {
           in the game with the <strong>Revoke</strong> button or under “My character”.
         </p>
         <p>
-          To do so, contact <OperatorValue value={operator.email} />. Independently of this, you
+          To do so, contact <OperatorValue value={operator.email} />. What was said in a
+          planning call (section 3a) is stored without attributing it to a person; it is
+          erased by the GM or the operator deleting the conversation concerned.
+          Independently of this, you
           have the right to lodge a complaint with a supervisory authority (Art. 77 GDPR). The
           competent authority is: <OperatorValue value={operator.supervisoryAuthority} />.
         </p>
