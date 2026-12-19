@@ -184,8 +184,8 @@ function PrivacyDe() {
           dort von der Spielleitung oder dem Betreiber zu löschen. Die Unterhaltungen des
           Planungs-Chats sind Teil des Kampagnenexports, den die Spielleitung erstellen
           kann — auch dann, wenn sie den Session-Verlauf mit den Transkripten nicht
-          mitexportiert. Eine Unterhaltung, in die ein für alle freigegebener Anruf
-          geschrieben hat, wird dagegen nur zusammen mit dem Session-Verlauf exportiert.
+          mitexportiert. Enthält eine Unterhaltung jedoch Äußerungen aus einem für alle
+          freigegebenen Anruf, wird sie nur zusammen mit dem Session-Verlauf exportiert.
         </p>
       </Section>
 

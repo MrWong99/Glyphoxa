@@ -161,8 +161,8 @@ export function PrivacyEn() {
           separately from the conversation and is deleted there by the GM or the operator.
           Planning chat conversations are part of the campaign export the GM
           can create — even if the GM does not include the session history with the
-          transcripts in it. A conversation that a call opened to everyone wrote to,
-          however, is exported only together with the session history.
+          transcripts in it. However, if a conversation contains what was said in a call
+          opened to everyone, it is exported only together with the session history.
         </p>
       </Section>
 
