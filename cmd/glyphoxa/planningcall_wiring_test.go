@@ -115,10 +115,10 @@ func TestPlanningRunner_CampaignOutsideTheTenantNeverRuns(t *testing.T) {
 	}
 }
 
-// planningSpeakerGate is who a Planning Call hears when it is not open to all:
-// the verdict it is given, with the empty (unattributed) speaker refused before
+// planningGMPredicate is the Game Master of a Planning Call, who alone is heard
+// when the call is not open to all: the verdict it is given, with the empty (unattributed) speaker refused before
 // the verdict is asked. Dev mode admits everyone, as the Butler's gate does.
-func TestPlanningSpeakerGate(t *testing.T) {
+func TestPlanningGMPredicate(t *testing.T) {
 	tenantA, tenantB := uuid.New(), uuid.New()
 	asked := 0
 	isOperator := func(tenantID uuid.UUID, id string) bool {
@@ -126,7 +126,7 @@ func TestPlanningSpeakerGate(t *testing.T) {
 		return tenantID == tenantA && id == "111"
 	}
 
-	gate := planningSpeakerGate(false, isOperator)
+	gate := planningGMPredicate(false, isOperator)
 	if !gate(tenantA, "111") {
 		t.Error("the Tenant's operator is not admitted")
 	}
@@ -134,12 +134,12 @@ func TestPlanningSpeakerGate(t *testing.T) {
 		t.Error("somebody the verdict refuses is admitted")
 	}
 	asked = 0
-	permissive := planningSpeakerGate(false, func(uuid.UUID, string) bool { asked++; return true })
+	permissive := planningGMPredicate(false, func(uuid.UUID, string) bool { asked++; return true })
 	if permissive(tenantA, "") || asked != 0 {
 		t.Errorf("the empty speaker: admitted or the verdict was asked %d time(s); want refused unasked", asked)
 	}
 
-	dev := planningSpeakerGate(true, isOperator)
+	dev := planningGMPredicate(true, isOperator)
 	if !dev(tenantB, "999") || !dev(tenantA, "glyphoxa-dev-operator") {
 		t.Error("dev mode does not admit every speaker")
 	}
@@ -158,7 +158,7 @@ func TestBuildVoiceDeps_PlanningCallsGetTheBoundOnlyVerdict(t *testing.T) {
 	body := s[strings.Index(s, "func buildVoiceDeps("):]
 	body = body[:strings.Index(body, "\n}\n")]
 	for _, want := range []string{
-		"deps.PlanningSpeakerForTenant = planningSpeakerGate(dev, gmID.IsOperatorOfTenant)",
+		"deps.PlanningSpeakerForTenant = planningGMPredicate(dev, gmID.IsOperatorOfTenant)",
 		"return discordUserID != \"\" && gmID.IsGMInTenant(tenantID, discordUserID)",
 	} {
 		if !strings.Contains(body, want) {

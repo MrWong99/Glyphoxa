@@ -17,7 +17,8 @@
 //   - it caps how many exchanges a call may start per minute;
 //   - it says "One moment." when the model stays silent for a while;
 //   - in a call open to all it lets an exchange use the Scene tools only when
-//     everything merged into it was said by the Game Master;
+//     everything merged into it, and everything left unanswered in front of
+//     it, was said by the Game Master;
 //   - it ends the call when the planning chat can no longer answer at all.
 //
 // It also words the Butler's opening line (greeting.go) and tells the engine
@@ -120,8 +121,11 @@ type Config struct {
 	// predicate that decides who is heard in a call that is not open to all. A
 	// call open to all asks it per exchange, about every speaker the exchange
 	// was merged from, to decide whether the exchange gets the Scene tools; nil
-	// there withholds them from every exchange. A GM-only call does not ask it:
-	// everyone it hears has passed it already. It must not block.
+	// there withholds them from every exchange. Such a call also asks it once
+	// about every speaker it hears and discards the answer, so a predicate that
+	// answers from a snapshot it reloads afterwards is fresh by the time the
+	// exchange asks. A GM-only call does not ask it: everyone it hears has
+	// passed it already. It must not block.
 	IsGM func(discordUserID string) bool
 	// Usage is the call's spend meter; every exchange's LLM usage is handed to
 	// it as well. nil (or a nil pointer in the interface) means none.
@@ -167,9 +171,14 @@ type Brain struct {
 	// and the text of the turn that is settling or waiting now, each with who
 	// said it.
 	heard []fragment
-	// crowdedOut are the speakers of fragments that were heard for the next
-	// exchange and then dropped because the buffer was full. Their words are
-	// gone; that they spoke still counts for whose exchange it is.
+	// crowdedOut are the speakers who count for the next exchange although no
+	// fragment of theirs is in the buffer. Two things put a speaker here. A
+	// fragment heard for the next exchange was dropped because the buffer was
+	// full: the words are gone, that they spoke still counts for whose
+	// exchange it is. And an exchange they were heard for ended without a
+	// stored reply ([Brain.carry]): their words are the thread's last row, an
+	// unanswered request the next exchange puts in front of the model again.
+	// The exchange that takes the list gives it back unless it stored a reply.
 	crowdedOut []string
 	// starts are the times of the exchanges started within the last window.
 	starts []time.Time
@@ -319,6 +328,10 @@ func (b *Brain) GenerateStream(ctx context.Context, messages []llm.Message, onTe
 		// Cut between the hand-over and the thread write: the engine stored
 		// nothing, so the text goes back in front of whatever was heard since.
 		b.rehear(ask)
+	} else if res.AssistantMessage.Content == "" {
+		// No reply was stored: the engine may have left what was heard as the
+		// thread's last row. Whoever said it counts for the next exchange.
+		b.carry(ask)
 	}
 	if ctx.Err() == nil && out.onlyCued() {
 		// The Butler said it needed a moment and then the exchange failed. The
@@ -348,7 +361,9 @@ func (b *Brain) scoped(ctx context.Context, scenes bool) context.Context {
 // GM, a fragment that no longer fit included, and it fails closed: a speaker
 // the voice loop could not attribute is nobody, and a call that was given no
 // predicate has no GM. What earlier exchanges put into the thread is not
-// judged here; the engine replays it without speakers.
+// judged here; the engine replays it without speakers. The one exception is
+// what the exchanges since the last stored reply left unanswered
+// ([Brain.carry]): their speakers are judged like this exchange's own.
 //
 // For a call open to all the verdict is logged, one line per exchange, without
 // anything that was said and without anybody's id.
@@ -424,7 +439,17 @@ func (a asked) speakers() []string {
 // hear appends one turn's text to the merge buffer, with its speaker. The
 // buffer never holds more than one exchange can take; the oldest text gives
 // way.
+//
+// In a call open to all it also asks the Game Master predicate about the
+// speaker and discards the answer. The verdict behind the predicate is served
+// from a snapshot that is reloaded after it was read, and in an open call
+// nothing else asks between two exchanges; asking here starts that reload at
+// least one settle delay before the exchange takes its verdict
+// ([Brain.askedByGM]), instead of with it.
 func (b *Brain) hear(text, speaker string) {
+	if b.cfg.OpenToAll && b.cfg.IsGM != nil && speaker != "" {
+		_ = b.cfg.IsGM(speaker)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.keepLocked(append(b.heard, fragment{text: text, speaker: speaker}), nil)
@@ -437,6 +462,28 @@ func (b *Brain) rehear(ask asked) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.keepLocked(append(slices.Clone(ask.fragments), b.heard...), ask.crowdedOut)
+}
+
+// carry remembers the speakers of an exchange that ended without a stored
+// reply, so they count for the next exchange too. The engine stores what was
+// heard before it asks the model, and an exchange that is cut before the first
+// answer text, or fails, leaves that row as the thread's last: an unanswered
+// request, replayed without its speaker in front of whatever is asked next. In
+// a call open to all, a player's request must not reach the Scene tools that
+// way through the Game Master who spoke after it.
+//
+// The Brain cannot tell whether the engine got as far as storing the row, so
+// every exchange that returns an error and no reply is carried, except the one
+// [Brain.rehear] puts back whole. The carry ends with the first exchange that
+// stores a reply, whole or cut short: that exchange was judged with the
+// carried speakers, and from then on the request is an earlier, answered part
+// of the thread like any other. An exchange that stores none carries them on,
+// its own speakers with them; a turn that starts no exchange leaves them
+// where they are ([Brain.start]).
+func (b *Brain) carry(ask asked) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keepLocked(b.heard, ask.speakers())
 }
 
 // keepLocked makes heard the merge buffer, cut to what one exchange can take,
@@ -464,11 +511,17 @@ func (b *Brain) keepLocked(heard []fragment, also []string) {
 // against the per-minute cap. Beyond the cap it returns [ErrTooManyExchanges]
 // and what was heard is dropped: the caller is told to ask again, and a buffer
 // that kept growing under a flood would only make the next request larger.
+//
+// The crowded-out speakers go with the exchange only when one starts. A turn
+// with nothing left to ask and a turn the cap refuses store nothing and answer
+// nothing, so whoever was carried for the next exchange still is. For a
+// refused turn that keeps the speakers of fragments dropped for length as
+// well, whose words went with the buffer: more than is needed, and closed.
 func (b *Brain) start() (asked, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ask := asked{fragments: b.heard, crowdedOut: b.crowdedOut}
-	b.heard, b.crowdedOut = nil, nil
+	ask := asked{fragments: b.heard}
+	b.heard = nil
 	texts := make([]string, len(ask.fragments))
 	for i, f := range ask.fragments {
 		texts[i] = f.text
@@ -489,6 +542,7 @@ func (b *Brain) start() (asked, error) {
 		return asked{}, ErrTooManyExchanges
 	}
 	b.starts = append(b.starts, now)
+	ask.crowdedOut, b.crowdedOut = b.crowdedOut, nil
 	return ask, nil
 }
 

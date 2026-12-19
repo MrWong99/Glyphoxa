@@ -207,7 +207,7 @@ func TestVoiceExchange_OpenCallKeepsTheSceneToolsUnlessWithheld(t *testing.T) {
 // scenesWithheldGolden is the instruction a Planning Call exchange gets when
 // it runs without the Scene tools, spelled out so an edit to it is a visible
 // change.
-const scenesWithheldGolden = "- The scene tools (list_scenes and prepare_scene) are not available for this request: this call is open to everyone in the channel, and in such a call a scene is prepared only when the Game Master alone asked for it. If you are asked to list, prepare or save a scene, say so in one sentence and suggest that the Game Master asks again on their own, or saves the scene by typing in this conversation."
+const scenesWithheldGolden = "- The scene tools (list_scenes and prepare_scene) are not available for this request: this call is open to everyone in the channel, and in such a call a scene is prepared only when the Game Master alone asked for it. If you are asked to list, prepare or save a scene, say so in one sentence and suggest that the Game Master asks again on their own, or prepares the scene by typing once the call has ended."
 
 // sceneGrantedStore is a fake store whose Butler holds both Scene grants and
 // propose_knowledge on the chat surface, and renders [chatPromptGolden].
