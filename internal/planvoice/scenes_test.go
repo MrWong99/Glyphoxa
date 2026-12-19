@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/planchat"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
@@ -308,6 +310,194 @@ func TestOpenCall_ADroppedFragmentStillCountsAfterTheExchangeWasPutBack(t *testi
 	}
 	if !planchat.ScenesWithheld(xs[1].ctx) {
 		t.Error("the Scene tools are available although a player's dropped fragment belongs to what was put back")
+	}
+}
+
+// unanswered is an exchange that ends without a stored reply after the engine
+// stored what was heard: a model that failed.
+func unanswered() (planchat.Result, error) {
+	return planchat.Result{}, errors.New("planchat: exchange: provider down")
+}
+
+// The speakers of an unanswered exchange are carried until an exchange has
+// stored a reply, not for one exchange only: a second failure in a row leaves
+// the player's request in the thread as unanswered as the first did.
+func TestOpenCall_UnansweredSpeakersAreCarriedUntilAnExchangeIsAnswered(t *testing.T) {
+	eng := newFakeEngine()
+	eng.answer = func(n int, x exchange) (planchat.Result, error) {
+		if n < 2 {
+			return unanswered()
+		}
+		return say(x.ev, "Done.")
+	}
+	b := newTestBrain(openConfig(eng))
+
+	for i, tc := range []struct {
+		speaker  string
+		failed   bool
+		withheld bool
+	}{
+		{scenePlayer, true, true}, // the player's request, unanswered
+		{sceneGM, true, true},     // the GM behind it, unanswered as well
+		{sceneGM, false, true},    // answered: the player's request is still in front of it
+		{sceneGM, false, false},   // the GM alone, behind an answered conversation
+	} {
+		_, err := b.GenerateStream(by(tc.speaker), turn("Prepare the harbour scene."), nil)
+		if (err != nil) != tc.failed {
+			t.Fatalf("exchange %d: err = %v, want failed = %v", i, err, tc.failed)
+		}
+		if got := planchat.ScenesWithheld(eng.seen()[i].ctx); got != tc.withheld {
+			t.Errorf("exchange %d: Scene tools withheld = %v, want %v", i, got, tc.withheld)
+		}
+	}
+}
+
+// A reply that was cut short is a stored reply: the request in front of it was
+// answered, as far as the caller let it be. Its speakers are not carried.
+func TestOpenCall_ACutReplyIsAnAnswer(t *testing.T) {
+	eng := newFakeEngine()
+	eng.answer = func(n int, x exchange) (planchat.Result, error) {
+		if n == 0 {
+			res, _ := say(x.ev, "The harbour")
+			return res, fmt.Errorf("%w: %w", planchat.ErrStopped, context.Canceled)
+		}
+		return say(x.ev, "Done.")
+	}
+	b := newTestBrain(openConfig(eng))
+
+	if _, err := b.GenerateStream(by(scenePlayer), turn("Tell me about the harbour."), nil); !errors.Is(err, planchat.ErrStopped) {
+		t.Fatalf("cut turn err = %v, want ErrStopped", err)
+	}
+	if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err != nil {
+		t.Fatalf("the GM's turn: %v", err)
+	}
+	if planchat.ScenesWithheld(eng.seen()[1].ctx) {
+		t.Error("the Scene tools are withheld from the GM behind a player's request that was answered")
+	}
+}
+
+// A turn whose words an earlier turn's exchange already took starts no
+// exchange of its own. When that earlier exchange went unanswered, the turn
+// must not lose the speakers carried from it: the next exchange still counts
+// them.
+func TestOpenCall_ATurnWithNothingLeftToAskKeepsTheCarriedSpeakers(t *testing.T) {
+	eng := newFakeEngine()
+	release := make(chan struct{})
+	eng.answer = func(n int, x exchange) (planchat.Result, error) {
+		if n == 0 {
+			<-release
+			return unanswered()
+		}
+		return say(x.ev, "Done.")
+	}
+	tm := newTimers()
+	b := settlingBrain(openConfig(eng), tm)
+
+	// Both turns are heard before the first one's exchange starts, so that
+	// exchange takes the words of both.
+	first := async(b, by(scenePlayer), "Empty the tavern scene", nil)
+	tm.awaitArmed(t, settleDelay, 1)
+	second := async(b, by(sceneGM), "and prepare the harbour scene.", nil)
+	tm.awaitArmed(t, settleDelay, 2)
+	tm.fire(t, settleDelay, 1)
+	awaitEntered(t, eng)
+	tm.fire(t, settleDelay, 2)
+	close(release)
+	if r := await(t, first); r.err == nil {
+		t.Fatal("the unanswered exchange returned no error")
+	}
+	if r := await(t, second); r.err != nil || r.full != "" {
+		t.Fatalf("the turn with nothing left to ask = (%q, %v), want a silent return", r.full, r.err)
+	}
+
+	answerSettled(t, b, tm, 3, sceneGM, "Prepare the harbour scene.")
+
+	xs := eng.seen()
+	if len(xs) != 2 || xs[0].text != "Empty the tavern scene and prepare the harbour scene." {
+		t.Fatalf("exchange texts = %q, want the merged one and then the GM's own", eng.texts())
+	}
+	if !planchat.ScenesWithheld(xs[1].ctx) {
+		t.Error("the Scene tools are available behind an unanswered exchange a player was heard for")
+	}
+}
+
+// A turn the per-minute cap refuses stores nothing and answers nothing, so the
+// unanswered request in front of it is as unanswered as before: its speakers
+// stay carried.
+func TestOpenCall_ARefusedTurnKeepsTheCarriedSpeakers(t *testing.T) {
+	eng := newFakeEngine()
+	eng.answer = func(n int, x exchange) (planchat.Result, error) {
+		if n == maxStartsPerMinute-1 {
+			return unanswered()
+		}
+		return say(x.ev, "Done.")
+	}
+	b := newTestBrain(openConfig(eng))
+	now := time.Date(2026, 12, 19, 20, 0, 0, 0, time.UTC)
+	b.now = func() time.Time { return now }
+
+	for i := range maxStartsPerMinute - 1 {
+		if _, err := b.GenerateStream(by(sceneGM), turn("Who guards the docks?"), nil); err != nil {
+			t.Fatalf("turn %d: %v", i, err)
+		}
+	}
+	if _, err := b.GenerateStream(by(scenePlayer), turn("Prepare the harbour scene."), nil); err == nil {
+		t.Fatal("the player's unanswered exchange returned no error")
+	}
+	if _, err := b.GenerateStream(by(sceneGM), turn("Yes, do that."), nil); !errors.Is(err, ErrTooManyExchanges) {
+		t.Fatalf("turn beyond the cap err = %v, want ErrTooManyExchanges", err)
+	}
+	now = now.Add(startWindow)
+	if _, err := b.GenerateStream(by(sceneGM), turn("Yes, do that."), nil); err != nil {
+		t.Fatalf("turn after the window rolled: %v", err)
+	}
+	if !planchat.ScenesWithheld(eng.seen()[maxStartsPerMinute].ctx) {
+		t.Error("the Scene tools are available behind a player's unanswered request once a refused turn lay in between")
+	}
+}
+
+// The Game Master verdict comes from a snapshot that is served first and
+// reloaded afterwards, and in a call open to all nothing else asks it between
+// two exchanges. So the Brain asks once when a sentence is heard, and discards
+// the answer: the reload is under way before the exchange takes its verdict. A
+// predicate that still says yes on its first ask and no from then on (the
+// speaker stopped being the GM while the room was quiet) withholds the tools
+// from that very exchange.
+func TestOpenCall_TheGMPredicateIsAskedWhenASentenceIsHeard(t *testing.T) {
+	eng := newFakeEngine()
+	cfg := openConfig(eng)
+	var asked atomic.Int32
+	cfg.IsGM = func(string) bool { return asked.Add(1) == 1 }
+	tm := newTimers()
+	b := settlingBrain(cfg, tm)
+
+	done := async(b, by(sceneGM), "Prepare the harbour scene.", nil)
+	tm.awaitArmed(t, settleDelay, 1)
+	if got := asked.Load(); got != 1 {
+		t.Fatalf("the GM predicate was asked %d time(s) while the turn settles, want once: when it was heard", got)
+	}
+	tm.fire(t, settleDelay, 1)
+	if r := await(t, done); r.err != nil {
+		t.Fatalf("turn: %v", r.err)
+	}
+	if !planchat.ScenesWithheld(eng.seen()[0].ctx) {
+		t.Error("the Scene tools went to a speaker the predicate's first, stale answer admitted")
+	}
+}
+
+// An unattributed sentence asks nobody: there is no one to ask about.
+func TestOpenCall_AnUnattributedSentenceDoesNotAskTheGMPredicate(t *testing.T) {
+	eng := newFakeEngine()
+	cfg := openConfig(eng)
+	var asked atomic.Int32
+	cfg.IsGM = func(string) bool { asked.Add(1); return true }
+	b := newTestBrain(cfg)
+
+	if _, err := b.GenerateStream(by(""), turn("Prepare the harbour scene."), nil); err != nil {
+		t.Fatalf("GenerateStream: %v", err)
+	}
+	if got := asked.Load(); got != 0 {
+		t.Errorf("the GM predicate was asked %d time(s) about nobody, want 0", got)
 	}
 }
 

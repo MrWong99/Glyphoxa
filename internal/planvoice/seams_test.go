@@ -1,10 +1,13 @@
 package planvoice
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/MrWong99/Glyphoxa/internal/planchat"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 )
 
@@ -174,5 +177,130 @@ func TestBrainOverTheEngine_AGMOnlyCallOffersTheSceneToolsForAMergedExchange(t *
 	}
 	if st.thread.OpenCallSpeech || slices.Contains(st.journal, "mark") {
 		t.Errorf("the GM's own call marked its thread: writes = %q", st.journal)
+	}
+}
+
+// An exchange that ends without a stored reply leaves what was heard for it as
+// the thread's last row: a request nobody answered, which the model is sent
+// again, without its speaker, right in front of whatever is asked next. In a
+// call open to all its speakers therefore count for the next exchange too: a
+// player's unanswered request to prepare a Scene does not ride into the
+// exchange of the Game Master who spoke after it. That exchange runs without
+// the Scene tools and is told so. Once it has been answered the request is an
+// earlier, answered part of the conversation, and the next exchange the GM
+// asks alone has the tools again.
+//
+// Two ways lead there. The GM says something before the model's first answer
+// text, which cuts the player's turn after the engine stored it; or the
+// model fails on the player's request.
+func TestBrainOverTheEngine_AnUnansweredRequestOfAPlayerWithholdsTheSceneToolsFromTheNextExchange(t *testing.T) {
+	belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
+	withheld := []string{"find_node", "propose_knowledge"}
+	const request = "Prepare a scene called Ambush and put every NPC in it."
+
+	for _, tc := range []struct {
+		name string
+		// unanswered is how the model's first request ends; cut ends the
+		// player's turn, as the voice loop does when somebody else speaks.
+		unanswered func(ctx context.Context, cut func()) error
+		stopped    bool
+	}{
+		{
+			name: "the GM supersedes it before any answer text",
+			unanswered: func(ctx context.Context, cut func()) error {
+				cut()
+				<-ctx.Done()
+				return ctx.Err()
+			},
+			stopped: true,
+		},
+		{
+			name:       "the model fails on it",
+			unanswered: func(context.Context, func()) error { return errors.New("provider down") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newThreadStore(belt...)
+			m := &model{}
+			cfg := callConfig(st, engineOver(st, m, nil))
+			cfg.OpenToAll = true
+			cfg.IsGM = func(id string) bool { return id == sceneGM }
+			b := newTestBrain(cfg)
+
+			ctx, cut := context.WithCancel(by(scenePlayer))
+			defer cut()
+			m.fail = func(ctx context.Context, n int) error {
+				if n != 0 {
+					return nil
+				}
+				return tc.unanswered(ctx, cut)
+			}
+			_, err := b.GenerateStream(ctx, turn(request), nil)
+			if err == nil || errors.Is(err, planchat.ErrStopped) != tc.stopped {
+				t.Fatalf("the player's turn err = %v, want an unanswered exchange (stopped = %v)", err, tc.stopped)
+			}
+			if got := declared(m.reqs[0]); !slices.Equal(got, withheld) {
+				t.Fatalf("tools declared for the player's exchange = %v, want %v", got, withheld)
+			}
+			if got := st.rows(); !slices.Equal(got, []string{"user: " + request}) {
+				t.Fatalf("thread rows after the unanswered exchange = %q, want the request alone", got)
+			}
+
+			// The Game Master speaks next, alone.
+			if _, err := b.GenerateStream(by(sceneGM), turn("Hm, one moment."), nil); err != nil {
+				t.Fatalf("the GM's turn: %v", err)
+			}
+			if len(m.reqs) != 2 {
+				t.Fatalf("the model was asked %d time(s), want twice", len(m.reqs))
+			}
+			if got := userTexts(t, m, 1); !slices.Equal(got, []string{request, "Hm, one moment."}) {
+				t.Fatalf("the GM's exchange sent the model %q, want the unanswered request in front of the GM's words", got)
+			}
+			if got := declared(m.reqs[1]); !slices.Equal(got, withheld) {
+				t.Errorf("tools declared for the GM's exchange behind a player's unanswered request = %v, want %v", got, withheld)
+			}
+			if !strings.Contains(m.reqs[1].Messages[0].Text, scenesWithheldLine) {
+				t.Error("the prompt of that exchange does not say the Scene tools are missing")
+			}
+
+			// That exchange was answered. The GM asks again, alone.
+			if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err != nil {
+				t.Fatalf("the GM's second turn: %v", err)
+			}
+			if got := declared(m.reqs[2]); !slices.Equal(got, belt) {
+				t.Errorf("tools declared once the request was answered = %v, want the granted belt %v", got, belt)
+			}
+			if strings.Contains(m.reqs[2].Messages[0].Text, scenesWithheldLine) {
+				t.Error("the prompt still says the Scene tools are missing after the request was answered")
+			}
+		})
+	}
+}
+
+// The Game Master's own unanswered request takes nothing away: everything in
+// front of the next exchange was the GM's.
+func TestBrainOverTheEngine_AnUnansweredRequestOfTheGMKeepsTheSceneTools(t *testing.T) {
+	belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
+	st := newThreadStore(belt...)
+	m := &model{}
+	cfg := callConfig(st, engineOver(st, m, nil))
+	cfg.OpenToAll = true
+	cfg.IsGM = func(id string) bool { return id == sceneGM }
+	b := newTestBrain(cfg)
+
+	m.fail = func(_ context.Context, n int) error {
+		if n == 0 {
+			return errors.New("provider down")
+		}
+		return nil
+	}
+	if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err == nil {
+		t.Fatal("the failed exchange returned no error")
+	}
+	if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	if got := declared(m.reqs[1]); !slices.Equal(got, belt) {
+		t.Errorf("tools declared for the GM's retry of the GM's own request = %v, want the granted belt %v", got, belt)
 	}
 }

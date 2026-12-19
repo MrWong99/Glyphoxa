@@ -141,17 +141,25 @@ type noRecap struct{}
 func (noRecap) RecapLastSessions(context.Context, int) (string, error) { return "", nil }
 
 // model answers every request with one sentence and records what it was sent.
-// before, when set, runs before the n-th answer (from 0) is given.
+// before, when set, runs before the n-th answer (from 0) is given. fail, when
+// set, is asked after it with the request's ctx: an error it returns is the
+// request's outcome and no answer is given.
 type model struct {
 	reqs   []llm.Request
 	before func(n int)
+	fail   func(ctx context.Context, n int) error
 }
 
-func (m *model) Complete(_ context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
+func (m *model) Complete(ctx context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
 	n := len(m.reqs)
 	m.reqs = append(m.reqs, req)
 	if m.before != nil {
 		m.before(n)
+	}
+	if m.fail != nil {
+		if err := m.fail(ctx, n); err != nil {
+			return nil, err
+		}
 	}
 	ch := make(chan llm.StreamEvent, 3)
 	ch <- llm.StreamEvent{Type: llm.EventText, Text: "The night watch."}
