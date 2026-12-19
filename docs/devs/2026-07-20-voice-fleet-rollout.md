@@ -219,7 +219,7 @@ A call is a row of `voice_session_intents` with `kind = 'planning'` (migration
 | `offered` | web pod | A start is waiting for a worker. It holds nothing: the Tenant's voice presence is still free. A worker claims an offer for 15 s; after 20 s it is marked `failed` with `code=worker_pending` |
 | `claimed` | worker (the planning claim) | The call. The row is the Tenant's voice presence for as long as the call runs, in the same one-per-Tenant index a Voice Session Intent uses. `call_state` is `''` until the worker reports the call started, then `connecting`, `waiting` or `live`; `call_activity` is `idle`, `thinking` or `answering` |
 | `done` | worker, or the web pod for an offer stopped before any claim | Over. `last_error` holds the end reason (`stopped`, `idle_no_audio: …`, `spend_cap_hard: …`) |
-| `failed` | worker, or any worker's tick for an expired offer | A start that was refused (`last_error` is `code=<fail code>: …` and `call_state` is `''`), or a call that ended by a fault (`failed: …`) |
+| `failed` | worker; the web pod for an offer it withdrew (nobody claimed it within the start's 20 s, or a Voice Session took the Tenant's presence first); any sweep for an offer its web pod left behind | A start that was refused or never claimed (`last_error` is `code=<fail code>: …` and `call_state` is `''`), or a call that ended by a fault (`failed: …`) |
 | `dead` | any reaper | The hosting worker stopped beating. The web reports "the voice worker hosting the call stopped responding" |
 
 A planning row is never `pending` or `live`. A CHECK constraint makes those two
@@ -228,8 +228,28 @@ claim of any release looks for, so no worker of any release can run a call as a
 Voice Session. A worker of this release also refuses any claimed row whose kind
 it does not run (`code=unknown_intent_kind`).
 
-Settled planning rows are deleted 24 hours after they ended, by a worker tick
-(every ten minutes) and by the Tenant's next call start.
+The plane adds three end reasons to the ones a call has in `all` Mode, all in
+the `failed: …` shape:
+
+- `failed: the voice worker hosting the call stopped responding`: the web pod
+  reports it for a `claimed` row whose beat is older than the expiry and for a
+  `dead` row. It is not stored; a reaper writes its own text into `last_error`.
+- `failed: lost contact with the claim plane`: the worker ended the call itself
+  because it could not beat (below).
+- `failed: the call could not be reported started`: the call existed on the
+  worker, the write that reports it started failed, and the worker stopped it
+  again. The storage error is in the worker's log, not in the row.
+
+**The sweep.** Every claim-plane worker expires the offers that are older than
+20 s and still `offered` (on every tick), and deletes the planning rows that
+settled more than 24 hours ago (on its first tick, then every ten minutes). It
+does both whatever the Planning Call switch says: the switch decides whether a
+worker claims and hosts calls, not whether it sweeps. The web pod does the same
+for one Tenant at that Tenant's next call start, when it accepts starts. A
+release with no claim-plane worker therefore keeps a Tenant's last rows until
+that Tenant starts a call again, and where the plane is switched off on the web
+pod as well (the chart does that when it finds no worker, below) until a worker
+runs.
 
 ### What the hosting worker does
 
@@ -248,7 +268,8 @@ Settled planning rows are deleted 24 hours after they ended, by a worker tick
   ends the call at once and writes nothing.
 - **Leaves by itself when it cannot beat.** After two thirds of
   `GLYPHOXA_VOICE_HEARTBEAT_EXPIRY` without a beat that landed (20 s at the
-  default), counted from when the last good beat was sent, the worker ends its
+  default), counted from when the last good beat was sent, or for a call that
+  has not beaten yet from when its started-report was sent, the worker ends its
   call and tries to record `failed: lost contact with the claim plane`. A reaper
   acts only at the full expiry, so the Bot has left the channel before the
   Tenant's presence can go to someone else. The cost: a database outage of 20 s
@@ -269,19 +290,36 @@ shuts down.
 
 | Situation | Answer |
 |---|---|
-| No worker can take the call (none running, only older ones, all at their cap) | The start fails after 20 s with `worker_pending`. A Voice Session start in those 20 s answers `planning_call_active` |
+| No worker can take the call (none running, only older ones, all at their cap) | The start fails after 20 s with `worker_pending` ("try again"): the web pod withdraws the offer and counts it as `expired` (below). A worker at its cap claims nothing, so a full fleet never answers `session_limit` the way `all` Mode does. A Voice Session start in those 20 s answers `planning_call_active` |
 | The hosting worker is killed | From the heartbeat expiry on the bar shows the call as ended (worker lost). The row is marked `dead` by the next tick of any worker, or by the Tenant's next start or stop; with no worker running at all the Campaign cannot be archived or deleted until then |
 | The worker dies during the start | The start fails with `worker_pending` after 20 s; the Tenant's presence is held for up to the expiry (30 s) |
+| The start's 20 s run out while a worker is still admitting the call | `worker_pending`, and no call is ever reported for that row. The row stays `claimed` with `stop_requested` until the worker's admission returns (it is bounded at 10 s) and the worker settles the row: `done` / `stopped`, or `failed` with the refusal if its own admission refused the start. Until then a new call start answers `worker_pending` and a Voice Session start `planning_call_active` |
 | A stop is not confirmed within 30 s | `stop_pending`. The flag stays set and the worker still stops |
 
 ### The switch
 
-`GLYPHOXA_PLANNING_CALL_PLANE=off` (chart: `voice.planningCalls: false`, which
-sets it on both pods) stops **new** calls: the web pod refuses a start and a
-worker claims no offer. It does not cut a running call off from its controls:
-the bar stays, End works, and the guards on the call's thread and Campaign keep
-working. Set on the web pod alone it takes effect with that pod's rollout and
-no worker restarts.
+`GLYPHOXA_PLANNING_CALL_PLANE=off` stops **new** calls in the process that
+reads it. A web pod refuses a start (`voice_unavailable`, and the Planning view
+hides the call button once no call runs). A worker claims no offer and is given
+no call runner; it keeps sweeping (above). The variable does not cut a running
+call off from its controls: on a web pod with it off the bar stays, End works,
+and the guards on the call's thread and Campaign keep working.
+
+There are two ways to set it, and they do different things to what is running:
+
+- **`web.extraEnv` only**: the web Deployment rolls and no worker restarts.
+  Running calls and Voice Sessions go on, and no new call can be started. This
+  is the way to stop new calls without touching the workers.
+- **`voice.planningCalls: false`** sets it on both pods. The value has no
+  web-only form: it changes the voice pod template, so the voice Deployment
+  rolls, and the drain of each worker ends the calls **and the Voice Sessions**
+  it hosts. Use it where a restart of the workers is acceptable.
+
+The web pod and each claim-plane worker log the state they booted with, once,
+at Info: `planning call plane` with `state=on` or `state=off`. Only the value
+`off` switches the plane off. Any other value that is set (`false`, `0`,
+`disabled`) leaves it on and is logged at Warn, so check the line after
+setting the variable by hand.
 
 The chart sets it by itself under `web.mode: web` when the release has no
 claim-plane worker (`voice.enabled: false`, or `voice.guild` set, which makes
@@ -299,7 +337,11 @@ value on the web and the voice pods or leave both at the default.
   database hiccup (display only, the read writes nothing) and lets a start or
   stop reap a worker that is alive, as for sessions.
 - A worker claim poll above 5 s leaves fewer than three looks at an offer in
-  the 15 s it can be claimed in. The worker warns at boot.
+  the 15 s it can be claimed in. A worker with the plane on warns at boot.
+- For a Planning Call the claim poll matters on the workers only. The web pod
+  reads a call's row every 500 ms while a start or a stop waits, whatever its
+  `GLYPHOXA_VOICE_CLAIM_POLL` says; that variable sets the web pod's poll for a
+  Voice Session start and stop.
 
 ### Mixed fleet and rollback
 
@@ -339,10 +381,19 @@ of a killed worker is reaped by any worker tick or by the Tenant's next start
 or stop.
 
 **Never run `migrate down` past 00071 while a process of this release is up.**
-The Down step locks the table and deletes the planning rows; a worker still
-hosting a call then fails its next beat and ends the call, and the web pod's
-planning queries fail. All Mode writes no intent rows, so there the Down only
-drops empty columns.
+The Down step locks the table, deletes the planning rows and drops the columns
+every claim-plane statement of this release names. For a web pod or a worker of
+this release that is still running, the whole claim plane is then broken until
+it is replaced, Voice Sessions included, not only Planning Calls:
+
+- no Voice Session can be started, claimed or stopped, and no Planning Call
+  started, read or stopped: each of those statements fails;
+- a worker that hosts a call ends it on its next beat and writes nothing;
+- a running Voice Session keeps beating, but it cannot be stopped from the web
+  and its finish fails, so its row is reaped `dead` after the expiry instead of
+  closing `done`.
+
+All Mode writes no intent rows, so there the Down only drops empty columns.
 
 **The Up step can fail once.** Migration 00071 sets `lock_timeout = 5s` so it
 never queues the heartbeats behind itself. If something holds the table for
@@ -351,22 +402,27 @@ in all Mode the pod restarts, on a split deployment the migrate hook is retried.
 
 ### Metric and log lines
 
-`glyphoxa_planning_call_intents_total{outcome}` on the voice pods counts what
-became of the offers a worker handled:
+`glyphoxa_planning_call_intents_total{outcome}` counts what became of the
+Planning Call offers. Every outcome but `expired` is counted on the voice pod
+that handled the offer; `expired` is counted on whichever pod settled the
+offer, which is usually the web pod:
 
 | `outcome` | Means |
 |---|---|
 | `started` | A call was started and reported |
-| `refused` | The worker did not start it: a typed refusal (allowance, Discord not configured, cap), an admission read that took longer than 10 s, or its own shutdown |
+| `refused` | The worker did not start it: a typed refusal (the allowance, the Platform Spend Ceiling, Discord not configured, the Bot token), an admission read that took longer than 10 s, or its own shutdown |
 | `aborted` | The call started but could not be reported started (the start was given up or stopped meanwhile, or the write failed) and was stopped again |
 | `stopped` | Ended by a stop, or by the worker shutting down |
 | `ended` | Ended by itself for a policy reason (Idle Close, a spend cap, the allowance) |
 | `failed` | Ended by a fault |
 | `superseded` | The row was no longer the worker's; it ended the call and wrote nothing |
 | `fenced` | The worker could not beat for two thirds of the expiry and ended the call itself |
-| `expired` | An offer nobody claimed in 20 s. Rising: no capable worker, or all at their cap |
+| `expired` | An offer nobody claimed. Counted at most once per offer, by the side that settled it: the **web pod** when the start's 20 s ran out and its withdrawal of the offer applied, which is the usual case and is the start the Game Master saw fail with `worker_pending`; or a **voice pod**, when its sweep found an offer older than 20 s that its web pod never withdrew. Rising: no capable worker, or all at their cap |
 
 A call that ran counts twice, once as `started` and once under how it ended.
+For the capacity signal, sum `expired` over the web and the voice pods. A start
+whose request went away or whose status read failed is withdrawn too, but is
+not counted as `expired`.
 
 The worker's log lines all start with `claim loop:`. At Info: `planning call
 started` (with `intent`, `planning_call`, `tenant`, `campaign`, `thread`,
@@ -374,7 +430,9 @@ started` (with `intent`, `planning_call`, `tenant`, `campaign`, `thread`,
 ended by itself` (with `reason`), `planning call offers expired unclaimed` and
 `settled planning rows purged` (with `count`). At Warn: `planning call not
 started` (with the refusal), `planning heartbeat superseded, stopping the local
-call`. At Error: `lost contact with the claim plane, stopping the call`.
+call`. At Error: `lost contact with the claim plane, stopping the call`. The
+boot line `planning call plane` (`state=on` or `state=off`, see the switch
+above) is logged by the web pod and by each worker.
 
 ### Checking it
 

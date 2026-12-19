@@ -369,7 +369,8 @@ Model** is a third Tenant-level choice beside the voice LLM and the Planning
 Chat Model: a provider (Groq or Anthropic) and a model, stored as one
 `planning_voice_llm` Provider Config. Migration 00069 adds the enum value and
 nothing else. With the open-call mark of section 6 (migration 00070, one
-boolean column) it is the feature's whole schema footprint.
+boolean column) and the claim plane's columns of section 11 (migration 00071)
+it is the feature's whole schema footprint.
 
 - **No choice means the Planning Chat Model**, through the unchanged `SelectChat`
   ladder of ADR-0062. `SelectPlanningVoice` is the one function the engine, the
@@ -429,7 +430,10 @@ itself, with one of the stable `end_reason` codes: the Idle Close reasons
 (`idle_no_audio`, `reconnect_churn`, `media_path_dead`, `resource_ceiling`),
 `spend_cap_soft`, `spend_cap_hard`, `allowance_exhausted`,
 `platform_budget_exhausted`, `planning_model_unavailable`, or `failed` with a
-detail. A client treats a code it does not know like `failed`.
+detail. A client treats a code it does not know like `failed`. On a split
+deployment three `failed` reasons come from the claim plane and not from the
+call (section 11): the Voice Instance hosting the call stopped responding, it
+lost contact with the claim plane, or the call could not be reported started.
 
 A call is enrolled in the Idle Close guard (ADR-0061) with the process window.
 Because of the inbound filter, only the audio of allowed speakers marks it
@@ -559,12 +563,16 @@ Manager is asked (section 8 and section 10), writes the offer and waits up to
 20 seconds. A Voice Instance with a free slot claims the oldest offer that is
 younger than 15 seconds, whose Campaign is not archived and whose Tenant's
 presence is free, and calls the same `StartPlanningCall` an `all` Mode process
-calls, so the GM predicate, the cap, the Discord configuration, the spend
-caps, the allowance and the Platform Spend Ceiling are checked where the call
-will run. A refusal travels back in `last_error` as a fail code and the GM
-gets the reason `all` Mode gives. When the call exists the instance marks the
-row started, which is the moment the web's start returns. A start nobody
-claimed in time answers `worker_pending`.
+calls, so the GM predicate, the Discord configuration, the spend caps, the
+allowance and the Platform Spend Ceiling are checked where the call will run.
+A refusal travels back in `last_error` as a fail code and the GM gets the
+reason `all` Mode gives. The process cap is the exception: an instance at its
+cap claims nothing, so a fleet with no free slot never answers
+`session_limit`. When the call exists the instance marks the row started,
+which is the moment the web's start returns. A start nobody claimed in time
+answers `worker_pending`: the web tier withdraws the offer when its 20 seconds
+are over, and that is what the GM sees for "no instance had room", "none is
+running" and "only older ones are".
 
 **Giving up is atomic.** When the web's wait ends it cancels the offer, or, if
 an instance has claimed it and not yet reported the call, sets the row's stop
@@ -572,6 +580,16 @@ flag on the condition that the call is not reported. The instance's "started"
 write is refused once that flag is set. Both update one row, so exactly one of
 them applies: either the GM is told the call started, or the instance stops
 what it just began and no call is ever reported. There is no third outcome.
+A claimed row that was given up by its flag stays `claimed` until the
+instance's admission returns (it is bounded at 10 seconds) and the instance
+settles it. It holds the Tenant's presence for that long: a new call start
+answers `worker_pending` and a Voice Session start `planning_call_active`.
+
+If the "started" write fails for any other reason, the instance stops the call
+and finishes the row `failed` with a fixed reason in the usual shape,
+`failed: the call could not be reported started`. The storage error goes to
+the instance's log and not into the row, because a row's `last_error` can
+reach the GM as an `end_reason`.
 
 **While it runs.** The hosting instance writes the row once a second: a
 heartbeat, the call's state and what the Butler is doing (section 10), and it
@@ -591,9 +609,11 @@ by the age of this beat. Three things follow from the beat.
   away.** After two thirds of the heartbeat expiry without a beat that landed
   (20 seconds at the default of 30), counted from the moment the last good
   beat was sent, the instance ends the call
-  (`failed: lost contact with the claim plane`). A reaper may act only at the
-  full expiry, counted from the database's stamp of that same beat, so the Bot
-  has left the channel before another presence can be granted.
+  (`failed: lost contact with the claim plane`). Before the first beat the
+  count starts when the "started" write was sent, not when its answer came
+  back. A reaper may act only at the full expiry, counted from the database's
+  stamp of that same write, so the Bot has left the channel before another
+  presence can be granted.
 
 As for a Voice Session there is no takeover (ADR-0006): a claimed row whose
 heartbeat is older than the expiry is marked `dead` by the next tick of any
@@ -609,7 +629,9 @@ not do that. A start that was refused, cancelled or given up is never shown as
 a call. A failed read answers `unavailable`, not "no call". An ended call is
 reported for ten minutes, as in `all` Mode, and its row is deleted 24 hours
 after it ended, by a Voice Instance's sweep and by the Tenant's own next
-start.
+start. Every Voice Instance on the claim plane sweeps: it expires the offers
+nobody withdrew and deletes the old settled rows, whatever the switch below
+says.
 
 **The guards hold on the web tier.** Typing into the call's thread and deleting
 it are refused from the offer on (`planning_call_live`). A Campaign with a
@@ -621,11 +643,17 @@ a call is stopped from the Planning view.
 `GLYPHOXA_MAX_VOICE_SESSIONS`, and within a tick an instance claims Voice
 Sessions before calls. `GLYPHOXA_PLANNING_CALL_PLANE=off` means no new calls:
 on the web tier a start answers `voice_unavailable` while a running call can
-still be read and stopped, and on a Voice Instance no offer is claimed. The
-chart sets it from `voice.planningCalls`, and by itself where no Voice
-Instance on the claim plane is configured. Where nothing says so and no
-instance can take the call, the button is shown and the start fails after 20
-seconds.
+still be read and stopped, and on a Voice Instance no offer is claimed and no
+call is hosted. The switch decides nothing else: an instance with it off still
+sweeps. Each process logs the state it booted with (`planning call plane`,
+`state=on` or `state=off`), and warns when the variable is set to anything but
+`off`, which leaves the plane on. The chart sets it from `voice.planningCalls`,
+and by itself where no Voice Instance on the claim plane is configured. The
+chart value reaches both pods, so changing it restarts the Voice Instances and
+ends what they host, Voice Sessions included; set on the web tier alone, the
+variable stops new calls and restarts no instance. Where nothing says so and
+no instance can take the call, the button is shown and the start fails after
+20 seconds.
 
 **What an older binary does in a mixed fleet.** It can never host or transcribe
 a call, and it never leaves a row holding the presence. It can still be wrong
@@ -649,8 +677,11 @@ in smaller ways, all limited to a rollout or rollback window:
 **Rolling back: binaries first.** The migration is additive and an older build
 runs on it. Its Down deletes every planning row under a table lock, so none is
 left to be read as a Voice Session Intent; it must not be run while a process
-of this release is up, and a Voice Instance that hosts a call when it happens
-stops that call on its next beat. Mixing an `all` Mode process and a split
+of this release is up. For such a process the Down breaks the whole claim
+plane, not only calls: its statements name the dropped columns, so it can
+start, claim, stop or finish no Voice Session either, and a Voice Instance
+that hosts a call when it happens stops that call on its next beat. Mixing an
+`all` Mode process and a split
 fleet on one database stays refused at boot, as before.
 
 ## Considered and rejected
@@ -837,7 +868,10 @@ The residuals below belong to a call on a split deployment (section 11).
   only older ones, or all at their cap, the button is shown and a start fails
   after 20 seconds with `worker_pending`, where `all` Mode answers
   `session_limit` at once. In those 20 seconds a Voice Session start answers
-  `planning_call_active`.
+  `planning_call_active`. The operator's signal is the metric outcome
+  `expired`, counted by whichever side settles the unclaimed offer: the web
+  tier when it withdraws the offer at the end of its wait, a Voice Instance's
+  sweep otherwise.
 - **A call fills a Voice Instance at the default cap of 1**, for up to the Idle
   Close window, and can keep another Tenant's Voice Session waiting. A running
   call is never preempted. A cap above 1 is gated by the soak of #493, so the
@@ -864,8 +898,11 @@ The residuals below belong to a call on a split deployment (section 11).
   enforced.
 - **A start can lose its watcher.** A web process that dies right after
   writing an offer, or whose give-up writes fail, can leave a call that starts
-  with nobody waiting for it. It shows in the next status poll and Idle Close
-  ends it. Voice Session Intents have the same window.
+  with nobody waiting for it, and so can a request that ends in the moment the
+  instance reports the call started. It shows in the next status poll and Idle
+  Close ends it. Such a call may have no Audit Trail row, because that row is
+  written when the request returns, or one whose outcome reads as a cancelled
+  or failed start. Voice Session Intents have the same window.
 - **Off-session metering is per process.** The in-flight cap and the allowance
   reserve of off-session paid calls live in the memory of one process. On a
   split deployment a call's exchanges run on the Voice Instance and typed chats
@@ -875,7 +912,8 @@ The residuals below belong to a call on a split deployment (section 11).
 - **A call's status is a stored row for up to 24 hours.** It holds the Tenant,
   the Campaign, the thread, the channel and the end reason, and nothing that
   was said. A Tenant that never starts again on a deployment with no Voice
-  Instance keeps its last rows until one runs.
+  Instance on the claim plane keeps its last rows until one runs. The switch
+  does not add to this: an instance sweeps with it on or off.
 - **A shutdown reads `stopped`.** A Voice Instance that is rolled during a
   call ends it with the reason `all` Mode records for a shutdown, which does
   not tell the GM the server restarted. A killed instance reads the

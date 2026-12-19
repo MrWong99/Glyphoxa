@@ -83,16 +83,21 @@ A Planning Call (ADR-0074) crosses the same plane with rows of its own kind. A
 (`internal/session/planningintent.go`): a start inserts a row with
 `kind = 'planning'` and the status `offered`, and waits until a worker's claim
 loop (`internal/session/claimloop_planning.go`) has claimed it and reported the
-call started. The worker hosts the call on its Manager through the same
-`StartPlanningCall` all Mode calls, beats the row every second with the call's
-state and activity, which is what the Planning view's bar shows, and ends the
-call when the row asks for a stop, when the row is gone, or when it could not
-beat for two thirds of the heartbeat expiry. The claimed row is the Tenant's
+call started. While it waits it reads the row every 500 ms, and after 20 s it
+withdraws the start (`worker_pending`). The worker hosts the call on its
+Manager through the same `StartPlanningCall` all Mode calls, beats the row
+every second with the call's state and activity, which is what the Planning
+view's bar shows, and ends the call when the row asks for a stop, when the row
+is gone, or when it could not beat for two thirds of the heartbeat expiry. The
+claimed row is the Tenant's
 voice presence, so a call and a Voice Session exclude each other across
 processes through the one index that already allowed a Tenant one live intent.
 A planning row can never take the statuses `pending` or `live` (a CHECK
 constraint), which are the only ones a Voice Session claim looks for: no
-worker of any release can run a call as a Voice Session. The operator's side of
+worker of any release can run a call as a Voice Session. Every claim-plane
+worker also expires the offers nobody withdrew and deletes settled planning
+rows after 24 hours; `GLYPHOXA_PLANNING_CALL_PLANE=off` stops a worker from
+claiming and hosting calls, not from sweeping. The operator's side of
 this is in [devs/2026-07-20-voice-fleet-rollout.md](devs/2026-07-20-voice-fleet-rollout.md).
 
 Other subcommands sit beside the Modes: `glyphoxa migrate` (ADR-0031), `seed`,

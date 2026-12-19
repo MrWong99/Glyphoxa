@@ -270,7 +270,11 @@ lifecycle; what changes for the plane is recorded here.
   boot guard), see a claimed call as they see a claimed Voice Session Intent.
   That is intended: an older binary issues the same statements, and reaping
   or stopping a call through them is correct. Those that start or hand back a
-  Voice Session are for kind `session` alone. The control queue of the #503
+  Voice Session are for kind `session` alone. The web tier's own reading of
+  that row as a Voice Session (its status, its stop, its live controls, the
+  Campaign it is bound to) admits kind `session` only, or the empty kind of a
+  row from before the column: a row of any other kind is no session to it,
+  the planning kind and any later one. The control queue of the #503
   amendment is never written against a call, because a relay requires a
   `live` row.
 - **The Campaign guard counts a call from its offer.** A Campaign with a
@@ -293,4 +297,7 @@ its three columns and takes kind `session` and status `pending` from the
 defaults, its reads list their columns, and no statement it issues can violate
 either CHECK. Roll binaries back before the schema. The Down deletes every
 planning row under a table lock, so that none is left to be read as a Voice
-Session Intent, and must not be run while a process of this release is up.
+Session Intent, and must not be run while a process of this release is up:
+the statements of this release name the columns the Down drops, so for such a
+process the whole claim plane fails from then on, the start, claim, stop and
+finish of a Voice Session as much as a Planning Call.

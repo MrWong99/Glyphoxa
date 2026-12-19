@@ -29,7 +29,10 @@
 -- it issues can violate either CHECK.
 --
 -- Rolling back: roll the binaries back first. Never run Down while a process
--- of this release is running; Down deletes every planning row, and a Voice
+-- of this release is running. Down deletes every planning row and drops the
+-- columns every claim-plane statement of this release names, so for such a
+-- process the whole claim plane fails from then on, not only Planning Calls:
+-- it can start, claim, stop or finish no Voice Session either, and a Voice
 -- Instance that still hosts a call loses its row under it.
 
 -- Every statement here takes a lock that conflicts with every read and write
