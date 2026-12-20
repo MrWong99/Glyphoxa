@@ -46,9 +46,9 @@ build with the audio tags** (see Build below).
   - `ELEVENLABS_API_KEY` — STT (Scribe v2) and TTS (`eleven_v4_turbo`, the adapter default; ADR-0023 amendment 2026-11-22).
   - `DISCORD_BOT_TOKEN` — the Discord gateway/voice connection.
 
-  These three are the only credentials the binary consumes. Source them from
-  the local OS keyring (see below) — never paste literal key values into the
-  shell.
+  These three are the only credentials the binary consumes. Keep them in the
+  agent runtime environment / `.env` (see below) — never paste literal key
+  values into the shell.
 - **Discord IDs**: the target guild (server) and voice channel snowflake IDs
   (Discord → User Settings → Advanced → Developer Mode, then right-click → Copy
   ID).
@@ -79,26 +79,24 @@ CGO_ENABLED=1 go build -tags "opus dave nolibopusfile" -o glyphoxa ./cmd/glyphox
 - `dave` — real DAVE/MLS encryption (mandatory on Discord since 2026-03-01 for
   production; else the stub, `DaveAvailable() == false`, unencrypted). Pure Go.
 
-## Keys: keyring → env (never printed)
+## Keys: environment & `.env` (never printed)
 
-The runtime keys live in the local OS keyring (GNOME Keyring, `secret-tool`,
-`service=glyphoxa`; see `~/claude_workspace/glyphoxa-secrets-NOTE.md`). Export
-them into the env vars the binary reads using **command-substitution** so the
-value goes straight into the variable — it is never printed, never written to a
-file, and never appears as a command argument (so it stays out of `ps` and shell
-history):
+Provider API keys (`GROQ_API_KEY`, `ELEVENLABS_API_KEY`, etc.) are injected
+directly into the shell environment by the agent runtime (Antigravity Network
+Secrets / Environment Settings). **Do not overwrite** already-set provider keys
+or attempt to read them from a keyring.
+
+Local-only credentials that cannot use HTTPS proxy injection (such as
+`GLYPHOXA_DATABASE_URL`, `GLYPHOXA_SECRET`, and `DISCORD_BOT_TOKEN` /
+`GLYPHOXA_PROBE_BOT_TOKEN`) live in the gitignored `.env` at the repo root and
+can be loaded with:
 
 ```sh
-export DISCORD_BOT_TOKEN=$(secret-tool lookup service glyphoxa key discord-token)
-export GROQ_API_KEY=$(secret-tool lookup service glyphoxa key groq)
-export ELEVENLABS_API_KEY=$(secret-tool lookup service glyphoxa key elevenlabs)
+source .env
 ```
 
-(The keyring's logical key names — `discord-token`, `groq`, `elevenlabs` — map
-onto the three env var names above, which are what the binary actually reads.
-The `groq` key backs the live LLM the voice loop calls.)
-Do **not** `echo`/`cat` a key; to spot-check, use the exit code only:
-`secret-tool lookup service glyphoxa key groq >/dev/null; echo $?`.
+Do **not** `echo`, `cat`, or log any key or secret value; to spot-check whether
+a variable is set, check only its presence (e.g. `[ -n "$GROQ_API_KEY" ] && echo set`).
 
 ## Run (DB-loaded NPC — the default)
 

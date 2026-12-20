@@ -71,3 +71,4 @@ web/node_modules/
 
 # local agent tooling artifact (not project code)
 .claude-flow/
+.agents/
