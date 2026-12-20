@@ -264,10 +264,10 @@ type stubStreamConn struct {
 	recv   func(any) error
 }
 
-func (s *stubStreamConn) Spec() connect.Spec          { return s.spec }
-func (s *stubStreamConn) RequestHeader() http.Header  { return s.header }
-func (s *stubStreamConn) Peer() connect.Peer          { return s.peer }
-func (s *stubStreamConn) Receive(msg any) error       { return s.recv(msg) }
+func (s *stubStreamConn) Spec() connect.Spec         { return s.spec }
+func (s *stubStreamConn) RequestHeader() http.Header { return s.header }
+func (s *stubStreamConn) Peer() connect.Peer         { return s.peer }
+func (s *stubStreamConn) Receive(msg any) error      { return s.recv(msg) }
 
 // A stream that ends before any message is received records no targets (#750).
 func TestStreamingAudit_EndsBeforeFirstMessage_NoTargets(t *testing.T) {
