@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -50,6 +51,9 @@ type OAuth struct {
 	// signupMetrics, when wired ([OAuth.SetSignupMetrics]), counts Signup
 	// Throttle refusals and trial downgrades (ADR-0069).
 	signupMetrics SignupMetrics
+	// quotaMetrics, when wired ([OAuth.SetQuotaMetrics]), counts max_guests
+	// refusals on campaign join links (#780).
+	quotaMetrics limits.QuotaMetrics
 }
 
 // SignupMetrics counts the Signup Throttle's verdicts (ADR-0069). reason is a
@@ -62,6 +66,9 @@ type SignupMetrics interface {
 
 // SetSignupMetrics wires the Signup Throttle counters. nil turns them off.
 func (o *OAuth) SetSignupMetrics(m SignupMetrics) { o.signupMetrics = m }
+
+// SetQuotaMetrics wires the Plan Limit refusal counter (#780). nil turns it off.
+func (o *OAuth) SetQuotaMetrics(m limits.QuotaMetrics) { o.quotaMetrics = m }
 
 // SetAudit records every sign-in — admitted or refused — in the Audit Trail
 // (ADR-0068), with the client address the session row would get. A nil sink
@@ -401,6 +408,9 @@ func (o *OAuth) joinCampaign(w http.ResponseWriter, r *http.Request, du DiscordU
 	red, err := o.adm.Guests.RedeemCampaignInvitation(r.Context(), joinToken, p)
 	switch {
 	case errors.Is(err, storage.ErrGuestLimit):
+		if o.quotaMetrics != nil {
+			o.quotaMetrics.PlanLimitRefused(string(limits.MaxGuests))
+		}
 		o.audit.login(r.Context(), r, "rejected", "denied_guest_limit", du.ID, du.DisplayName(), nil, nil)
 		o.log.Warn("oauth campaign join: host tenant at its guest limit", "discord_user_id", du.ID)
 		http.Redirect(w, r, guestLimitRedirect, http.StatusFound)

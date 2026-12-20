@@ -24,6 +24,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/idleclose"
 	"github.com/MrWong99/Glyphoxa/internal/imagegen"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
+	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/presence"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
@@ -383,8 +384,10 @@ func platformSpendCeiling(admission auth.AdmissionMode, getenv func(string) stri
 		}
 	}
 	log.Info("Platform Spend Ceiling", "monthly_usd", usd)
-	return &spend.Ceiling{USD: usd, Reader: reader}
+	return &spend.Ceiling{USD: usd, Reader: reader, Log: log}
 }
+
+var _ spend.CeilingMetrics = (*observe.PrometheusRecorder)(nil)
 
 // offSessionStore is what the off-session metering seam needs from storage:
 // the Usage Ledger write, the two allowance reads and the two Platform Spend

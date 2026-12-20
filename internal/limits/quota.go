@@ -295,17 +295,35 @@ type QuotaStore interface {
 	TenantResourceUsage(ctx context.Context, tenantID uuid.UUID, withHistory bool) (Usage, error)
 }
 
+// QuotaMetrics counts Plan Limit refusals (#780). The Prometheus recorder
+// satisfies it.
+type QuotaMetrics interface {
+	// PlanLimitRefused counts one refusal; limit is the limits-bag key.
+	PlanLimitRefused(limit string)
+}
+
 // Quota enforces the Plan Limits. A nil *Quota allows everything.
 type Quota struct {
 	store       QuotaStore
 	def, noPlan Limits
 	locks       *keyLock
+	metrics     QuotaMetrics
 }
 
 // NewQuota builds the enforcer. def fills keys a Plan's bag leaves out;
 // noPlan applies to a Tenant without an active Plan.
 func NewQuota(s QuotaStore, def, noPlan Limits) *Quota {
 	return &Quota{store: s, def: def, noPlan: noPlan, locks: newKeyLock()}
+}
+
+// WithMetrics wires the Plan Limit refusal counter (#780). nil turns it off.
+// Returns q for chaining.
+func (q *Quota) WithMetrics(m QuotaMetrics) *Quota {
+	if q == nil {
+		return nil
+	}
+	q.metrics = m
+	return q
 }
 
 // For returns a Tenant's limits.
@@ -351,6 +369,9 @@ func (q *Quota) Check(ctx context.Context, tenantID uuid.UUID, add Usage) error 
 			continue
 		}
 		if have[i].n+p.n > max {
+			if q.metrics != nil {
+				q.metrics.PlanLimitRefused(string(p.r))
+			}
 			return &ExceededError{Resource: p.r, Limit: max, Used: have[i].n}
 		}
 	}

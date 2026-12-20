@@ -3,11 +3,18 @@ package spend
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// CeilingMetrics counts Platform Spend Ceiling refusals (#780). The Prometheus
+// recorder satisfies it.
+type CeilingMetrics interface {
+	PlatformCeilingRefused()
+}
 
 // ceilingCacheTTL is how long one deployment-wide month sum is reused. The sum
 // already lags the ledger flush (60 s for a live session); ten more seconds
@@ -34,11 +41,17 @@ type Ceiling struct {
 	Reader CeilingReader
 	// Now is the clock; nil = time.Now. Injected for tests.
 	Now func() time.Time
+	// Log receives ONE ERROR line per UTC calendar month when the ceiling first
+	// refuses (#780), naming the month sum and ceiling, never a Tenant name.
+	Log *slog.Logger
+	// Metrics, when set, counts every ceiling refusal (#780).
+	Metrics CeilingMetrics
 
-	mu     sync.Mutex
-	cached float64
-	at     time.Time
-	from   time.Time
+	mu           sync.Mutex
+	cached       float64
+	at           time.Time
+	from         time.Time
+	refusedMonth time.Time
 }
 
 // MonthUSD is the deployment-wide Platform Key spend this UTC month, read at
@@ -62,4 +75,30 @@ func (c *Ceiling) MonthUSD(ctx context.Context) (float64, error) {
 	}
 	c.cached, c.at, c.from = sum, t, from
 	return sum, nil
+}
+
+// RecordRefusal records one refusal caused by the Platform Spend Ceiling (#780).
+// It increments Metrics (when set) on every refusal and logs ONE ERROR line per
+// UTC calendar month per process, naming the month sum and the ceiling — never
+// a Tenant name or ID.
+func (c *Ceiling) RecordRefusal(monthUSD float64) {
+	if c == nil {
+		return
+	}
+	if c.Metrics != nil {
+		c.Metrics.PlatformCeilingRefused()
+	}
+	from, _ := monthWindow(c.Now)
+	c.mu.Lock()
+	first := c.refusedMonth.IsZero() || !c.refusedMonth.Equal(from)
+	if first {
+		c.refusedMonth = from
+	}
+	c.mu.Unlock()
+	if first && c.Log != nil {
+		c.Log.Error("Platform Spend Ceiling reached: refusing platform-key AI calls and session starts until next UTC month",
+			"month", from.Format("2006-01"),
+			"month_usd", monthUSD,
+			"ceiling_usd", c.USD)
+	}
 }

@@ -27,6 +27,9 @@ type Postgres struct {
 	// keys seals payloads before they reach SQL and opens them on Get
 	// (ADR-0073, [Postgres.WithKeyring]); nil stores plaintext.
 	keys *Keyring
+	// quotaMetrics, when set ([Postgres.WithQuotaMetrics]), counts
+	// max_blob_bytes refusals (#780).
+	quotaMetrics limits.QuotaMetrics
 }
 
 // NewPostgres builds a Postgres-backed Store over an existing pool. A nil pool
@@ -44,7 +47,13 @@ var _ Store = (*Postgres)(nil)
 // upserts. A limit of 0 is unlimited; an error from fn fails the Put closed.
 // The operator CLI paths (seed, export) use a store without it.
 func (p *Postgres) WithTenantQuota(fn func(ctx context.Context, tenantID uuid.UUID) (maxBytes int64, err error)) *Postgres {
-	return &Postgres{pool: p.pool, quota: fn, keys: p.keys}
+	return &Postgres{pool: p.pool, quota: fn, keys: p.keys, quotaMetrics: p.quotaMetrics}
+}
+
+// WithQuotaMetrics returns a copy of the store that counts max_blob_bytes
+// refusals through m (#780). A nil m leaves counting off.
+func (p *Postgres) WithQuotaMetrics(m limits.QuotaMetrics) *Postgres {
+	return &Postgres{pool: p.pool, quota: p.quota, keys: p.keys, quotaMetrics: m}
 }
 
 // WithKeyring returns a copy of the store that seals every payload with keys'
@@ -52,7 +61,7 @@ func (p *Postgres) WithTenantQuota(fn func(ctx context.Context, tenantID uuid.UU
 // Keyring stores plaintext and cannot read sealed rows. The size column, and so
 // the quota, always counts the plaintext.
 func (p *Postgres) WithKeyring(keys *Keyring) *Postgres {
-	return &Postgres{pool: p.pool, quota: p.quota, keys: keys}
+	return &Postgres{pool: p.pool, quota: p.quota, keys: keys, quotaMetrics: p.quotaMetrics}
 }
 
 // Put stores the blob, upserting on key conflict (ADR-0048 semantics). It
@@ -128,6 +137,9 @@ func (p *Postgres) putWithinQuota(ctx context.Context, key, contentType string, 
 		return fmt.Errorf("blob: put %s: sum: %w", key, err)
 	}
 	if used+size > maxBytes {
+		if p.quotaMetrics != nil {
+			p.quotaMetrics.PlanLimitRefused(string(limits.MaxBlobBytes))
+		}
 		return &limits.ExceededError{Resource: limits.MaxBlobBytes, Limit: maxBytes, Used: used}
 	}
 	if _, err := tx.Exec(ctx, upsertSQL, key, tenantID, contentType, size, buf); err != nil {

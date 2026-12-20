@@ -40,6 +40,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/journal"
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
@@ -507,7 +508,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 		admission = res.Effective
 	}
 	// Highlight clips count toward max_blob_bytes (ADR-0069 S3).
-	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission))
+	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission)).WithQuotaMetrics(metrics)
 
 	// GM identity (ADR-0055): the per-Tenant Butler voice-address gate + transcript
 	// GM labels. A failed load degrades to the env allowlist alone, never a boot
@@ -719,6 +720,9 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 	// A recap no caller meters (the slash command, the RPC) is an off-session
 	// paid call: gated on the plan allowance and ledgered through the seam.
 	offSession := newOffSessionMetering(admission, store, log)
+	if pa, ok := offSession.Allowance().(spend.PlanAllowance); ok && pa.Ceiling != nil {
+		pa.Ceiling.Metrics = metrics
+	}
 	recapEngine := recap.NewEngine(store, cipher, offSession, metrics, log, recap.WithKeyEntitlement(keyEnt), recap.WithLLMDefault(llmDefault))
 
 	// The speaker resolver (#281, E4) resolves a Speaker Lane snowflake to its
@@ -1093,7 +1097,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		log.Info("GLYPHOXA_DEV_MODE preempts Admission Mode: the admission switch is ignored on a dev instance (ADR-0055)")
 	}
 	// The Plan Limits on blob bytes (ADR-0069 S3), once the mode is known.
-	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission))
+	blobStore = quotaBlobStore(blobStore, newPlanQuota(store, admission)).WithQuotaMetrics(metrics)
 	if admission == auth.AdmissionOpen && allow.Len() == 0 {
 		log.Warn("open admission with an EMPTY allowlist: this deployment has NO platform admins — " +
 			"billing CLI parity and lock-down still work, but no web identity is platform-privileged (ADR-0055)")
@@ -2046,6 +2050,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// The Plan Limits (ADR-0069 S3): one Quota, so the Connect edge and the
 	// imports share the per-Tenant lock.
 	quota := newPlanQuota(store, admission)
+	if m, ok := metrics.(limits.QuotaMetrics); ok {
+		quota = quota.WithMetrics(m)
+	}
 	oauth := auth.NewOAuth(store, discord, "/", auth.Admission{
 		Mode:           admission,
 		Allowlist:      admins.Allowlist,
@@ -2065,6 +2072,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	oauth.SetAudit(auditRec)
 	if m, ok := metrics.(auth.SignupMetrics); ok {
 		oauth.SetSignupMetrics(m)
+	}
+	if m, ok := metrics.(limits.QuotaMetrics); ok {
+		oauth.SetQuotaMetrics(m)
 	}
 	// What a session acts as — its own Tenant or a guest Campaign — is
 	// resolved per request by ONE value, shared by the policy below and the

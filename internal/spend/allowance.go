@@ -160,6 +160,15 @@ func (p PlanAllowance) AllowanceState(ctx context.Context, tenantID uuid.UUID) (
 	return state, nil
 }
 
+// RecordCeilingRefusal records one refusal caused by the Platform Spend Ceiling
+// (#780), delegating to the shared [Ceiling] so off-session calls, Voice
+// Sessions and Planning Calls share the once-per-month ERROR log and counter.
+func (p PlanAllowance) RecordCeilingRefusal(monthUSD float64) {
+	if p.Ceiling != nil {
+		p.Ceiling.RecordRefusal(monthUSD)
+	}
+}
+
 // monthWindow is the current UTC calendar month under the clock now (nil =
 // time.Now).
 func monthWindow(now func() time.Time) (from, to time.Time) {

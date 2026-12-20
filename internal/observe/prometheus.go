@@ -7,6 +7,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 )
 
 // namespace/subsystem give every series the glyphoxa_voice_ prefix (ADR-0032 §2.2).
@@ -218,6 +220,12 @@ type PrometheusRecorder struct {
 	// is a closed enum, and the tenant, campaign and thread are never labels
 	// (ADR-0032).
 	planningCallIntents *prometheus.CounterVec // outcome
+
+	// #780 Plan Limit and Platform Spend Ceiling refusals (ADR-0069, ADR-0032):
+	// process-level counters with no Tenant label. limit is the closed set of
+	// Plan Limit keys from internal/limits.
+	planLimitRefused       *prometheus.CounterVec // limit
+	platformCeilingRefused prometheus.Counter
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -626,6 +634,19 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "Planning Call offers by outcome, counted by the process that settled the offer. A Voice Instance counts the offers it handled: started, refused (start refused), aborted (start given up before it was reported), stopped, ended (the call ended by itself), failed, superseded (the row was reaped or removed), fenced (no heartbeat landed, the host stopped the call). expired (offers nobody claimed in time) is counted once per offer by the side that settled it, mostly the web tier that gave the start up, else the sweep that found it (a Voice Instance's, or the web tier's at the Tenant's next start): sum it over all processes (ADR-0074).",
 	}, []string{"outcome"})
 	reg.MustRegister(r.planningCallIntents)
+
+	// #780 Plan Limit and Platform Spend Ceiling refusals (ADR-0069, ADR-0032).
+	r.planLimitRefused = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "plan_limit_refused_total",
+		Help:      "Writes and actions refused by a Plan Limit, by limit key (closed set, ADR-0069/ADR-0032).",
+	}, []string{"limit"})
+	r.platformCeilingRefused = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "platform_ceiling_refused_total",
+		Help:      "AI calls and session starts refused because the deployment's monthly Platform Spend Ceiling was reached (#780, ADR-0069).",
+	})
+	reg.MustRegister(r.planLimitRefused, r.platformCeilingRefused)
 	return r
 }
 
@@ -1038,4 +1059,31 @@ func (r *PrometheusRecorder) PlanningCallIntent(outcome string) {
 		outcome = "other"
 	}
 	r.planningCallIntents.WithLabelValues(outcome).Inc()
+}
+
+// --- #780 Plan Limit and Platform Spend Ceiling refusals ---
+
+// planLimitKeys is the closed label set of plan_limit_refused_total, built
+// from limits.Resources so it cannot drift from internal/limits; anything else
+// is clamped to "other" (ADR-0032).
+var planLimitKeys = func() map[string]bool {
+	m := make(map[string]bool, len(limits.Resources()))
+	for _, r := range limits.Resources() {
+		m[string(r)] = true
+	}
+	return m
+}()
+
+// PlanLimitRefused counts one write or action refused by a Plan Limit (#780).
+func (r *PrometheusRecorder) PlanLimitRefused(limit string) {
+	if !planLimitKeys[limit] {
+		limit = "other"
+	}
+	r.planLimitRefused.WithLabelValues(limit).Inc()
+}
+
+// PlatformCeilingRefused counts one AI call or session start refused because
+// the deployment's monthly Platform Spend Ceiling was reached (#780).
+func (r *PrometheusRecorder) PlatformCeilingRefused() {
+	r.platformCeilingRefused.Inc()
 }
