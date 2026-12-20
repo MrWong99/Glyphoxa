@@ -259,9 +259,11 @@ export function useCampaignLifecycle({
     // campaign's tab, restore the default quietly without navigating away or
     // bypassing that tab's unsaved-edits guard (#692/#778).
     if (campaign.id !== tabCampaignId) {
-      await campaignSwitch.pinActive({ id: campaign.id, name: campaign.name });
+      const pinned = await campaignSwitch.pinActive({ id: campaign.id, name: campaign.name });
       refresh();
-      toast.success(t("campaigns.restoredActive", { name: campaign.name }));
+      toast.success(
+        t(pinned ? "campaigns.restoredActive" : "campaigns.restored", { name: campaign.name }),
+      );
       return;
     }
     campaignSwitch.activate(
