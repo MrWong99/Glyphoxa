@@ -348,10 +348,25 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 	// and its count against maxStreamChunks — so a zero-content chunk flood trips
 	// a specific budget error here long before the transport cap.
 	var totalBytes, totalChunks int
-	// sawUsage guards against emitting more than one EventUsage (#127): only the
-	// trailing chunk carries a non-null usage, but the guard keeps the contract
-	// explicit even if a gateway repeats it.
-	var sawUsage bool
+	// lastUsage / hasUsage track the latest non-zero chunk.Usage across the whole
+	// stream (#127, #804, ADR-0045). OpenAI and Groq send usage only on a trailing
+	// empty-choices chunk, while Gemini's OpenAI-compatible endpoint sends
+	// cumulative usage on every chunk; overwriting on each non-zero update and
+	// emitting once at stream end handles both.
+	var lastUsage llm.Usage
+	var hasUsage bool
+	// doneReason / hasDone defer EventDone until after the loop so the single
+	// EventUsage always precedes EventDone, including when a trailing empty-choices
+	// usage chunk arrives after finish_reason.
+	var doneReason string
+	var hasDone bool
+	emitUsage := func() bool {
+		if !hasUsage {
+			return true
+		}
+		hasUsage = false
+		return send(llm.StreamEvent{Type: llm.EventUsage, Usage: lastUsage})
+	}
 
 	for stream.Next() {
 		if ctx.Err() != nil {
@@ -359,26 +374,30 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 		}
 		chunk := stream.Current()
 		if totalChunks++; totalChunks > maxStreamChunks {
+			if !emitUsage() {
+				return
+			}
 			fail(fmt.Sprintf("%s: response stream exceeded %d chunks", c.name, maxStreamChunks))
 			return
 		}
 		if totalBytes += len(chunk.RawJSON()); totalBytes > maxStreamBytes {
+			if !emitUsage() {
+				return
+			}
 			fail(fmt.Sprintf("%s: response stream exceeded %d bytes", c.name, maxStreamBytes))
 			return
 		}
 		// Capture usage BEFORE the empty-choices skip below: the trailing usage chunk
 		// (include_usage) arrives with an empty choices array, so the continue guard
-		// would otherwise swallow it silently (#127, ADR-0045). All non-final chunks
-		// carry a null (zero) usage, so a non-zero prompt/completion count is the
-		// signal; emit exactly one EventUsage for it.
-		if u := chunk.Usage; !sawUsage && (u.PromptTokens != 0 || u.CompletionTokens != 0) {
-			sawUsage = true
-			if !send(llm.StreamEvent{Type: llm.EventUsage, Usage: llm.Usage{
+		// would otherwise swallow it silently (#127, ADR-0045). Overwrite on every
+		// non-zero prompt/completion count so Gemini-style cumulative usage updates
+		// keep the final totals rather than latching on the first chunk (#804).
+		if u := chunk.Usage; u.PromptTokens != 0 || u.CompletionTokens != 0 {
+			lastUsage = llm.Usage{
 				InputTokens:  int(u.PromptTokens),
 				OutputTokens: int(u.CompletionTokens),
-			}}) {
-				return
 			}
+			hasUsage = true
 		}
 		if len(chunk.Choices) == 0 {
 			continue // usage-only or otherwise choice-less trailing chunk
@@ -413,15 +432,17 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 			if !flushTools() {
 				return
 			}
-			if !send(llm.StreamEvent{Type: llm.EventDone, StopReason: choice.FinishReason}) {
-				return
-			}
+			hasDone = true
+			doneReason = choice.FinishReason
 		}
 	}
 
 	if err := stream.Err(); err != nil {
 		if ctx.Err() != nil {
 			return // cancellation closes cleanly; not a stream failure
+		}
+		if !emitUsage() {
+			return
 		}
 		// A provider tool_use_failed surfaces here as an in-stream error frame
 		// (the SDK sets stream.Err() from a data: {"error":{…}} chunk). Classify it
@@ -433,6 +454,16 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 			return
 		}
 		fail(msg)
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if !emitUsage() {
+		return
+	}
+	if hasDone {
+		send(llm.StreamEvent{Type: llm.EventDone, StopReason: doneReason})
 	}
 }
 
