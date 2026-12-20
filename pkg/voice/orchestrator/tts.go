@@ -119,10 +119,13 @@ func NewTTS(bus *voiceevent.Bus, synthesizer tts.Synthesizer, opts ...TTSOption)
 // ADR-0012's deliver-then-commit boundary (the turn module) decides which
 // sentences count as delivered. Under a live ctx Dispatch fails (and publishes
 // [voiceevent.TTSStreamFailed]) when synthesis start-errors, when the stream
-// ends with a terminal Err chunk (#436), or when it ended without producing any
-// audio chunk (tts.ErrNoAudio, emitted by the wire tee — #690). The zero-chunk
-// judgement deliberately lives in the tee, not here: a bare synthesizer that
-// closes with zero chunks (ADR-0021 cassette replay) still dispatches nil.
+// ends with a terminal Err chunk (#436), when it ended without producing any
+// audio chunk (tts.ErrNoAudio, emitted by the wire tee — #690), or when the
+// playback pump drained the chunks without writing them to the wire
+// (tts.ErrPlaybackFailed, emitted by the wire tee — #761). The zero-chunk and
+// pump-drain judgements deliberately live in the wire layer, not here: a bare
+// synthesizer that closes with zero chunks (ADR-0021 cassette replay) still
+// dispatches nil.
 func (s *TTS) Dispatch(ctx context.Context, sentence string, voice tts.Voice) error {
 	// Look-ahead pre-render (#626): a sentence held in the pump's look-ahead lane
 	// must NOT announce itself yet — TTSInvoked at pre-render time would make the relay

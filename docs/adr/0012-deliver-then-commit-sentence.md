@@ -43,3 +43,18 @@ hole, stated explicitly: a sentence whose chunks the pump consumed but never put
 on the wire (playback/codec failure) still commits; that pump-side signal is a
 follow-up. Billing of the unheard sentence: see ADR-0045's amendment of the same
 date.
+
+**Amendment (2026-12-20, #761): a pump-side playback failure is not delivered.**
+The residual hole noted above is closed. When a sentence produces audio chunks
+that `wire.PlaybackPump` drains without putting them on the wire (a codec
+`PlaybackSource` error, a `Session.Play` error, a playback error, or a pump
+closed/superseded while the sentence ctx is still live), the pump reports a
+wrapped `tts.ErrPlaybackFailed` — the sibling sentinel to `tts.ErrNoAudio` —
+back to `wire.TeeSynthesizer`, which emits it as the sentence's terminal
+`AudioChunk.Err`. The wire's `firstAudioSource` owns `FirstAudio` for every
+sentence handed from `TeeSynthesizer` to `PlaybackPump` (ordinary and held
+look-ahead alike), so a sentence that fails before any frame reaches the wire
+publishes no `FirstAudio` and takes the existing #436/#690 path:
+`TTSStreamFailed`, omitted from Agent history, Transcript Line, and Transcript
+Chunk, and the turn ends `tts_error`. Deliberate cuts (`ErrInterrupted`,
+`context.Canceled`, cancelled sentence ctx) stay silent cuts.

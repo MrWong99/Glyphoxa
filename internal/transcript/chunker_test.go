@@ -1204,3 +1204,44 @@ func TestChunker_StandInFailedOpenerRemovesLine(t *testing.T) {
 		t.Errorf("content = %q,\nwant %q (no leftover stand-in line)", got[0].Content, want)
 	}
 }
+
+// TestChunker_PlaybackFailedDropsUnheardSentence pins the #761 chunk-grain
+// contract matching wire/tee_pump_test.go: when a sentence (first, mid, or
+// tail) fails in the playback pump before any frame reaches the wire, it emits
+// TTSInvoked followed by TTSStreamFailed with no FirstAudio. The Chunker drops
+// only the failed sentence and never pairs it with the next sentence's FirstAudio.
+func TestChunker_PlaybackFailedDropsUnheardSentence(t *testing.T) {
+	sentences := []string{"One.", "Two.", "Three."}
+	for _, dropped := range sentences {
+		t.Run(dropped, func(t *testing.T) {
+			store := &fakeChunkStore{}
+			bus, fs, c := newChunker(t, store, nil, ChunkerConfig{Window: time.Hour})
+			bus.Publish(voiceevent.AddressRouted{
+				At: at(1), TurnID: "t1",
+				Target: voiceevent.AddressTarget{AgentID: uuid.New().String(), AgentRole: "character", Name: "Bart"},
+			})
+			var wantParts []string
+			ts := 2
+			for _, s := range sentences {
+				bus.Publish(voiceevent.TTSInvoked{At: at(ts), Sentence: s, TurnID: "t1"})
+				ts++
+				if s == dropped {
+					bus.Publish(voiceevent.TTSStreamFailed{At: at(ts), TurnID: "t1"})
+				} else {
+					bus.Publish(voiceevent.FirstAudio{At: at(ts), TurnID: "t1"})
+					wantParts = append(wantParts, s)
+				}
+				ts++
+			}
+			bus.Publish(voiceevent.TurnEnded{At: at(ts), TurnID: "t1", Reason: voiceevent.TurnEndTTSError})
+			if err := c.FlushSession(context.Background(), fs.id); err != nil {
+				t.Fatalf("FlushSession: %v", err)
+			}
+			got := store.all()
+			want := "Bart: " + strings.Join(wantParts, " ")
+			if len(got) != 1 || got[0].Content != want {
+				t.Fatalf("chunks = %+v, want [%q]", got, want)
+			}
+		})
+	}
+}

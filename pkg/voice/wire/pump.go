@@ -3,6 +3,7 @@ package wire
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -127,6 +128,21 @@ func WithPumpRecorder(rec PumpRecorder) PumpOption {
 type playJob struct {
 	ctx    context.Context
 	chunks <-chan tts.AudioChunk
+	report func(error) // optional; set by TeeSynthesizer via deliverySink (#761)
+}
+
+func (j playJob) finish(err error) {
+	if j.report != nil {
+		j.report(err)
+	}
+}
+
+func (j playJob) ownFirstAudio() bool {
+	return j.report != nil || voiceevent.IsPlaybackLookahead(j.ctx)
+}
+
+func playbackClosedErr() error {
+	return fmt.Errorf("%w: playback pump closed", tts.ErrPlaybackFailed)
 }
 
 // NewPlaybackPump builds a pump speaking on sess via codec and starts its worker.
@@ -188,18 +204,27 @@ func newPump(player sessionPlayer, codec Codec, logger *slog.Logger, bus *voicee
 // no-op (playSentenceBus returns promptly on a cancelled context). After [Close]
 // it drains chunks so the tee's lockstep forward goroutine never blocks.
 func (p *PlaybackPump) HandleSentence(ctx context.Context, chunks <-chan tts.AudioChunk) {
+	p.handleSentenceWithResult(ctx, chunks, nil)
+}
+
+// handleSentenceWithResult implements deliverySink: when called by
+// [TeeSynthesizer], report receives nil on clean/cut completion or a wrapped
+// [tts.ErrPlaybackFailed] whenever chunks are drained without reaching the wire
+// (#761), and the wire's firstAudioSource owns [voiceevent.FirstAudio].
+func (p *PlaybackPump) handleSentenceWithResult(ctx context.Context, chunks <-chan tts.AudioChunk, report func(error)) {
 	// Priority-check stop first: after Close the queue is empty, so a plain
 	// select could randomly enqueue a job no worker will ever play or drain,
 	// orphaning the tee's lockstep producer. Once stopped we always drain. The
 	// stop check precedes the lane routing too, so a look-ahead sentence handed
 	// after Close is drained, never parked in a lane no Release will ever reach.
+	job := playJob{ctx: ctx, chunks: chunks, report: report}
 	select {
 	case <-p.stop:
+		job.finish(playbackClosedErr())
 		go drain(chunks)
 		return
 	default:
 	}
-	job := playJob{ctx: ctx, chunks: chunks}
 	// A look-ahead sentence (#375) is HELD in the turn-keyed lane, not queued: the
 	// worker never plays nor drains it until ReleaseLookahead moves it to the queue.
 	if voiceevent.IsPlaybackLookahead(ctx) {
@@ -215,6 +240,7 @@ func (p *PlaybackPump) HandleSentence(ctx context.Context, chunks <-chan tts.Aud
 func (p *PlaybackPump) enqueue(job playJob) {
 	select {
 	case <-p.stop:
+		job.finish(playbackClosedErr())
 		go drain(job.chunks)
 		return
 	default:
@@ -222,6 +248,7 @@ func (p *PlaybackPump) enqueue(job playJob) {
 	select {
 	case p.queue <- job:
 	case <-p.stop:
+		job.finish(playbackClosedErr())
 		go drain(job.chunks)
 	}
 }
@@ -237,6 +264,7 @@ func (p *PlaybackPump) prime(job playJob, id string) {
 	// Drain it and return (checked BEFORE the release latch, so a latch-bypass of an
 	// already-dead sentence is caught too). Its tee forward goroutine is unblocked.
 	if job.ctx.Err() != nil {
+		job.finish(nil)
 		go drain(job.chunks)
 		return
 	}
@@ -258,6 +286,7 @@ func (p *PlaybackPump) prime(job playJob, id string) {
 	p.laneKey = id
 	p.laneMu.Unlock()
 	if stale != nil {
+		stale.finish(fmt.Errorf("%w: look-ahead superseded", tts.ErrPlaybackFailed))
 		go drain(stale.chunks)
 	}
 }
@@ -300,6 +329,7 @@ func (p *PlaybackPump) DiscardLookahead(turnID string) {
 		p.laneJob = nil
 		p.laneKey = ""
 		p.laneMu.Unlock()
+		job.finish(nil)
 		go drain(job.chunks)
 		// Only a real held job dropped counts: the coordinator defers this discard
 		// unconditionally, so a stale keyed no-op (and the latch-clear below) must
@@ -328,6 +358,7 @@ func (p *PlaybackPump) run() {
 			// (drained), not spoken into the teardown — a queued one hasn't started.
 			select {
 			case <-p.stop:
+				job.finish(playbackClosedErr())
 				go drain(job.chunks)
 				continue
 			default:
@@ -348,10 +379,20 @@ func (p *PlaybackPump) run() {
 			// (#644), keeping the sentence ctx's values (TurnID, look-ahead marks).
 			playCtx, cancel := context.WithCancel(job.ctx)
 			stopWatch := context.AfterFunc(p.life, cancel)
-			err := playSentenceBus(playCtx, p.player, p.codec, job.chunks, p.bus, p.outboundTap,
-				p.firstFrameStamp(turn, &audible))
+			err := playSentenceCore(playCtx, p.player, p.codec, job.chunks, p.bus, p.outboundTap,
+				p.firstFrameStamp(turn, &audible), job.ownFirstAudio())
 			stopWatch()
 			cancel()
+			// Report the delivery outcome to TeeSynthesizer (#761) so a sentence
+			// drained on a codec/Play/playback fault surfaces tts.ErrPlaybackFailed
+			// instead of committing as spoken. Deliberate cuts (ErrInterrupted,
+			// context.Canceled, cancelled job ctx) stay nil.
+			switch {
+			case err == nil, errors.Is(err, gxvoice.ErrInterrupted), errors.Is(err, context.Canceled), job.ctx.Err() != nil:
+				job.finish(nil)
+			default:
+				job.finish(fmt.Errorf("%w: %w", tts.ErrPlaybackFailed, err))
+			}
 			// The sentence is off the wire, however it ended: say so before the next
 			// one is taken, so its PlaybackEnded always precedes the next FirstOpus.
 			// Unconditional on purpose — also for a sentence that put no frame on the
@@ -385,6 +426,7 @@ func (p *PlaybackPump) run() {
 			for {
 				select {
 				case job := <-p.queue:
+					job.finish(playbackClosedErr())
 					go drain(job.chunks)
 				default:
 					return
@@ -464,6 +506,7 @@ func (p *PlaybackPump) Close() {
 	p.released = ""
 	p.laneMu.Unlock()
 	if job != nil {
+		job.finish(playbackClosedErr())
 		go drain(job.chunks)
 	}
 }
@@ -474,5 +517,8 @@ func drain(chunks <-chan tts.AudioChunk) {
 	}
 }
 
-// PlaybackPump is a PlaybackSink.
-var _ PlaybackSink = (*PlaybackPump)(nil)
+// PlaybackPump is a PlaybackSink and deliverySink.
+var (
+	_ PlaybackSink = (*PlaybackPump)(nil)
+	_ deliverySink = (*PlaybackPump)(nil)
+)

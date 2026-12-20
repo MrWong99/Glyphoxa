@@ -2,11 +2,20 @@ package wire
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
+
+// deliverySink is implemented by [PlaybackSink]s that report per-sentence
+// delivery outcomes back to [TeeSynthesizer] and own [voiceevent.FirstAudio]
+// on the wire ([PlaybackPump], #761). Plain PlaybackSinks keep the existing
+// tee-side FirstAudio and no-result behaviour.
+type deliverySink interface {
+	handleSentenceWithResult(ctx context.Context, chunks <-chan tts.AudioChunk, report func(error))
+}
 
 // PlaybackSink receives the audio chunks of one synthesized sentence so the
 // outbound path (codec → Opus → Session.Play) can speak it. The wire layer hands
@@ -96,7 +105,9 @@ func NewTeeSynthesizer(inner tts.Synthesizer, sink PlaybackSink, bus *voiceevent
 //
 // A wrapped stream that ends cleanly under a live ctx without producing one
 // chunk is reported to the orchestrator as a terminal [tts.ErrNoAudio] chunk
-// (#690), so the silent sentence is not committed as spoken (ADR-0012).
+// (#690), so the silent sentence is not committed as spoken (ADR-0012). When
+// the sink is a [PlaybackPump], chunks consumed/drained without reaching the
+// wire are reported as a terminal [tts.ErrPlaybackFailed] chunk (#761).
 func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
 	src, err := t.inner.Synthesize(ctx, req)
 	if err != nil {
@@ -107,24 +118,39 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 	// the sink before any chunk flows so the pump is ready; HandleSentence must
 	// return promptly (it spawns its own consumer).
 	play := make(chan tts.AudioChunk)
-	t.sink.HandleSentence(ctx, play)
+	var (
+		res            chan error
+		ownsFirstAudio bool
+	)
+	if ds, ok := t.sink.(deliverySink); ok {
+		res = make(chan error, 1)
+		var reportOnce sync.Once
+		report := func(err error) {
+			reportOnce.Do(func() { res <- err })
+		}
+		ownsFirstAudio = true
+		ds.handleSentenceWithResult(ctx, play, report)
+	} else {
+		t.sink.HandleSentence(ctx, play)
+	}
 
 	// Recover the turn correlation id installed by the reply reactor so the
 	// FirstAudio (A3 hook 1) joins this sentence to its turn.
 	turnID := voiceevent.TurnIDFrom(ctx)
 	// A held look-ahead sentence (#375) is synthesized eagerly but NOT yet on the wire —
 	// its audio waits in the pump lane until the coordinator releases it, so the tee's
-	// "available at the pump" boundary is the WRONG moment for its FirstAudio. The tee
-	// therefore publishes NOTHING for a look-ahead sentence; its delivery-aligned
-	// FirstAudio is owned by the playback source ([newFirstAudioSource], playback.go),
-	// which fires on the first frame actually pulled to the wire. An ordinary sentence
-	// keeps the available-at-the-pump boundary here.
+	// "available at the pump" boundary is the WRONG moment for its FirstAudio. Likewise,
+	// when the sink is a PlaybackPump (ownsFirstAudio, #761), the playback source owns
+	// FirstAudio for ordinary sentences too, so a codec/Play failure never publishes a
+	// phantom FirstAudio before failing. Plain PlaybackSinks keep the tee-side boundary.
 	lookahead := voiceevent.IsPlaybackLookahead(ctx)
 
 	out := make(chan tts.AudioChunk)
 	go func() {
+		var closePlayOnce sync.Once
+		closePlay := func() { closePlayOnce.Do(func() { close(play) }) }
 		defer close(out)
-		defer close(play) // ADR-0012: close marks the sentence delivered/committable.
+		defer closePlay() // ADR-0012: close marks the sentence delivered/committable.
 		first := true
 		sawErr := false
 		for chunk := range src {
@@ -150,10 +176,11 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 			// before the (possibly blocking) send so the moment measured is when
 			// audio became available to the pump, not when the pump drained it. A
 			// barge-cancelled sentence that never produces a chunk never publishes.
-			// A look-ahead sentence is skipped — the playback source owns its FirstAudio.
+			// A look-ahead sentence or a PlaybackPump-backed sentence is skipped —
+			// the playback source owns its FirstAudio.
 			if first {
 				first = false
-				if !lookahead {
+				if !lookahead && !ownsFirstAudio {
 					t.publishFirstAudio(turnID)
 				}
 			}
@@ -163,6 +190,17 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 			case play <- chunk:
 			case <-ctx.Done():
 				go drain(src) // src is not yet exhausted; release its producer
+				return
+			}
+		}
+		// Close play before waiting for the pump's outcome: on a healthy playback,
+		// pb.Done() only closes after chunks reaches EOF.
+		closePlay()
+		var playErr error
+		if res != nil {
+			select {
+			case playErr = <-res:
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -176,6 +214,18 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 		if first && !sawErr && ctx.Err() == nil {
 			select {
 			case out <- tts.AudioChunk{Err: tts.ErrNoAudio}:
+			case <-ctx.Done():
+			}
+			return
+		}
+		// #761: chunks were produced and handed to the pump, which drained them
+		// without writing them to the wire (codec/Play/playback fault, or pump
+		// closed/superseded before playing). Surface tts.ErrPlaybackFailed so
+		// Dispatch takes the same #436/#690 path and Agent history, Transcript
+		// Line, and Transcript Chunk all agree the sentence was not spoken.
+		if playErr != nil && !sawErr && ctx.Err() == nil {
+			select {
+			case out <- tts.AudioChunk{Err: playErr}:
 			case <-ctx.Done():
 			}
 		}

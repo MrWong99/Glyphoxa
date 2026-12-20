@@ -290,11 +290,10 @@ type LineStore interface {
 //
 // So a sentence still awaiting at a non-cut end is stripped from the line
 // (O9/#641) but kept in stripped: a FirstAudio arriving after the end restores
-// it. Residual: a held look-ahead sentence whose audio the pump consumed but
-// never put on the wire (playback/codec failure, wire/playback.go drain paths)
-// gets neither FirstAudio nor TTSStreamFailed; it would be paired with the next
-// sentence's FirstAudio. A zero-chunk synthesis is signalled since #690
-// (tts.ErrNoAudio).
+// it. A zero-chunk synthesis is signalled since #690 (tts.ErrNoAudio), and a
+// sentence whose chunks the pump drained without writing to the wire is
+// signalled since #761 (tts.ErrPlaybackFailed, with FirstAudio owned by the
+// wire's firstAudioSource so no phantom FirstAudio fires).
 type turn struct {
 	target     voiceevent.AddressTarget
 	line       *Line

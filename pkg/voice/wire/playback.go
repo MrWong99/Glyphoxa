@@ -77,6 +77,10 @@ func (r realPlayer) Play(ctx context.Context, src gxvoice.Source) (playback, err
 // firstFrame, when non-nil, is called with the moment THIS sentence's first Opus
 // frame reaches the wire (#606's inter-sentence gap end stamp); it must not block.
 func playSentenceBus(ctx context.Context, p sessionPlayer, codec Codec, chunks <-chan tts.AudioChunk, bus *voiceevent.Bus, outboundTap func(opus []byte), firstFrame func(t time.Time)) error {
+	return playSentenceCore(ctx, p, codec, chunks, bus, outboundTap, firstFrame, voiceevent.IsPlaybackLookahead(ctx))
+}
+
+func playSentenceCore(ctx context.Context, p sessionPlayer, codec Codec, chunks <-chan tts.AudioChunk, bus *voiceevent.Bus, outboundTap func(opus []byte), firstFrame func(t time.Time), ownFirstAudio bool) error {
 	if chunks == nil {
 		return fmt.Errorf("wire: play sentence: chunks must not be nil")
 	}
@@ -92,15 +96,17 @@ func playSentenceBus(ctx context.Context, p sessionPlayer, codec Codec, chunks <
 	}
 
 	// Wrap so every frame pulled to the wire is copied to the rollover tape (#306),
-	// then — for a HELD look-ahead sentence only (#375) — so the first frame stamps its
-	// delivery-aligned FirstAudio, then so the first frame stamps FirstOpus. Order is
-	// load-bearing: the FirstAudio wrapper is INNER, so on the first frame it publishes
-	// before the FirstOpus wrapper on the return path (FirstAudio precedes FirstOpus on
-	// the same frame). Each is a no-op when its dependency is absent (tap / lookahead /
-	// bus+turn id) — and because the drain paths never build or pull a source, a
-	// never-played sentence structurally never publishes FirstAudio.
+	// then — whenever the wire owns FirstAudio (a held look-ahead sentence #375,
+	// or any sentence handed from TeeSynthesizer to PlaybackPump #761) — so the
+	// first frame stamps its delivery-aligned FirstAudio, then so the first frame
+	// stamps FirstOpus. Order is load-bearing: the FirstAudio wrapper is INNER, so
+	// on the first frame it publishes before the FirstOpus wrapper on the return
+	// path (FirstAudio precedes FirstOpus on the same frame). Each is a no-op when
+	// its dependency is absent (tap / ownFirstAudio / bus+turn id) — and because
+	// the drain paths never build or pull a source, a never-played sentence
+	// structurally never publishes FirstAudio.
 	src = newTappedSource(src, outboundTap)
-	src = newFirstAudioSource(src, bus, voiceevent.TurnIDFrom(ctx), voiceevent.IsPlaybackLookahead(ctx))
+	src = newFirstAudioSource(src, bus, voiceevent.TurnIDFrom(ctx), ownFirstAudio)
 	src = newFirstOpusSource(src, bus, voiceevent.TurnIDFrom(ctx))
 	// Outermost (#606): the per-sentence first-frame stamp closes the inter-sentence
 	// gap on the same frame the wrappers below have already published against. Nil
