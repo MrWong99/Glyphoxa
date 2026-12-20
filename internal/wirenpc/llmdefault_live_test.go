@@ -6,7 +6,7 @@
 // real adapter and one streamed reply from the real API. It makes PAID calls,
 // so it hides behind `live` (and `integration`, for the testcontainers DB):
 //
-//	ANTHROPIC_API_KEY=… GROQ_API_KEY=… \
+//	ANTHROPIC_API_KEY=… GEMINI_API_KEY=… \
 //	  go test -tags 'live integration' -run TestLive_DeploymentDefaultLLM ./internal/wirenpc/
 package wirenpc
 
@@ -24,6 +24,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/anthropic"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/openaicompat"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/retry"
 )
@@ -131,31 +132,31 @@ func TestLive_DeploymentDefaultLLM(t *testing.T) {
 		t.Logf("anthropic/claude-haiku-4-5 streamed %d deltas: %q", deltas, text)
 	})
 
-	t.Run("unsetting the envs restores Groq", func(t *testing.T) {
+	t.Run("unsetting the envs restores Gemini", func(t *testing.T) {
 		t.Setenv(llmbuild.EnvDefaultProvider, "")
 		t.Setenv(llmbuild.EnvDefaultModel, "")
 
 		cfg, provider := liveSession(t, st, campaignID)
-		if cfg.llmProviderID != "groq" {
-			t.Fatalf("session provider = %q, want groq", cfg.llmProviderID)
+		if cfg.llmProviderID != gemini.ProviderID {
+			t.Fatalf("session provider = %q, want %s", cfg.llmProviderID, gemini.ProviderID)
 		}
 		if _, ok := provider.(*openaicompat.Client); !ok {
-			t.Fatalf("session adapter = %T, want the Groq *openaicompat.Client", provider)
+			t.Fatalf("session adapter = %T, want the Gemini *openaicompat.Client", provider)
 		}
-		if got := cfg.npcs[0].model; got != "openai/gpt-oss-120b" {
-			t.Errorf("model = %q, want openai/gpt-oss-120b", got)
+		if got := cfg.npcs[0].model; got != gemini.DefaultModel {
+			t.Errorf("model = %q, want %s", got, gemini.DefaultModel)
 		}
-		if os.Getenv("GROQ_API_KEY") == "" {
-			t.Log("GROQ_API_KEY not set: resolution proven, live Groq reply skipped")
+		if os.Getenv(gemini.APIKeyEnv) == "" {
+			t.Logf("%s not set: resolution proven, live Gemini reply skipped", gemini.APIKeyEnv)
 			return
 		}
 		text, deltas, rec := streamOneReply(t, cfg, provider)
 		if strings.TrimSpace(text) == "" || deltas == 0 {
 			t.Fatalf("reply = %q in %d deltas, want a streamed non-empty reply", text, deltas)
 		}
-		if rec.tokensProvider != observe.ProviderGroq || rec.tokensModel != "openai/gpt-oss-120b" {
-			t.Errorf("metered as (%s, %s), want (groq, openai/gpt-oss-120b)", rec.tokensProvider, rec.tokensModel)
+		if rec.tokensProvider != observe.ProviderGemini || rec.tokensModel != gemini.DefaultModel {
+			t.Errorf("metered as (%s, %s), want (%s, %s)", rec.tokensProvider, rec.tokensModel, observe.ProviderGemini, gemini.DefaultModel)
 		}
-		t.Logf("groq/openai/gpt-oss-120b streamed %d deltas: %q", deltas, text)
+		t.Logf("%s/%s streamed %d deltas: %q", gemini.ProviderID, gemini.DefaultModel, deltas, text)
 	})
 }
