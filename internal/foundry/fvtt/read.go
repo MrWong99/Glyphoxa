@@ -428,6 +428,7 @@ func (r *reader) finish() (*World, error) {
 	}
 	for _, m := range r.meters {
 		m.check = check
+		m.pollEvery = assetPollEvery
 	}
 	return w, nil
 }

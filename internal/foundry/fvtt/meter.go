@@ -28,11 +28,21 @@ const (
 //
 // The source outlives the Read: the World's assets are inflated through it
 // later, under the same budget and, by then, under the context alone.
+// assetPollEvery is the compressed-byte interval between pacer/context polls
+// on an asset meter after Read returns. Empty dynamic deflate blocks can make
+// compress/flate allocate ~1,100× their compressed size in Huffman link tables
+// while emitting zero bytes; polling every 4 KiB keeps the overshoot between
+// two ticks near 4–5 MiB instead of ~60–75 MiB (#744).
+const assetPollEvery = 4 << 10
+
 type meteredSource struct {
 	src      *bytes.Reader
 	left     int64
 	unpolled int64
-	check    func() error
+	// pollEvery overrides the default pollEvery when > 0 (used by asset meters
+	// after Read finishes).
+	pollEvery int64
+	check     func() error
 	// err is what ended the source: ErrTooLarge, or check's error.
 	err error
 	// read counts the bytes read, for the tests.
@@ -57,7 +67,11 @@ func (m *meteredSource) ReadAt(p []byte, off int64) (int, error) {
 		m.left, m.err = 0, ErrTooLarge
 		return 0, m.err
 	}
-	if m.unpolled += int64(n) + stepCost; m.unpolled >= pollEvery {
+	limit := m.pollEvery
+	if limit <= 0 {
+		limit = pollEvery
+	}
+	if m.unpolled += int64(n) + stepCost; m.unpolled >= limit {
 		m.unpolled = 0
 		if stop := m.check(); stop != nil {
 			m.err = stop
