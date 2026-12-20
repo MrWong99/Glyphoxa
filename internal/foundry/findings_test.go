@@ -1,10 +1,13 @@
 package foundry_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"runtime"
 	"slices"
 	"strings"
@@ -962,5 +965,161 @@ func TestDenseMarkupIsBounded(t *testing.T) {
 	}
 	if n := findNode(t, b, "j:j"); !strings.HasPrefix(n.Body, "a\na\na") || noticeCount(notices, "foundry_text_truncated") != 1 {
 		t.Errorf("body starts %.20q, notices = %+v", n.Body, notices)
+	}
+}
+
+// TestLegacyDBUnverifiedNotice: NeDB collection files read without a
+// world.json manifest emit foundry_legacy_db_unverified; with a core 10
+// manifest they do not; with a core 11 manifest they stay refused.
+func TestLegacyDBUnverifiedNotice(t *testing.T) {
+	t.Parallel()
+	marshal := func(v any) []byte {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	jLine := append(marshal(journal(idMill, "Mill", fvtt.OwnershipObserver, page("p", "Mill", "<p>x</p>"))), '\n')
+	sLine := append(marshal(scene("s1", "Room", "", fvtt.OwnershipObserver)), '\n')
+
+	t.Run("loose without manifest", func(t *testing.T) {
+		t.Parallel()
+		w, err := fvtt.Read([]fvtt.File{{Name: "journal.db", Data: jLine}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, notices := mustConvert(t, w, foundry.Options{})
+		if got := noticeCount(notices, "foundry_legacy_db_unverified"); got != 1 {
+			t.Errorf("notices = %+v, want foundry_legacy_db_unverified=1", notices)
+		}
+	})
+
+	t.Run("zipped without manifest counts both files", func(t *testing.T) {
+		t.Parallel()
+		w := readWorld(t, file{"w/data/journal.db", jLine}, file{"w/data/scenes.db", sLine})
+		_, notices := mustConvert(t, w, foundry.Options{})
+		if got := noticeCount(notices, "foundry_legacy_db_unverified"); got != 2 {
+			t.Errorf("notices = %+v, want foundry_legacy_db_unverified=2", notices)
+		}
+	})
+
+	t.Run("zipped with core 10 manifest", func(t *testing.T) {
+		t.Parallel()
+		manifest := marshal(map[string]any{"title": "Old", "coreVersion": "10.312"})
+		w := readWorld(t, file{"w/data/journal.db", jLine}, file{"w/world.json", manifest})
+		_, notices := mustConvert(t, w, foundry.Options{})
+		if got := noticeCount(notices, "foundry_legacy_db_unverified"); got != 0 {
+			t.Errorf("notices = %+v, want foundry_legacy_db_unverified=0", notices)
+		}
+	})
+}
+
+// TestAllowanceExhaustedSceneNotices: Scenes skipped because the asset scan
+// allowance or a zip's compressed-byte read allowance ran out report
+// foundry_images_over_budget in addition to foundry_scenes_skipped, and the
+// count stays exact when both causes occur alongside a genuinely missing map.
+func TestAllowanceExhaustedSceneNotices(t *testing.T) {
+	t.Parallel()
+	marshal := func(v any) []byte {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	// Build a zip whose central directory fits under the 2 MiB directory limit
+	// and whose entries exhaust the 256 MiB scan allowance after ~165 distinct
+	// non-exact lookups of "map.png".
+	var scanFiles []file
+	const bucket = 3000
+	pad := strings.Repeat("d", 520)
+	for i := range bucket {
+		scanFiles = append(scanFiles, file{fmt.Sprintf("dir/%04d/%s/map.png", i, pad), pngBytes})
+	}
+	var docs []any
+	// 180 scenes with distinct non-exact paths ending in /map.png. Each scans
+	// all 3,000 entries (~1.6 MiB each -> ~288 MiB total > 256 MiB cap).
+	const scanScenes = 180
+	for i := range scanScenes {
+		docs = append(docs, scene(fmt.Sprintf("scan%03d", i), fmt.Sprintf("Scan %d", i), fmt.Sprintf("miss%03d/map.png", i), fvtt.OwnershipObserver))
+	}
+	// One genuinely missing scene (no entry named nope.png exists).
+	docs = append(docs, scene("missing", "Missing", "nope.png", fvtt.OwnershipObserver))
+	scanFiles = append(scanFiles, file{"w/scenes.json", marshal(docs)})
+	scanZip := zipOf(t, scanFiles...)
+
+	// Second zip: two tiny PNGs wrapped in empty stored deflate blocks so
+	// alternating lookups exhaust the zip read allowance (4x size + 1 MiB).
+	emptyPad := func(n int, content []byte) []byte {
+		const empty = "\x00\x00\x00\xff\xff"
+		var b bytes.Buffer
+		b.WriteString(strings.Repeat(empty, n/len(empty)))
+		b.WriteByte(1)
+		b.WriteByte(byte(len(content)))
+		b.WriteByte(byte(len(content) >> 8))
+		b.WriteByte(byte(^len(content)))
+		b.WriteByte(byte(^len(content) >> 8))
+		b.Write(content)
+		return b.Bytes()
+	}
+	var rawBuf bytes.Buffer
+	zw := zip.NewWriter(&rawBuf)
+	addRaw := func(name string, stream, content []byte) {
+		w, err := zw.CreateRaw(&zip.FileHeader{
+			Name: name, Method: zip.Deflate, CRC32: crc32.ChecksumIEEE(content),
+			CompressedSize64: uint64(len(stream)), UncompressedSize64: uint64(len(content)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var zipDocs []any
+	const zipScenes = 20
+	for i := range zipScenes {
+		// Distinct query strings bypass c.images cache while hitting the exact
+		// same two compressed assets, exhausting the zip's read meter.
+		src := fmt.Sprintf("z/%c.png?v=%d", 'a'+i%2, i)
+		zipDocs = append(zipDocs, scene(fmt.Sprintf("zip%02d", i), fmt.Sprintf("Zip %d", i), src, fvtt.OwnershipObserver))
+	}
+	zipJSON := marshal(zipDocs)
+	addRaw("z/scenes.json", emptyPad(0, zipJSON), zipJSON)
+	addRaw("z/a.png", emptyPad(1<<20, pngBytes), pngBytes)
+	addRaw("z/b.png", emptyPad(1<<20, pngBytes), pngBytes)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := fvtt.Read([]fvtt.File{
+		{Name: "scan.zip", Data: scanZip},
+		{Name: "meter.zip", Data: rawBuf.Bytes()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, notices := mustConvert(t, w, foundry.Options{})
+	over := noticeCount(notices, "foundry_images_over_budget")
+	skipped := noticeCount(notices, "foundry_scenes_skipped")
+	zipSkipped := zipScenes - len(b.Campaign.Maps)
+	if zipSkipped == 0 {
+		t.Fatalf("expected zip read allowance exhaustion to skip some scenes (maps=%d, notices=%+v)", len(b.Campaign.Maps), notices)
+	}
+	wantSkipped := scanScenes + 1 + zipSkipped
+	if skipped != wantSkipped {
+		t.Errorf("scenes_skipped = %d, want %d (maps=%d, notices=%+v)", skipped, wantSkipped, len(b.Campaign.Maps), notices)
+	}
+	// Every skipped zip scene hit zip-read exhaustion; at least one scan scene
+	// hit scan exhaustion; the one genuinely missing scene must NOT count.
+	if over <= zipSkipped {
+		t.Errorf("images_over_budget = %d, want > %d (zipSkipped=%d, skipped=%d, notices=%+v)", over, zipSkipped, zipSkipped, skipped, notices)
+	}
+	if over > skipped-1 {
+		t.Errorf("images_over_budget (%d) > scenes_skipped - 1 (%d): missing scene was miscounted", over, skipped-1)
 	}
 }

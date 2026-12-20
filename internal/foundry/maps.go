@@ -116,7 +116,15 @@ func (c *converter) planScenes() []*sceneMap {
 		}
 		if len(sm.places) == 0 {
 			// A scene with neither a Pin nor a picture is an empty rectangle.
-			if !c.raster(src, budget) {
+			if src == "" {
+				c.n.scenesSkipped++
+				continue
+			}
+			r := c.lookup(src, budget)
+			if r.contentType == "" {
+				if r.exhausted {
+					c.n.imagesOverBudget++
+				}
 				c.n.scenesSkipped++
 				continue
 			}
@@ -351,7 +359,10 @@ type imageResult struct {
 	// contentType is empty for an asset that is no picture a Map can show.
 	contentType string
 	found       bool
-	size        int64
+	// exhausted is true when lookup stopped because the asset scan allowance
+	// or the archive's compressed-byte read allowance ran out.
+	exhausted bool
+	size      int64
 	// encoded is the base64 text, made the first time the picture fitted the
 	// budget and shared by every Map that shows it.
 	encoded string
@@ -369,24 +380,21 @@ func (c *converter) lookup(src string, budget int64) *imageResult {
 	if len(c.images) < c.lim.imageLookups {
 		c.images[src] = r
 		c.stats.imageLookups++
-		if data, ok := c.w.Asset(src); ok {
+		data, status := c.w.LookupAsset(src)
+		switch status {
+		case fvtt.AssetFound:
 			r.found, r.size, r.contentType = true, int64(len(data)), sniffImage(data)
 			if r.contentType != "" && r.size <= budget {
 				r.encoded = base64.StdEncoding.EncodeToString(data)
 			}
+		case fvtt.AssetAllowanceExhausted:
+			r.exhausted = true
 		}
 		// The reader keeps the asset it inflated last and has just let go
 		// of the one before.
 		c.pace.tick()
 	}
 	return r
-}
-
-// raster reports whether src is a picture a Map can show, without counting
-// anything: it decides whether a scene without Pins is a Map at all. The
-// budget is the one image will be asked with next.
-func (c *converter) raster(src string, budget int64) bool {
-	return src != "" && c.lookup(src, budget).contentType != ""
 }
 
 // image resolves a background image against the upload and charges it to the
@@ -398,6 +406,9 @@ func (c *converter) image(src string, budget *int64) (contentType, encoded strin
 	}
 	r := c.lookup(src, *budget)
 	switch {
+	case r.exhausted:
+		c.n.imagesOverBudget++
+		return "", ""
 	case !r.found:
 		c.n.imagesMissing++
 		return "", ""

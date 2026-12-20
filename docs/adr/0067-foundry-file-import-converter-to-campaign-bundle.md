@@ -107,8 +107,11 @@ Wherever the converter cannot tell, it chooses private:
   rules) would extend to the end of the page is treated as extending there.
 - Every document the reader drops is counted and reported
   (`foundry_files_ignored`, `foundry_documents_dropped`, `foundry_yaml_skipped`),
-  and Notes that came in GM-private for a missing journal or page are counted
-  (`foundry_notes_private`).
+  NeDB collection files read without a `world.json` manifest are reported
+  (`foundry_legacy_db_unverified`, since they may predate a v11 migration to
+  LevelDB), Scenes skipped because the asset scan or zip read allowance ran out
+  also report `foundry_images_over_budget`, and Notes that came in GM-private
+  for a missing journal or page are counted (`foundry_notes_private`).
 
 The boundary was checked by differential fuzzing against parse5 and the
 `golang.org/x/net/html` tree (several million cases across the review rounds)

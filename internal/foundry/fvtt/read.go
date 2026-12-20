@@ -167,6 +167,10 @@ type reader struct {
 	// LevelDB form (noteMigrated, before any upload is read): a NeDB file of
 	// such a collection is the state before the migration and is never read.
 	migrated map[kind]bool
+	// nedbFiles counts NeDB collection files read with at least one document;
+	// if no valid world.json was present in the request, finish reports them
+	// in World.LegacyDBUnverified.
+	nedbFiles int
 }
 
 func newReader(lim limits) *reader {
@@ -405,6 +409,9 @@ func (r *reader) finish() (*World, error) {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	w.assets = r.assets
+	if r.manifestDepth < 0 {
+		w.LegacyDBUnverified = r.nedbFiles
+	}
 	// The assets are inflated after the Read, through the same meters. The
 	// reader's poll is not theirs to call then (its pacer and its counters
 	// belong to the Read, and a lookup may come from another goroutine); the
@@ -483,6 +490,8 @@ func (r *reader) readLoose(f File) error {
 		}
 		if !found {
 			r.world.IgnoredFiles++
+		} else {
+			r.nedbFiles++
 		}
 		return nil
 	}
