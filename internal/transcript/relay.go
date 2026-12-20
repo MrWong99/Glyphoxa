@@ -666,6 +666,11 @@ func (r *Relay) fold(e voiceevent.Event) {
 			st.unconfirmed[t.line.ID] = struct{}{}
 		}
 	case voiceevent.TurnEnded:
+		// An unaddressed utterance never opened an Agent turn (#748); leave
+		// transcript projection and typing untouched.
+		if ev.Reason == voiceevent.TurnEndUnaddressed {
+			break
+		}
 		// Mark the turn finalized (keep the entry so a late sentence is dropped,
 		// FIX 2) and fall back to listening — for every reason: a natural
 		// completion (W1) as much as a barge that cut the Agent off mid-reply.

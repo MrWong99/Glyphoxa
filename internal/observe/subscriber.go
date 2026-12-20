@@ -338,6 +338,8 @@ func turnEndOutcome(r voiceevent.TurnEndReason) (TurnOutcome, TurnReason, string
 		return TurnYielded, ReasonSupersessionGrace, "yielded"
 	case voiceevent.TurnEndTextDelivered:
 		return TurnTextDelivered, ReasonNone, "text_delivered"
+	case voiceevent.TurnEndUnaddressed:
+		return TurnUnaddressed, ReasonNone, "unaddressed"
 	case voiceevent.TurnEndCancelled:
 		return TurnAbandoned, ReasonCancelled, "abandoned"
 	case voiceevent.TurnEndBarge:
@@ -361,9 +363,10 @@ func turnEndOutcome(r voiceevent.TurnEndReason) (TurnOutcome, TurnReason, string
 // turn-end. Called under s.mu (it reads turnState), but it does NO I/O: the
 // caller emits s.log.Info AFTER releasing the lock (see [StageSubscriber.flushLog])
 // so the per-turn log write never happens under the mutex. outcome is
-// "first_audio" (reached audio), "abandoned" (reaped without it), or "yielded"
-// (coalesced away by the floor grace window). Durations are relative to
-// speech-end (the SLO span start) when known.
+// "first_audio" (reached audio), "abandoned" (ended/reaped without it),
+// "yielded" (coalesced away by the floor grace window), "text_delivered"
+// (Butler text answer), or "unaddressed" (routed to no Agent). Durations are
+// relative to speech-end (the SLO span start) when known.
 func (s *StageSubscriber) turnLogAttrs(turnID string, t *turnState, outcome string) []any {
 	attrs := []any{
 		"turn_id", turnID,

@@ -242,6 +242,11 @@ func (c *Chunker) fold(e voiceevent.Event) {
 	case voiceevent.TTSStreamFailed:
 		c.abortSentence(sid, ev)
 	case voiceevent.TurnEnded:
+		// An unaddressed utterance never opened an Agent turn (#748); leave
+		// chunk projection untouched.
+		if ev.Reason == voiceevent.TurnEndUnaddressed {
+			return
+		}
 		// The turn is finalized: refuse late dispatches. A CUT turn (barge,
 		// supersede, mute, teardown) drops its undelivered tail (ADR-0012 — the
 		// room never heard those sentences). A turn's OWN end keeps it: on

@@ -477,6 +477,13 @@ const (
 	// supersede. A cut like those (the relay keeps the in-flight sentence text),
 	// but neither a success nor a provider failure.
 	TurnEndCancelled TurnEndReason = "cancelled"
+	// TurnEndUnaddressed: the utterance was heard (STTFinal) but the Address
+	// Detector routed it to no Agent (ordinary table talk, Butler GM-gate drop,
+	// or an empty noise-burst final). Published immediately at the routing
+	// decision (#748) so metrics close the turn with outcome `unaddressed`
+	// instead of waiting for the TTL sweep to miscount it as
+	// abandoned/no_first_audio.
+	TurnEndUnaddressed TurnEndReason = "unaddressed"
 )
 
 // TurnEnded marks a turn's end with its precise [TurnEndReason]: the success

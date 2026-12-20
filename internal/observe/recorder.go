@@ -149,6 +149,11 @@ const (
 	// (it DID deliver its whole answer), so voiceless/long Butler replies do not
 	// pollute the abandoned rate.
 	TurnTextDelivered TurnOutcome = "text_delivered"
+	// TurnUnaddressed: the utterance opened (STTFinal) but the Address Detector
+	// routed it to no Agent (ordinary table talk, Butler GM-gate drop, or an empty
+	// noise-burst final). Closed immediately at routing (#748) so table talk never
+	// waits for the TTL sweep or pollutes abandoned/no_first_audio.
+	TurnUnaddressed TurnOutcome = "unaddressed"
 )
 
 // TurnReason is the bounded sub-reason label on the turn-lifecycle counter,

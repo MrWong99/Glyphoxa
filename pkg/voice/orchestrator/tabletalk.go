@@ -170,6 +170,11 @@ func (t *TableTalk) fold(e voiceevent.Event) {
 	case voiceevent.TTSStreamFailed:
 		t.abortLocked(ev.TurnID)
 	case voiceevent.TurnEnded:
+		// An unaddressed utterance never opened an Agent turn (#748); leave
+		// the table-talk ring untouched (no wasted turn slots).
+		if ev.Reason == voiceevent.TurnEndUnaddressed {
+			return
+		}
 		tr := t.turnLocked(ev.TurnID)
 		tr.ended = true
 		switch ev.Reason {
