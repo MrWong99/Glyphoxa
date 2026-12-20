@@ -403,8 +403,24 @@ func TestBegin_RefusalLeavesNothingInFlight(t *testing.T) {
 			if n := seam.InFlight(tenant); n != tc.open {
 				t.Fatalf("InFlight after the refusal = %d, want %d", n, tc.open)
 			}
+			seam.mu.Lock()
+			watches := len(seam.watches)
+			seam.mu.Unlock()
+			if watches != 0 {
+				t.Fatalf("watches leaked after refusal: %d, want 0", watches)
+			}
 		})
 	}
+	t.Run("Check releases watch", func(t *testing.T) {
+		seam := NewOffSession(&usageRecorder{}, exhausted(), nil)
+		_ = seam.Check(context.Background(), uuid.New())
+		seam.mu.Lock()
+		watches := len(seam.watches)
+		seam.mu.Unlock()
+		if watches != 0 {
+			t.Fatalf("watches leaked after Check: %d, want 0", watches)
+		}
+	})
 }
 
 // attemptName tags a test attempt's ctx so namedParking can park its
@@ -521,5 +537,24 @@ func TestBegin_TwoAttemptsRegisteredBeforeEitherAdmittedOnlyOnePasses(t *testing
 	}
 	if !errors.Is(rb.err, ErrAllowanceExhausted) {
 		t.Fatalf("B Begin = %v, want ErrAllowanceExhausted", rb.err)
+	}
+}
+
+// A refused attempt is never handed to concurrent watches: only admitted calls
+// count against a parked attempt's allowance decision (ADR-0069).
+func TestBegin_RefusedAttemptNotHandedToWatches(t *testing.T) {
+	gate := newNamedParking(allowanceAt(1.00, 0.90).state, "B")
+	seam := NewOffSession(&usageRecorder{}, gate, nil, WithInFlight(3, 1, 0.05))
+	tenant := uuid.New()
+	mustBegin(t, seam, AsGuest(context.Background()), tenant) // 0.95
+	b := beginAsync(seam, gate, tenant, "B")
+	// 2nd guest is refused ErrPaidCallsBusy inside B's window; it must not be
+	// handed to B's watch (which would push 0.95 + 0.05 + 0.05 > 1.00).
+	if _, err := seam.Begin(AsGuest(context.Background()), tenant, nil); !errors.Is(err, ErrPaidCallsBusy) {
+		t.Fatalf("2nd guest Begin = %v, want ErrPaidCallsBusy", err)
+	}
+	close(gate.release["B"])
+	if rb := <-b; rb.err != nil {
+		t.Fatalf("B Begin = %v, want nil (refused guest must not count)", rb.err)
 	}
 }

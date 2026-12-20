@@ -50,6 +50,9 @@ type fakeOAuthStore struct {
 	upsertCalls int
 	resolveN    int
 	createCalls int
+	aupCalls    int
+	aupUserID   uuid.UUID
+	aupAt       time.Time
 }
 
 func (f *fakeOAuthStore) UpsertUser(_ context.Context, p storage.UpsertUserParams) (storage.User, error) {
@@ -68,6 +71,13 @@ func (f *fakeOAuthStore) CreateSession(_ context.Context, n storage.NewSession) 
 	f.createCalls++
 	f.created = n
 	return storage.Session{ID: uuid.New(), UserID: n.UserID, ExpiresAt: n.ExpiresAt}, nil
+}
+
+func (f *fakeOAuthStore) RecordAUPAcceptance(_ context.Context, userID uuid.UUID, at time.Time) error {
+	f.aupCalls++
+	f.aupUserID = userID
+	f.aupAt = at
+	return nil
 }
 
 func TestOAuthLogin_RedirectsAndSetsState(t *testing.T) {

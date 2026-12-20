@@ -19,8 +19,9 @@ import (
 
 // planQuotaStore is a fixed limits.QuotaStore: one Plan, one usage.
 type planQuotaStore struct {
-	limits string
-	usage  limits.Usage
+	limits   string
+	usage    limits.Usage
+	usageErr error
 }
 
 func (s planQuotaStore) TenantPlanLimits(context.Context, uuid.UUID) (json.RawMessage, bool, error) {
@@ -28,6 +29,9 @@ func (s planQuotaStore) TenantPlanLimits(context.Context, uuid.UUID) (json.RawMe
 }
 
 func (s planQuotaStore) TenantResourceUsage(context.Context, uuid.UUID, bool) (limits.Usage, error) {
+	if s.usageErr != nil {
+		return limits.Usage{}, s.usageErr
+	}
 	return s.usage, nil
 }
 
@@ -68,6 +72,11 @@ func TestApproveKnowledgeProposal_CountsWhatTheKindAdds(t *testing.T) {
 			usage:     limits.Usage{TextBytes: 995},
 			wantLimit: string(limits.MaxTextBytes),
 		},
+		"node over the text cap is refused": {
+			write:     tool.ProposedWrite{Kind: kgvocab.KindNode, Name: "Mira", NodeType: "npc", Body: "123456"},
+			usage:     limits.Usage{Nodes: 1, TextBytes: 995},
+			wantLimit: string(limits.MaxTextBytes),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -99,6 +108,38 @@ func TestApproveKnowledgeProposal_CountsWhatTheKindAdds(t *testing.T) {
 			}
 			if len(store.approveCalls) != 0 {
 				t.Errorf("approve ran %d times on a refusal", len(store.approveCalls))
+			}
+		})
+	}
+}
+
+func TestApproveKnowledgeProposal_QuotaReadErrorMappings(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		want connect.Code
+	}{
+		"store error": {err: errors.New("db blip"), want: connect.CodeUnavailable},
+		"canceled":    {err: context.Canceled, want: connect.CodeCanceled},
+		"deadline":    {err: context.DeadlineExceeded, want: connect.CodeDeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := newFakeProposalStore()
+			store.campaign = storage.Campaign{ID: uuid.New(), TenantID: uuid.New()}
+			w := tool.ProposedWrite{V: kgvocab.ProposalWriteVersion, Kind: kgvocab.KindNode, Name: "Mira", NodeType: "npc", Body: "b"}
+			store.getProposal = storage.KnowledgeProposal{ProposedWrite: proposalRaw(t, w)}
+			srv := rpc.NewCampaignServerWith(rpc.CampaignStores{Active: store, Proposals: store})
+			srv.SetQuota(limits.NewQuota(planQuotaStore{limits: `{"max_nodes": 10}`, usageErr: tc.err}, limits.Limits{}, limits.Limits{}))
+			client := campaignClientServe(t, srv)
+
+			_, err := client.ApproveKnowledgeProposal(context.Background(),
+				connect.NewRequest(&managementv1.ApproveKnowledgeProposalRequest{Id: uuid.New().String()}))
+			if got := connect.CodeOf(err); got != tc.want {
+				t.Fatalf("code = %v (%v), want %v", got, err, tc.want)
+			}
+			if len(store.approveCalls) != 0 {
+				t.Errorf("approve ran %d times on quota read error", len(store.approveCalls))
 			}
 		})
 	}

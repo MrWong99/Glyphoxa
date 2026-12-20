@@ -330,7 +330,7 @@ func (o *OAuth) Callback(w http.ResponseWriter, r *http.Request) {
 	case admitCampaignJoin:
 		o.joinCampaign(w, r, du, joinToken, aupAccepted)
 	case admitGuest:
-		o.loginGuest(w, r, du, decision.guestCampaign)
+		o.loginGuest(w, r, du, decision.guestCampaign, time.Time{})
 	default:
 		o.reject(w, r, du, joinToken, decision.why)
 	}
@@ -436,16 +436,21 @@ func (o *OAuth) guestLimit(ctx context.Context, joinToken string) (int, error) {
 	return o.adm.GuestLimit(ctx, *inv.CampaignID)
 }
 
+// aupRecorder is optionally implemented by OAuthStore (*storage.Store) so a
+// paused-guest sign-in still persists an AUP acknowledgment the user gave on
+// open-mode signup (ADR-0069).
+type aupRecorder interface {
+	RecordAUPAcceptance(ctx context.Context, userID uuid.UUID, at time.Time) error
+}
+
 // loginGuest signs in a Discord User who already is a Campaign Guest and
 // presented nothing else that admits them (ADR-0065 lane 2): refresh the user
 // row from Discord — for a guest added by snowflake this is what fills in
 // their name — and mint a session acting in guestCampaign. No Tenant is
-// founded or claimed. Nothing is recorded about the acknowledgment here: the
-// join that made them a guest recorded it, and a guest a GM added by snowflake
-// signs in through the ordinary login screen, which on an allowlist
-// deployment does not ask (the Access Grant holder's posture). A suspended
-// guest is bounced like everyone else.
-func (o *OAuth) loginGuest(w http.ResponseWriter, r *http.Request, du DiscordUser, guestCampaign uuid.UUID) {
+// founded or claimed. When aupAcceptedAt is non-zero (open-mode signup paused
+// by the Signup Throttle after the user acknowledged the AUP), it is recorded
+// on the user row. A suspended guest is bounced like everyone else.
+func (o *OAuth) loginGuest(w http.ResponseWriter, r *http.Request, du DiscordUser, guestCampaign uuid.UUID, aupAcceptedAt time.Time) {
 	ctx := r.Context()
 	user, err := o.store.UpsertUser(ctx, storage.UpsertUserParams{
 		DiscordUserID: du.ID,
@@ -460,6 +465,15 @@ func (o *OAuth) loginGuest(w http.ResponseWriter, r *http.Request, du DiscordUse
 	if user.SuspendedAt != nil {
 		o.reject(w, r, du, "", rejectSuspended)
 		return
+	}
+	if !aupAcceptedAt.IsZero() {
+		if rec, ok := o.store.(aupRecorder); ok {
+			if err := rec.RecordAUPAcceptance(ctx, user.ID, aupAcceptedAt); err != nil {
+				o.log.Error("oauth guest login: record AUP acceptance", "err", err)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+		}
 	}
 	o.issueSession(w, r, "oauth guest login", du, user.ID, &guestCampaign)
 }
@@ -655,7 +669,7 @@ func (o *OAuth) provision(w http.ResponseWriter, r *http.Request, du DiscordUser
 	if errors.As(err, &paused) && pausedGuest != nil {
 		o.log.Info(what+": founding paused by the Signup Throttle; signing in as the guest they were added as",
 			"reason", paused.Reason, "discord_user_id", du.ID)
-		o.loginGuest(w, r, du, *pausedGuest)
+		o.loginGuest(w, r, du, *pausedGuest, p.AUPAcceptedAt)
 		return
 	}
 	if errors.As(err, &paused) {

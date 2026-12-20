@@ -159,8 +159,8 @@ func TestImport_BlobLimitMidImportIsConflict(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("code=%d body=%q, want 409", rec.Code, rec.Body.String())
 	}
-	if msg, _ := errorBody(t, rec); !strings.Contains(msg, "of images and audio") || !strings.Contains(msg, "your plan allows") {
-		t.Errorf("message %q does not name the blob limit", msg)
+	if msg, _ := errorBody(t, rec); !strings.Contains(msg, "another upload used the remaining space") || !strings.Contains(msg, "your plan allows") || strings.Contains(msg, "this import needs") {
+		t.Errorf("message %q does not state the mid-import blob conflict accurately", msg)
 	}
 	if len(st.images) != 0 {
 		t.Errorf("a refused import left %d image(s)", len(st.images))

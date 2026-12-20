@@ -120,12 +120,55 @@ func tailOfTurn(t *testing.T, ring *orchestrator.TableTalk, spec npcSpec) string
 	return ""
 }
 
+// replyTurnRecorder captures messages and replies with a fixed string.
+type replyTurnRecorder struct {
+	turns [][]llm.Message
+	reply string
+}
+
+func (e *replyTurnRecorder) Generate(_ context.Context, msgs []llm.Message) (string, error) {
+	e.turns = append(e.turns, append([]llm.Message(nil), msgs...))
+	return e.reply, nil
+}
+
+func (e *replyTurnRecorder) GenerateStream(ctx context.Context, msgs []llm.Message, onText func(string) error) (string, error) {
+	line, _ := e.Generate(ctx, msgs)
+	if onText != nil {
+		if err := onText(line); err != nil {
+			return line, err
+		}
+	}
+	return line, nil
+}
+
 // TestRosterDeps_NilRing_LeavesRecallerNil: with Table Talk off the session has
 // no ring, and no Replier gets a recaller — not even a typed-nil one, which
 // would switch the reply-side label guard on and dereference nil on the turn.
 func TestRosterDeps_NilRing_LeavesRecallerNil(t *testing.T) {
-	if tail := tailOfTurn(t, nil, specFor("npc-bart", "Bart", "")); tail != "" {
-		t.Fatalf("Table Talk off: request carries a tail:\n%s", tail)
+	eng := &replyTurnRecorder{reply: "You: Aye."}
+	spec := specFor("npc-bart", "Bart", "")
+	deps := rosterDepsForLive(conversationDeps{
+		log:  slog.New(slog.DiscardHandler),
+		npcs: []npcSpec{spec},
+	}, func(npcSpec) agent.Engine { return eng }, &recordingSynth{}, 16)
+	r := deps.replierFor(spec)
+	route := voiceevent.AddressRouted{At: time.Now(), TurnID: "T1", SpeakerID: "111", Text: "Bart, well?",
+		Target: voiceevent.AddressTarget{AgentID: spec.agentID, AgentRole: spec.role, Name: spec.name}}
+	var spoken []string
+	if err := r.ReplyStream()(context.Background(), route, func(rep orchestrator.Reply) error {
+		spoken = append(spoken, rep.Sentence)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReplyStream: %v", err)
+	}
+	msgs := eng.turns[0]
+	if last := msgs[len(msgs)-1]; last.Role == llm.RoleSystem && len(msgs) > 2 {
+		t.Fatalf("Table Talk off: request carries a tail:\n%s", last.Text)
+	}
+	// If a typed-nil recaller slipped through, the reply-side label guard would
+	// strip "You: " (or panic).
+	if got := strings.Join(spoken, ""); got != "You: Aye." {
+		t.Fatalf("spoken = %q, want verbatim %q (label guard must stay off)", got, "You: Aye.")
 	}
 }
 

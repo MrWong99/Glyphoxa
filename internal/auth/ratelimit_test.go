@@ -5,6 +5,8 @@ package auth_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -223,5 +225,160 @@ func TestEvaluate_NoLimiterNeverLimits(t *testing.T) {
 		if v := p.Evaluate(context.Background(), write(tokOp), auth.Check{CSRF: true, Tenant: auth.TenantNone}); v.Deny != auth.DenyNone {
 			t.Fatalf("call %d denied without a limiter: %v", i+1, v.Deny)
 		}
+	}
+}
+
+func TestEvaluate_ActorAndGuestBucketsAreIsolated(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// (1) Actor write and daily buckets are isolated per user.
+	t.Run("actor write isolated per user", func(t *testing.T) {
+		t.Parallel()
+		cfg := roomy()
+		cfg.Actor[limits.ClassWrite] = limits.Rate{PerMinute: 0, Burst: 1}
+		w := newRLWorld(cfg)
+		if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("op first write = %v, want DenyNone", v.Deny)
+		}
+		if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyRateLimited {
+			t.Fatalf("op second write = %v, want DenyRateLimited", v.Deny)
+		}
+		if v := w.policy.Evaluate(ctx, write(tokGuestA), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("guestA write after op drained = %v, want DenyNone", v.Deny)
+		}
+	})
+
+	t.Run("actor daily isolated per user", func(t *testing.T) {
+		t.Parallel()
+		cfg := roomy()
+		cfg.ActorDaily = limits.Rate{PerMinute: 0, Burst: 1}
+		w := newRLWorld(cfg)
+		if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("op first daily write = %v, want DenyNone", v.Deny)
+		}
+		if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyRateLimited {
+			t.Fatalf("op second daily write = %v, want DenyRateLimited", v.Deny)
+		}
+		if v := w.policy.Evaluate(ctx, write(tokGuestA), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("guestA daily write after op drained = %v, want DenyNone", v.Deny)
+		}
+	})
+
+	// (2) Guest buckets are isolated per host Tenant (including TenantNone).
+	twoTenants := func(cfg limits.Config) (*auth.Policy, string, string) {
+		g1, g2 := operator(), operator()
+		const tok1, tok2 = "tok-t1-guest", "tok-t2-guest"
+		authn := fakeAuthN{users: map[string]storage.User{tok1: g1, tok2: g2}}
+		rights := auth.GuestRightStrings(auth.NormalizeGuestRights(allGuestRights))
+		ws := byUserWorkspaces{
+			g1.ID: {TenantID: uuid.New(), Guest: true, CampaignID: uuid.New(), Rights: rights},
+			g2.ID: {TenantID: uuid.New(), Guest: true, CampaignID: uuid.New(), Rights: rights},
+		}
+		l := limits.New(cfg, newRLClock().Now)
+		return auth.NewPolicy(authn, nil).WithWorkspaces(ws).WithLimits(l, cfg, auth.EdgeConfig{}), tok1, tok2
+	}
+
+	t.Run("guest write isolated per tenant", func(t *testing.T) {
+		t.Parallel()
+		cfg := roomy()
+		cfg.Guests[limits.ClassWrite] = limits.Rate{PerMinute: 0, Burst: 1}
+		p, tok1, tok2 := twoTenants(cfg)
+		if v := p.Evaluate(ctx, write(tok1), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("t1 guest first write = %v", v.Deny)
+		}
+		if v := p.Evaluate(ctx, write(tok1), writeCheck); v.Deny != auth.DenyRateLimited {
+			t.Fatalf("t1 guest second write = %v, want DenyRateLimited", v.Deny)
+		}
+		if v := p.Evaluate(ctx, write(tok2), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("t2 guest write after t1 drained = %v, want DenyNone", v.Deny)
+		}
+		// TenantNone still keys on the guest's host Tenant.
+		noneCheck := auth.Check{CSRF: true, Tenant: auth.TenantNone, Guest: auth.GuestAny()}
+		if v := p.Evaluate(ctx, write(tok1), noneCheck); v.Deny != auth.DenyRateLimited {
+			t.Fatalf("t1 guest TenantNone write = %v, want DenyRateLimited", v.Deny)
+		}
+	})
+
+	t.Run("guest daily isolated per tenant", func(t *testing.T) {
+		t.Parallel()
+		cfg := roomy()
+		cfg.GuestsDaily = limits.Rate{PerMinute: 0, Burst: 1}
+		p, tok1, tok2 := twoTenants(cfg)
+		if v := p.Evaluate(ctx, write(tok1), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("t1 guest first daily write = %v", v.Deny)
+		}
+		if v := p.Evaluate(ctx, write(tok1), writeCheck); v.Deny != auth.DenyRateLimited {
+			t.Fatalf("t1 guest second daily write = %v, want DenyRateLimited", v.Deny)
+		}
+		if v := p.Evaluate(ctx, write(tok2), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("t2 guest daily write after t1 drained = %v, want DenyNone", v.Deny)
+		}
+	})
+
+	// (3) Guests[paid] and Guests[write] stay separate even with identical rates.
+	t.Run("guest paid and write buckets separate at same rate", func(t *testing.T) {
+		t.Parallel()
+		cfg := roomy()
+		same := limits.Rate{PerMinute: 0, Burst: 1}
+		cfg.Guests[limits.ClassPaid] = same
+		cfg.Guests[limits.ClassWrite] = same
+		w := newRLWorld(cfg)
+		paidCheck := writeCheck
+		paidCheck.Class = limits.ClassPaid
+		if v := w.policy.Evaluate(ctx, write(tokGuestA), paidCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("guest paid = %v", v.Deny)
+		}
+		if v := w.policy.Evaluate(ctx, write(tokGuestA), paidCheck); v.Deny != auth.DenyRateLimited {
+			t.Fatalf("guest second paid = %v, want DenyRateLimited", v.Deny)
+		}
+		if v := w.policy.Evaluate(ctx, write(tokGuestA), writeCheck); v.Deny != auth.DenyNone {
+			t.Fatalf("guest write after paid drained = %v, want DenyNone", v.Deny)
+		}
+	})
+}
+
+type scopeMetricsFake struct {
+	mu     sync.Mutex
+	scopes []string
+}
+
+func (f *scopeMetricsFake) RateLimited(_ string, scope string) {
+	f.mu.Lock()
+	f.scopes = append(f.scopes, scope)
+	f.mu.Unlock()
+}
+
+func (*scopeMetricsFake) AuditDenialSuppressed() {}
+
+func TestGuardIP_ScopeLabelAuthVsIP(t *testing.T) {
+	t.Parallel()
+	cfg := roomy()
+	cfg.Auth = limits.Rate{PerMinute: 0, Burst: 1}
+	cfg.IP = limits.Rate{PerMinute: 1, Burst: 1}
+	m := &scopeMetricsFake{}
+	l := limits.New(cfg, newRLClock().Now)
+	l.SetMetrics(m)
+	p := auth.NewPolicy(fakeAuthN{}, nil).WithLimits(l, cfg, auth.EdgeConfig{})
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	call := func(h http.Handler) int {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "203.0.113.10:1234"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	authH := p.GuardIP(ok, cfg.Auth, nil)
+	ipH := p.GuardIP(ok, cfg.IP, nil)
+	if call(authH) != http.StatusOK || call(authH) != http.StatusTooManyRequests {
+		t.Fatalf("auth handler did not allow once then 429")
+	}
+	if call(ipH) != http.StatusOK || call(ipH) != http.StatusTooManyRequests {
+		t.Fatalf("ip handler did not allow once then 429")
+	}
+	if len(m.scopes) != 2 || m.scopes[0] != string(limits.ScopeAuth) || m.scopes[1] != string(limits.ScopeIP) {
+		t.Fatalf("scopes = %v, want [%v %v]", m.scopes, limits.ScopeAuth, limits.ScopeIP)
 	}
 }

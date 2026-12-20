@@ -685,3 +685,20 @@ optional: without blobKey the binary derives the key from GLYPHOXA_SECRET.
       key: blob-key-previous
 {{- end }}
 {{- end }}
+
+{{/*
+Render a non-negative integer env value without turning blank or typo values
+into "0" (which disables protective Signup Throttle bounds). Blank/unset renders
+"" so the binary keeps its default; any other non-integer fails template render.
+*/}}
+{{- define "glyphoxa.nonNegInt" -}}
+{{- $v := "" -}}
+{{- if not (kindIs "invalid" .v) }}{{- $v = toString .v | trim -}}{{- end -}}
+{{- if regexMatch "^[0-9]+(\\.0+)?(e\\+?[0-9]+)?$" $v -}}
+{{- .v | int64 | quote -}}
+{{- else if eq $v "" -}}
+""
+{{- else -}}
+{{- fail (printf "%s must be a non-negative integer, got %q" .name $v) -}}
+{{- end -}}
+{{- end }}

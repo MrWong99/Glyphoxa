@@ -114,6 +114,16 @@ func (s *Store) SetUserSuspended(ctx context.Context, discordUserID string, susp
 	return nil
 }
 
+// RecordAUPAcceptance stamps users.aup_accepted_at for userID.
+func (s *Store) RecordAUPAcceptance(ctx context.Context, userID uuid.UUID, at time.Time) error {
+	if _, err := s.db.Exec(ctx,
+		`UPDATE users SET aup_accepted_at = $2, updated_at = now() WHERE id = $1`,
+		userID, at); err != nil {
+		return fmt.Errorf("storage: record AUP acceptance: %w", err)
+	}
+	return nil
+}
+
 // SetActiveCampaign records the operator's durable Active Campaign choice (#108,
 // ADR-0009) on the users row keyed by Discord snowflake. It UPSERTS the row so a
 // GM who drives the slash-command surface before ever logging into the web tier

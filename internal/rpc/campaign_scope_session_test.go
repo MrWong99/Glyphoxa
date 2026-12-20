@@ -152,3 +152,67 @@ func TestGetSession_ArchivedScopeIsIdleNotInternal(t *testing.T) {
 		t.Fatalf("GetSession logged an error: %s", w.logs.String())
 	}
 }
+
+// TestSessionControl_NotesResolvedCampaignForAudit pins that
+// requireSessionInScope calls auth.NoteResolvedCampaign on match (so scoped
+// StopSession / SetAllMute audit rows carry the campaign id) and leaves the
+// holder unresolved on mismatch (so NoCampaignFallback records NULL).
+func TestSessionControl_NotesResolvedCampaignForAudit(t *testing.T) {
+	t.Parallel()
+	w := newSessionScopeWorld()
+	var last *auth.CampaignScope
+	capture := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+			ctx = auth.WithTenant(ctx, w.tenant)
+			ctx = auth.WithUser(ctx, storage.User{DiscordUserID: "999"})
+			if g, ok := req.Any().(interface{ GetCampaignId() string }); ok {
+				id, _ := uuid.Parse(g.GetCampaignId())
+				last = auth.NewCampaignScope(id)
+				ctx = auth.WithCampaignScope(ctx, last)
+			}
+			return next(ctx, req)
+		}
+	})
+	mux := http.NewServeMux()
+	mux.Handle(rpc.NewSessionServer(w.liveA(), w.store, nil, slog.New(slog.DiscardHandler)).Handler(connect.WithInterceptors(capture)))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	client := managementv1connect.NewSessionServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
+
+	// Call SetAllMute first while the fake session is live, then StopSession.
+	if _, err := client.SetAllMute(context.Background(), connect.NewRequest(&managementv1.SetAllMuteRequest{
+		CampaignId: w.a.ID.String(),
+		Muted:      true,
+	})); err != nil {
+		t.Fatalf("SetAllMute matching scope: %v", err)
+	}
+	if id, ok := last.Resolved(); !ok || id != w.a.ID {
+		t.Errorf("SetAllMute holder resolved = (%s, %v), want (%s, true)", id, ok, w.a.ID)
+	}
+
+	if _, err := client.StopSession(context.Background(), connect.NewRequest(&managementv1.StopSessionRequest{
+		CampaignId: w.a.ID.String(),
+	})); err != nil {
+		t.Fatalf("StopSession matching scope: %v", err)
+	}
+	if id, ok := last.Resolved(); !ok || id != w.a.ID {
+		t.Errorf("StopSession holder resolved = (%s, %v), want (%s, true)", id, ok, w.a.ID)
+	}
+
+	// Mismatch leaves the holder unresolved (fake manager is still live on A).
+	mgr := w.liveA()
+	mux2 := http.NewServeMux()
+	mux2.Handle(rpc.NewSessionServer(mgr, w.store, nil, slog.New(slog.DiscardHandler)).Handler(connect.WithInterceptors(capture)))
+	srv2 := httptest.NewServer(mux2)
+	t.Cleanup(srv2.Close)
+	client2 := managementv1connect.NewSessionServiceClient(http.DefaultClient, srv2.URL, connect.WithProtoJSON())
+	_, err := client2.StopSession(context.Background(), connect.NewRequest(&managementv1.StopSessionRequest{
+		CampaignId: w.b.ID.String(),
+	}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("StopSession mismatch code = %v, want FailedPrecondition", connect.CodeOf(err))
+	}
+	if id, ok := last.Resolved(); ok {
+		t.Errorf("mismatch holder resolved = (%s, true), want unresolved", id)
+	}
+}

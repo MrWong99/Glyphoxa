@@ -232,13 +232,13 @@ spec:
             - name: GLYPHOXA_SIGNUP_FALLBACK_PLAN_SLUG
               value: {{ .Values.web.signupFallbackPlanSlug | quote }}
             - name: GLYPHOXA_MAX_TENANTS
-              value: {{ .Values.web.signupThrottle.maxTenants | int64 | quote }}
+              value: {{ include "glyphoxa.nonNegInt" (dict "name" "web.signupThrottle.maxTenants" "v" .Values.web.signupThrottle.maxTenants) }}
             - name: GLYPHOXA_SIGNUPS_PER_DAY
-              value: {{ .Values.web.signupThrottle.perDay | int64 | quote }}
+              value: {{ include "glyphoxa.nonNegInt" (dict "name" "web.signupThrottle.perDay" "v" .Values.web.signupThrottle.perDay) }}
             - name: GLYPHOXA_YOUNG_SIGNUPS_PER_DAY
-              value: {{ .Values.web.signupThrottle.youngPerDay | int64 | quote }}
+              value: {{ include "glyphoxa.nonNegInt" (dict "name" "web.signupThrottle.youngPerDay" "v" .Values.web.signupThrottle.youngPerDay) }}
             - name: GLYPHOXA_TRIAL_GRANTS_PER_DAY
-              value: {{ .Values.web.signupThrottle.trialGrantsPerDay | int64 | quote }}
+              value: {{ include "glyphoxa.nonNegInt" (dict "name" "web.signupThrottle.trialGrantsPerDay" "v" .Values.web.signupThrottle.trialGrantsPerDay) }}
             - name: GLYPHOXA_TRIAL_MIN_ACCOUNT_AGE
               value: {{ .Values.web.signupThrottle.trialMinAccountAge | quote }}
             {{- if gt (int .Values.web.maxVoiceSessions) 1 }}

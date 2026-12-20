@@ -381,6 +381,38 @@ func TestUploadHandler_RateLimitedBeforeBody(t *testing.T) {
 	}
 }
 
+// TestUploadHandler_DailyBudgetBeforeBody pins that the pre-body draw counts
+// uploads toward ActorDaily (once each) and refuses past the daily budget
+// without reading the request body.
+func TestUploadHandler_DailyBudgetBeforeBody(t *testing.T) {
+	t.Parallel()
+	cfg := roomy()
+	cfg.ActorDaily = limits.Rate{PerMinute: 0.0001, Burst: 2}
+	authn := fakeAuthN{users: map[string]storage.User{validToken: operator()}}
+	stack := auth.NewPolicy(authn, fakeTenant{id: uuid.New()}).
+		WithLimits(limits.New(cfg, newRLClock().Now), cfg, auth.EdgeConfig{}).Stack()
+	var reached atomic.Int64
+	_, h := stack.UploadHandler(twoProcHandler(&reached), uploadProc)
+
+	for i := range 2 {
+		if err := twoProcClient(t, h, uploadProc)(16); err != nil {
+			t.Fatalf("upload %d with daily burst 2: %v, want success (drawn twice?)", i+1, err)
+		}
+	}
+	body := &readSpy{Reader: strings.NewReader("{}")}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, uploadRequest(validToken, body))
+	if got := rec.Header().Get("Glyphoxa-Error-Reason"); got != "rate_limited" {
+		t.Errorf("reason = %q, want rate_limited (status=%d body=%s)", got, rec.Code, rec.Body.String())
+	}
+	if body.read.Load() {
+		t.Error("daily-limited upload body was read")
+	}
+	if reached.Load() != 2 {
+		t.Errorf("handler reached %d times, want 2", reached.Load())
+	}
+}
+
 // TestGuard_MaxStreamsPerActor: a guarded mount with MaxStreamsPerActor holds
 // a slot per open request of one actor; past the bound the next is 429 before
 // the handler runs, and closing a stream frees its slot. Other actors keep

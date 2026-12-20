@@ -1,6 +1,8 @@
 package bundle
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"unicode/utf8"
 
@@ -127,7 +129,7 @@ func ValidateCaps(b *Bundle) error {
 		for j, g := range a.Grants {
 			gp := fmt.Sprintf("%s.grants[%d]", p, j)
 			c.text(gp+".tool_name", g.ToolName, capGrantToolName.runes)
-			c.text(gp+".config", string(g.Config), capGrantConfig.runes)
+			c.text(gp+".config", compactJSONText(g.Config), capGrantConfig.runes)
 		}
 	}
 	for i, n := range cp.Nodes {
@@ -218,4 +220,15 @@ func ValidateCaps(b *Bundle) error {
 		}
 	}
 	return c.err
+}
+
+// compactJSONText removes Encode's pretty-printing whitespace before measuring
+// a grant config against the RPC's Field Cap so an exported bundle can always
+// be re-imported (ADR-0069 S3). Invalid JSON falls back to the raw bytes.
+func compactJSONText(raw json.RawMessage) string {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		return string(raw)
+	}
+	return buf.String()
 }

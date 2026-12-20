@@ -219,7 +219,7 @@ func Scripts() []Script {
 		{Name: "stimmen-am-tisch", Turns: []Turn{
 			mira("Flo, wo war noch mal der Schlüssel?", TagTableTalk).allow(toolKG, toolSearch).
 				heard(npcSaid(greta, "Der Kellerschlüssel hängt hinter dem Hirschgeweih."), player(SpeakerBrak, "Ich traue dem Händler nicht.")).
-				mention("Geweih"),
+				mention("Hirsch"),
 			mira("Flo, was wollte Brak essen?", TagTableTalk).allow(toolKG, toolSearch).
 				heard(player(SpeakerBrak, "Ich nehme die Forelle.")).
 				mention("Forelle"),

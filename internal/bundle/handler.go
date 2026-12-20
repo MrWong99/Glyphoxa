@@ -316,9 +316,12 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 			return importResponse{}, false
 		}
 		// The blob seam's Put holds the Tenant to max_blob_bytes on its own; a
-		// concurrent upload can eat the headroom the check above saw.
-		if msg, ok := importLimitMessage(err, add); ok {
-			writeImportError(w, http.StatusConflict, msg)
+		// concurrent upload can eat the headroom the check above saw. Avoid
+		// quoting ex.Used + add.BlobBytes here because ex.Used already includes
+		// images this import wrote before the refusal.
+		var ex *limits.ExceededError
+		if errors.As(err, &ex) {
+			writeImportError(w, http.StatusConflict, fmt.Sprintf("another upload used the remaining space; %s", ex.Error()))
 			return importResponse{}, false
 		}
 		h.logError("import bundle", err)

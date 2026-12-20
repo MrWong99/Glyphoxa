@@ -568,4 +568,22 @@ func TestRunStream_ResidualLoggedWithMarkOff(t *testing.T) {
 	if got := residualLogs(t, dice); len(got) != 0 {
 		t.Errorf("dice round: residual records = %v; want none", got)
 	}
+
+	// (a) Error result from proposal tool + spoken follow-up: not logged.
+	errRound := proposalLoop(t, streamingScript(t, say(dukeAnswer, rememberCall("c1", "")), say("Sorry, could not note that.")), proposalStub{err: errors.New("boom")}, false)
+	if got := residualLogs(t, errRound); len(got) != 0 {
+		t.Errorf("errored proposal round: residual records = %v; want none", got)
+	}
+
+	// (b) Proposal round followed by a silent tool round, then prose: not directly followed.
+	indirect := proposalLoop(t, streamingScript(t, say(dukeAnswer, rememberCall("c1", "")), say("", diceCall("d1")), say(dukeRepeat)), proposalStub{}, false)
+	if got := residualLogs(t, indirect); len(got) != 0 {
+		t.Errorf("indirect follow-up: residual records = %v; want none", got)
+	}
+
+	// (c) Proposal round followed by a silent final round: did not speak again.
+	silent := proposalLoop(t, streamingScript(t, say(dukeAnswer, rememberCall("c1", "")), say("")), proposalStub{}, false)
+	if got := residualLogs(t, silent); len(got) != 0 {
+		t.Errorf("silent follow-up: residual records = %v; want none", got)
+	}
 }

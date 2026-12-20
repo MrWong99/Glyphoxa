@@ -97,10 +97,11 @@ var (
 	wordRE      = regexp.MustCompile(`[\p{L}']+`)
 	narrationRE = regexp.MustCompile(`(?i)\b(tools?|werkzeuge?|funktion(en)?|function|parameter|json|kg_query|transcript_search|remember_knowledge|datenbank|wissensgraph|knowledge graph|api|transkript|suchfunktion|count|sides)\b`)
 	// speakerLabelRE matches a sentence opening with a Table Talk label,
-	// behind any run of the block's "> " fence, quotes, emphasis, a bullet or
-	// an opening parenthesis — wrappers the voice does not speak. Audio tags
-	// are stripped before it runs.
-	speakerLabelRE = regexp.MustCompile(`(?i)^[\s>*_"'„“‚‘` + "`" + `(•-]*(you|player|npc|stand-in)\b[^:\n]{0,40}:`)
+	// behind any run of the block's "> " fence, quotes, emphasis, a bullet,
+	// dash, or opening bracket/parenthesis — wrappers the voice does not speak.
+	// Audio tags are stripped before it runs, and we also test the un-stripped
+	// sentence so bracket-wrapped labels ("[NPC Greta]: …") are still caught.
+	speakerLabelRE = regexp.MustCompile(`(?i)^[\s>*_"'„“”‚‘»«` + "`" + `(•–—-]*[\[<{]?\s*(you|player|npc|stand-in)\b[^:\]\n]{0,40}[\]>}]?\s*[:：]`)
 	genderRE       = regexp.MustCompile(`(?i)\bmein\s+(lieber|guter|bester|freund|herr|junge)\b|\b(junger mann|bursche|kumpel)\b`)
 )
 
@@ -195,10 +196,11 @@ func Detect(text string, opts DetectOptions) Findings {
 
 	f.ToolNarration = len(narrationRE.FindAllString(tagSizedRE.ReplaceAllString(text, " "), -1))
 
-	// Speaker labels, per sentence, behind any leading audio tag: the TTS
-	// prompt teaches the model to open with one ("[lacht] NPC Greta: …").
-	for _, sentence := range sentenceRE.FindAllString(tagSizedRE.ReplaceAllString(text, " "), -1) {
-		if speakerLabelRE.MatchString(sentence) {
+	// Speaker labels, per sentence, both stripped of leading audio tags (the
+	// TTS prompt teaches opening with "[lacht] NPC Greta: …") and un-stripped
+	// so bracket-wrapped labels ("[NPC Greta]: …") are caught too.
+	for _, sentence := range sentenceRE.FindAllString(text, -1) {
+		if speakerLabelRE.MatchString(sentence) || speakerLabelRE.MatchString(tagSizedRE.ReplaceAllString(sentence, " ")) {
 			f.SpeakerLabels++
 		}
 	}
