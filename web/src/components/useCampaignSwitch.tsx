@@ -214,8 +214,9 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
             if (announce) announce(result);
             else toast.success(t("shell.nowWorkingIn", { name: campaign.name }));
             (opts?.onSwitched ?? defaultOnSwitched)?.(result);
-            // Every caller asked about unsaved edits already (switchTo,
-            // confirmDiscard): the route guard must not ask a second time.
+            // switchTo and confirmDiscard ask about unsaved edits before calling
+            // activate; direct activate callers must only invoke it when no
+            // edits are at risk (e.g. a flow that already confirmed).
             goCampaign(campaign.id, opts?.screen, { discarded: true });
           },
           (err: unknown) => {

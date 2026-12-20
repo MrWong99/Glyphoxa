@@ -70,6 +70,8 @@ type Access = {
   defaultCampaign?: "c1" | "c2";
   /** Campaigns archived since the test began (read per call). */
   archived?: Set<string>;
+  /** Holds unscoped GetActiveCampaign until resolved (tests forward guard, #778). */
+  holdUnscopedActive?: Promise<void>;
 };
 
 const campaigns = {
@@ -129,8 +131,10 @@ function testTransport(access: Access = {}) {
     service(VoiceService, { listVoices: () => create(ListVoicesResponseSchema, { voices: [] }) });
     service(SessionService, { getSession: () => create(GetSessionResponseSchema, { active: false }) });
     service(CampaignService, {
-      getActiveCampaign: (req) =>
-        create(GetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId, access) }),
+      getActiveCampaign: async (req) => {
+        if (req.campaignId === "" && access.holdUnscopedActive) await access.holdUnscopedActive;
+        return create(GetActiveCampaignResponseSchema, { campaign: scoped(req.campaignId, access) });
+      },
       listCampaigns: () =>
         create(ListCampaignsResponseSchema, { campaigns: access.noCampaign ? [] : [campaign, campaigns.c2] }),
       listKnowledgeProposals: () => create(ListKnowledgeProposalsResponseSchema, { proposals: [] }),
@@ -519,6 +523,22 @@ describe("campaign scope routes (#692)", () => {
     access.defaultCampaign = "c2";
     await act(() => router.navigate({ to: "/t/default" } as never));
     await waitFor(() => expect(router.state.location.pathname).toBe("/c/c2/campaign/overview"));
+  });
+
+  it("shows no Main navigation while the unscoped /t/default forward read is held (#778)", async () => {
+    let release!: () => void;
+    const access: Access = {
+      holdUnscopedActive: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    };
+    const router = renderAt("/t/default", access);
+    expect(screen.queryByRole("navigation", { name: "Main navigation" })).not.toBeInTheDocument();
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/c/c1/campaign/overview"));
+    await screen.findByRole("navigation", { name: "Main navigation" });
   });
 
   it("keeps the hash on the forward", async () => {
