@@ -61,7 +61,7 @@ func TestManagementMounts_UnauthenticatedLargeBodyIsNeverBuffered(t *testing.T) 
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{}, nil)
 	mux := http.NewServeMux()
 	services := 0
 	for _, m := range mounts {

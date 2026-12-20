@@ -4,15 +4,19 @@
 // and plain mounts), the OAuth callback and the slash-command registry —
 // build a [storage.AuditEvent] and hand it to a [Recorder].
 //
-// Recording never fails the request it describes: the write runs after the
-// handler returned, on a context detached from the request's cancellation,
-// and a failed write is logged at ERROR rather than returned.
+// Recording never fails or blocks the request it describes: the structured log
+// line is emitted synchronously, the row insert is enqueued onto a bounded
+// in-memory queue drained by a single writer goroutine on a context detached
+// from the request's cancellation, and a failed or dropped write is logged at
+// ERROR rather than returned.
 package audit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -33,28 +37,136 @@ type Sink interface {
 	Record(ctx context.Context, e storage.AuditEvent)
 }
 
-// writeTimeout bounds one audit insert. The request it describes has already
-// been answered, so this only bounds how long its goroutine lingers.
-const writeTimeout = 5 * time.Second
-
-// Recorder is the production [Sink]: durable row + log line.
-type Recorder struct {
-	store Store
-	log   *slog.Logger
+// Metrics counts Audit Trail events dropped from the write queue (ADR-0032,
+// ADR-0068). [*observe.PrometheusRecorder] satisfies it.
+type Metrics interface {
+	AuditEventDropped()
 }
 
-// NewRecorder builds a recorder over store. A nil logger discards.
-func NewRecorder(store Store, log *slog.Logger) *Recorder {
+// DefaultQueueSize bounds the in-memory Audit Trail write queue.
+const DefaultQueueSize = 1024
+
+// writeTimeout bounds both a single audit insert and the graceful-shutdown
+// queue drain.
+const writeTimeout = 5 * time.Second
+
+var (
+	errQueueFull      = errors.New("audit queue full")
+	errRecorderClosed = errors.New("audit recorder closed")
+)
+
+type queuedEvent struct {
+	ctx context.Context
+	ev  storage.AuditEvent
+}
+
+// Option configures a [Recorder].
+type Option func(*recorderConfig)
+
+type recorderConfig struct {
+	queueSize int
+	metrics   Metrics
+}
+
+// WithQueueSize overrides [DefaultQueueSize] for the recorder's bounded queue.
+// Non-positive values are ignored.
+func WithQueueSize(n int) Option {
+	return func(c *recorderConfig) {
+		if n > 0 {
+			c.queueSize = n
+		}
+	}
+}
+
+// WithMetrics installs the drop counter incremented whenever an event cannot be
+// enqueued (queue full or recorder already shutting down).
+func WithMetrics(m Metrics) Option {
+	return func(c *recorderConfig) {
+		c.metrics = m
+	}
+}
+
+// Recorder is the production [Sink]: synchronous log line + bounded async DB
+// writer. Call [Recorder.Shutdown] during graceful teardown to drain queued
+// events before closing the store.
+type Recorder struct {
+	store   Store
+	log     *slog.Logger
+	metrics Metrics
+
+	mu     sync.Mutex
+	closed bool
+	queue  chan queuedEvent
+	done   chan struct{}
+	once   sync.Once
+}
+
+// NewRecorder builds a recorder over store with a single background writer
+// goroutine (when store is non-nil). A nil logger discards.
+func NewRecorder(store Store, log *slog.Logger, opts ...Option) *Recorder {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Recorder{store: store, log: log}
+	cfg := recorderConfig{queueSize: DefaultQueueSize}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	r := &Recorder{
+		store:   store,
+		log:     log,
+		metrics: cfg.metrics,
+	}
+	if store != nil {
+		r.queue = make(chan queuedEvent, cfg.queueSize)
+		r.done = make(chan struct{})
+		go r.writer()
+	}
+	return r
 }
 
-// Record logs the event and appends it to the trail. It blocks for the insert
-// (bounded by writeTimeout) so an event is durable before the call returns.
-// The policy calls it after the handler returned and before the response is
-// sent, so a slow database delays that response by at most writeTimeout.
+func (r *Recorder) writer() {
+	defer close(r.done)
+	for item := range r.queue {
+		wctx, cancel := context.WithTimeout(item.ctx, writeTimeout)
+		err := r.store.AppendAuditEvent(wctx, item.ev)
+		cancel()
+		if err != nil {
+			r.log.Error("audit: append failed — the event above is only in the log", "action", item.ev.Action, "err", err)
+		}
+	}
+}
+
+// Shutdown stops accepting new queued events and waits for the writer goroutine
+// to drain buffered ones, bounded by writeTimeout. Safe to call multiple times
+// or on a recorder with a nil store.
+func (r *Recorder) Shutdown() {
+	if r == nil || r.store == nil {
+		return
+	}
+	r.once.Do(func() {
+		r.mu.Lock()
+		r.closed = true
+		close(r.queue)
+		r.mu.Unlock()
+
+		timer := time.NewTimer(writeTimeout)
+		defer timer.Stop()
+		select {
+		case <-r.done:
+		case <-timer.C:
+			r.log.Error("audit: shutdown drain timed out; queued events may only be in the log")
+		}
+	})
+}
+
+// Record logs the event synchronously and enqueues it for the single writer
+// goroutine without blocking the caller. Rows are durable shortly after, not
+// before, the response. When the queue is full (or closed during shutdown), the
+// event is dropped from the table, logged at ERROR with the same text as a
+// failed append, and counted in the drop metric; the log line remains the
+// record of last resort.
 func (r *Recorder) Record(ctx context.Context, e storage.AuditEvent) {
 	attrs := []any{
 		"source", e.Source, "action", e.Action, "outcome", e.Outcome,
@@ -81,10 +193,25 @@ func (r *Recorder) Record(ctx context.Context, e storage.AuditEvent) {
 	if r.store == nil {
 		return
 	}
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-	defer cancel()
-	if err := r.store.AppendAuditEvent(wctx, e); err != nil {
-		r.log.Error("audit: append failed — the event above is only in the log", "action", e.Action, "err", err)
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		r.recordDrop(e, errRecorderClosed)
+		return
+	}
+	select {
+	case r.queue <- queuedEvent{ctx: context.WithoutCancel(ctx), ev: e}:
+		r.mu.Unlock()
+	default:
+		r.mu.Unlock()
+		r.recordDrop(e, errQueueFull)
+	}
+}
+
+func (r *Recorder) recordDrop(e storage.AuditEvent, err error) {
+	r.log.Error("audit: append failed — the event above is only in the log", "action", e.Action, "err", err)
+	if r.metrics != nil {
+		r.metrics.AuditEventDropped()
 	}
 }
 

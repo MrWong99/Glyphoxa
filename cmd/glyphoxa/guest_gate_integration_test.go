@@ -164,7 +164,7 @@ func newGuestGateWorld(t *testing.T) *guestGateWorld {
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, relay, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist,
 		auth.PlatformAdmins{Allowlist: auth.ParseOperatorAllowlist(guestGateHost)}, "", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{}, nil)
 	mux := http.NewServeMux()
 	for _, m := range mounts {
 		mux.Handle(m.Path, m.Handler)

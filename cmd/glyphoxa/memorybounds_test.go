@@ -294,7 +294,7 @@ func TestManagementMounts_RateLimitRefusalsReachTheRecorder(t *testing.T) {
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(t.Context(), store, nil, nil, rec, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{}, nil)
 	var login http.Handler
 	for _, m := range mounts {
 		if m.Path == oauthLoginPath {

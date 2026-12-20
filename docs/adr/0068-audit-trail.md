@@ -64,15 +64,18 @@ the trail intact. That's the case someone most often asks about later.
 
 ### Recording never fails the request
 
-The write runs once the handler has returned, but before its response is
-sent (a Connect interceptor's return gates the send), on a context detached
-from the request's cancellation and bounded at 5 s. A mutation therefore pays
-one INSERT round trip; a stalled database delays it by at most the bound. A
-failed write is logged at ERROR and the request still succeeds. Recorded values
-are stripped of NUL and other control characters, which Postgres would
-refuse, so a caller cannot make their own row fail to insert. Every event is also logged as one structured
-`audit` line, so it survives a database outage for as long as the logs do.
-Slash-command events are written off the disgo event goroutine.
+The structured `audit` log line is emitted synchronously, and the table insert
+is enqueued onto a bounded in-memory queue drained by a single writer goroutine
+on a context detached from the request's cancellation (each insert and the
+graceful-shutdown drain are bounded at 5 s). Rows are therefore durable **shortly
+after**, not before, the response: a slow or stalled database does not delay
+mutations, uploads, sign-ins or slash commands. When the queue is full (or
+closed during shutdown), or when an insert fails, the event is logged at ERROR
+(and queue drops are counted in `audit_events_dropped_total`) while the request
+still succeeds; the structured `audit` log line remains the record of last
+resort. Recorded values are stripped of NUL and other control characters, which
+Postgres would refuse, so a caller cannot make their own row fail to insert.
+Slash-command events share the same recorder and queue.
 
 ### Bounded retention
 
@@ -83,8 +86,9 @@ trail and its retention under Art. 6(1)(f) GDPR.
 
 ## Consequences
 
-- Every mutation now costs one extra INSERT (sub-millisecond on the home VM);
-  the busiest mutation paths are the GM editing the wiki, at human speed.
+- Every mutation enqueues one async INSERT (sub-millisecond on the home VM,
+  off the response path) drained by a single writer goroutine; the busiest
+  mutation paths are the GM editing the wiki, at human speed.
 - The client address comes from the same `GLYPHOXA_TRUSTED_CLIENT_IP_HEADER`
   decision as the session row, so the two always agree.
 - There is no UI yet. Platform Admins query it with SQL (see
@@ -98,3 +102,5 @@ trail and its retention under Art. 6(1)(f) GDPR.
 *Amended by ADR-0075 (2026-12-20, #692): for `web`/`http` rows, `campaign_id` records the resolved Campaign Scope. A request that named an explicit Campaign Scope and failed to resolve it records `NULL` (never falling back to the actor's durable Active Campaign via `COALESCE`), while keeping the attempted id in `targets`.*
 
 *Amended 2026-12-20 (#750): panicking handlers record outcome `panic` (or `aborted` for `http.ErrAbortHandler`) via `defer` before re-raising unchanged; streaming procedures capture id-only targets from the first received request message.*
+
+*Amended 2026-12-20 (#749): `audit.Recorder` moves DB inserts off the response path onto a bounded in-memory queue with a single writer goroutine and graceful shutdown drain (`writeTimeout`). Rows are durable shortly after, not before, the response; queue overflows are logged at ERROR and counted in `audit_events_dropped_total`, with the synchronous `audit` log line as the record of last resort. Slash commands share the same non-blocking path.*

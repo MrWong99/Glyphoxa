@@ -226,6 +226,10 @@ type PrometheusRecorder struct {
 	// Plan Limit keys from internal/limits.
 	planLimitRefused       *prometheus.CounterVec // limit
 	platformCeilingRefused prometheus.Counter
+
+	// #749 (ADR-0068): Audit Trail events dropped because the bounded write
+	// queue was full or closed during shutdown. Label-free (ADR-0032).
+	auditEventsDropped prometheus.Counter
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -647,6 +651,14 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "AI calls and session starts refused because the deployment's monthly Platform Spend Ceiling was reached (#780, ADR-0069).",
 	})
 	reg.MustRegister(r.planLimitRefused, r.platformCeilingRefused)
+
+	// #749 (ADR-0068): bounded async Audit Trail queue drops.
+	r.auditEventsDropped = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "audit_events_dropped_total",
+		Help:      "Audit Trail events dropped from the table because the bounded write queue was full or closed during shutdown; the structured audit log line remains (ADR-0068, #749).",
+	})
+	reg.MustRegister(r.auditEventsDropped)
 	return r
 }
 
@@ -1086,4 +1098,12 @@ func (r *PrometheusRecorder) PlanLimitRefused(limit string) {
 // the deployment's monthly Platform Spend Ceiling was reached (#780).
 func (r *PrometheusRecorder) PlatformCeilingRefused() {
 	r.platformCeilingRefused.Inc()
+}
+
+// --- #749 Audit Trail async queue (audit.Metrics) ---
+
+// AuditEventDropped counts one Audit Trail event dropped because the recorder's
+// bounded write queue was full or closed during shutdown (ADR-0068, #749).
+func (r *PrometheusRecorder) AuditEventDropped() {
+	r.auditEventsDropped.Inc()
 }

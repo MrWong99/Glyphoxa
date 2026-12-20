@@ -535,7 +535,8 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	reg := presence.NewRegistry(gate, log)
 	reg.SetActive(false)
 	// Audit Trail (ADR-0068): every slash command this Instance dispatches.
-	reg.SetAudit(audit.NewRecorder(store, log))
+	auditRec := audit.NewRecorder(store, log, audit.WithMetrics(metrics))
+	reg.SetAudit(auditRec)
 	// Rate Limits (ADR-0069): a per-Discord-user slash command budget.
 	slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 	reg.SetLimiter(slashLimiter, slashLimits.Slash)
@@ -659,6 +660,9 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 		func() { electorStop(); <-electorDone },
 		clients.Close,
 	)
+	// Drain queued slash-command audit rows after clients stop dispatching,
+	// before the deferred pool.Close (#749).
+	auditRec.Shutdown()
 	return nil
 }
 
@@ -1143,7 +1147,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// sign-ins (the OAuth callback) and slash commands (the presence). Rows
 	// carry client addresses, so they are purged after the retention window,
 	// on the same daily cadence as expired sessions.
-	auditRec := audit.NewRecorder(store, log)
+	auditRec := audit.NewRecorder(store, log, audit.WithMetrics(metrics))
 	auditRetention := envDuration(os.Getenv, "GLYPHOXA_AUDIT_RETENTION", defaultAuditRetention)
 	go purgeAuditEvents(ctx, store, auditRetention, sessionPurgeInterval, log)
 
@@ -1573,7 +1577,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 			clients.VoiceChannelMembers,
 		)
 	}
-	mounts := managementMounts(ctx, store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
+	mounts := managementMounts(ctx, store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault, auditRec)
 	root := spa.Handler()
 	// GLYPHOXA_DEV_MODE opt-out (ADR-0041): seed + auto-authenticate the synthetic
 	// operator on every request and pin the bind to loopback, so a dev instance
@@ -1616,6 +1620,9 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	if clients != nil {
 		clients.Close()
 	}
+	// Drain queued audit rows after the HTTP server, Manager, and standing
+	// clients stop accepting work, before the deferred pool.Close (#749).
+	auditRec.Shutdown()
 	return err
 }
 
@@ -2016,7 +2023,7 @@ func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEn
 		planchat.WithKeyEntitlement(keyEnt), planchat.WithLLMDefault(llmDefault))
 }
 
-func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault) []web.Mount {
+func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault, auditRec *audit.Recorder) []web.Mount {
 	// OAuth credentials are enforced at boot by requireWebEnv (ADR-0041, issue
 	// #112): a non-dev web/all Instance never reaches here without all three set,
 	// and GLYPHOXA_DEV_MODE serves an auto-authenticated session that never uses
@@ -2066,10 +2073,11 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		GuestLimit: guestLimitFor(store, quota),
 	}, edge, log)
 	// Audit Trail (ADR-0068): sign-ins here, Connect mutations and plain
-	// mounts through the policy below. The recorder is stateless, so this is
-	// the same trail runWeb's presence writes to.
-	auditRec := audit.NewRecorder(store, log)
-	oauth.SetAudit(auditRec)
+	// mounts through the policy below, sharing the caller's bounded recorder
+	// so shutdown drains every entry point together (#749).
+	if auditRec != nil {
+		oauth.SetAudit(auditRec)
+	}
 	if m, ok := metrics.(auth.SignupMetrics); ok {
 		oauth.SetSignupMetrics(m)
 	}
@@ -2106,7 +2114,11 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	if limiter != nil && admission == auth.AdmissionOpen && edge.ClientIPHeader == "" {
 		log.Warn("rate limits: GLYPHOXA_TRUSTED_CLIENT_IP_HEADER is empty in open Admission Mode: behind a proxy that passes a client's X-Forwarded-For through without appending, the per-address limit keys on an address the client chose")
 	}
-	policy := limitedPolicy(auth.NewPolicy(store, store).WithWorkspaces(workspaces).WithAudit(auditRec, edge),
+	policyBase := auth.NewPolicy(store, store).WithWorkspaces(workspaces)
+	if auditRec != nil {
+		policyBase = policyBase.WithAudit(auditRec, edge)
+	}
+	policy := limitedPolicy(policyBase,
 		limiter, limitCfg, edge, limitMetrics).WithQuota(quota)
 	stack := policy.Stack(publicProcedures...)
 
