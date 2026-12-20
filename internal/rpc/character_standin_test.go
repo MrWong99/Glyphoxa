@@ -456,6 +456,172 @@ func TestGuest_LinkedEntryIsProtected(t *testing.T) {
 	}
 }
 
+// TestGuest_LinkedEntryAspectsProtected covers ADR-0066 amendment (#746,
+// Option (a)): only the GM and the bound player may add, edit, or delete
+// Aspects on a linked Character Node; other guests (and guests without a
+// Discord identity) cannot.
+func TestGuest_LinkedEntryAspectsProtected(t *testing.T) {
+	t.Parallel()
+	const (
+		kiraDiscord  = "111111111111111111"
+		otherDiscord = "222222222222222222"
+	)
+	w := newHostWorld()
+	nodes := newFakeKGNodeStore()
+	nodes.fakeActive = w.active
+	w.active.campaign = w.guestCampaign
+	w.active.forUser = w.guestCampaign
+
+	kiraCharID := uuid.New()
+	initialAspect := storage.KGNodeAspect{ID: uuid.New(), Position: 0, Key: "Temper", Value: "Stubborn"}
+	linked := storage.KGNode{
+		ID: uuid.New(), CampaignID: w.guestCampaign.ID, Type: storage.KGNodeCharacter,
+		Name: "Kira", Body: "Kira is reckless.",
+		CharacterID: uuid.NullUUID{UUID: kiraCharID, Valid: true},
+	}
+	plain := storage.KGNode{ID: uuid.New(), CampaignID: w.guestCampaign.ID, Type: storage.KGNodeLocation, Name: "The Docks"}
+	nodes.nodes = []storage.KGNode{linked, plain}
+	nodes.aspects[linked.ID] = []storage.KGNodeAspect{initialAspect}
+	nodes.characterOwners = map[uuid.UUID]string{kiraCharID: kiraDiscord}
+
+	srv := rpc.NewCampaignServerWith(rpc.CampaignStores{Active: w.active, KGNodes: nodes, Secrets: secretsOf()})
+	gm := asGM(w.tenant)
+	boundPlayer := auth.WithUser(asGuest(w.tenant, w.guestCampaign.ID, auth.RightWikiRead, auth.RightWikiEdit), storage.User{DiscordUserID: kiraDiscord})
+	otherGuest := auth.WithUser(asGuest(w.tenant, w.guestCampaign.ID, auth.RightWikiRead, auth.RightWikiEdit), storage.User{DiscordUserID: otherDiscord})
+	noSnowflakeGuest := asGuest(w.tenant, w.guestCampaign.ID, auth.RightWikiRead, auth.RightWikiEdit)
+
+	assertAspects := func(t *testing.T, got []*managementv1.NodeAspect, want []struct{ key, val string }) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("aspects count = %d, want %d (%v)", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i].GetKey() != want[i].key || got[i].GetValue() != want[i].val {
+				t.Errorf("aspect[%d] = (%q, %q), want (%q, %q)", i, got[i].GetKey(), got[i].GetValue(), want[i].key, want[i].val)
+			}
+		}
+	}
+
+	// Non-bound guest: add, edit, delete are all ignored on the linked node.
+	for name, caller := range map[string]context.Context{"other guest": otherGuest, "no snowflake guest": noSnowflakeGuest} {
+		t.Run(name+"/refused add edit delete", func(t *testing.T) {
+			// Add
+			resp, err := srv.UpdateNode(caller, connect.NewRequest(&managementv1.UpdateNodeRequest{
+				Id: linked.ID.String(), Name: "Kira",
+				Aspects: []*managementv1.NodeAspect{
+					{Id: initialAspect.ID.String(), Key: "Temper", Value: "Stubborn"},
+					{Key: "Note", Value: "Steered by someone else"},
+				},
+				KnownAspectIds: []string{initialAspect.ID.String()},
+			}))
+			if err != nil {
+				t.Fatalf("UpdateNode add: %v", err)
+			}
+			assertAspects(t, resp.Msg.GetNode().GetAspects(), []struct{ key, val string }{{"Temper", "Stubborn"}})
+
+			// Edit
+			resp, err = srv.UpdateNode(caller, connect.NewRequest(&managementv1.UpdateNodeRequest{
+				Id: linked.ID.String(), Name: "Kira",
+				Aspects:        []*managementv1.NodeAspect{{Id: initialAspect.ID.String(), Key: "Temper", Value: "Hijacked"}},
+				KnownAspectIds: []string{initialAspect.ID.String()},
+			}))
+			if err != nil {
+				t.Fatalf("UpdateNode edit: %v", err)
+			}
+			assertAspects(t, resp.Msg.GetNode().GetAspects(), []struct{ key, val string }{{"Temper", "Stubborn"}})
+
+			// Delete
+			resp, err = srv.UpdateNode(caller, connect.NewRequest(&managementv1.UpdateNodeRequest{
+				Id: linked.ID.String(), Name: "Kira",
+				Aspects:        nil,
+				KnownAspectIds: []string{initialAspect.ID.String()},
+			}))
+			if err != nil {
+				t.Fatalf("UpdateNode delete: %v", err)
+			}
+			assertAspects(t, resp.Msg.GetNode().GetAspects(), []struct{ key, val string }{{"Temper", "Stubborn"}})
+		})
+	}
+
+	// Handler passes caller DiscordUserID for guests and clears ProtectLinked for GM.
+	lastUpdate := nodes.nodeUpdates[len(nodes.nodeUpdates)-1]
+	if !lastUpdate.ProtectLinked {
+		t.Error("guest UpdateNode did not set ProtectLinked")
+	}
+
+	// Non-bound guest can still edit Aspects on an unlinked node.
+	plainResp, err := srv.UpdateNode(otherGuest, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: plain.ID.String(), Name: "The Docks",
+		Aspects: []*managementv1.NodeAspect{{Key: "Smell", Value: "Brine"}},
+	}))
+	if err != nil {
+		t.Fatalf("other guest UpdateNode on unlinked node: %v", err)
+	}
+	assertAspects(t, plainResp.Msg.GetNode().GetAspects(), []struct{ key, val string }{{"Smell", "Brine"}})
+
+	// Bound player: add, edit, delete succeed (ProtectLinked remains true for name/body/visibility).
+	resp, err := srv.UpdateNode(boundPlayer, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: linked.ID.String(), Name: "Kira",
+		Aspects: []*managementv1.NodeAspect{
+			{Id: initialAspect.ID.String(), Key: "Temper", Value: "Bold"},
+			{Key: "Vow", Value: "Protect the harbor"},
+		},
+		KnownAspectIds: []string{initialAspect.ID.String()},
+	}))
+	if err != nil {
+		t.Fatalf("bound player UpdateNode add+edit: %v", err)
+	}
+	u := nodes.nodeUpdates[len(nodes.nodeUpdates)-1]
+	if !u.ProtectLinked || u.CallerDiscordUserID != kiraDiscord {
+		t.Errorf("bound player UpdateNode flags = (ProtectLinked=%v, caller=%q), want (true, %q)",
+			u.ProtectLinked, u.CallerDiscordUserID, kiraDiscord)
+	}
+	assertAspects(t, resp.Msg.GetNode().GetAspects(), []struct{ key, val string }{
+		{"Temper", "Bold"}, {"Vow", "Protect the harbor"},
+	})
+	vowID := resp.Msg.GetNode().GetAspects()[1].GetId()
+	resp, err = srv.UpdateNode(boundPlayer, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: linked.ID.String(), Name: "Kira",
+		Aspects:        []*managementv1.NodeAspect{{Id: initialAspect.ID.String(), Key: "Temper", Value: "Bold"}},
+		KnownAspectIds: []string{initialAspect.ID.String(), vowID},
+	}))
+	if err != nil {
+		t.Fatalf("bound player UpdateNode delete: %v", err)
+	}
+	assertAspects(t, resp.Msg.GetNode().GetAspects(), []struct{ key, val string }{{"Temper", "Bold"}})
+
+	// GM: add, edit, delete succeed with ProtectLinked=false and no caller Discord id.
+	resp, err = srv.UpdateNode(gm, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: linked.ID.String(), Name: "Kira",
+		Aspects: []*managementv1.NodeAspect{
+			{Id: initialAspect.ID.String(), Key: "Temper", Value: "Reckless"},
+			{Key: "Debt", Value: "Owes the Guild"},
+		},
+		KnownAspectIds: []string{initialAspect.ID.String()},
+	}))
+	if err != nil {
+		t.Fatalf("GM UpdateNode add+edit: %v", err)
+	}
+	u = nodes.nodeUpdates[len(nodes.nodeUpdates)-1]
+	if u.ProtectLinked || u.CallerDiscordUserID != "" {
+		t.Errorf("GM UpdateNode flags = (ProtectLinked=%v, caller=%q), want (false, empty)",
+			u.ProtectLinked, u.CallerDiscordUserID)
+	}
+	assertAspects(t, resp.Msg.GetNode().GetAspects(), []struct{ key, val string }{
+		{"Temper", "Reckless"}, {"Debt", "Owes the Guild"},
+	})
+	debtID := resp.Msg.GetNode().GetAspects()[1].GetId()
+	resp, err = srv.UpdateNode(gm, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: linked.ID.String(), Name: "Kira",
+		Aspects:        nil,
+		KnownAspectIds: []string{initialAspect.ID.String(), debtID},
+	}))
+	if err != nil {
+		t.Fatalf("GM UpdateNode delete: %v", err)
+	}
+	assertAspects(t, resp.Msg.GetNode().GetAspects(), nil)
+}
+
 // TestListNodes_CarriesCharacterID: the wiki learns which entry is a Player
 // Character's (its body is then the Player Profile).
 func TestListNodes_CarriesCharacterID(t *testing.T) {

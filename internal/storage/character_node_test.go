@@ -975,6 +975,116 @@ func TestUpdateNode_NeverWritesALinkedBody(t *testing.T) {
 	}
 }
 
+// TestUpdateNodeWithAspects_ProtectLinkedAspects pins the ADR-0066 amendment
+// (#746, Option (a)): when ProtectLinked is set on a linked Character Node,
+// only the bound player (matching non-empty CallerDiscordUserID) may add, edit,
+// or delete Aspects; the GM stays allowed unconditionally, and unlinked Nodes
+// stay unaffected.
+func TestUpdateNodeWithAspects_ProtectLinkedAspects(t *testing.T) {
+	w := newPCWorld(t)
+	ctx := context.Background()
+	const (
+		ownerSnowflake = "111111111111111111"
+		otherSnowflake = "222222222222222222"
+	)
+	c := w.pc(t, "Aravel", ownerSnowflake)
+	linked := c.NodeID.UUID
+
+	// GM adds an Aspect.
+	got, err := w.st.UpdateNodeWithAspects(ctx, storage.KGNodeUpdate{
+		ID: linked, CampaignID: w.campaign, Name: "Aravel",
+	}, storage.KGNodeAspectWrite{
+		Rows: []storage.NewKGNodeAspect{{Key: "Role", Value: "Scout"}},
+	})
+	if err != nil {
+		t.Fatalf("GM add aspect: %v", err)
+	}
+	if len(got.Aspects) != 1 || got.Aspects[0].Value != "Scout" {
+		t.Fatalf("after GM add: %+v, want [Role=Scout]", got.Aspects)
+	}
+	roleID := got.Aspects[0].ID
+
+	// Non-bound guest and empty-caller guest cannot add, edit, or delete Aspects,
+	// and the node embedding stays intact.
+	for name, caller := range map[string]string{"other": otherSnowflake, "empty": ""} {
+		w.embedded(t, linked)
+		for op, write := range map[string]storage.KGNodeAspectWrite{
+			"add": {
+				Rows:  []storage.NewKGNodeAspect{{ID: roleID, Key: "Role", Value: "Scout"}, {Key: "Steer", Value: "Bad"}},
+				Known: []uuid.UUID{roleID},
+			},
+			"edit": {
+				Rows:  []storage.NewKGNodeAspect{{ID: roleID, Key: "Role", Value: "Hijacked"}},
+				Known: []uuid.UUID{roleID},
+			},
+			"delete": {
+				Known: []uuid.UUID{roleID},
+			},
+		} {
+			res, err := w.st.UpdateNodeWithAspects(ctx, storage.KGNodeUpdate{
+				ID: linked, CampaignID: w.campaign, Name: "Renamed", GMPrivate: true,
+				ProtectLinked: true, CallerDiscordUserID: caller,
+			}, write)
+			if err != nil {
+				t.Fatalf("%s guest %s: %v", name, op, err)
+			}
+			if res.Name != "Aravel" || res.GMPrivate || len(res.Aspects) != 1 || res.Aspects[0].Value != "Scout" {
+				t.Errorf("%s guest %s: got name=%q private=%v aspects=%+v; want unchanged",
+					name, op, res.Name, res.GMPrivate, res.Aspects)
+			}
+			if !w.mustNode(t, linked).Embedded {
+				t.Errorf("%s guest %s invalidated the embedding", name, op)
+			}
+		}
+	}
+
+	// Bound player can add and edit Aspects while name/visibility stay frozen.
+	got, err = w.st.UpdateNodeWithAspects(ctx, storage.KGNodeUpdate{
+		ID: linked, CampaignID: w.campaign, Name: "Renamed", GMPrivate: true,
+		ProtectLinked: true, CallerDiscordUserID: ownerSnowflake,
+	}, storage.KGNodeAspectWrite{
+		Rows: []storage.NewKGNodeAspect{
+			{ID: roleID, Key: "Role", Value: "Pathfinder"},
+			{Key: "Oath", Value: "Keep watch"},
+		},
+		Known: []uuid.UUID{roleID},
+	})
+	if err != nil {
+		t.Fatalf("bound player add+edit: %v", err)
+	}
+	if got.Name != "Aravel" || got.GMPrivate || len(got.Aspects) != 2 || got.Aspects[0].Value != "Pathfinder" {
+		t.Errorf("after bound player add+edit: name=%q private=%v aspects=%+v", got.Name, got.GMPrivate, got.Aspects)
+	}
+
+	// Bound player can delete an Aspect.
+	oathID := got.Aspects[1].ID
+	got, err = w.st.UpdateNodeWithAspects(ctx, storage.KGNodeUpdate{
+		ID: linked, CampaignID: w.campaign, Name: "Aravel",
+		ProtectLinked: true, CallerDiscordUserID: ownerSnowflake,
+	}, storage.KGNodeAspectWrite{
+		Rows:  []storage.NewKGNodeAspect{{ID: roleID, Key: "Role", Value: "Pathfinder"}},
+		Known: []uuid.UUID{roleID, oathID},
+	})
+	if err != nil {
+		t.Fatalf("bound player delete: %v", err)
+	}
+	if len(got.Aspects) != 1 || got.Aspects[0].ID != roleID {
+		t.Errorf("after bound player delete: %+v, want only Role", got.Aspects)
+	}
+
+	// Unlinked node stays editable by any guest.
+	plain := mkNode(t, w.st, w.campaign, storage.KGNodeLocation, "Vale")
+	got, err = w.st.UpdateNodeWithAspects(ctx, storage.KGNodeUpdate{
+		ID: plain.ID, CampaignID: w.campaign, Name: "Vale",
+		ProtectLinked: true, CallerDiscordUserID: otherSnowflake,
+	}, storage.KGNodeAspectWrite{
+		Rows: []storage.NewKGNodeAspect{{Key: "Weather", Value: "Foggy"}},
+	})
+	if err != nil || len(got.Aspects) != 1 || got.Aspects[0].Value != "Foggy" {
+		t.Errorf("unlinked guest aspect write = (%+v, %v), want [Weather=Foggy]", got.Aspects, err)
+	}
+}
+
 // TestCharacterProfile_GMProxyAndOwnRead: the GM proxy write lands on the linked
 // entry, an unlinked Character refuses text but accepts a clear, and the own read
 // returns the body even of a GM-private entry.
