@@ -217,6 +217,49 @@ func TestComplete_CumulativeUsageChunks_EmitsFinalEventUsage(t *testing.T) {
 	}
 }
 
+// TestComplete_SplitUsageChunks_PreservesPromptTokens pins that gateways
+// reporting prompt_tokens on an early chunk and completion_tokens on a later
+// chunk (with prompt_tokens: 0) do not clobber InputTokens back to 0.
+func TestComplete_SplitUsageChunks_PreservesPromptTokens(t *testing.T) {
+	srv := sseServer(t, nil,
+		sse(`{"choices":[{"delta":{"content":"Hi"},"finish_reason":null}],"usage":{"prompt_tokens":900,"completion_tokens":0,"total_tokens":900}}`),
+		sse(`{"choices":[{"delta":{"content":" there."},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":42,"total_tokens":42}}`),
+		sse(`{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`),
+	)
+	defer srv.Close()
+
+	c := newClient(srv.URL, openaicompat.WithIncludeUsage(true))
+	ch, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{{Role: llm.RoleUser, Text: "Hello."}},
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	var usageCount int
+	var gotUsage llm.Usage
+	usageIdx, doneIdx := -1, -1
+	for i, ev := range collect(t, ch) {
+		switch ev.Type {
+		case llm.EventUsage:
+			usageCount++
+			usageIdx = i
+			gotUsage = ev.Usage
+		case llm.EventDone:
+			doneIdx = i
+		}
+	}
+	if usageCount != 1 {
+		t.Fatalf("EventUsage count = %d, want 1", usageCount)
+	}
+	if gotUsage.InputTokens != 900 || gotUsage.OutputTokens != 42 {
+		t.Errorf("usage = %+v, want {InputTokens:900, OutputTokens:42}", gotUsage)
+	}
+	if doneIdx < 0 || usageIdx >= doneIdx {
+		t.Errorf("EventUsage index = %d, EventDone index = %d; want EventUsage before EventDone", usageIdx, doneIdx)
+	}
+}
+
 // TestComplete_StreamErrorAfterUsage_EmitsLastUsageBeforeError pins that a
 // truncated/errored stream still reports the latest observed cumulative usage
 // before the terminal EventError (#804), and never emits EventDone.

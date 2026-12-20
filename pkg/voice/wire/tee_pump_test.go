@@ -379,3 +379,337 @@ func TestTeePump_PlaybackErrorNotPairedWithNext(t *testing.T) {
 		}
 	}
 }
+
+// multiChunkSynth emits n chunks on an unbuffered channel so any early consumer
+// exit that fails to drain play deadlocks TeeSynthesizer's forward goroutine on
+// play <- chunk under a live ctx.
+type multiChunkSynth struct{ n int }
+
+func (m multiChunkSynth) Synthesize(ctx context.Context, _ tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
+	ch := make(chan tts.AudioChunk)
+	go func() {
+		defer close(ch)
+		for range m.n {
+			select {
+			case ch <- tts.AudioChunk{}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return ch, nil
+}
+func (multiChunkSynth) AudioMarkupPrompt(tts.Voice) string { return "" }
+
+// earlyExitPlayer pulls pullN frames from src and then either finishes pb with
+// finishErr or leaves pb running until externally stopped (when blockAfterPull
+// is true).
+type earlyExitPlayer struct {
+	pullN          int
+	finishErr      error
+	blockAfterPull bool
+	pulled         chan struct{}
+	started        chan *fakePlayback
+}
+
+func (p *earlyExitPlayer) Play(ctx context.Context, src gxvoice.Source) (playback, error) {
+	pb := &fakePlayback{done: make(chan struct{})}
+	if p.started != nil {
+		p.started <- pb
+	}
+	go func() {
+		for range p.pullN {
+			if _, err := src.NextFrame(ctx); err != nil {
+				pb.finish(err)
+				return
+			}
+		}
+		if p.pulled != nil {
+			close(p.pulled)
+		}
+		if p.blockAfterPull {
+			<-pb.Done()
+			return
+		}
+		pb.finish(p.finishErr)
+	}()
+	return pb, nil
+}
+
+// TestTeePump_MultiChunkEarlyExitDrainsWithoutDeadlock is the regression test
+// for the multi-chunk TeeSynthesizer deadlock when playback exits early
+// (encode/playback error, Session.Close pb.Stop, or PlaybackPump.Close) under a
+// live caller ctx.
+func TestTeePump_MultiChunkEarlyExitDrainsWithoutDeadlock(t *testing.T) {
+	t.Run("mid-playback error", func(t *testing.T) {
+		wantErr := errors.New("opus encode failed")
+		player := &earlyExitPlayer{pullN: 1, finishErr: wantErr}
+		pump := newPump(player, frameCodec{}, nil, nil)
+		defer pump.Close()
+
+		tee := NewTeeSynthesizer(multiChunkSynth{n: 5}, pump, nil)
+		ch, err := tee.Synthesize(context.Background(), tts.SynthesizeRequest{Sentence: "Multi chunk error."})
+		if err != nil {
+			t.Fatalf("Synthesize: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			var termErr error
+			for c := range ch {
+				if c.Err != nil {
+					termErr = c.Err
+				}
+			}
+			done <- termErr
+		}()
+
+		select {
+		case termErr := <-done:
+			if !errors.Is(termErr, tts.ErrPlaybackFailed) || !errors.Is(termErr, wantErr) {
+				t.Fatalf("terminal err = %v, want wrapped tts.ErrPlaybackFailed and %v", termErr, wantErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("TeeSynthesizer deadlocked on multi-chunk mid-playback error")
+		}
+	})
+
+	t.Run("session stop under live ctx", func(t *testing.T) {
+		player := &earlyExitPlayer{
+			pullN:          1,
+			blockAfterPull: true,
+			pulled:         make(chan struct{}),
+			started:        make(chan *fakePlayback, 1),
+		}
+		pump := newPump(player, frameCodec{}, nil, nil)
+		defer pump.Close()
+
+		tee := NewTeeSynthesizer(multiChunkSynth{n: 5}, pump, nil)
+		ch, err := tee.Synthesize(context.Background(), tts.SynthesizeRequest{Sentence: "Session closed mid-flight."})
+		if err != nil {
+			t.Fatalf("Synthesize: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			var termErr error
+			for c := range ch {
+				if c.Err != nil {
+					termErr = c.Err
+				}
+			}
+			done <- termErr
+		}()
+
+		pb := <-player.started
+		<-player.pulled
+		pb.Stop() // simulates Session.Close() interrupting active playback
+
+		select {
+		case termErr := <-done:
+			if !errors.Is(termErr, tts.ErrPlaybackFailed) {
+				t.Fatalf("terminal err = %v, want errors.Is tts.ErrPlaybackFailed", termErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("TeeSynthesizer deadlocked when pb.Stop() fired mid-sentence")
+		}
+	})
+
+	t.Run("pump close under live ctx", func(t *testing.T) {
+		player := &earlyExitPlayer{
+			pullN:          1,
+			blockAfterPull: true,
+			pulled:         make(chan struct{}),
+			started:        make(chan *fakePlayback, 1),
+		}
+		pump := newPump(player, frameCodec{}, nil, nil)
+
+		tee := NewTeeSynthesizer(multiChunkSynth{n: 5}, pump, nil)
+		ch, err := tee.Synthesize(context.Background(), tts.SynthesizeRequest{Sentence: "Pump closed mid-flight."})
+		if err != nil {
+			t.Fatalf("Synthesize: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			var termErr error
+			for c := range ch {
+				if c.Err != nil {
+					termErr = c.Err
+				}
+			}
+			done <- termErr
+		}()
+
+		<-player.started
+		<-player.pulled
+		pump.Close()
+
+		select {
+		case termErr := <-done:
+			if !errors.Is(termErr, tts.ErrPlaybackFailed) {
+				t.Fatalf("terminal err = %v, want errors.Is tts.ErrPlaybackFailed", termErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("TeeSynthesizer deadlocked when PlaybackPump.Close() fired mid-sentence")
+		}
+	})
+}
+
+// TestTeePump_InFlightKilledByCloseReportsErrPlaybackFailed pins that an
+// in-flight sentence killed before its first frame (e.g. DAVE-gated) by
+// PlaybackPump.Close or Session.Close (pb.Stop) under a live job.ctx reports
+// tts.ErrPlaybackFailed — never nil — while a cancelled job.ctx (barge-in)
+// stays a silent cut.
+func TestTeePump_InFlightKilledByCloseReportsErrPlaybackFailed(t *testing.T) {
+	t.Run("pump close before first frame", func(t *testing.T) {
+		p := newFakePlayer()
+		pump := newPump(p, fakeCodec{}, nil, nil)
+		tee := NewTeeSynthesizer(oneChunkSynth{}, pump, nil)
+
+		ch, err := tee.Synthesize(context.Background(), tts.SynthesizeRequest{Sentence: "DAVE gated."})
+		if err != nil {
+			t.Fatalf("Synthesize: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			var termErr error
+			for c := range ch {
+				if c.Err != nil {
+					termErr = c.Err
+				}
+			}
+			done <- termErr
+		}()
+
+		p.waitPlay(t)
+		pump.Close()
+
+		select {
+		case termErr := <-done:
+			if !errors.Is(termErr, tts.ErrPlaybackFailed) {
+				t.Fatalf("terminal err = %v, want errors.Is tts.ErrPlaybackFailed", termErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for ch to close after pump.Close")
+		}
+	})
+
+	t.Run("session stop before first frame", func(t *testing.T) {
+		p := newFakePlayer()
+		pump := newPump(p, fakeCodec{}, nil, nil)
+		defer pump.Close()
+		tee := NewTeeSynthesizer(oneChunkSynth{}, pump, nil)
+
+		ch, err := tee.Synthesize(context.Background(), tts.SynthesizeRequest{Sentence: "Session stopped."})
+		if err != nil {
+			t.Fatalf("Synthesize: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			var termErr error
+			for c := range ch {
+				if c.Err != nil {
+					termErr = c.Err
+				}
+			}
+			done <- termErr
+		}()
+
+		pb := p.waitPlay(t)
+		pb.Stop()
+
+		select {
+		case termErr := <-done:
+			if !errors.Is(termErr, tts.ErrPlaybackFailed) {
+				t.Fatalf("terminal err = %v, want errors.Is tts.ErrPlaybackFailed", termErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for ch to close after pb.Stop")
+		}
+	})
+
+	t.Run("barge-in cancelled job ctx stays silent", func(t *testing.T) {
+		p := newFakePlayer()
+		pump := newPump(p, fakeCodec{}, nil, nil)
+		defer pump.Close()
+		tee := NewTeeSynthesizer(oneChunkSynth{}, pump, nil)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		ch, err := tee.Synthesize(ctx, tts.SynthesizeRequest{Sentence: "Barged mid-flight."})
+		if err != nil {
+			t.Fatalf("Synthesize: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			var termErr error
+			for c := range ch {
+				if c.Err != nil {
+					termErr = c.Err
+				}
+			}
+			done <- termErr
+		}()
+
+		p.waitPlay(t)
+		cancel()
+
+		select {
+		case termErr := <-done:
+			if termErr != nil {
+				t.Fatalf("barge-in terminal err = %v, want nil (silent cut)", termErr)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for ch to close after ctx cancel")
+		}
+	})
+}
+
+// TestPlaybackPump_PrimeAfterCloseDrainsAndReportsErr pins the prime() vs
+// Close() race fix: if prime() acquires laneMu after Close() has already closed
+// stop and swept the lane, it must report playbackClosedErr(), drain chunks,
+// and never park the job in laneJob.
+func TestPlaybackPump_PrimeAfterCloseDrainsAndReportsErr(t *testing.T) {
+	p := newFakePlayer()
+	pump := newPump(p, fakeCodec{}, nil, nil)
+	pump.Close()
+
+	chunks := make(chan tts.AudioChunk)
+	reported := make(chan error, 1)
+	pump.prime(playJob{
+		ctx:    context.Background(),
+		chunks: chunks,
+		report: func(err error) { reported <- err },
+	}, "T-late#1")
+
+	select {
+	case err := <-reported:
+		if !errors.Is(err, tts.ErrPlaybackFailed) {
+			t.Fatalf("reported err = %v, want errors.Is tts.ErrPlaybackFailed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prime after Close did not report error")
+	}
+
+	sent := make(chan struct{})
+	go func() {
+		chunks <- tts.AudioChunk{}
+		close(chunks)
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(time.Second):
+		t.Fatal("prime after Close did not drain chunks")
+	}
+
+	pump.laneMu.Lock()
+	held := pump.laneJob
+	pump.laneMu.Unlock()
+	if held != nil {
+		t.Fatal("prime after Close left a job parked in laneJob")
+	}
+}

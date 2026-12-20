@@ -263,6 +263,167 @@ func TestTrackedAudioSender_CloseIdempotentAndBeforeOpen(t *testing.T) {
 	s.Close()
 }
 
+// blockingSource signals entered on its first NextFrame call and then blocks
+// until ctx is cancelled, simulating a playbackSource waiting on TTS chunks.
+type blockingSource struct {
+	entered     chan struct{}
+	enteredOnce sync.Once
+}
+
+func (b *blockingSource) NextFrame(ctx context.Context) ([]byte, error) {
+	b.enteredOnce.Do(func() { close(b.entered) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestTrackedAudioSender_DiscardViaCancelSenderClosesProvider verifies that
+// disgo's internal discard path (connGuard.discard -> cancelSender -> stopAsync)
+// closes the opusProvider, retires any active playback, runs provider.onClose,
+// and stops the sender goroutine without leaking.
+func TestTrackedAudioSender_DiscardViaCancelSenderClosesProvider(t *testing.T) {
+	t.Run("discard via connGuard cancelSender closes provider", func(t *testing.T) {
+		defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+		g := &connGuard{}
+		gw := newTeardownGateway(nil)
+		fc := newFakePacketConn()
+		ticks := make(chan time.Time)
+		ku := newTestUDPConn(t, nil, ticks, fc)
+		open(t, ku, fc, 42)
+		if err := ku.SetSecretKey(voice.EncryptionModeAEADAES256GCMRTPSize, testSecretKey); err != nil {
+			t.Fatalf("SetSecretKey: %v", err)
+		}
+		defer ku.terminate()
+
+		var onCloseCalled atomic.Bool
+		provider := &switchingProvider{onClose: func() { onCloseCalled.Store(true) }}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		pb := newPlayback(cancel)
+		provider.swap(&playSlot{pb: pb, src: endlessSource{}, ctx: ctx})
+
+		fakeConn := &stubSenderConn{gw: gw, udp: ku, dave: godave.NewNoopSession(discardLogger(), "", nil)}
+		s := g.newAudioSender(discardLogger(), provider, fakeConn).(*trackedAudioSender)
+		s.Open()
+
+		// Wait until sender is actively polling/writing, then trigger discard
+		// the same way disgo's connImpl.Close -> removeConnFunc does.
+		if !eventually(func() bool { return rtpWrites(fc) > 0 }) {
+			t.Fatal("sender never wrote any frame before discard")
+		}
+		discard := g.discard(func() {})
+		discard()
+
+		select {
+		case <-s.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("sender goroutine did not exit after discard")
+		}
+		if !provider.closed.Load() {
+			t.Fatal("discard via cancelSender/stopAsync did not close opusProvider")
+		}
+		if !onCloseCalled.Load() {
+			t.Fatal("provider.onClose did not run on discard")
+		}
+		select {
+		case <-pb.Done():
+			if !errors.Is(pb.Err(), ErrInterrupted) {
+				t.Fatalf("pb.Err() = %v, want ErrInterrupted", pb.Err())
+			}
+		default:
+			t.Fatal("active playback was not retired on discard")
+		}
+	})
+
+	t.Run("open defer closes provider on ctx cancel alone", func(t *testing.T) {
+		defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+		g := &connGuard{}
+		gw := newTeardownGateway(nil)
+		fc := newFakePacketConn()
+		ticks := make(chan time.Time)
+		ku := newTestUDPConn(t, nil, ticks, fc)
+		open(t, ku, fc, 42)
+		if err := ku.SetSecretKey(voice.EncryptionModeAEADAES256GCMRTPSize, testSecretKey); err != nil {
+			t.Fatalf("SetSecretKey: %v", err)
+		}
+		defer ku.terminate()
+
+		provider := &switchingProvider{}
+		fakeConn := &stubSenderConn{gw: gw, udp: ku, dave: godave.NewNoopSession(discardLogger(), "", nil)}
+		s := newTrackedAudioSender(discardLogger(), provider, fakeConn, g)
+		s.Open()
+		if !eventually(func() bool { return rtpWrites(fc) > 0 }) {
+			t.Fatal("sender never wrote any frame")
+		}
+		// Cancel s.ctx directly so open() exits via <-s.ctx.Done() / s.ctx.Err() != nil.
+		s.cancel()
+		select {
+		case <-s.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("sender goroutine did not exit after cancel")
+		}
+		if !provider.closed.Load() {
+			t.Fatal("open() exit did not close opusProvider before closing s.done")
+		}
+	})
+}
+
+// TestTrackedAudioSender_CloseUnblocksBlockedProvideOpusFrame verifies that
+// Close() closes opusProvider before waiting on <-s.done, so a voice kick
+// (HandleVoiceStateUpdate holding stateMu) cannot stall while open() is blocked
+// inside ProvideOpusFrame() waiting for TTS chunks.
+func TestTrackedAudioSender_CloseUnblocksBlockedProvideOpusFrame(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	g := &connGuard{}
+	gw := newTeardownGateway(nil)
+	fc := newFakePacketConn()
+	ticks := make(chan time.Time)
+	ku := newTestUDPConn(t, nil, ticks, fc)
+	defer ku.terminate()
+
+	src := &blockingSource{entered: make(chan struct{})}
+	provider := &switchingProvider{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pb := newPlayback(cancel)
+	provider.swap(&playSlot{pb: pb, src: src, ctx: ctx})
+
+	fakeConn := &stubSenderConn{gw: gw, udp: ku, dave: godave.NewNoopSession(discardLogger(), "", nil)}
+	s := newTrackedAudioSender(discardLogger(), provider, fakeConn, g)
+	s.Open()
+
+	select {
+	case <-src.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sender never entered ProvideOpusFrame")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		s.Close()
+		close(closed)
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close() stalled while ProvideOpusFrame() was blocked")
+	}
+	if !provider.closed.Load() {
+		t.Fatal("Close() did not close opusProvider")
+	}
+	select {
+	case <-pb.Done():
+		if !errors.Is(pb.Err(), ErrInterrupted) {
+			t.Fatalf("pb.Err() = %v, want ErrInterrupted", pb.Err())
+		}
+	default:
+		t.Fatal("active playback was not retired by Close()")
+	}
+}
+
 type stubSenderConn struct {
 	voice.Conn
 	gw   voice.Gateway

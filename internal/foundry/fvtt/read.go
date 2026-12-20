@@ -309,14 +309,31 @@ func (r *reader) readAll(files []File) error {
 			r.noteMigrated(lower)
 		}
 	}
+	// Read loose world.json manifests before any loose NeDB files so coreVersion
+	// is known regardless of file-picker ordering (e.g. actors.db before world.json).
+	looseManifest := make([]bool, len(files))
+	for i, f := range files {
+		if opened[i] != nil || isZip(f.Data) {
+			continue
+		}
+		if strings.ToLower(path.Base(cleanPath(f.Name))) == "world.json" {
+			looseManifest[i] = true
+			if err := r.readLoose(f); err != nil {
+				return err
+			}
+			if err := r.poll(); err != nil {
+				return err
+			}
+		}
+	}
 	for i, f := range files {
 		var err error
 		switch {
 		case opened[i] != nil:
 			err = r.readOpenedZip(opened[i])
 			opened[i] = nil
-		case isZip(f.Data):
-			// Opened above and found unreadable: already counted.
+		case isZip(f.Data), looseManifest[i]:
+			// Opened above and found unreadable, or already read in the loose manifest pre-pass.
 		default:
 			err = r.readLoose(f)
 		}
@@ -409,7 +426,7 @@ func (r *reader) finish() (*World, error) {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
 	})
 	w.assets = r.assets
-	if r.manifestDepth < 0 {
+	if r.manifestDepth < 0 || coreMajor(r.coreVersion) == 0 {
 		w.LegacyDBUnverified = r.nedbFiles
 	}
 	// The assets are inflated after the Read, through the same meters. The

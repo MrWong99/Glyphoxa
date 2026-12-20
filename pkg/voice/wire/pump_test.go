@@ -26,6 +26,7 @@ func TestPlaybackPump_SerializesSentences(t *testing.T) {
 
 	c1, ro1 := openChunks()
 	c2, _ := openChunks()
+	defer close(c2)
 
 	// Sentence 1: enqueued and picked up by the worker → one Play, still running.
 	pump.HandleSentence(context.Background(), ro1)
@@ -70,12 +71,14 @@ func TestPlaybackPump_HandleSentenceReturnsPromptly(t *testing.T) {
 	pump := newPump(p, fakeCodec{}, nil, nil)
 	defer pump.Close()
 
-	_, ro1 := openChunks()
+	c1, ro1 := openChunks()
+	defer close(c1)
 	pump.HandleSentence(context.Background(), ro1) // worker picks this up and blocks in Play
 	pb1 := p.waitPlay(t)
 
 	// With the worker busy on s1, enqueuing s2 must still return promptly.
-	_, ro2 := openChunks()
+	c2, ro2 := openChunks()
+	defer close(c2)
 	done := make(chan struct{})
 	go func() { pump.HandleSentence(context.Background(), ro2); close(done) }()
 	select {
@@ -126,7 +129,8 @@ func TestPlaybackPump_CloseEndsInFlightSentenceWithLiveCtx(t *testing.T) {
 	p := newFakePlayer()
 	pump := newPump(p, fakeCodec{}, nil, nil)
 
-	_, ro := openChunks()
+	c, ro := openChunks()
+	defer close(c)
 	pump.HandleSentence(context.Background(), ro)
 	pb := p.waitPlay(t) // never finished by the test
 
@@ -153,7 +157,8 @@ func TestPlaybackPump_CloseDrainsQueuedJob(t *testing.T) {
 	pump := newPump(p, fakeCodec{}, nil, nil)
 
 	// Worker busy on s1.
-	_, ro1 := openChunks()
+	c1, ro1 := openChunks()
+	defer close(c1)
 	pump.HandleSentence(context.Background(), ro1)
 	pb1 := p.waitPlay(t)
 

@@ -130,8 +130,17 @@ func playSentenceCore(ctx context.Context, p sessionPlayer, codec Codec, chunks 
 	case <-ctx.Done():
 		pb.Stop()
 	}
-	if err := pb.Err(); err != nil && !errors.Is(err, gxvoice.ErrInterrupted) {
+	err = pb.Err()
+	if err != nil || ctx.Err() != nil {
+		// Playback exited early (encode/playback fault, Session.Close, or
+		// barge-in/pump Close cancelling ctx), so playbackSource may have
+		// stopped reading chunks before EOF. Drain the remainder so
+		// TeeSynthesizer's lockstep forward goroutine never deadlocks on
+		// play <- chunk under a live caller ctx.
+		go drain(chunks)
+	}
+	if err != nil && !errors.Is(err, gxvoice.ErrInterrupted) {
 		return fmt.Errorf("wire: play sentence: playback: %w", err)
 	}
-	return pb.Err() // nil on clean end, ErrInterrupted on barge-in
+	return err // nil on clean end, ErrInterrupted on barge-in
 }

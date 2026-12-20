@@ -42,7 +42,8 @@ func TestPlaybackPump_DrivesTheAudibleOnlyBarge(t *testing.T) {
 	}
 
 	// The cue plays to its end.
-	_, cue := openChunks()
+	cCue, cue := openChunks()
+	defer close(cCue)
 	pump.HandleSentence(turn, cue)
 	playing := p.waitPlay(t)
 	if !audible() {
@@ -59,7 +60,8 @@ func TestPlaybackPump_DrivesTheAudibleOnlyBarge(t *testing.T) {
 	bus.Publish(voiceevent.VADVoicingStopped{At: time.Now(), SpeakerID: "gm"})
 
 	// The answer's sentence plays, and the same sound comes over it.
-	_, answer := openChunks()
+	cAnswer, answer := openChunks()
+	defer close(cAnswer)
 	pump.HandleSentence(turn, answer)
 	p.waitPlay(t)
 	if !audible() {

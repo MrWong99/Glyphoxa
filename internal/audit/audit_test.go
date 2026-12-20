@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -295,5 +297,89 @@ func TestTargets_StripsControlCharacters(t *testing.T) {
 	got := audit.Targets(&managementv1.UpdateBoardRequest{Id: "b\x00-1\n", NodeIds: []string{"\x00", "n\x072"}})
 	if got["id"] != "b-1" || got["node_ids"] != ",n2" {
 		t.Fatalf("Targets = %q, want control characters stripped", got)
+	}
+}
+
+// Record stamps a zero At in UTC before enqueueing so queued events retain the
+// event time rather than drifting to the later DB insert time, while preserving
+// any caller-supplied timestamp.
+func TestRecorder_StampsTimestampBeforeEnqueue(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	st := &fakeStore{entered: entered, release: release}
+	r := audit.NewRecorder(st, nil, audit.WithQueueSize(4))
+
+	before := time.Now().UTC()
+	r.Record(context.Background(), storage.AuditEvent{Source: "web", Action: "/x/stamped", Outcome: "ok"})
+	afterFirstRecord := time.Now().UTC()
+
+	explicit := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	r.Record(context.Background(), storage.AuditEvent{At: explicit, Source: "web", Action: "/x/explicit", Outcome: "ok"})
+
+	<-entered
+	time.Sleep(30 * time.Millisecond)
+	releasedAt := time.Now().UTC()
+	close(release)
+	r.Shutdown()
+
+	got := st.events()
+	if len(got) != 2 {
+		t.Fatalf("events = %d, want 2", len(got))
+	}
+	if got[0].At.IsZero() {
+		t.Fatal("first event At is zero; want UTC timestamp stamped before enqueue")
+	}
+	if got[0].At.Location() != time.UTC {
+		t.Errorf("first event At location = %v, want UTC", got[0].At.Location())
+	}
+	if got[0].At.Before(before) || got[0].At.After(afterFirstRecord) || !got[0].At.Before(releasedAt) {
+		t.Errorf("first event At = %v, want in [%v, %v] (before release %v)", got[0].At, before, afterFirstRecord, releasedAt)
+	}
+	if !got[1].At.Equal(explicit) {
+		t.Errorf("second event At = %v, want preserved %v", got[1].At, explicit)
+	}
+}
+
+// When Shutdown hits the drain timeout on a stalled store, the writer's drain
+// context is cancelled so the in-flight insert aborts promptly, all undrained
+// events are counted as dropped, and the writer goroutine exits without leaking.
+func TestRecorder_ShutdownTimeoutCancelsWriterAndCountsDrops(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	var buf syncBuffer
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	st := &fakeStore{entered: entered, release: release}
+	m := &fakeMetrics{}
+	r := audit.NewRecorder(st, slog.New(slog.NewJSONHandler(&buf, nil)),
+		audit.WithQueueSize(4),
+		audit.WithMetrics(m),
+		audit.WithWriteTimeoutForTest(40*time.Millisecond),
+	)
+
+	r.Record(context.Background(), storage.AuditEvent{Source: "web", Action: "/x/1", Outcome: "ok"})
+	<-entered
+	r.Record(context.Background(), storage.AuditEvent{Source: "web", Action: "/x/2", Outcome: "ok"})
+	r.Record(context.Background(), storage.AuditEvent{Source: "web", Action: "/x/3", Outcome: "ok"})
+
+	start := time.Now()
+	r.Shutdown()
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("Shutdown blocked for %v after drain timeout", took)
+	}
+
+	if got := len(st.events()); got != 0 {
+		t.Errorf("persisted events = %d, want 0 while store stalled", got)
+	}
+	if got := m.dropped.Load(); got != 3 {
+		t.Errorf("dropped metric = %d, want 3 (1 in-flight aborted + 2 queued)", got)
+	}
+	logStr := buf.String()
+	if !strings.Contains(logStr, "audit: shutdown drain timed out") {
+		t.Errorf("log missing timeout warning:\n%s", logStr)
+	}
+	if got := strings.Count(logStr, "audit: append failed — the event above is only in the log"); got != 3 {
+		t.Errorf("ERROR drop log count = %d, want 3\nlog:\n%s", got, logStr)
 	}
 }

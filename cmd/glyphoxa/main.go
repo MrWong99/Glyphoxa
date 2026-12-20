@@ -1570,6 +1570,9 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 			func(ctx context.Context, tenantID uuid.UUID) (string, error) {
 				dep, err := store.GetDeploymentConfig(ctx, tenantID)
 				if err != nil {
+					if errors.Is(err, storage.ErrNotFound) {
+						return "", nil
+					}
 					return "", err
 				}
 				return dep.VoiceChannelID, nil

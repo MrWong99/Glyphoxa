@@ -392,10 +392,12 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 		// would otherwise swallow it silently (#127, ADR-0045). Overwrite on every
 		// non-zero prompt/completion count so Gemini-style cumulative usage updates
 		// keep the final totals rather than latching on the first chunk (#804).
-		if u := chunk.Usage; u.PromptTokens != 0 || u.CompletionTokens != 0 {
-			lastUsage = llm.Usage{
-				InputTokens:  int(u.PromptTokens),
-				OutputTokens: int(u.CompletionTokens),
+		if u := chunk.Usage; u.PromptTokens > 0 || u.CompletionTokens > 0 {
+			if u.PromptTokens > 0 {
+				lastUsage.InputTokens = int(u.PromptTokens)
+			}
+			if u.CompletionTokens > 0 {
+				lastUsage.OutputTokens = int(u.CompletionTokens)
 			}
 			hasUsage = true
 		}

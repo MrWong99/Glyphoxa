@@ -78,6 +78,7 @@ func (s *trackedAudioSender) Open() {
 
 func (s *trackedAudioSender) open() {
 	defer close(s.done)
+	defer s.closeProvider()
 	defer s.logger.Debug("closing audio sender")
 	defer s.cancel()
 
@@ -219,24 +220,27 @@ func (s *trackedAudioSender) closeProvider() {
 	})
 }
 
-// stopAsync cancels the sender loop without waiting for the goroutine to exit.
-// Safe to call from discard callbacks or concurrently with Close.
+// stopAsync cancels the sender loop and closes the opus provider without
+// waiting for the goroutine to exit. Safe to call from discard callbacks or
+// concurrently with Close.
 func (s *trackedAudioSender) stopAsync() {
 	s.cancel()
+	s.closeProvider()
 }
 
-// Close cancels the sender loop, waits for the goroutine to exit if Open was
-// called, and closes the opus provider. It is idempotent and must not be called
-// from the sender goroutine itself (which uses selfStop).
+// Close cancels the sender loop, closes the opus provider (unblocking any
+// in-flight ProvideOpusFrame before waiting), and waits for the goroutine to
+// exit if Open was called. It is idempotent and must not be called from the
+// sender goroutine itself (which uses selfStop).
 func (s *trackedAudioSender) Close() {
 	s.closeOnce.Do(func() {
 		s.cancel()
+		s.closeProvider()
 		s.mu.Lock()
 		started := s.started
 		s.mu.Unlock()
 		if started {
 			<-s.done
 		}
-		s.closeProvider()
 	})
 }
