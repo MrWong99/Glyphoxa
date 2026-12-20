@@ -12,70 +12,32 @@ package auth_test
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
-const pgImage = "pgvector/pgvector:pg17"
-
-func startPostgres(t *testing.T) string {
-	t.Helper()
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, pgImage,
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start %s (is Docker running?): %v", pgImage, err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	return dsn
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
 }
 
 func migratedStore(t *testing.T) (*storage.Store, *pgxpool.Pool) {
 	t.Helper()
-	dsn := startPostgres(t)
-	ctx := context.Background()
-
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return storage.New(pool), pool
+	return pgtest.MigratedStore(t)
 }
 
 // cookieByName pulls one cookie out of a recorded response.

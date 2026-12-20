@@ -11,57 +11,27 @@ package presence
 
 import (
 	"context"
-	"database/sql"
+	"os"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
-
-	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/disgoorg/disgo/discord"
+
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
-// startArchivePostgres spins up a pgvector Postgres, migrates up, and returns a
-// Store. It skips (not fails) when Docker is unavailable, mirroring the storage
-// harness so a Docker-free `go test ./...` never hard-fails.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
+}
+
+// startArchivePostgres returns a Store backed by a fresh, migrated, isolated
+// Postgres database via internal/pgtest.
 func startArchivePostgres(t *testing.T) *storage.Store {
 	t.Helper()
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, "pgvector/pgvector:pg17",
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start the container (is Docker running?): %v", err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return storage.New(pool)
+	st, _ := pgtest.MigratedStore(t)
+	return st
 }
 
 func TestUseCommandExcludesArchivedCampaign(t *testing.T) {

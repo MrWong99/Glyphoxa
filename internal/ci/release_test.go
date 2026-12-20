@@ -110,17 +110,34 @@ func TestReleaseImageCIGate(t *testing.T) {
 		t.Skip("bash not available")
 	}
 	stubDir := t.TempDir()
-	stub := "#!/bin/sh\n[ -n \"$STUB_FAIL\" ] && exit 1\nprintf '%s' \"$STUB_RUNS\"\n"
+	// Stub gh dispatches on the API endpoint:
+	//   - head_sha=...        -> STUB_RUNS
+	//   - commits/...         -> STUB_TREE_SHA
+	//   - workflows/ci.yml/runs?per_page=30 -> STUB_TREE_RUNS
+	stub := `#!/bin/sh
+[ -n "$STUB_FAIL" ] && exit 1
+case "$2" in
+  *head_sha=*) printf '%s' "$STUB_RUNS" ;;
+  */commits/*) printf '%s' "$STUB_TREE_SHA" ;;
+  *per_page=30*) printf '%s' "$STUB_TREE_RUNS" ;;
+  *) exit 1 ;;
+esac
+`
 	if err := os.WriteFile(filepath.Join(stubDir, "gh"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, tc := range []struct {
-		name, runs, apiFails string
-		wantPass             bool
+		name, runs, treeSHA, treeRuns, apiFails string
+		wantPass                                bool
 	}{
 		{name: "green run", runs: "1 completed success", wantPass: true},
 		{name: "green after a failed run", runs: "2 completed failure\n1 completed success", wantPass: true},
+		{name: "green PR run for identical tree", runs: "", treeSHA: "tree123", treeRuns: "9 tree123 o/r completed success", wantPass: true},
+		{name: "green fork PR run for identical tree rejected", runs: "", treeSHA: "tree123", treeRuns: "9 tree123 evil/r completed success", wantPass: false},
+		{name: "green run for different tree rejected", runs: "", treeSHA: "tree123", treeRuns: "9 tree999 o/r completed success", wantPass: false},
+		{name: "failed tree run rejected", runs: "", treeSHA: "tree123", treeRuns: "9 tree123 o/r completed failure", wantPass: false},
+		{name: "in-progress tree run rejected", runs: "", treeSHA: "tree123", treeRuns: "9 tree123 o/r in_progress null", wantPass: false},
 		{name: "failed run", runs: "1 completed failure"},
 		{name: "cancelled run", runs: "1 completed cancelled"},
 		{name: "still running", runs: "1 in_progress null"},
@@ -132,7 +149,10 @@ func TestReleaseImageCIGate(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"GITHUB_REPOSITORY=o/r", "GITHUB_REF_NAME=v9.9.9", "SHA=abc",
-				"STUB_RUNS="+tc.runs, "STUB_FAIL="+tc.apiFails)
+				"STUB_RUNS="+tc.runs,
+				"STUB_TREE_SHA="+tc.treeSHA,
+				"STUB_TREE_RUNS="+tc.treeRuns,
+				"STUB_FAIL="+tc.apiFails)
 			out, err := cmd.CombinedOutput()
 			if passed := err == nil; passed != tc.wantPass {
 				t.Errorf("gate passed = %v, want %v\n%s", passed, tc.wantPass, out)

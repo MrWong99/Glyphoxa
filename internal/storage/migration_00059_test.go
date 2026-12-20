@@ -18,7 +18,7 @@ import (
 // Applies the schema up to just before 00059, seeds raw rows, then applies 00059
 // (the 00016 / 00058 pattern).
 func TestMigration00059_MovesElevenLabsV3VoicesToV4Turbo(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

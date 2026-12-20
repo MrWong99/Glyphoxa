@@ -15,7 +15,7 @@ import (
 // value stays, Postgres cannot drop one), and a second Up over the leftover
 // value is a no-op that leaves the choice storable again.
 func TestMigration00069_PlanningVoiceLLM(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

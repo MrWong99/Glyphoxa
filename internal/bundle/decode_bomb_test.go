@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,26 +20,42 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 )
 
+var (
+	gzipBombOnce sync.Once
+	gzipBombData []byte
+	gzipBombErr  error
+)
+
 // gzipBomb is a VALID bundle prefix whose one map image is 250 MiB of a single
-// repeated byte — about 250 KiB compressed, the shape both audits measured
+// repeated byte — well under 1 MiB compressed, the shape both audits measured
 // pinning 0.6–1.1 GiB of RSS through the old ReadAll + double Unmarshal.
+// Built once per test run with BestSpeed (still ~500:1 on a repeated byte) so
+// -race runs do not spend 30s re-compressing 250 MiB twice.
 func gzipBomb(t *testing.T) []byte {
 	t.Helper()
-	var buf bytes.Buffer
-	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-	if err != nil {
-		t.Fatal(err)
+	gzipBombOnce.Do(func() {
+		var buf bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err != nil {
+			gzipBombErr = err
+			return
+		}
+		_, _ = zw.Write([]byte(`{"format_version":3,"campaign":{"name":"x","system":"y","language":"en","agents":[],"maps":[{"id":"m","name":"m","image_base64":"`))
+		chunk := bytes.Repeat([]byte("A"), 1<<20)
+		for range 250 {
+			_, _ = zw.Write(chunk)
+		}
+		_, _ = zw.Write([]byte(`"}]}}`))
+		if err := zw.Close(); err != nil {
+			gzipBombErr = err
+			return
+		}
+		gzipBombData = buf.Bytes()
+	})
+	if gzipBombErr != nil {
+		t.Fatal(gzipBombErr)
 	}
-	_, _ = zw.Write([]byte(`{"format_version":3,"campaign":{"name":"x","system":"y","language":"en","agents":[],"maps":[{"id":"m","name":"m","image_base64":"`))
-	chunk := bytes.Repeat([]byte("A"), 1<<20)
-	for range 250 {
-		_, _ = zw.Write(chunk)
-	}
-	_, _ = zw.Write([]byte(`"}]}}`))
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
+	return gzipBombData
 }
 
 // allocDuring reports the bytes allocated while fn runs.
@@ -110,6 +127,7 @@ func TestDecodeAcceptsHonestLargeBundles(t *testing.T) {
 	}
 	for name, img := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			gz := imageBundle(t, img)
 			t.Logf("decoded image %d MiB from %d MiB compressed", len(img)>>20, len(gz)>>20)
 			b, err := Decode(bytes.NewReader(gz))

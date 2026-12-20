@@ -18,7 +18,7 @@ import (
 // no re-edit. A {} (no-voice) row is left untouched. Mirrors the 00013 backfill
 // coverage pattern (UpTo to the pre-migration version, seed, then Up).
 func TestMigration00016_RepairsVoiceDrift(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

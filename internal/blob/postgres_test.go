@@ -11,7 +11,6 @@ package blob_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -20,67 +19,22 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/MrWong99/Glyphoxa/internal/blob"
-	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 )
 
-const pgImage = "pgvector/pgvector:pg17"
-
-// startPostgres spins up a pgvector container and returns its DSN, or skips
-// loudly when Docker is unavailable (a Docker-less `go test` must not hard-fail).
-func startPostgres(t *testing.T) string {
-	t.Helper()
-	if dsn := os.Getenv("GLYPHOXA_TEST_DSN"); dsn != "" {
-		return dsn
-	}
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, pgImage,
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start the %s container "+
-			"(is Docker running?). Set GLYPHOXA_TEST_DSN to an external pgvector "+
-			"Postgres to run these without Docker. underlying error: %v", pgImage, err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	return dsn
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
 }
 
-// newStore migrates the schema up and returns a blob Store plus the raw pool
-// (for row-count assertions the seam deliberately does not expose).
+// newStore returns a blob Store plus the raw pool backed by a fresh, migrated,
+// isolated Postgres database via internal/pgtest.
 func newStore(t *testing.T) (*blob.Postgres, *pgxpool.Pool) {
 	t.Helper()
-	dsn := startPostgres(t)
-
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	defer db.Close()
-	if err := storage.MigrateUp(context.Background(), db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
+	pool := pgtest.MigratedPool(t)
 	return blob.NewPostgres(pool), pool
 }
 

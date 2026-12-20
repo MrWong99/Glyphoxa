@@ -59,3 +59,37 @@ fast gate's static assertion now builds the production binary as static CGO
 `-extldflags "-static -lm"`) and still requires "not a dynamic executable".
 The default keyless `go test -race ./...` PR gate remains CGO-free and
 unaffected — the codec stays stubbed there.
+
+**Amendment (2026-12-20, fast CI loops — shared Postgres template harness, sharding, caching, and path filters):**
+As the test suite grew past 400 Postgres integration tests and 2,700 web tests,
+end-to-end PR + `main` CI wall time reached 35–45 minutes. Five changes restore
+a ~2–3 minute loop without weakening coverage:
+
+1. **Shared Postgres harness (`internal/pgtest`):** instead of launching a fresh
+   Docker container and re-applying all migrations per test, integration tests
+   share one `pgvector/pgvector:pg17` server per test binary (or a single
+   RAM-backed `tmpfs` Postgres container in CI via `GLYPHOXA_TEST_ADMIN_DSN`)
+   and isolate every test with `CREATE DATABASE ... TEMPLATE <migrated>` (or an
+   empty `CREATE DATABASE` for migration tests) plus `DROP DATABASE ... WITH (FORCE)`
+   on cleanup. The `GLYPHOXA_TEST_DSN` override and loud `t.Skip` when Docker is
+   absent are preserved.
+2. **Sharding & build/test split:** `build-vet` and `static-check` run in
+   parallel with 3-way sharded `test` (`core`, `voice`, `import`), `integration`
+   shards into `storage`, `import`, and `rest`, and `web-build` (Vite SPA bundle
+   for container embeds) is split from 2-way sharded `web-test` (`vitest`), so
+   `image` and `e2e` start right after the ~5s SPA build instead of waiting on
+   vitest.
+3. **Tool & build caching:** `proto` caches `gen/` by `proto/**` + `buf*.yaml`;
+   each Go job flavor caches its own `~/.cache/go-build` so non-race jobs never
+   evict `-race` build caches; `lint` caches the compiled `golangci-lint` binary
+   and `~/.cache/golangci-lint`; `Dockerfile` uses a BuildKit cache mount for
+   `/root/.cache/go-build`.
+4. **PR path filtering (full suite on `main`):** on `pull_request`, a fast
+   `changes` job skips unrelated domain jobs (`buf`, `web`, `helm`, `audio`,
+   `bench`, `container`) while `proto`, `build-vet`, `test`, `integration`, and
+   `lint` always run. On `push` to `main`, every job runs unconditionally.
+5. **Tree-SHA release gate (`release-image.yml`):** for single-commit PRs
+   merged via rebase, `release-image.yml` accepts either a completed green
+   `ci.yml` run for the tagged commit SHA or a completed green `ci.yml` run
+   from this repository whose `head_commit.tree_id` matches the tagged commit's
+   exact Git tree SHA.

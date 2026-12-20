@@ -18,7 +18,7 @@ import (
 // binding and the Butler's chat-scoped slot are left alone. Applies the schema
 // up to just before 00060, seeds rows, then applies 00060 (the 00058 pattern).
 func TestMigration00060_UnbindsAgentLLMConfigs(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

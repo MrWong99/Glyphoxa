@@ -8,70 +8,31 @@ package foundry_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"io"
 	"os"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
 	"github.com/MrWong99/Glyphoxa/internal/foundry"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
-const pgImage = "pgvector/pgvector:pg17"
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
+}
 
-// migratedPool returns a migrated pgx pool against a fresh Postgres, or skips
-// LOUDLY when Docker is unavailable so a green run can't be mistaken for real
-// DB coverage. GLYPHOXA_TEST_DSN points at an external pgvector Postgres
-// instead. It mirrors internal/bundle's harness, which is test-only code of
-// another package and cannot be imported.
+// migratedPool returns a migrated pgx pool against a fresh, isolated Postgres
+// database via internal/pgtest.
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx := context.Background()
-	dsn := os.Getenv("GLYPHOXA_TEST_DSN")
-	if dsn == "" {
-		container, err := tcpostgres.Run(ctx, pgImage,
-			tcpostgres.WithDatabase("glyphoxa_test"),
-			tcpostgres.WithUsername("glyphoxa"),
-			tcpostgres.WithPassword("glyphoxa"),
-			testcontainers.WithWaitStrategy(
-				wait.ForLog("database system is ready to accept connections").
-					WithOccurrence(2).
-					WithStartupTimeout(60*time.Second)),
-		)
-		if err != nil {
-			t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start %s (is Docker running?). "+
-				"Set GLYPHOXA_TEST_DSN to an external pgvector Postgres. error: %v", pgImage, err)
-		}
-		t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-		dsn, err = container.ConnectionString(ctx, "sslmode=disable")
-		if err != nil {
-			t.Fatalf("connection string: %v", err)
-		}
-	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("MigrateUp: %v", err)
-	}
-	_ = db.Close()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
+	return pgtest.MigratedPool(t)
 }
 
 // TestConvertedWorldImports is the end of the pipeline: the rich fixture world

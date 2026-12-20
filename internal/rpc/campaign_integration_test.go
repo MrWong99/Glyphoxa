@@ -13,64 +13,28 @@ package rpc_test
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
-// pgImage carries the pgvector extension; stock postgres can't run
-// `CREATE EXTENSION vector` (ADR-0011).
-const pgImage = "pgvector/pgvector:pg17"
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
+}
 
-// startPostgres spins up a pgvector container and returns its connection
-// string, skipping LOUDLY when Docker is unavailable so a green `go test` that
-// never touched a real DB can't be mistaken for real coverage. Set
-// GLYPHOXA_TEST_DSN to point at an external pgvector Postgres and skip the
-// container entirely.
+// startPostgres returns a DSN to a fresh, isolated, already-migrated Postgres
+// database via internal/pgtest.
 func startPostgres(t *testing.T) string {
 	t.Helper()
-
-	if dsn := os.Getenv("GLYPHOXA_TEST_DSN"); dsn != "" {
-		return dsn
-	}
-
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, pgImage,
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start the %s container "+
-			"(is Docker running?). This test exercises the CampaignService handler "+
-			"against a real DB and was NOT run. Set GLYPHOXA_TEST_DSN to an external "+
-			"pgvector Postgres to run it without Docker. underlying error: %v", pgImage, err)
-	}
-	t.Cleanup(func() {
-		_ = testcontainers.TerminateContainer(container)
-	})
-
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	return dsn
+	return pgtest.MigratedDB(t)
 }
 
 // seedStore migrates the schema and inserts a single campaign, returning a
@@ -87,20 +51,7 @@ func seedStoreTenant(t *testing.T, dsn string) (st *storage.Store, tenantID, cam
 	t.Helper()
 	ctx := context.Background()
 
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
+	pool := pgtest.OpenPool(t, dsn)
 
 	if err := pool.QueryRow(ctx,
 		`INSERT INTO tenant (name) VALUES ('Acme TTRPG') RETURNING id`).

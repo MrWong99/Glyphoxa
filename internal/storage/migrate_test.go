@@ -14,7 +14,7 @@ import (
 // then down → assert version 0 (and that the enum types / tables are gone, so a
 // re-up does not collide with leftover CREATE TYPE).
 func TestMigrateUpDown(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	ctx := context.Background()
 
