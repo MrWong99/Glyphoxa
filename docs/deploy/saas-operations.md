@@ -245,8 +245,8 @@ same sentence; a join link past `max_guests` lands on
 `/login?error=guest_limit` (audited as `login.rejected`,
 `denied_guest_limit`). A Highlight clip that does not fit `max_blob_bytes` is
 not stored (`glyphoxa_voice_highlight_persist_total{outcome="blob_failed"}`,
-on the pod that runs the voice loop, §9 *What to watch*). No metric counts
-Plan Limit refusals.
+on the pod that runs the voice loop, §9 *What to watch*). Refusals are counted
+by `glyphoxa_plan_limit_refused_total{limit}` (§9 *What to watch*).
 
 **A Tenant's usage against its limits.** Every Tenant at a glance, through the
 Postgres pod (see §8 for why the SQL goes over stdin):
@@ -394,8 +394,12 @@ unparsable or negative value keeps 50 and logs a WARN
 
 The ceiling's month sum counts a Usage Ledger row when its day falls inside a
 platform-key subscription of its Tenant, so a trial's spend stays counted
-after the Tenant moves to BYOK. There is no metric and no log line when the
-ceiling is reached: watch it with SQL (same `kubectl exec … psql` as §8):
+after the Tenant moves to BYOK. When the ceiling first refuses in a UTC month,
+the refusing process logs one `ERROR` line (`Platform Spend Ceiling reached:
+refusing platform-key AI calls and session starts until next UTC month`, with
+`month`, `month_usd`, and `ceiling_usd`, never a Tenant name) and every refusal
+increments `glyphoxa_platform_ceiling_refused_total` (§9 *What to watch*). You
+can also inspect the sum directly with SQL (same `kubectl exec … psql` as §8):
 
 ```sql
 -- This UTC month's Platform Key spend, counted as the Platform Spend Ceiling counts it
@@ -990,7 +994,7 @@ metrics port directly:
 ```sh
 kubectl -n glyphoxa port-forward deploy/glyphoxa-web 9090:9090 &
 curl -s localhost:9090/metrics \
-  | grep -E 'glyphoxa_(rate_limited|audit_denials_suppressed|concurrency_refused|signups_refused|signup_trial_downgrades)_total'
+  | grep -E 'glyphoxa_(rate_limited|audit_denials_suppressed|concurrency_refused|signups_refused|signup_trial_downgrades|plan_limit_refused|platform_ceiling_refused)_total'
 ```
 
 | Metric | Labels | Means |
@@ -1000,6 +1004,8 @@ curl -s localhost:9090/metrics \
 | `glyphoxa_concurrency_refused_total` | `kind` (`upload`, `sse`) | uploads or event streams refused by a memory Gate |
 | `glyphoxa_signups_refused_total` | `reason` (`max_tenants`, `per_day`, `young_per_day`, `no_fallback`) | foundings refused by the Signup Throttle |
 | `glyphoxa_signup_trial_downgrades_total` | `reason` (`young`, `budget`) | foundings put on the fallback Plan instead of a Trial Grant |
+| `glyphoxa_plan_limit_refused_total` | `limit` (one of the 13 Plan Limit keys in §1, or `other`) | writes or actions refused by a Plan Limit (join links at `max_guests` and uploads/renders at `max_blob_bytes` included; with `web.mode: web`, read `max_blob_bytes` refusals from Highlight clips on the voice pods too) |
+| `glyphoxa_platform_ceiling_refused_total` | — | AI calls or session starts refused because the Platform Spend Ceiling was reached (with `web.mode: web`, read it on both the web and voice pods) |
 
 The metric names are in `internal/observe/prometheus.go`, the scope names in
 `internal/limits/limiter.go`. The counters reset with every pod restart.
@@ -1007,8 +1013,10 @@ Beside them:
 
 - the web pod's log at ERROR, `… signups paused by the Signup Throttle`
   (the alert for a pause), and `glyphoxa billing signups` (§1);
-- the month's Platform Key spend against the ceiling, by SQL (§2): neither a
-  metric nor a log line says the ceiling was reached;
+- the refusing pod's log at ERROR, `Platform Spend Ceiling reached: refusing
+  platform-key AI calls and session starts until next UTC month` (once per
+  process per UTC month, naming `month`, `month_usd`, and `ceiling_usd`, never
+  a Tenant name), `glyphoxa_platform_ceiling_refused_total`, and the SQL in §2;
 - Plan Limit refusals in the Audit Trail (they also catch an exhausted
   allowance or ceiling, and `paid_calls_busy`, on mutations), and per-Tenant
   usage by the SQL in §1:

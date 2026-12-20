@@ -181,6 +181,44 @@ func TestStart_RefusedAtCeilingReturnsErrPlatformBudgetExhausted(t *testing.T) {
 	mgr.Shutdown()
 }
 
+type reportingFakeAllowance struct {
+	fakeAllowance
+	reported []float64
+}
+
+func (r *reportingFakeAllowance) RecordCeilingRefusal(monthUSD float64) {
+	r.reported = append(r.reported, monthUSD)
+}
+
+// TestStart_ReportsCeilingRefusal (#780): ceiling refusals notify the optional
+// reporter with PlatformMonthUSD; tenant allowance refusals do not.
+func TestStart_ReportsCeilingRefusal(t *testing.T) {
+	store := newFakeStore()
+	chk := &reportingFakeAllowance{
+		fakeAllowance: fakeAllowance{state: spend.AllowanceState{IncludedUSD: fp(5), MonthUSD: 1, CeilingUSD: fp(50), PlatformMonthUSD: 51.25}},
+	}
+	mgr := allowanceManager(t, store, newReRunner().run, voiceevent.NewBus(), chk)
+	if _, err := mgr.Start(context.Background(), uuid.New(), uuid.New(), ""); !errors.Is(err, session.ErrPlatformBudgetExhausted) {
+		t.Fatalf("Start = %v, want ErrPlatformBudgetExhausted", err)
+	}
+	if len(chk.reported) != 1 || chk.reported[0] != 51.25 {
+		t.Fatalf("reported = %v, want [51.25]", chk.reported)
+	}
+	mgr.Shutdown()
+
+	chk2 := &reportingFakeAllowance{
+		fakeAllowance: fakeAllowance{state: spend.AllowanceState{IncludedUSD: fp(5), MonthUSD: 5, CeilingUSD: fp(50), PlatformMonthUSD: 10}},
+	}
+	mgr2 := allowanceManager(t, newFakeStore(), newReRunner().run, voiceevent.NewBus(), chk2)
+	if _, err := mgr2.Start(context.Background(), uuid.New(), uuid.New(), ""); !errors.Is(err, session.ErrAllowanceExhausted) {
+		t.Fatalf("Start = %v, want ErrAllowanceExhausted", err)
+	}
+	if len(chk2.reported) != 0 {
+		t.Fatalf("tenant allowance refusal reported ceiling: %v", chk2.reported)
+	}
+	mgr2.Shutdown()
+}
+
 // TestStart_HardCapIsDeploymentRemainder (#685): when the ceiling's remainder
 // is the tighter bound it becomes the hard cap, and the end reason names it.
 func TestStart_HardCapIsDeploymentRemainder(t *testing.T) {

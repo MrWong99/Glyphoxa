@@ -243,6 +243,7 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 			return PlanningCall{}, fmt.Errorf("session: load plan allowance: %w", err)
 		}
 		if state.CeilingReached() {
+			reportCeilingRefusal(m.allowance, state)
 			return PlanningCall{}, ErrPlatformBudgetExhausted
 		}
 		if state.Exhausted() {

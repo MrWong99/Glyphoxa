@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -42,6 +45,36 @@ func TestOAuthCallback_CampaignJoin_GuestLimit(t *testing.T) {
 	assertNoSession(t, rec)
 	if store.createCalls != 0 {
 		t.Error("a session was minted for a refused join")
+	}
+}
+
+type fakeQuotaMetrics struct{ keys []string }
+
+func (m *fakeQuotaMetrics) PlanLimitRefused(limit string) { m.keys = append(m.keys, limit) }
+
+func TestOAuthCallback_CampaignJoin_GuestLimitRecordsMetric(t *testing.T) {
+	t.Parallel()
+	gs := &fakeGuests{
+		kinds:     map[string]string{campaignToken: storage.InvitationCampaign},
+		campaigns: map[string]uuid.UUID{campaignToken: uuid.New()},
+		redeemErr: storage.ErrGuestLimit,
+	}
+	adm := guestAdmission(auth.AdmissionOpen, &fakeSignup{created: true}, &fakeAccess{}, gs)
+	adm.GuestLimit = func(context.Context, uuid.UUID) (int, error) { return 25, nil }
+	m := &fakeQuotaMetrics{}
+	o := auth.NewOAuth(&fakeOAuthStore{}, &fakeDiscord{user: invitee}, "/", adm, auth.EdgeConfig{}, nil)
+	o.SetQuotaMetrics(m)
+	form := url.Values{"code": {"the-code"}, "state": {"st-1"}}
+	req := httptest.NewRequest(http.MethodGet, "/auth/discord/callback?"+form.Encode(), nil)
+	req.AddCookie(&http.Cookie{Name: "glyphoxa_oauth_state", Value: "st-1.aup"})
+	req.AddCookie(&http.Cookie{Name: "glyphoxa_join", Value: campaignToken})
+	rec := httptest.NewRecorder()
+	o.Callback(rec, req)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/login?error=guest_limit" {
+		t.Fatalf("status = %d, Location = %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(m.keys) != 1 || m.keys[0] != string(limits.MaxGuests) {
+		t.Fatalf("recorded keys = %v, want [%s]", m.keys, limits.MaxGuests)
 	}
 }
 

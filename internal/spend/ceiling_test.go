@@ -1,9 +1,13 @@
 package spend
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,4 +173,119 @@ func TestCeiling_NewMonthReadsAfresh(t *testing.T) {
 	if got, _ := c.MonthUSD(context.Background()); got != 0 || cr.reads != 2 {
 		t.Fatalf("in the new month: MonthUSD = %v, reads = %d; want 0 and 2", got, cr.reads)
 	}
+}
+
+type fakeCeilingMetrics struct {
+	refused atomic.Int64
+}
+
+func (m *fakeCeilingMetrics) PlatformCeilingRefused() { m.refused.Add(1) }
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestCeiling_RecordRefusal_OncePerMonthAndRollover (#780):
+// - logs ONE ERROR line per UTC month per process, naming month sum and ceiling,
+//   never a Tenant name;
+// - increments the counter on every refusal;
+// - logs again when the UTC month rolls over;
+// - AllowanceState itself never logs or increments the refusal counter.
+func TestCeiling_RecordRefusal_OncePerMonthAndRollover(t *testing.T) {
+	t.Parallel()
+	var buf syncBuffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	metrics := &fakeCeilingMetrics{}
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	cr := &fakeCeilingReader{month: 52.34, platform: true}
+	c := &Ceiling{
+		USD:     50,
+		Reader:  cr,
+		Log:     log,
+		Metrics: metrics,
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
+	}
+
+	// Reading AllowanceState (e.g. usage card) must NOT emit a refusal log or count.
+	p := PlanAllowance{Reader: &fakeAllowanceReader{included: fptr(5)}, Ceiling: c, Now: c.Now}
+	if _, err := p.AllowanceState(context.Background(), uuid.New()); err != nil {
+		t.Fatalf("AllowanceState: %v", err)
+	}
+	if got := metrics.refused.Load(); got != 0 || buf.String() != "" {
+		t.Fatalf("AllowanceState emitted refused=%d log=%q; want 0 and empty", got, buf.String())
+	}
+
+	// Concurrent refusals in the same month: exactly one ERROR line, every call counted.
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.RecordCeilingRefusal(52.34)
+		}()
+	}
+	wg.Wait()
+
+	if got := metrics.refused.Load(); got != 10 {
+		t.Fatalf("refused metric = %d, want 10", got)
+	}
+	lines := nonEmptyLines(buf.String())
+	if len(lines) != 1 {
+		t.Fatalf("got %d log lines in same month, want 1:\n%s", len(lines), buf.String())
+	}
+	line := lines[0]
+	for _, want := range []string{`"level":"ERROR"`, `"month":"2026-12"`, `"month_usd":52.34`, `"ceiling_usd":50`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("ERROR line missing %s: %s", want, line)
+		}
+	}
+	if strings.Contains(strings.ToLower(line), "tenant") {
+		t.Errorf("ERROR line must never mention a tenant: %s", line)
+	}
+
+	// Month rollover: logs one fresh ERROR line in the new month.
+	mu.Lock()
+	now = time.Date(2027, 1, 1, 0, 0, 5, 0, time.UTC)
+	mu.Unlock()
+	p.RecordCeilingRefusal(50.10)
+	p.RecordCeilingRefusal(51.00)
+
+	if got := metrics.refused.Load(); got != 12 {
+		t.Fatalf("refused metric after rollover = %d, want 12", got)
+	}
+	lines = nonEmptyLines(buf.String())
+	if len(lines) != 2 {
+		t.Fatalf("got %d log lines after rollover, want 2:\n%s", len(lines), buf.String())
+	}
+	if !strings.Contains(lines[1], `"month":"2027-01"`) || !strings.Contains(lines[1], `"month_usd":50.1`) {
+		t.Errorf("rollover ERROR line = %s; want 2027-01 and month_usd 50.1", lines[1])
+	}
+}
+
+func nonEmptyLines(s string) []string {
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {
+		if strings.TrimSpace(line) != "" {
+			out = append(out, line)
+		}
+	}
+	return out
 }

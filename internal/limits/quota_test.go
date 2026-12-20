@@ -219,6 +219,43 @@ func TestExceededError_MessageNamesLimit(t *testing.T) {
 	}
 }
 
+type fakeQuotaMetrics struct{ keys []string }
+
+func (m *fakeQuotaMetrics) PlanLimitRefused(limit string) { m.keys = append(m.keys, limit) }
+
+func TestQuota_WithMetricsRecordsRefusalOnly(t *testing.T) {
+	m := &fakeQuotaMetrics{}
+	st := &fakeQuotaStore{hasPlan: true, raw: json.RawMessage(`{"max_maps": 1}`), usage: limits.Usage{Maps: 0}}
+	q := limits.NewQuota(st, limits.BetaDefaults(), limits.BetaDefaults()).WithMetrics(m)
+	ctx := context.Background()
+
+	// Passing check must not increment.
+	if err := q.Check(ctx, uuid.New(), limits.Usage{Maps: 1}); err != nil {
+		t.Fatalf("passing Check = %v", err)
+	}
+	if len(m.keys) != 0 {
+		t.Fatalf("passing Check recorded %v", m.keys)
+	}
+
+	// Refusal records the exact limit key.
+	st.usage = limits.Usage{Maps: 1}
+	if err := q.Check(ctx, uuid.New(), limits.Usage{Maps: 1}); !errors.Is(err, limits.ErrLimitReached) {
+		t.Fatalf("refused Check = %v, want ErrLimitReached", err)
+	}
+	if len(m.keys) != 1 || m.keys[0] != string(limits.MaxMaps) {
+		t.Fatalf("recorded keys = %v, want [%s]", m.keys, limits.MaxMaps)
+	}
+
+	// Read error must not increment.
+	st.err = errors.New("db down")
+	if err := q.Check(ctx, uuid.New(), limits.Usage{Maps: 1}); err == nil {
+		t.Fatal("expected read error")
+	}
+	if len(m.keys) != 1 {
+		t.Fatalf("read error recorded %v, want only prior refusal", m.keys)
+	}
+}
+
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
 
 func itoa(i int) string { return strconv.Itoa(i) }

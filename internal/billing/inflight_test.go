@@ -212,6 +212,46 @@ func TestBegin_CeilingWrapsBothSentinels(t *testing.T) {
 	}
 }
 
+type reportingAllowance struct {
+	state    spend.AllowanceState
+	reported []float64
+}
+
+func (r *reportingAllowance) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
+	return r.state, nil
+}
+
+func (r *reportingAllowance) RecordCeilingRefusal(monthUSD float64) {
+	r.reported = append(r.reported, monthUSD)
+}
+
+// TestOffSession_ReportsCeilingRefusalOnlyOnCeiling (#780).
+func TestOffSession_ReportsCeilingRefusalOnlyOnCeiling(t *testing.T) {
+	ceiling := 50.0
+	rep := &reportingAllowance{state: spend.AllowanceState{CeilingUSD: &ceiling, PlatformMonthUSD: 52.5}}
+	seam := NewOffSession(&usageRecorder{}, rep, nil)
+	if _, err := seam.Begin(context.Background(), uuid.New(), nil); !errors.Is(err, spend.ErrPlatformCeiling) {
+		t.Fatalf("Begin = %v, want ErrPlatformCeiling", err)
+	}
+	if err := seam.Check(context.Background(), uuid.New()); !errors.Is(err, spend.ErrPlatformCeiling) {
+		t.Fatalf("Check = %v, want ErrPlatformCeiling", err)
+	}
+	if len(rep.reported) != 2 || rep.reported[0] != 52.5 || rep.reported[1] != 52.5 {
+		t.Fatalf("reported = %v, want [52.5 52.5]", rep.reported)
+	}
+
+	// Tenant's own allowance exhaustion must NOT report a ceiling refusal.
+	inc := 5.0
+	rep2 := &reportingAllowance{state: spend.AllowanceState{IncludedUSD: &inc, MonthUSD: 5.0, CeilingUSD: &ceiling, PlatformMonthUSD: 10}}
+	seam2 := NewOffSession(&usageRecorder{}, rep2, nil)
+	if _, err := seam2.Begin(context.Background(), uuid.New(), nil); !errors.Is(err, ErrAllowanceExhausted) {
+		t.Fatalf("Begin = %v, want ErrAllowanceExhausted", err)
+	}
+	if len(rep2.reported) != 0 {
+		t.Fatalf("allowance exhaustion reported ceiling refusal: %v", rep2.reported)
+	}
+}
+
 // InFlight reports the Tenant's open calls: a call that closed holds nothing.
 func TestInFlight_CountsOpenCallsUntilClose(t *testing.T) {
 	seam := NewOffSession(&usageRecorder{}, roomy(), nil)

@@ -172,6 +172,18 @@ type CampaignTenantSink interface {
 	SetCampaignTenant(campaignID, tenantID uuid.UUID)
 }
 
+// ceilingRefusalReporter is optionally implemented by AllowanceChecker
+// (spend.PlanAllowance) to log once per month and count ceiling refusals (#780).
+type ceilingRefusalReporter interface {
+	RecordCeilingRefusal(monthUSD float64)
+}
+
+func reportCeilingRefusal(a AllowanceChecker, state spend.AllowanceState) {
+	if r, ok := a.(ceilingRefusalReporter); ok {
+		r.RecordCeilingRefusal(state.PlatformMonthUSD)
+	}
+}
+
 // AllowanceChecker snapshots a tenant's monthly plan allowance at Start
 // (ADR-0055 gate (b)). [spend.PlanAllowance] satisfies it; nil = no gate.
 type AllowanceChecker interface {
@@ -866,6 +878,7 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 			return storage.VoiceSession{}, fmt.Errorf("session: load plan allowance: %w", err)
 		}
 		if state.CeilingReached() {
+			reportCeilingRefusal(m.allowance, state)
 			return storage.VoiceSession{}, ErrPlatformBudgetExhausted
 		}
 		if state.Exhausted() {

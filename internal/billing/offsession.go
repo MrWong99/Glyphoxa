@@ -196,7 +196,9 @@ func (o *OffSession) Check(ctx context.Context, tenantID uuid.UUID) error {
 	o.mu.Lock()
 	admitted := o.admittedLocked(tenantID, before, w, nil)
 	o.mu.Unlock()
-	return o.gate(state, o.pending(admitted))
+	err = o.gate(state, o.pending(admitted))
+	o.reportCeilingRefusal(err, state)
+	return err
 }
 
 // Begin opens one paid off-session call for the Tenant, BEFORE the provider
@@ -243,6 +245,7 @@ func (o *OffSession) Begin(ctx context.Context, tenantID uuid.UUID, base observe
 		return nil, fmt.Errorf("billing: allowance check: %w", err)
 	}
 	if err := o.admit(tenantID, call, res, before, w, state); err != nil {
+		o.reportCeilingRefusal(err, state)
 		return nil, err
 	}
 	return call, nil
@@ -398,6 +401,20 @@ func (o *OffSession) pending(calls map[*Call]reservation) float64 {
 		sum += max(o.reserveUSD, c.EstimatedUSD())
 	}
 	return sum
+}
+
+// ceilingRefusalReporter is optionally implemented by AllowanceChecker
+// (spend.PlanAllowance) to log once per month and count ceiling refusals (#780).
+type ceilingRefusalReporter interface {
+	RecordCeilingRefusal(monthUSD float64)
+}
+
+func (o *OffSession) reportCeilingRefusal(err error, state spend.AllowanceState) {
+	if errors.Is(err, spend.ErrPlatformCeiling) {
+		if r, ok := o.allowance.(ceilingRefusalReporter); ok {
+			r.RecordCeilingRefusal(state.PlatformMonthUSD)
+		}
+	}
 }
 
 // gate refuses when the settled month plus what is in flight reaches the
