@@ -17,12 +17,18 @@ type assetEntry struct {
 	// path is the lowercased, cleaned archive path. It is kept whole: split
 	// into segments, an archive of deep paths would cost several times its
 	// own size here.
-	path string
-	file *zip.File
-	data []byte
+	path  string
+	file  *zip.File
+	meter *meteredSource
+	data  []byte
 	// bad records an entry that turned out unreadable or too large, so that
 	// asking again costs nothing.
 	bad bool
+}
+
+type resolvedEntry struct {
+	entry     *assetEntry
+	exhausted bool
 }
 
 // assetStore is the reader's assetIndex. Entries are bucketed by file name,
@@ -49,7 +55,7 @@ type assetStore struct {
 	lastData []byte
 	// resolved remembers which entry a src path matched (nil for none):
 	// matching scans every entry sharing the file name.
-	resolved map[string]*assetEntry
+	resolved map[string]resolvedEntry
 	// scan is what remains of the bytes of entry paths the store may still
 	// compare while matching, the bound on that scan for srcs not seen
 	// before.
@@ -73,7 +79,7 @@ func newAssetStore(maxBytes, work int64) *assetStore {
 		byPath:   map[string]*assetEntry{},
 		maxBytes: maxBytes,
 		work:     work,
-		resolved: map[string]*assetEntry{},
+		resolved: map[string]resolvedEntry{},
 		scan:     assetScanBytes,
 	}
 }
@@ -87,13 +93,13 @@ func (s *assetStore) add(name string, e *assetEntry) {
 	}
 }
 
-func (s *assetStore) addFile(name string, f *zip.File) {
+func (s *assetStore) addFile(name string, f *zip.File, meter *meteredSource) {
 	// archive/zip leaves each record's extra field as a slice of the buffer
 	// it read the name, extra field and comment into, which keeps that buffer
 	// alive for as long as the entry is indexed. Nothing reads it after the
 	// archive is opened.
 	f.Extra = nil
-	s.add(name, &assetEntry{file: f})
+	s.add(name, &assetEntry{file: f, meter: meter})
 }
 
 func (s *assetStore) addBytes(name string, data []byte) {
@@ -146,27 +152,36 @@ func srcCandidates(src string) []string {
 	return out
 }
 
-func (s *assetStore) lookup(src string) ([]byte, bool) {
+func (s *assetStore) lookupStatus(src string) ([]byte, AssetStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	exhausted := false
 	for _, want := range srcCandidates(src) {
-		if e := s.resolve(want); e != nil {
-			return s.read(e)
+		res := s.resolve(want)
+		if res.entry != nil {
+			return s.read(res.entry)
+		}
+		if res.exhausted {
+			exhausted = true
 		}
 	}
-	return nil, false
+	if exhausted {
+		return nil, AssetAllowanceExhausted
+	}
+	return nil, AssetMissing
 }
 
 // resolve is match, remembered per path.
-func (s *assetStore) resolve(want string) *assetEntry {
-	if e, known := s.resolved[want]; known {
-		return e
+func (s *assetStore) resolve(want string) resolvedEntry {
+	if res, known := s.resolved[want]; known {
+		return res
 	}
-	e := s.match(want)
+	e, exhausted := s.match(want)
+	res := resolvedEntry{entry: e, exhausted: exhausted}
 	if len(s.resolved) < maxResolvedSrcs {
-		s.resolved[want] = e
+		s.resolved[want] = res
 	}
-	return e
+	return res
 }
 
 // match finds the entry whose path shares the longest run of trailing
@@ -176,20 +191,20 @@ func (s *assetStore) resolve(want string) *assetEntry {
 // An exact path wins outright; otherwise a tie for the longest run is
 // ambiguous and matches nothing, which also covers the bare file name shared
 // by several entries. Once the scan allowance is used up only exact paths
-// match.
-func (s *assetStore) match(want string) *assetEntry {
+// match, and the second return value reports that exhaustion.
+func (s *assetStore) match(want string) (*assetEntry, bool) {
 	var (
 		best *assetEntry
 		run  int
 		tied bool
 	)
 	if e, exact := s.byPath[want]; exact {
-		return e
+		return e, false
 	}
 	for _, e := range s.byName[baseName(want)] {
 		if s.scan -= int64(len(e.path)) + 1; s.scan < 0 {
 			s.scan = 0
-			return nil
+			return nil, true
 		}
 		n := commonSuffix(e.path, want)
 		switch {
@@ -200,9 +215,9 @@ func (s *assetStore) match(want string) *assetEntry {
 		}
 	}
 	if tied {
-		return nil
+		return nil, false
 	}
-	return best
+	return best, false
 }
 
 // commonSuffix counts the trailing path segments two cleaned paths share.
@@ -221,15 +236,20 @@ func commonSuffix(a, b string) int {
 	}
 }
 
-func (s *assetStore) read(e *assetEntry) ([]byte, bool) {
+func (s *assetStore) read(e *assetEntry) ([]byte, AssetStatus) {
 	if e.file == nil {
 		if int64(len(e.data)) > s.maxBytes {
-			return nil, false
+			return nil, AssetMissing
 		}
-		return e.data, true
+		return e.data, AssetFound
 	}
 	if e == s.last {
-		return s.lastData, true
+		return s.lastData, AssetFound
+	}
+	// Check zip read allowance before consulting e.bad so repeated lookups on
+	// an exhausted archive continue to report the allowance cause.
+	if e.meter != nil && errors.Is(e.meter.err, ErrTooLarge) {
+		return nil, AssetAllowanceExhausted
 	}
 	// The declared size decides everything before a byte is inflated: over
 	// the limit or over what work is left, the entry is not opened. It cannot
@@ -238,10 +258,10 @@ func (s *assetStore) read(e *assetEntry) ([]byte, bool) {
 	size := e.file.UncompressedSize64
 	if e.bad || size > uint64(s.maxBytes) {
 		e.bad = true
-		return nil, false
+		return nil, AssetMissing
 	}
 	if int64(size) > s.work {
-		return nil, false
+		return nil, AssetMissing
 	}
 	s.work -= int64(size)
 	s.inflations++
@@ -250,10 +270,13 @@ func (s *assetStore) read(e *assetEntry) ([]byte, bool) {
 	data, _, ok, _ := inflateExact(e.file, nil)
 	if !ok {
 		e.bad = true
-		return nil, false
+		if e.meter != nil && errors.Is(e.meter.err, ErrTooLarge) {
+			return nil, AssetAllowanceExhausted
+		}
+		return nil, AssetMissing
 	}
 	s.last, s.lastData = e, data
-	return data, true
+	return data, AssetFound
 }
 
 // inflateChunk is how much of an entry is inflated between two calls of

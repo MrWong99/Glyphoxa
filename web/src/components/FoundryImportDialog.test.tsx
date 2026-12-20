@@ -251,6 +251,7 @@ describe("FoundryImportDialog", () => {
     "foundry_yaml_skipped",
     "foundry_documents_dropped",
     "foundry_notes_private",
+    "foundry_legacy_db_unverified",
   ];
 
   it("has a sentence for every notice code the server can send", async () => {

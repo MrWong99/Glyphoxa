@@ -139,6 +139,9 @@ const (
 	// may see which came in GM-private because the journal, or the page of
 	// it, that their Note names is not in the import; see place.
 	codeNotesPrivate = "foundry_notes_private"
+	// codeLegacyDBUnverified counts NeDB collection files read without a
+	// world.json manifest, so they could not be checked for a v11 migration.
+	codeLegacyDBUnverified = "foundry_legacy_db_unverified"
 )
 
 // Convert maps a read Foundry world onto a Campaign Bundle.
@@ -292,6 +295,7 @@ func convert(ctx context.Context, w *fvtt.World, open bool, fallbackName string,
 	// a YAML file, and a dropped document is no file.
 	c.n.yamlSkipped = w.YAMLFiles
 	c.n.documentsDropped = w.DroppedDocuments
+	c.n.legacyDBUnverified = w.LegacyDBUnverified
 	c.n.filesIgnored = max(w.IgnoredFiles-w.YAMLFiles-w.DroppedDocuments, 0)
 	return b, c.n.notices(), c.stats, nil
 }
@@ -933,6 +937,7 @@ type counts struct {
 	yamlSkipped                  int
 	documentsDropped             int
 	notesPrivate                 int
+	legacyDBUnverified           int
 }
 
 // unowned counts a document that was imported, or a scene that became a Map,
@@ -969,6 +974,7 @@ func (n *counts) notices() []bundle.Notice {
 		{Code: codeYAMLSkipped, Count: n.yamlSkipped},
 		{Code: codeDocumentsDropped, Count: n.documentsDropped},
 		{Code: codeNotesPrivate, Count: n.notesPrivate},
+		{Code: codeLegacyDBUnverified, Count: n.legacyDBUnverified},
 	}
 	var out []bundle.Notice
 	for _, notice := range all {

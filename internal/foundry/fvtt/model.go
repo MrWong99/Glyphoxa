@@ -219,13 +219,34 @@ type World struct {
 	// count.
 	YAMLFiles int
 
+	// LegacyDBUnverified counts NeDB collection files (*.db) read with at least
+	// one document when the request carried no valid world.json manifest, so
+	// they could not be checked against a core version and may predate a v11
+	// migration to LevelDB.
+	LegacyDBUnverified int
+
 	assets assetIndex
 }
+
+// AssetStatus reports the outcome of [World.LookupAsset].
+type AssetStatus uint8
+
+const (
+	// AssetFound means the asset bytes were returned.
+	AssetFound AssetStatus = iota
+	// AssetMissing means no matching asset was found (or it was ambiguous,
+	// unreadable, or outside Foundry's Data directory).
+	AssetMissing
+	// AssetAllowanceExhausted means matching or reading the asset stopped
+	// because the asset scan allowance or the archive's compressed-byte read
+	// allowance ran out.
+	AssetAllowanceExhausted
+)
 
 // assetIndex is the reader's private lookup from a normalized asset path to
 // its bytes; the reader that fills it defines it.
 type assetIndex interface {
-	lookup(src string) ([]byte, bool)
+	lookupStatus(src string) ([]byte, AssetStatus)
 }
 
 // Asset returns the bytes of an asset a document refers to by its src (a path
@@ -247,10 +268,18 @@ type assetIndex interface {
 // ended or the allowance is spent, such an asset reports false. A World must
 // be used while the context it was read under is alive.
 func (w *World) Asset(src string) ([]byte, bool) {
+	data, status := w.LookupAsset(src)
+	return data, status == AssetFound
+}
+
+// LookupAsset is like [World.Asset] and additionally distinguishes an asset
+// that could not be matched or read because the scan or zip read allowance ran
+// out ([AssetAllowanceExhausted]) from one that is missing ([AssetMissing]).
+func (w *World) LookupAsset(src string) ([]byte, AssetStatus) {
 	if w == nil || w.assets == nil {
-		return nil, false
+		return nil, AssetMissing
 	}
-	return w.assets.lookup(src)
+	return w.assets.lookupStatus(src)
 }
 
 // Ownership is a document's ownership map. When the upload held several

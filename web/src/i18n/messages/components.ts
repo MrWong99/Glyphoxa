@@ -191,6 +191,8 @@ export const en = {
   // of one, that is not in the import (internal/foundry, place).
   "components.foundryNoticeNotesPrivate":
     "Map notes that came in GM-only because the journal entry or page they point to is not in the import: {count}. Share those pins yourself if your players should see them.",
+  "components.foundryNoticeLegacyDbUnverified":
+    "Legacy database files (*.db) read without a world.json manifest: {count}. They may predate a Foundry v11 migration; upload the whole world folder to be sure.",
 
   // — PlayerBindForm (Character bind, #279) —
   "components.characterNameLabel": "Character name",
@@ -410,6 +412,8 @@ export const de: Record<keyof typeof en, string> = {
     "Datensätze in einer Datenbank, die beschädigt oder zu groß waren und nicht gelesen werden konnten: {count}. Ein Eintrag, der an anderer Stelle im Upload noch einmal gespeichert ist, wurde aus der lesbaren Kopie importiert, die eine ältere Fassung sein kann. Prüfe deshalb seinen Text und wie er freigegeben ist.",
   "components.foundryNoticeNotesPrivate":
     "Kartennotizen, die nur für GM importiert wurden, weil der Journaleintrag oder die Seite, auf die sie zeigen, nicht im Import enthalten ist: {count}. Gib diese Pins selbst frei, wenn deine Spieler sie sehen sollen.",
+  "components.foundryNoticeLegacyDbUnverified":
+    "Ältere Datenbankdateien (*.db), die ohne world.json gelesen wurden: {count}. Sie könnten aus der Zeit vor einer Foundry-v11-Migration stammen; lade den ganzen Weltordner hoch, um sicherzugehen.",
 
   // — PlayerBindForm —
   "components.characterNameLabel": "Charaktername",

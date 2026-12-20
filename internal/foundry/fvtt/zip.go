@@ -376,7 +376,9 @@ func (r *reader) readOpenedZip(oz *openedZip) error {
 			}
 			// An empty collection file is a world without that kind of
 			// document, not a file that failed to parse.
-			if !found && !blank {
+			if found {
+				r.nedbFiles++
+			} else if !blank {
 				r.world.IgnoredFiles++
 			}
 		case ext == ".json":
@@ -390,7 +392,7 @@ func (r *reader) readOpenedZip(oz *openedZip) error {
 				return err
 			}
 		default:
-			r.assets.addFile(e.lower, e.file)
+			r.assets.addFile(e.lower, e.file, r.meter)
 		}
 		if err := r.poll(); err != nil {
 			return err
