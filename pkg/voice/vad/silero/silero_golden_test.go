@@ -95,10 +95,11 @@ func TestGoldenEquivalence(t *testing.T) {
 // real-time budget from #468: < 5 ms p95 per 32 ms frame on CI runners. The
 // engine typically needs well under 1 ms, so a pass leaves a wide margin for
 // noisy shared runners while still catching order-of-magnitude regressions.
-// Under the race detector the timing is instrumentation-dominated (~10× slow),
-// so the budget scales ×10 there — still tight enough to catch a real
-// order-of-magnitude regression while keeping the gate active in the -race CI
-// suite.
+// Under the race detector the timing is instrumentation-dominated (~10× slow on
+// an idle machine, ~4 ms p95), and a heavily loaded shared CI runner has
+// reached ~51 ms p95 (#776). Scaling ×30 (150 ms) under -race keeps the gate
+// active in the -race CI suite with ~3× headroom over observed runner load
+// while still catching severe regressions.
 func TestPerFrameLatencyBudget(t *testing.T) {
 	eng, err := silero.New()
 	if err != nil {
@@ -126,7 +127,7 @@ func TestPerFrameLatencyBudget(t *testing.T) {
 
 	budget := 5 * time.Millisecond
 	if raceEnabled {
-		budget *= 10
+		budget *= 30
 	}
 	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
 	p95 := durations[len(durations)*95/100]

@@ -109,8 +109,10 @@ func TestLinksBounded(t *testing.T) {
 func retained(fn func() any) (kept any, bytes int64) {
 	var before, after runtime.MemStats
 	runtime.GC()
+	runtime.GC()
 	runtime.ReadMemStats(&before)
 	kept = fn()
+	runtime.GC()
 	runtime.GC()
 	runtime.ReadMemStats(&after)
 	return kept, int64(after.HeapAlloc) - int64(before.HeapAlloc)
@@ -121,17 +123,21 @@ func retained(fn func() any) (kept any, bytes int64) {
 // kept as substrings, either would hold megabytes for as long as the imported
 // entry lives. Not parallel: it measures the process heap.
 func TestResultPinsNothing(t *testing.T) {
+	// HeapAlloc deltas between GC cycles can fluctuate by more than 16 KiB
+	// under -race on a busy host (#776); 64 KiB matches the slack already used
+	// for the truncated cases while staying 8× below the 512 KiB source size.
+	const pinSlack = 64 << 10
 	big := strings.Repeat("lorem ipsum ", costSize/12)
 	for name, tc := range map[string]struct {
 		src  string
 		keep func(Result) any
 		max  int64
 	}{
-		"links":            {big + "@UUID[JournalEntry.aaaaaaaaaaaaaaaa.JournalEntryPage.bbbbbbbbbbbbbbbb]{x} @Actor[Bob] @Compendium[a.b.Some Name]", func(r Result) any { return [][]Link{r.Links, r.PublicLinks} }, 16 << 10},
-		"truncated body":   {fill("@UUID[Actor.aaaaaaaaaaaaaaaa] ", costSize), func(r Result) any { return r.Markdown }, MaxOutputBytes/2 + 64<<10},
-		"truncated secret": {`<section class="secret">` + fill("@UUID[Actor.aaaaaaaaaaaaaaaa] ", costSize), func(r Result) any { return r.Secrets }, MaxOutputBytes/2 + 64<<10},
-		"short body":       {"<p>short</p><pre>" + strings.Repeat(" ", costSize) + "</pre>", func(r Result) any { return r.Markdown }, 16 << 10},
-		"short secret":     {`<section class="secret">short<pre>` + strings.Repeat(" \n", costSize/2) + "</pre>", func(r Result) any { return r.Secrets }, 16 << 10},
+		"links":            {big + "@UUID[JournalEntry.aaaaaaaaaaaaaaaa.JournalEntryPage.bbbbbbbbbbbbbbbb]{x} @Actor[Bob] @Compendium[a.b.Some Name]", func(r Result) any { return [][]Link{r.Links, r.PublicLinks} }, pinSlack},
+		"truncated body":   {fill("@UUID[Actor.aaaaaaaaaaaaaaaa] ", costSize), func(r Result) any { return r.Markdown }, MaxOutputBytes/2 + pinSlack},
+		"truncated secret": {`<section class="secret">` + fill("@UUID[Actor.aaaaaaaaaaaaaaaa] ", costSize), func(r Result) any { return r.Secrets }, MaxOutputBytes/2 + pinSlack},
+		"short body":       {"<p>short</p><pre>" + strings.Repeat(" ", costSize) + "</pre>", func(r Result) any { return r.Markdown }, pinSlack},
+		"short secret":     {`<section class="secret">short<pre>` + strings.Repeat(" \n", costSize/2) + "</pre>", func(r Result) any { return r.Secrets }, pinSlack},
 	} {
 		for _, path := range []string{"html", "markdown"} {
 			kept, bytes := retained(func() any { return tc.keep(convert(path, tc.src)) })
