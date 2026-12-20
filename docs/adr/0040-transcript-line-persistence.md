@@ -148,3 +148,13 @@ narrower: a held look-ahead sentence whose audio chunks the pump consumed but
 never put on the wire (a playback/codec failure on the `wire/playback.go` drain
 paths) gets neither `FirstAudio` nor `TTSStreamFailed` and still pairs with the
 next sentence's `FirstAudio`. That pump-side failure signal is a follow-up.
+
+**Note (2026-12-20, #761 — pump-side residual closed).** When `wire.PlaybackPump`
+drains a sentence's chunks without writing them to the wire (codec
+`PlaybackSource` error, `Session.Play` error, playback error, or pump
+closed/superseded under a live ctx), it reports `tts.ErrPlaybackFailed` back to
+`wire.TeeSynthesizer`, and the wire's `firstAudioSource` owns `FirstAudio` for
+every sentence sent from the tee to the pump. Such a sentence therefore emits
+no `FirstAudio` and publishes `TTSStreamFailed` between its own `TTSInvoked` and
+the next one's, so the Relay and Transcript Chunker retract it cleanly instead
+of pairing it with the next sentence's `FirstAudio`.

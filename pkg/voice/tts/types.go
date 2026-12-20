@@ -11,6 +11,15 @@ import (
 // sentence as not delivered (ADR-0012) instead of committing unheard text.
 var ErrNoAudio = errors.New("tts: synthesis ended without audio")
 
+// ErrPlaybackFailed is the terminal [AudioChunk.Err] for a synthesis that
+// produced audio chunks which the playback pump drained without writing to the
+// wire — e.g. a codec PlaybackSource error, a Session.Play error, or a pump
+// closed/superseded while the sentence ctx was still live (#761). It is the
+// pump-side sibling of [ErrNoAudio], emitted by wire.TeeSynthesizer so Agent
+// history, Transcript Line, and Transcript Chunk all agree the sentence was not
+// delivered (ADR-0012).
+var ErrPlaybackFailed = errors.New("tts: playback failed before reaching the wire")
+
 // AudioChunk is a provider-native window of synthesized audio with
 // self-describing format. It is the pre-conversion envelope returned by a
 // [Synthesizer]: per ADR-0022 providers emit chunks at their native sample

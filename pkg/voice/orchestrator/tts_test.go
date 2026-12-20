@@ -618,3 +618,137 @@ func TestTTS_DispatchZeroChunksWithoutTeeSucceeds(t *testing.T) {
 	}
 	voicetest.AssertNoEvent[voiceevent.TTSStreamFailed](t, h)
 }
+
+// playbackFailedSynth stands in for the wire tee's #761 output when the playback
+// pump drains a sentence's chunks without writing them to the wire.
+type playbackFailedSynth struct{ cause error }
+
+func (s playbackFailedSynth) Synthesize(context.Context, tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
+	ch := make(chan tts.AudioChunk, 2)
+	ch <- tts.AudioChunk{PCM: []byte{1, 2}, SampleRate: 24000, Channels: 1}
+	ch <- tts.AudioChunk{Err: s.cause}
+	close(ch)
+	return ch, nil
+}
+
+func (playbackFailedSynth) AudioMarkupPrompt(tts.Voice) string { return "" }
+
+// TestTTS_DispatchPlaybackFailedIsStreamFailure pins the #761 orchestrator path:
+// a stream ending with tts.ErrPlaybackFailed under a live ctx fails Dispatch
+// (errors.Is ErrPlaybackFailed), records a TTS provider error while keeping
+// TTSCharacters metered (ADR-0045), and publishes TTSStreamFailed after
+// TTSInvoked so Transcript Line, Transcript Chunk, and Agent history all agree
+// the sentence was not delivered.
+func TestTTS_DispatchPlaybackFailedIsStreamFailure(t *testing.T) {
+	h := voicetest.New(t)
+	spy := &metricsSpy{}
+	stage := orchestrator.NewTTS(h.Bus, playbackFailedSynth{cause: tts.ErrPlaybackFailed},
+		orchestrator.WithTTSMetrics(spy, observe.ProviderElevenLabs))
+
+	const sentence = "Never played."
+	ctx := voiceevent.WithTurnID(context.Background(), "T761")
+	err := stage.Dispatch(ctx, sentence, voicetest.LiveElevenLabsVoice())
+	if !errors.Is(err, tts.ErrPlaybackFailed) {
+		t.Fatalf("Dispatch err = %v, want errors.Is tts.ErrPlaybackFailed", err)
+	}
+	_, ttsTotals, _, calls, errs := spy.snapshot()
+	chars := spy.characters()
+	if len(ttsTotals) != 0 {
+		t.Errorf("tts_total recorded %v for a failed delivery, want none", ttsTotals)
+	}
+	if len(chars) != 1 || chars[0].chars != len(sentence) {
+		t.Errorf("tts_characters = %+v, want one count of %d (ADR-0045: stay metered)", chars, len(sentence))
+	}
+	wantCall := providerCall{stage: observe.StageTTS, provider: observe.ProviderElevenLabs, outcome: observe.OutcomeError}
+	if len(calls) != 1 || calls[0] != wantCall {
+		t.Errorf("provider_calls = %+v, want one %+v", calls, wantCall)
+	}
+	if len(errs) != 1 {
+		t.Errorf("provider_errors = %+v, want exactly 1", errs)
+	}
+	voicetest.WaitEvent(t, h, 2*time.Second, func(e voiceevent.TTSStreamFailed) bool {
+		return e.TurnID == "T761"
+	}, "tts.stream_failed published for the pump-failed sentence")
+	voicetest.AssertOrder(t, h,
+		voicetest.MatchType[voiceevent.TTSInvoked](),
+		voicetest.MatchType[voiceevent.TTSStreamFailed](),
+	)
+}
+
+// TestConversation_PlaybackFailedSentenceEndsTTSError pins #761 end-to-end inside
+// pkg/voice/orchestrator: a sentence whose stream terminates with
+// tts.ErrPlaybackFailed is classified SentenceNotDelivered (not committed to
+// Agent history), playback continues to the next sentence, and the turn ends
+// TurnEndTTSError.
+func TestConversation_PlaybackFailedSentenceEndsTTSError(t *testing.T) {
+	h := voicetest.New(t)
+	synth := &perSentenceSynth{
+		failFor: map[string]error{"Two.": tts.ErrPlaybackFailed},
+	}
+	ttsStage := orchestrator.NewTTS(h.Bus, synth)
+
+	var committed []string
+	reply := func(_ context.Context, _ voiceevent.AddressRouted, dispatch func(orchestrator.Reply) error) error {
+		for _, s := range []string{"One.", "Two.", "Three."} {
+			err := dispatch(orchestrator.Reply{Sentence: s})
+			if orchestrator.OutcomeOf(err) == orchestrator.SentenceDelivered {
+				committed = append(committed, s)
+			}
+			if orchestrator.OutcomeOf(err) == orchestrator.SentenceCut {
+				return err
+			}
+		}
+		return nil
+	}
+
+	conv, err := orchestrator.NewConversation(h.Bus,
+		orchestrator.NewVAD(h.Bus, &scriptedVAD{}),
+		orchestrator.NewSTT(h.Bus, &stubRecognizer{}),
+		ttsStage,
+		orchestrator.WithReply(orchestrator.ReplyStrategy{Stream: reply}),
+	)
+	if err != nil {
+		t.Fatalf("NewConversation: %v", err)
+	}
+	unreg := conv.Register(t.Context())
+	defer unreg()
+
+	ended := make(chan voiceevent.TurnEnded, 1)
+	unsub := voiceevent.On(h.Bus, func(e voiceevent.TurnEnded) { ended <- e })
+	defer unsub()
+
+	h.Bus.Publish(voiceevent.AddressRouted{
+		TurnID: "T761-e2e",
+		Text:   "Speak.",
+		Target: voiceevent.AddressTarget{AgentID: "bart", AgentRole: "character", Name: "Bart"},
+	})
+
+	select {
+	case e := <-ended:
+		if e.Reason != voiceevent.TurnEndTTSError {
+			t.Fatalf("TurnEnded.Reason = %q, want %q", e.Reason, voiceevent.TurnEndTTSError)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn never ended")
+	}
+
+	if got := committed; len(got) != 2 || got[0] != "One." || got[1] != "Three." {
+		t.Fatalf("committed = %v, want [One. Three.]", got)
+	}
+}
+
+type perSentenceSynth struct {
+	failFor map[string]error
+}
+
+func (s *perSentenceSynth) Synthesize(_ context.Context, req tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
+	ch := make(chan tts.AudioChunk, 2)
+	ch <- tts.AudioChunk{PCM: []byte{1, 2}, SampleRate: 24000, Channels: 1}
+	if err, ok := s.failFor[req.Sentence]; ok {
+		ch <- tts.AudioChunk{Err: err}
+	}
+	close(ch)
+	return ch, nil
+}
+
+func (*perSentenceSynth) AudioMarkupPrompt(tts.Voice) string { return "" }
