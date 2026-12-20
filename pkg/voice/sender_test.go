@@ -43,14 +43,6 @@ func (h *captureHandler) errorRecords() []slog.Record {
 	return out
 }
 
-func (h *captureHandler) allRecords() []slog.Record {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]slog.Record, len(h.records))
-	copy(out, h.records)
-	return out
-}
-
 // teardownGateway flips closed when Close is called and returns
 // discord.ErrShardNotReady on Send thereafter — matching disgo's gatewayImpl.
 type teardownGateway struct {
