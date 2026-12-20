@@ -694,10 +694,16 @@ into "0" (which disables protective Signup Throttle bounds). Blank/unset renders
 {{- define "glyphoxa.nonNegInt" -}}
 {{- $v := "" -}}
 {{- if not (kindIs "invalid" .v) }}{{- $v = toString .v | trim -}}{{- end -}}
-{{- if regexMatch "^[0-9]+(\\.0+)?(e\\+?[0-9]+)?$" $v -}}
-{{- .v | int64 | quote -}}
-{{- else if eq $v "" -}}
+{{- if eq $v "" -}}
 ""
+{{- else if regexMatch "^[0-9]+(\\.[0-9]+)?(e\\+?[0-9]+)?$" $v -}}
+{{- $f := float64 $v -}}
+{{- $i := int64 $f -}}
+{{- if eq $f (float64 $i) -}}
+{{- $i | quote -}}
+{{- else -}}
+{{- fail (printf "%s must be a non-negative integer, got %q" .name $v) -}}
+{{- end -}}
 {{- else -}}
 {{- fail (printf "%s must be a non-negative integer, got %q" .name $v) -}}
 {{- end -}}

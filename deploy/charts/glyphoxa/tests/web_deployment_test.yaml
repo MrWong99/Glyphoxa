@@ -339,6 +339,15 @@ tests:
       - failedTemplate:
           errorMessage: 'web.signupThrottle.maxTenants must be a non-negative integer, got "15O"'
 
+  - it: fails template render on a fractional Signup Throttle bound
+    set:
+      web:
+        signupThrottle:
+          perDay: 2.5
+    asserts:
+      - failedTemplate:
+          errorMessage: 'web.signupThrottle.perDay must be a non-negative integer, got "2.5"'
+
   - it: emits JSON logs in the cluster
     asserts:
       - contains:
