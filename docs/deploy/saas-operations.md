@@ -379,8 +379,8 @@ Per-session guardrails already exist today: set per-Tenant **spend caps**
 Each trial Tenant stays inside its own `included_usage_usd`, but nothing per
 Tenant bounds how many trials together spend your keys. The **Platform Spend
 Ceiling** does: `GLYPHOXA_PLATFORM_SPEND_CEILING_USD` (chart:
-`platformSpendCeilingUsd`, rendered on the web and the voice pods; a voice
-pod applies it only once it has booted after the open flip, §9 step 3), default
+`platformSpendCeilingUsd`, rendered on the web and the voice pods; flipping
+`web.admissionMode` rolls the voice Deployment automatically, §9 step 3), default
 **50** estimated USD per UTC calendar month, `open` mode only. Once this
 month's Platform Key spend reaches it, every Tenant on a platform-key Plan is
 refused new AI calls and session starts ("this deployment's AI budget for the
@@ -724,9 +724,9 @@ What changes when `allowlist` becomes `open`, beyond "anyone can sign up"
   Platform Keys switch: a Tenant without an active `key_source: "platform"`
   Plan loses them (§2).
 - The monthly allowance gate, the Platform Spend Ceiling and the cap of 3 paid
-  calls in flight come on (§2). On the voice workers (`web.mode: web`) all of
-  this, the key rule above and the Plan-less default only come on once the
-  voice Deployment restarts after the flip (step 3).
+  calls in flight come on (§2). On a split deployment (`web.mode: web`) the
+  chart passes `GLYPHOXA_ADMISSION_MODE` to the voice workers and rolls them
+  automatically on the flip via `checksum/admission-mode` (step 3).
 - The Signup Throttle bounds foundings (§1).
 
 Field Caps, Rate Limits and the memory bounds apply in both modes
@@ -878,31 +878,22 @@ Work through the *Pre-flip checklist* below before step 3.
    `admission posture flipped allowlist -> open: self-signup is live`
    (`cmd/glyphoxa/boot.go`).
 
-   **Then restart the voice workers** (`web.mode: web`, the chart default,
-   with `voice.enabled`): a voice pod reads the Admission Mode once, at its
-   boot, from the posture the web pod records (`cmd/glyphoxa/main.go`, voice
-   worker: `resolveAdmissionMode`, then `entitlementForMode`,
-   `newOffSessionMetering`, `newPlanQuota`), and the flip does not roll it
-   (the admission value lives in the Secret, and only the web Deployment
-   carries the Secret's checksum). Until it restarts, every Voice Session and
-   every Planning Call a voice pod hosts runs on the `allowlist` gates: the
-   keys follow the Platform Keys switch, which is **on** for a signup's Tenant
-   (`tenant.platform_keys` defaults to `true`,
-   `internal/storage/migrations/00062_instance_access.sql`), and neither the
-   allowance gate nor the Platform Spend Ceiling applies, so any signup spends
-   your Platform Keys unbounded. For a Planning Call that is the Planning
-   Voice Model answering on your key, while the same Tenant's typed planning
-   chat on the web pod is already gated. The restart ends what the workers
-   host, so once the web pod is Ready and has logged the flip, pick a moment
-   with no live Voice Session and no running Planning Call and run:
+   **Verify the voice workers rolled** (`web.mode: web`, the chart default,
+   with `voice.enabled`): the chart carries `checksum/admission-mode` and
+   passes `GLYPHOXA_ADMISSION_MODE` to `deploy/glyphoxa-voice`, so the flip
+   rolls the voice workers automatically (and ends any live Voice Session or
+   Planning Call they host — pick a quiet moment for the upgrade). Each worker
+   reads the new mode directly from the Secret even if it boots before the web
+   pod records the posture in the database, so the allowance gate, Platform
+   Spend Ceiling, key rule and Plan-less defaults apply from the worker's
+   first session. Confirm the rollout finished:
 
    ```sh
-   kubectl -n glyphoxa rollout restart deploy/glyphoxa-voice
    kubectl -n glyphoxa rollout status deploy/glyphoxa-voice
    ```
 
    With `web.mode: all` (what `install.sh` writes) the voice loop runs in the
-   web pod, which the flip restarts; there is no voice Deployment to restart.
+   web pod, which the flip restarts; there is no voice Deployment.
 4. **Watch** (*What to watch* below).
 
 #### Applying a values-only change

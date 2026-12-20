@@ -219,17 +219,15 @@ func webAccessPolicy(dev bool, admission auth.AdmissionMode, allow auth.Operator
 	}
 }
 
-// workerAccessPolicy is the same rule for a process the deployment's access
-// posture is not configured on — a voice worker or a standalone voice node,
-// which get neither GLYPHOXA_ADMISSION_MODE nor (usually) GLYPHOXA_OPERATOR_IDS
-// and are not restarted when the web tier's values change. It deliberately takes NO
-// Admission Mode: a mode latched at boot would keep dropping every self-signup
-// GM after an allowlist -> open flip (or keep binding revoked operators after
-// a lock-down) until the worker happened to restart, and a posture the worker
-// could not read at boot would do the same. Instead the store reads the
-// recorded posture and Platform Admin list live ([storage.AccessPolicy]
-// RecordedAdmins) — and requires nothing while the web tier has recorded
-// neither. Any GLYPHOXA_OPERATOR_IDS the process does have count on top.
+// workerAccessPolicy is the same rule for a voice worker or a standalone voice
+// node. Even though the chart now passes GLYPHOXA_ADMISSION_MODE and rolls
+// workers on an Admission Mode flip (#779), workers still usually lack
+// GLYPHOXA_OPERATOR_IDS and standalone/unmanaged nodes may not receive either
+// variable. So this policy deliberately takes NO Admission Mode and instead
+// reads the recorded posture and Platform Admin list live
+// ([storage.AccessPolicy] RecordedAdmins) — requiring nothing while the web
+// tier has recorded neither. Any GLYPHOXA_OPERATOR_IDS the process does have
+// count on top.
 func workerAccessPolicy(dev bool, allow auth.OperatorAllowlist) storage.AccessPolicy {
 	return storage.AccessPolicy{
 		OperatorsNeedGrant: !dev,
