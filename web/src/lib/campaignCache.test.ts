@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { QueryClient } from "@tanstack/react-query";
 import { createConnectQueryKey } from "@connectrpc/connect-query";
+import { createRouterTransport } from "@connectrpc/connect";
 
 import {
   CampaignService,
@@ -13,6 +14,7 @@ import {
   ListCampaignsResponseSchema,
   ListProviderConfigsResponseSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
+import { campaignTransport } from "./campaignTransport";
 import {
   invalidateActiveCampaignScopedQueries,
   resetActiveCampaignScopedQueries,
@@ -169,5 +171,40 @@ describe("watchVoiceSessionEnd", () => {
     unsubscribe();
     setSession(queryClient, false);
     expect(invalidated(queryClient, rosterKey)).toBe(false);
+  });
+
+  it("narrows the sweep to the transport key of the session that ended (#692)", () => {
+    const queryClient = new QueryClient();
+    const base = createRouterTransport(() => {});
+    const tA = campaignTransport(base, "a");
+    const tB = campaignTransport(base, "b");
+    const sessionA = createConnectQueryKey({
+      schema: SessionService.method.getSession,
+      cardinality: "finite",
+      input: {},
+      transport: tA,
+    });
+    const rosterA = createConnectQueryKey({
+      schema: CampaignService.method.getCampaignRoster,
+      cardinality: "finite",
+      input: {},
+      transport: tA,
+    });
+    const rosterB = createConnectQueryKey({
+      schema: CampaignService.method.getCampaignRoster,
+      cardinality: "finite",
+      input: {},
+      transport: tB,
+    });
+    const unsubscribe = watchVoiceSessionEnd(queryClient);
+    queryClient.setQueryData(rosterA, create(GetCampaignRosterResponseSchema, { roster: [] }));
+    queryClient.setQueryData(rosterB, create(GetCampaignRosterResponseSchema, { roster: [] }));
+
+    queryClient.setQueryData(sessionA, create(GetSessionResponseSchema, { active: true }));
+    queryClient.setQueryData(sessionA, create(GetSessionResponseSchema, { active: false }));
+
+    expect(invalidated(queryClient, rosterA)).toBe(true);
+    expect(invalidated(queryClient, rosterB)).toBe(false);
+    unsubscribe();
   });
 });

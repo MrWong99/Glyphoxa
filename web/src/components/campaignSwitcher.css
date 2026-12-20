@@ -76,9 +76,8 @@
 .gx-campaign-switcher__overline {
   color: var(--text-subtle);
 }
-/* "Next: {name}" takes the eyebrow's place while a switch is waiting for the
- * live session to end. Sentence case and full strength: it is information,
- * not a label. */
+/* Compact secondary line above the campaign name in the switcher trigger
+ * (used by GuestWorkspaceSwitcher for "Guest of <host table>"). */
 .gx-campaign-switcher__next {
   font-size: var(--body-2xs);
   font-weight: var(--weight-semibold);
@@ -186,14 +185,6 @@ a.gx-campaign-switcher__item {
   color: var(--text-subtle);
 }
 
-.gx-campaign-switcher__notice {
-  margin: 0;
-  padding: var(--spacing-sm);
-  border-radius: var(--radius-xs);
-  background: var(--surface-inset);
-  color: var(--text-muted);
-  font-size: var(--body-sm);
-}
 /* Composes with the shared .gx-campaign__error alert treatment
  * (styles/components.css); only panel-local padding lives here. */
 .gx-campaign-switcher__error {
@@ -273,8 +264,7 @@ a.gx-campaign-switcher__item {
   color: var(--text-subtle);
 }
 /* The guest indicator on the trigger: "Guest of <host table>". It reuses the
- * "Next: …" line's size and weight, in the neutral gold of a role, not the
- * live colour. */
+ * secondary trigger line's size and weight, in the neutral role color. */
 .gx-campaign-switcher__guest-of {
   color: var(--text-muted);
 }

@@ -69,14 +69,12 @@ function useCampaignEpoch(campaignID: string | undefined): number {
   return seen.epoch;
 }
 
-// Campaign is the screen's entry point: it only resolves WHICH campaign is
-// active and keys the real screen on it. The Active Campaign is ambient server
-// state (ADR-0039) — no request carries the campaign id — so a switch made in
-// the topbar changes what every write below lands in without unmounting
-// anything. Left mounted, an open entry editor, an unapplied AI draft, an open
-// map or a selected planning thread from the PREVIOUS campaign would survive
-// the switch, and "Add entries" would write that draft into the new campaign.
-// Remounting on the campaign id drops all of it at once.
+// Campaign is the screen's entry point: it resolves which campaign is shown and
+// keys the real screen on it. Under /c/:campaignId (#692) CampaignScope already
+// remounts the whole shell on a route switch; keying here also guards tests and
+// unscoped entry renders so an open entry editor, an unapplied AI draft, an
+// open map or a selected planning thread from a previous campaign cannot
+// survive a change of campaign id.
 export function Campaign({ view = DEFAULT_CAMPAIGN_VIEW }: { view?: CampaignView }) {
   // Same retry rule as the screen's own observer of this query: whichever
   // observer mounts first decides how the fetch retries, and this one does.

@@ -165,3 +165,7 @@ ADR-0066 adds ten procedures to the management surface, all additive:
 - **GM-only, live** (`SessionService`): `SetStandIn`, the web twin of `/standin`. Its refusals carry the `Glyphoxa-Error-Reason` header (`standin_no_consent`, `standin_voiceless`, `standin_no_entry`, `standin_name_collision`, `standin_notice_failed`, `no_active_session`); a relay that could not be confirmed is `Unavailable`, the mute handler's mapping.
 
 Existing messages grow: `Character` gains `node_id`, the stand-in fields, `player_has_account`, `standin_allowed` and `is_own`; `Node` gains `character_id`; `KnowledgeProposal` gains `journal_character_name`; `GetSessionResponse` gains `standin_character_ids`; `GuestWorkspace` gains `has_character`. The session event stream gains one frame, `standin` (`character_id`, `name`, `active`, `reason`), and a Transcript Line may carry kind `standin` (ADR-0040 amendment).
+
+## Amendment: Campaign Scope replaces ambient-only resolution on the web tier (2026-12-20, #692)
+
+*Amended by ADR-0075:* for the web tier, the rule that the Active Campaign is ambient server state and never a client-supplied id is superseded. `CampaignService` / `SessionService` requests accept an optional `campaign_id` (and opted-in byte mounts accept `?campaign=`), validated per request against the caller's Tenant, guest pin, and archive state. The Tenant itself stays server-resolved, and the ambient walk remains the fallback when no scope is supplied (including Discord commands).

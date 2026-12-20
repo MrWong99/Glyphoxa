@@ -109,7 +109,7 @@ function failureFor(t: TFunc, err: unknown): Failure {
 type Props = {
   open: boolean;
   onClose: () => void;
-  /** Runs once the GM switched to the imported campaign (not when the switch is deferred or declined). */
+  /** Runs once the GM switched to the imported campaign (not when the switch is declined). */
   onSwitched?: () => void;
 };
 

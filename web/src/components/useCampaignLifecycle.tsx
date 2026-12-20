@@ -257,10 +257,8 @@ export function useCampaignLifecycle({
     campaignSwitch.activate(
       { id: campaign.id, name: campaign.name },
       {
-        announce: ({ deferred }) =>
-          toast.success(
-            t(deferred ? "campaigns.restored" : "campaigns.restoredActive", { name: campaign.name }),
-          ),
+        announce: () =>
+          toast.success(t("campaigns.restoredActive", { name: campaign.name })),
       },
     );
   };

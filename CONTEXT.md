@@ -26,7 +26,8 @@ A multi-tenant TTRPG voice-and-knowledge platform: AI agents (Butler and Charact
 | Term | Definition | Aliases to avoid |
 |------|------------|------------------|
 | **Campaign** | A persistent TTRPG game owned by a Tenant and GM'd by one Member; contains Characters, NPCs, Knowledge Graph, Transcripts, and per-campaign config. | Game, Project, World |
-| **Active Campaign** | The Campaign a GM is currently operating on; resolved automatically from a Voice Session binding when present, otherwise from the GM's profile. | Selected campaign, Current campaign |
+| **Active Campaign** | The GM's default Campaign — what Discord commands act on (Voice Session binding first, else the GM's profile) and where the web opens. It no longer decides where scoped web requests land (see **Campaign Scope**, ADR-0075). | Selected campaign, Current campaign |
+| **Campaign Scope** | The Campaign a web request names explicitly (`campaign_id`, `/c/:campaignId`, or `?campaign=` on opted-in byte mounts); checked against the caller's Workspace on every request (ADR-0075). | Target campaign, URL campaign |
 | **NPC** | A non-player character in the Campaign world, modeled as a Knowledge Graph Node and optionally as a Character NPC Agent. | Character (overloaded — Character is reserved for PCs) |
 | **System** | The TTRPG ruleset of a Campaign (D&D 5e, Pathfinder 2e, Call of Cthulhu, etc.); consumed by Tools that need rules context. | Ruleset, Game system |
 | **Campaign Language** | The natural language a Campaign is played in; selects the phonetic scheme used by Address Detection's name matching and the language hint for STT/TTS. Surfaced to the GM as "Spoken language". | Locale, Lang, Display Language |
