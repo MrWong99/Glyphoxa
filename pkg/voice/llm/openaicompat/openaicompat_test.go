@@ -145,16 +145,118 @@ func TestComplete_TrailingUsageChunk_EmitsEventUsage(t *testing.T) {
 	}
 
 	var usageCount int
-	for _, ev := range collect(t, ch) {
-		if ev.Type == llm.EventUsage {
+	usageIdx, doneIdx := -1, -1
+	for i, ev := range collect(t, ch) {
+		switch ev.Type {
+		case llm.EventUsage:
 			usageCount++
+			usageIdx = i
 			if ev.Usage.InputTokens != 100 || ev.Usage.OutputTokens != 50 {
 				t.Errorf("usage = %+v, want {InputTokens:100, OutputTokens:50}", ev.Usage)
 			}
+		case llm.EventDone:
+			doneIdx = i
 		}
 	}
 	if usageCount != 1 {
 		t.Fatalf("EventUsage count = %d, want exactly 1 (the trailing empty-choices chunk must not be swallowed)", usageCount)
+	}
+	if doneIdx < 0 || usageIdx >= doneIdx {
+		t.Errorf("EventUsage index = %d, EventDone index = %d; want EventUsage before EventDone", usageIdx, doneIdx)
+	}
+}
+
+// TestComplete_CumulativeUsageChunks_EmitsFinalEventUsage is the #804 regression
+// test: Gemini's OpenAI-compatible endpoint emits cumulative usage on every SSE
+// chunk starting with the first token (e.g. completion_tokens: 1). Latching on
+// the first non-zero chunk under-counts output tokens. Exactly one EventUsage
+// carrying the final non-zero totals must be emitted before EventDone.
+func TestComplete_CumulativeUsageChunks_EmitsFinalEventUsage(t *testing.T) {
+	srv := sseServer(t, nil,
+		sse(`{"choices":[{"delta":{"content":"The"},"finish_reason":null}],"usage":{"prompt_tokens":1248,"completion_tokens":1,"total_tokens":1249}}`),
+		sse(`{"choices":[{"delta":{"content":" tavern"},"finish_reason":null}],"usage":{"prompt_tokens":1248,"completion_tokens":4,"total_tokens":1252}}`),
+		sse(`{"choices":[{"delta":{"content":" burns."},"finish_reason":"stop"}],"usage":{"prompt_tokens":1248,"completion_tokens":87,"total_tokens":1335}}`),
+		// A trailing zero-usage chunk must not clobber the last non-zero totals.
+		sse(`{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`),
+	)
+	defer srv.Close()
+
+	c := newClient(srv.URL, openaicompat.WithIncludeUsage(true))
+	ch, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{{Role: llm.RoleUser, Text: "Describe the scene."}},
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	var text strings.Builder
+	var usageCount int
+	usageIdx, doneIdx := -1, -1
+	for i, ev := range collect(t, ch) {
+		switch ev.Type {
+		case llm.EventText:
+			text.WriteString(ev.Text)
+		case llm.EventUsage:
+			usageCount++
+			usageIdx = i
+			if ev.Usage.InputTokens != 1248 || ev.Usage.OutputTokens != 87 {
+				t.Errorf("usage = %+v, want {InputTokens:1248, OutputTokens:87}", ev.Usage)
+			}
+		case llm.EventDone:
+			doneIdx = i
+		}
+	}
+	if got := text.String(); got != "The tavern burns." {
+		t.Errorf("accumulated text = %q, want %q", got, "The tavern burns.")
+	}
+	if usageCount != 1 {
+		t.Fatalf("EventUsage count = %d, want exactly 1", usageCount)
+	}
+	if doneIdx < 0 || usageIdx >= doneIdx {
+		t.Errorf("EventUsage index = %d, EventDone index = %d; want EventUsage before EventDone", usageIdx, doneIdx)
+	}
+}
+
+// TestComplete_StreamErrorAfterUsage_EmitsLastUsageBeforeError pins that a
+// truncated/errored stream still reports the latest observed cumulative usage
+// before the terminal EventError (#804), and never emits EventDone.
+func TestComplete_StreamErrorAfterUsage_EmitsLastUsageBeforeError(t *testing.T) {
+	srv := sseServer(t, nil,
+		sse(`{"choices":[{"delta":{"content":"First"},"finish_reason":null}],"usage":{"prompt_tokens":500,"completion_tokens":3,"total_tokens":503}}`),
+		sse(`{"choices":[{"delta":{"content":" second"},"finish_reason":null}],"usage":{"prompt_tokens":500,"completion_tokens":19,"total_tokens":519}}`),
+		sse(`{"error":{"message":"upstream reset","code":"internal_error"}}`),
+	)
+	defer srv.Close()
+
+	c := newClient(srv.URL, openaicompat.WithIncludeUsage(true))
+	ch, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{{Role: llm.RoleUser, Text: "Speak."}},
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	var usageCount int
+	usageIdx, errIdx := -1, -1
+	for i, ev := range collect(t, ch) {
+		switch ev.Type {
+		case llm.EventUsage:
+			usageCount++
+			usageIdx = i
+			if ev.Usage.InputTokens != 500 || ev.Usage.OutputTokens != 19 {
+				t.Errorf("usage = %+v, want {InputTokens:500, OutputTokens:19}", ev.Usage)
+			}
+		case llm.EventError:
+			errIdx = i
+		case llm.EventDone:
+			t.Error("stream emitted EventDone despite upstream error")
+		}
+	}
+	if usageCount != 1 {
+		t.Fatalf("EventUsage count = %d, want exactly 1", usageCount)
+	}
+	if errIdx < 0 || usageIdx >= errIdx {
+		t.Errorf("EventUsage index = %d, EventError index = %d; want EventUsage before EventError", usageIdx, errIdx)
 	}
 }
 
