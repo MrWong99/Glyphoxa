@@ -216,8 +216,10 @@ export function useCampaignLifecycle({
   // itself went — where the result (and the Undo) can be seen, or the own
   // Workspace's entry when there is none.
   const leaveRemoved = (next: { id: string } | undefined) => {
-    if (next) nav.goCampaign(next.id, "campaigns");
-    else nav.goWorkspace(null);
+    // The GM already confirmed archive/delete of the campaign this tab's edits
+    // belong to, so skip the unsaved-edits blocker.
+    if (next) nav.goCampaign(next.id, "campaigns", { discarded: true });
+    else nav.goWorkspace(null, { discarded: true });
   };
 
   // The one refusal both Archive and Delete can get that is not a failure: the
@@ -253,7 +255,17 @@ export function useCampaignLifecycle({
       return;
     }
     // Archiving cleared the selection that pointed at it; an Undo that left
-    // another campaign active would only half undo.
+    // another campaign active would only half undo. When undoing from another
+    // campaign's tab, restore the default quietly without navigating away or
+    // bypassing that tab's unsaved-edits guard (#692/#778).
+    if (campaign.id !== tabCampaignId) {
+      const pinned = await campaignSwitch.pinActive({ id: campaign.id, name: campaign.name });
+      refresh();
+      toast.success(
+        t(pinned ? "campaigns.restoredActive" : "campaigns.restored", { name: campaign.name }),
+      );
+      return;
+    }
     campaignSwitch.activate(
       { id: campaign.id, name: campaign.name },
       {

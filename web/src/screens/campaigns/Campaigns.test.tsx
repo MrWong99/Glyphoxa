@@ -71,7 +71,9 @@ function renderScreen(
 ) {
   const h = campaignBackend(opts);
   const moves: ScreenLocation[] = [];
+  const moveOpts: { replace: boolean; discarded?: boolean }[] = [];
   const workspaces: (string | null)[] = [];
+  const workspaceOpts: ({ discarded?: boolean } | undefined)[] = [];
   // No backoff between retries, so a test that fails the list reaches the
   // settled error state at once.
   const queryClient = makeQueryClient();
@@ -80,8 +82,14 @@ function renderScreen(
     <Providers transport={h.transport} queryClient={queryClient}>
       <MemoryScreenNav
         initial={{ campaignId: scope, screen: "campaigns" }}
-        onNavigate={(next) => moves.push(next)}
-        onWorkspace={(id) => workspaces.push(id)}
+        onNavigate={(next, o) => {
+          moves.push(next);
+          moveOpts.push(o);
+        }}
+        onWorkspace={(id, o) => {
+          workspaces.push(id);
+          workspaceOpts.push(o);
+        }}
       >
         {(loc) => (
           <>
@@ -104,7 +112,7 @@ function renderScreen(
       <Toaster />
     </Providers>,
   );
-  return { ...h, moves, workspaces, queryClient };
+  return { ...h, moves, moveOpts, workspaces, workspaceOpts, queryClient };
 }
 
 const grid = () => screen.findByRole("list", { name: "Your campaigns" });
@@ -590,7 +598,7 @@ describe("Campaigns: Archive", () => {
     expect(moves).toEqual([]);
     expect(workspaces).toEqual([]);
 
-    // Undo restores it AND makes it the default again.
+    // Undo restores it AND makes it the default again — without moving this tab (#778).
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() =>
       expect(callsOf("setActiveCampaign")).toEqual([
@@ -599,6 +607,40 @@ describe("Campaigns: Archive", () => {
       ]),
     );
     expect(callsOf("unarchiveCampaign")).toEqual([{ method: "unarchiveCampaign", id: "a" }]);
+    expect(moves).toEqual([]);
+  });
+
+  it("leaves an archived tab campaign with discarded:true so a dirty editor does not trigger a second prompt (#778)", async () => {
+    const { moves, moveOpts } = renderScreen({ campaigns: THREE, activeId: "a" }, { scope: "b" });
+    await waitFor(async () => expect(within(await cardOf("Beta Tale")).getByText("Active")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "type something" }));
+    await openMenu("Beta Tale");
+    choose("Archive…");
+
+    const question = await screen.findByRole("alertdialog", { name: "Archive “Beta Tale”?" });
+    fireEvent.click(within(question).getByRole("button", { name: "Archive" }));
+
+    await waitFor(() => expect(moves).toEqual([{ campaignId: "a", screen: "campaigns", view: undefined, search: {} }]));
+    expect(moveOpts).toEqual([{ replace: false, discarded: true }]);
+    expect(screen.queryByText("Discard unsaved changes?")).not.toBeInTheDocument();
+  });
+
+  it("holds Archive/Delete inert until the unscoped default read settles (#778)", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { callsOf } = renderScreen({ campaigns: THREE, activeId: "a", holdUnscopedActive: hold }, { scope: "b" });
+    await waitFor(async () => expect(within(await cardOf("Beta Tale")).getByText("Active")).toBeInTheDocument());
+    await openMenu("Alpha Quest");
+    expect(screen.getByRole("menuitem", { name: /^Archive/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: /Delete/ })).toHaveAttribute("aria-disabled", "true");
+
+    release();
+    await waitFor(() => {
+      expect(screen.getByRole("menuitem", { name: "Archive…" })).not.toHaveAttribute("aria-disabled", "true");
+    });
+    expect(callsOf("archiveCampaign")).toEqual([]);
   });
 
   it("archiving the tab's campaign when it is not the default leaves the default alone and moves the tab to it (#692)", async () => {

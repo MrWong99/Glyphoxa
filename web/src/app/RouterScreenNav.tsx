@@ -145,10 +145,12 @@ export function RouterScreenNav({ scope, children }: { scope: ShellScope; childr
         // The index of the other Workspace: its route decides where that
         // Workspace opens (the first view this user may see there). The own
         // Workspace opens through the entry tree, on the Active Campaign.
-        goWorkspace: (guestCampaignId) =>
+        goWorkspace: (guestCampaignId, opts) => {
+          const ignoreBlocker = opts?.discarded;
           void (guestCampaignId
-            ? navigate({ to: "/c/$campaignId", params: { campaignId: guestCampaignId } })
-            : navigate({ to: "/t/$tenantSlug", params: { tenantSlug: OWN_WORKSPACE_SLUG } })),
+            ? navigate({ to: "/c/$campaignId", params: { campaignId: guestCampaignId }, ignoreBlocker })
+            : navigate({ to: "/t/$tenantSlug", params: { tenantSlug: OWN_WORKSPACE_SLUG }, ignoreBlocker }));
+        },
       };
     },
     [navigate, scopeKey, screen, view, searchKey, params.screen, params.view],

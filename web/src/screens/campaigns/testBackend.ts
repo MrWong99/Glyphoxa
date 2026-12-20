@@ -63,6 +63,8 @@ export function campaignBackend(
     activeId?: string;
     /** A Voice Session is live in this campaign. */
     liveOn?: string;
+    /** Holds unscoped GetActiveCampaign until resolved (tests loading gate, #778). */
+    holdUnscopedActive?: Promise<void>;
     /** Fail this many ListCampaigns calls before answering. */
     failLists?: number;
     /** Fail this many GetActiveCampaign calls (Unavailable) before answering. */
@@ -151,13 +153,14 @@ export function campaignBackend(
           campaigns: state.campaigns.filter((c) => req.includeArchived || !c.archivedAt).map(proto),
         });
       },
-      getActiveCampaign: (req) => {
+      getActiveCampaign: async (req) => {
         if (state.failActive > 0) {
           state.failActive--;
           throw new ConnectError("campaign store offline", Code.Unavailable);
         }
         // A Campaign Scope names the campaign outright (#692).
         if (req.campaignId !== "") return create(GetActiveCampaignResponseSchema, { campaign: proto(find(req.campaignId)) });
+        if (opts.holdUnscopedActive) await opts.holdUnscopedActive;
         return create(GetActiveCampaignResponseSchema, { campaign: proto(requireResolved()) });
       },
       getCampaignRoster: () =>

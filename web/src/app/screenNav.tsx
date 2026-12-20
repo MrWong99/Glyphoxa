@@ -100,7 +100,7 @@ export type ScreenNav = {
    * edits are asked about first; the WorkspaceGate then switches the session
    * and drops everything cached for the Workspace being left.
    */
-  goWorkspace: (guestCampaignId: string | null) => void;
+  goWorkspace: (guestCampaignId: string | null, opts?: { discarded?: boolean }) => void;
 };
 
 const NOOP_NAV: ScreenNav = {
@@ -179,9 +179,9 @@ export function MemoryScreenNav({
 }: {
   initial?: Partial<ScreenLocation>;
   /** Called with every location the tree navigates to. */
-  onNavigate?: (next: ScreenLocation, opts: { replace: boolean }) => void;
+  onNavigate?: (next: ScreenLocation, opts: { replace: boolean; discarded?: boolean }) => void;
   /** Called with the Workspace the tree asks to open (null: the user's own). */
-  onWorkspace?: (guestCampaignId: string | null) => void;
+  onWorkspace?: (guestCampaignId: string | null, opts?: { discarded?: boolean }) => void;
   children: ReactNode | ((location: ScreenLocation) => ReactNode);
 }) {
   const [location, setLocation] = useState<ScreenLocation>(() => ({
@@ -192,9 +192,9 @@ export function MemoryScreenNav({
   }));
 
   const move = useCallback(
-    (next: ScreenLocation, replace: boolean) => {
+    (next: ScreenLocation, replace: boolean, discarded?: boolean) => {
       setLocation(next);
-      onNavigate?.(next, { replace });
+      onNavigate?.(next, discarded === undefined ? { replace } : { replace, discarded });
     },
     [onNavigate],
   );
@@ -223,13 +223,13 @@ export function MemoryScreenNav({
         ),
       goCampaignView: (view, search) =>
         move({ campaignId: location.campaignId, screen: "campaign", view, search: compactSearch(search ?? {}) }, false),
-      goCampaign: (campaignId, screen) => {
+      goCampaign: (campaignId, screen, opts) => {
         const next = screen ?? location.screen ?? "campaign";
         const view =
           next !== "campaign" ? undefined : screen === undefined ? (location.view ?? DEFAULT_CAMPAIGN_VIEW) : DEFAULT_CAMPAIGN_VIEW;
-        move({ campaignId, screen: next, view, search: {} }, false);
+        move({ campaignId, screen: next, view, search: {} }, false, opts?.discarded);
       },
-      goWorkspace: (guestCampaignId) => onWorkspace?.(guestCampaignId),
+      goWorkspace: (guestCampaignId, opts) => onWorkspace?.(guestCampaignId, opts),
     }),
     [location, move, onWorkspace],
   );
