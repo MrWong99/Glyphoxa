@@ -218,8 +218,8 @@ func TestListModels_UnknownSlotRejected(t *testing.T) {
 	}
 	// A chat catalog exists only for the providers a chat can be put on that
 	// have a catalog at all.
-	_, err = srv.ListModels(tenantCtx(), connect.NewRequest(&managementv1.ListModelsRequest{Provider: "gemini", Slot: "chat"}))
+	_, err = srv.ListModels(tenantCtx(), connect.NewRequest(&managementv1.ListModelsRequest{Provider: "openai", Slot: "chat"}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Errorf("gemini chat catalog: err = %v, want InvalidArgument", err)
+		t.Errorf("openai chat catalog: err = %v, want InvalidArgument", err)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
-	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voicecassette"
 )
 
@@ -143,13 +143,13 @@ func TestRecapWindowedCassette(t *testing.T) {
 // capturingProvider records the system prompt of the first request it sees, so the
 // cassette test can assert Persona/Language without pinning exact wording.
 // asRecorded replays a cassette recorded before the engine named its model
-// (#702): the recordings hash a request with model "" — which the Groq adapter
-// filled with the very default the engine now names itself — so the model is
+// (#702): the recordings hash a request with model "" — which the adapter
+// filled with the default the engine now names itself — so the default model is
 // blanked for the hash lookup only. The request on the wire is the same one.
 type asRecorded struct{ inner llm.Provider }
 
 func (p asRecorded) Complete(ctx context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
-	if req.Model == groq.DefaultModel {
+	if req.Model == gemini.DefaultModel {
 		req.Model = ""
 	}
 	return p.inner.Complete(ctx, req)

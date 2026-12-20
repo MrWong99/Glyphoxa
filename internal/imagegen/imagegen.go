@@ -119,9 +119,10 @@ const (
 	ProviderID = "gemini"
 
 	// DefaultModel is the Gemini image-generation model used when no model is
-	// configured. It is the "flash image" preview model (billed per output image,
-	// ~1290 output tokens each — see internal/spend/prices.go).
-	DefaultModel = "gemini-2.5-flash-image"
+	// configured: Nano Banana 2.1 (high-efficiency 1K–4K image generation with
+	// multi-turn character consistency, ~1120 output tokens ≈ $0.0336 per 1K
+	// image — see internal/spend/prices.go).
+	DefaultModel = "gemini-nano-banana-2.1"
 
 	// DefaultBaseURL is the native Generative Language API root. The request path
 	// {base}/v1beta/models/{model}:generateContent is appended per call.

@@ -131,14 +131,14 @@ describe("Configuration saves refresh the reads a key changes (W8)", () => {
   it("re-probes health and re-reads the model and voice catalogs after a provider key save", async () => {
     const { calls } = mount();
     const input = await screen.findByLabelText("Groq key");
-    // Two model catalogs: one per voice-LLM slot (Groq, Anthropic; #702).
-    await waitFor(() => expect(calls).toMatchObject({ health: 1, models: 2, voices: 1 }));
+    // Three model catalogs: one per voice-LLM slot (Gemini, Groq, Anthropic).
+    await waitFor(() => expect(calls).toMatchObject({ health: 1, models: 3, voices: 1 }));
 
     fireEvent.change(input, { target: { value: "test-groq-secret-eeee" } });
     const row = input.closest(".gx-provider-card") as HTMLElement;
     fireEvent.click(within(row).getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(calls).toMatchObject({ health: 2, models: 4, voices: 2 }));
+    await waitFor(() => expect(calls).toMatchObject({ health: 2, models: 6, voices: 2 }));
     // The row now shows the LIVE verdict for the new key, not key-presence.
     expect(await within(row).findByText("the key was rejected")).toBeInTheDocument();
   });

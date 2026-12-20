@@ -24,6 +24,7 @@ package gemini
 
 import (
 	"os"
+	"strings"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/openaicompat"
 )
@@ -43,29 +44,33 @@ const (
 	// the Provider Config's provider name (providers.llm.name: "gemini").
 	ProviderID = "gemini"
 
-	// DefaultModel is used when [llm.Request.Model] is empty. It mirrors the
-	// deployment's providers.llm.model.
-	DefaultModel = "gemini-2.5-flash"
+	// DefaultModel is used when [llm.Request.Model] is empty (voice turns,
+	// Planning Calls, recap, assist, and off-session jobs). Optimized for
+	// low-latency, high-volume spoken turns.
+	DefaultModel = "gemini-3.5-flash-lite"
+
+	// ChatModel is the Planning chat default on Gemini (ADR-0062): stronger
+	// reasoning and long-context quality for GM prep between sessions.
+	ChatModel = "gemini-4-hydrogen"
 
 	// DefaultMaxTokens caps a completion when [llm.Request.MaxTokens] is zero.
-	// gemini-2.5-flash is a thinking model whose reasoning tokens count against
-	// this ceiling, so the headroom is more generous than the anthropic adapter's
-	// to keep a short spoken NPC turn from being truncated by thinking.
+	// Gemini thinking models count reasoning tokens against this ceiling, so the
+	// headroom is generous to keep a short spoken NPC turn from being truncated
+	// by thinking.
 	DefaultMaxTokens = 2048
 
-	// DefaultReasoningEffort caps gemini-2.5-flash's dynamic "thinking" by default
-	// (ADR-0035). On the OpenAI-compat endpoint the max_tokens ceiling bounds
-	// thinking *tokens* but NOT wall-time: by default thinking is dynamic, so a
-	// reasoning-bait input can spend several seconds before the first content
-	// token streams. reasoning_effort is the documented compat knob; for
-	// gemini-2.5 it maps to an internal thinking_budget. "low" keeps a small
-	// reasoning allowance while bounding the tail; override with
-	// [WithReasoningEffort] / [WithThinkingBudget].
+	// DefaultReasoningEffort caps Gemini's dynamic "thinking" by default for
+	// voice turns (ADR-0035). "low" is supported across every current Gemini
+	// 3.5 / 4 model and bounds tail latency while preserving tool reliability;
+	// override with [WithReasoningEffort] / [WithThinkingBudget].
 	//
-	// Accepted values (compat endpoint): "none", "minimal", "low", "medium",
-	// "high". "none" disables thinking on 2.5-flash; "" lets the model choose (the
-	// old time-unbounded default).
+	// Accepted values (compat endpoint, model-dependent): "none", "minimal",
+	// "low", "medium", "high". "" lets the model choose its default.
 	DefaultReasoningEffort = "low"
+
+	// ChatReasoningEffort is the thinking effort for Planning chat turns
+	// ([llmbuild.NewChat]), giving prep chat deeper reasoning than live voice.
+	ChatReasoningEffort = "medium"
 )
 
 // Client is the Gemini LLM adapter: the shared [openaicompat.Client]
@@ -147,6 +152,7 @@ func New(apiKey string, opts ...Option) *Client {
 		openaicompat.WithBaseURL(s.baseURL),
 		openaicompat.WithModel(DefaultModel),
 		openaicompat.WithDefaultMaxTokens(DefaultMaxTokens),
+		openaicompat.WithIncludeUsage(true),
 	}
 
 	// Apply the thinking cap (ADR-0035). thinking_budget and reasoning_effort
@@ -169,4 +175,38 @@ func New(apiKey string, opts ...Option) *Client {
 	}
 
 	return openaicompat.New(base...)
+}
+
+// NormalizeModelID strips the "models/" resource prefix that Gemini's
+// OpenAI-compatible GET /models endpoint includes on every id, returning the
+// bare model code used in requests and price-table lookups.
+func NormalizeModelID(id string) string {
+	return strings.TrimPrefix(strings.TrimSpace(id), "models/")
+}
+
+// IsTextLLMModel reports whether a normalized Gemini model id is a text chat
+// completion model rather than an image, audio, video, embedding, live, or
+// specialized non-chat model. Used to filter GET /models output for the LLM
+// model selects so image models (such as gemini-nano-banana-2.1, which also
+// carry rows in the LLM price table) never appear as voice/chat LLMs.
+func IsTextLLMModel(id string) bool {
+	m := strings.ToLower(NormalizeModelID(id))
+	if m == "" {
+		return false
+	}
+	if !strings.HasPrefix(m, "gemini-") && !strings.HasPrefix(m, "gemma-") {
+		return false
+	}
+	for _, excluded := range []string{
+		"image", "nano-banana", "imagen",
+		"-tts", "transcribe", "embedding",
+		"lyria", "veo", "genie", "omni",
+		"live", "decision", "robotics", "aqa",
+		"vision", "computer-use",
+	} {
+		if strings.Contains(m, excluded) {
+			return false
+		}
+	}
+	return true
 }

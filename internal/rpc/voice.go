@@ -127,6 +127,9 @@ type VoiceServer struct {
 	// through the adapter. Unit tests fake them.
 	pingAnthropic       func(ctx context.Context, apiKey string) error
 	listAnthropicModels func(ctx context.Context, apiKey string) ([]string, error)
+	// listGeminiModels fetches Gemini's live text-LLM model catalog (normalized
+	// and filtered to text LLM ids). Unit tests fake it.
+	listGeminiModels func(ctx context.Context, apiKey string) ([]string, error)
 	// llmDefault is the deployment-default LLM (#702): the provider a Tenant
 	// with no LLM row runs, so the one its LLM health is probed against.
 	llmDefault llmbuild.DeploymentDefault
@@ -211,11 +214,12 @@ func NewVoiceServer(store voiceStore, cipher *crypto.Cipher, log *slog.Logger) *
 		listAnthropicModels: func(ctx context.Context, apiKey string) ([]string, error) {
 			return anthropic.New(apiKey).ListModels(ctx)
 		},
-		botTag:       func(ctx context.Context, token string) (string, error) { return discordtag.Resolve(ctx, token, log) },
-		lookupEnv:    os.Getenv,
-		now:          time.Now,
-		probeTimeout: healthProbeTimeout,
-		healthCache:  map[uuid.UUID]*healthEntry{},
+		listGeminiModels: listGeminiTextModels,
+		botTag:           func(ctx context.Context, token string) (string, error) { return discordtag.Resolve(ctx, token, log) },
+		lookupEnv:        os.Getenv,
+		now:              time.Now,
+		probeTimeout:     healthProbeTimeout,
+		healthCache:      map[uuid.UUID]*healthEntry{},
 	}
 }
 
@@ -299,6 +303,29 @@ func (s *VoiceServer) tenant(ctx context.Context) (uuid.UUID, error) { return re
 // (TestOfferedDefaultModelsArePriced).
 var anthropicFallbackModels = []string{anthropic.HaikuVoiceModel, "claude-haiku-4-5"}
 
+// geminiFallbackModels is what the Gemini voice-LLM model select offers when
+// the live catalog cannot be fetched. Every id in it must be priced
+// (TestOfferedDefaultModelsArePriced).
+var geminiFallbackModels = []string{gemini.DefaultModel, gemini.ChatModel, "gemini-4-neon", "gemini-4-carbon"}
+
+// listGeminiTextModels fetches Gemini's OpenAI-compatible GET /models catalog,
+// strips the "models/" resource prefix, and drops image/audio/embedding/live
+// models so only text LLM ids reach the model select.
+func listGeminiTextModels(ctx context.Context, apiKey string) ([]string, error) {
+	raw, err := gemini.New(apiKey).ListModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		norm := gemini.NormalizeModelID(id)
+		if gemini.IsTextLLMModel(norm) {
+			out = append(out, norm)
+		}
+	}
+	return out, nil
+}
+
 // ListModels returns a voice-LLM provider's live model catalog for the model
 // select (#227, #702): Groq's OpenAI-compatible GET /models or Anthropic's GET
 // /v1/models, fetched with the key of THAT provider's slot — the Tenant's
@@ -319,6 +346,8 @@ func (s *VoiceServer) ListModels(
 	provider := req.Msg.GetProvider()
 	var list func(context.Context, string) ([]string, error)
 	switch provider {
+	case gemini.ProviderID:
+		list = s.listGeminiModels
 	case groq.ProviderID:
 		list = s.listModels
 	case anthropic.ProviderID:
@@ -356,7 +385,10 @@ func (s *VoiceServer) ListModels(
 			return connect.NewResponse(&managementv1.ListModelsResponse{Models: chatFallbackCatalog(provider)})
 		}
 		var models []string
-		if provider == anthropic.ProviderID {
+		switch provider {
+		case gemini.ProviderID:
+			models = geminiFallbackModels
+		case anthropic.ProviderID:
 			models = anthropicFallbackModels
 		}
 		return connect.NewResponse(&managementv1.ListModelsResponse{Models: pinFirst(s.llmDefault.VoiceModel(provider, ""), models)})

@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -18,6 +20,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 )
 
@@ -123,6 +126,10 @@ func TestListModels_AnthropicFailureFallsBackToPricedHaiku(t *testing.T) {
 func TestOfferedDefaultModelsArePriced(t *testing.T) {
 	t.Parallel()
 	for provider, models := range map[string][]string{
+		"gemini": slices.Concat(
+			llmCatalog("gemini", llmbuild.DeploymentDefault{}, nil), geminiFallbackModels,
+			chatCatalog("gemini", nil), chatFallbackCatalog("gemini"), geminiChatFallbackModels,
+			planningVoiceCatalog("gemini", nil), planningVoiceFallbackCatalog("gemini")),
 		"groq": slices.Concat(
 			llmCatalog("groq", llmbuild.DeploymentDefault{}, nil),
 			// The Planning chat's catalogs (ADR-0062 amendment 2026-11-22): the
@@ -383,15 +390,18 @@ func TestGetProviderHealth_LLMEntitlementRefusalIsReported(t *testing.T) {
 	srv.SetKeyEntitlement(&scriptedEnt{allowed: false})
 	srv.lookupEnv = platformKeysSet
 	srv.newLister = func(string) tts.VoiceLister { return &fakeLister{} }
-	srv.pingImage = func(context.Context, string) error { return nil }
+	srv.pingImage = func(context.Context, string) error {
+		t.Error("Gemini was pinged on a platform key the Tenant is not entitled to")
+		return nil
+	}
 	srv.botTag = func(context.Context, string) (string, error) { return "Glyphoxa#4823", nil }
 	srv.pingLLM = func(context.Context, string) error {
-		t.Error("the LLM was pinged on a platform key the Tenant is not entitled to")
+		t.Error("Groq was pinged on a platform key the Tenant is not entitled to")
 		return nil
 	}
 	h := healthByComponent(t, srv)["llm"]
-	if h == nil || h.GetProvider() != "groq" || h.GetCode() != "plan_excludes_platform_keys" {
-		t.Errorf("llm entry = %+v, want groq degraded plan_excludes_platform_keys", h)
+	if h == nil || h.GetProvider() != "gemini" || h.GetCode() != "plan_excludes_platform_keys" {
+		t.Errorf("llm entry = %+v, want gemini degraded plan_excludes_platform_keys", h)
 	}
 }
 
@@ -417,4 +427,180 @@ func TestGetProviderHealth_TimeoutNamesTheProviderInEffect(t *testing.T) {
 	if h == nil || h.GetProvider() != "anthropic" || h.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_DEGRADED {
 		t.Errorf("llm entry = %+v, want a degraded ANTHROPIC entry — the provider in effect", h)
 	}
+}
+
+// TestListModels_GeminiAllSlotsAndFiltering pins VoiceServer.ListModels for
+// provider "gemini" across voice (""), "chat", and "planning_voice" slots,
+// including key isolation from the Image slot, "models/" prefix normalization,
+// image/non-text model filtering, platform-key priced filtering, and fallbacks.
+func TestListModels_GeminiAllSlotsAndFiltering(t *testing.T) {
+	t.Parallel()
+
+	// Serve a realistic Gemini OpenAI-compat GET /models response with
+	// "models/" prefixes plus image, embedding, audio, and custom text models.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"object": "list",
+			"data": [
+				{"id": "models/gemini-4-carbon"},
+				{"id": "models/gemini-nano-banana-2.1"},
+				{"id": "models/gemini-2.5-flash-image-preview"},
+				{"id": "models/imagen-3.0-generate-002"},
+				{"id": "models/gemini-embedding-001"},
+				{"id": "models/gemini-2.5-flash-preview-tts"},
+				{"id": "models/gemini-4-hydrogen"},
+				{"id": "models/gemini-4-neon"},
+				{"id": "models/gemini-3.5-flash-lite"},
+				{"id": "models/gemini-experimental-unpriced"}
+			]
+		}`))
+	}))
+	t.Cleanup(ts.Close)
+
+	listFromTestServer := func(ctx context.Context, apiKey string) ([]string, error) {
+		raw, err := gemini.New(apiKey, gemini.WithBaseURL(ts.URL)).ListModels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(raw))
+		for _, id := range raw {
+			norm := gemini.NormalizeModelID(id)
+			if gemini.IsTextLLMModel(norm) {
+				out = append(out, norm)
+			}
+		}
+		return out, nil
+	}
+
+	t.Run("BYOK voice, chat, and planning_voice slots strip models/ prefix and drop non-text models", func(t *testing.T) {
+		t.Parallel()
+		cipher := voiceTestCipher(t)
+		store := &fakeVoiceStore{
+			configs: map[storage.Component]storage.ProviderConfig{
+				storage.ComponentLLM:   savedConfig(t, cipher, storage.ComponentLLM, "gemini", "gem-voice-key"),
+				storage.ComponentImage: savedConfig(t, cipher, storage.ComponentImage, "gemini", "gem-image-key"),
+			},
+		}
+		srv := NewVoiceServer(store, cipher, nil)
+		var seenKey atomic.Value
+		srv.listGeminiModels = func(ctx context.Context, apiKey string) ([]string, error) {
+			seenKey.Store(apiKey)
+			return listFromTestServer(ctx, apiKey)
+		}
+
+		// Voice (""): pins gemini-3.5-flash-lite first, rest sorted ascending,
+		// unpriced experimental text model kept on BYOK key, non-text filtered out.
+		voiceResp, err := srv.ListModels(tenantCtx(), connect.NewRequest(&managementv1.ListModelsRequest{
+			Provider: "gemini",
+		}))
+		if err != nil {
+			t.Fatalf("ListModels(gemini, ''): %v", err)
+		}
+		wantVoice := []string{
+			"gemini-3.5-flash-lite",
+			"gemini-4-carbon",
+			"gemini-4-hydrogen",
+			"gemini-4-neon",
+			"gemini-experimental-unpriced",
+		}
+		if got := voiceResp.Msg.GetModels(); !reflect.DeepEqual(got, wantVoice) {
+			t.Errorf("voice models = %v\nwant         %v", got, wantVoice)
+		}
+		if got, _ := seenKey.Load().(string); got != "gem-voice-key" {
+			t.Errorf("voice catalog key = %q, want gem-voice-key (not image key)", got)
+		}
+
+		// Chat ("chat"): pins gemini-4-hydrogen first, then recommended
+		// (gemini-4-neon, gemini-4-carbon, gemini-3.5-flash-lite), then rest sorted.
+		chatResp, err := srv.ListModels(tenantCtx(), connect.NewRequest(&managementv1.ListModelsRequest{
+			Provider: "gemini",
+			Slot:     "chat",
+		}))
+		if err != nil {
+			t.Fatalf("ListModels(gemini, chat): %v", err)
+		}
+		wantChat := []string{
+			"gemini-4-hydrogen",
+			"gemini-4-neon",
+			"gemini-4-carbon",
+			"gemini-3.5-flash-lite",
+			"gemini-experimental-unpriced",
+		}
+		if got := chatResp.Msg.GetModels(); !reflect.DeepEqual(got, wantChat) {
+			t.Errorf("chat models = %v\nwant        %v", got, wantChat)
+		}
+
+		// Planning Voice ("planning_voice"): pins gemini-3.5-flash-lite in front
+		// of the chat catalog order.
+		pvResp, err := srv.ListModels(tenantCtx(), connect.NewRequest(&managementv1.ListModelsRequest{
+			Provider: "gemini",
+			Slot:     "planning_voice",
+		}))
+		if err != nil {
+			t.Fatalf("ListModels(gemini, planning_voice): %v", err)
+		}
+		wantPV := []string{
+			"gemini-3.5-flash-lite",
+			"gemini-4-hydrogen",
+			"gemini-4-neon",
+			"gemini-4-carbon",
+			"gemini-experimental-unpriced",
+		}
+		if got := pvResp.Msg.GetModels(); !reflect.DeepEqual(got, wantPV) {
+			t.Errorf("planning_voice models = %v\nwant                  %v", got, wantPV)
+		}
+	})
+
+	t.Run("platform key cuts unpriced models while keeping priced Gemini models", func(t *testing.T) {
+		t.Parallel()
+		srv := NewVoiceServer(&fakeVoiceStore{}, nil, nil)
+		srv.lookupEnv = platformKeysSet
+		srv.listGeminiModels = listFromTestServer
+
+		resp, err := srv.ListModels(tenantCtx(), connect.NewRequest(&managementv1.ListModelsRequest{
+			Provider: "gemini",
+			Slot:     "chat",
+		}))
+		if err != nil {
+			t.Fatalf("ListModels(gemini, chat, platform): %v", err)
+		}
+		want := []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"}
+		if got := resp.Msg.GetModels(); !reflect.DeepEqual(got, want) {
+			t.Errorf("platform chat models = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("live catalog failure falls back to priced Gemini defaults across all slots", func(t *testing.T) {
+		t.Parallel()
+		srv := NewVoiceServer(&fakeVoiceStore{}, nil, nil)
+		srv.lookupEnv = platformKeysSet
+		srv.listGeminiModels = func(context.Context, string) ([]string, error) {
+			return nil, errors.New("gemini unreachable")
+		}
+
+		for _, tc := range []struct {
+			slot string
+			want []string
+		}{
+			{"", []string{"gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"}},
+			{"chat", []string{"gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"}},
+			{"planning_voice", []string{"gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"}},
+		} {
+			resp, err := srv.ListModels(tenantCtx(), connect.NewRequest(&managementv1.ListModelsRequest{
+				Provider: "gemini",
+				Slot:     tc.slot,
+			}))
+			if err != nil {
+				t.Fatalf("ListModels(gemini, %q) fallback error: %v", tc.slot, err)
+			}
+			if got := resp.Msg.GetModels(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("fallback slot %q = %v, want %v", tc.slot, got, tc.want)
+			}
+		}
+	})
 }

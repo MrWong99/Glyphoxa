@@ -13,7 +13,7 @@ func env(kv map[string]string) func(string) string {
 	return func(k string) string { return kv[k] }
 }
 
-func TestDeploymentDefault_UnsetIsGroqCodeDefault(t *testing.T) {
+func TestDeploymentDefault_UnsetIsGeminiCodeDefault(t *testing.T) {
 	d, err := DeploymentDefaultFromEnv(env(nil))
 	if err != nil {
 		t.Fatalf("unset envs must boot: %v", err)
@@ -21,15 +21,15 @@ func TestDeploymentDefault_UnsetIsGroqCodeDefault(t *testing.T) {
 	if d != (DeploymentDefault{}) {
 		t.Fatalf("unset envs must yield the zero value, got %+v", d)
 	}
-	if got := d.Provider(); got != "groq" {
-		t.Errorf("Provider() = %q, want groq", got)
+	if got := d.Provider(); got != "gemini" {
+		t.Errorf("Provider() = %q, want gemini", got)
 	}
-	if got := d.VoiceModel(d.Provider(), ""); got != "openai/gpt-oss-120b" {
-		t.Errorf("VoiceModel = %q, want openai/gpt-oss-120b", got)
+	if got := d.VoiceModel(d.Provider(), ""); got != "gemini-3.5-flash-lite" {
+		t.Errorf("VoiceModel = %q, want gemini-3.5-flash-lite", got)
 	}
 	p, m := d.Select(nil)
-	if p != "groq" || m != "openai/gpt-oss-120b" {
-		t.Errorf("Select(nil) = (%q, %q), want (groq, openai/gpt-oss-120b) — the code default, named", p, m)
+	if p != "gemini" || m != "gemini-3.5-flash-lite" {
+		t.Errorf("Select(nil) = (%q, %q), want (gemini, gemini-3.5-flash-lite) — the code default, named", p, m)
 	}
 	// One model default per config (#702 review): a model-less row on a
 	// provider that is NOT the deployment default still resolves to a model —
@@ -97,13 +97,13 @@ func TestDeploymentDefault_ProviderOnlyUsesVoiceDefaultModel(t *testing.T) {
 	}
 }
 
-func TestDeploymentDefault_ModelOnlyAppliesToGroq(t *testing.T) {
-	d, err := DeploymentDefaultFromEnv(env(map[string]string{EnvDefaultModel: "openai/gpt-oss-20b"}))
+func TestDeploymentDefault_ModelOnlyAppliesToGemini(t *testing.T) {
+	d, err := DeploymentDefaultFromEnv(env(map[string]string{EnvDefaultModel: "gemini-4-hydrogen"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p, m := d.Select(nil); p != "groq" || m != "openai/gpt-oss-20b" {
-		t.Errorf("Select(nil) = (%q, %q)", p, m)
+	if p, m := d.Select(nil); p != "gemini" || m != "gemini-4-hydrogen" {
+		t.Errorf("Select(nil) = (%q, %q), want (gemini, gemini-4-hydrogen)", p, m)
 	}
 }
 
@@ -162,6 +162,7 @@ func TestDefaultModelsArePriced(t *testing.T) {
 		}
 	}
 	for _, known := range []struct{ provider, model, keyEnv string }{
+		{"gemini", "gemini-3.5-flash-lite", "GEMINI_API_KEY"},
 		{"groq", "openai/gpt-oss-120b", "GROQ_API_KEY"},
 		{"anthropic", "claude-haiku-4-5", "ANTHROPIC_API_KEY"},
 		{"anthropic", "claude-haiku-5-5", "ANTHROPIC_API_KEY"},

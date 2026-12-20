@@ -53,17 +53,17 @@ func TestGetProviderHealth_ClassifiedDetail(t *testing.T) {
 	t.Parallel()
 	srv := NewVoiceServer(&fakeVoiceStore{}, voiceTestCipher(t), nil)
 	srv.lookupEnv = func(k string) string {
-		if k == "GROQ_API_KEY" {
-			return "platform-groq"
+		if k == "GEMINI_API_KEY" {
+			return "platform-gemini"
 		}
 		return ""
 	}
 	var listerCalls int
 	srv.newLister = func(string) tts.VoiceLister { listerCalls++; return &fakeLister{} }
-	srv.pingLLM = func(context.Context, string) error {
-		return &providererr.HTTPError{Op: "groq ping", StatusCode: 401}
+	srv.pingLLM = func(context.Context, string) error { return nil }
+	srv.pingImage = func(context.Context, string) error {
+		return &providererr.HTTPError{Op: "gemini ping", StatusCode: 401}
 	}
-	srv.pingImage = func(context.Context, string) error { return nil }
 	var probedToken string
 	srv.botTag = func(_ context.Context, token string) (string, error) { probedToken = token; return "Glyphoxa#1", nil }
 	srv.SetEnvBotToken("central-token")
@@ -74,13 +74,13 @@ func TestGetProviderHealth_ClassifiedDetail(t *testing.T) {
 	}
 	got := map[string]*managementv1.ProviderHealth{}
 	for _, p := range resp.Msg.GetProviders() {
-		got[p.GetProvider()] = p
+		got[p.GetComponent()] = p
 	}
-	if c := got["groq"].GetCode(); c != healthKeyRejected {
-		t.Errorf("groq code = %q, want %q", c, healthKeyRejected)
+	if c := got["llm"].GetCode(); c != healthKeyRejected {
+		t.Errorf("llm (%s) code = %q, want %q", got["llm"].GetProvider(), c, healthKeyRejected)
 	}
-	if c := got["elevenlabs"].GetCode(); c != healthMissingKey {
-		t.Errorf("elevenlabs code = %q, want %q", c, healthMissingKey)
+	if c := got["tts"].GetCode(); c != healthMissingKey {
+		t.Errorf("tts (%s) code = %q, want %q", got["tts"].GetProvider(), c, healthMissingKey)
 	}
 	if listerCalls != 0 {
 		t.Errorf("a key-less slot still called the vendor %d times", listerCalls)

@@ -224,7 +224,11 @@ func TestProviderService_LLMSlotChoice_Integration(t *testing.T) {
 	})
 	srvImpl := rpc.NewProviderServer(store, cipher, nil)
 	srvImpl.SetEnvLookupForTest(func(k string) string {
-		return map[string]string{"GROQ_API_KEY": "gsk-platform", "ANTHROPIC_API_KEY": "sk-ant-platform"}[k]
+		return map[string]string{
+			"GEMINI_API_KEY":    "gem-platform",
+			"GROQ_API_KEY":      "gsk-platform",
+			"ANTHROPIC_API_KEY": "sk-ant-platform",
+		}[k]
 	})
 	mux := http.NewServeMux()
 	mux.Handle(srvImpl.Handler(connect.WithInterceptors(inject)))
@@ -247,8 +251,8 @@ func TestProviderService_LLMSlotChoice_Integration(t *testing.T) {
 		}
 	}
 
-	if eff := effective(); eff.GetProvider() != "groq" || !eff.GetPlatformDefault() {
-		t.Fatalf("no rows: effective_llm = %+v, want the groq platform default", eff)
+	if eff := effective(); eff.GetProvider() != "gemini" || !eff.GetPlatformDefault() {
+		t.Fatalf("no rows: effective_llm = %+v, want the gemini platform default", eff)
 	}
 
 	// A keyless choice of the platform-provided Anthropic slot.
@@ -301,7 +305,11 @@ func TestProviderService_ChatChoice_Integration(t *testing.T) {
 	})
 	srvImpl := rpc.NewProviderServer(store, cipher, nil)
 	srvImpl.SetEnvLookupForTest(func(k string) string {
-		return map[string]string{"GROQ_API_KEY": "gsk-platform", "ANTHROPIC_API_KEY": "sk-ant-platform"}[k]
+		return map[string]string{
+			"GEMINI_API_KEY":    "gem-platform",
+			"GROQ_API_KEY":      "gsk-platform",
+			"ANTHROPIC_API_KEY": "sk-ant-platform",
+		}[k]
 	})
 	mux := http.NewServeMux()
 	mux.Handle(srvImpl.Handler(connect.WithInterceptors(inject)))
@@ -348,8 +356,8 @@ func TestProviderService_ChatChoice_Integration(t *testing.T) {
 		return out
 	}
 
-	// No rows: the chat runs the deployment default (Groq here), on the platform key.
-	if eff := chat(); eff.GetProvider() != "groq" || eff.GetSource() != managementv1.ChatLlmSource_CHAT_LLM_SOURCE_PLATFORM_DEFAULT {
+	// No rows: the chat runs the deployment default (Gemini here), on the platform key.
+	if eff := chat(); eff.GetProvider() != "gemini" || eff.GetSource() != managementv1.ChatLlmSource_CHAT_LLM_SOURCE_PLATFORM_DEFAULT {
 		t.Fatalf("no rows: effective_chat_llm = %+v", eff)
 	}
 

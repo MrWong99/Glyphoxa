@@ -260,7 +260,7 @@ func TestResolvePlanningVoiceLLM_Ladder(t *testing.T) {
 	sameAsChat("chat choice")
 
 	// A row on a provider that is not a chat provider is no choice: ignored.
-	st.tenant[storage.ComponentPlanningVoiceLLM] = storage.ProviderConfig{Provider: "gemini", Model: "gemini-flash", CredentialsLast4: "env"}
+	st.tenant[storage.ComponentPlanningVoiceLLM] = storage.ProviderConfig{Provider: "openai", Model: "gpt-5", CredentialsLast4: "env"}
 	sameAsChat("unusable planning voice row")
 
 	// The Planning Voice Model choice outranks the chat choice; with no model
@@ -434,8 +434,8 @@ func TestVoiceExchange_UsageReachesTheCallMeterAndTheLedgerOnce(t *testing.T) {
 	if meter.calls != 1 || meter.in != 10 || meter.out != 5 {
 		t.Errorf("call meter saw %d reports, %d/%d tokens; want one report of 10/5", meter.calls, meter.in, meter.out)
 	}
-	if meter.provider != observe.ProviderGroq || meter.model == "" {
-		t.Errorf("call meter usage attributed to %q/%q, want groq and its model", meter.provider, meter.model)
+	if meter.provider != observe.ProviderGemini || meter.model == "" {
+		t.Errorf("call meter usage attributed to %q/%q, want gemini and its model", meter.provider, meter.model)
 	}
 	if len(st.usage) != 1 {
 		t.Fatalf("ledger rows = %+v, want exactly one", st.usage)

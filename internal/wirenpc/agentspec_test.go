@@ -33,6 +33,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/anthropic"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	ttseleven "github.com/MrWong99/Glyphoxa/pkg/voice/tts/elevenlabs"
@@ -775,8 +776,8 @@ func TestLoadSeededNPCs_NoLLMConfigYieldsProviderDefaultModel(t *testing.T) {
 		t.Fatalf("loaded %d specs, want 2 (Character + auto-Butler, #299)", len(specs))
 	}
 	for _, spec := range specs {
-		if spec.model != groq.DefaultModel {
-			t.Errorf("%s spec.model = %q, want %q (no config: the Groq default, named)", spec.name, spec.model, groq.DefaultModel)
+		if spec.model != gemini.DefaultModel {
+			t.Errorf("%s spec.model = %q, want %q (no config: the Gemini default, named)", spec.name, spec.model, gemini.DefaultModel)
 		}
 	}
 }

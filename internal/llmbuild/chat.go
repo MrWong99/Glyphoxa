@@ -73,10 +73,8 @@ type ChatLLM struct {
 }
 
 // ChatProviders are the providers a chat choice may name, in the order the
-// Configuration screen offers them. Gemini is buildable ([New]) and a Tenant
-// whose VOICE runs on it still plans on it through "same as voice", but it is
-// not an explicit chat choice in v1.
-var ChatProviders = []string{groq.ProviderID, anthropic.ProviderID}
+// Configuration screen offers them.
+var ChatProviders = []string{gemini.ProviderID, groq.ProviderID, anthropic.ProviderID}
 
 // IsChatProvider reports whether providerID may be chosen for the Planning chat.
 func IsChatProvider(providerID string) bool {
@@ -100,10 +98,10 @@ func DefaultChatModel(providerID string) string {
 	switch providerID {
 	case anthropic.ProviderID:
 		return anthropic.ChatModel
-	case gemini.ProviderID:
-		return gemini.DefaultModel
-	default: // "" and groq
+	case groq.ProviderID:
 		return groq.DefaultModel
+	default: // "" and gemini
+		return gemini.ChatModel
 	}
 }
 
@@ -119,14 +117,18 @@ func DefaultPlanningVoiceModel(providerID string) string {
 }
 
 // NewChat is [New] for the Planning chat: the same dispatch and the same
-// errors, with Anthropic built under the chat thinking policy
-// ([anthropic.ChatThinking]) instead of the voice one. A Voice Session never
-// calls it, so voice requests are untouched.
+// errors, with Anthropic built under [anthropic.ChatThinking] and Gemini under
+// [gemini.ChatReasoningEffort] instead of the voice policies. A Voice Session
+// never calls it, so voice requests are untouched.
 func NewChat(providerID, apiKey string) (llm.Provider, error) {
-	if providerID == anthropic.ProviderID {
+	switch providerID {
+	case anthropic.ProviderID:
 		return anthropic.New(apiKey, anthropic.WithThinkingFor(anthropic.ChatThinking)), nil
+	case gemini.ProviderID:
+		return gemini.New(apiKey, gemini.WithReasoningEffort(gemini.ChatReasoningEffort)), nil
+	default:
+		return New(providerID, apiKey)
 	}
-	return New(providerID, apiKey)
 }
 
 // SelectChat resolves the Planning chat LLM from the Butler-bound row (nil =

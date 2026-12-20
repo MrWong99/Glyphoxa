@@ -56,39 +56,44 @@ anthropicApiKey: ""
 # Tenant's own choice in Configuration always wins.
 #
 # Both empty (the default) emits no env var and keeps the binary's code default:
-# Groq, openai/gpt-oss-120b. Shared by BOTH pods, so the voice loop and the web
-# tier cannot disagree.
+# Gemini, gemini-3.5-flash-lite. Shared by BOTH pods, so the voice loop and the
+# web tier cannot disagree.
 llm:
-  # GLYPHOXA_LLM_DEFAULT_PROVIDER: "groq", "anthropic" or "gemini". The render
+  # GLYPHOXA_LLM_DEFAULT_PROVIDER: "gemini", "groq" or "anthropic". The render
   # fails on any other value, and when the named provider's key above
-  # (groqApiKey / anthropicApiKey / geminiApiKey) is empty — the binary refuses
+  # (geminiApiKey / groqApiKey / anthropicApiKey) is empty — the binary refuses
   # to boot in both cases, so the chart refuses first.
   defaultProvider: ""
   # GLYPHOXA_LLM_DEFAULT_MODEL: the model id asked of that provider, e.g.
-  # "claude-haiku-4-5". Empty keeps the provider's own voice default
-  # (openai/gpt-oss-120b on Groq, claude-haiku-5-5 on Anthropic). Without a
-  # defaultProvider it applies to Groq. Pick a model internal/spend/prices.go
-  # prices: an unpriced one is metered at a conservative fallback rate.
+  # "gemini-3.5-flash-lite" or "gemini-4-hydrogen". Empty keeps the provider's
+  # own voice default (gemini-3.5-flash-lite on Gemini, openai/gpt-oss-120b on
+  # Groq, claude-haiku-5-5 on Anthropic). Without a defaultProvider it applies
+  # to Gemini. Pick a model internal/spend/prices.go prices: an unpriced one is
+  # metered at a conservative fallback rate.
   defaultModel: ""
 
 # The Butler's web search (ADR-0071). When a Game Master asks the Butler to
 # look something up ("Glyphoxa, look up how grappling works"), it runs ONE web
-# search through Anthropic's server-side web search and reads the answer out.
+# search through Gemini's Grounding with Google Search (or Anthropic's
+# server-side web search) and reads the answer out.
 #
-# It needs no key of its own: it rides anthropicApiKey above for Tenants on the
-# Platform Keys, or a Tenant's own Anthropic LLM key. A Tenant with neither is
-# simply not offered it. Cost on the platform key: about $0.012 per search
-# ($0.01 search fee plus $0.001 to $0.002 of claude-haiku-5-5 tokens), metered
-# into the Tenant's usage like any LLM call and capped at 30 searches per Voice
-# Session, about $0.35.
+# It needs no key of its own: it rides geminiApiKey (or anthropicApiKey) above
+# for Tenants on the Platform Keys, or a Tenant's own Gemini/Anthropic LLM key.
+# A Tenant with neither is simply not offered it. Cost on the platform key:
+# about $0.015 per search on Gemini ($0.014 search fee plus ~$0.001 of
+# gemini-3.5-flash-lite tokens) or about $0.012 per search on Anthropic ($0.01
+# search fee plus $0.001 to $0.002 of claude-haiku-5-5 tokens), metered into the
+# Tenant's usage like any LLM call and capped at 30 searches per Voice Session.
 #
 # Shared by BOTH pods, like `llm` above.
 webSearch:
-  # GLYPHOXA_WEB_SEARCH_BACKEND: "" or "auto" (on wherever an Anthropic key
-  # resolves), "anthropic" (the same backend, named), or "off" (no Butler
-  # searches the web on this deployment, whatever its Tool Grant says). The
-  # render fails on any other value. Empty emits no env var. `off` works quoted
-  # or not: YAML reads an unquoted off as false, and the chart renders "off".
+  # GLYPHOXA_WEB_SEARCH_BACKEND: "" or "auto" (Gemini first, falling back to
+  # Anthropic wherever a key resolves), "gemini" (Gemini Grounding with Google
+  # Search only), "anthropic" (Anthropic server-side web search only), or "off"
+  # (no Butler searches the web on this deployment, whatever its Tool Grant
+  # says). The render fails on any other value. Empty emits no env var. `off`
+  # works quoted or not: YAML reads an unquoted off as false, and the chart
+  # renders "off".
   #
   # The release that introduced this grants web search to every Butler in its
   # migration. Set "off" BEFORE that upgrade to keep the feature dark.

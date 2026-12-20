@@ -81,16 +81,23 @@ var llmPrices = map[llmKey]llmRate{
 	// ESTIMATES.
 	{observe.ProviderAnthropic, "claude-sonnet-5"}: {inputPerMTok: 2.00, outputPerMTok: 10.00},
 	{observe.ProviderAnthropic, "claude-opus-5"}:   {inputPerMTok: 5.00, outputPerMTok: 25.00},
-	// Gemini 2.5 Flash — the Gemini LLM adapter's default model, priced for the
-	// same reason. $0.30 / $2.50 (text input / output including thinking
-	// tokens), the paid-tier figure as recalled — UNVERIFIED against
-	// ai.google.dev at the time of writing (#702). ESTIMATE; re-check before
-	// making Gemini a deployment default.
-	{observe.ProviderGemini, "gemini-2.5-flash"}: {inputPerMTok: 0.30, outputPerMTok: 2.50},
-	// Gemini 2.5 Flash Image — image generation billed as tokens (#311, ADR-0004
-	// amendment). ESTIMATE captured 2026-07-11; 1 image ≈ 1290 output tokens ≈
-	// $0.039. Priced through the LLM sink because Gemini meters a generated image
-	// as output tokens (no image-specific usage kind, ADR-0045).
+	// Gemini 4 & 3.5 text models — Gemini Developer API Paid Tier Standard
+	// pricing (aistudio.google.com/docs/pricing, retrieved 2026-12-20).
+	// Thinking tokens are billed as output tokens. ESTIMATES.
+	{observe.ProviderGemini, "gemini-3.5-flash-lite"}: {inputPerMTok: 0.30, outputPerMTok: 2.50},
+	{observe.ProviderGemini, "gemini-4-hydrogen"}:     {inputPerMTok: 1.50, outputPerMTok: 7.50},
+	{observe.ProviderGemini, "gemini-4-neon"}:         {inputPerMTok: 3.00, outputPerMTok: 15.00},
+	{observe.ProviderGemini, "gemini-4-carbon"}:       {inputPerMTok: 4.00, outputPerMTok: 20.00},
+	{observe.ProviderGemini, "gemini-3.8-flash"}:      {inputPerMTok: 1.50, outputPerMTok: 7.50},
+	// Gemini Nano Banana 2.1 & 2 Lite — image generation billed as tokens
+	// (aistudio.google.com/docs/pricing, retrieved 2026-12-20): image output is
+	// $30 / 1M tokens (~1120 tokens ≈ $0.0336 per 1K image). Priced through the
+	// LLM sink because Gemini meters a generated image as output tokens.
+	{observe.ProviderGemini, "gemini-nano-banana-2.1"}:      {inputPerMTok: 1.50, outputPerMTok: 30.00},
+	{observe.ProviderGemini, "gemini-3.1-flash-lite-image"}: {inputPerMTok: 0.25, outputPerMTok: 30.00},
+	// Legacy Gemini 2.5 models — kept for historical Usage Ledger attribution
+	// and existing custom provider_config rows. ESTIMATES.
+	{observe.ProviderGemini, "gemini-2.5-flash"}:       {inputPerMTok: 0.30, outputPerMTok: 2.50},
 	{observe.ProviderGemini, "gemini-2.5-flash-image"}: {inputPerMTok: 0.30, outputPerMTok: 30.00},
 }
 
@@ -115,6 +122,11 @@ var unitFeePrices = map[llmKey]float64{
 	// The result list is billed separately, as input tokens of the model that
 	// ran the search.
 	{observe.ProviderAnthropic, WebSearchModel}: 0.01,
+	// Gemini Grounding with Google Search — $14 per 1,000 search queries after
+	// the monthly free allowance (aistudio.google.com/docs/pricing, retrieved
+	// 2026-12-20). Priced at the full paid rate so caps and allowances stay
+	// conservative.
+	{observe.ProviderGemini, WebSearchModel}: 0.014,
 }
 
 // ttsPricePer1kChars are the known per-1000-character TTS rates (USD) by

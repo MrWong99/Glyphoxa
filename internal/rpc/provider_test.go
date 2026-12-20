@@ -479,16 +479,32 @@ func TestProviderList_EmptyShowsKeyNeeded(t *testing.T) {
 		t.Fatalf("List: %v", err)
 	}
 	creds := resp.Msg.GetCredentials()
-	if len(creds) != 5 {
-		t.Fatalf("credentials = %d, want 5 (discord, groq, anthropic, elevenlabs, gemini)", len(creds))
+	if len(creds) != 6 {
+		t.Fatalf("credentials = %d, want 6 (discord, llm/gemini, llm/groq, llm/anthropic, tts/elevenlabs, image/gemini)", len(creds))
 	}
-	for _, want := range []string{"discord", "groq", "anthropic", "elevenlabs", "gemini"} {
-		c := credByProvider(creds, want)
+	for _, want := range []struct {
+		component string
+		provider  string
+	}{
+		{"discord", "discord"},
+		{"llm", "gemini"},
+		{"llm", "groq"},
+		{"llm", "anthropic"},
+		{"tts", "elevenlabs"},
+		{"image", "gemini"},
+	} {
+		var c *managementv1.ProviderCredential
+		for _, cand := range creds {
+			if cand.GetComponent() == want.component && cand.GetProvider() == want.provider {
+				c = cand
+				break
+			}
+		}
 		if c == nil {
-			t.Fatalf("missing credential slot %q", want)
+			t.Fatalf("missing credential slot %s/%s", want.component, want.provider)
 		}
 		if c.GetEverSaved() || c.GetShowMasked() || c.GetLast4() != "" {
-			t.Errorf("%s should be key-needed on an empty store: %+v", want, c)
+			t.Errorf("%s/%s should be key-needed on an empty store: %+v", want.component, want.provider, c)
 		}
 	}
 	// The Planning chat is a choice, not a key slot (ADR-0062 amendment

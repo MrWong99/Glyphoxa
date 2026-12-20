@@ -36,11 +36,12 @@ import (
 type Backend string
 
 const (
-	// BackendAuto is the default: web search is on for every Tenant an
-	// Anthropic key resolves for.
+	// BackendAuto is the default: web search is on for every Tenant where a
+	// supported search key resolves (Gemini first, then Anthropic).
 	BackendAuto Backend = "auto"
-	// BackendAnthropic names the one v1 backend explicitly. Same behaviour as
-	// auto today; it stays meaningful once a second backend exists.
+	// BackendGemini selects Gemini's Google Search grounding backend explicitly.
+	BackendGemini Backend = "gemini"
+	// BackendAnthropic selects Anthropic's server-side web search backend explicitly.
 	BackendAnthropic Backend = "anthropic"
 	// BackendOff disables web search for the whole deployment: the Tool is
 	// never offered, whatever the Butler's grant says.
@@ -54,12 +55,14 @@ func ParseBackend(v string) (Backend, error) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "", string(BackendAuto):
 		return BackendAuto, nil
+	case string(BackendGemini):
+		return BackendGemini, nil
 	case string(BackendAnthropic):
 		return BackendAnthropic, nil
 	case string(BackendOff):
 		return BackendOff, nil
 	default:
-		return BackendOff, fmt.Errorf("websearch: unknown backend %q (want auto, anthropic or off); web search stays off", v)
+		return BackendOff, fmt.Errorf("websearch: unknown backend %q (want auto, gemini, anthropic or off); web search stays off", v)
 	}
 }
 
@@ -190,12 +193,19 @@ type Provider interface {
 // the Tenant may not use it.
 type KeyResolver func(ctx context.Context, tenantID uuid.UUID) (string, error)
 
+// BackendEntry pairs one Search Backend with its per-Tenant [KeyResolver].
+// Used by [NewMulti] to build a prioritized fallback chain (e.g. Gemini first,
+// then Anthropic under [BackendAuto]).
+type BackendEntry struct {
+	Provider Provider
+	Keys     KeyResolver
+}
+
 // Service runs the Butler's web searches. It implements [tool.WebSearcher]. One
 // value serves every Voice Session of the process; everything per-session comes
 // from the ctx (the session [session.Identity] and its [recap.Metering]).
 type Service struct {
-	provider Provider
-	keys     KeyResolver
+	backends []BackendEntry
 	log      *slog.Logger
 	budgets  *budgets
 
@@ -214,17 +224,62 @@ func New(p Provider, keys KeyResolver, log *slog.Logger) *Service {
 	if keys == nil {
 		panic("websearch: New: nil key resolver")
 	}
+	return NewMulti(log, BackendEntry{Provider: p, Keys: keys})
+}
+
+// NewMulti builds a Service over one or more prioritized backends. For each
+// Tenant, the first backend whose [KeyResolver] yields a key serves that
+// Tenant's search. A non-sentinel resolver error (store/decrypt fault or
+// cancelled ctx) fails closed immediately without skipping to later backends.
+func NewMulti(log *slog.Logger, backends ...BackendEntry) *Service {
+	if len(backends) == 0 {
+		panic("websearch: NewMulti: at least one backend is required")
+	}
+	copied := make([]BackendEntry, len(backends))
+	for i, b := range backends {
+		if b.Provider == nil {
+			panic("websearch: NewMulti: nil provider")
+		}
+		if b.Keys == nil {
+			panic("websearch: NewMulti: nil key resolver")
+		}
+		copied[i] = b
+	}
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{provider: p, keys: keys, log: log, budgets: newBudgets(time.Now)}
+	return &Service{backends: copied, log: log, budgets: newBudgets(time.Now)}
 }
 
-// Available reports whether a search could run for tenantID: a key resolves.
-// The session hydration asks once per session start and offers the Tool to the
-// Butler only on true, so a Tenant with no backend never sees it declared.
+// resolveBackend walks the configured backends in priority order and returns
+// the first one for which a key resolves for tenantID.
+func (s *Service) resolveBackend(ctx context.Context, tenantID uuid.UUID) (Provider, string, error) {
+	var missErr error
+	for _, b := range s.backends {
+		key, err := b.Keys(ctx, tenantID)
+		if err == nil {
+			return b.Provider, key, nil
+		}
+		if errors.Is(err, ErrNotConfigured) || errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement) {
+			if missErr == nil {
+				missErr = err
+			}
+			continue
+		}
+		return nil, "", err
+	}
+	if missErr == nil {
+		missErr = ErrNotConfigured
+	}
+	return nil, "", missErr
+}
+
+// Available reports whether a search could run for tenantID: a key resolves for
+// at least one configured backend. The session hydration asks once per session
+// start and offers the Tool to the Butler only on true, so a Tenant with no
+// backend never sees it declared.
 func (s *Service) Available(ctx context.Context, tenantID uuid.UUID) bool {
-	_, err := s.keys(ctx, tenantID)
+	_, _, err := s.resolveBackend(ctx, tenantID)
 	if err == nil {
 		return true
 	}
@@ -273,7 +328,7 @@ func (s *Service) SearchWeb(ctx context.Context, query string) (tool.WebSearchRe
 		return notice(NoticeSpendCap)
 	}
 
-	key, err := s.keys(ctx, id.TenantID)
+	provider, key, err := s.resolveBackend(ctx, id.TenantID)
 	switch {
 	case errors.Is(err, ErrNotConfigured), errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement):
 		return notice(NoticeNotSetUp)
@@ -293,10 +348,10 @@ func (s *Service) SearchWeb(ctx context.Context, query string) (tool.WebSearchRe
 	}
 
 	rec := metering.Rec
-	name := s.provider.Name()
+	name := provider.Name()
 	start := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, searchTimeout)
-	resp, err := s.provider.Search(cctx, key, Request{Query: query})
+	resp, err := provider.Search(cctx, key, Request{Query: query})
 	childErr := cctx.Err()
 	cancel()
 	took := time.Since(start)

@@ -283,3 +283,24 @@ fee), ADR-0054 (an in-session paid call outside the LLM turn).
   and the Tenant is logged once.
 - Deploying the release grants the Tool to every Butler. An operator who wants
   it dark sets `webSearch.backend: "off"` before the upgrade.
+
+## Amendment 2026-12-20 — Gemini Grounding with Google Search backend
+
+Added a second `internal/websearch.Provider` implementation (`GeminiProvider`)
+backed by Gemini's Grounding with Google Search over the stateless Interactions
+REST endpoint (`POST /v1/interactions` with `store: false`, model
+`gemini-3.5-flash-lite`, `tools: [{"type": "google_search"}]`,
+`generation_config.thinking_level: "minimal"`).
+
+- `GLYPHOXA_WEB_SEARCH_BACKEND` (Helm `webSearch.backend`) now accepts `auto`,
+  `gemini`, `anthropic`, or `off`.
+- Under `auto` (the default), `websearch.NewMulti` resolves **Gemini first**
+  (riding the Tenant's `(llm, gemini)` BYOK key or the deployment's
+  `GEMINI_API_KEY` behind the platform-key entitlement) and falls back to
+  **Anthropic** when no Gemini key resolves.
+- Metering uses the same `web_search` unit-fee sink: `{gemini, "web_search"}`
+  is priced at `$0.014` per search query (`$14 / 1,000` paid-tier rate,
+  conservative above the 5,000 free monthly queries) plus
+  `gemini-3.5-flash-lite` input/output tokens (~`$0.015` per search).
+- Both Google Gemini and Anthropic remain disclosed as web search recipients
+  in the German and English privacy policies.

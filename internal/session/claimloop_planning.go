@@ -200,16 +200,16 @@ func (l *ClaimLoop) startClaimedPlanning(ctx context.Context, intent storage.Voi
 	if intent.Kind != storage.VoiceIntentKindPlanning || !intent.ThreadID.Valid {
 		l.log.Error("claim loop: the planning claim returned a row that is no Planning Call; refusing it",
 			"intent", intent.ID, "kind", intent.Kind, "tenant", intent.TenantID)
-		l.finish(intent.ID, storage.VoiceIntentFailed, unknownIntentKind(intent.Kind))
 		l.planningMetrics.PlanningCallIntent(planningOutcomeRefused)
+		l.finish(intent.ID, storage.VoiceIntentFailed, unknownIntentKind(intent.Kind))
 		return
 	}
 	// A stop that reached the row before the start: nothing to stop, and
 	// nothing to start.
 	if intent.StopRequested {
 		l.log.Info("claim loop: planning call stopped before it started", "intent", intent.ID, "tenant", intent.TenantID)
-		l.finish(intent.ID, storage.VoiceIntentDone, PlanningEndStopped)
 		l.planningMetrics.PlanningCallIntent(planningOutcomeStopped)
+		l.finish(intent.ID, storage.VoiceIntentDone, PlanningEndStopped)
 		return
 	}
 	// Shutdown landed between the claim and the start. The row is not handed
@@ -255,9 +255,9 @@ func (l *ClaimLoop) startClaimedPlanning(ctx context.Context, intent storage.Voi
 		return
 	}
 
+	l.planningMetrics.PlanningCallIntent(planningOutcomeStarted)
 	l.wg.Add(1)
 	go l.runPlanningCall(ctx, row, call.ID, markSentAt)
-	l.planningMetrics.PlanningCallIntent(planningOutcomeStarted)
 	l.log.Info("claim loop: planning call started",
 		"intent", intent.ID, "planning_call", call.ID, "tenant", intent.TenantID, "campaign", intent.CampaignID,
 		"thread", intent.ThreadID.UUID, "open_to_all", intent.OpenToAll, "instance", l.instanceID)
@@ -266,8 +266,8 @@ func (l *ClaimLoop) startClaimedPlanning(ctx context.Context, intent storage.Voi
 // refusePlanningStart finishes a claimed row whose call was not started.
 func (l *ClaimLoop) refusePlanningStart(intent storage.VoiceSessionIntent, cause error) {
 	l.log.Warn("claim loop: planning call not started", "intent", intent.ID, "tenant", intent.TenantID, "err", cause)
-	l.finish(intent.ID, storage.VoiceIntentFailed, EncodeStartFailure(cause))
 	l.planningMetrics.PlanningCallIntent(planningOutcomeRefused)
+	l.finish(intent.ID, storage.VoiceIntentFailed, EncodeStartFailure(cause))
 }
 
 // abortPlanningStart ends a call whose row could not be reported started and
@@ -285,6 +285,7 @@ func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID
 		l.log.Warn("claim loop: stop planning call after failed mark-started", "intent", intent.ID, "err", err)
 	}
 	stopBeat()
+	l.planningMetrics.PlanningCallIntent(planningOutcomeAborted)
 	if errors.Is(cause, storage.ErrNotFound) {
 		l.log.Info("claim loop: planning call start was stopped or given up before it was reported; stopped the call",
 			"intent", intent.ID, "planning_call", callID, "tenant", intent.TenantID)
@@ -294,7 +295,6 @@ func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID
 			"intent", intent.ID, "planning_call", callID, "tenant", intent.TenantID, "err", cause)
 		l.finish(intent.ID, storage.VoiceIntentFailed, planningEndNotReported)
 	}
-	l.planningMetrics.PlanningCallIntent(planningOutcomeAborted)
 }
 
 // runPlanningCall owns the row of a running call. Every planningMirror it
@@ -365,9 +365,11 @@ func (l *ClaimLoop) runPlanningCall(ctx context.Context, intent storage.VoiceSes
 				l.log.Error("claim loop: lost contact with the claim plane, stopping the call",
 					"intent", intent.ID, "planning_call", callID, "tenant", tenant, "silent_for", silent, "err", err)
 				l.stopPlanningCall(intent, callID)
+				// Record the outcome before settling the row so any observer
+				// polling the database transition sees the counter updated.
+				l.planningMetrics.PlanningCallIntent(planningOutcomeFenced)
 				// Best effort: if this cannot land either, a reaper marks the row dead.
 				l.finish(intent.ID, storage.VoiceIntentFailed, PlanningEndPlaneLost)
-				l.planningMetrics.PlanningCallIntent(planningOutcomeFenced)
 				return
 			}
 			if failedBeats%10 == 0 {
@@ -438,6 +440,6 @@ func (l *ClaimLoop) endPlanningCall(intent storage.VoiceSessionIntent, callID uu
 		l.log.Info("claim loop: planning call ended by itself",
 			"intent", intent.ID, "planning_call", callID, "tenant", intent.TenantID, "reason", reason)
 	}
-	l.finish(intent.ID, status, reason)
 	l.planningMetrics.PlanningCallIntent(outcome)
+	l.finish(intent.ID, status, reason)
 }

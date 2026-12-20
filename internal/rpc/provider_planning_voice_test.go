@@ -113,9 +113,12 @@ func TestProviderList_PlanningVoiceProviderOptions(t *testing.T) {
 	client := llmServer(t, store, llmbuild.DeploymentDefault{}, map[string]string{"GROQ_API_KEY": "platform-groq"}, &fakeKeyGate{allowed: true})
 
 	eff := effectivePlanningVoice(t, client)
-	groq, anthropic := chatOption(eff, "groq"), chatOption(eff, "anthropic")
-	if groq == nil || anthropic == nil || len(eff.GetProviders()) != 2 {
-		t.Fatalf("providers = %+v, want groq and anthropic", eff.GetProviders())
+	geminiOpt, groq, anthropic := chatOption(eff, "gemini"), chatOption(eff, "groq"), chatOption(eff, "anthropic")
+	if geminiOpt == nil || groq == nil || anthropic == nil || len(eff.GetProviders()) != 3 {
+		t.Fatalf("providers = %+v, want gemini, groq and anthropic", eff.GetProviders())
+	}
+	if geminiOpt.GetAvailable() || geminiOpt.GetKeySource() != keyNone || geminiOpt.GetDefaultModel() != llmbuild.DefaultPlanningVoiceModel("gemini") {
+		t.Errorf("gemini option = %+v, want unavailable (no key anywhere) with the planning-voice default", geminiOpt)
 	}
 	if !groq.GetAvailable() || groq.GetKeySource() != keyPlatform || groq.GetDefaultModel() != llmbuild.DefaultPlanningVoiceModel("groq") {
 		t.Errorf("groq option = %+v, want available on the PLATFORM key with the planning-voice default", groq)

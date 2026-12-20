@@ -53,7 +53,7 @@ func (s *ProviderServer) saveChatModel(
 ) (*connect.Response[managementv1.SaveProviderConfigResponse], error) {
 	if !llmbuild.IsChatProvider(provider) {
 		return nil, connect.NewError(connect.CodeInvalidArgument,
-			fmt.Errorf("the planning chat cannot run on provider %q (choose groq or anthropic)", provider))
+			fmt.Errorf("the planning chat cannot run on provider %q (choose gemini, groq or anthropic)", provider))
 	}
 
 	choice := storage.ChatLLMChoice{TenantID: tenantID, Provider: provider, Model: model}
@@ -176,8 +176,8 @@ func (s *ProviderServer) DeleteProviderConfig(
 		}
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument,
-			fmt.Errorf("slot %q cannot be deleted (only %q, %q, %q, %q or %q can)", req.Msg.GetSlot(),
-				chatSlot, planningVoiceSlot, "groq", "anthropic", voiceLLMSlot))
+			fmt.Errorf("slot %q cannot be deleted (only %q, %q, %q, %q, %q or %q can)", req.Msg.GetSlot(),
+				chatSlot, planningVoiceSlot, "gemini", "groq", "anthropic", voiceLLMSlot))
 	}
 	return connect.NewResponse(&managementv1.DeleteProviderConfigResponse{}), nil
 }

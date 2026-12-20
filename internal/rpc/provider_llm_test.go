@@ -11,6 +11,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
+	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
 // haikuDefault is a deployment whose default LLM is Claude Haiku 4.5 (#702).
@@ -67,18 +68,19 @@ func save(t *testing.T, client managementv1connect.ProviderServiceClient, req *m
 	return resp.Msg.GetCredential()
 }
 
-// A Tenant with no LLM row runs the platform default; unset envs mean Groq.
+// A Tenant with no LLM row runs the platform default; unset envs mean Gemini.
 func TestProviderList_EffectiveLLM_CodeDefault(t *testing.T) {
 	t.Parallel()
 	eff, slots := listLLM(t, llmServer(t, newFakeProviderStore(), llmbuild.DeploymentDefault{}, nil, nil))
-	if eff.GetProvider() != "groq" || eff.GetModel() != "openai/gpt-oss-120b" || !eff.GetPlatformDefault() {
-		t.Errorf("effective_llm = %+v, want groq / openai/gpt-oss-120b / platform default", eff)
+	if eff.GetProvider() != "gemini" || eff.GetModel() != "gemini-3.5-flash-lite" || !eff.GetPlatformDefault() {
+		t.Errorf("effective_llm = %+v, want gemini / gemini-3.5-flash-lite / platform default", eff)
 	}
-	if slots["groq"] == nil || slots["anthropic"] == nil {
-		t.Fatalf("LLM slots = %v, want groq and anthropic", slots)
+	if slots["gemini"] == nil || slots["groq"] == nil || slots["anthropic"] == nil {
+		t.Fatalf("LLM slots = %v, want gemini, groq and anthropic", slots)
 	}
-	if !slots["groq"].GetInEffect() || slots["anthropic"].GetInEffect() {
-		t.Errorf("in_effect: groq=%v anthropic=%v, want groq only", slots["groq"].GetInEffect(), slots["anthropic"].GetInEffect())
+	if !slots["gemini"].GetInEffect() || slots["groq"].GetInEffect() || slots["anthropic"].GetInEffect() {
+		t.Errorf("in_effect: gemini=%v groq=%v anthropic=%v, want gemini only",
+			slots["gemini"].GetInEffect(), slots["groq"].GetInEffect(), slots["anthropic"].GetInEffect())
 	}
 }
 
@@ -366,5 +368,100 @@ func TestProviderSave_OwnKeyKeepsFreeTextModel(t *testing.T) {
 	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Model: "some-future-model"})
 	if got := store.configs["llm|anthropic"].Model; got != "some-future-model" {
 		t.Errorf("stored model = %q, want the free-text one", got)
+	}
+}
+
+// Gemini backs two distinct BYOK slots: voice LLM (slot="voice_llm") and Image
+// (slot=""). Saving, activating, and deleting the voice-LLM slot must never
+// overwrite or remove the Image slot's key, and vice versa.
+func TestProviderGemini_VoiceLLMSlotIsolatedFromImageSlot(t *testing.T) {
+	t.Parallel()
+	store := newFakeProviderStore()
+	env := map[string]string{"GEMINI_API_KEY": "platform-gemini", "GROQ_API_KEY": "platform-groq"}
+	client := llmServer(t, store, llmbuild.DeploymentDefault{}, env, &fakeKeyGate{allowed: true})
+
+	// 1. Saving provider="gemini" with empty slot writes ONLY the Image slot.
+	imgCred := save(t, client, &managementv1.SaveProviderConfigRequest{
+		Provider: "gemini",
+		Secret:   "test-gemini-image-key-1111",
+	})
+	if imgCred.GetComponent() != "image" || imgCred.GetProvider() != "gemini" || imgCred.GetLast4() != "1111" {
+		t.Fatalf("image save cred = %+v, want component=image provider=gemini last4=1111", imgCred)
+	}
+	if _, ok := store.configs["llm|gemini"]; ok {
+		t.Fatal("empty-slot gemini save wrote an llm|gemini row")
+	}
+	imgCiphertext := append([]byte(nil), store.configs["image|gemini"].CredentialsCiphertext...)
+
+	// 2. Saving slot="voice_llm", provider="gemini" writes ONLY llm|gemini.
+	llmCred := save(t, client, &managementv1.SaveProviderConfigRequest{
+		Slot:     "voice_llm",
+		Provider: "gemini",
+		Secret:   "test-gemini-voice-key-2222",
+		Model:    "gemini-4-hydrogen",
+	})
+	if llmCred.GetComponent() != "llm" || llmCred.GetProvider() != "gemini" || llmCred.GetLast4() != "2222" {
+		t.Fatalf("voice_llm save cred = %+v, want component=llm provider=gemini last4=2222", llmCred)
+	}
+	if got := store.configs["image|gemini"]; got.CredentialsLast4 != "1111" || string(got.CredentialsCiphertext) != string(imgCiphertext) {
+		t.Fatalf("voice_llm save clobbered image|gemini: %+v", got)
+	}
+
+	// 3. Switch to Groq, then re-activate Gemini via slot="voice_llm".
+	save(t, client, &managementv1.SaveProviderConfigRequest{
+		Slot:     "voice_llm",
+		Provider: "groq",
+		Secret:   "test-groq-voice-key-3333",
+	})
+	eff, _ := listLLM(t, client)
+	if eff.GetProvider() != "groq" {
+		t.Fatalf("effective_llm after groq save = %+v, want groq", eff)
+	}
+	save(t, client, &managementv1.SaveProviderConfigRequest{
+		Slot:     "voice_llm",
+		Provider: "gemini",
+		Activate: true,
+	})
+	eff, slots := listLLM(t, client)
+	if eff.GetProvider() != "gemini" || eff.GetModel() != "gemini-4-hydrogen" || !slots["gemini"].GetInEffect() {
+		t.Fatalf("effective_llm after gemini activate = %+v (in_effect=%v), want gemini/gemini-4-hydrogen", eff, slots["gemini"].GetInEffect())
+	}
+	if got := store.configs["image|gemini"]; got.CredentialsLast4 != "1111" || string(got.CredentialsCiphertext) != string(imgCiphertext) {
+		t.Fatalf("voice_llm activate clobbered image|gemini: %+v", got)
+	}
+
+	// 4. Deleting slot="gemini" removes llm|gemini ONLY; image|gemini stays intact.
+	if _, err := client.DeleteProviderConfig(context.Background(), connect.NewRequest(&managementv1.DeleteProviderConfigRequest{Slot: "gemini"})); err != nil {
+		t.Fatalf("DeleteProviderConfig(gemini): %v", err)
+	}
+	if _, ok := store.configs["llm|gemini"]; ok {
+		t.Fatal("llm|gemini survived DeleteProviderConfig(gemini)")
+	}
+	if got, ok := store.configs["image|gemini"]; !ok || got.CredentialsLast4 != "1111" || string(got.CredentialsCiphertext) != string(imgCiphertext) {
+		t.Fatalf("DeleteProviderConfig(gemini) touched image|gemini: ok=%v row=%+v", ok, got)
+	}
+
+	// 5. Keyless platform activation of Gemini voice_llm does not touch image|gemini,
+	//    and deleting slot="voice_llm" clears all LLM rows while keeping image|gemini.
+	save(t, client, &managementv1.SaveProviderConfigRequest{
+		Slot:     "voice_llm",
+		Provider: "gemini",
+		Model:    "gemini-4-neon",
+		Activate: true,
+	})
+	eff, _ = listLLM(t, client)
+	if eff.GetProvider() != "gemini" || eff.GetModel() != "gemini-4-neon" || eff.GetPlatformDefault() {
+		t.Fatalf("effective_llm after keyless gemini activate = %+v, want explicit gemini/gemini-4-neon", eff)
+	}
+	if _, err := client.DeleteProviderConfig(context.Background(), connect.NewRequest(&managementv1.DeleteProviderConfigRequest{Slot: "voice_llm"})); err != nil {
+		t.Fatalf("DeleteProviderConfig(voice_llm): %v", err)
+	}
+	for k, c := range store.configs {
+		if c.Component == storage.ComponentLLM {
+			t.Errorf("LLM row %s survived DeleteProviderConfig(voice_llm)", k)
+		}
+	}
+	if got, ok := store.configs["image|gemini"]; !ok || got.CredentialsLast4 != "1111" || string(got.CredentialsCiphertext) != string(imgCiphertext) {
+		t.Fatalf("DeleteProviderConfig(voice_llm) touched image|gemini: ok=%v row=%+v", ok, got)
 	}
 }

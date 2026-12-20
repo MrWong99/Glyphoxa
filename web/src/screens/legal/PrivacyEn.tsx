@@ -269,12 +269,13 @@ export function PrivacyEn() {
           <li>
             <strong>The Butler's web search</strong> — if the GM explicitly asks the Butler
             during a voice session to look something up on the internet, the search query (a few
-            keywords, which may be derived from what was said) is sent to{" "}
-            <strong>Anthropic</strong> (USA), which runs the search through its own search
-            providers and returns a short answer. This also applies if a different language
-            model is configured for the campaign. Without such a request there is no web search,
-            and only the search query is sent, not the transcript of the session. The GM can
-            switch this feature off for each campaign.
+            keywords, which may be derived from what was said) is sent, depending on the
+            deployment configuration, to <strong>Google Gemini</strong> (USA, Grounding with
+            Google Search) or <strong>Anthropic</strong> (USA), which runs the search through
+            its search service and returns a short answer. This also applies if a different
+            language model is configured for the campaign. Without such a request there is no
+            web search, and only the search query is sent, not the transcript of the session.
+            The GM can switch this feature off for each campaign.
           </li>
           {operator.edgeProvider && (
             <li>

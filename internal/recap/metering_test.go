@@ -15,6 +15,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
 )
 
@@ -41,8 +42,8 @@ func TestMeteringReportedUsage(t *testing.T) {
 	if got.in != 321 || got.out != 99 {
 		t.Errorf("tokens = (%d,%d), want (321,99) from reported usage", got.in, got.out)
 	}
-	if got.provider != observe.ProviderGroq {
-		t.Errorf("provider label = %q, want groq (default)", got.provider)
+	if got.provider != observe.ProviderGemini {
+		t.Errorf("provider label = %q, want gemini (default)", got.provider)
 	}
 }
 
@@ -96,10 +97,10 @@ func TestMeteringReportedUsageOnError(t *testing.T) {
 	}
 }
 
-// TestMeteringDefaultPathPricesGroqModel: the default path (no provider config)
-// requests AND prices groq.DefaultModel by name — one id for both, so the spend
-// meter never misses (groq, "") (#272 review, #702 review).
-func TestMeteringDefaultPathPricesGroqModel(t *testing.T) {
+// TestMeteringDefaultPathPricesGeminiModel: the default path (no provider config)
+// requests AND prices gemini.DefaultModel by name — one id for both, so the spend
+// meter never misses (gemini, "") (#272 review, #702 review).
+func TestMeteringDefaultPathPricesGeminiModel(t *testing.T) {
 	st := newFakeStore()
 	tenantID := uuid.New()
 	butler := storage.Agent{Role: storage.AgentRoleButler, Persona: "Butler."}
@@ -114,11 +115,11 @@ func TestMeteringDefaultPathPricesGroqModel(t *testing.T) {
 	if _, err := eng.Recap(context.Background(), []uuid.UUID{sid}); err != nil {
 		t.Fatalf("Recap: %v", err)
 	}
-	if reqModel != groq.DefaultModel {
-		t.Errorf("request model = %q, want %q (the model that is priced)", reqModel, groq.DefaultModel)
+	if reqModel != gemini.DefaultModel {
+		t.Errorf("request model = %q, want %q (the model that is priced)", reqModel, gemini.DefaultModel)
 	}
-	if len(rec.calls) != 1 || rec.calls[0].model != groq.DefaultModel {
-		t.Errorf("priced model = %q, want groq.DefaultModel %q", rec.calls[0].model, groq.DefaultModel)
+	if len(rec.calls) != 1 || rec.calls[0].model != gemini.DefaultModel {
+		t.Errorf("priced model = %q, want gemini.DefaultModel %q", rec.calls[0].model, gemini.DefaultModel)
 	}
 }
 

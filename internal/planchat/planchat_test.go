@@ -502,8 +502,8 @@ func TestResolveChatLLM_Ladder(t *testing.T) {
 	if err != nil || sel.Source != llmbuild.ChatSourceDefault || sel.KeyConfig != nil || sel.KeyComponent != storage.ComponentChatLLM {
 		t.Fatalf("empty ladder = (%+v, %v)", sel, err)
 	}
-	if sel.Provider != "groq" || sel.Model == "" {
-		t.Fatalf("empty ladder resolved %s/%q, want groq and its default model", sel.Provider, sel.Model)
+	if sel.Provider != "gemini" || sel.Model == "" {
+		t.Fatalf("empty ladder resolved %s/%q, want gemini and its default model", sel.Provider, sel.Model)
 	}
 
 	// Rung 2: the tenant 'llm' config — same as voice.

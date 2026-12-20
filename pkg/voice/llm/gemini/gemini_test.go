@@ -53,12 +53,10 @@ func captureServer(t *testing.T, capture *atomic.Value) *httptest.Server {
 	}))
 }
 
-// TestComplete_GeminiPreset_OmitsStreamOptions pins the #127 preset gate's
-// negative half (ADR-0045): the Gemini compat endpoint is not verified to honour
-// stream_options, so the preset must NOT send include_usage — a gateway that
-// rejects the field would 400 every turn. Token metering for Gemini falls back to
-// the ceil(chars/4) estimate instead.
-func TestComplete_GeminiPreset_OmitsStreamOptions(t *testing.T) {
+// TestComplete_GeminiPreset_IncludesStreamOptions pins that the Gemini preset
+// asks for stream_options.include_usage so token metering gets exact usage
+// counts from Gemini's OpenAI-compatible endpoint.
+func TestComplete_GeminiPreset_IncludesStreamOptions(t *testing.T) {
 	var capture atomic.Value
 	srv := captureServer(t, &capture)
 	defer srv.Close()
@@ -73,8 +71,8 @@ func TestComplete_GeminiPreset_OmitsStreamOptions(t *testing.T) {
 	drain(ch)
 
 	raw, _ := capture.Load().([]byte)
-	if strings.Contains(string(raw), "stream_options") {
-		t.Errorf("Gemini preset must omit stream_options (unverified endpoint); got %s", raw)
+	if !strings.Contains(string(raw), `"include_usage":true`) {
+		t.Errorf("Gemini preset must request stream_options.include_usage; got %s", raw)
 	}
 }
 
@@ -128,8 +126,11 @@ func TestComplete_GeminiDefaults(t *testing.T) {
 	if got, _ := seenAuth.Load().(string); got != "Bearer expected-key" {
 		t.Errorf("Authorization = %q, want %q", got, "Bearer expected-key")
 	}
-	if gemini.DefaultModel != "gemini-2.5-flash" {
-		t.Errorf("DefaultModel = %q, want gemini-2.5-flash", gemini.DefaultModel)
+	if gemini.DefaultModel != "gemini-3.5-flash-lite" {
+		t.Errorf("DefaultModel = %q, want gemini-3.5-flash-lite", gemini.DefaultModel)
+	}
+	if gemini.ChatModel != "gemini-4-hydrogen" {
+		t.Errorf("ChatModel = %q, want gemini-4-hydrogen", gemini.ChatModel)
 	}
 	raw, _ := capture.Load().([]byte)
 	var body struct {
@@ -238,6 +239,50 @@ func TestComplete_WithThinkingBudget(t *testing.T) {
 		}
 		if got := body.ExtraBody.Google.ThinkingConfig.ThinkingBudget; got != budget {
 			t.Errorf("thinking_budget = %d, want %d", got, budget)
+		}
+	}
+}
+
+func TestNormalizeAndFilterModelIDs(t *testing.T) {
+	if got := gemini.NormalizeModelID("models/gemini-4-hydrogen"); got != "gemini-4-hydrogen" {
+		t.Errorf("NormalizeModelID = %q, want gemini-4-hydrogen", got)
+	}
+	if got := gemini.NormalizeModelID("gemini-3.5-flash-lite"); got != "gemini-3.5-flash-lite" {
+		t.Errorf("NormalizeModelID = %q, want gemini-3.5-flash-lite", got)
+	}
+
+	for _, id := range []string{
+		"models/gemini-3.5-flash-lite",
+		"gemini-4-hydrogen",
+		"gemini-4-neon",
+		"gemini-4-carbon",
+		"gemini-3.8-flash",
+		"gemma-4-31b-it",
+	} {
+		if !gemini.IsTextLLMModel(id) {
+			t.Errorf("IsTextLLMModel(%q) = false, want true", id)
+		}
+	}
+	for _, id := range []string{
+		"",
+		"models/gemini-nano-banana-2.1",
+		"gemini-2.5-flash-image",
+		"gemini-3.1-flash-lite-image",
+		"gemini-3.8-flash-tts",
+		"gemini-3.8-flash-lite-tts",
+		"gemini-transcribe-1",
+		"gemini-transcribe-live-1",
+		"gemini-4-live",
+		"gemini-embedding-001",
+		"gemini-embedding-2",
+		"gemini-decision-2",
+		"lyria-4",
+		"imagen-4.0",
+		"veo-3",
+		"aqa",
+	} {
+		if gemini.IsTextLLMModel(id) {
+			t.Errorf("IsTextLLMModel(%q) = true, want false", id)
 		}
 	}
 }

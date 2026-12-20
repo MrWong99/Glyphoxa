@@ -64,6 +64,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agenttool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/anthropic"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 )
 
 const (
@@ -521,8 +522,10 @@ func danglingTurn(history []storage.PlanningMessage, text string) (storage.Plann
 var errEmptyAnswer = errors.New("the model returned an empty reply")
 
 // chatMaxTokensFor is the reply cap of one completion on providerID.
+// Anthropic and Gemini thinking models count thinking tokens against the
+// completion cap, so both receive the larger ceiling.
 func chatMaxTokensFor(providerID string) int {
-	if providerID == anthropic.ProviderID {
+	if providerID == anthropic.ProviderID || providerID == gemini.ProviderID {
 		return chatMaxTokensAnthropic
 	}
 	return chatMaxTokens

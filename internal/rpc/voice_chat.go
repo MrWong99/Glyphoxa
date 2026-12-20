@@ -9,6 +9,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/anthropic"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 )
 
 // This file is the Planning chat half of the model catalog (ListModels with
@@ -22,6 +23,7 @@ import (
 // key; it has no price row, so the priced-only cut removes it on the Platform
 // Key. Groq has no curated order beyond its default.
 var chatRecommendedModels = map[string][]string{
+	gemini.ProviderID:    {gemini.ChatModel, "gemini-4-neon", "gemini-4-carbon", gemini.DefaultModel},
 	anthropic.ProviderID: {anthropic.ChatModel, "claude-opus-5-5", anthropic.HaikuVoiceModel, "claude-fable-5-2"},
 }
 
@@ -30,6 +32,10 @@ var chatRecommendedModels = map[string][]string{
 // source, and every id in it must be priced (TestOfferedDefaultModelsArePriced):
 // it is shown to Tenants on the Platform Key too.
 var anthropicChatFallbackModels = []string{anthropic.ChatModel, anthropic.HaikuVoiceModel, "claude-haiku-4-5"}
+
+// geminiChatFallbackModels is the Gemini counterpart when the live catalog
+// cannot be fetched. Every id is priced (TestOfferedDefaultModelsArePriced).
+var geminiChatFallbackModels = []string{gemini.ChatModel, "gemini-4-neon", "gemini-4-carbon", gemini.DefaultModel}
 
 // chatCatalog shapes a raw provider catalog for the chat model select: the
 // provider's chat default first (even if the live list omits it), then the
@@ -48,10 +54,13 @@ func chatCatalog(provider string, models []string) []string {
 }
 
 // chatFallbackCatalog is the chat catalog when the live list is unavailable:
-// the provider's chat default, plus the priced Claude ids for Anthropic.
+// the provider's chat default, plus the priced fallback ids for Gemini and Anthropic.
 func chatFallbackCatalog(provider string) []string {
 	var models []string
-	if provider == anthropic.ProviderID {
+	switch provider {
+	case gemini.ProviderID:
+		models = geminiChatFallbackModels
+	case anthropic.ProviderID:
 		models = anthropicChatFallbackModels
 	}
 	return pinFirst(llmbuild.DefaultChatModel(provider), models)
