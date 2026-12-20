@@ -21,7 +21,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/disgoorg/snowflake/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -1558,28 +1557,17 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	var memberLister func(context.Context) ([]presence.Member, error)
 	if clients != nil {
 		clients := clients
-		memberLister = func(ctx context.Context) ([]presence.Member, error) {
-			tenantID, ok := auth.TenantID(ctx)
-			if !ok {
-				return nil, fmt.Errorf("resolve voice channel: no tenant in context")
-			}
-			// The LIVE session's actual channel first (a per-start pick may differ
-			// from the stored Default Voice Channel); the stored default is the
-			// idle fallback.
-			rawChannel, live := sessionCtl.ActiveVoiceChannelID(tenantID)
-			if !live {
+		memberLister = newVoiceMemberLister(
+			sessionCtl.ActiveVoiceChannelID,
+			func(ctx context.Context, tenantID uuid.UUID) (string, error) {
 				dep, err := store.GetDeploymentConfig(ctx, tenantID)
 				if err != nil {
-					return nil, fmt.Errorf("resolve voice channel: %w", err)
+					return "", err
 				}
-				rawChannel = dep.VoiceChannelID
-			}
-			channelID, err := snowflake.Parse(rawChannel)
-			if err != nil {
-				return nil, fmt.Errorf("parse voice channel id %q: %w", rawChannel, err)
-			}
-			return clients.VoiceChannelMembers(ctx, tenantID, channelID)
-		}
+				return dep.VoiceChannelID, nil
+			},
+			clients.VoiceChannelMembers,
+		)
 	}
 	mounts := managementMounts(ctx, store, blobStore, cipher, metrics, log, sessionCtl, relay, speakerResolver, recapEngine, assistEngine, presenceRefresh, integrationStatus, memberLister, embedProvider, embedModel, admission, admins, signupPlanSlug, signups, keyEnt, offSession, cfg.LLMDefault)
 	root := spa.Handler()
