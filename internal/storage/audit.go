@@ -20,6 +20,13 @@ const (
 // AuditOutcomeOK is the outcome of an event that succeeded.
 const AuditOutcomeOK = "ok"
 
+// AuditOutcomePanic and AuditOutcomeAborted are recorded when a handler panics
+// or aborts with http.ErrAbortHandler before returning normally (ADR-0068, #750).
+const (
+	AuditOutcomePanic   = "panic"
+	AuditOutcomeAborted = "aborted"
+)
+
 // AuditEvent is one row of the Audit Trail (ADR-0068): who did what, when,
 // from where, and how it ended. Every id is a copy, not a reference — the
 // table has no foreign keys so an event outlives what it names.

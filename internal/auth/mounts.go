@@ -191,9 +191,19 @@ func (p *Policy) guard(row GuardedMount) http.Handler {
 		}
 		sw := &statusWriter{ResponseWriter: w}
 		start := time.Now()
+		defer func() {
+			outcome := httpOutcome(sw.status)
+			rec := recover()
+			if rec != nil {
+				outcome = panicOutcome(rec)
+			}
+			p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, outcome, v, scope,
+				r.Header, r.RemoteAddr, mountTargets(row.Pattern, r), time.Since(start))
+			if rec != nil {
+				panic(rec)
+			}
+		}()
 		row.Handler.ServeHTTP(sw, r.WithContext(ctx))
-		p.audit.recordDone(r.Context(), storage.AuditSourceHTTP, row.Pattern, httpOutcome(sw.status), v, scope,
-			r.Header, r.RemoteAddr, mountTargets(row.Pattern, r), time.Since(start))
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -81,7 +82,7 @@ func (i policyInterceptor) evaluate(ctx context.Context, procedure string, heade
 // WrapUnary implements [connect.Interceptor] for unary calls — the behavior
 // every management RPC has always had.
 func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+	return func(ctx context.Context, req connect.AnyRequest) (resp connect.AnyResponse, err error) {
 		spec := req.Spec()
 		v := i.evaluate(ctx, spec.Procedure, req.Header(), spec.IdempotencyLevel)
 		audited := i.p.audit != nil && auditedProcedure(spec.IdempotencyLevel)
@@ -124,9 +125,19 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 			return call(v.Context(ctx), req)
 		}
 		start := time.Now()
-		resp, err := call(v.Context(ctx), req)
-		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v, scope,
-			req.Header(), req.Peer().Addr, audit.Targets(req.Any()), time.Since(start))
+		defer func() {
+			outcome := connectOutcome(err)
+			rec := recover()
+			if rec != nil {
+				outcome = panicOutcome(rec)
+			}
+			i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, outcome, v, scope,
+				req.Header(), req.Peer().Addr, audit.Targets(req.Any()), time.Since(start))
+			if rec != nil {
+				panic(rec)
+			}
+		}()
+		resp, err = call(v.Context(ctx), req)
 		return resp, err
 	}
 }
@@ -138,11 +149,40 @@ func (i policyInterceptor) WrapStreamingClient(next connect.StreamingClientFunc)
 	return next
 }
 
+// targetCapturingConn wraps a connect.StreamingHandlerConn to capture
+// identifier targets via audit.Targets from the first successfully received
+// request message (#750). No payload fields are retained.
+type targetCapturingConn struct {
+	connect.StreamingHandlerConn
+	mu       sync.Mutex
+	captured bool
+	targets  map[string]string
+}
+
+func (c *targetCapturingConn) Receive(msg any) error {
+	err := c.StreamingHandlerConn.Receive(msg)
+	if err == nil {
+		c.mu.Lock()
+		if !c.captured {
+			c.captured = true
+			c.targets = audit.Targets(msg)
+		}
+		c.mu.Unlock()
+	}
+	return err
+}
+
+func (c *targetCapturingConn) capturedTargets() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.targets
+}
+
 // WrapStreamingHandler implements [connect.Interceptor]: the same policy
 // evaluation as WrapUnary, on the stream's request headers, before the handler
 // sees the stream.
 func (i policyInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
-	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) (err error) {
 		spec := conn.Spec()
 		v := i.evaluate(ctx, spec.Procedure, conn.RequestHeader(), spec.IdempotencyLevel)
 		audited := i.p.audit != nil && auditedProcedure(spec.IdempotencyLevel)
@@ -165,12 +205,21 @@ func (i policyInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFun
 		if !audited {
 			return call(v.Context(ctx), conn)
 		}
-		// A stream's request messages are read by the handler, so its targets
-		// are not known here; the procedure, actor and outcome are.
+		wrapped := &targetCapturingConn{StreamingHandlerConn: conn}
 		start := time.Now()
-		err := call(v.Context(ctx), conn)
-		i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, connectOutcome(err), v, nil,
-			conn.RequestHeader(), conn.Peer().Addr, nil, time.Since(start))
+		defer func() {
+			outcome := connectOutcome(err)
+			rec := recover()
+			if rec != nil {
+				outcome = panicOutcome(rec)
+			}
+			i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, outcome, v, nil,
+				conn.RequestHeader(), conn.Peer().Addr, wrapped.capturedTargets(), time.Since(start))
+			if rec != nil {
+				panic(rec)
+			}
+		}()
+		err = call(v.Context(ctx), wrapped)
 		return err
 	}
 }

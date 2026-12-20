@@ -96,3 +96,5 @@ trail and its retention under Art. 6(1)(f) GDPR.
 *Amended by ADR-0069 (2026-12-02, #685; decided here, lands with slice S2): "every authenticated refusal" is recorded only up to a per-actor budget (1 per minute, burst 10); rate-limit refusals are never recorded. A per-actor (and per-guest-set) daily mutation bucket of 5000 bounds the rows one actor can add per day.*
 
 *Amended by ADR-0075 (2026-12-20, #692): for `web`/`http` rows, `campaign_id` records the resolved Campaign Scope. A request that named an explicit Campaign Scope and failed to resolve it records `NULL` (never falling back to the actor's durable Active Campaign via `COALESCE`), while keeping the attempted id in `targets`.*
+
+*Amended 2026-12-20 (#750): panicking handlers record outcome `panic` (or `aborted` for `http.ErrAbortHandler`) via `defer` before re-raising unchanged; streaming procedures capture id-only targets from the first received request message.*
