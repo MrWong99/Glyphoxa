@@ -199,11 +199,11 @@ func (b *syncBuffer) String() string {
 }
 
 // TestCeiling_RecordRefusal_OncePerMonthAndRollover (#780):
-// - logs ONE ERROR line per UTC month per process, naming month sum and ceiling,
-//   never a Tenant name;
-// - increments the counter on every refusal;
-// - logs again when the UTC month rolls over;
-// - AllowanceState itself never logs or increments the refusal counter.
+//   - logs ONE ERROR line per UTC month per process, naming month sum and ceiling,
+//     never a Tenant name;
+//   - increments the counter on every refusal;
+//   - logs again when the UTC month rolls over;
+//   - AllowanceState itself never logs or increments the refusal counter.
 func TestCeiling_RecordRefusal_OncePerMonthAndRollover(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer
