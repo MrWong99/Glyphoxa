@@ -76,6 +76,14 @@ spec:
         # writes clips nobody can open once that key is dropped (ADR-0073). Only
         # these keys, so a web-only Secret change never ends a Voice Session.
         checksum/blob-keys: {{ printf "%s|%s" .Values.blobKey .Values.blobKeyPrevious | sha256sum }}
+        {{- if .Values.web.enabled }}
+        # Restart when the Admission Mode flips so the worker rebuilds its
+        # allowance gate, Platform Spend Ceiling, entitlement check and Plan
+        # Limit quota for the new posture (#779). Only this key, like
+        # checksum/blob-keys, so an unrelated web-only Secret change never ends
+        # a Voice Session.
+        checksum/admission-mode: {{ include "glyphoxa.web.admissionMode" .Values.web.admissionMode | sha256sum }}
+        {{- end }}
         # Advertise the metrics-only listener for annotation-based Prometheus
         # scrape discovery (ADR-0032). No operator CRD (ServiceMonitor) required.
         prometheus.io/scrape: "true"
@@ -194,6 +202,16 @@ spec:
             # JSON logs for cluster log aggregation (ADR-0032).
             - name: GLYPHOXA_LOG_FORMAT
               value: json
+            {{- if .Values.web.enabled }}
+            # Admission Mode (ADR-0055, #779): passed from the app Secret so a
+            # worker that rolls ahead of the web pod reads the new posture
+            # immediately instead of booting from the previous DB-persisted row.
+            - name: GLYPHOXA_ADMISSION_MODE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "glyphoxa.secretName" . }}
+                  key: admission-mode
+            {{- end }}
             {{- include "glyphoxa.planningCallPlaneEnv" . | nindent 12 }}
             {{- include "glyphoxa.idleCloseEnv" . | nindent 12 }}
             {{- include "glyphoxa.platformSpendCeilingEnv" . | nindent 12 }}

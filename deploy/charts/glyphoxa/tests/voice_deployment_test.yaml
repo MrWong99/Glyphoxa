@@ -957,3 +957,53 @@ tests:
           content:
             name: GLYPHOXA_PLANNING_CALL_PLANE
             value: "off"
+
+  - it: restarts and passes GLYPHOXA_ADMISSION_MODE on allowlist default (#779)
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/admission-mode"]
+          value: bcd475104a873a42ffaaed1aca9434981ce857adba97ebec4adc9e74e4d852f4
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_ADMISSION_MODE
+            valueFrom:
+              secretKeyRef:
+                name: RELEASE-NAME-glyphoxa-db
+                key: admission-mode
+
+  - it: rolls the voice Deployment when web.admissionMode flips to open (#779)
+    set:
+      web:
+        admissionMode: open
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/admission-mode"]
+          value: 2348f998744212575d85959674f9607ab26f67708a917157472832386337c904
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/admission-mode"]
+          value: bcd475104a873a42ffaaed1aca9434981ce857adba97ebec4adc9e74e4d852f4
+
+  - it: does not roll the voice Deployment on unrelated web-only Secret changes (#779)
+    set:
+      web:
+        oauth:
+          clientSecret: rotated-secret-placeholder
+        operatorIds: "999999999999999999"
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/admission-mode"]
+          value: bcd475104a873a42ffaaed1aca9434981ce857adba97ebec4adc9e74e4d852f4
+
+  - it: omits admission-mode wiring when web is disabled (#779)
+    set:
+      web:
+        enabled: false
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/admission-mode"]
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_ADMISSION_MODE
+          any: true
