@@ -260,6 +260,28 @@ func TestExchange_SameAsVoiceOnAnthropicGetsTheAnthropicCap(t *testing.T) {
 	}
 }
 
+// A keyless chat choice on Gemini runs gemini-4-hydrogen with the 16000-token
+// thinking reply cap (chatMaxTokensFor("gemini")).
+func TestExchange_ChatChoiceOnGeminiGetsThinkingCap(t *testing.T) {
+	st := newFakeStore(uuid.New())
+	st.tenant[storage.ComponentChatLLM] = storage.ProviderConfig{Provider: "gemini", CredentialsLast4: "env"}
+	spy := oneReply()
+	eng, built := chatEngine(st, nil, spy)
+
+	if err := exchange(t, eng, st); err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if built.id != "gemini" || built.key != "" {
+		t.Errorf("built provider %q with key %q, want gemini on the platform key", built.id, built.key)
+	}
+	if len(spy.models) != 1 || spy.models[0] != "gemini-4-hydrogen" {
+		t.Errorf("request models = %v, want gemini-4-hydrogen", spy.models)
+	}
+	if spy.maxTokens[0] != 16000 {
+		t.Errorf("max tokens = %d, want 16000 on Gemini", spy.maxTokens[0])
+	}
+}
+
 // The Usage Ledger row carries the chat provider and model, so the exchange is
 // priced on what actually answered — not on the voice model.
 func TestExchange_UsageIsPricedOnTheChatModel(t *testing.T) {

@@ -67,9 +67,12 @@ func TestGemini_Generate_RequestShapeAndParse(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	if imagegen.DefaultModel != "gemini-nano-banana-2.1" {
+		t.Errorf("DefaultModel = %q, want gemini-nano-banana-2.1", imagegen.DefaultModel)
+	}
+
 	gen := imagegen.NewGemini("secret-key",
-		imagegen.WithBaseURL(srv.URL),
-		imagegen.WithModel("gemini-2.5-flash-image"))
+		imagegen.WithBaseURL(srv.URL))
 
 	res, err := gen.Generate(context.Background(), "a dragon burns the tavern")
 	if err != nil {
@@ -77,7 +80,7 @@ func TestGemini_Generate_RequestShapeAndParse(t *testing.T) {
 	}
 
 	// Request shape (the shared contract #309/#310 consume).
-	if gotPath != "/v1beta/models/gemini-2.5-flash-image:generateContent" {
+	if gotPath != "/v1beta/models/gemini-nano-banana-2.1:generateContent" {
 		t.Errorf("path = %q", gotPath)
 	}
 	if gotKey != "secret-key" {

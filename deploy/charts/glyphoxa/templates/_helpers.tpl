@@ -438,7 +438,7 @@ predate #702).
 {{- if $provider -}}
 {{- $valueName := include "glyphoxa.llmDefaultKeyValueName" . -}}
 {{- if not $valueName -}}
-{{- fail (printf "llm.defaultProvider %q is not an LLM provider this build has: use groq, anthropic or gemini (or leave it empty for the code default, Groq)." $provider) -}}
+{{- fail (printf "llm.defaultProvider %q is not an LLM provider this build has: use groq, anthropic or gemini (or leave it empty for the code default, Gemini)." $provider) -}}
 {{- end -}}
 {{- if not (index .Values $valueName | default "" | trim) -}}
 {{- fail (printf "llm.defaultProvider=%s needs its platform key: set %s. Tenants without their own key could not speak, and the binary refuses to boot without it." $provider $valueName) -}}
@@ -491,17 +491,17 @@ and is refused; any other non-string is refused.
 {{- $backend := "" -}}
 {{- if kindIs "bool" $raw -}}
 {{- if $raw -}}
-{{- fail "webSearch.backend true is not a web search backend: use auto, anthropic or off (or leave it empty for auto). An unquoted `on` or `yes` is read as true." -}}
+{{- fail "webSearch.backend true is not a web search backend: use auto, gemini, anthropic or off (or leave it empty for auto). An unquoted `on` or `yes` is read as true." -}}
 {{- end -}}
 {{- $backend = "off" -}}
 {{- else if kindIs "string" $raw -}}
 {{- $backend = $raw | trim | lower -}}
 {{- else if not (kindIs "invalid" $raw) -}}
-{{- fail (printf "webSearch.backend %v is not a web search backend: use auto, anthropic or off (or leave it empty for auto)." $raw) -}}
+{{- fail (printf "webSearch.backend %v is not a web search backend: use auto, gemini, anthropic or off (or leave it empty for auto)." $raw) -}}
 {{- end -}}
 {{- if $backend }}
-{{- if not (has $backend (list "auto" "anthropic" "off")) -}}
-{{- fail (printf "webSearch.backend %q is not a web search backend: use auto, anthropic or off (or leave it empty for auto)." $backend) -}}
+{{- if not (has $backend (list "auto" "gemini" "anthropic" "off")) -}}
+{{- fail (printf "webSearch.backend %q is not a web search backend: use auto, gemini, anthropic or off (or leave it empty for auto)." $backend) -}}
 {{- end }}
 # Which Search Backend serves the Butler's web search (ADR-0071); "off" disables it.
 - name: GLYPHOXA_WEB_SEARCH_BACKEND

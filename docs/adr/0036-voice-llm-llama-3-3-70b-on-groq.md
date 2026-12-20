@@ -212,3 +212,32 @@ choice. What that changes here:
   re-roll becomes a likely tool call instead of a guaranteed one. Whether the
   voice catalog on the Platform Key needs a suitability filter is decided in
   #712.
+
+## Amendment 2026-12-20 — Gemini becomes the default LLM provider
+
+- **Code default moved to Gemini:** `llmbuild.DeploymentDefault{}` now defaults
+  to `gemini` with `gemini-3.5-flash-lite` for voice turns, Planning Calls,
+  recap, assist, and off-session jobs (`gemini.DefaultModel`), and
+  `gemini-4-hydrogen` for Planning Chat (`gemini.ChatModel`,
+  `llmbuild.DefaultChatModel`). Groq (`openai/gpt-oss-120b`) and Anthropic
+  (`claude-haiku-5-5` / `claude-sonnet-5-5`) remain first-class BYOK and
+  deployment-override options (`GLYPHOXA_LLM_DEFAULT_PROVIDER=groq|anthropic`).
+- **Gemini is a first-class BYOK voice-LLM and Planning Chat/Voice choice:**
+  `llmbuild.ChatProviders` is now `[gemini, groq, anthropic]`; `byokSlots` adds
+  a Gemini `llm` slot alongside the existing Gemini `image` slot (disambiguated
+  on `SaveProviderConfig` via `slot="voice_llm"`, while `slot=""` stays bound
+  to `image` for backwards compatibility); `VoiceServer.ListModels` serves
+  Gemini's live catalog (stripping `models/` prefixes and filtering out
+  non-text models).
+- **Per-surface thinking & streaming usage:** Voice keeps
+  `reasoning_effort="low"`; Planning Chat uses `reasoning_effort="medium"`
+  (`gemini.ChatReasoningEffort`) and receives the 16k output-token ceiling in
+  `internal/planchat`. `stream_options.include_usage` is enabled on the Gemini
+  OpenAI-compatible preset for exact token metering.
+- **Verified Gemini price rows added** (aistudio.google.com/docs/pricing,
+  retrieved 2026-12-20): `gemini-3.5-flash-lite` ($0.30/$2.50),
+  `gemini-4-hydrogen` ($1.50/$7.50), `gemini-4-neon` ($3.00/$15.00),
+  `gemini-4-carbon` ($4.00/$20.00), `gemini-3.8-flash` ($1.50/$7.50),
+  `gemini-nano-banana-2.1` ($1.50/$30.00, new default for `internal/imagegen`),
+  and `gemini-3.1-flash-lite-image` ($0.25/$30.00). Legacy `gemini-2.5-*` rows
+  remain in `internal/spend/prices.go` for historical Usage Ledger attribution.

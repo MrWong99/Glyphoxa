@@ -110,7 +110,7 @@ func TestProviderResolutionChain(t *testing.T) {
 		}
 	})
 
-	t.Run("no config -> groq env default", func(t *testing.T) {
+	t.Run("no config -> gemini env default", func(t *testing.T) {
 		st := newFakeStore()
 		butler := storage.Agent{Role: storage.AgentRoleButler, Persona: "The Keeper."}
 		sid := seedSession(st, tenantID, uuid.New(), "English", butler, time.Now(), sampleLines())
@@ -124,8 +124,8 @@ func TestProviderResolutionChain(t *testing.T) {
 		if _, err := eng.Recap(context.Background(), []uuid.UUID{sid}); err != nil {
 			t.Fatalf("Recap: %v", err)
 		}
-		if gotID != "groq" || gotKey != "" {
-			t.Errorf("got (%q,%q), want (groq, \"\") the groq env default", gotID, gotKey)
+		if gotID != "gemini" || gotKey != "" {
+			t.Errorf("got (%q,%q), want (gemini, \"\") the gemini env default", gotID, gotKey)
 		}
 	})
 }

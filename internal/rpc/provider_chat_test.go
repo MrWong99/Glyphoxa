@@ -214,11 +214,14 @@ func TestProviderList_ChatProviderOptions(t *testing.T) {
 	t.Run("platform plan", func(t *testing.T) {
 		t.Parallel()
 		eff := effectiveChat(t, llmServer(t, store, llmbuild.DeploymentDefault{}, bothKeys, &fakeKeyGate{allowed: true}))
-		if got := len(eff.GetProviders()); got != 2 {
-			t.Fatalf("providers = %d, want groq and anthropic", got)
+		if got := len(eff.GetProviders()); got != 3 {
+			t.Fatalf("providers = %d, want gemini, groq and anthropic", got)
 		}
-		if eff.GetProviders()[0].GetProvider() != "groq" || eff.GetProviders()[1].GetProvider() != "anthropic" {
-			t.Errorf("provider order = %v, want groq then anthropic", eff.GetProviders())
+		if eff.GetProviders()[0].GetProvider() != "gemini" || eff.GetProviders()[1].GetProvider() != "groq" || eff.GetProviders()[2].GetProvider() != "anthropic" {
+			t.Errorf("provider order = %v, want gemini, groq then anthropic", eff.GetProviders())
+		}
+		if o := chatOption(eff, "gemini"); o.GetAvailable() || o.GetKeySource() != keyNone || o.GetDefaultModel() != "gemini-4-hydrogen" {
+			t.Errorf("gemini option = %+v, want unavailable (no GEMINI_API_KEY in bothKeys), default gemini-4-hydrogen", o)
 		}
 		if o := chatOption(eff, "groq"); !o.GetAvailable() || o.GetKeySource() != keyPlatform || o.GetDefaultModel() != "openai/gpt-oss-120b" {
 			t.Errorf("groq option = %+v, want available on the PLATFORM key, default openai/gpt-oss-120b", o)
@@ -461,7 +464,7 @@ func TestProviderSaveChat_UnknownProviderRejected(t *testing.T) {
 	store := newFakeProviderStore()
 	client := llmServer(t, store, llmbuild.DeploymentDefault{}, bothKeys, &fakeKeyGate{allowed: true})
 
-	for _, provider := range []string{"", "gemini", "elevenlabs", "openai"} {
+	for _, provider := range []string{"", "elevenlabs", "openai", "unknown"} {
 		for _, secret := range []string{"", "test-real-looking-key-1234"} {
 			if err := saveChat(client, provider, "", secret); connect.CodeOf(err) != connect.CodeInvalidArgument {
 				t.Errorf("provider %q (secret set: %v): err = %v, want InvalidArgument", provider, secret != "", err)
@@ -591,9 +594,9 @@ func TestProviderDelete_NonChatSlotRejected(t *testing.T) {
 	store.configs["llm|groq"] = storage.ProviderConfig{Component: storage.ComponentLLM, Provider: "groq", CredentialsLast4: "9876"}
 	client, _ := newProviderClient(t, store, testCipher(t))
 
-	// "groq", "anthropic" and "voice_llm" are deletable voice LLM slots since
-	// the ADR-0004 amendment of 2026-11-26 (provider_usage_test.go).
-	for _, slot := range []string{"", "llm", "elevenlabs", "gemini", "discord"} {
+	// "gemini", "groq", "anthropic" and "voice_llm" are deletable voice LLM
+	// slots since the ADR-0004 amendment of 2026-11-26 (provider_usage_test.go).
+	for _, slot := range []string{"", "llm", "elevenlabs", "image", "openai", "discord"} {
 		if err := deleteChat(client, slot); connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Errorf("slot %q: err = %v, want InvalidArgument", slot, err)
 		}

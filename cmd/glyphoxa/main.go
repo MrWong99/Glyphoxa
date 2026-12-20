@@ -68,6 +68,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/address"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/embeddings"
+	llmgemini "github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -867,16 +868,38 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 }
 
 // newWebSearch builds the Butler's web-search Service for a backend choice
-// (ADR-0071), or nil when the deployment switched web search off. Today every
-// other choice is Anthropic's server-side web search, called per search with
-// the key [newWebSearchKeys] resolves for the session's Tenant. Usage is
-// metered through the Voice Session's own recorder (found on the call's
-// context), so the Service holds no recorder of its own.
+// (ADR-0071), or nil when the deployment switched web search off.
+//   - "auto" (default): Gemini Google Search grounding first, falling back to
+//     Anthropic server-side web search when no Gemini key resolves.
+//   - "gemini": Gemini Google Search grounding only.
+//   - "anthropic": Anthropic server-side web search only.
+//
+// Usage is metered through the Voice Session's own recorder (found on the
+// call's context), so the Service holds no recorder of its own.
 func newWebSearch(backend websearch.Backend, store providerConfigReader, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement, log *slog.Logger) *websearch.Service {
-	if backend == websearch.BackendOff {
+	switch backend {
+	case websearch.BackendOff:
 		return nil
+	case websearch.BackendGemini:
+		return websearch.New(
+			websearch.NewGemini(),
+			newWebSearchKeysFor(llmgemini.ProviderID, llmgemini.APIKeyEnv, store, cipher, keyEnt),
+			log,
+		)
+	case websearch.BackendAnthropic:
+		return websearch.New(websearch.NewAnthropic(), newWebSearchKeys(store, cipher, keyEnt), log)
+	default: // BackendAuto
+		return websearch.NewMulti(log,
+			websearch.BackendEntry{
+				Provider: websearch.NewGemini(),
+				Keys:     newWebSearchKeysFor(llmgemini.ProviderID, llmgemini.APIKeyEnv, store, cipher, keyEnt),
+			},
+			websearch.BackendEntry{
+				Provider: websearch.NewAnthropic(),
+				Keys:     newWebSearchKeys(store, cipher, keyEnt),
+			},
+		)
 	}
-	return websearch.New(websearch.NewAnthropic(), newWebSearchKeys(store, cipher, keyEnt), log)
 }
 
 // drainVoiceWorker runs the -mode voice worker to SIGTERM and then tears it down in

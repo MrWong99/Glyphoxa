@@ -17,6 +17,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/websearch"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	llmanthropic "github.com/MrWong99/Glyphoxa/pkg/voice/llm/anthropic"
+	llmgemini "github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
 )
 
@@ -32,6 +33,9 @@ func TestWebSearchBackend_Parse(t *testing.T) {
 		{"", websearch.BackendAuto, false},
 		{"auto", websearch.BackendAuto, false},
 		{" Auto ", websearch.BackendAuto, false},
+		{"gemini", websearch.BackendGemini, false},
+		{"GEMINI", websearch.BackendGemini, false},
+		{" Gemini ", websearch.BackendGemini, false},
 		{"anthropic", websearch.BackendAnthropic, false},
 		{"ANTHROPIC", websearch.BackendAnthropic, false},
 		{"off", websearch.BackendOff, false},
@@ -40,6 +44,7 @@ func TestWebSearchBackend_Parse(t *testing.T) {
 		{"true", websearch.BackendOff, true},
 		{"brave", websearch.BackendOff, true},
 		{"antropic", websearch.BackendOff, true},
+		{"gemni", websearch.BackendOff, true},
 	} {
 		got, err := webSearchBackend(envMap(map[string]string{"GLYPHOXA_WEB_SEARCH_BACKEND": c.val}))
 		if got != c.want || (err != nil) != c.wantErr {
@@ -229,33 +234,196 @@ func TestNewWebSearchKeys(t *testing.T) {
 	})
 }
 
+// TestNewWebSearchKeysFor_Gemini pins the Gemini key resolver used by
+// BackendGemini and as the first choice of BackendAuto (ADR-0071).
+func TestNewWebSearchKeysFor_Gemini(t *testing.T) {
+	const platformKey = "test-platform-gemini-key"
+	const tenantKey = "test-tenant-gemini-key"
+	const anthropicKey = "test-tenant-anthropic-key"
+	ctx := context.Background()
+	tenant := uuid.New()
+	resolve := func(store providerConfigReader, cipher *crypto.Cipher, gate llmbuild.PlatformKeyEntitlement) websearch.KeyResolver {
+		return newWebSearchKeysFor(llmgemini.ProviderID, llmgemini.APIKeyEnv, store, cipher, gate)
+	}
+
+	t.Run("saved Gemini key: the Tenant's own, ungated", func(t *testing.T) {
+		t.Setenv(llmgemini.APIKeyEnv, platformKey)
+		cipher := testCipher(t)
+		gate := &keyGate{allowed: false}
+		store := savedLLMKey(t, cipher, llmgemini.ProviderID, tenantKey)
+		got, err := resolve(store, cipher, gate)(ctx, tenant)
+		if err != nil || got != tenantKey {
+			t.Fatalf("key resolved wrongly (err %v): want the Tenant's saved key", err)
+		}
+		if gate.calls != 0 {
+			t.Error("a Tenant's own key must not consult the platform-key entitlement")
+		}
+		if len(store.asked) != 1 || store.asked[0] != storage.ComponentLLM {
+			t.Errorf("read Components %v, want only llm", store.asked)
+		}
+	})
+
+	t.Run("saved Gemini key without the cipher: loud error, no env fallback", func(t *testing.T) {
+		t.Setenv(llmgemini.APIKeyEnv, platformKey)
+		store := savedLLMKey(t, testCipher(t), llmgemini.ProviderID, tenantKey)
+		got, err := resolve(store, nil, nil)(ctx, tenant)
+		if err == nil || got != "" {
+			t.Fatalf("got a key and err %v, want an error and no key", err)
+		}
+		if errors.Is(err, websearch.ErrNotConfigured) {
+			t.Error("a key that cannot be decrypted is a fault to surface, not \"not configured\"")
+		}
+	})
+
+	t.Run("Anthropic row, entitled: the platform Gemini key, never the Anthropic key", func(t *testing.T) {
+		t.Setenv(llmgemini.APIKeyEnv, platformKey)
+		cipher := testCipher(t)
+		gate := &keyGate{allowed: true}
+		got, err := resolve(savedLLMKey(t, cipher, llmanthropic.ProviderID, anthropicKey), cipher, gate)(ctx, tenant)
+		if err != nil || got != platformKey {
+			t.Fatalf("key resolved wrongly (err %v): want the platform key", err)
+		}
+		if got == anthropicKey {
+			t.Fatal("an Anthropic key would be sent to Gemini")
+		}
+		if gate.calls != 1 {
+			t.Errorf("entitlement consulted %d times, want 1", gate.calls)
+		}
+	})
+
+	t.Run("Anthropic row, not entitled: refused before the env fallback", func(t *testing.T) {
+		t.Setenv(llmgemini.APIKeyEnv, platformKey)
+		cipher := testCipher(t)
+		got, err := resolve(savedLLMKey(t, cipher, llmanthropic.ProviderID, anthropicKey), cipher, &keyGate{allowed: false})(ctx, tenant)
+		if !errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement) || got != "" {
+			t.Fatalf("err = %v with a key returned = %v; want ErrNoPlatformKeyEntitlement and no key", err, got != "")
+		}
+	})
+
+	t.Run("no row, entitled: trimmed platform key", func(t *testing.T) {
+		t.Setenv(llmgemini.APIKeyEnv, "  "+platformKey+"\n")
+		got, err := resolve(&llmConfigStore{}, nil, &keyGate{allowed: true})(ctx, tenant)
+		if err != nil || got != platformKey {
+			t.Fatalf("key resolved wrongly (err %v): want the trimmed platform key", err)
+		}
+	})
+
+	t.Run("nothing configured: ErrNotConfigured", func(t *testing.T) {
+		t.Setenv(llmgemini.APIKeyEnv, "")
+		got, err := resolve(&llmConfigStore{}, nil, nil)(ctx, tenant)
+		if !errors.Is(err, websearch.ErrNotConfigured) || got != "" {
+			t.Fatalf("err = %v, want websearch.ErrNotConfigured and no key", err)
+		}
+	})
+}
+
 // TestNewWebSearch_AvailabilityFollowsTheKey ties the boot wiring to what a
-// session start asks: Available is true exactly when a key resolves, and "off"
-// builds no Service at all.
+// session start asks: Available is true exactly when a key resolves, "off"
+// builds no Service at all, BackendGemini uses only Gemini, BackendAnthropic
+// uses only Anthropic, and BackendAuto tries Gemini first then falls back to
+// Anthropic.
 func TestNewWebSearch_AvailabilityFollowsTheKey(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
+	ctx := context.Background()
 	if ws := newWebSearch(websearch.BackendOff, &llmConfigStore{}, nil, nil, log); ws != nil {
 		t.Fatal("backend off must build no Service")
 	}
-	for _, backend := range []websearch.Backend{websearch.BackendAuto, websearch.BackendAnthropic} {
-		ws := newWebSearch(backend, &llmConfigStore{}, nil, &keyGate{allowed: true}, log)
+
+	t.Run("BackendGemini uses only Gemini", func(t *testing.T) {
+		ws := newWebSearch(websearch.BackendGemini, &llmConfigStore{}, nil, &keyGate{allowed: true}, log)
 		if ws == nil {
-			t.Fatalf("backend %q built no Service", backend)
+			t.Fatal("backend gemini built no Service")
 		}
-		t.Setenv(llmanthropic.APIKeyEnv, "test-platform-anthropic-key")
-		if !ws.Available(context.Background(), uuid.New()) {
-			t.Errorf("backend %q: not available with a platform key and an entitled Tenant", backend)
-		}
+		t.Setenv(llmgemini.APIKeyEnv, "test-platform-gemini-key")
 		t.Setenv(llmanthropic.APIKeyEnv, "")
-		if ws.Available(context.Background(), uuid.New()) {
-			t.Errorf("backend %q: available with no key anywhere", backend)
+		if !ws.Available(ctx, uuid.New()) {
+			t.Error("gemini backend: not available with GEMINI_API_KEY and an entitled Tenant")
 		}
-	}
-	// Not entitled: not offered, even with the platform key present.
-	t.Setenv(llmanthropic.APIKeyEnv, "test-platform-anthropic-key")
-	if newWebSearch(websearch.BackendAuto, &llmConfigStore{}, nil, &keyGate{allowed: false}, log).Available(context.Background(), uuid.New()) {
-		t.Error("an unentitled Tenant is offered web search on the platform key")
-	}
+		// Only Anthropic key present: BackendGemini must NOT fall back to Anthropic.
+		t.Setenv(llmgemini.APIKeyEnv, "")
+		t.Setenv(llmanthropic.APIKeyEnv, "test-platform-anthropic-key")
+		if ws.Available(ctx, uuid.New()) {
+			t.Error("gemini backend: available when only ANTHROPIC_API_KEY is set")
+		}
+		// Unentitled Tenant with platform Gemini key: not offered.
+		t.Setenv(llmgemini.APIKeyEnv, "test-platform-gemini-key")
+		if newWebSearch(websearch.BackendGemini, &llmConfigStore{}, nil, &keyGate{allowed: false}, log).Available(ctx, uuid.New()) {
+			t.Error("gemini backend: unentitled Tenant offered web search on platform key")
+		}
+	})
+
+	t.Run("BackendAnthropic uses only Anthropic", func(t *testing.T) {
+		ws := newWebSearch(websearch.BackendAnthropic, &llmConfigStore{}, nil, &keyGate{allowed: true}, log)
+		if ws == nil {
+			t.Fatal("backend anthropic built no Service")
+		}
+		t.Setenv(llmgemini.APIKeyEnv, "")
+		t.Setenv(llmanthropic.APIKeyEnv, "test-platform-anthropic-key")
+		if !ws.Available(ctx, uuid.New()) {
+			t.Error("anthropic backend: not available with ANTHROPIC_API_KEY and an entitled Tenant")
+		}
+		// Only Gemini key present: BackendAnthropic must NOT use Gemini.
+		t.Setenv(llmgemini.APIKeyEnv, "test-platform-gemini-key")
+		t.Setenv(llmanthropic.APIKeyEnv, "")
+		if ws.Available(ctx, uuid.New()) {
+			t.Error("anthropic backend: available when only GEMINI_API_KEY is set")
+		}
+	})
+
+	t.Run("BackendAuto prefers Gemini then falls back to Anthropic", func(t *testing.T) {
+		// Both platform keys present: stops at Gemini after a single lookup.
+		t.Setenv(llmgemini.APIKeyEnv, "test-platform-gemini-key")
+		t.Setenv(llmanthropic.APIKeyEnv, "test-platform-anthropic-key")
+		store := &llmConfigStore{}
+		gate := &keyGate{allowed: true}
+		ws := newWebSearch(websearch.BackendAuto, store, nil, gate, log)
+		if ws == nil {
+			t.Fatal("backend auto built no Service")
+		}
+		if !ws.Available(ctx, uuid.New()) {
+			t.Fatal("auto backend: not available with both platform keys")
+		}
+		if len(store.asked) != 1 || gate.calls != 1 {
+			t.Errorf("auto backend with Gemini key made %d store reads / %d gate calls, want 1 / 1 (Gemini first, no fallback needed)", len(store.asked), gate.calls)
+		}
+
+		// Gemini key absent, Anthropic key present: tries Gemini then falls back to Anthropic.
+		t.Setenv(llmgemini.APIKeyEnv, "")
+		t.Setenv(llmanthropic.APIKeyEnv, "test-platform-anthropic-key")
+		store = &llmConfigStore{}
+		gate = &keyGate{allowed: true}
+		ws = newWebSearch(websearch.BackendAuto, store, nil, gate, log)
+		if !ws.Available(ctx, uuid.New()) {
+			t.Fatal("auto backend: did not fall back to Anthropic when GEMINI_API_KEY is unset")
+		}
+		if len(store.asked) != 2 || gate.calls != 2 {
+			t.Errorf("auto backend fallback made %d store reads / %d gate calls, want 2 / 2 (Gemini miss then Anthropic hit)", len(store.asked), gate.calls)
+		}
+
+		// Neither key present: unavailable.
+		t.Setenv(llmgemini.APIKeyEnv, "")
+		t.Setenv(llmanthropic.APIKeyEnv, "")
+		if ws.Available(ctx, uuid.New()) {
+			t.Error("auto backend: available with no key anywhere")
+		}
+
+		// Not entitled: not offered, even with both platform keys present.
+		t.Setenv(llmgemini.APIKeyEnv, "test-platform-gemini-key")
+		t.Setenv(llmanthropic.APIKeyEnv, "test-platform-anthropic-key")
+		if newWebSearch(websearch.BackendAuto, &llmConfigStore{}, nil, &keyGate{allowed: false}, log).Available(ctx, uuid.New()) {
+			t.Error("an unentitled Tenant is offered web search on the platform key")
+		}
+
+		// Unentitled Tenant with its own saved Anthropic key falls back from Gemini to Anthropic.
+		t.Setenv(llmgemini.APIKeyEnv, "")
+		t.Setenv(llmanthropic.APIKeyEnv, "")
+		cipher := testCipher(t)
+		anthStore := savedLLMKey(t, cipher, llmanthropic.ProviderID, "test-tenant-anthropic-key")
+		ws = newWebSearch(websearch.BackendAuto, anthStore, cipher, &keyGate{allowed: false}, log)
+		if !ws.Available(ctx, uuid.New()) {
+			t.Error("auto backend: unentitled Tenant with own Anthropic key was not offered web search")
+		}
+	})
 }
 
 // TestBuildVoiceDeps_WebSearchWiring pins the two seams buildVoiceDeps sets
@@ -270,6 +438,7 @@ func TestBuildVoiceDeps_WebSearchWiring(t *testing.T) {
 	}{
 		{"", true},
 		{"auto", true},
+		{"gemini", true},
 		{"anthropic", true},
 		{"off", false},
 		{"enabled", false}, // a typo is off

@@ -30,12 +30,12 @@ const (
 // screen all resolve through it, so they cannot disagree about which adapter a
 // row-less Tenant gets, which key env it spends, or which price row meters it.
 //
-// The zero value is the code default (Groq, openai/gpt-oss-120b; ADR-0036), so
+// The zero value is the code default (Gemini, gemini-3.5-flash-lite), so
 // a deployment that sets neither env — and every test that builds none —
-// behaves exactly as before the type existed. A Tenant's or Agent's own
-// Provider Config always wins over it.
+// resolves consistently to Gemini. A Tenant's or Agent's own Provider Config
+// always wins over it.
 type DeploymentDefault struct {
-	provider string // "" = the code default, groq
+	provider string // "" = the code default, gemini
 	model    string // "" = the provider's own default
 }
 
@@ -87,10 +87,10 @@ func DeploymentDefaultFromEnv(getenv func(string) string) (DeploymentDefault, er
 	return DeploymentDefault{provider: provider, model: model}, nil
 }
 
-// Provider is the default provider id, never empty (groq when unset).
+// Provider is the default provider id, never empty (gemini when unset).
 func (d DeploymentDefault) Provider() string {
 	if d.provider == "" {
-		return groq.ProviderID
+		return gemini.ProviderID
 	}
 	return d.provider
 }

@@ -138,13 +138,13 @@ async function choose(name: RegExp) {
 }
 
 describe("Configuration planning chat model", () => {
-  it("renders the chat as a choice below the key rows, not as a third AI-model key row", async () => {
+  it("renders the chat as a choice below the key rows, not as another AI-model key row", async () => {
     renderScreen(backend({}));
     expect(await providerSelect()).toHaveTextContent("Same as voice (Anthropic / claude-haiku-5-5)");
     expect(status()).toHaveTextContent("Answers with Anthropic / claude-haiku-5-5");
-    // Still exactly two "AI model" overlines (the voice-LLM slots) and one for
-    // the planning chat.
-    expect(screen.getAllByText("AI model", { selector: ".gx-overline" })).toHaveLength(2);
+    // Exactly three "AI model" overlines (the voice-LLM slots: Gemini, Groq,
+    // Anthropic) and one for the planning chat.
+    expect(screen.getAllByText("AI model", { selector: ".gx-overline" })).toHaveLength(3);
     expect(screen.getAllByText("Planning chat model", { selector: ".gx-overline" })).toHaveLength(1);
     // The chat has no key row of its own any more.
     expect(screen.queryByLabelText("Planning chat (Groq) key")).not.toBeInTheDocument();

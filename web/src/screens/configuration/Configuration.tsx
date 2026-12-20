@@ -76,6 +76,17 @@ type ByokSlot = {
 
 const VOICE_LLM_SLOTS: readonly ByokSlot[] = [
   {
+    provider: "gemini",
+    component: "llm",
+    label: llmProviderLabel("gemini"),
+    kind: "config.kindAiModel",
+    description: "config.descGeminiLlm",
+    getKeyUrl: "https://aistudio.google.com/apikey",
+    icon: <BrainCircuit size={19} />,
+    models: true,
+    voiceLlm: true,
+  },
+  {
     provider: "groq",
     component: "llm",
     label: llmProviderLabel("groq"),
@@ -343,9 +354,11 @@ function KeysSection({
   // Live model catalogs (#227, #702): fetched with each slot's key; the server
   // degrades to the default on a failed fetch, and the combobox accepts free
   // text either way, so these queries can never wedge the screen.
+  const geminiModels = useQuery(VoiceService.method.listModels, { provider: "gemini" });
   const groqModels = useQuery(VoiceService.method.listModels, { provider: "groq" });
   const anthropicModels = useQuery(VoiceService.method.listModels, { provider: "anthropic" });
   const modelsByProvider: Record<string, string[]> = {
+    gemini: geminiModels.data?.models ?? [],
     groq: groqModels.data?.models ?? [],
     anthropic: anthropicModels.data?.models ?? [],
   };
@@ -379,9 +392,9 @@ function KeysSection({
 
   const row = (slot: ByokSlot) => {
     const credential = credentialFor(creds, slot.component, slot.voiceLlm ? slot.provider : undefined);
-    // Until the list answers, assume the code default (Groq) is the voice LLM
+    // Until the list answers, assume the code default (Gemini) is the voice LLM
     // in use (the list has answered by now; this is the shape for an old server).
-    const llmInUse = effectiveLlm ? effectiveLlm.provider === slot.provider : slot.provider === "groq";
+    const llmInUse = effectiveLlm ? effectiveLlm.provider === slot.provider : slot.provider === "gemini";
     return (
       <SecretRow
         key={`${slot.component}/${slot.provider}`}
@@ -400,7 +413,13 @@ function KeysSection({
         voiceLlm={slot.voiceLlm ? { inEffect: Boolean(credential?.inEffect) } : undefined}
         models={slot.models ? (modelsByProvider[slot.provider] ?? []) : undefined}
         onSave={(secret, model, activate) =>
-          saveProvider.mutateAsync({ provider: slot.provider, secret, model, activate })
+          saveProvider.mutateAsync({
+            ...(slot.voiceLlm ? { slot: "voice_llm" } : {}),
+            provider: slot.provider,
+            secret,
+            model,
+            activate,
+          })
         }
         onRemove={slot.voiceLlm ? () => removeKey.mutateAsync({ slot: slot.provider }) : undefined}
       />

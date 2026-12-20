@@ -1429,38 +1429,46 @@ func newImageFactory(store providerConfigReader, cipher *crypto.Cipher, keyEnt l
 }
 
 // webSearchBackend reads GLYPHOXA_WEB_SEARCH_BACKEND (ADR-0071): which Search
-// Backend serves the Butler's web_search Tool. Blank or "auto" picks the one
-// that exists (Anthropic), "anthropic" names it, "off" disables web search for
-// the whole deployment. Any other value is OFF and comes back as an error for
-// the caller to log — a typo must not switch a paid feature on, and must not
-// stop the process either (the [ttsTransport] posture).
+// Backend serves the Butler's web_search Tool. Blank or "auto" tries Gemini
+// first and falls back to Anthropic; "gemini" or "anthropic" pin one backend;
+// "off" disables web search for the whole deployment. Any other value is OFF
+// and comes back as an error for the caller to log — a typo must not switch a
+// paid feature on, and must not stop the process either (the [ttsTransport]
+// posture).
 func webSearchBackend(getenv func(string) string) (websearch.Backend, error) {
 	return websearch.ParseBackend(getenv("GLYPHOXA_WEB_SEARCH_BACKEND"))
 }
 
-// newWebSearchKeys builds the per-Tenant key resolver the Butler's web search
-// runs on (ADR-0071). Web search is NOT a Component: it rides the Anthropic key
-// the deployment or the Tenant already has, whatever LLM the session speaks
-// with.
+// newWebSearchKeys builds the per-Tenant Anthropic key resolver for Butler web
+// search (ADR-0071). Kept as a wrapper over [newWebSearchKeysFor] so callers
+// and tests keep a concise helper.
+func newWebSearchKeys(store providerConfigReader, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement) websearch.KeyResolver {
+	return newWebSearchKeysFor(llmanthropic.ProviderID, llmanthropic.APIKeyEnv, store, cipher, keyEnt)
+}
+
+// newWebSearchKeysFor builds the per-Tenant key resolver for one Search Backend
+// (Gemini or Anthropic, ADR-0071). Web search is NOT a Component: it rides the
+// provider's key the deployment or the Tenant already has on the `llm` slot,
+// whatever LLM the session speaks with.
 //
 //  1. The Tenant's active `llm` Provider Config counts only when its provider
-//     is Anthropic; a Groq or Gemini row is treated as no row (its key cannot
-//     search, and must never be sent to Anthropic).
+//     matches providerID; another provider's row is treated as no row (its key
+//     must never be sent to a different vendor).
 //  2. The ADR-0039 hybrid key policy and the ADR-0054 gated resolve apply
-//     exactly as in [newImageFactory]: a saved Anthropic key passes ungated (the
-//     Tenant's own bill) and needs the cipher (else a loud error, never a silent
-//     env fallback); no usable row consults the platform-key entitlement and an
+//     exactly as in [newImageFactory]: a saved key passes ungated (the Tenant's
+//     own bill) and needs the cipher (else a loud error, never a silent env
+//     fallback); no usable row consults the platform-key entitlement and an
 //     unentitled Tenant is refused BEFORE the env fallback can spend the
 //     deployment's key.
-//  3. An entitled Tenant falls back to ANTHROPIC_API_KEY; neither present is
+//  3. An entitled Tenant falls back to apiKeyEnv; neither present is
 //     websearch.ErrNotConfigured, the one sentinel for "no search backend".
-func newWebSearchKeys(store providerConfigReader, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement) websearch.KeyResolver {
+func newWebSearchKeysFor(providerID, apiKeyEnv string, store providerConfigReader, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement) websearch.KeyResolver {
 	return func(ctx context.Context, tenantID uuid.UUID) (string, error) {
 		var cfgPtr *storage.ProviderConfig
 		cfg, cerr := store.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentLLM)
 		switch {
 		case cerr == nil:
-			if cfg.Provider == llmanthropic.ProviderID {
+			if cfg.Provider == providerID {
 				cfgPtr = &cfg
 			}
 		case !errors.Is(cerr, storage.ErrNotFound):
@@ -1471,7 +1479,7 @@ func newWebSearchKeys(store providerConfigReader, cipher *crypto.Cipher, keyEnt 
 			return "", kerr
 		}
 		if key == "" {
-			key = strings.TrimSpace(os.Getenv(llmanthropic.APIKeyEnv))
+			key = strings.TrimSpace(os.Getenv(apiKeyEnv))
 		}
 		if key == "" {
 			return "", websearch.ErrNotConfigured

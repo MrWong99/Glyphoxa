@@ -731,8 +731,8 @@ tests:
                 key: anthropic-api-key
 
   - it: sets no default-LLM env on a stock install
-    # Unset means the binary's code default (Groq, openai/gpt-oss-120b): no env
-    # var at all, so a stock install is byte-identical to before #702.
+    # Unset means the binary's code default (Gemini, gemini-3.5-flash-lite): no
+    # env var at all, so a stock install stays minimal.
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
@@ -764,6 +764,23 @@ tests:
           content:
             name: GLYPHOXA_LLM_DEFAULT_MODEL
             value: "claude-haiku-4-5"
+
+  - it: renders gemini as the deployment-default LLM
+    set:
+      llm:
+        defaultProvider: gemini
+        defaultModel: gemini-4-hydrogen
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_LLM_DEFAULT_PROVIDER
+            value: "gemini"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_LLM_DEFAULT_MODEL
+            value: "gemini-4-hydrogen"
 
   - it: sets no web search backend by default
     # Empty webSearch.backend renders no env var: the binary's default (auto)
@@ -799,6 +816,17 @@ tests:
             name: GLYPHOXA_WEB_SEARCH_BACKEND
             value: "anthropic"
 
+  - it: accepts gemini as a web search backend
+    set:
+      webSearch:
+        backend: gemini
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_WEB_SEARCH_BACKEND
+            value: "gemini"
+
   - it: refuses a web search backend this build does not have
     # The binary would read a typo as "off" and log it; the chart stops the
     # upgrade instead, naming the value to fix.
@@ -807,7 +835,7 @@ tests:
         backend: brave
     asserts:
       - failedTemplate:
-          errorPattern: "webSearch.backend"
+          errorPattern: "webSearch.backend .* use auto, gemini, anthropic or off"
 
   - it: reads an unquoted off as the kill switch, not as unset
     # YAML turns `backend: off` (and `no`, `false`) into the boolean false. That
@@ -830,7 +858,7 @@ tests:
         backend: true
     asserts:
       - failedTemplate:
-          errorPattern: "webSearch.backend true"
+          errorPattern: "webSearch.backend true .* use auto, gemini, anthropic or off"
 
   - it: refuses a number as a web search backend
     # 0 is empty to `default`; it must not pass for "unset" either.
@@ -839,7 +867,7 @@ tests:
         backend: 0
     asserts:
       - failedTemplate:
-          errorPattern: "webSearch.backend"
+          errorPattern: "webSearch.backend .* use auto, gemini, anthropic or off"
 
   - it: renders without a webSearch block at all
     # A release upgraded with --reuse-values from before ADR-0071 has no

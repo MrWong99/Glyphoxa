@@ -1727,8 +1727,8 @@ func TestDeploymentLLMDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unset envs: %v", err)
 	}
-	if p, m := d.Select(nil); p != "groq" || m != "openai/gpt-oss-120b" {
-		t.Errorf("unset envs resolve to (%q, %q), want (groq, openai/gpt-oss-120b)", p, m)
+	if p, m := d.Select(nil); p != "gemini" || m != "gemini-3.5-flash-lite" {
+		t.Errorf("unset envs resolve to (%q, %q), want (gemini, gemini-3.5-flash-lite)", p, m)
 	}
 
 	d, err = deploymentLLMDefault(envMap(map[string]string{

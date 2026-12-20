@@ -59,7 +59,7 @@ func (s *ProviderServer) savePlanningVoiceModel(
 	}
 	if !llmbuild.IsChatProvider(provider) {
 		return nil, connect.NewError(connect.CodeInvalidArgument,
-			fmt.Errorf("a planning call cannot run on provider %q (choose groq or anthropic)", provider))
+			fmt.Errorf("a planning call cannot run on provider %q (choose gemini, groq or anthropic)", provider))
 	}
 
 	configs, err := s.store.ListProviderConfigs(ctx, tenantID)

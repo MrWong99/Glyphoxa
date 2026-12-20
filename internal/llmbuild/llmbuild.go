@@ -97,9 +97,9 @@ func DefaultVoiceModel(providerID string) string {
 	switch providerID {
 	case anthropic.ProviderID:
 		return anthropic.HaikuVoiceModel
-	case gemini.ProviderID:
-		return gemini.DefaultModel
-	default: // "" and groq
+	case groq.ProviderID:
 		return groq.DefaultModel
+	default: // "" and gemini
+		return gemini.DefaultModel
 	}
 }

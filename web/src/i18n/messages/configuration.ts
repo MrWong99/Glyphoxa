@@ -86,6 +86,7 @@ export const en = {
   "config.kindBot": "Bot",
   "config.kindPlanningChat": "Planning chat model",
   "config.pasteApiKey": "Paste your {name} API key",
+  "config.descGeminiLlm": "Google Gemini models for your NPCs' replies.",
   "config.descGroq": "Fast language model for your NPCs' replies.",
   "config.descAnthropic": "Claude models for your NPCs' replies.",
   "config.descElevenLabs": "Hears the table and speaks for your NPCs.",
@@ -114,7 +115,7 @@ export const en = {
   "config.backToDefault": "Back to platform default",
   "config.backToDefaultTitle": "Go back to the platform default?",
   "config.backToDefaultDesc":
-    "This removes your Groq and Anthropic keys for voice. Sessions then run on the model this server provides, if your plan includes it.",
+    "This removes your Gemini, Groq and Anthropic keys for voice. Sessions then run on the model this server provides, if your plan includes it.",
   "config.toastBackToDefault": "Back on the platform default model",
   "config.toastChatModelReset": "The planning chat moved to its default model: the one it used needs your own key.",
 
@@ -337,6 +338,7 @@ export const de: Record<keyof typeof en, string> = {
   "config.kindBot": "Bot",
   "config.kindPlanningChat": "Modell für den Planungs-Chat",
   "config.pasteApiKey": "Füge deinen {name}-API-Schlüssel ein",
+  "config.descGeminiLlm": "Google-Gemini-Modelle für die Antworten deiner NSCs.",
   "config.descGroq": "Schnelles Sprachmodell für die Antworten deiner NSCs.",
   "config.descAnthropic": "Claude-Modelle für die Antworten deiner NSCs.",
   "config.descElevenLabs": "Hört dem Tisch zu und spricht für deine NSCs.",
@@ -362,7 +364,7 @@ export const de: Record<keyof typeof en, string> = {
   "config.backToDefault": "Zurück zum Plattform-Standard",
   "config.backToDefaultTitle": "Zurück zum Plattform-Standard?",
   "config.backToDefaultDesc":
-    "Damit werden deine Groq- und Anthropic-Schlüssel für Sprache entfernt. Sessions laufen dann mit dem Modell dieses Servers, sofern dein Tarif es enthält.",
+    "Damit werden deine Gemini-, Groq- und Anthropic-Schlüssel für Sprache entfernt. Sessions laufen dann mit dem Modell dieses Servers, sofern dein Tarif es enthält.",
   "config.toastBackToDefault": "Wieder beim Standardmodell der Plattform",
   "config.toastChatModelReset":
     "Der Planungs-Chat nutzt jetzt sein Standardmodell: Das bisherige braucht deinen eigenen Schlüssel.",

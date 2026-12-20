@@ -264,3 +264,7 @@ A Planning Call ([ADR-0074](0074-planning-call.md)) runs an exchange from speech
 ## Amendment: a thread can carry the open-call mark (2026-12-19, #800, ADR-0074)
 
 A Planning Thread gains one column, `open_call_speech` (migration 00070). An exchange of a Planning Call that is open to everyone in the voice channel sets it before it stores the user turn, and fails with nothing stored when it cannot ([ADR-0074](0074-planning-call.md), section 6). The mark is permanent, and no typed exchange sets or clears it. The thread reads return it (`PlanningThread.open_call_speech`), the web shows it as a badge, and the Campaign Bundle exports a marked thread only together with the History (ADR-0053, format v6). A voice exchange that runs without the Scene tools also gains one line in its spoken-style addendum; the typed chat's prompt stays byte-identical, also for a Campaign Guest's exchange without those tools.
+
+## Amendment: Gemini as a Planning Chat and Planning Voice provider (2026-12-20)
+
+Gemini joins `llmbuild.ChatProviders` (`[gemini, groq, anthropic]`) for both the Planning Chat (`gemini-4-hydrogen` default, `reasoning_effort="medium"`, 16k output-token headroom for thinking tokens) and the Planning Voice Model (`gemini-3.5-flash-lite` default, `reasoning_effort="low"`), with live model catalog support in `VoiceServer.ListModels`.

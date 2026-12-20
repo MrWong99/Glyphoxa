@@ -59,7 +59,14 @@ const CAMPAIGN = {
 // A saved key carries the date it was saved, as the server sends it.
 const SAVED_AT = new Date("2026-11-03T12:00:00Z");
 
-function cred(component: string, provider: string, last4?: string, model = "", platform = false) {
+function cred(
+  component: string,
+  provider: string,
+  last4?: string,
+  model = "",
+  platform = false,
+  inEffect = component === "llm" && provider === "gemini",
+) {
   return create(ProviderCredentialSchema, {
     component,
     provider,
@@ -70,9 +77,7 @@ function cred(component: string, provider: string, last4?: string, model = "", p
     updatedAt: last4 ? timestampFromDate(SAVED_AT) : undefined,
     // Mirrors the server: a saved own key is never "provided by the platform".
     providedByPlatform: platform && !last4,
-    // Mirrors the server's code default (#702): with no deployment default and
-    // no Anthropic row, Groq is the voice LLM in use.
-    inEffect: component === "llm" && provider === "groq",
+    inEffect,
   });
 }
 
@@ -113,8 +118,8 @@ function mockBackend(
     releaseCalls?: string[];
     releaseError?: string;
     // providerSaves captures every SaveProviderConfig request so tests can pin
-    // the model-only wire shape (#227: secret "" + model).
-    providerSaves?: Array<{ provider: string; secret: string; model: string }>;
+    // the model-only wire shape (#227: secret "" + model) and slot routing.
+    providerSaves?: Array<{ slot: string; provider: string; secret: string; model: string }>;
     // listModelsError makes the catalog fetch fail at the transport, pinning
     // that free-text model entry survives a dead catalog (#227).
     listModelsError?: string;
@@ -154,6 +159,7 @@ function mockBackend(
 ) {
   const state = {
     groqModel: "",
+    geminiLlm: undefined as string | undefined,
     groq: opts.saved?.groq,
     elevenlabs: opts.saved?.elevenlabs,
     gemini: opts.saved?.gemini,
@@ -179,24 +185,32 @@ function mockBackend(
     service(AuthService, { getCurrentUser: currentUser });
     service(ProviderService, {
       getUsageSummary: () => create(GetUsageSummaryResponseSchema, opts.usage ?? {}),
-      listProviderConfigs: () =>
-        create(ListProviderConfigsResponseSchema, {
+      listProviderConfigs: () => {
+        const activeLlm = state.groq && !state.geminiLlm ? "groq" : "gemini";
+        return create(ListProviderConfigsResponseSchema, {
           credentials: [
-            cred("discord", "discord", state.discord, "", opts.platform?.discord),
-            cred("llm", "groq", state.groq, state.groqModel, opts.platform?.groq),
-            // The second voice-LLM slot (#702): never saved here, not in use.
-            cred("llm", "anthropic", undefined, "", opts.platform?.anthropic),
-            cred("tts", "elevenlabs", state.elevenlabs, "", opts.platform?.elevenlabs),
-            cred("image", "gemini", state.gemini, "", opts.platform?.gemini),
+            cred("discord", "discord", state.discord, "", opts.platform?.discord, false),
+            cred("llm", "gemini", state.geminiLlm, "", opts.platform?.gemini, activeLlm === "gemini"),
+            cred("llm", "groq", state.groq, state.groqModel, opts.platform?.groq, activeLlm === "groq"),
+            // Another voice-LLM slot (#702): never saved here, not in use.
+            cred("llm", "anthropic", undefined, "", opts.platform?.anthropic, false),
+            cred("tts", "elevenlabs", state.elevenlabs, "", opts.platform?.elevenlabs, false),
+            cred("image", "gemini", state.gemini, "", opts.platform?.gemini, false),
           ],
           guildId: state.guildId,
           guildName: state.guildName,
           discordApplicationId: opts.discordApplicationId ?? "",
           integrationState: opts.integrationState ?? "",
           integrationDetail: opts.integrationDetail ?? "",
-        }),
+        });
+      },
       saveProviderConfig: (req) => {
-        opts.providerSaves?.push({ provider: req.provider, secret: req.secret, model: req.model });
+        opts.providerSaves?.push({
+          slot: req.slot,
+          provider: req.provider,
+          secret: req.secret,
+          model: req.model,
+        });
         if (req.secret === "") {
           // Model-only save (#227): mirrors internal/rpc/provider.go — a stored
           // key is required, the sealed key is untouched, only model changes.
@@ -209,14 +223,21 @@ function mockBackend(
           });
         }
         const last4 = req.secret.slice(-4);
+        const isVoiceLlm = req.slot === "voice_llm";
         if (req.provider === "groq") {
           state.groq = last4;
           state.groqModel = req.model;
         }
         if (req.provider === "elevenlabs") state.elevenlabs = last4;
-        if (req.provider === "gemini") state.gemini = last4;
-        const comp =
-          req.provider === "groq" ? "llm" : req.provider === "gemini" ? "image" : "tts";
+        if (req.provider === "gemini") {
+          if (isVoiceLlm) state.geminiLlm = last4;
+          else state.gemini = last4;
+        }
+        const comp = isVoiceLlm || req.provider === "groq"
+          ? "llm"
+          : req.provider === "gemini"
+            ? "image"
+            : "tts";
         return create(SaveProviderConfigResponseSchema, {
           credential: cred(comp, req.provider, last4, req.model),
         });
@@ -351,7 +372,7 @@ describe("Configuration", () => {
     const moves: ScreenLocation[] = [];
     renderScreen(
       mockBackend({
-        platform: { groq: true, anthropic: true, elevenlabs: true, discord: true },
+        platform: { gemini: true, groq: true, anthropic: true, elevenlabs: true, discord: true },
         boundGuild: { guildId: "472093001100", guildName: "Tides over Saltmarsh" },
       }),
       (loc) => moves.push(loc),
@@ -371,7 +392,7 @@ describe("Configuration", () => {
     const moves: ScreenLocation[] = [];
     renderScreen(
       mockBackend({
-        platform: { groq: true, anthropic: true, elevenlabs: true, discord: true },
+        platform: { gemini: true, groq: true, anthropic: true, elevenlabs: true, discord: true },
         boundGuild: { guildId: "472093001100", guildName: "Tides over Saltmarsh" },
         usage: { planName: "Beta trial", usesPlatformKeys: true, includedUsd: 5, monthUsd: 5.2, exhausted: true },
       }),
@@ -506,13 +527,18 @@ describe("Configuration", () => {
 
   it("shows Key needed for each required unsaved credential and Optional for the rest", async () => {
     renderScreen();
-    // Two Key-needed badges (groq, elevenlabs) — a session needs both. Gemini
-    // (images) and the voice-LLM slot that is not in use (Anthropic, #702)
-    // read "Optional". The own-bot token is folded away (ADR-0057: only a BYOK
-    // Bot needs one), and the Planning chat is not a key row (ADR-0062).
+    // Two Key-needed badges (Gemini AI model, ElevenLabs) — a session needs both.
+    // Gemini (Images) and the voice-LLM slots not in use (Groq, Anthropic) read
+    // "Optional". The own-bot token is folded away (ADR-0057: only a BYOK Bot
+    // needs one), and the Planning chat is not a key row (ADR-0062).
     await waitFor(() => expect(badges(/key needed/i)).toHaveLength(2));
-    expect(badges(/^optional$/i)).toHaveLength(2);
-    expect(within(await keyRow("Gemini")).getByText(/^optional$/i, { selector: ".gx-badge" })).toBeInTheDocument();
+    expect(badges(/^optional$/i)).toHaveLength(3);
+    expect(
+      within(await keyRow("Gemini", "AI model")).getByText(/key needed/i, { selector: ".gx-badge" }),
+    ).toBeInTheDocument();
+    expect(
+      within(await keyRow("Gemini", "Images")).getByText(/^optional$/i, { selector: ".gx-badge" }),
+    ).toBeInTheDocument();
     expect(screen.queryByLabelText("Bot token key")).not.toBeInTheDocument();
     expect(screen.queryByText(/working/i)).not.toBeInTheDocument();
   });
@@ -538,7 +564,7 @@ describe("Configuration", () => {
         platform: { groq: true, anthropic: true, elevenlabs: true, gemini: true, discord: true },
       }),
     );
-    await waitFor(() => expect(badges(/^included$/i)).toHaveLength(4));
+    await waitFor(() => expect(badges(/^included$/i)).toHaveLength(5));
     expect(badges(/key needed/i)).toHaveLength(0);
     const groqRow = await keyRow("Groq");
     expect(within(groqRow).getByText("Included with your plan")).toBeInTheDocument();
@@ -594,9 +620,9 @@ describe("Configuration", () => {
   it("gives the planning-chat model row its own overline", async () => {
     renderScreen();
     expect(await screen.findByText("Planning chat model", { selector: ".gx-overline" })).toBeInTheDocument();
-    // "AI model" is the overline of the two voice-LLM slots (Groq, Anthropic,
-    // #702); the chat row must not make it three.
-    expect(screen.getAllByText("AI model", { selector: ".gx-overline" })).toHaveLength(2);
+    // "AI model" is the overline of the three voice-LLM slots (Gemini, Groq,
+    // Anthropic); the chat row must not make it four.
+    expect(screen.getAllByText("AI model", { selector: ".gx-overline" })).toHaveLength(3);
   });
 
   it("surfaces a failed Discord integration to the tenant (#489)", async () => {
@@ -657,10 +683,10 @@ describe("Configuration", () => {
   });
 
   it("saves the Gemini image key write-only: the row masks with its last four and shows Replace", async () => {
-    const saves: Array<{ provider: string; secret: string; model: string }> = [];
+    const saves: Array<{ slot: string; provider: string; secret: string; model: string }> = [];
     renderScreen(mockBackend({ providerSaves: saves }));
 
-    const geminiRow = await keyRow("Gemini");
+    const geminiRow = await keyRow("Gemini", "Images");
     expect(within(geminiRow).getByText("Images")).toBeInTheDocument();
     fireEvent.change(within(geminiRow).getByLabelText("Gemini key"), { target: { value: "gm-secret-abcd" } });
     fireEvent.click(within(geminiRow).getByRole("button", { name: "Save" }));
@@ -669,8 +695,8 @@ describe("Configuration", () => {
     expect(await within(geminiRow).findByText("•••• abcd")).toBeInTheDocument();
     expect(within(geminiRow).getByText("saved Nov 3, 2026")).toBeInTheDocument();
     expect(within(geminiRow).getByRole("button", { name: /replace/i })).toBeInTheDocument();
-    // The save went out as the gemini provider; plaintext never lands in the DOM.
-    expect(saves.some((s) => s.provider === "gemini" && s.secret === "gm-secret-abcd")).toBe(true);
+    // The image save goes out with slot "" (leaving voice_llm untouched); plaintext never lands in the DOM.
+    expect(saves.some((s) => s.slot === "" && s.provider === "gemini" && s.secret === "gm-secret-abcd")).toBe(true);
     expect(screen.queryByText(/gm-secret-abcd/)).not.toBeInTheDocument();
   });
 
@@ -705,7 +731,12 @@ describe("Configuration", () => {
         getUsageSummary: usageSummary,
         listProviderConfigs: () =>
           create(ListProviderConfigsResponseSchema, {
-            credentials: [cred("discord", "discord"), cred("llm", "groq"), cred("tts", "elevenlabs")],
+            credentials: [
+              cred("discord", "discord"),
+              cred("llm", "gemini"),
+              cred("llm", "groq"),
+              cred("tts", "elevenlabs"),
+            ],
           }),
         saveProviderConfig: () => {
           throw new Error("secret sealing unavailable");
@@ -714,15 +745,15 @@ describe("Configuration", () => {
     });
     renderScreen(transport);
 
-    const groqRow = await keyRow("Groq");
-    fireEvent.change(within(groqRow).getByLabelText("Groq key"), { target: { value: "sk-will-fail" } });
-    fireEvent.click(within(groqRow).getByRole("button", { name: "Save" }));
+    const geminiRow = await keyRow("Gemini", "AI model");
+    fireEvent.change(within(geminiRow).getByLabelText("Gemini key"), { target: { value: "sk-will-fail" } });
+    fireEvent.click(within(geminiRow).getByRole("button", { name: "Save" }));
 
-    const alert = await within(groqRow).findByRole("alert");
+    const alert = await within(geminiRow).findByRole("alert");
     expect(alert).toHaveTextContent(/couldn't save/i);
     // …and the key field stays editable for a retry, badge still unsaved.
-    expect(within(groqRow).getByLabelText("Groq key")).toBeInTheDocument();
-    expect(within(groqRow).getByText(/key needed/i)).toBeInTheDocument();
+    expect(within(geminiRow).getByLabelText("Gemini key")).toBeInTheDocument();
+    expect(within(geminiRow).getByText(/key needed/i)).toBeInTheDocument();
   });
 
   it("clears the save error when the Replace edit is cancelled", async () => {
@@ -1195,7 +1226,7 @@ describe("Configuration invite autofill (#105)", () => {
 
 describe("Configuration model entry (#227)", () => {
   it("saves a free-text model without re-pasting the key (model-only save)", async () => {
-    const providerSaves: Array<{ provider: string; secret: string; model: string }> = [];
+    const providerSaves: Array<{ slot: string; provider: string; secret: string; model: string }> = [];
     renderScreen(mockBackend({ saved: { groq: "eeee" }, providerSaves }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Groq model" }));
@@ -1204,13 +1235,18 @@ describe("Configuration model entry (#227)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Save model" }));
     await screen.findByRole("button", { name: "Groq model" }); // settle
-    expect(providerSaves).toContainEqual({ provider: "groq", secret: "", model: "my-custom-model" });
+    expect(providerSaves).toContainEqual({
+      slot: "voice_llm",
+      provider: "groq",
+      secret: "",
+      model: "my-custom-model",
+    });
     // The key was never touched: the row still shows the masked saved state.
     expect(screen.getByText("•••• eeee")).toBeInTheDocument();
   });
 
   it("keeps free-text model entry usable when the catalog fetch fails", async () => {
-    const providerSaves: Array<{ provider: string; secret: string; model: string }> = [];
+    const providerSaves: Array<{ slot: string; provider: string; secret: string; model: string }> = [];
     renderScreen(mockBackend({ saved: { groq: "eeee" }, providerSaves, listModelsError: "catalog down" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Groq model" }));
@@ -1218,7 +1254,12 @@ describe("Configuration model entry (#227)", () => {
     fireEvent.click(screen.getByRole("option", { name: /use "llama-fallback"/i }));
     fireEvent.click(await screen.findByRole("button", { name: "Save model" }));
     await screen.findByRole("button", { name: "Groq model" });
-    expect(providerSaves).toContainEqual({ provider: "groq", secret: "", model: "llama-fallback" });
+    expect(providerSaves).toContainEqual({
+      slot: "voice_llm",
+      provider: "groq",
+      secret: "",
+      model: "llama-fallback",
+    });
   });
 
   it("shows no Save model button for the passive catalog-default display", async () => {

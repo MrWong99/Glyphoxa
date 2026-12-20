@@ -272,12 +272,12 @@ func TestEnvFallbackAllowed(t *testing.T) {
 
 // TestDefaultVoiceModel_OneDefaultPerProvider pins the one model default
 // (#702): every provider id [New] dispatches resolves to that adapter's own
-// default, the empty id (the code default) is Groq — and Anthropic is Claude
+// default, the empty id (the code default) is Gemini — and Anthropic is Claude
 // Haiku, NOT the adapter's flagship fallback, for voice and off-session alike.
 func TestDefaultVoiceModel_OneDefaultPerProvider(t *testing.T) {
 	t.Parallel()
 	for id, want := range map[string]string{
-		"":                   groq.DefaultModel,
+		"":                   gemini.DefaultModel,
 		groq.ProviderID:      groq.DefaultModel,
 		anthropic.ProviderID: "claude-haiku-5-5",
 		gemini.ProviderID:    gemini.DefaultModel,

@@ -33,6 +33,23 @@ func TestWebSearchFee_OneSearchIsOneCent(t *testing.T) {
 	if usd, _ := llmCostUSD(observe.ProviderAnthropic, WebSearchModel, 1_000_000, 1); math.Abs(usd-0.01) > 1e-9 {
 		t.Errorf("input tokens leaked into the unit fee: $%v", usd)
 	}
+
+	// Gemini Google Search grounding: $14 per 1,000 search queries ($0.014/query).
+	for _, tc := range []struct {
+		searches int
+		want     float64
+	}{{0, 0}, {1, 0.014}, {3, 0.042}, {1000, 14}} {
+		usd, known := llmCostUSD(observe.ProviderGemini, WebSearchModel, 0, tc.searches)
+		if !known {
+			t.Fatal("the Gemini web search fee must be a known price")
+		}
+		if math.Abs(usd-tc.want) > 1e-9 {
+			t.Errorf("gemini %d searches = $%v, want $%v", tc.searches, usd, tc.want)
+		}
+	}
+	if LLMPriced(observe.ProviderGemini, WebSearchModel) {
+		t.Error("LLMPriced(gemini, web_search) = true: the fee must not be offered as a model")
+	}
 }
 
 // TestWebSearchFeeIsNotAModel pins that the fee lives OUTSIDE the model price

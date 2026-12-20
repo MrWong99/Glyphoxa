@@ -54,7 +54,7 @@ func TestOffSessionRecapFailureStillLedgers(t *testing.T) {
 	if _, err := eng.Recap(context.Background(), []uuid.UUID{sid}); err == nil {
 		t.Fatal("Recap err = nil, want failure")
 	}
-	billingtest.OneRow(t, usage, tenantID, storage.ComponentLLM, "groq", llmbuild.DefaultVoiceModel(""))
+	billingtest.OneRow(t, usage, tenantID, storage.ComponentLLM, "gemini", llmbuild.DefaultVoiceModel(""))
 }
 
 // A platform-key Tenant with a spent allowance gets no recap and no provider

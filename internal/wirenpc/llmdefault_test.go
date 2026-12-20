@@ -9,6 +9,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/tape"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -49,15 +50,15 @@ func TestSessionLLM_NoRowRunsDeploymentDefault(t *testing.T) {
 	}
 }
 
-// With neither env set the session is exactly what it was: Groq, gpt-oss-120b.
-func TestSessionLLM_UnsetEnvsStayGroq(t *testing.T) {
+// With neither env set the session uses the Gemini code default.
+func TestSessionLLM_UnsetEnvsStayGemini(t *testing.T) {
 	cfg := Config{npcs: []npcSpec{{name: "Flo"}}}
 	cfg = cfg.withSessionLLM(nil)
-	if cfg.llmProviderID != groq.ProviderID {
-		t.Errorf("llmProviderID = %q, want groq", cfg.llmProviderID)
+	if cfg.llmProviderID != gemini.ProviderID {
+		t.Errorf("llmProviderID = %q, want gemini", cfg.llmProviderID)
 	}
-	if got := cfg.npcs[0].model; got != groq.DefaultModel {
-		t.Errorf("model = %q, want %q", got, groq.DefaultModel)
+	if got := cfg.npcs[0].model; got != gemini.DefaultModel {
+		t.Errorf("model = %q, want %q", got, gemini.DefaultModel)
 	}
 }
 

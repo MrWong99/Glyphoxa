@@ -10,15 +10,16 @@ import {
 // Test helpers shared by the Setup screen's tests.
 
 // The key row (SecretRow card) of a slot by its display name — "Groq",
-// "ElevenLabs", "Bot token". Found by name rather than by the key field,
-// because a slot the plan provides shows no field until the GM asks for one,
-// and a saved slot shows the masked key instead.
-export function keyRow(name: string): Promise<HTMLElement> {
+// "ElevenLabs", "Bot token". Pass `kind` (the card's overline, e.g. "AI model"
+// or "Images") to disambiguate providers that back more than one slot (Gemini).
+export function keyRow(name: string, kind?: string): Promise<HTMLElement> {
   return waitFor(() => {
     const card = Array.from(document.querySelectorAll<HTMLElement>(".gx-provider-card")).find(
-      (c) => c.querySelector(".gx-provider-row__name")?.firstChild?.textContent === name,
+      (c) =>
+        c.querySelector(".gx-provider-row__name")?.firstChild?.textContent === name &&
+        (kind === undefined || c.querySelector(".gx-overline")?.textContent === kind),
     );
-    if (!card) throw new Error(`no key row named ${name}`);
+    if (!card) throw new Error(`no key row named ${name}${kind ? ` (${kind})` : ""}`);
     return card;
   });
 }

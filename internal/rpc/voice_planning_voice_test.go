@@ -138,7 +138,7 @@ func TestListModels_PlanningVoiceRejectsWhatItCannotList(t *testing.T) {
 	t.Parallel()
 	srv := NewVoiceServer(&fakeVoiceStore{}, nil, nil)
 	for _, req := range []*managementv1.ListModelsRequest{
-		{Provider: "gemini", Slot: "planning_voice"},
+		{Provider: "openai", Slot: "planning_voice"},
 		{Provider: "anthropic", Slot: "planning_voice_llm"},
 	} {
 		if _, err := srv.ListModels(tenantCtx(), connect.NewRequest(req)); connect.CodeOf(err) != connect.CodeInvalidArgument {

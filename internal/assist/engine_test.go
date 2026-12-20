@@ -14,7 +14,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/anthropic"
-	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 )
 
 // TestGeneratePersonaHappyPath: the draft comes back trimmed and de-fenced, the
@@ -71,7 +71,7 @@ func TestGeneratePersonaUnusable(t *testing.T) {
 }
 
 // TestGeneratePersonaMetersUsage: provider-reported usage is metered on the
-// default (Groq) path, priced on groq.DefaultModel — the recap posture.
+// default (Gemini) path, priced on gemini.DefaultModel — the recap posture.
 func TestGeneratePersonaMetersUsage(t *testing.T) {
 	st := newFakeStore()
 	c := seedCampaign(st, "")
@@ -89,8 +89,8 @@ func TestGeneratePersonaMetersUsage(t *testing.T) {
 	if got.in != 42 || got.out != 7 {
 		t.Errorf("tokens = (%d,%d), want reported (42,7)", got.in, got.out)
 	}
-	if got.provider != observe.ProviderGroq || got.model != groq.DefaultModel {
-		t.Errorf("priced (%s,%s), want (groq, %s)", got.provider, got.model, groq.DefaultModel)
+	if got.provider != observe.ProviderGemini || got.model != gemini.DefaultModel {
+		t.Errorf("priced (%s,%s), want (gemini, %s)", got.provider, got.model, gemini.DefaultModel)
 	}
 }
 

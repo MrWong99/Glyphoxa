@@ -101,27 +101,48 @@ type byokSlot struct {
 	envKey string
 }
 
-// byokSlots is the MVP provider matrix (ADR-0039): Groq (LLM) + ElevenLabs
-// (STT + TTS). The Discord bot token is NOT here — it is the deployment-shared
-// Bot (CONTEXT.md), stored in deployment_config, not a per-Component
-// provider_config.
+// byokSlots is the provider matrix (ADR-0039): Gemini, Groq, and Anthropic
+// (voice LLM choices) + ElevenLabs (STT + TTS) + Gemini (image). The Discord
+// bot token is NOT here — it is the deployment-shared Bot (CONTEXT.md), stored
+// in deployment_config, not a per-Component provider_config.
 var byokSlots = []byokSlot{
-	{provider: "groq", components: []storage.Component{storage.ComponentLLM}, envKey: groq.APIKeyEnv},
-	// Anthropic is the second voice-LLM slot (#702): its own (llm, anthropic)
-	// row beside Groq's. A Tenant runs whichever LLM row it saved most recently
-	// (storage.GetProviderConfigByComponent), so the two slots are a choice, not
-	// a pair: saving one — or activating it — puts the Tenant on it.
+	{provider: gemini.ProviderID, components: []storage.Component{storage.ComponentLLM}, envKey: gemini.APIKeyEnv},
+	{provider: groq.ProviderID, components: []storage.Component{storage.ComponentLLM}, envKey: groq.APIKeyEnv},
+	// Anthropic is a voice-LLM slot (#702): its own (llm, anthropic) row beside
+	// Gemini's and Groq's. A Tenant runs whichever LLM row it saved most
+	// recently (storage.GetProviderConfigByComponent), so the LLM slots are a
+	// choice: saving one — or activating it — puts the Tenant on it.
 	{provider: anthropic.ProviderID, components: []storage.Component{storage.ComponentLLM}, envKey: anthropic.APIKeyEnv},
 	{provider: "elevenlabs", components: []storage.Component{storage.ComponentTTS, storage.ComponentSTT}, envKey: elevenlabs.APIKeyEnv},
 	// Gemini backs the image Component (#311, ADR-0004 amendment): a distinct
-	// BYOK slot + health check, even though Gemini already appears in the LLM
-	// matrix — the image key is managed on its own Configuration row.
-	{provider: "gemini", components: []storage.Component{storage.ComponentImage}, envKey: gemini.APIKeyEnv},
+	// BYOK slot + health check, separate from the Gemini LLM slot above.
+	{provider: gemini.ProviderID, components: []storage.Component{storage.ComponentImage}, envKey: gemini.APIKeyEnv},
 }
 
+// slotFor resolves a provider name when SaveProviderConfig omits slot ("").
+// For Gemini, which backs both the LLM and Image slots, an empty slot stays
+// bound to Image for backwards compatibility; callers saving the Gemini voice
+// LLM slot pass slot="voice_llm" (see [llmSlotFor]).
 func slotFor(provider string) (byokSlot, bool) {
+	if provider == gemini.ProviderID {
+		for _, s := range byokSlots {
+			if s.provider == provider && !s.isLLM() {
+				return s, true
+			}
+		}
+	}
 	for _, s := range byokSlots {
 		if s.provider == provider {
+			return s, true
+		}
+	}
+	return byokSlot{}, false
+}
+
+// llmSlotFor resolves a voice-LLM slot by provider id (gemini, groq, anthropic).
+func llmSlotFor(provider string) (byokSlot, bool) {
+	for _, s := range byokSlots {
+		if s.provider == provider && s.isLLM() {
 			return s, true
 		}
 	}
@@ -481,9 +502,18 @@ func (s *ProviderServer) SaveProviderConfig(
 
 	// The Planning chat is a choice, not a key slot: its own handler, its own
 	// single row, and it never touches the voice LLM (ADR-0062 amendment). So
-	// is the Planning Voice Model (ADR-0074).
+	// is the Planning Voice Model (ADR-0074). Slot "voice_llm" explicitly
+	// addresses a voice-LLM provider slot (needed when a provider such as
+	// Gemini also has a separate Image slot).
+	var (
+		slot byokSlot
+		ok   bool
+	)
 	switch req.Msg.GetSlot() {
 	case "":
+		slot, ok = slotFor(req.Msg.GetProvider())
+	case voiceLLMSlot:
+		slot, ok = llmSlotFor(req.Msg.GetProvider())
 	case chatSlot:
 		return s.saveChatModel(ctx, tenantID, req.Msg.GetProvider(), req.Msg.GetModel(), req.Msg.GetSecret())
 	case planningVoiceSlot:
@@ -492,7 +522,6 @@ func (s *ProviderServer) SaveProviderConfig(
 		return nil, connect.NewError(connect.CodeInvalidArgument,
 			fmt.Errorf("unknown slot %q", req.Msg.GetSlot()))
 	}
-	slot, ok := slotFor(req.Msg.GetProvider())
 	if !ok {
 		return nil, connect.NewError(connect.CodeInvalidArgument,
 			fmt.Errorf("unknown provider %q", req.Msg.GetProvider()))
@@ -1267,7 +1296,7 @@ func voiceLLMDeleteSlot(slot string) (providers []string, ok bool) {
 		}
 		return providers, true
 	}
-	if s, found := slotFor(slot); found && s.isLLM() {
+	if s, found := llmSlotFor(slot); found {
 		return []string{s.provider}, true
 	}
 	return nil, false

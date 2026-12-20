@@ -71,7 +71,7 @@ func TestAssistFailedCallStillLedgersReportedUsage(t *testing.T) {
 	if _, err := eng.GeneratePersona(context.Background(), c, PersonaInput{Prompt: "x"}); err == nil {
 		t.Fatal("err = nil, want the stream error")
 	}
-	billingtest.OneRow(t, usage, c.TenantID, storage.ComponentLLM, "groq", llmbuild.DefaultVoiceModel(""))
+	billingtest.OneRow(t, usage, c.TenantID, storage.ComponentLLM, "gemini", llmbuild.DefaultVoiceModel(""))
 }
 
 // A platform-key Tenant whose allowance is spent is refused before the

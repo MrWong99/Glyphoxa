@@ -182,7 +182,7 @@ func TestVoiceRPCs_EnvFallbackAllowedGrants(t *testing.T) {
 }
 
 // TestGetProviderHealth_EntitlementRefusedDegrades: a refusal degrades the
-// provider-key rows (groq / elevenlabs / gemini) with the actionable message,
+// provider-key rows (llm / tts / image) with the actionable message,
 // while the Discord row — deployment infrastructure outside the entitlement —
 // stays healthy.
 func TestGetProviderHealth_EntitlementRefusedDegrades(t *testing.T) {
@@ -204,17 +204,17 @@ func TestGetProviderHealth_EntitlementRefusedDegrades(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetProviderHealth: %v", err)
 	}
-	byProvider := map[string]*managementv1.ProviderHealth{}
+	byComponent := map[string]*managementv1.ProviderHealth{}
 	for _, p := range resp.Msg.GetProviders() {
-		byProvider[p.GetProvider()] = p
+		byComponent[p.GetComponent()] = p
 	}
-	for _, prov := range []string{"groq", "elevenlabs", "gemini"} {
-		p := byProvider[prov]
+	for _, comp := range []string{"llm", "tts", "image"} {
+		p := byComponent[comp]
 		if p == nil || p.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_DEGRADED {
-			t.Errorf("%s = %+v, want degraded on an entitlement refusal", prov, p)
+			t.Errorf("%s = %+v, want degraded on an entitlement refusal", comp, p)
 		}
 	}
-	if d := byProvider["discord"]; d == nil || d.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_HEALTHY {
-		t.Errorf("discord = %+v, want healthy — the Bot token is outside the entitlement", byProvider["discord"])
+	if d := byComponent["discord"]; d == nil || d.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_HEALTHY {
+		t.Errorf("discord = %+v, want healthy — the Bot token is outside the entitlement", byComponent["discord"])
 	}
 }

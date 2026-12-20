@@ -21,6 +21,11 @@ func TestLLMPrices_VoiceCandidatesArePriced(t *testing.T) {
 		{observe.ProviderAnthropic, "claude-haiku-5-5", 0.10, 0.50},
 		{observe.ProviderAnthropic, "claude-haiku-4-5", 1.00, 5.00},
 		{observe.ProviderGroq, "qwen/qwen3.8-27b", 0.80, 4.00},
+		{observe.ProviderGemini, "gemini-3.5-flash-lite", 0.30, 2.50},
+		{observe.ProviderGemini, "gemini-4-hydrogen", 1.50, 7.50},
+		{observe.ProviderGemini, "gemini-4-neon", 3.00, 15.00},
+		{observe.ProviderGemini, "gemini-4-carbon", 4.00, 20.00},
+		{observe.ProviderGemini, "gemini-3.8-flash", 1.50, 7.50},
 	} {
 		usd, known := llmCostUSD(tc.provider, tc.model, 1_000_000, 1_000_000)
 		if !known {

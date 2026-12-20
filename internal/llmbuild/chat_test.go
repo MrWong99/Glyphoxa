@@ -21,8 +21,8 @@ func TestDefaultChatModel(t *testing.T) {
 	for id, want := range map[string]string{
 		anthropic.ProviderID: "claude-sonnet-5-5",
 		groq.ProviderID:      "openai/gpt-oss-120b",
-		gemini.ProviderID:    gemini.DefaultModel,
-		"":                   groq.DefaultModel,
+		gemini.ProviderID:    "gemini-4-hydrogen",
+		"":                   "gemini-4-hydrogen",
 	} {
 		if got := DefaultChatModel(id); got != want {
 			t.Errorf("DefaultChatModel(%q) = %q, want %q", id, got, want)
@@ -45,6 +45,10 @@ func TestDefaultChatModelsArePriced(t *testing.T) {
 
 func TestChatProviders(t *testing.T) {
 	t.Parallel()
+	wantProviders := []string{gemini.ProviderID, groq.ProviderID, anthropic.ProviderID}
+	if !reflect.DeepEqual(ChatProviders, wantProviders) {
+		t.Errorf("ChatProviders = %v, want %v", ChatProviders, wantProviders)
+	}
 	for _, p := range ChatProviders {
 		if _, ok := PlatformKeyEnv(p); !ok {
 			t.Errorf("chat provider %q is not one New can build", p)
@@ -53,7 +57,7 @@ func TestChatProviders(t *testing.T) {
 			t.Errorf("IsChatProvider(%q) = false", p)
 		}
 	}
-	for _, p := range []string{"", "gemini", "openai", "elevenlabs"} {
+	for _, p := range []string{"", "openai", "elevenlabs"} {
 		if IsChatProvider(p) {
 			t.Errorf("IsChatProvider(%q) = true", p)
 		}
@@ -246,7 +250,7 @@ func TestSelectChat(t *testing.T) {
 				row(storage.ComponentTTS, "elevenlabs", "", "7777", time.Second),
 				row(storage.ComponentImage, "gemini", "", "8888", time.Second),
 			},
-			want: want{"groq", groq.DefaultModel, ChatSourceDefault, ChatKeyPlatform, nil, storage.ComponentChatLLM},
+			want: want{"gemini", gemini.DefaultModel, ChatSourceDefault, ChatKeyPlatform, nil, storage.ComponentChatLLM},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -325,7 +329,7 @@ func TestDefaultPlanningVoiceModel(t *testing.T) {
 		anthropic.ProviderID: "claude-haiku-5-5",
 		groq.ProviderID:      groq.DefaultModel,
 		gemini.ProviderID:    gemini.DefaultModel,
-		"":                   groq.DefaultModel,
+		"":                   gemini.DefaultModel,
 	} {
 		if got := DefaultPlanningVoiceModel(id); got != want {
 			t.Errorf("DefaultPlanningVoiceModel(%q) = %q, want %q", id, got, want)
@@ -506,11 +510,10 @@ func TestSelectPlanningVoice_Ladder(t *testing.T) {
 
 	// A row naming a provider no chat can be put on is not a choice this
 	// binary can run: the resolution is the Planning chat's, as if it were
-	// not there. Gemini is buildable but not a chat provider; the other two
-	// are a provider id a later release might add and a blank one.
+	// not there.
 	t.Run("a row naming a non-chat provider is ignored", func(t *testing.T) {
 		t.Parallel()
-		for _, provider := range []string{"gemini", "some-later-provider", ""} {
+		for _, provider := range []string{"openai", "some-later-provider", ""} {
 			stray := row(storage.ComponentPlanningVoiceLLM, provider, "some-model", "env", time.Second)
 			for _, configs := range [][]storage.ProviderConfig{
 				{stray},

@@ -67,12 +67,20 @@ func TestMeterGroqCatalogPricesKnown(t *testing.T) {
 // TestMeterGeminiImagePrice: a generated image (#311) is metered as Gemini LLM
 // output tokens and priced from the known image-model entry (no default warning).
 func TestMeterGeminiImagePrice(t *testing.T) {
-	m := NewMeter(Caps{}, nil, nil, nil)
-	// One image ≈ 1290 output tokens plus a small prompt.
-	m.LLMTokens(observe.ProviderGemini, "gemini-2.5-flash-image", 40, 1290)
-	want := llmPrices[llmKey{observe.ProviderGemini, "gemini-2.5-flash-image"}]
-	expected := 40.0/1e6*want.inputPerMTok + 1290.0/1e6*want.outputPerMTok
-	approx(t, m.Status().EstimatedUSD, expected)
+	for _, model := range []string{"gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image"} {
+		t.Run(model, func(t *testing.T) {
+			var buf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			m := NewMeter(Caps{}, log, nil, nil)
+			m.LLMTokens(observe.ProviderGemini, model, 40, 1120)
+			want := llmPrices[llmKey{observe.ProviderGemini, model}]
+			expected := 40.0/1e6*want.inputPerMTok + 1120.0/1e6*want.outputPerMTok
+			approx(t, m.Status().EstimatedUSD, expected)
+			if strings.Contains(buf.String(), "no price") {
+				t.Fatalf("gemini/%s logged the conservative-default warn:\n%s", model, buf.String())
+			}
+		})
+	}
 }
 
 // TestMeterUnknownModelWarnsOnce uses a model with no price entry: it falls back

@@ -279,7 +279,7 @@ describe("Configuration voice-LLM choice (#702)", () => {
     fireEvent.change(input, { target: { value: "sk-ant-api-secret-9999" } });
     fireEvent.click(within(await row("Anthropic key")).getByRole("button", { name: /^save$/i }));
     await waitFor(() => expect(saves).toHaveLength(1));
-    expect(saves[0]).toMatchObject({ provider: "anthropic", secret: "sk-ant-api-secret-9999", slot: "" });
+    expect(saves[0]).toMatchObject({ provider: "anthropic", secret: "sk-ant-api-secret-9999", slot: "voice_llm" });
     expect(await screen.findByLabelText("Anthropic saved")).toBeInTheDocument();
   });
 

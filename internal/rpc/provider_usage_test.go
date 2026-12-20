@@ -247,8 +247,8 @@ func TestProviderDeleteVoiceLLM_AllSlots(t *testing.T) {
 			t.Errorf("row %s survived voice_llm", k)
 		}
 	}
-	if eff, _ := listLLM(t, client); !eff.GetPlatformDefault() || eff.GetProvider() != "groq" {
-		t.Errorf("after = %+v, want the code default", eff)
+	if eff, _ := listLLM(t, client); !eff.GetPlatformDefault() || eff.GetProvider() != "gemini" || eff.GetModel() != "gemini-3.5-flash-lite" {
+		t.Errorf("after = %+v, want the code default (gemini/gemini-3.5-flash-lite)", eff)
 	}
 }
 
