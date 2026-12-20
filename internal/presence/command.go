@@ -254,9 +254,10 @@ func (r *Registry) recordCommand(ctx context.Context, key string, ic *Interactio
 	if tenantID != uuid.Nil {
 		e.TenantID = &tenantID
 	}
-	// Off the disgo event goroutine: the reply has gone out, and a slow
-	// database must not stall the next interaction.
-	go r.audit.Record(ctx, e)
+	// audit.Recorder.Record writes the log line synchronously and enqueues the
+	// DB insert without blocking, so calling it directly keeps one concurrency
+	// model across Discord and web entry points (#749).
+	r.audit.Record(ctx, e)
 }
 
 // HandleCommand is the disgo listener for slash-command interactions. It builds

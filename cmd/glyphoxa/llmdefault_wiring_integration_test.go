@@ -64,7 +64,7 @@ func TestManagementMounts_DeploymentDefaultReachesTheRPCs(t *testing.T) {
 	// (ADR-0065).
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{Dev: true}, "", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionAllowlist, store, log), wiringDefault(t))
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), wiringDefault(t), nil)
 	mux := http.NewServeMux()
 	for _, m := range mounts {
 		mux.Handle(m.Path, m.Handler)

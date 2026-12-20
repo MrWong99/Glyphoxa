@@ -112,7 +112,7 @@ func TestManagementMounts_SignupThrottleWiring(t *testing.T) {
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionOpen,
 		auth.PlatformAdmins{}, "trial", auth.SignupPolicy{MaxTenants: 1}, nil,
-		newOffSessionMetering(auth.AdmissionOpen, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionOpen, store, log), llmbuild.DeploymentDefault{}, nil)
 
 	mux := http.NewServeMux()
 	for _, m := range mounts {
@@ -212,7 +212,7 @@ func TestManagementMounts_ApproveProposalHonorsQuota(t *testing.T) {
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionOpen,
 		auth.PlatformAdmins{}, "tiny", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionOpen, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionOpen, store, log), llmbuild.DeploymentDefault{}, nil)
 
 	mux := http.NewServeMux()
 	for _, m := range mounts {

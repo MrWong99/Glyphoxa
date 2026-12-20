@@ -100,7 +100,7 @@ func TestManagementMounts_EveryMountIsIPGuarded(t *testing.T) {
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{}, nil)
 
 	if len(mounts) < 7+len(plainMountPolicy)+2 {
 		t.Fatalf("only %d mounts", len(mounts))
@@ -153,7 +153,7 @@ func TestManagementMounts_RateLimitOffIsUnguarded(t *testing.T) {
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{}, nil)
 	for _, m := range mounts {
 		if m.Path != "/auth/discord/login" {
 			continue
@@ -180,7 +180,7 @@ func TestManagementMounts_AuthRateDiffersFromIP(t *testing.T) {
 	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
 	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
 		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
-		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{}, nil)
 
 	send := func(mPath string, h http.Handler, peer string) int {
 		method, path, ok := strings.Cut(mPath, " ")
