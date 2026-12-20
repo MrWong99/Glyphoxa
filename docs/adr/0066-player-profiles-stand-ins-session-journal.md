@@ -79,8 +79,10 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
     the linked Character's `discord_user_id` (non-empty); the GM and the bound
     player (when holding `wiki.edit`) remain allowed to add, edit, and delete
     Aspects, while Name, Body, and visibility stay frozen for all guests.
-    Other Aspect write paths (`ApproveKnowledgeProposal`, `ImportBundle`) are
-    GM-only.
+    Other Aspect write paths are GM-only: `ApproveKnowledgeProposal` (in
+    `guest_gate.go`) and the bundle import HTTP mounts
+    `POST /api/v1/campaigns/import` and `POST /api/v1/campaigns/import/foundry`
+    (`auth.TenantRequired`, calling `bundle.Import`).
 - **Players write through own-character RPCs that take no id.** The Character
   is resolved server-side from the caller's Discord User ID in the Campaign
   the request acts in (`GetCharacterByDiscordUser`); `linked_user_id` stays
