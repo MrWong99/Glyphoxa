@@ -355,7 +355,7 @@ func TestRecorder_ShutdownTimeoutCancelsWriterAndCountsDrops(t *testing.T) {
 	r := audit.NewRecorder(st, slog.New(slog.NewJSONHandler(&buf, nil)),
 		audit.WithQueueSize(4),
 		audit.WithMetrics(m),
-		audit.WithWriteTimeoutForTest(40*time.Millisecond),
+		audit.WithShutdownTimeoutForTest(40*time.Millisecond),
 	)
 
 	r.Record(context.Background(), storage.AuditEvent{Source: "web", Action: "/x/1", Outcome: "ok"})

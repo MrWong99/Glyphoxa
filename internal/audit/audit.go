@@ -64,9 +64,10 @@ type queuedEvent struct {
 type Option func(*recorderConfig)
 
 type recorderConfig struct {
-	queueSize    int
-	metrics      Metrics
-	writeTimeout time.Duration
+	queueSize       int
+	metrics         Metrics
+	writeTimeout    time.Duration
+	shutdownTimeout time.Duration
 }
 
 // WithQueueSize overrides [DefaultQueueSize] for the recorder's bounded queue.
@@ -91,10 +92,11 @@ func WithMetrics(m Metrics) Option {
 // writer. Call [Recorder.Shutdown] during graceful teardown to drain queued
 // events before closing the store.
 type Recorder struct {
-	store        Store
-	log          *slog.Logger
-	metrics      Metrics
-	writeTimeout time.Duration
+	store           Store
+	log             *slog.Logger
+	metrics         Metrics
+	writeTimeout    time.Duration
+	shutdownTimeout time.Duration
 
 	mu          sync.Mutex
 	closed      bool
@@ -112,8 +114,9 @@ func NewRecorder(store Store, log *slog.Logger, opts ...Option) *Recorder {
 		log = slog.New(slog.DiscardHandler)
 	}
 	cfg := recorderConfig{
-		queueSize:    DefaultQueueSize,
-		writeTimeout: writeTimeout,
+		queueSize:       DefaultQueueSize,
+		writeTimeout:    writeTimeout,
+		shutdownTimeout: writeTimeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -121,10 +124,11 @@ func NewRecorder(store Store, log *slog.Logger, opts ...Option) *Recorder {
 		}
 	}
 	r := &Recorder{
-		store:        store,
-		log:          log,
-		metrics:      cfg.metrics,
-		writeTimeout: cfg.writeTimeout,
+		store:           store,
+		log:             log,
+		metrics:         cfg.metrics,
+		writeTimeout:    cfg.writeTimeout,
+		shutdownTimeout: cfg.shutdownTimeout,
 	}
 	if store != nil {
 		r.queue = make(chan queuedEvent, cfg.queueSize)
@@ -172,7 +176,7 @@ func (r *Recorder) Shutdown() {
 		close(r.queue)
 		r.mu.Unlock()
 
-		timer := time.NewTimer(r.writeTimeout)
+		timer := time.NewTimer(r.shutdownTimeout)
 		defer timer.Stop()
 		select {
 		case <-r.done:
