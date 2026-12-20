@@ -365,6 +365,137 @@ func TestReaderPacesTheCollector(t *testing.T) {
 	}
 }
 
+// emptyDynamicBlocks builds a raw deflate stream of at least padding bytes of
+// back-to-back empty dynamic Huffman blocks followed by a final stored block
+// holding content. Each dynamic block emits zero bytes while forcing
+// compress/flate to rebuild a 15-bit Huffman link table on every block
+// (~36 KiB allocated per ~36 compressed bytes, roughly 980×).
+func emptyDynamicBlocks(padding int, content []byte) []byte {
+	var out []byte
+	var cur uint64
+	nbits := uint(0)
+	write := func(val uint64, n uint) {
+		cur |= val << nbits
+		nbits += n
+		for nbits >= 8 {
+			out = append(out, byte(cur))
+			cur >>= 8
+			nbits -= 8
+		}
+	}
+
+	// Build a complete lit/len tree with max length 15 that forces 128 link
+	// tables of 64 uint32 entries in compress/flate (32 KiB + slice headers):
+	//   1 code of len 1 (sym 256, EOB)   = 1/2
+	//   1 code of len 2 (sym 0)          = 1/4
+	//   255 codes of len 10 (sym 1..255) = 255/1024
+	//   1 code each of len 11..14        = 1/2048 + 1/4096 + 1/8192 + 1/16384
+	//   2 codes of len 15                = 2/32768
+	//   Total: 263 symbols (HLIT = 6).
+	// Put EOB at sym 256 (len 1), and the 11..15 tail at sym 257..262 so syms
+	// 1..255 are one contiguous run of length 10 compressed with clen 16.
+	//
+	// Code-length alphabet (all lengths <= 6 so each fits in 3 bits):
+	//   sym 16: len 1 (code 0)      [1/2]
+	//   sym 10: len 2 (code 10)     [1/4]
+	//   sym 1:  len 4 (code 1100)   [1/16]
+	//   sym 2:  len 4 (code 1101)   [1/16]
+	//   sym 11: len 5 (code 11100)  [1/32]
+	//   sym 12: len 5 (code 11101)  [1/32]
+	//   sym 13: len 5 (code 11110)  [1/32]
+	//   sym 14: len 6 (code 111110) [1/64]
+	//   sym 15: len 6 (code 111111) [1/64]
+	// RFC 1951 code-length order:
+	clOrder := [19]int{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+	clLen := [19]int{16: 1, 10: 2, 1: 4, 2: 4, 11: 5, 12: 5, 13: 5, 14: 6, 15: 6}
+	// Canonical codes reversed LSB-first for deflate bit writing:
+	rev := func(code uint64, n uint) uint64 {
+		var r uint64
+		for i := range n {
+			r |= ((code >> (n - 1 - i)) & 1) << i
+		}
+		return r
+	}
+	writeSym := func(code uint64, n uint) { write(rev(code, n), n) }
+
+	for len(out) < padding {
+		write(0, 1)  // BFINAL = 0
+		write(2, 2)  // BTYPE = dynamic
+		write(6, 5)  // HLIT = 6 (263 lit/len codes: 0..262)
+		write(0, 5)  // HDIST = 0 (1 dist code)
+		write(15, 4) // HCLEN = 15 (19 clen codes)
+		for _, sym := range clOrder {
+			write(uint64(clLen[sym]), 3)
+		}
+		// sym 0: len 2 (code 1101)
+		writeSym(0b1101, 4)
+		// sym 1..255: 255 × len 10 = one sym 10 + 42×6 + 2 = 255
+		writeSym(0b10, 2) // 1 × 10
+		for range 42 {
+			writeSym(0, 1) // clen 16: repeat prev
+			write(3, 2)    // 3 + 3 = 6 times (42*6 = 252)
+		}
+		// 2 more tens (total 1 + 252 + 2 = 255):
+		writeSym(0b10, 2)
+		writeSym(0b10, 2)
+		// sym 256 (EOB): len 1 (code 1100)
+		writeSym(0b1100, 4)
+		// sym 257..262: 11, 12, 13, 14, 15, 15
+		writeSym(0b11100, 5)
+		writeSym(0b11101, 5)
+		writeSym(0b11110, 5)
+		writeSym(0b111110, 6)
+		writeSym(0b111111, 6)
+		writeSym(0b111111, 6)
+		// dist sym 0: len 1 (code 1100)
+		writeSym(0b1100, 4)
+		// Block data: EOB (sym 256 has len 1, canonical code 0).
+		write(0, 1)
+	}
+
+	// Final stored block: write BFINAL=1, BTYPE=00, then byte-align before
+	// LEN/NLEN and content.
+	write(1, 3)
+	if nbits > 0 {
+		out = append(out, byte(cur))
+	}
+	out = append(out, byte(len(content)), byte(len(content)>>8), byte(^len(content)), byte(^len(content)>>8))
+	out = append(out, content...)
+	return out
+}
+
+// TestAssetInflationPacesTheCollector: with the collector's own pacing
+// switched off, inflating an image asset whose deflate stream is back-to-back
+// empty dynamic blocks must still stay bounded by the asset pacer (#744).
+// Not parallel: it switches off GC pacing and measures the process heap.
+func TestAssetInflationPacesTheCollector(t *testing.T) {
+	const padding = 256 << 10
+	doc := mustJSON(t, journalWithID("j", "J"))
+	img := []byte("png")
+	data := zipOfRaw(t,
+		rawEntry{"w/j.json", emptyBlocks(0, doc), doc},
+		rawEntry{"w/a.png", emptyDynamicBlocks(padding, img), img},
+	)
+	w, err := Read([]File{{Name: "w.zip", Data: data}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []byte
+	var ok bool
+	runtime.GC()
+	old := debug.SetGCPercent(-1)
+	peak := peakHeap(t, func() { got, ok = w.Asset("a.png") })
+	debug.SetGCPercent(old)
+	if !ok || string(got) != "png" {
+		t.Fatalf("a.png = %q, %v", got, ok)
+	}
+	// gcPace (16 MiB) + at most ~4.6 MiB allocated between two 4 KiB polls +
+	// headroom. Without assetPollEvery this peaked at ~143 MiB; without
+	// pacer.tick() at read.go:425 it peaks at ~291 MiB.
+	checkPeak(t, "empty dynamic blocks asset, collector off", peak, 32)
+}
+
 // tinyBlockDB writes a compacted LevelDB database of keys values, one table
 // block to each, and one journal among them.
 func tinyBlockDB(t testing.TB, dir string, keys int) []entry {
