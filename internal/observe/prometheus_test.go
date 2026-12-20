@@ -62,6 +62,7 @@ func TestPrometheusScrapeExposesSeries(t *testing.T) {
 	rec.TurnOutcome(TurnAbandoned, ReasonBarge)
 	rec.TurnOutcome(TurnAbandoned, ReasonTTSError)
 	rec.TurnOutcome(TurnAbandoned, ReasonProviderError)
+	rec.TurnOutcome(TurnUnaddressed, ReasonNone)
 
 	rec.MemoryRecall(RecallHit, 4*time.Millisecond)
 	rec.MemoryRecall(RecallMiss, 120*time.Millisecond)
@@ -106,6 +107,7 @@ func TestPrometheusScrapeExposesSeries(t *testing.T) {
 		`glyphoxa_voice_turn_total{outcome="abandoned",reason="barge"} 1`,
 		`glyphoxa_voice_turn_total{outcome="abandoned",reason="tts_error"} 1`,
 		`glyphoxa_voice_turn_total{outcome="abandoned",reason="provider_error"} 1`,
+		`glyphoxa_voice_turn_total{outcome="unaddressed",reason="none"} 1`,
 		`glyphoxa_voice_memory_recall_total{outcome="hit"} 1`,
 		`glyphoxa_voice_memory_recall_total{outcome="miss"} 1`,
 		`glyphoxa_voice_memory_recall_total{outcome="skip"} 1`,

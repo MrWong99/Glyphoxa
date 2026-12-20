@@ -265,6 +265,9 @@ func (d *AddressDetector) Bind(_ context.Context, bus *voiceevent.Bus) (cancel f
 				slog.String("speaker", final.SpeakerID),
 				slog.String("turn", final.TurnID),
 			)
+			if final.TurnID != "" {
+				bus.Publish(voiceevent.TurnEnded{At: time.Now(), TurnID: final.TurnID, Reason: voiceevent.TurnEndUnaddressed})
+			}
 			return
 		}
 		// Route via the SpeakerID-aware call when the matcher supports it (#256), so
@@ -314,6 +317,9 @@ func (d *AddressDetector) Bind(_ context.Context, bus *voiceevent.Bus) (cancel f
 				slog.String("turn", final.TurnID),
 				slog.Int("words", len(strings.Fields(final.Text))),
 			)
+			if final.TurnID != "" {
+				bus.Publish(voiceevent.TurnEnded{At: time.Now(), TurnID: final.TurnID, Reason: voiceevent.TurnEndUnaddressed})
+			}
 			return
 		}
 		if final.TurnID != "" {

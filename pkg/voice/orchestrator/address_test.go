@@ -248,6 +248,76 @@ func TestAddressDetector_EmptyResultPublishesNothing(t *testing.T) {
 	voicetest.AssertNoEvent[voiceevent.AddressRouted](t, h)
 }
 
+// TestAddressDetector_UnaddressedPublishesTurnEnded verifies #748: every keyed
+// utterance that routes to no Agent (empty matcher result, Butler GM-gate drop,
+// or empty/whitespace STT final) publishes TurnEnded{TurnEndUnaddressed}
+// immediately so StageSubscriber closes the turn instead of waiting for the
+// TTL sweep. Unkeyed finals (TurnID == "") publish no TurnEnded.
+func TestAddressDetector_UnaddressedPublishesTurnEnded(t *testing.T) {
+	t.Run("empty matcher result", func(t *testing.T) {
+		h := voicetest.New(t)
+		m := matchFunc(func(string) []voiceevent.AddressRouted { return nil })
+		d := orchestrator.NewAddressDetector(m)
+		t.Cleanup(d.Bind(t.Context(), h.Bus))
+
+		h.Bus.Publish(voiceevent.STTFinal{At: time.Now(), TurnID: "u-empty", Text: "just table talk"})
+
+		voicetest.AssertEvent(t, h,
+			func(e voiceevent.TurnEnded) bool {
+				return e.TurnID == "u-empty" && e.Reason == voiceevent.TurnEndUnaddressed
+			},
+			"turn.ended(unaddressed) for empty matcher result",
+		)
+		voicetest.AssertNoEvent[voiceevent.AddressRouted](t, h)
+	})
+
+	t.Run("butler GM gate drop", func(t *testing.T) {
+		h := voicetest.New(t)
+		d := orchestrator.NewAddressDetector(butlerMatcher(),
+			orchestrator.WithButlerGMGate(gmAllow("gm-snowflake")))
+		t.Cleanup(d.Bind(t.Context(), h.Bus))
+
+		h.Bus.Publish(voiceevent.STTFinal{At: time.Now(), TurnID: "u-gm", Text: "Glyphoxa, help.", SpeakerID: "player-snowflake"})
+
+		voicetest.AssertEvent(t, h,
+			func(e voiceevent.TurnEnded) bool {
+				return e.TurnID == "u-gm" && e.Reason == voiceevent.TurnEndUnaddressed
+			},
+			"turn.ended(unaddressed) for Butler GM-gate drop",
+		)
+		voicetest.AssertNoEvent[voiceevent.AddressRouted](t, h)
+	})
+
+	t.Run("whitespace final", func(t *testing.T) {
+		h := voicetest.New(t)
+		m := matchFunc(func(string) []voiceevent.AddressRouted { return nil })
+		d := orchestrator.NewAddressDetector(m)
+		t.Cleanup(d.Bind(t.Context(), h.Bus))
+
+		h.Bus.Publish(voiceevent.STTFinal{At: time.Now(), TurnID: "u-ws", Text: "   "})
+
+		voicetest.AssertEvent(t, h,
+			func(e voiceevent.TurnEnded) bool {
+				return e.TurnID == "u-ws" && e.Reason == voiceevent.TurnEndUnaddressed
+			},
+			"turn.ended(unaddressed) for whitespace STT final",
+		)
+		voicetest.AssertNoEvent[voiceevent.AddressRouted](t, h)
+	})
+
+	t.Run("unkeyed final skips TurnEnded", func(t *testing.T) {
+		h := voicetest.New(t)
+		m := matchFunc(func(string) []voiceevent.AddressRouted { return nil })
+		d := orchestrator.NewAddressDetector(m)
+		t.Cleanup(d.Bind(t.Context(), h.Bus))
+
+		h.Bus.Publish(voiceevent.STTFinal{At: time.Now(), Text: "no turn id"})
+
+		voicetest.AssertNoEvent[voiceevent.TurnEnded](t, h)
+		voicetest.AssertNoEvent[voiceevent.AddressRouted](t, h)
+	})
+}
+
 // gmAllow adapts an allowlist set to the WithButlerGMGate predicate. Empty
 // SpeakerIDs are never members — the gate fails closed on unattributed lanes.
 func gmAllow(ids ...string) func(string) bool {

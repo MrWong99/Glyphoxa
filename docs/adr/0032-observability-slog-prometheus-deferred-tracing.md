@@ -22,12 +22,15 @@ So v2 keeps what worked (slog), keeps the cheap high-value half of the metrics s
 
 **Amendment (2026-11-20 — the turn-outcome label set):** `glyphoxa_voice_turn_total`
 carries two bounded labels. `outcome` ∈ {`first_audio`, `abandoned`, `yielded`,
-`text_delivered`}; `reason` ∈ {`none`, `no_first_audio`, `supersession_grace`,
+`text_delivered`, `unaddressed`}; `reason` ∈ {`none`, `no_first_audio`, `supersession_grace`,
 `barge`, `superseded`, `tts_error`, `provider_error`, `mute`, `spend_cap`,
 `cancelled`}. Success is keyed on first audio (or a delivered text answer); the
 `TurnEnded{completed}` a clean turn now publishes records NO outcome of its own,
 so a voiced turn that produced no audio still ends `abandoned`/`no_first_audio`
-at the TTL reap. `cancelled` is a turn whose conversation was torn down under it
+at the TTL reap. `unaddressed`/`none` (#748) closes an utterance the Address
+Detector routed to no Agent immediately at the routing decision so ordinary
+table talk does not wait for the TTL sweep or pollute `abandoned/no_first_audio`.
+`cancelled` is a turn whose conversation was torn down under it
 (a reconnect, a session stop) — neither a human interruption nor a provider
 fault. The set is defined in `internal/observe/recorder.go`; add a value there
 and here together.

@@ -385,6 +385,42 @@ func TestStageSubscriberTextDeliveredOutcome(t *testing.T) {
 	}
 }
 
+// TestStageSubscriberUnaddressedOutcome pins #748: an utterance the Address
+// Detector routes to no Agent closes immediately with outcome `unaddressed` and
+// reason `none`, logs `voice turn end` immediately (not after the TTL sweep),
+// records no latency sample, and is not re-counted as abandoned at sweep.
+func TestStageSubscriberUnaddressedOutcome(t *testing.T) {
+	var buf bytes.Buffer
+	rec := &recordingStage{}
+	bus := voiceevent.NewBus()
+	sub := NewStageSubscriber(rec, WithTurnLog(slog.New(slog.NewTextHandler(&buf, nil))))
+	sub.Subscribe(bus)
+
+	clock := base
+	sub.now = func() time.Time { return clock }
+
+	bus.Publish(voiceevent.STTFinal{At: clock, TurnID: "u1", SpeechEndAt: clock})
+	bus.Publish(voiceevent.TurnEnded{At: clock.Add(5 * time.Millisecond), TurnID: "u1", Reason: voiceevent.TurnEndUnaddressed})
+
+	if got := rec.outcomes(); len(got) != 1 || got[0].outcome != TurnUnaddressed || got[0].reason != ReasonNone {
+		t.Fatalf("turn outcomes = %+v, want one [unaddressed none]", got)
+	}
+	if len(rec.responseLat) != 0 {
+		t.Fatalf("unaddressed turn recorded a latency sample: %+v", rec.responseLat)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "voice turn end") || !strings.Contains(out, "turn_id=u1") || !strings.Contains(out, "outcome=unaddressed") {
+		t.Fatalf("expected immediate voice turn end log for unaddressed turn, got:\n%s", out)
+	}
+
+	// Reaping the closed turn's state must not add an abandoned/no_first_audio count.
+	clock = base.Add(2 * defaultTurnTTL)
+	sub.Sweep()
+	if got := rec.outcomes(); len(got) != 1 {
+		t.Fatalf("reap of an unaddressed turn re-counted the outcome: %+v", got)
+	}
+}
+
 // TestStageSubscriberCompletedOutcome pins W1: a clean turn now ends with a
 // TurnEnded{completed}, which records no outcome of its own. After first audio
 // the turn already counted first_audio; a voiced turn that produced NO audio
@@ -449,6 +485,7 @@ func TestStageSubscriberTurnEndedReasons(t *testing.T) {
 		{"mute", voiceevent.TurnEndMute, TurnAbandoned, ReasonMute},
 		{"spend_cap", voiceevent.TurnEndSpendCap, TurnAbandoned, ReasonSpendCap},
 		{"cancelled", voiceevent.TurnEndCancelled, TurnAbandoned, ReasonCancelled},
+		{"unaddressed", voiceevent.TurnEndUnaddressed, TurnUnaddressed, ReasonNone},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

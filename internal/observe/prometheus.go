@@ -390,7 +390,7 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 
 	r.providerCalls = counterVec("provider_calls_total", "Vendor calls by stage, provider and outcome.", "stage", "provider", "outcome")
 	r.providerErrors = counterVec("provider_errors_total", "Vendor call errors by stage and provider.", "stage", "provider")
-	r.turnTotal = counterVec("turn_total", "Turns by terminal outcome and reason — the survivorship counterpart to response_latency (which records only turns that reached first audio).", "outcome", "reason")
+	r.turnTotal = counterVec("turn_total", "Turns by terminal outcome and reason — the survivorship counterpart to response_latency (which records only turns that reached first audio). Unaddressed utterances (table talk, Butler GM-gate drops, empty finals) end with outcome=unaddressed, reason=none rather than abandoned/no_first_audio.", "outcome", "reason")
 
 	// Provider usage meters (#127, ADR-0045). direction is required on llm_tokens
 	// (Groq prices input/output differently); model is never a label (ADR-0032).
