@@ -111,6 +111,7 @@ export function resetActiveCampaignScopedQueries(queryClient: QueryClient): Prom
 }
 
 const GET_SESSION_ID = methodId(SessionService.method.getSession);
+const GET_ACTIVE_CAMPAIGN_ID = methodId(CampaignService.method.getActiveCampaign);
 
 // watchVoiceSessionEnd runs the sweep when a live Voice Session ends. It
 // observes each cached getSession entry — regardless of WHICH observer fetched
@@ -136,7 +137,19 @@ export function watchVoiceSessionEnd(queryClient: QueryClient): () => void {
     // true→false only: the sweep's own getSession invalidation re-reports
     // false→false, so this cannot loop.
     if (prev === true && !active) {
-      void invalidateActiveCampaignScopedQueries(queryClient, keyTransport(event.query.queryKey));
+      const transport = keyTransport(event.query.queryKey);
+      void invalidateActiveCampaignScopedQueries(queryClient, transport);
+      if (transport !== undefined) {
+        // Unscoped GetActiveCampaign (used by useCampaignLifecycle to resolve
+        // the live-first active campaign / durable default) carries no
+        // campaign transport, so the scoped sweep above skips it. Invalidate
+        // it too so the default campaign refreshes after a live session ends.
+        void queryClient.invalidateQueries({
+          predicate: (query) =>
+            keyMethodId(query.queryKey) === GET_ACTIVE_CAMPAIGN_ID &&
+            keyTransport(query.queryKey) === undefined,
+        });
+      }
     }
   });
 }

@@ -64,8 +64,10 @@ type queuedEvent struct {
 type Option func(*recorderConfig)
 
 type recorderConfig struct {
-	queueSize int
-	metrics   Metrics
+	queueSize       int
+	metrics         Metrics
+	writeTimeout    time.Duration
+	shutdownTimeout time.Duration
 }
 
 // WithQueueSize overrides [DefaultQueueSize] for the recorder's bounded queue.
@@ -90,15 +92,19 @@ func WithMetrics(m Metrics) Option {
 // writer. Call [Recorder.Shutdown] during graceful teardown to drain queued
 // events before closing the store.
 type Recorder struct {
-	store   Store
-	log     *slog.Logger
-	metrics Metrics
+	store           Store
+	log             *slog.Logger
+	metrics         Metrics
+	writeTimeout    time.Duration
+	shutdownTimeout time.Duration
 
-	mu     sync.Mutex
-	closed bool
-	queue  chan queuedEvent
-	done   chan struct{}
-	once   sync.Once
+	mu          sync.Mutex
+	closed      bool
+	queue       chan queuedEvent
+	done        chan struct{}
+	drainCtx    context.Context
+	cancelDrain context.CancelFunc
+	once        sync.Once
 }
 
 // NewRecorder builds a recorder over store with a single background writer
@@ -107,40 +113,59 @@ func NewRecorder(store Store, log *slog.Logger, opts ...Option) *Recorder {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	cfg := recorderConfig{queueSize: DefaultQueueSize}
+	cfg := recorderConfig{
+		queueSize:       DefaultQueueSize,
+		writeTimeout:    writeTimeout,
+		shutdownTimeout: writeTimeout,
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
 	r := &Recorder{
-		store:   store,
-		log:     log,
-		metrics: cfg.metrics,
+		store:           store,
+		log:             log,
+		metrics:         cfg.metrics,
+		writeTimeout:    cfg.writeTimeout,
+		shutdownTimeout: cfg.shutdownTimeout,
 	}
 	if store != nil {
 		r.queue = make(chan queuedEvent, cfg.queueSize)
 		r.done = make(chan struct{})
-		go r.writer()
+		r.drainCtx, r.cancelDrain = context.WithCancel(context.Background())
+		go r.writer(r.drainCtx)
 	}
 	return r
 }
 
-func (r *Recorder) writer() {
+func (r *Recorder) writer(drainCtx context.Context) {
 	defer close(r.done)
 	for item := range r.queue {
-		wctx, cancel := context.WithTimeout(item.ctx, writeTimeout)
+		if drainCtx.Err() != nil {
+			r.recordDrop(item.ev, drainCtx.Err())
+			continue
+		}
+		wctx, cancel := context.WithTimeout(item.ctx, r.writeTimeout)
+		stopCancel := context.AfterFunc(drainCtx, cancel)
 		err := r.store.AppendAuditEvent(wctx, item.ev)
+		stopCancel()
 		cancel()
 		if err != nil {
-			r.log.Error("audit: append failed — the event above is only in the log", "action", item.ev.Action, "err", err)
+			if drainCtx.Err() != nil {
+				r.recordDrop(item.ev, err)
+			} else {
+				r.log.Error("audit: append failed — the event above is only in the log", "action", item.ev.Action, "err", err)
+			}
 		}
 	}
 }
 
 // Shutdown stops accepting new queued events and waits for the writer goroutine
-// to drain buffered ones, bounded by writeTimeout. Safe to call multiple times
-// or on a recorder with a nil store.
+// to drain buffered ones, bounded by writeTimeout. When the drain timer fires,
+// the writer's drain context is cancelled so any in-flight insert aborts
+// promptly and remaining queued items are counted as dropped. Safe to call
+// multiple times or on a recorder with a nil store.
 func (r *Recorder) Shutdown() {
 	if r == nil || r.store == nil {
 		return
@@ -151,12 +176,22 @@ func (r *Recorder) Shutdown() {
 		close(r.queue)
 		r.mu.Unlock()
 
-		timer := time.NewTimer(writeTimeout)
+		timer := time.NewTimer(r.shutdownTimeout)
 		defer timer.Stop()
 		select {
 		case <-r.done:
+			r.cancelDrain()
 		case <-timer.C:
 			r.log.Error("audit: shutdown drain timed out; queued events may only be in the log")
+			r.cancelDrain()
+			// Give the writer a bounded moment to unwind after drainCtx cancel
+			// so undrained items are counted and the goroutine exits cleanly.
+			grace := time.NewTimer(time.Second)
+			defer grace.Stop()
+			select {
+			case <-r.done:
+			case <-grace.C:
+			}
 		}
 	})
 }
@@ -192,6 +227,9 @@ func (r *Recorder) Record(ctx context.Context, e storage.AuditEvent) {
 	r.log.Info("audit", attrs...)
 	if r.store == nil {
 		return
+	}
+	if e.At.IsZero() {
+		e.At = time.Now().UTC()
 	}
 	r.mu.Lock()
 	if r.closed {

@@ -56,6 +56,61 @@ func TestLegacyDBUnverified(t *testing.T) {
 			t.Errorf("err = %v, want ErrNoDocuments", err)
 		}
 	})
+
+	t.Run("manifest without coreVersion leaves nedb unverified", func(t *testing.T) {
+		t.Parallel()
+		manifest := mustJSON(t, obj{"title": "NoVersion"})
+		z := zipOf(t, entry{"w/data/journal.db", jLine}, entry{"w/world.json", manifest})
+		w, err := Read([]File{{Name: "w.zip", Data: z}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.LegacyDBUnverified != 1 {
+			t.Errorf("LegacyDBUnverified = %d, want 1", w.LegacyDBUnverified)
+		}
+	})
+
+	t.Run("loose nedb before core 11 world.json is refused", func(t *testing.T) {
+		t.Parallel()
+		manifest := mustJSON(t, obj{"title": "New", "coreVersion": "11.315"})
+		_, err := Read([]File{
+			{Name: "journal.db", Data: jLine},
+			{Name: "world.json", Data: manifest},
+		})
+		if !errors.Is(err, ErrNoDocuments) {
+			t.Errorf("err = %v, want ErrNoDocuments", err)
+		}
+	})
+
+	t.Run("loose nedb before core 10 world.json is verified", func(t *testing.T) {
+		t.Parallel()
+		manifest := mustJSON(t, obj{"title": "Old", "coreVersion": "10.312"})
+		w, err := Read([]File{
+			{Name: "journal.db", Data: jLine},
+			{Name: "world.json", Data: manifest},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.LegacyDBUnverified != 0 {
+			t.Errorf("LegacyDBUnverified = %d, want 0", w.LegacyDBUnverified)
+		}
+	})
+
+	t.Run("loose nedb before world.json without coreVersion is unverified", func(t *testing.T) {
+		t.Parallel()
+		manifest := mustJSON(t, obj{"title": "NoVersion"})
+		w, err := Read([]File{
+			{Name: "journal.db", Data: jLine},
+			{Name: "world.json", Data: manifest},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w.LegacyDBUnverified != 1 {
+			t.Errorf("LegacyDBUnverified = %d, want 1", w.LegacyDBUnverified)
+		}
+	})
 }
 
 func TestLookupAssetAllowanceExhausted(t *testing.T) {
@@ -113,6 +168,35 @@ func TestLookupAssetAllowanceExhausted(t *testing.T) {
 		}
 		if exhausted == 0 {
 			t.Fatal("expected zip read allowance exhaustion to report AssetAllowanceExhausted")
+		}
+	})
+
+	t.Run("total inflation allowance exhausted", func(t *testing.T) {
+		t.Parallel()
+		lim := smallLimits() // asset 8 KiB, expanded (s.work) 64 KiB
+		entries := []entry{{"j.json", mustJSON(t, journalWithID("j", "J"))}}
+		names := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "k"}
+		for _, n := range names {
+			entries = append(entries, entry{n + ".png", make([]byte, 7<<10)})
+		}
+		w, err := readWith([]File{{Name: "w.zip", Data: zipOf(t, entries...)}}, lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found, exhausted int
+		for _, n := range names {
+			_, st := w.LookupAsset(n + ".png")
+			switch st {
+			case AssetFound:
+				found++
+			case AssetAllowanceExhausted:
+				exhausted++
+			default:
+				t.Errorf("LookupAsset(%s.png) status = %v, want AssetFound or AssetAllowanceExhausted", n, st)
+			}
+		}
+		if found != 9 || exhausted != 1 {
+			t.Errorf("found=%d exhausted=%d, want found=9 exhausted=1 (63 KiB fits in 64 KiB; 10th exceeds s.work)", found, exhausted)
 		}
 	})
 }

@@ -101,11 +101,13 @@ func TestPlaybackPump_IntersentenceGapSameTurn(t *testing.T) {
 
 	ctx := turnCtx("T1")
 
-	_, ro1 := openChunks()
+	c1, ro1 := openChunks()
+	defer close(c1)
 	pump.HandleSentence(ctx, ro1)
 	p.waitPlay(t).finish(nil)
 
-	_, ro2 := openChunks()
+	c2, ro2 := openChunks()
+	defer close(c2)
 	pump.HandleSentence(ctx, ro2)
 	p.waitPlay(t).finish(nil)
 
@@ -127,7 +129,8 @@ func TestPlaybackPump_NoGapAcrossTurns(t *testing.T) {
 	defer pump.Close()
 
 	for _, turn := range []string{"T1", "T2"} {
-		_, ro := openChunks()
+		c, ro := openChunks()
+		defer close(c)
 		pump.HandleSentence(turnCtx(turn), ro)
 		p.waitPlay(t).finish(nil)
 	}
@@ -145,7 +148,8 @@ func TestPlaybackPump_NoGapForTurnsFirstSentence(t *testing.T) {
 	pump := newPump(p, fakeCodec{}, nil, nil, WithPumpRecorder(rec))
 	defer pump.Close()
 
-	_, ro := openChunks()
+	c, ro := openChunks()
+	defer close(c)
 	pump.HandleSentence(turnCtx("T1"), ro)
 	p.waitPlay(t).finish(nil)
 
@@ -165,11 +169,13 @@ func TestPlaybackPump_BargeClearsGapSpan(t *testing.T) {
 
 	ctx := turnCtx("T1")
 
-	_, ro1 := openChunks()
+	c1, ro1 := openChunks()
+	defer close(c1)
 	pump.HandleSentence(ctx, ro1)
 	p.waitPlay(t).finish(gxvoice.ErrInterrupted)
 
-	_, ro2 := openChunks()
+	c2, ro2 := openChunks()
+	defer close(c2)
 	pump.HandleSentence(ctx, ro2)
 	p.waitPlay(t).finish(nil)
 
@@ -188,7 +194,8 @@ func TestPlaybackPump_GapPerSentenceBoundary(t *testing.T) {
 
 	ctx := turnCtx("T1")
 	for i := 0; i < 3; i++ {
-		_, ro := openChunks()
+		c, ro := openChunks()
+		defer close(c)
 		pump.HandleSentence(ctx, ro)
 		p.waitPlay(t).finish(nil)
 	}
@@ -213,7 +220,8 @@ func TestPlaybackPump_FramelessSentenceKeepsPreviousAnchor(t *testing.T) {
 
 	ctx := turnCtx("T1")
 	for i := 0; i < 3; i++ {
-		_, ro := openChunks()
+		c, ro := openChunks()
+		defer close(c)
 		pump.HandleSentence(ctx, ro)
 		p.waitPlay(t).finish(nil)
 	}

@@ -8,6 +8,7 @@ import {
   CampaignService,
   SessionService,
   ProviderService,
+  GetActiveCampaignResponseSchema,
   GetCampaignRosterResponseSchema,
   SearchNodesResponseSchema,
   GetSessionResponseSchema,
@@ -205,6 +206,59 @@ describe("watchVoiceSessionEnd", () => {
 
     expect(invalidated(queryClient, rosterA)).toBe(true);
     expect(invalidated(queryClient, rosterB)).toBe(false);
+    unsubscribe();
+  });
+
+  it("also invalidates unscoped GetActiveCampaign when a scoped live session ends", () => {
+    const queryClient = new QueryClient();
+    const base = createRouterTransport(() => {});
+    const tA = campaignTransport(base, "a");
+    const tB = campaignTransport(base, "b");
+    const sessionA = createConnectQueryKey({
+      schema: SessionService.method.getSession,
+      cardinality: "finite",
+      input: {},
+      transport: tA,
+    });
+    const rosterA = createConnectQueryKey({
+      schema: CampaignService.method.getCampaignRoster,
+      cardinality: "finite",
+      input: {},
+      transport: tA,
+    });
+    const rosterB = createConnectQueryKey({
+      schema: CampaignService.method.getCampaignRoster,
+      cardinality: "finite",
+      input: {},
+      transport: tB,
+    });
+    const unscopedActive = createConnectQueryKey({
+      schema: CampaignService.method.getActiveCampaign,
+      cardinality: "finite",
+      input: {},
+    });
+    const scopedActiveB = createConnectQueryKey({
+      schema: CampaignService.method.getActiveCampaign,
+      cardinality: "finite",
+      input: {},
+      transport: tB,
+    });
+
+    const unsubscribe = watchVoiceSessionEnd(queryClient);
+    queryClient.setQueryData(rosterKey, create(GetCampaignRosterResponseSchema, { roster: [] }));
+    queryClient.setQueryData(rosterA, create(GetCampaignRosterResponseSchema, { roster: [] }));
+    queryClient.setQueryData(rosterB, create(GetCampaignRosterResponseSchema, { roster: [] }));
+    queryClient.setQueryData(unscopedActive, create(GetActiveCampaignResponseSchema, {}));
+    queryClient.setQueryData(scopedActiveB, create(GetActiveCampaignResponseSchema, {}));
+
+    queryClient.setQueryData(sessionA, create(GetSessionResponseSchema, { active: true }));
+    queryClient.setQueryData(sessionA, create(GetSessionResponseSchema, { active: false }));
+
+    expect(invalidated(queryClient, rosterA)).toBe(true);
+    expect(invalidated(queryClient, unscopedActive)).toBe(true);
+    expect(invalidated(queryClient, rosterB)).toBe(false);
+    expect(invalidated(queryClient, scopedActiveB)).toBe(false);
+    expect(invalidated(queryClient, rosterKey)).toBe(false);
     unsubscribe();
   });
 });

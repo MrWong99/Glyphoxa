@@ -127,7 +127,7 @@ func (p *switchingProvider) ProvideOpusFrame() ([]byte, error) {
 func (p *switchingProvider) Close() {
 	p.closed.Store(true)
 	if slot := p.slot.Swap(nil); slot != nil {
-		slot.pb.finish(ErrInterrupted)
+		slot.pb.Stop()
 	}
 	if p.onClose != nil {
 		p.onClose()

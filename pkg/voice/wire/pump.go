@@ -269,6 +269,14 @@ func (p *PlaybackPump) prime(job playJob, id string) {
 		return
 	}
 	p.laneMu.Lock()
+	select {
+	case <-p.stop:
+		p.laneMu.Unlock()
+		job.finish(playbackClosedErr())
+		go drain(job.chunks)
+		return
+	default:
+	}
 	if p.released == id {
 		// Release arrived first: consume the latch and enqueue now.
 		p.released = ""
@@ -384,12 +392,15 @@ func (p *PlaybackPump) run() {
 			stopWatch()
 			cancel()
 			// Report the delivery outcome to TeeSynthesizer (#761) so a sentence
-			// drained on a codec/Play/playback fault surfaces tts.ErrPlaybackFailed
-			// instead of committing as spoken. Deliberate cuts (ErrInterrupted,
-			// context.Canceled, cancelled job ctx) stay nil.
+			// drained on a codec/Play/playback fault — or killed mid-flight by
+			// PlaybackPump.Close / Session.Close under a live job.ctx — surfaces
+			// tts.ErrPlaybackFailed instead of committing as spoken. Only a
+			// deliberate cut where job.ctx itself was cancelled stays nil.
 			switch {
-			case err == nil, errors.Is(err, gxvoice.ErrInterrupted), errors.Is(err, context.Canceled), job.ctx.Err() != nil:
+			case err == nil, job.ctx.Err() != nil:
 				job.finish(nil)
+			case p.life.Err() != nil:
+				job.finish(playbackClosedErr())
 			default:
 				job.finish(fmt.Errorf("%w: %w", tts.ErrPlaybackFailed, err))
 			}

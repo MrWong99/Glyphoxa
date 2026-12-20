@@ -261,7 +261,7 @@ func (s *assetStore) read(e *assetEntry) ([]byte, AssetStatus) {
 		return nil, AssetMissing
 	}
 	if int64(size) > s.work {
-		return nil, AssetMissing
+		return nil, AssetAllowanceExhausted
 	}
 	s.work -= int64(size)
 	s.inflations++

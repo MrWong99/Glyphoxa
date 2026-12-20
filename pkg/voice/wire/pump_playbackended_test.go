@@ -63,7 +63,8 @@ func TestPlaybackPump_PublishesPlaybackEndedPerSentence(t *testing.T) {
 	pump := newPump(p, fakeCodec{}, nil, bus)
 	defer pump.Close()
 
-	_, ro1 := openChunks()
+	c1, ro1 := openChunks()
+	defer close(c1)
 	pump.HandleSentence(turnCtx("T1"), ro1)
 	first := p.waitPlay(t)
 	log.waitFor(t, "first:T1")
@@ -74,7 +75,8 @@ func TestPlaybackPump_PublishesPlaybackEndedPerSentence(t *testing.T) {
 	first.finish(nil)
 	log.waitFor(t, "first:T1", "ended:T1")
 
-	_, ro2 := openChunks()
+	c2, ro2 := openChunks()
+	defer close(c2)
 	pump.HandleSentence(turnCtx("T1"), ro2)
 	p.waitPlay(t).finish(nil)
 	log.waitFor(t, "first:T1", "ended:T1", "first:T1", "ended:T1")
@@ -92,12 +94,14 @@ func TestPlaybackPump_PlaybackEndedOnInterruptAndOnSilence(t *testing.T) {
 	pump := newPump(p, fakeCodec{}, nil, bus)
 	defer pump.Close()
 
-	_, ro1 := openChunks()
+	c1, ro1 := openChunks()
+	defer close(c1)
 	pump.HandleSentence(turnCtx("T1"), ro1)
 	p.waitPlay(t).finish(gxvoice.ErrInterrupted) // barged mid-sentence
 	log.waitFor(t, "first:T1", "ended:T1")
 
-	_, ro2 := openChunks()
+	c2, ro2 := openChunks()
+	defer close(c2)
 	pump.HandleSentence(turnCtx("T2"), ro2)
 	p.waitPlay(t).finish(nil) // played, but no frame ever reached the wire
 	log.waitFor(t, "first:T1", "ended:T1", "ended:T2")
@@ -114,7 +118,8 @@ func TestPlaybackPump_PlaybackEndedOnCancelledSentence(t *testing.T) {
 	defer pump.Close()
 
 	ctx, cancel := context.WithCancel(turnCtx("T1"))
-	_, ro := openChunks()
+	c, ro := openChunks()
+	defer close(c)
 	pump.HandleSentence(ctx, ro)
 	p.waitPlay(t)
 	log.waitFor(t, "first:T1")
@@ -130,7 +135,8 @@ func TestPlaybackPump_NoPlaybackEndedWithoutATurn(t *testing.T) {
 	p := newGapPlayer(0)
 	pump := newPump(p, fakeCodec{}, nil, bus)
 
-	_, ro := openChunks()
+	c, ro := openChunks()
+	defer close(c)
 	pump.HandleSentence(context.Background(), ro)
 	p.waitPlay(t).finish(nil)
 	pump.Close() // the worker has left the sentence behind
