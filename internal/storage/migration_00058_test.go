@@ -15,7 +15,7 @@ import (
 // alone. Applies the schema up to just before 00058, seeds raw rows, then
 // applies 00058 (the 00016 drift-repair test pattern).
 func TestMigration00058_ClearsRetiredLlamaModel(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

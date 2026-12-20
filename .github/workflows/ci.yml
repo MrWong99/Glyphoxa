@@ -15,6 +15,65 @@ permissions:
   contents: read
 
 jobs:
+  # Classify changed paths on pull requests so unrelated domain jobs (web,
+  # helm, audio, bench, buf, container/e2e) are skipped on PRs while the core
+  # Go build/vet/unit/integration/lint gates always run. On push to main every
+  # flag is forced true so main always executes the full verification suite.
+  changes:
+    name: changes (path filter)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      buf: ${{ steps.filter.outputs.buf }}
+      web: ${{ steps.filter.outputs.web }}
+      helm: ${{ steps.filter.outputs.helm }}
+      audio: ${{ steps.filter.outputs.audio }}
+      bench: ${{ steps.filter.outputs.bench }}
+      container: ${{ steps.filter.outputs.container }}
+    steps:
+      - name: Classify changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            for k in buf web helm audio bench container; do
+              echo "${k}=true" >> "$GITHUB_OUTPUT"
+            done
+            echo "Non-PR event ($EVENT_NAME): enabling all path-filtered jobs."
+            exit 0
+          fi
+
+          files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
+          echo "Changed files:"
+          echo "$files"
+
+          match() {
+            if grep -Eq "$1" <<<"$files"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          buf="$(match '^(proto/|buf(\.gen)?\.yaml$|\.github/workflows/ci\.yml$)')"
+          web="$(match '^(web/|proto/|buf\.gen\.yaml$|internal/spa/|\.github/workflows/ci\.yml$)')"
+          helm="$(match '^(deploy/|scripts/helm-validate|Dockerfile$|\.github/workflows/ci\.yml$)')"
+          audio="$(match '^(pkg/voice/|internal/mixdown/|cmd/voiceprobe/|cmd/glyphoxa/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)')"
+          bench="$(match '^(internal/tape/|internal/textnorm/|internal/storage/|pkg/voice/wire/codec/dsp/|bench/|scripts/bench-gate|go\.(mod|sum)$|\.github/workflows/ci\.yml$)')"
+          container="$(match '^(Dockerfile$|\.dockerignore$|deploy/|scripts/(container-smoke|e2e-deploy-smoke)|cmd/|internal/|pkg/|web/|proto/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)')"
+
+          for pair in "buf=$buf" "web=$web" "helm=$helm" "audio=$audio" "bench=$bench" "container=$container"; do
+            echo "$pair"
+            echo "$pair" >> "$GITHUB_OUTPUT"
+          done
+
   # Lint, format-check, breaking-check, and (on merge to main) PUSH the proto
   # module to the BSR via the official buf-action (ADR-0039). On pull_request it
   # posts a summary comment; on push-to-main it runs `buf push` to publish
@@ -22,8 +81,10 @@ jobs:
   # generate) — the `proto` job below owns stub generation.
   buf:
     name: buf (lint + breaking + push)
+    needs: [changes]
+    if: needs.changes.outputs.buf == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write # buf-action posts a PR summary comment
@@ -36,24 +97,28 @@ jobs:
           token: ${{ secrets.BUF_REGISTRY_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
-  # Generate the protobuf/Connect/ES stubs exactly ONCE per push, in an
+  # Generate the protobuf/Connect/ES stubs at most ONCE per proto hash, in an
   # authenticated job, and fan them out as an artifact (ADR-0039 codegen).
-  # Generate-only: lint/format/breaking live in the `buf` job above. gen/ is
-  # gitignored (NOT committed): buf.gen.yaml drives REMOTE BSR plugins
-  # (protocolbuffers/go, connectrpc/go, bufbuild/es), which are rate-limited
-  # unless authed — so buf authenticates here via BUF_TOKEN once, and every
-  # downstream Go-compiling job + the Docker build CONSUMES the uploaded gen/
-  # rather than re-running buf (no per-job BSR hits, no buf/node in the image).
+  # gen/ is cached by proto/** + buf*.yaml + buf CLI version so runs that don't
+  # touch protos restore gen/ in ~1s without hitting the BSR.
   proto:
     name: proto (generate)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+
+      - name: Cache generated stubs
+        id: gen-cache
+        uses: actions/cache@v6
+        with:
+          path: gen
+          key: proto-gen-v1.75.0-${{ hashFiles('proto/**', 'buf.yaml', 'buf.gen.yaml') }}
 
       # Pinned buf CLI (not @latest) so a buf release can't change what CI
       # generates without a reviewed bump. Matches the local 1.75.0.
       - name: Setup buf
+        if: steps.gen-cache.outputs.cache-hit != 'true'
         uses: bufbuild/buf-setup-action@v1.50.0
         with:
           version: 1.75.0
@@ -63,6 +128,7 @@ jobs:
       # buf.gen.yaml are rate-limited for anonymous callers; the operator-
       # provisioned BUF_REGISTRY_TOKEN secret lifts that for this authed job.
       - name: Generate stubs
+        if: steps.gen-cache.outputs.cache-hit != 'true'
         run: buf generate
         env:
           BUF_TOKEN: ${{ secrets.BUF_REGISTRY_TOKEN }}
@@ -80,19 +146,16 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Build the Vite + React SPA and run its vitest suite (ADR-0013/0039). Depends
-  # on `proto` because the SPA's typed Connect client imports the generated
-  # gen/ts/* stubs (gen/ is gitignored, produced once by `proto` and fanned out
-  # as the `gen` artifact — same pattern as the Go `test` job). The Go `test` job
-  # keeps compiling without a node step because the committed placeholder
-  # internal/spa/dist/index.html satisfies the //go:embed; the `image`/`e2e`
-  # docker builds instead download the `spa-dist` artifact this job uploads, so
-  # the shipped image embeds the REAL console (#114, ADR-0034).
-  web:
-    name: web (vite build + vitest)
-    needs: [proto]
+  # Build the Vite + React SPA and upload `spa-dist` (ADR-0013/0039). Split from
+  # `web-test` so the container image and k3d e2e jobs start immediately after
+  # the ~5s Vite build instead of waiting for the full vitest suite (#114,
+  # ADR-0034).
+  web-build:
+    name: web (vite build)
+    needs: [changes, proto]
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.container == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -103,8 +166,6 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      # The SPA imports the generated TS client from gen/ts/*; restore the stubs
-      # produced once by the `proto` job before `npm ci`/build (gen/ is gitignored).
       - name: Download gen artifact
         uses: actions/download-artifact@v8
         with:
@@ -123,9 +184,7 @@ jobs:
         working-directory: web
 
       # Fan the real built bundle out so the `image`/`e2e` docker builds embed
-      # the console instead of the committed placeholder index.html — exactly the
-      # `gen` artifact pattern above, but for the SPA. Uploading internal/spa/dist
-      # (not just dist/) keeps the download landing back at the same path.
+      # the console instead of the committed placeholder index.html.
       - name: Upload spa-dist artifact
         uses: actions/upload-artifact@v7
         with:
@@ -134,41 +193,66 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Test
-        run: npm run test
+  # Run the web vitest suite sharded across 2 runners for fast PR feedback.
+  web-test:
+    name: web (vitest shard ${{ matrix.shard }}/2)
+    needs: [changes, proto]
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Download gen artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: gen
+          path: gen
+
+      - name: Install deps
+        run: npm ci
         working-directory: web
 
-  # Compile, vet and run the default Go suite against the COMMITTED tree. This
-  # job deliberately downloads only the `gen` artifact and NOT `spa-dist`: its
-  # workspace is a fresh-checkout tree (placeholder internal/spa/dist/index.html,
-  # no gitignored assets/), which is exactly the shape
-  # internal/spa.TestEmbeddedIndexReferencesResolve needs to catch a real
-  # `npm run build` index.html having been committed over the placeholder — the
-  # mistake that ships a binary serving a blank page, and that has reached main
-  # twice (155772c, 6d6089e). Downloading `spa-dist` here would make that test
-  # pass unconditionally and silently retire the guard; the docker builds in
-  # `image`/`e2e` are where the real console gets embedded. `integration` also
-  # runs ./internal/spa explicitly on the same committed tree, so the guard
-  # survives one of these two jobs being changed — retiring it takes both.
-  test:
-    name: build + vet + test
+      - name: Test
+        run: npx vitest run --shard=${{ matrix.shard }}/2
+        working-directory: web
+
+  # Compile and vet the default, record, and jsonv2bench builds in parallel with
+  # the sharded unit tests and the static CGO build assertion.
+  build-vet:
+    name: build + vet
     needs: [proto]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
       - name: Setup Go
+        id: go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      # Restore the generated stubs (produced once by the `proto` job) BEFORE
-      # any go build/vet/test — gen/ is gitignored, so without this the module
-      # doesn't compile. `path: gen` lands files at ./gen/glyphoxa/...
-      #
-      # Only `gen` — deliberately NOT `spa-dist`; see this job's comment above.
+      - name: Cache Go build (default)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-default-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-default-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+
       - name: Download gen artifact
         uses: actions/download-artifact@v8
         with:
@@ -177,27 +261,6 @@ jobs:
 
       - name: Build
         run: go build ./...
-
-      # The static-binary guarantee (#468, re-scoped by the libopus encoder
-      # revert, ADR-0034 amendment 2026-07-19): the production binary links ONE
-      # native lib — libopus, the outbound Opus encoder (pion/opus's encoder is
-      # below speech-quality parity) — so CGO is ON but the link must still be
-      # fully static; that property is what lets the container image stay FROM
-      # scratch. netgo/osusergo force the pure-Go resolvers (static glibc
-      # getaddrinfo would dlopen NSS libs that don't exist in scratch). Any
-      # dynamically-linked dependency fails here, on the fast PR gate, before
-      # it reaches the image build. Mirrors the Dockerfile's build invocation.
-      - name: Install libopus (static-link dep of the opus tag)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libopus-dev
-      - name: Static build assertion (CGO, fully static link)
-        run: |
-          CGO_ENABLED=1 go build -tags "opus dave nolibopusfile netgo osusergo" -ldflags '-extldflags "-static -lm"' -o /tmp/glyphoxa-static ./cmd/glyphoxa
-          if ! ldd /tmp/glyphoxa-static 2>&1 | grep -q 'not a dynamic executable'; then
-            echo "FAIL: binary is dynamically linked — the static-link property behind the scratch image regressed:"
-            ldd /tmp/glyphoxa-static
-            exit 1
-          fi
-          echo "binary is fully static"
 
       - name: Vet (default)
         run: go vet ./...
@@ -211,73 +274,243 @@ jobs:
       - name: Vet (jsonv2bench tag)
         run: go vet -tags=jsonv2bench ./pkg/voice/stt/elevenlabs/... ./pkg/voice/llm/anthropic/...
 
-      # Default suite stays Docker-free and fast (ADR-0021): the persistence
-      # testcontainers tests are tag-isolated behind `integration` (ADR-0033)
-      # and excluded here. They run in the separate `integration` job below.
-      - name: Test
-        run: go test -race ./...
-
-  integration:
-    name: integration (Postgres / testcontainers)
+  # The static-binary guarantee (#468, re-scoped by the libopus encoder revert,
+  # ADR-0034 amendment 2026-07-19): the production binary links ONE native lib
+  # (libopus, outbound Opus encoder) via CGO, yet must link fully statically so
+  # the container image stays FROM scratch. Runs in parallel with build-vet and
+  # the sharded test suite.
+  static-check:
+    name: static build check (CGO)
     needs: [proto]
     runs-on: ubuntu-latest
-    # Above the go test step's own -timeout 20m, plus setup and image pulls.
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
       - name: Setup Go
+        id: go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      # Restore the generated stubs before any go build/test (gen/ is gitignored).
+      - name: Cache Go build (static)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-static-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-static-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+
       - name: Download gen artifact
         uses: actions/download-artifact@v8
         with:
           name: gen
           path: gen
 
-      # The DB tests (ADR-0033, `//go:build integration`) stand up a real
-      # Postgres via testcontainers — the ubuntu-latest runner ships a Docker
-      # daemon, which testcontainers-go drives directly (no `services:` block
-      # needed). This job is the auditable "did the DB tests actually run?"
-      # gate the ADR requires, kept off the default PR suite.
-      #
-      # Only the packages that HAVE integration-tagged tests run here — the
-      # untagged suite of every other package already ran in `test`, so a
-      # `./...` run just repeated it. ./internal/spa is added explicitly: it is
-      # the second copy of the fresh-clone embed guard (see the `test` job).
-      - name: Integration test (with Docker)
-        # -timeout 20m: the storage suite spins one pgvector container per test
-        # (per-test isolation, ADR-0033) and has outgrown go test's default
-        # 10-minute PER-PACKAGE timeout on slower machines. The generous bound
-        # only moves the flake ceiling; a hung test still fails the job.
+      - name: Install libopus (static-link dep of the opus tag)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libopus-dev
+
+      - name: Static build assertion (CGO, fully static link)
         run: |
-          set -euo pipefail
-          pkgs="$(grep -rl --include='*_test.go' '^//go:build integration' . | xargs -n1 dirname | sed 's|^\./||; s|^|./|' | sort -u)"
-          if [ -z "$pkgs" ]; then
-            echo "no integration-tagged test packages found — the discovery grep is broken"
+          CGO_ENABLED=1 go build -tags "opus dave nolibopusfile netgo osusergo" -ldflags '-extldflags "-static -lm"' -o /tmp/glyphoxa-static ./cmd/glyphoxa
+          if ! ldd /tmp/glyphoxa-static 2>&1 | grep -q 'not a dynamic executable'; then
+            echo "FAIL: binary is dynamically linked — the static-link property behind the scratch image regressed:"
+            ldd /tmp/glyphoxa-static
             exit 1
           fi
-          echo "integration packages:"; echo "$pkgs"
-          # shellcheck disable=SC2086 # word-splitting the package list is intended
-          go test -race -tags=integration -timeout 20m $pkgs ./internal/spa/
+          echo "binary is fully static"
 
-  audio:
-    name: audio (opus + bench)
+  # Run the default keyless Go test suite with -race against the COMMITTED tree,
+  # sharded into `import` (internal/bundle + internal/foundry), `voice`
+  # (pkg/voice), and `core` (all remaining packages, including the
+  # internal/spa.TestEmbeddedIndexReferencesResolve fresh-checkout embed guard).
+  #
+  # Deliberately downloads only `gen` and NOT `spa-dist`: its workspace is a
+  # fresh-checkout tree (placeholder internal/spa/dist/index.html, no gitignored
+  # assets/), which is exactly the shape TestEmbeddedIndexReferencesResolve
+  # needs to catch a real `npm run build` index.html having been committed over
+  # the placeholder (155772c, 6d6089e). `integration` also runs ./internal/spa
+  # explicitly on the same committed tree so the guard survives one job change.
+  test:
+    name: test (${{ matrix.shard }})
     needs: [proto]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, voice, import]
     steps:
       - uses: actions/checkout@v7
 
       - name: Setup Go
+        id: go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
+
+      # Per-shard -race build cache so setup-go's shared go.sum cache (often
+      # written by non-race jobs like `bench`) never forces a full stdlib/deps
+      # -race recompile on every run.
+      - name: Cache Go build (race-${{ matrix.shard }})
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-race-${{ matrix.shard }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-race-${{ matrix.shard }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+
+      # Only `gen` — deliberately NOT `spa-dist`; see this job's comment above.
+      - name: Download gen artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: gen
+          path: gen
+
+      # Default suite stays Docker-free and fast (ADR-0021): the persistence
+      # integration tests are tag-isolated behind `integration` (ADR-0033) and
+      # run in the separate `integration` job below.
+      - name: Test (${{ matrix.shard }})
+        run: |
+          set -euo pipefail
+          case "${{ matrix.shard }}" in
+            import)
+              go test -race ./internal/bundle/... ./internal/foundry/...
+              ;;
+            voice)
+              go test -race ./pkg/voice/...
+              ;;
+            core)
+              pkgs="$(go list ./... | grep -vE '/(internal/(bundle|foundry)|pkg/voice)(/|$)')"
+              # shellcheck disable=SC2086 # word-splitting the package list is intended
+              go test -race $pkgs
+              ;;
+            *)
+              echo "unknown shard: ${{ matrix.shard }}" >&2
+              exit 1
+              ;;
+          esac
+
+  # DB integration tests (ADR-0033, `//go:build integration`), sharded into
+  # `storage`, `import` (internal/bundle + internal/foundry, which also compile
+  # their heavy untagged tests under -tags=integration), and `rest` (all other
+  # integration packages + ./internal/spa embed guard). Each runner starts a
+  # single RAM-backed (tmpfs) pgvector/pgvector:pg17 container tuned for
+  # disposable test databases and exports GLYPHOXA_TEST_ADMIN_DSN so
+  # internal/pgtest gives every test its own isolated database via
+  # CREATE DATABASE ... TEMPLATE (milliseconds instead of spinning up 400+
+  # containers per run).
+  integration:
+    name: integration (${{ matrix.shard }})
+    needs: [proto]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [storage, import, rest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        id: go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Cache Go build (integration-${{ matrix.shard }})
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-int-${{ matrix.shard }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-int-${{ matrix.shard }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
+
+      - name: Download gen artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: gen
+          path: gen
+
+      - name: Start shared pgvector Postgres (tmpfs)
+        run: |
+          set -euo pipefail
+          docker run -d --name pgtest \
+            -p 127.0.0.1:5432:5432 \
+            --tmpfs /var/lib/postgresql/data:rw,size=2g \
+            -e POSTGRES_USER=glyphoxa \
+            -e POSTGRES_PASSWORD=glyphoxa \
+            -e POSTGRES_DB=postgres \
+            pgvector/pgvector:pg17 \
+            postgres \
+              -c fsync=off \
+              -c synchronous_commit=off \
+              -c full_page_writes=off \
+              -c max_connections=300
+          for i in $(seq 1 60); do
+            if docker exec pgtest pg_isready -U glyphoxa -d postgres >/dev/null 2>&1; then
+              echo "Postgres ready after ${i}s"
+              exit 0
+            fi
+            sleep 0.5
+          done
+          docker logs pgtest
+          exit 1
+
+      - name: Integration test (${{ matrix.shard }})
+        env:
+          GLYPHOXA_TEST_ADMIN_DSN: postgres://glyphoxa:glyphoxa@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          set -euo pipefail
+          case "${{ matrix.shard }}" in
+            storage)
+              go test -race -tags=integration -timeout 10m ./internal/storage/...
+              ;;
+            import)
+              go test -race -tags=integration -timeout 10m ./internal/bundle ./internal/foundry
+              ;;
+            rest)
+              pkgs="$(grep -rl --include='*_test.go' '^//go:build integration' . | xargs -n1 dirname | sed 's|^\./||; s|^|./|' | grep -vE '^./internal/(storage|bundle|foundry)$' | sort -u)"
+              if [ -z "$pkgs" ]; then
+                echo "no integration-tagged test packages found — the discovery grep is broken"
+                exit 1
+              fi
+              echo "integration packages:"; echo "$pkgs"
+              # shellcheck disable=SC2086 # word-splitting the package list is intended
+              go test -race -tags=integration -timeout 10m $pkgs ./internal/spa/
+              ;;
+            *)
+              echo "unknown shard: ${{ matrix.shard }}" >&2
+              exit 1
+              ;;
+          esac
+
+  audio:
+    name: audio (opus + bench)
+    needs: [changes, proto]
+    if: needs.changes.outputs.audio == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        id: go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Cache Go build (audio)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/go-build
+          key: go-build-audio-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-audio-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-
 
       # Restore the generated stubs before any go build/test (gen/ is gitignored).
       - name: Download gen artifact
@@ -339,9 +572,10 @@ jobs:
   # allocation per sample is a real regression on any machine.
   bench:
     name: bench (microbenchmark allocs gate)
-    needs: [proto]
+    needs: [changes, proto]
+    if: needs.changes.outputs.bench == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -417,12 +651,12 @@ jobs:
 
   image:
     name: container image (build + smoke)
-    # `web` is added so its `spa-dist` artifact (the real built console) exists
-    # to download into the build context before the docker build — otherwise the
-    # image embeds the committed placeholder index.html (#114, ADR-0034).
-    needs: [proto, web]
+    # Depends on `web-build` (not `web-test`) so the build starts right after
+    # the ~5s Vite bundle completes instead of waiting for vitest (#114).
+    needs: [changes, proto, web-build]
+    if: needs.changes.outputs.container == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -437,7 +671,7 @@ jobs:
           path: gen
 
       # Same story for the SPA bundle: the real Vite build is context-fed, not
-      # built in the image (ADR-0034 amendment). Restore the `web` job's
+      # built in the image (ADR-0034 amendment). Restore `web-build`'s
       # `spa-dist` into internal/spa/dist so `COPY . .` + //go:embed ship the
       # real console; .dockerignore does not exclude internal/spa/dist.
       - name: Download spa-dist artifact
@@ -481,8 +715,10 @@ jobs:
 
   helm:
     name: helm chart (lint + unittest + kubeconform)
+    needs: [changes]
+    if: needs.changes.outputs.helm == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -549,22 +785,17 @@ jobs:
 
   e2e:
     name: deploy e2e (k3d smoke)
-    # Wait for the `image` job so its cache-to (mode=max) has populated the gha
-    # cache: this job's build is then a cache HIT (load layers, no recompile)
-    # rather than a second full image build. The serialization costs a little wall-time but halves the expensive
-    # build per run. The real cluster e2e is issue #37's gate — deliberately a
-    # SEPARATE job from the fast `test` suite (ADR-0033) so the heavy image build
-    # + cluster spin-up never slows unit feedback.
-    # `image` stays for cache ordering; `proto` is added because this job runs
-    # its OWN docker build and so needs gen/ in its build context too. `web` is
-    # added for the same reason with the SPA: this job's build must embed the
-    # real console, so it downloads the `spa-dist` artifact too (#114).
-    needs: [image, proto, web]
+    # Wait for `image` so its cache-to (mode=max) has populated the gha cache:
+    # this job's build is then a cache HIT (load layers, no recompile) rather
+    # than a second full image build. `proto` and `web-build` provide the
+    # gitignored gen/ and real SPA bundle for the build context (#114).
+    needs: [changes, image, proto, web-build]
+    if: needs.changes.outputs.container == 'true'
     runs-on: ubuntu-latest
     # Bounded: on 2026-11-20 the teardown step hung for 90 minutes after a
     # failed smoke test and hid the failure (#693). Every job declares a
     # timeout-minutes; internal/ci's workflow-invariant test enforces it.
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 
@@ -653,11 +884,12 @@ jobs:
     name: golangci-lint
     needs: [proto]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
       - name: Setup Go
+        id: go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -671,6 +903,15 @@ jobs:
           name: gen
           path: gen
 
+      # Cache the built golangci-lint binary keyed by Go toolchain + lint
+      # version so warm runs skip the ~50s source build.
+      - name: Cache golangci-lint binary
+        id: lint-bin-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin/golangci-lint
+          key: golangci-lint-bin-${{ runner.os }}-go-${{ steps.go.outputs.go-version }}-v2.15.0
+
       # Install golangci-lint v2 from source rather than via the official
       # action: the action's v6 release pins golangci-lint v1, which can't
       # parse the v2 config in .golangci.yml and refuses to run against
@@ -679,12 +920,20 @@ jobs:
       # binary's "built with" version aligned with the project target.
       # Pinned (not @latest) so a new lint release can't change what CI
       # enforces — or what code it runs — without a reviewed bump.
-      # v2.13.1 is the Go 1.27 floor: v2.12.2's bundled staticcheck v0.7.0
-      # panics building IR for the 1.27 stdlib ("unexpected expr:
-      # *ast.KeyValueExpr" in internal/poll — the new struct-literal
-      # field-selector keys), killing the whole run.
       - name: Install golangci-lint v2
+        if: steps.lint-bin-cache.outputs.cache-hit != 'true'
         run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+
+      # Cache golangci-lint's incremental analysis cache across runs so
+      # unchanged packages aren't re-analyzed from scratch.
+      - name: Cache golangci-lint analysis
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/golangci-lint
+          key: golangci-lint-cache-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-${{ github.sha }}
+          restore-keys: |
+            golangci-lint-cache-${{ runner.os }}-${{ hashFiles('go.sum', '.golangci.yml') }}-
+            golangci-lint-cache-${{ runner.os }}-
 
       # .golangci.yml lints the production tags (`opus dave nolibopusfile`);
       # the `opus` codec's hraban/opus needs libopus headers to type-check.

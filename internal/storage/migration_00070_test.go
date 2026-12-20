@@ -19,7 +19,7 @@ import (
 // and its reads list their columns), and the Down drops the column and nothing
 // else.
 func TestMigration00070_PlanningThreadOpenCallSpeech(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

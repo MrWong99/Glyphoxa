@@ -67,7 +67,7 @@ func TestUnembeddedBacklogQueriesAreIndexable(t *testing.T) {
 // out of order, leaving the backlog indexes in place and the global HNSW indexes
 // gone.
 func TestMigration00057_AppliesAfter00056And00058(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	ctx := context.Background()
 

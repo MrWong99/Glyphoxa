@@ -29,7 +29,7 @@ const planningRowInsert = `INSERT INTO voice_session_intents
 // row with it, a Tenant has one offer at a time, and the Down restores the old
 // shape without leaving a planning row behind.
 func TestMigration00071_PlanningCallIntents(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

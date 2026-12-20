@@ -19,7 +19,7 @@ import (
 // embed, which is exactly what the previous image sees after a rollback: the
 // row of a migration it has no file for.
 func TestMigrateUp_DatabaseAheadOfBinary(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	ctx := context.Background()
 

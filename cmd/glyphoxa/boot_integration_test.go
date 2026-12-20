@@ -12,7 +12,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,18 +20,13 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
-
-const bootPGImage = "pgvector/pgvector:pg17"
 
 func bootMigratedStore(t *testing.T) *storage.Store {
 	t.Helper()
@@ -43,37 +37,7 @@ func bootMigratedStore(t *testing.T) *storage.Store {
 // test that needs two Stores — two processes — over one database.
 func bootMigratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, bootPGImage,
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start %s (is Docker running?): %v", bootPGImage, err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
+	return pgtest.MigratedPool(t)
 }
 
 // TestDevModeAutoAuthEndToEnd drives the whole GLYPHOXA_DEV_MODE path against a

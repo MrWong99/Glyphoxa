@@ -311,7 +311,7 @@ func TestListToolGrantsEmpty(t *testing.T) {
 // grantless Butler), creates a Campaign to get such a Butler, then applies 00013
 // and asserts the backfill granted it dice.
 func TestBackfillGrantsExistingButler(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()
@@ -395,7 +395,7 @@ func scanNameConfigRows(rows pgx.Rows) ([]nameConfig, error) {
 // creates a Campaign to get a dice-only Butler, then applies 00025 and asserts the
 // backfill added the two knowledge grants.
 func TestBackfillGrantsKnowledgeToolsExistingButler(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()
@@ -465,7 +465,7 @@ func TestBackfillGrantsKnowledgeToolsExistingButler(t *testing.T) {
 // the grant from the trigger; and re-running the backfill is a no-op. Down
 // removes every web_search voice grant and restores the 00053 trigger body.
 func TestBackfillGrantsWebSearchExistingButler(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()
@@ -605,7 +605,7 @@ func TestBackfillGrantsWebSearchExistingButler(t *testing.T) {
 // the voice set is untouched, a Campaign created after the migration gets them
 // from the trigger, and Down removes them and restores the 00067 trigger body.
 func TestBackfillGrantsSceneToolsExistingButler(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

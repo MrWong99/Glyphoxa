@@ -13,7 +13,6 @@ package kgfacts_test
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"strings"
 	"testing"
@@ -21,12 +20,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/MrWong99/Glyphoxa/internal/kgfacts"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
@@ -35,54 +31,22 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
-const pgImage = "pgvector/pgvector:pg17"
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
+}
 
-// startPostgres spins up a pgvector container (or GLYPHOXA_TEST_DSN), skipping
-// cleanly when Docker is unavailable — mirrors the storage harness.
 func startPostgres(t *testing.T) string {
 	t.Helper()
-	if dsn := os.Getenv("GLYPHOXA_TEST_DSN"); dsn != "" {
-		return dsn
-	}
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, pgImage,
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start %s (is Docker running?). "+
-			"Set GLYPHOXA_TEST_DSN to run without Docker. err: %v", pgImage, err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	return dsn
+	return pgtest.MigratedDB(t)
 }
 
 func seedCampaign(t *testing.T, dsn string) (*pgxpool.Pool, uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
 
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
+	pool := pgtest.OpenPool(t, dsn)
 
 	var tenantID, campaignID uuid.UUID
 	if err := pool.QueryRow(ctx,

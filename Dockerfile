@@ -66,7 +66,8 @@ COPY . .
 # into main.version (`glyphoxa version`, the boot log); release-image.yml passes
 # the release tag, `make docker-build` passes `git describe`.
 ARG VERSION=dev
-RUN go build -tags "opus dave nolibopusfile netgo osusergo" \
+RUN --mount=type=cache,target=/root/.cache/go-build \
+	go build -tags "opus dave nolibopusfile netgo osusergo" \
 		-ldflags "-s -w -X main.version=${VERSION} -extldflags '-static -lm'" \
 		-o /out/glyphoxa ./cmd/glyphoxa
 

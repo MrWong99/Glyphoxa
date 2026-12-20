@@ -19,7 +19,7 @@ import (
 // backfill minted from one the GM already had — and a second Up must not stack
 // Nodes on top of what the first left behind.
 func TestMigration00065_BackfillsCharacterNodes(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()

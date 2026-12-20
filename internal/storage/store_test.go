@@ -15,15 +15,11 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
-// seedCampaign migrates up and inserts a tenant + campaign, returning their IDs.
+// seedCampaign inserts a tenant + campaign into a migrated database (returned by
+// startPostgres) and returns the pool and seeded IDs.
 func seedCampaign(t *testing.T, dsn string) (pool *pgxpool.Pool, tenantID, campaignID uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-
-	db := openSQL(t, dsn)
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
 
 	pool = openPool(t, dsn)
 

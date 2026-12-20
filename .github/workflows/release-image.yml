@@ -33,11 +33,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Refuse to publish a commit CI never passed on. ci.yml runs on every push
-      # to main and every PR, so a tag cut from main has a completed ci.yml run
-      # for its exact SHA; require one with conclusion=success. A tag pushed
-      # before that run finishes fails here — re-run this workflow once CI is
-      # green.
+      # Refuse to publish a commit CI never passed on. Prefer a completed green
+      # ci.yml run for the exact tagged SHA; if none has finished yet (for
+      # example right after a single-commit PR was rebase-merged onto main),
+      # also accept a completed green ci.yml run from this repository whose
+      # head_commit.tree_id matches the tagged commit's exact Git tree SHA.
       # The conclusion is read from each run rather than asked for with the API's
       # `status=success` filter: for v0.25.1 that filter did not list a finished
       # green run for over ten minutes, while the unfiltered lookup had it.
@@ -50,19 +50,41 @@ jobs:
           runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&per_page=100" --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"')"
           echo "ci.yml runs for ${SHA}:"
           echo "${runs:-none}"
-          if ! grep -q ' completed success$' <<<"$runs"; then
-            echo "::error::no successful ci.yml run for ${SHA}; refusing to publish ${GITHUB_REF_NAME}"
-            exit 1
+          if grep -q ' completed success$' <<<"$runs"; then
+            echo "ci.yml is green for ${SHA}"
+            exit 0
           fi
-          echo "ci.yml is green for ${SHA}"
+
+          # Fallback for fast-forward / rebase merges: verify a completed green
+          # ci.yml run from THIS repository tested the exact same Git tree SHA.
+          tree_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}" --jq '.commit.tree.sha')"
+          if [ -n "$tree_sha" ]; then
+            tree_runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?per_page=30" --jq '.workflow_runs[] | "\(.id) \(.head_commit.tree_id // "") \(.head_repository.full_name // "") \(.status) \(.conclusion)"')"
+            echo "ci.yml runs matching tree ${tree_sha}:"
+            echo "${tree_runs:-none}"
+            if grep -Eq "^[0-9]+ ${tree_sha} ${GITHUB_REPOSITORY} completed success$" <<<"$tree_runs"; then
+              echo "ci.yml is green for identical tree ${tree_sha} (tagged commit ${SHA})"
+              exit 0
+            fi
+          fi
+
+          echo "::error::no successful ci.yml run for ${SHA} (or tree ${tree_sha:-unknown}); refusing to publish ${GITHUB_REF_NAME}"
+          exit 1
 
       # The Dockerfile does `COPY . .` then `go build` — gen/ is gitignored and
       # NOT generated inside the image (no buf/node in the builder), so it must
-      # be present in the build CONTEXT. ci.yml's jobs restore it from the
-      # `proto` job's artifact, but artifacts don't cross workflows, so this
-      # workflow generates the stubs itself with the same pinned buf. Guarded by
+      # be present in the build CONTEXT. Reuse ci.yml's proto cache when warm;
+      # on cache miss generate the stubs with the same pinned buf. Guarded by
       # internal/ci's workflow-invariant test (#139).
+      - name: Cache generated stubs
+        id: gen-cache
+        uses: actions/cache@v6
+        with:
+          path: gen
+          key: proto-gen-v1.75.0-${{ hashFiles('proto/**', 'buf.yaml', 'buf.gen.yaml') }}
+
       - name: Setup buf
+        if: steps.gen-cache.outputs.cache-hit != 'true'
         uses: bufbuild/buf-setup-action@v1.50.0
         with:
           version: 1.75.0
@@ -71,6 +93,7 @@ jobs:
       # The remote BSR plugins in buf.gen.yaml are rate-limited for anonymous
       # callers; BUF_TOKEN lifts that, exactly as in ci.yml's proto job.
       - name: Generate stubs
+        if: steps.gen-cache.outputs.cache-hit != 'true'
         run: buf generate
         env:
           BUF_TOKEN: ${{ secrets.BUF_REGISTRY_TOKEN }}

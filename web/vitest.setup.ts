@@ -1,5 +1,12 @@
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
 import { beforeEach } from "vitest";
+
+// Testing Library's default 1000ms asyncUtilTimeout occasionally expires by
+// 40-80ms on the first lazy-route render under 4-vCPU CI load (workspace.test).
+// Raising the ceiling to 3000ms costs zero time on passing assertions and keeps
+// sharded CI runs flake-free.
+configure({ asyncUtilTimeout: 3000 });
 
 import { loadCatalog } from "./src/i18n";
 import { MockEventSource } from "./src/test/mockEventSource";

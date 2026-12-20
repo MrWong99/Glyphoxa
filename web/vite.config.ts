@@ -105,6 +105,9 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // vmThreads reuses one jsdom environment per worker while keeping per-file
+    // module/DOM isolation, avoiding 170+ full jsdom teardowns per CI run.
+    pool: "vmThreads",
     globals: true,
     setupFiles: ["./vitest.setup.ts"],
     css: false,

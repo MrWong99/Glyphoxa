@@ -9,7 +9,6 @@ package jobs_test
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -20,64 +19,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/MrWong99/Glyphoxa/internal/jobs"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
-const pgImage = "pgvector/pgvector:pg17"
-
 const testKind = "test.echo"
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
+}
 
 func testLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// newStore spins up (or reuses via GLYPHOXA_TEST_DSN) a Postgres, migrates up, and
-// returns a Store over a fresh pool.
+// newStore returns a Store backed by a fresh, migrated, isolated Postgres
+// database via internal/pgtest.
 func newStore(t *testing.T) *storage.Store {
 	t.Helper()
-	ctx := context.Background()
-
-	dsn := os.Getenv("GLYPHOXA_TEST_DSN")
-	if dsn == "" {
-		container, err := tcpostgres.Run(ctx, pgImage,
-			tcpostgres.WithDatabase("glyphoxa_test"),
-			tcpostgres.WithUsername("glyphoxa"),
-			tcpostgres.WithPassword("glyphoxa"),
-			testcontainers.WithWaitStrategy(
-				wait.ForLog("database system is ready to accept connections").
-					WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-		)
-		if err != nil {
-			t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start %s (is Docker running?). "+
-				"Set GLYPHOXA_TEST_DSN to run without Docker. err: %v", pgImage, err)
-		}
-		t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-		dsn, err = container.ConnectionString(ctx, "sslmode=disable")
-		if err != nil {
-			t.Fatalf("connection string: %v", err)
-		}
-	}
-
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if err := storage.MigrateUp(ctx, db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-	_ = db.Close()
-
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return storage.New(pool)
+	st, _ := pgtest.MigratedStore(t)
+	return st
 }
 
 // recorder is a mutex-guarded execution ledger the test-only handler appends to.

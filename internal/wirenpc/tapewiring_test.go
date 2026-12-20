@@ -248,7 +248,10 @@ func TestTapeWiring_PollerConvergesCrossPod(t *testing.T) {
 // TestTapeWiring_PollerStopsOnCtxCancel covers #492 (c): the poller goroutine dies
 // with the cycle ctx (goleak catches a survivor).
 func TestTapeWiring_PollerStopsOnCtxCancel(t *testing.T) {
-	defer goleak.VerifyNone(t)
+	// Snapshot pre-existing goroutines (e.g. testcontainers' Ryuk reaper when
+	// running under -tags=integration) so VerifyNone flags only goroutines
+	// leaked by this test.
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 
 	cid := uuid.New()
 	store := newFakeConsentStore()

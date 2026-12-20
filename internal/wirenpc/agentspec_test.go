@@ -12,7 +12,6 @@ package wirenpc
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -23,12 +22,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -40,60 +36,24 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
-// pgImage carries the pgvector extension the schema needs (ADR-0011).
-const pgImage = "pgvector/pgvector:pg17"
-
-// startDB spins up a pgvector container, applies the migrations, and returns a
-// pool. It skips LOUDLY when Docker is unavailable so a green `go test` that
-// never touched a DB can't be mistaken for real coverage. GLYPHOXA_TEST_DSN
-// points at an external Postgres (with pgvector) to skip the container.
-func startDB(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-
-	dsn := dsnFromEnvOrContainer(t)
-
-	db, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	defer db.Close()
-	if err := storage.MigrateUp(context.Background(), db); err != nil {
-		t.Fatalf("migrate up: %v", err)
-	}
-
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("pgxpool.New: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
 }
 
+// startDB returns a pool connected to a fresh, migrated, isolated Postgres
+// database via internal/pgtest.
+func startDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	return pgtest.MigratedPool(t)
+}
+
+// dsnFromEnvOrContainer returns a fresh, empty Postgres database DSN for tests
+// that exercise EnsureSchemaCurrent against an unmigrated schema.
 func dsnFromEnvOrContainer(t *testing.T) string {
 	t.Helper()
-	if dsn := os.Getenv("GLYPHOXA_TEST_DSN"); dsn != "" {
-		return dsn
-	}
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, pgImage,
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start the %s container "+
-			"(is Docker running?). The seed/load equivalence test was NOT run. Set "+
-			"GLYPHOXA_TEST_DSN to run it without Docker. underlying error: %v", pgImage, err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	return dsn
+	return pgtest.FreshDB(t)
 }
 
 func testCipher(t *testing.T) *crypto.Cipher {

@@ -10,48 +10,23 @@ import (
 	"context"
 	"os"
 	"testing"
-	"time"
 
-	"github.com/testcontainers/testcontainers-go"
-	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
-	"github.com/testcontainers/testcontainers-go/wait"
-
+	"github.com/MrWong99/Glyphoxa/internal/pgtest"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 )
 
-// pgImage carries the pgvector extension; stock postgres can't run
-// `CREATE EXTENSION vector` (ADR-0011).
-const pgImage = "pgvector/pgvector:pg17"
+func TestMain(m *testing.M) {
+	code := m.Run()
+	pgtest.Cleanup()
+	os.Exit(code)
+}
 
-// startPostgres spins up a pgvector container and returns its connection string,
-// skipping loudly when Docker is unavailable. GLYPHOXA_TEST_DSN points at an
-// external pgvector Postgres to skip the container entirely.
+// startPostgres returns a DSN to a fresh, empty, isolated Postgres database
+// (via internal/pgtest). Auto-migrate and boot-preflight tests expect an
+// unmigrated schema.
 func startPostgres(t *testing.T) string {
 	t.Helper()
-	if dsn := os.Getenv("GLYPHOXA_TEST_DSN"); dsn != "" {
-		return dsn
-	}
-	ctx := context.Background()
-	container, err := tcpostgres.Run(ctx, pgImage,
-		tcpostgres.WithDatabase("glyphoxa_test"),
-		tcpostgres.WithUsername("glyphoxa"),
-		tcpostgres.WithPassword("glyphoxa"),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("database system is ready to accept connections").
-				WithOccurrence(2).
-				WithStartupTimeout(60*time.Second)),
-	)
-	if err != nil {
-		t.Skipf("SKIPPED DB TEST — NO POSTGRES: could not start the %s container "+
-			"(is Docker running?). Set GLYPHOXA_TEST_DSN to an external pgvector "+
-			"Postgres to run it without Docker. underlying error: %v", pgImage, err)
-	}
-	t.Cleanup(func() { _ = testcontainers.TerminateContainer(container) })
-	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
-	if err != nil {
-		t.Fatalf("connection string: %v", err)
-	}
-	return dsn
+	return pgtest.FreshDB(t)
 }
 
 // TestAutoMigrate is the ADR-0031/ADR-0034 self-host contract that makes a bare

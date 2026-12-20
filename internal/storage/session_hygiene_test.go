@@ -198,7 +198,7 @@ func TestPurgeExpiredSessions(t *testing.T) {
 // NOT renamed (a rename would make the release non-rollbackable); it gains a
 // comment saying it holds a digest. Down leaves the schema usable.
 func TestMigration00056_PurgesExpiredSessions(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	pool := openPool(t, dsn)
 	ctx := context.Background()
@@ -270,7 +270,7 @@ func TestMigration00056_PurgesExpiredSessions(t *testing.T) {
 // schema missing the late migration. EnsureCurrent must report the gap, and
 // `migrate up` must close it.
 func TestMigrations_OutOfOrderIsAppliedAndDetected(t *testing.T) {
-	dsn := startPostgres(t)
+	dsn := startEmptyPostgres(t)
 	db := openSQL(t, dsn)
 	ctx := context.Background()
 
