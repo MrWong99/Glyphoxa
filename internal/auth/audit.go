@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -58,6 +59,15 @@ func connectOutcome(err error) string {
 		return storage.AuditOutcomeOK
 	}
 	return connect.CodeOf(err).String()
+}
+
+// panicOutcome classifies a recovered panic value: net/http's ErrAbortHandler
+// marks an aborted request rather than a crash (ADR-0068, #750).
+func panicOutcome(rec any) string {
+	if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		return storage.AuditOutcomeAborted
+	}
+	return storage.AuditOutcomePanic
 }
 
 // event builds the common part of an audit row from a verdict, the request's

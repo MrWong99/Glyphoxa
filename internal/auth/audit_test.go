@@ -158,6 +158,34 @@ func TestAudit_Denials(t *testing.T) {
 			t.Fatalf("an anonymous refusal was audited: %+v", got)
 		}
 	})
+
+	t.Run("authenticated csrf denial", func(t *testing.T) {
+		t.Parallel()
+		sink := &recordingSink{}
+		client := auditedAuthClient(t, u, guestOf(host, campaign, auth.RightWikiRead), &fakeRenamer{}, sink)
+		req := connect.NewRequest(&managementv1.RenameTenantRequest{Name: "forged"})
+		req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken)
+		_, err := client.RenameTenant(context.Background(), req)
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("CSRF-denied RenameTenant = %v, want permission_denied", err)
+		}
+		got := sink.all()
+		if len(got) != 1 {
+			t.Fatalf("events = %+v, want one CSRF denial", got)
+		}
+		e := got[0]
+		if e.Outcome != "denied_csrf" || e.Action != managementv1connect.AuthServiceRenameTenantProcedure {
+			t.Errorf("event = %s %s, want RenameTenant denied_csrf", e.Action, e.Outcome)
+		}
+		if e.ActorUserID == nil || *e.ActorUserID != u.ID || e.ActorDiscordID != u.DiscordUserID {
+			t.Errorf("actor = %v/%q, want %s/%q", e.ActorUserID, e.ActorDiscordID, u.ID, u.DiscordUserID)
+		}
+		// Pin today's fields: CSRF runs before workspace resolution, so tenant,
+		// guest and campaign are unset until #692 changes that.
+		if e.TenantID != nil || e.Guest || e.CampaignID != nil {
+			t.Errorf("scope = tenant %v guest %v campaign %v, want all unset today", e.TenantID, e.Guest, e.CampaignID)
+		}
+	})
 }
 
 // A state-changing plain mount is recorded with its path ids and status; a
@@ -393,4 +421,112 @@ func TestAudit_TableActionsRecordNoNoteAndNoText(t *testing.T) {
 		wantClean(t, got[0], managementv1connect.SessionServiceDirectProcedure, "denied_guest")
 		wantClean(t, got[1], managementv1connect.SessionServiceSayProcedure, "denied_guest")
 	})
+}
+
+type panickingAuthService struct {
+	managementv1connect.UnimplementedAuthServiceHandler
+	val any
+}
+
+func (p panickingAuthService) RenameTenant(context.Context, *connect.Request[managementv1.RenameTenantRequest]) (*connect.Response[managementv1.RenameTenantResponse], error) {
+	panic(p.val)
+}
+
+// A panicking unary handler or plain mount records one panic (or aborted for
+// http.ErrAbortHandler) row via defer and re-raises the panic unchanged (#750).
+func TestAudit_PanicsAndAborts(t *testing.T) {
+	t.Parallel()
+	u := storage.User{ID: uuid.New(), DiscordUserID: "777", Name: "Ilse Brandt", Role: "operator"}
+	tenant := uuid.New()
+
+	callWithRecover := func(fn func()) (recovered any) {
+		defer func() { recovered = recover() }()
+		fn()
+		return nil
+	}
+
+	t.Run("unary panic", func(t *testing.T) {
+		t.Parallel()
+		sink := &recordingSink{}
+		stack := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: u}}, nil).
+			WithWorkspaces(&fakeWorkspaces{ws: storage.Workspace{TenantID: tenant}}).
+			WithAudit(sink, auth.EdgeConfig{}).Stack()
+		mux := http.NewServeMux()
+		mux.Handle(managementv1connect.NewAuthServiceHandler(panickingAuthService{val: "boom"}, stack.HandlerOptions()...))
+
+		req := httptest.NewRequest(http.MethodPost, managementv1connect.AuthServiceRenameTenantProcedure, strings.NewReader(`{"name":"x"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
+		req.Header.Set("X-CSRF-Token", csrfValue)
+
+		rec := callWithRecover(func() { mux.ServeHTTP(httptest.NewRecorder(), req) })
+		if rec != "boom" {
+			t.Fatalf("recovered = %v, want %q re-raised unchanged", rec, "boom")
+		}
+		got := sink.all()
+		if len(got) != 1 || got[0].Outcome != storage.AuditOutcomePanic || got[0].Action != managementv1connect.AuthServiceRenameTenantProcedure {
+			t.Fatalf("events = %+v, want one RenameTenant panic row", got)
+		}
+	})
+
+	t.Run("unary ErrAbortHandler", func(t *testing.T) {
+		t.Parallel()
+		sink := &recordingSink{}
+		stack := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: u}}, nil).
+			WithWorkspaces(&fakeWorkspaces{ws: storage.Workspace{TenantID: tenant}}).
+			WithAudit(sink, auth.EdgeConfig{}).Stack()
+		mux := http.NewServeMux()
+		mux.Handle(managementv1connect.NewAuthServiceHandler(panickingAuthService{val: http.ErrAbortHandler}, stack.HandlerOptions()...))
+
+		req := httptest.NewRequest(http.MethodPost, managementv1connect.AuthServiceRenameTenantProcedure, strings.NewReader(`{"name":"x"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
+		req.Header.Set("X-CSRF-Token", csrfValue)
+
+		rec := callWithRecover(func() { mux.ServeHTTP(httptest.NewRecorder(), req) })
+		if rec != http.ErrAbortHandler {
+			t.Fatalf("recovered = %v, want http.ErrAbortHandler re-raised unchanged", rec)
+		}
+		got := sink.all()
+		if len(got) != 1 || got[0].Outcome != storage.AuditOutcomeAborted {
+			t.Fatalf("events = %+v, want one aborted row", got)
+		}
+	})
+
+	for name, tc := range map[string]struct {
+		val         any
+		wantOutcome string
+	}{
+		"plain mount panic":           {val: "mount-boom", wantOutcome: storage.AuditOutcomePanic},
+		"plain mount ErrAbortHandler": {val: http.ErrAbortHandler, wantOutcome: storage.AuditOutcomeAborted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sink := &recordingSink{}
+			policy := auth.NewPolicy(fakeAuthN{users: map[string]storage.User{validToken: u}}, nil).
+				WithWorkspaces(&fakeWorkspaces{ws: storage.Workspace{TenantID: tenant}}).
+				WithAudit(sink, auth.EdgeConfig{})
+			mounts := auth.MustGuardMounts(policy, []auth.GuardedMount{
+				{Pattern: "POST /api/things/{id}/import", Tenant: auth.TenantRequired, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					panic(tc.val)
+				})},
+			})
+			mux := http.NewServeMux()
+			for _, m := range mounts {
+				mux.Handle(m.Pattern, m.Handler)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/things/abc/import", nil)
+			req.Header.Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
+			req.Header.Set("X-CSRF-Token", csrfValue)
+
+			rec := callWithRecover(func() { mux.ServeHTTP(httptest.NewRecorder(), req) })
+			if rec != tc.val {
+				t.Fatalf("recovered = %v, want %v re-raised unchanged", rec, tc.val)
+			}
+			got := sink.all()
+			if len(got) != 1 || got[0].Source != storage.AuditSourceHTTP || got[0].Outcome != tc.wantOutcome || got[0].Targets["id"] != "abc" {
+				t.Fatalf("events = %+v, want one http %s row with id=abc", got, tc.wantOutcome)
+			}
+		})
+	}
 }
