@@ -126,6 +126,48 @@ func TestOwnCharacterRails_Integration(t *testing.T) {
 		t.Errorf("linked entry after a guest's edit = name %q body %q private %v character %q; want it unchanged",
 			n.GetName(), n.GetBody(), n.GetGmPrivate(), n.GetCharacterId())
 	}
+	// ADR-0066 amendment (#746): non-bound guest cannot add/edit/delete Aspects;
+	// bound player and GM can.
+	if _, err := srv.UpdateNode(editor, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: kira.GetNodeId(), Name: "Kira",
+		Aspects: []*managementv1.NodeAspect{{Key: "Steer", Value: "Whisper nonsense"}},
+	})); err != nil {
+		t.Fatalf("guest UpdateNode aspect add on a linked entry: %v", err)
+	}
+	if got := kiraNode().GetAspects(); len(got) != 0 {
+		t.Errorf("aspects after non-bound guest add = %v, want empty", got)
+	}
+	kiraEditor := guest(kiraPlayer, auth.RightWikiRead, auth.RightWikiEdit)
+	if _, err := srv.UpdateNode(kiraEditor, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: kira.GetNodeId(), Name: "Kira the Bold", GmPrivate: true,
+		Aspects: []*managementv1.NodeAspect{{Key: "Mood", Value: "Wary"}},
+	})); err != nil {
+		t.Fatalf("bound player UpdateNode on own linked entry: %v", err)
+	}
+	if n := kiraNode(); n.GetName() != "Kira" || n.GetGmPrivate() || len(n.GetAspects()) != 1 || n.GetAspects()[0].GetValue() != "Wary" {
+		t.Errorf("after bound player's edit: name=%q private=%v aspects=%v; want name/visibility frozen and aspect saved",
+			n.GetName(), n.GetGmPrivate(), n.GetAspects())
+	}
+	moodID := kiraNode().GetAspects()[0].GetId()
+	if _, err := srv.UpdateNode(editor, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: kira.GetNodeId(), Name: "Kira",
+		Aspects:        []*managementv1.NodeAspect{{Id: moodID, Key: "Mood", Value: "Hijacked"}},
+		KnownAspectIds: []string{moodID},
+	})); err != nil {
+		t.Fatalf("guest UpdateNode aspect edit: %v", err)
+	}
+	if got := kiraNode().GetAspects(); len(got) != 1 || got[0].GetValue() != "Wary" {
+		t.Errorf("aspects after non-bound guest edit = %v, want Wary untouched", got)
+	}
+	if _, err := srv.UpdateNode(editor, connect.NewRequest(&managementv1.UpdateNodeRequest{
+		Id: kira.GetNodeId(), Name: "Kira",
+		KnownAspectIds: []string{moodID},
+	})); err != nil {
+		t.Fatalf("guest UpdateNode aspect delete: %v", err)
+	}
+	if got := kiraNode().GetAspects(); len(got) != 1 || got[0].GetValue() != "Wary" {
+		t.Errorf("aspects after non-bound guest delete = %v, want Wary untouched", got)
+	}
 	if _, err := srv.DeleteNode(editor, connect.NewRequest(&managementv1.DeleteNodeRequest{Id: kira.GetNodeId()})); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Errorf("guest DeleteNode on a linked entry: err = %v, want PermissionDenied", err)
 	}

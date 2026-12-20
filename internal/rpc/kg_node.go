@@ -212,15 +212,21 @@ func (s *kgNodes) UpdateNode(
 	//
 	// A Player Character's entry holds that player's Profile (ADR-0066): storage
 	// never writes its body from here for anyone, and for a Campaign Guest
-	// ProtectLinked also freezes its name and visibility.
+	// ProtectLinked also freezes its name, visibility, and — unless the caller is
+	// the bound player (ADR-0066 amendment, #746) — its Aspects.
 	_, guest := auth.Guest(ctx)
+	var callerDiscord string
+	if guest {
+		callerDiscord = callerSnowflake(ctx)
+	}
 	updated, err := s.store.UpdateNodeWithAspects(ctx, storage.KGNodeUpdate{
-		ID:            id,
-		CampaignID:    c.ID,
-		Name:          strings.TrimSpace(m.GetName()),
-		Body:          m.GetBody(),
-		GMPrivate:     m.GetGmPrivate(),
-		ProtectLinked: guest,
+		ID:                  id,
+		CampaignID:          c.ID,
+		Name:                strings.TrimSpace(m.GetName()),
+		Body:                m.GetBody(),
+		GMPrivate:           m.GetGmPrivate(),
+		ProtectLinked:       guest,
+		CallerDiscordUserID: callerDiscord,
 	}, storage.KGNodeAspectWrite{Known: knownAspectIDs(m.GetKnownAspectIds()), Rows: aspects})
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {

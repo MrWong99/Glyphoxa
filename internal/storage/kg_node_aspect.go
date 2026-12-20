@@ -472,10 +472,33 @@ func (s *Store) CreateNodeWithAspects(ctx context.Context, n NewKGNode, aspects 
 	return out, nil
 }
 
+// isCharacterBoundTo reports whether characterID in campaignID is bound to
+// discordUserID. An empty discordUserID never matches, so a caller without a
+// Discord identity can never satisfy the check.
+func isCharacterBoundTo(ctx context.Context, tx *Store, campaignID, characterID uuid.UUID, discordUserID string) (bool, error) {
+	if discordUserID == "" {
+		return false, nil
+	}
+	var bound bool
+	if err := tx.db.QueryRow(ctx,
+		`SELECT EXISTS (
+		     SELECT 1 FROM character
+		      WHERE id = $1 AND campaign_id = $2 AND discord_user_id = $3
+		 )`, characterID, campaignID, discordUserID).Scan(&bound); err != nil {
+		return false, fmt.Errorf("storage: check character binding %s: %w", characterID, err)
+	}
+	return bound, nil
+}
+
 // UpdateNodeWithAspects saves a Node's editor fields and its Aspects in ONE
 // transaction (#542), so a save is never half-applied — the editor's name change
 // and its aspect edits are one act to the GM and must be one act to the database.
 // A missing Node yields ErrNotFound with nothing written.
+//
+// When u.ProtectLinked is set on a Node linked to a Player Character (ADR-0066
+// amendment, #746), Aspects are written only when u.CallerDiscordUserID matches
+// the linked Character's bound player; otherwise the stored Aspects are left
+// untouched and returned as-is.
 func (s *Store) UpdateNodeWithAspects(ctx context.Context, u KGNodeUpdate, w KGNodeAspectWrite) (KGNode, error) {
 	var out KGNode
 	err := s.InTx(ctx, func(tx *Store) error {
@@ -483,8 +506,17 @@ func (s *Store) UpdateNodeWithAspects(ctx context.Context, u KGNodeUpdate, w KGN
 		if err != nil {
 			return err
 		}
-		if err := replaceNodeAspectsTx(ctx, tx, u.CampaignID, u.ID, w); err != nil {
-			return err
+		writeAspects := true
+		if u.ProtectLinked && updated.CharacterID.Valid {
+			writeAspects, err = isCharacterBoundTo(ctx, tx, u.CampaignID, updated.CharacterID.UUID, u.CallerDiscordUserID)
+			if err != nil {
+				return err
+			}
+		}
+		if writeAspects {
+			if err := replaceNodeAspectsTx(ctx, tx, u.CampaignID, u.ID, w); err != nil {
+				return err
+			}
 		}
 		saved, err := tx.ListNodeAspects(ctx, u.CampaignID, u.ID)
 		if err != nil {

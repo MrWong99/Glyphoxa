@@ -72,6 +72,15 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   it. Everything else on the entry — Aspects, visibility, Edges, tags,
   portrait — stays GM-owned and unreachable from the player path. GM-written
   material about a Player Character belongs in Aspects.
+  - **Amendment (2026-12-20, #746, Option (a)):** Guests other than the bound
+    player cannot add, edit, or delete Aspects on a linked Character Node
+    either. `ProtectLinked` is extended in `UpdateNodeWithAspects` to skip
+    Aspect writes on a linked Node unless the caller's Discord User ID matches
+    the linked Character's `discord_user_id` (non-empty); the GM and the bound
+    player (when holding `wiki.edit`) remain allowed to add, edit, and delete
+    Aspects, while Name, Body, and visibility stay frozen for all guests.
+    Other Aspect write paths (`ApproveKnowledgeProposal`, `ImportBundle`) are
+    GM-only.
 - **Players write through own-character RPCs that take no id.** The Character
   is resolved server-side from the caller's Discord User ID in the Campaign
   the request acts in (`GetCharacterByDiscordUser`); `linked_user_id` stays
@@ -217,8 +226,8 @@ It follows the SaaS-first direction: the split web + voice-worker deployment
   does not instruct; Aspect keys and values and Journal fields are each folded
   to one line, and all of it is length-capped. No line a person wrote can open
   a prompt section. The Aspects are headed "Notes on
-  the character's wiki entry" — not "by the GM", because a guest with
-  `wiki.edit` can write them.
+  the character's wiki entry" — not "by the GM", because the bound player with
+  `wiki.edit` may also write them (amendment 2026-12-20, #746).
 - **The GM reaches a Stand-in through `/direct`, not through a name.** A
   speaker's label in the conversation is whatever a player or a guild nickname
   made it, so the prompt gives the GM's authority to the one authenticated

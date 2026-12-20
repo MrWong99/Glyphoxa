@@ -156,11 +156,18 @@ type KGNodeUpdate struct {
 	Name       string
 	Body       string
 	GMPrivate  bool
-	// ProtectLinked additionally freezes the NAME and VISIBILITY of a Node linked
-	// to a Player Character (ADR-0066). The handler sets it for a Campaign Guest:
-	// a guest with wiki.edit must not be able to rename or hide another player's
+	// ProtectLinked additionally freezes the NAME, VISIBILITY, and (unless the
+	// caller is the bound player) ASPECTS of a Node linked to a Player Character
+	// (ADR-0066). The handler sets it for a Campaign Guest: a guest with wiki.edit
+	// must not be able to rename, hide, or change Aspects on another player's
 	// entry. It changes nothing for an unlinked Node.
 	ProtectLinked bool
+	// CallerDiscordUserID identifies the calling user when ProtectLinked is set
+	// (ADR-0066 amendment, #746). When it is non-empty and matches the linked
+	// Character's discord_user_id, UpdateNodeWithAspects still permits that bound
+	// player to add, edit, or delete Aspects on their own entry; Name, Body, and
+	// GMPrivate remain frozen.
+	CallerDiscordUserID string
 }
 
 // UpdateNode saves a Knowledge Graph Node's editor fields (name/body/gm_private)

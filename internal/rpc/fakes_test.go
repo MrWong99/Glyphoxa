@@ -712,9 +712,12 @@ type fakeKGNodeStore struct {
 
 	// nodeUpdates records every KGNodeUpdate that reached storage and
 	// nodeDeletes every deleted id, so a test can assert the linked-entry rails
-	// (ADR-0066) the handler asks for.
-	nodeUpdates []storage.KGNodeUpdate
-	nodeDeletes []uuid.UUID
+	// (ADR-0066) the handler asks for. characterOwners, when non-nil, maps
+	// character_id -> bound discord_user_id so UpdateNodeWithAspects enforces
+	// the ADR-0066 #746 Aspect-write rail.
+	nodeUpdates     []storage.KGNodeUpdate
+	nodeDeletes     []uuid.UUID
+	characterOwners map[uuid.UUID]string
 }
 
 func (f *fakeKGNodeStore) NodeCharacterID(_ context.Context, _, nodeID uuid.UUID) (uuid.NullUUID, error) {
@@ -811,7 +814,14 @@ func (f *fakeKGNodeStore) UpdateNodeWithAspects(ctx context.Context, u storage.K
 	if f.nodeAspectSaveErr != nil {
 		return storage.KGNode{}, f.nodeAspectSaveErr
 	}
-	f.saveAspects(u.ID, w)
+	writeAspects := true
+	if f.characterOwners != nil && u.ProtectLinked && updated.CharacterID.Valid {
+		owner := f.characterOwners[updated.CharacterID.UUID]
+		writeAspects = u.CallerDiscordUserID != "" && owner == u.CallerDiscordUserID
+	}
+	if writeAspects {
+		f.saveAspects(u.ID, w)
+	}
 	updated.Aspects = f.aspects[u.ID]
 	return updated, nil
 }
