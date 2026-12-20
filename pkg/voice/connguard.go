@@ -3,6 +3,8 @@ package voice
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	"github.com/disgoorg/disgo/voice"
@@ -41,6 +43,10 @@ var errConnDiscarded = errors.New("voice: conn was discarded; voice-state update
 // unchanged.
 func guardedConnCreate(guildID, userID snowflake.ID, voiceStateUpdateFunc voice.StateUpdateFunc, removeConnFunc func(), opts ...voice.ConnConfigOpt) voice.Conn {
 	g := &connGuard{}
+	// Install our tracked audio sender before caller opts so Close can stop
+	// outbound sending synchronously BEFORE tearing down the voice gateway and
+	// shard (#747).
+	opts = append([]voice.ConnConfigOpt{voice.WithConnAudioSenderCreateFunc(g.newAudioSender)}, opts...)
 	conn := voice.NewConn(guildID, userID, g.fence(voiceStateUpdateFunc), g.discard(removeConnFunc), opts...)
 	// The transport only exists once NewConn has run its UDPConnCreateFunc;
 	// discard cannot fire before NewConn returns the conn to anyone.
@@ -50,7 +56,19 @@ func guardedConnCreate(guildID, userID snowflake.ID, voiceStateUpdateFunc voice.
 	// The gateway is fixed for the conn's life; remember it so discard can drop
 	// its entry from the process-global speakingEvents.
 	g.gateway.Store(&gatewayRef{conn.Gateway()})
-	return conn
+	return &guardedConn{Conn: conn, guard: g}
+}
+
+// guardedConn wraps disgo's voice.Conn so Close stops the outbound audio sender
+// before tearing down the gateway/UDP/shard (#747).
+type guardedConn struct {
+	voice.Conn
+	guard *connGuard
+}
+
+func (c *guardedConn) Close(ctx context.Context) {
+	c.guard.stopSender()
+	c.Conn.Close(ctx)
 }
 
 // connGuard is the per-conn state behind [guardedConnCreate].
@@ -58,6 +76,39 @@ type connGuard struct {
 	discarded atomic.Bool
 	transport atomic.Pointer[keepaliveUDPConn]
 	gateway   atomic.Pointer[gatewayRef]
+
+	mu     sync.Mutex
+	sender *trackedAudioSender
+}
+
+func (g *connGuard) newAudioSender(logger *slog.Logger, provider voice.OpusFrameProvider, conn voice.Conn) voice.AudioSender {
+	s := newTrackedAudioSender(logger, provider, conn, g)
+	g.mu.Lock()
+	g.sender = s
+	discarded := g.discarded.Load()
+	g.mu.Unlock()
+	if discarded {
+		s.stopAsync()
+	}
+	return s
+}
+
+func (g *connGuard) stopSender() {
+	g.mu.Lock()
+	s := g.sender
+	g.mu.Unlock()
+	if s != nil {
+		s.Close()
+	}
+}
+
+func (g *connGuard) cancelSender() {
+	g.mu.Lock()
+	s := g.sender
+	g.mu.Unlock()
+	if s != nil {
+		s.stopAsync()
+	}
 }
 
 // gatewayRef boxes the conn's voice gateway (an interface) for atomic storage.
@@ -78,6 +129,7 @@ func (g *connGuard) fence(update voice.StateUpdateFunc) voice.StateUpdateFunc {
 func (g *connGuard) discard(remove func()) func() {
 	return func() {
 		g.discarded.Store(true)
+		g.cancelSender()
 		if ku := g.transport.Load(); ku != nil {
 			ku.terminate()
 		}
