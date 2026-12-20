@@ -62,14 +62,29 @@ function keyMethodId(queryKey: QueryKey): string | null {
   return `${meta.serviceName}/${meta.methodName}`;
 }
 
+// keyTransport extracts the static transport key (e.g. "campaign:<id>" set by
+// campaignTransport.ts) from a connect-query key, if present.
+function keyTransport(queryKey: QueryKey): string | undefined {
+  if (queryKey[0] !== "connect-query") return undefined;
+  return (queryKey[1] as { transport?: string } | undefined)?.transport;
+}
+
 // invalidateActiveCampaignScopedQueries marks every Active-Campaign-scoped read
-// stale (and refetches the active ones). Returns the aggregate promise so a
-// caller — or a test — can await the refetch settling.
-export function invalidateActiveCampaignScopedQueries(queryClient: QueryClient): Promise<void> {
+// stale (and refetches the active ones). When `transport` is given (e.g.
+// "campaign:<id>" from a scoped getSession entry), only queries backed by that
+// transport key are invalidated; when omitted, every non-invariant connect-query
+// entry is invalidated (entry screens, default-campaign updates, tests).
+// Returns the aggregate promise so a caller — or a test — can await the
+// refetch settling.
+export function invalidateActiveCampaignScopedQueries(
+  queryClient: QueryClient,
+  transport?: string,
+): Promise<void> {
   return queryClient.invalidateQueries({
     predicate: (query) => {
       const id = keyMethodId(query.queryKey);
-      return id !== null && !INVARIANT_IDS.has(id);
+      if (id === null || INVARIANT_IDS.has(id)) return false;
+      return transport === undefined || keyTransport(query.queryKey) === transport;
     },
   });
 }
@@ -97,20 +112,16 @@ export function resetActiveCampaignScopedQueries(queryClient: QueryClient): Prom
 
 const GET_SESSION_ID = methodId(SessionService.method.getSession);
 
-// watchVoiceSessionEnd runs the sweep when the live Voice Session ends. A switch
-// (or create) made while a Voice Session is live writes the durable selection,
-// but the server resolves live-first (#222), so the sweep that ran on
-// SetActiveCampaign success refetched the OLD campaign and cached it fresh — and
-// nothing else re-runs it at the moment the promise "takes effect after this
-// session" comes due. This watcher observes the shared getSession cache entry —
-// regardless of WHICH observer fetched it (the Session screen's poll, its SSE
-// patching, or the switcher's own panel read) — and fires the sweep on the
-// active true→false transition. Sweeping on every Voice Session end (even with
-// no pending switch) is deliberate: it costs a handful of refetches and
-// guarantees every screen reflects post-Voice-Session resolution truth.
+// watchVoiceSessionEnd runs the sweep when a live Voice Session ends. It
+// observes each cached getSession entry — regardless of WHICH observer fetched
+// it (the Session screen's poll, its SSE patching, or the switcher's own read)
+// — and fires the sweep on the active true→false transition, narrowed to the
+// transport key of the session that ended (#692). Sweeping on every Voice
+// Session end guarantees every screen in that campaign reflects post-session
+// state (transcripts, highlights, journals, default resolution).
 //
 // Returns the unsubscribe function; mount it once from a long-lived component
-// (the topbar CampaignSwitcher owns the promise, so it mounts the watcher).
+// (the topbar CampaignSwitcher mounts it).
 export function watchVoiceSessionEnd(queryClient: QueryClient): () => void {
   // Last observed `active` per cached getSession entry. Seeded on first sight so
   // mounting onto an already-idle (or already-live) cache never fires a sweep.
@@ -124,6 +135,8 @@ export function watchVoiceSessionEnd(queryClient: QueryClient): () => void {
     lastActive.set(event.query.queryHash, active);
     // true→false only: the sweep's own getSession invalidation re-reports
     // false→false, so this cannot loop.
-    if (prev === true && !active) void invalidateActiveCampaignScopedQueries(queryClient);
+    if (prev === true && !active) {
+      void invalidateActiveCampaignScopedQueries(queryClient, keyTransport(event.query.queryKey));
+    }
   });
 }

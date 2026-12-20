@@ -99,3 +99,7 @@ Because the Active Campaign is ambient, a switch silently retargets every write 
 
 - The campaign id in the URL and on requests (#692). This amendment makes it cheaper — the seam means screens will not change — but the Active Campaign stays ambient server state.
 - Which keys the Session screen keeps sticky, and when the wiki's `node` flips from one-shot to sticky: each is the owning screen's decision, made when it adopts the seam.
+
+## Amendment: `/c/:campaignId` routes and retired deferred-switch compensations (2026-12-20, #692)
+
+*Amended by ADR-0075:* the campaign id is now on the path (`/c/$campaignId/$screen[/$view]`) and on requests via `CampaignScope`'s wrapping transport. The shell subtree is keyed by `campaignId` so switching campaigns is a navigation that remounts everything below the scope. The deferred-switch notice, `pendingSwitch` state, and `SwitchResult.deferred` branch in `useCampaignSwitch` / `CampaignSwitcher` are retired; `watchVoiceSessionEnd` remains, narrowed to the transport key of the session that ended.

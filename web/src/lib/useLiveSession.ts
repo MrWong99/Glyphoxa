@@ -22,10 +22,8 @@ import { useCan } from "@/app/capabilities";
 //     cap) and this hook all read and write one entry, so the sidebar can never
 //     disagree with the screen;
 //   - watchVoiceSessionEnd (lib/campaignCache) watches that entry for the
-//     active true→false edge to re-run the Active-Campaign sweep. Before this
-//     hook the entry was only polled while the Session screen was open, so a
-//     campaign switch deferred by a live session never "came due" on any other
-//     screen. Polling here makes the promise hold everywhere.
+//     active true→false edge to refresh the ended session's campaign scope
+//     (transcripts, highlights, journals, and post-session state).
 //
 // Cadence: brisk while live (an ended session should drop its marker within
 // seconds), slow while idle (a session started from Discord's /session start or

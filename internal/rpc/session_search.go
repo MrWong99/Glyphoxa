@@ -18,9 +18,10 @@ import (
 // SearchTranscripts (semantic Chunk ANN degrading to keyword Lines) and
 // SearchHighlights (keyword over promoted Highlights). Node search stays the
 // existing CampaignService.SearchNodes — the palette's third source needed no
-// new RPC. Both resolve the Campaign server-side with the SAME searchCampaign
-// policy SearchTranscriptLines pinned (live Voice Session first, else the
-// profile-first durable selection) — never a client-supplied id.
+// new RPC. Both resolve the Campaign through searchCampaign using the request's
+// Campaign Scope (#692, validated against Tenant, guest pin, and archive state),
+// falling back to the ambient Active Campaign walk (live Voice Session first,
+// else the profile-first durable selection) only when campaign_id is empty.
 //
 // Access: the web tier has a single principal today — the operator
 // (ADR-0039/0055); Linked Players never reach these RPCs until the ADR-0056

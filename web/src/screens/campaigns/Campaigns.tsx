@@ -9,7 +9,7 @@ import { CampaignRowActions } from "@/components/CampaignRowActions";
 import { ImportCampaignButton } from "@/components/ImportCampaignButton";
 import { NewCampaignDialog } from "@/components/NewCampaignDialog";
 import { useCampaignLifecycle, type CampaignLifecycle } from "@/components/useCampaignLifecycle";
-import { useCampaignSwitch, usePendingCampaignSwitch } from "@/components/useCampaignSwitch";
+import { useCampaignSwitch } from "@/components/useCampaignSwitch";
 import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -92,14 +92,10 @@ export function Campaigns() {
   };
 
   const campaignSwitch = useCampaignSwitch();
-  // A switch a live Voice Session is holding back ("Next:" in the topbar).
-  const waiting = usePendingCampaignSwitch();
 
   const open = (campaign: { id: string; name: string }) => {
-    // Open on the Active Campaign is just its Overview — unless another
-    // campaign is waiting to take over when the session ends: then it is also
-    // the way to take that back, so it writes the selection.
-    if (campaign.id === activeId && !waiting) {
+    // Open on the current campaign is just its Overview.
+    if (campaign.id === activeId) {
       nav.goCampaignView("overview");
       return;
     }
@@ -421,8 +417,7 @@ function CampaignCard({
               // which campaign, or a screen reader hears a column of "Open".
               aria-label={t("shell.campaignOpenNamed", { name: campaign.name })}
               // Not `disabled` while a switch is being written: a button that
-              // turns disabled under the keyboard drops focus to <body>, and a
-              // switch deferred by a live session leaves the GM on this page.
+              // turns disabled under the keyboard drops focus to <body>.
               aria-disabled={switching || undefined}
               onClick={() => {
                 if (!switching) onOpen();

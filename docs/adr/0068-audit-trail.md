@@ -94,3 +94,5 @@ trail and its retention under Art. 6(1)(f) GDPR.
   the Voice Session row and transcript already record them.
 
 *Amended by ADR-0069 (2026-12-02, #685; decided here, lands with slice S2): "every authenticated refusal" is recorded only up to a per-actor budget (1 per minute, burst 10); rate-limit refusals are never recorded. A per-actor (and per-guest-set) daily mutation bucket of 5000 bounds the rows one actor can add per day.*
+
+*Amended by ADR-0075 (2026-12-20, #692): for `web`/`http` rows, `campaign_id` records the resolved Campaign Scope. A request that named an explicit Campaign Scope and failed to resolve it records `NULL` (never falling back to the actor's durable Active Campaign via `COALESCE`), while keeping the attempted id in `targets`.*

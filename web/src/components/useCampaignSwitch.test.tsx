@@ -63,7 +63,7 @@ function backend(opts: { liveOn?: string; switchError?: string } = {}) {
 
 // A stand-in screen: a campaign-scoped read (what the sweep must refetch), an
 // editor that can be made dirty, and a button that switches to Beta Tale.
-function Probe({ onSwitched }: { onSwitched?: (r: { deferred: boolean }) => void }) {
+function Probe({ onSwitched }: { onSwitched?: (r: { campaign: { id: string; name: string } }) => void }) {
   const roster = useQuery(CampaignService.method.getCampaignRoster, {});
   const edits = useDirtyGuard();
   const campaignSwitch = useCampaignSwitch();
@@ -87,7 +87,10 @@ function Probe({ onSwitched }: { onSwitched?: (r: { deferred: boolean }) => void
 
 // The tab is on campaign a's World wiki; `moves` records where the switch
 // takes it (#692: a switch is a navigation to the other campaign's URL).
-function mount(opts: Parameters<typeof backend>[0] = {}, onSwitched?: (r: { deferred: boolean }) => void) {
+function mount(
+  opts: Parameters<typeof backend>[0] = {},
+  onSwitched?: (r: { campaign: { id: string; name: string } }) => void,
+) {
   const h = backend(opts);
   const moves: ScreenLocation[] = [];
   render(
@@ -119,7 +122,7 @@ describe("useCampaignSwitch", () => {
     // …and the GM is told where they are now.
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Now working in Beta Tale");
     expect(vi.mocked(toast.info)).not.toHaveBeenCalled();
-    expect(onSwitched).toHaveBeenCalledWith({ campaign: { id: "b", name: "Beta Tale" }, deferred: false });
+    expect(onSwitched).toHaveBeenCalledWith({ campaign: { id: "b", name: "Beta Tale" } });
   });
 
   it("opens the new campaign's URL after the write, on the same screen and view, without the old selection (#692)", async () => {
@@ -174,7 +177,7 @@ describe("useCampaignSwitch", () => {
     await waitFor(() => expect(moves.map((m) => m.campaignId)).toEqual(["b"]));
     expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Now working in Beta Tale");
     expect(vi.mocked(toast.info)).not.toHaveBeenCalled();
-    expect(onSwitched).toHaveBeenCalledWith({ campaign: { id: "b", name: "Beta Tale" }, deferred: false });
+    expect(onSwitched).toHaveBeenCalledWith({ campaign: { id: "b", name: "Beta Tale" } });
   });
 
   it("reports a refused switch and leaves the caches alone", async () => {

@@ -52,7 +52,6 @@ export const en = {
 
   // ── Campaign switch feedback ─────────────────────────────────────────────
   "shell.nowWorkingIn": "Now working in {name}",
-  "shell.switchDeferred": "A voice session is live — {name} becomes the active campaign when it ends.",
 
   // ── Campaigns list ───────────────────────────────────────────────────────
   "shell.campaignsLede": "Every campaign at your table. Open one to work in it.",
@@ -105,7 +104,6 @@ export const de: Record<keyof typeof en, string> = {
   "shell.campaignSettingsSaved": "Kampagnen-Einstellungen gespeichert",
 
   "shell.nowWorkingIn": "Du arbeitest jetzt in {name}",
-  "shell.switchDeferred": "Gerade läuft eine Session — {name} wird zur aktiven Kampagne, sobald sie endet.",
 
   "shell.campaignsLede": "Alle Kampagnen an deinem Tisch. Öffne eine, um darin zu arbeiten.",
   "shell.campaignsList": "Deine Kampagnen",

@@ -1,4 +1,4 @@
-import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { createClient } from "@connectrpc/connect";
 import { useMutation } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
@@ -14,29 +14,26 @@ import { errorMessage } from "@/lib/connectError";
 import { hasUnsavedEdits } from "@/lib/navigationGuard";
 import { flushPendingWrites, hasPendingWrites } from "@/lib/pendingWrites";
 
-// useCampaignSwitch is the ONE way the web console changes the Active Campaign
-// by hand (ADR-0063 amendment). The Active Campaign is ambient server state
-// (ADR-0039): no request carries the campaign id, so a switch silently
-// retargets every write on screen, and the Campaign screen remounts on the new
-// id — dropping whatever was typed and not saved. Before this hook a switch was
-// a bare SetActiveCampaign from the topbar that did exactly that, without a
-// word. It now:
+// useCampaignSwitch is the ONE way the web console changes the GM's Active
+// Campaign default by hand (ADR-0063, ADR-0075). Under /c/:campaignId (#692)
+// every scoped web request carries the campaign from the URL, so a switch is a
+// navigation to the target campaign's URL — a live Voice Session running in
+// another campaign no longer defers it on the web. Writing SetActiveCampaign
+// updates the default that Discord commands and the web landing follow. It:
 //
 //   1. asks first while any editor reports unsaved edits (the same register the
 //      route guard reads — lib/navigationGuard);
 //   2. sends any write a screen is holding back (lib/pendingWrites: a
-//      dismissal in its Undo window) while the old campaign is still active,
-//      then writes the durable selection and runs the Active-Campaign cache
-//      sweep;
-//   3. says what happened: "Now working in {name}", or — because resolution is
-//      live-first (#222) and a running Voice Session's campaign still wins —
-//      that the switch takes effect when the session ends.
+//      dismissal in its Undo window) before writing the selection and running
+//      the cache sweep for unscoped observers;
+//   3. says what happened ("Now working in {name}", or the caller's own
+//      `announce` text) and navigates to the campaign's URL.
 //
-// Every flow that ends in "this campaign is now the active one" goes through
-// here: a pick in the topbar, Open on the Campaigns page, a created campaign, an
-// imported one, "Switch back". Create and import bring their own wording
-// (`announce`) and their own failure handling (`onError`), but not their own
-// SetActiveCampaign.
+// Every flow that ends in "open and make this campaign the default" goes
+// through here: a pick in the topbar, Open on the Campaigns page, a created
+// campaign, an imported one, "Switch back". Create and import bring their own
+// wording (`announce`) and their own failure handling (`onError`), but not
+// their own SetActiveCampaign.
 //
 // The dialog is returned for the caller to render once, like useDirtyGuard's.
 
@@ -44,12 +41,6 @@ type Target = { id: string; name: string };
 
 export type SwitchResult = {
   campaign: Target;
-  /**
-   * A live Voice Session holds the Active Campaign: the switch is stored, not
-   * yet in effect. Always false since the campaign is in the URL (#692): the
-   * tab moves to the campaign at once, whatever the session's campaign is.
-   */
-  deferred: boolean;
 };
 
 export type SwitchOptions = {
@@ -61,13 +52,12 @@ export type SwitchOptions = {
    */
   screen?: ScreenName;
   /**
-   * Runs after the selection is written — whether it applies now or is
-   * deferred by a live Voice Session (`deferred`). Close a menu, navigate.
+   * Runs after the selection is written. Close a menu, update local flow state.
    */
   onSwitched?: (result: SwitchResult) => void;
   /**
-   * Says what happened INSTEAD of the default toast ("Now working in {name}",
-   * or the deferred notice). For a flow with a better sentence: "Created …".
+   * Says what happened INSTEAD of the default toast ("Now working in {name}").
+   * For a flow with a better sentence: "Created …".
    */
   announce?: (result: SwitchResult) => void;
   /**
@@ -142,52 +132,10 @@ export function expectsLocalActiveCampaignChange(): boolean {
   return Date.now() < localChangeUntil;
 }
 
-// ── The switch a live Voice Session is holding back ────────────────────────
-// A switch made while a session is live is stored and takes effect when the
-// session ends. Until then nothing on screen showed which campaign is waiting:
-// the toast is gone after a few seconds and the topbar still (correctly) names
-// the session's campaign. The pending target is kept here so the topbar can say
-// "Next: {name}" for as long as it is true. Module-level for the same reason as
-// the flag above: any caller of the hook may have issued the switch.
-//
-// It is this tab's knowledge only — GetActiveCampaign returns the RESOLVED
-// campaign, not the stored selection — so a reload forgets it.
-
-let pendingSwitch: Target | null = null;
-const pendingListeners = new Set<() => void>();
-
-function setPendingSwitch(next: Target | null): void {
-  if (pendingSwitch?.id === next?.id && pendingSwitch?.name === next?.name) return;
-  pendingSwitch = next;
-  for (const listener of pendingListeners) listener();
-}
-
-function subscribePendingSwitch(listener: () => void): () => void {
-  pendingListeners.add(listener);
-  return () => {
-    pendingListeners.delete(listener);
-  };
-}
-
-/** The campaign that becomes active when the live Voice Session ends, if a switch is waiting. */
-export function usePendingCampaignSwitch(): Target | null {
-  return useSyncExternalStore(
-    subscribePendingSwitch,
-    () => pendingSwitch,
-    () => null,
-  );
-}
-
-/** Forgets the waiting switch: the session ended, or the campaign became active. */
-export function clearPendingCampaignSwitch(): void {
-  setPendingSwitch(null);
-}
-
 /** Forgets everything this module remembers. Nothing in the app calls this today; tests do. */
 export function resetLocalCampaignSwitch(): void {
   localSwitchTarget = null;
   localChangeUntil = 0;
-  setPendingSwitch(null);
 }
 
 export function useCampaignSwitch(defaults: SwitchOptions = {}): {
@@ -247,9 +195,6 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
       // response is handled, and an observer must already see this change as
       // ours.
       const before = localSwitchTarget;
-      // A switch to another campaign while one was waiting as "Next:" — the
-      // session's own campaign, in practice — takes the waiting one back.
-      const waiting = pendingSwitch;
       markLocalCampaignSwitch(campaign.id);
       // A write a screen is holding back (a dismissal in its Undo window)
       // carries no campaign id: it is sent while the OLD campaign is still
@@ -264,14 +209,9 @@ export function useCampaignSwitch(defaults: SwitchOptions = {}): {
             // The tab opens the campaign by its URL (#692), so a live Voice
             // Session elsewhere defers nothing on the web: the write only
             // moves the default Discord and the web landing follow.
-            const deferred = false;
-            setPendingSwitch(null);
-            const result: SwitchResult = { campaign, deferred };
+            const result: SwitchResult = { campaign };
             const announce = opts?.announce ?? defaultAnnounce;
             if (announce) announce(result);
-            else if (deferred) toast.info(t("shell.switchDeferred", { name: campaign.name }));
-            else if (waiting && waiting.id !== campaign.id)
-              toast.success(t("campaigns.nextCancelled", { name: campaign.name }));
             else toast.success(t("shell.nowWorkingIn", { name: campaign.name }));
             (opts?.onSwitched ?? defaultOnSwitched)?.(result);
             // Every caller asked about unsaved edits already (switchTo,

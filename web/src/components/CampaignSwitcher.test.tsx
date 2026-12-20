@@ -88,8 +88,8 @@ describe("CampaignSwitcher: the quick switch", () => {
     expect(beta).toHaveAttribute("aria-current", "true");
     expect(alpha).not.toHaveAttribute("aria-current");
     expect(alpha).toHaveTextContent("D&D 5e");
-    // No live Voice Session → no takes-effect notice.
-    expect(screen.queryByText(/takes effect after it ends/i)).not.toBeInTheDocument();
+    // No live Voice Session → no live marker.
+    expect(trigger()).not.toHaveAttribute("data-live");
   });
 
   it("does not fetch the campaign list until the panel opens, and never asks for archived ones", async () => {
@@ -359,7 +359,7 @@ describe("CampaignSwitcher: New campaign", () => {
 });
 
 describe("CampaignSwitcher: while a Voice Session is live", () => {
-  it("marks the trigger live and says in the panel that a switch waits for the session", async () => {
+  it("marks the trigger live without showing a deferred-switch notice", async () => {
     renderSwitcher({ campaigns: TWO, activeId: "a", liveOn: "a" });
     await screen.findByText("Alpha Quest");
     expect(
@@ -368,7 +368,8 @@ describe("CampaignSwitcher: while a Voice Session is live", () => {
     expect(trigger()).toHaveAttribute("data-live", "true");
 
     openPanel();
-    expect(await screen.findByRole("note")).toHaveTextContent(/takes effect after it ends/i);
+    await row(/Beta Tale/);
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("moves the tab to the picked campaign at once, live session or not: nothing waits as “Next:” (#692)", async () => {
@@ -403,32 +404,13 @@ describe("CampaignSwitcher: while a Voice Session is live", () => {
     expect(await row(/Beta Tale/)).not.toHaveAccessibleName(/Live/);
   });
 
-  it("closes on the Active Campaign's row when nothing is waiting: no RPC", async () => {
+  it("closes on the Active Campaign's row: no RPC", async () => {
     const { callsOf } = renderSwitcher({ campaigns: TWO, activeId: "a" });
     await screen.findByRole("button", { name: "Switch campaign — active: Alpha Quest" });
     openPanel();
     fireEvent.click(await row(/Alpha Quest/));
     await waitFor(() => expect(screen.queryByRole("group", { name: "Campaigns" })).not.toBeInTheDocument());
     expect(callsOf("setActiveCampaign")).toEqual([]);
-  });
-
-  it("says when it could not check for a live session", async () => {
-    const h = campaignBackend({ campaigns: TWO, activeId: "a", failSession: true });
-    const queryClient = makeQueryClient();
-    // No backoff: the failing check settles into its error at once.
-    queryClient.setDefaultOptions({ queries: { retryDelay: 0 } });
-    render(
-      <Providers transport={h.transport} queryClient={queryClient}>
-        <MemoryScreenNav initial={{ screen: "campaign", view: "cast" }}>
-          <CampaignSwitcher />
-        </MemoryScreenNav>
-      </Providers>,
-    );
-    await screen.findByRole("button", { name: "Switch campaign — active: Alpha Quest" });
-    openPanel();
-    expect(await screen.findByRole("note")).toHaveTextContent(
-      "Couldn't check for a live voice session — a switch may take effect only after it ends.",
-    );
   });
 });
 

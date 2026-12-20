@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Check, ChevronDown, LayoutGrid, Plus, Swords } from "lucide-react";
 
-import { CampaignService, SessionService } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCurrentUser } from "@/app/currentUser";
 import { useScreenNav } from "@/app/screenNav";
 import { invalidateActiveCampaignScopedQueries, watchVoiceSessionEnd } from "@/lib/campaignCache";
@@ -12,15 +12,12 @@ import { useI18n } from "@/i18n";
 import { errorMessage, isNotFound } from "@/lib/connectError";
 import { useLiveSession } from "@/lib/useLiveSession";
 import { usePopoverDismiss } from "@/components/ui/usePopoverDismiss";
-import { Badge } from "@/components/ui/Badge";
 import { SharedWithMe } from "./GuestWorkspaceSwitcher";
 import { NewCampaignDialog } from "./NewCampaignDialog";
 import {
-  clearPendingCampaignSwitch,
   expectsLocalActiveCampaignChange,
   isLocalCampaignSwitch,
   useCampaignSwitch,
-  usePendingCampaignSwitch,
 } from "./useCampaignSwitch";
 
 import "./campaignSwitcher.css";
@@ -34,14 +31,13 @@ import "./campaignSwitcher.css";
 // here, as a dialog.
 //
 // Switching goes through useCampaignSwitch: it asks before unsaved edits would
-// be lost, writes the durable selection (SetActiveCampaign), runs the
-// Active-Campaign cache sweep so every campaign-scoped screen follows without a
-// reload, and toasts the result. resolveActiveCampaign stays live-first (#222):
-// while a Voice Session is live its campaign still wins, so a switch made
-// mid-session is stored and takes effect when the session ends — and the
-// trigger says so for as long as that is true: a live marker, and "Next:
-// {name}" for the campaign that is waiting. The watchVoiceSessionEnd watcher
-// re-runs the sweep at the moment that promise comes due.
+// be lost, writes the durable default selection (SetActiveCampaign), refreshes
+// unscoped observers, toasts the result, and navigates to the target campaign's
+// URL (/c/:campaignId). A live Voice Session elsewhere never defers a web
+// switch (#692); the live marker still shows on the trigger when this tab's
+// campaign is live and on the live campaign's row in the list. The
+// watchVoiceSessionEnd watcher refreshes the ended session's campaign scope on
+// the active true→false edge.
 //
 // Being on every screen, it is also where a change of the Active Campaign that
 // this tab did NOT make is noticed (the web-only slice of #692) — see the
@@ -103,17 +99,12 @@ export function CampaignSwitcher() {
   const activeId = activeCampaign?.id;
   const activeName = activeCampaign?.name;
 
-  // Live and "what comes next", on the trigger. useLiveSession observes the
-  // cache entry the shell already polls on every screen, so this costs no
-  // request of its own.
+  // Live status on the trigger and list. useLiveSession observes the cache
+  // entry the shell already polls on every screen, so this costs no request of
+  // its own.
   // `live`: in the campaign the trigger names (this tab's, #692). The Tenant's
   // live campaign gets its own dot in the list, wherever this tab is.
   const { live, liveCampaignId } = useLiveSession();
-  const pending = usePendingCampaignSwitch();
-  // Whether that answer could be had at all: the same cache entry, observed
-  // without fetching (useLiveSession polls it). A failed check means "live"
-  // above may be stale, and a switch may be deferred without the panel saying.
-  const sessionCheckFailed = useQuery(SessionService.method.getSession, {}, { enabled: false }).isError;
 
   // The campaign list renders only inside the open panel, so it isn't fetched
   // from every screen on boot/focus — the query wakes when the panel opens (a
@@ -139,9 +130,9 @@ export function CampaignSwitcher() {
   };
 
   // A row click goes through the guarded switch (useCampaignSwitch): it asks
-  // before a switch would discard unsaved edits, runs the sweep, and toasts
-  // what happened — the new campaign's name, or that a live Voice Session
-  // defers it. The panel closes once the selection is written.
+  // before a switch would discard unsaved edits, writes the default selection,
+  // toasts the new campaign's name, and navigates to its URL. The panel closes
+  // once the selection is written.
   const campaignSwitch = useCampaignSwitch({ onSwitched: close });
   const switching = campaignSwitch.pending;
   const { switchTo } = campaignSwitch;
@@ -160,24 +151,16 @@ export function CampaignSwitcher() {
   const sessionEndedAt = useRef(0);
   useEffect(() => {
     if (wasLive.current && !live) {
-      // The session is over: whatever was waiting has either become active or
-      // been overtaken; either way "Next:" is no longer true.
       sessionEndedAt.current = Date.now();
-      clearPendingCampaignSwitch();
     }
     if (!wasLive.current && live) {
       // A session went live — possibly started from Discord, possibly in
-      // another campaign, which is then the Active Campaign (live-first).
-      // Ask, instead of showing the old one until the next window focus.
+      // another campaign, which is then the Active Campaign (live-first) for
+      // unscoped entry screens. Ask instead of showing the old one until focus.
       void refetchActive();
     }
     wasLive.current = live;
   }, [live, refetchActive]);
-
-  // The waiting campaign became the active one: nothing is waiting any more.
-  useEffect(() => {
-    if (pending && pending.id === activeId) clearPendingCampaignSwitch();
-  }, [pending, activeId]);
 
   // ── Changed elsewhere (#692, web-only slice) ─────────────────────────────
   // The Active Campaign is ambient server state: another tab, another device
@@ -256,19 +239,16 @@ export function CampaignSwitcher() {
         ? null
         : t("components.selectCampaign");
 
-  // The accessible name carries what the trigger shows: the Active Campaign
-  // the switcher exists to surface (#266), that a session is live in it, and
-  // which campaign is waiting — while the loading/first-run states keep a
-  // stable, meaningful name.
+  // The accessible name carries what the trigger shows: the campaign this
+  // switcher names (#266) and whether a session is live in it — while the
+  // loading/first-run states keep a stable, meaningful name.
   const triggerName = firstRun
     ? t("components.createFirstCampaign")
     : !activeCampaign
       ? t("components.switchCampaign")
-      : live && pending
-        ? t("campaigns.switcherLiveNext", { name: activeCampaign.name, next: pending.name })
-        : live
-          ? t("campaigns.switcherLive", { name: activeCampaign.name })
-          : t("components.switchCampaignActive", { name: activeCampaign.name });
+      : live
+        ? t("campaigns.switcherLive", { name: activeCampaign.name })
+        : t("components.switchCampaignActive", { name: activeCampaign.name });
 
   return (
     <div className="gx-campaign-switcher" ref={wrapRef}>
@@ -287,24 +267,13 @@ export function CampaignSwitcher() {
       >
         <span className="gx-campaign-switcher__sigil" aria-hidden>
           <Swords size={15} />
-          {/* The live marker: a Voice Session is running in this campaign, so
-              a switch made now waits for it to end. */}
+          {/* The live marker: a Voice Session is running in this campaign. */}
           {live && activeCampaign && <span className="gx-campaign-switcher__live" />}
         </span>
         <span className="gx-campaign-switcher__label">
-          {pending && activeCampaign ? (
-            // title: like the name below, it ellipsizes in a fixed-width trigger.
-            <span
-              className="gx-campaign-switcher__next"
-              title={t("campaigns.next", { name: pending.name })}
-            >
-              {t("campaigns.next", { name: pending.name })}
-            </span>
-          ) : (
-            <span className="gx-overline gx-campaign-switcher__overline">
-              {t("components.campaignOverline")}
-            </span>
-          )}
+          <span className="gx-overline gx-campaign-switcher__overline">
+            {t("components.campaignOverline")}
+          </span>
           {triggerLabel === null ? (
             <span className="gx-skeleton" data-testid="campaign-switcher-loading" />
           ) : (
@@ -324,13 +293,10 @@ export function CampaignSwitcher() {
               non-filterable list with no roving-tabindex keyboard model, so the
               announced role matches the actual behaviour. The Active Campaign's
               row carries aria-current; clicking it just closes the panel — no
-              RPC, no sweep, nothing to re-select — unless a switch is waiting
-              for the live session to end: then picking the session's own
-              campaign is how that switch is taken back. */}
+              RPC, no sweep, nothing to re-select. */}
           <ul className="gx-campaign-switcher__list" role="group" aria-label={t("components.campaignsGroupLabel")}>
             {campaigns.map((c) => {
               const isActive = c.id === activeId;
-              const isNext = pending?.id === c.id;
               return (
                 <li key={c.id} className="gx-campaign-switcher__row">
                   <button
@@ -342,7 +308,7 @@ export function CampaignSwitcher() {
                     // that was just pressed would drop focus to <body>.
                     aria-disabled={switching || undefined}
                     onClick={() => {
-                      if (isActive && !pending) close();
+                      if (isActive) close();
                       else if (!switching) switchTo({ id: c.id, name: c.name });
                     }}
                   >
@@ -355,11 +321,6 @@ export function CampaignSwitcher() {
                         <span className="gx-live-dot" aria-hidden />
                         <span className="gx-visually-hidden">{t("shell.live")}</span>
                       </span>
-                    )}
-                    {isNext && (
-                      <Badge variant="info" size="sm">
-                        {t("campaigns.nextBadge")}
-                      </Badge>
                     )}
                     {isActive && <Check size={14} aria-hidden />}
                   </button>
@@ -404,20 +365,6 @@ export function CampaignSwitcher() {
               <LayoutGrid size={15} aria-hidden /> {t("campaigns.allCampaigns")}
             </button>
           </div>
-
-          {/* The deferral notice: a switch made now is stored, and takes effect
-              when the session ends. */}
-          {live ? (
-            <p className="gx-campaign-switcher__notice" role="note">
-              {t("components.sessionLiveNotice")}
-            </p>
-          ) : (
-            sessionCheckFailed && (
-              <p className="gx-campaign-switcher__notice" role="note">
-                {t("components.sessionCheckFailedNotice")}
-              </p>
-            )
-          )}
         </div>
       )}
 

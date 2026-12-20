@@ -594,9 +594,10 @@ func (s *SessionServer) SetStandIn(
 	return connect.NewResponse(&managementv1.SetStandInResponse{StandinCharacterIds: ids}), nil
 }
 
-// SetAllMute mutes or unmutes every voiced Agent of the Active Campaign (the
-// Character NPCs; the Address-Only Butler is excluded) in the live Voice Session
-// (#211). It refuses when no session is active (CodeFailedPrecondition).
+// SetAllMute mutes or unmutes every voiced Agent of the resolved Campaign Scope
+// (the Character NPCs; the Address-Only Butler is excluded) in the live Voice
+// Session (#211, #692). It refuses when no session is active
+// (CodeFailedPrecondition) or when the live session belongs to another campaign.
 func (s *SessionServer) SetAllMute(
 	ctx context.Context,
 	req *connect.Request[managementv1.SetAllMuteRequest],
