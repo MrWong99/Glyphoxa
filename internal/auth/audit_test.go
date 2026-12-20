@@ -287,6 +287,15 @@ func TestAudit_InvalidCampaignScopeIsRecorded(t *testing.T) {
 	if len(got) != 1 || got[0].Action != managementv1connect.CampaignServiceDeleteMapProcedure || got[0].Outcome != "invalid_argument" {
 		t.Fatalf("events = %+v, want one DeleteMap invalid_argument", got)
 	}
+
+	// A read with a malformed Campaign Scope is refused too, and writes no row.
+	_, err = client.GetActiveCampaign(context.Background(), signedIn(&managementv1.GetActiveCampaignRequest{CampaignId: "not-a-uuid"}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("GetActiveCampaign code = %v, want InvalidArgument", connect.CodeOf(err))
+	}
+	if got := sink.all(); len(got) != 1 {
+		t.Fatalf("events after malformed read = %+v, want still 1 (reads must not be audited)", got)
+	}
 }
 
 // tableActionService stands in for the rpc tier's Table Actions (ADR-0070):

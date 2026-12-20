@@ -371,8 +371,9 @@ func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine,
 				textSink = d.textPoster
 			}
 			// Table Talk (#696) for Character NPCs and Stand-ins; never the Butler
-			// (ADR-0024: non-GM speech must not reach it through its context). The
-			// interface is assigned only inside the branch — never a nil
+			// (ADR-0024: Table Talk adds no new path for non-GM speech into the
+			// Butler's prompt; memory recall and transcript_search are unchanged).
+			// The interface is assigned only inside the branch — never a nil
 			// *orchestrator.TableTalk, which would read as "on".
 			var talk agent.TableTalkRecaller
 			if d.tableTalk != nil && spec.role != voiceevent.AgentRoleButler {

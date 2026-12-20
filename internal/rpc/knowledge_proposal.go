@@ -112,7 +112,11 @@ func (s *knowledgeProposals) ApproveKnowledgeProposal(
 		return nil, err
 	}
 
-	approve := func() error { return s.store.ApproveKnowledgeProposal(ctx, c.ID, id) }
+	ran := false
+	approve := func() error {
+		ran = true
+		return s.store.ApproveKnowledgeProposal(ctx, c.ID, id)
+	}
 	if s.quota != nil {
 		add, err := s.approvalAdds(ctx, c.ID, id)
 		if err != nil {
@@ -133,6 +137,16 @@ func (s *knowledgeProposals) ApproveKnowledgeProposal(
 		}
 		if ce := limitReachedErr(err); ce != nil {
 			return nil, ce
+		}
+		if !ran {
+			if errors.Is(err, context.Canceled) {
+				return nil, connect.NewError(connect.CodeCanceled, err)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, connect.NewError(connect.CodeDeadlineExceeded, err)
+			}
+			s.active.logger().Warn("ApproveKnowledgeProposal: quota read failed", "proposal_id", id, "err", err)
+			return nil, connect.NewError(connect.CodeUnavailable, errors.New("plan limit check temporarily unavailable, retry"))
 		}
 		s.active.logger().Error("ApproveKnowledgeProposal: store approve failed", "proposal_id", id, "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))

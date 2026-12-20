@@ -1,8 +1,10 @@
 package bundle
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -139,6 +141,29 @@ func TestValidateCaps_EveryCappedField(t *testing.T) {
 	b.Campaign.History.Sessions[0].Journal[0].CharacterDiscordUserID = long(64)
 	if err := ValidateCaps(b); err != nil {
 		t.Fatalf("at the RPC caps: %v", err)
+	}
+	// A nested grant config near the RPC cap survives Encode indentation ->
+	// Decode -> ValidateCaps because indentation is compacted before counting.
+	b = capsBundle()
+	items := make([]string, 0, 500)
+	for i := range 500 {
+		items = append(items, fmt.Sprintf(`"item-%03d"`, i))
+	}
+	b.Campaign.Agents[0].Grants[0].Config = json.RawMessage(`{"a":[` + strings.Join(items, ",") + `]}`)
+	var wire bytes.Buffer
+	if err := Encode(&wire, b); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := Decode(&wire)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if len(string(decoded.Campaign.Agents[0].Grants[0].Config)) <= 8192 {
+		t.Fatalf("expected indented decoded config to exceed 8192 bytes to exercise compaction (got %d)",
+			len(string(decoded.Campaign.Agents[0].Grants[0].Config)))
+	}
+	if err := ValidateCaps(decoded); err != nil {
+		t.Fatalf("round-tripped nested grant config failed ValidateCaps: %v", err)
 	}
 }
 

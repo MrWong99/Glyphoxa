@@ -320,6 +320,34 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: GLYPHOXA_TRIAL_GRANTS_PER_DAY, value: "1000000"}
 
+  - it: keeps a blank Signup Throttle bound empty instead of disabling it with "0"
+    set:
+      web:
+        signupThrottle:
+          maxTenants: ""
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GLYPHOXA_MAX_TENANTS, value: ""}
+
+  - it: fails template render on a typo Signup Throttle bound
+    set:
+      web:
+        signupThrottle:
+          maxTenants: "15O"
+    asserts:
+      - failedTemplate:
+          errorMessage: 'web.signupThrottle.maxTenants must be a non-negative integer, got "15O"'
+
+  - it: fails template render on a fractional Signup Throttle bound
+    set:
+      web:
+        signupThrottle:
+          perDay: 2.5
+    asserts:
+      - failedTemplate:
+          errorMessage: 'web.signupThrottle.perDay must be a non-negative integer, got "2.5"'
+
   - it: emits JSON logs in the cluster
     asserts:
       - contains:

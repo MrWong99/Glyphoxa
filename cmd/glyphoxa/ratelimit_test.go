@@ -168,3 +168,64 @@ func TestManagementMounts_RateLimitOffIsUnguarded(t *testing.T) {
 		}
 	}
 }
+
+// TestManagementMounts_AuthRateDiffersFromIP uses a scale where IP burst (60)
+// and Auth burst (1) differ, pinning that both OAuth mounts draw from cfg.Auth
+// while Connect mounts draw from cfg.IP.
+func TestManagementMounts_AuthRateDiffersFromIP(t *testing.T) {
+	t.Setenv("GLYPHOXA_RATE_LIMIT", "on")
+	t.Setenv("GLYPHOXA_DEV_MODE", "")
+	t.Setenv("GLYPHOXA_RATE_LIMIT_SCALE", "0.1")
+	store, log := storage.New(nil), slog.New(slog.DiscardHandler)
+	sessions := session.NewIntentControl(store, log, session.IntentControlConfig{})
+	mounts := managementMounts(t.Context(), store, nil, nil, nil, log,
+		sessions, nil, nil, nil, nil, nil, nil, nil, nil, "", auth.AdmissionAllowlist, auth.PlatformAdmins{}, "", auth.SignupPolicy{}, nil,
+		newOffSessionMetering(auth.AdmissionAllowlist, store, log), llmbuild.DeploymentDefault{})
+
+	send := func(mPath string, h http.Handler, peer string) int {
+		method, path, ok := strings.Cut(mPath, " ")
+		if !ok {
+			method, path = http.MethodPost, mPath
+		}
+		if strings.HasSuffix(path, "/") {
+			path += "Anything"
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.RemoteAddr = peer
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	var checkedAuth, checkedConnect int
+	for _, m := range mounts {
+		switch m.Path {
+		case "/auth/discord/login", "/auth/discord/callback":
+			checkedAuth++
+			peer := "203.0.113.50:4000"
+			if m.Path == "/auth/discord/callback" {
+				peer = "203.0.113.51:4000"
+			}
+			if code := send(m.Path, m.Handler, peer); code == http.StatusTooManyRequests {
+				t.Errorf("%s: first request refused", m.Path)
+			}
+			if code := send(m.Path, m.Handler, peer); code != http.StatusTooManyRequests {
+				t.Errorf("%s: second request = %d, want 429 (auth burst 1)", m.Path, code)
+			}
+		default:
+			if checkedConnect == 0 && strings.Contains(m.Path, "Service/") {
+				checkedConnect++
+				peer := "203.0.113.52:4000"
+				if code := send(m.Path, m.Handler, peer); code == http.StatusTooManyRequests {
+					t.Errorf("%s: first request refused", m.Path)
+				}
+				if code := send(m.Path, m.Handler, peer); code == http.StatusTooManyRequests {
+					t.Errorf("%s: second request refused at IP burst 60 (was it mounted at cfg.Auth?)", m.Path)
+				}
+			}
+		}
+	}
+	if checkedAuth != 2 || checkedConnect != 1 {
+		t.Fatalf("checkedAuth=%d checkedConnect=%d, want 2 and 1", checkedAuth, checkedConnect)
+	}
+}

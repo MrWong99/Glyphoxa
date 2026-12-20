@@ -212,19 +212,20 @@ func markValueComplete(raw json.RawMessage) bool {
 	return false
 }
 
-// replyMark classifies one executed round for [Loop.EndOnReplyComplete].
+// replyMark classifies one executed round for [Loop.EndOnReplyComplete] and
+// [Loop.LogUnmarkedFollowUps].
 type replyMark int
 
 const (
-	// markNone: the round is not a candidate (no marked Tools declared, no
-	// prose, a call to an unmarked Tool, or an error result).
+	// markNone: the round is not a candidate (no prose, a call to a non-proposal
+	// Tool, or an error result).
 	markNone replyMark = iota
 	// markAbsent: a candidate round whose calls carry no reply_complete key.
 	markAbsent
 	// markDeclined: a candidate round with the key present but never complete.
 	markDeclined
-	// markComplete: a candidate round with at least one call marked complete;
-	// the turn ends on it.
+	// markComplete: a candidate round where every call carries reply_complete
+	// and at least one is true; the turn ends on it.
 	markComplete
 )
 

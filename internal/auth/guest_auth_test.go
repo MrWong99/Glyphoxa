@@ -324,6 +324,10 @@ func TestOAuthCallback_ExistingGuest(t *testing.T) {
 		if store.resolveN != 0 {
 			t.Errorf("ResolveOperatorTenant ran %d times on a paused guest sign-in", store.resolveN)
 		}
+		if store.aupCalls != 1 || store.aupUserID != userID || store.aupAt.IsZero() {
+			t.Errorf("RecordAUPAcceptance = calls:%d user:%s at:%v, want 1 call for %s with non-zero time",
+				store.aupCalls, store.aupUserID, store.aupAt, userID)
+		}
 	})
 
 	t.Run("open mode: a guest who operates a Tenant signs in to it", func(t *testing.T) {

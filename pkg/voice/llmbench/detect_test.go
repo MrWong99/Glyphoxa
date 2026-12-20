@@ -204,6 +204,8 @@ func TestDetect_SpeakerLabels(t *testing.T) {
 		"\"Player Brak: Ich nehme Bier.\"":                  1,
 		"- NPC Greta: Im Keller.":                           1,
 		"(Player Brak: ja)":                                 1,
+		"[NPC Greta]: Im Keller.":                           1,
+		"– NPC Greta: Im Keller.":                           1,
 		"[lacht] Na klar.":                                  0,
 	} {
 		if got := Detect(text, DetectOptions{NPCName: "Flo"}).SpeakerLabels; got != want {
