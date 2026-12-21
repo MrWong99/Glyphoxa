@@ -259,6 +259,28 @@ cloudflared:
 # when the policy lives on another host (a company site, a static page).
 privacyPolicyUrl: ""
 
+# Go GC soft memory limit (GOMEMLIMIT, #608), shared by the web and voice pods.
+# Without GOMEMLIMIT, a container near its memory limit can OOM-kill before the
+# Go GC reacts (Go's runtime does not auto-read cgroup memory limits, and
+# Kubernetes Downward API resourceFieldRef cannot scale limits.memory by 0.9 or
+# emit Go's MiB suffix). The chart therefore computes GOMEMLIMIT from each
+# container's `resources.limits.memory` × `ratio` (default 0.9, ~90% headroom
+# for non-heap RSS such as CGo/libopus, Silero VAD buffers, and runtime stacks)
+# and renders it in Go's exact byte-count syntax (MiB / KiB / B).
+#
+# When a container declares no `resources.limits.memory` and no explicit
+# override below is set, GOMEMLIMIT is omitted.
+gomemlimit:
+  # Set false to omit GOMEMLIMIT from both web and voice pods.
+  enabled: true
+  # Fraction of resources.limits.memory to target, in (0, 1]. Default 0.9 (~90%).
+  ratio: 0.9
+  # Optional explicit Go GOMEMLIMIT overrides per workload (valid Go byte-count
+  # strings: B, KiB, MiB, GiB, TiB, plain integer bytes, or "off" — NOT
+  # Kubernetes Mi/Gi suffixes). Empty = derive from resources.limits.memory × ratio.
+  web: ""
+  voice: ""
+
 # Platform Spend Ceiling (GLYPHOXA_PLATFORM_SPEND_CEILING_USD, #685): the
 # deployment-wide bound, in estimated USD per UTC calendar month, on what every
 # Tenant together may spend on the operator's Platform Keys. It stops a run of

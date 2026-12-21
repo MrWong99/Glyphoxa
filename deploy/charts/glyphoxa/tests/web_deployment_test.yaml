@@ -590,6 +590,162 @@ tests:
                 resource: limits.cpu
                 divisor: "1"
 
+  - it: derives GOMEMLIMIT at ~90% of limits.memory in Go byte-count syntax by default (#608)
+    # Default web.resources.limits.memory is 512Mi -> floor(512 * 0.9) = 460MiB.
+    # Go's GOMEMLIMIT parser requires MiB/KiB/B (not Kubernetes Mi/Gi or bare
+    # Downward API integers).
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "460MiB"
+
+  - it: scales GOMEMLIMIT automatically when web.resources.limits.memory changes
+    set:
+      web:
+        resources:
+          limits:
+            memory: 1.5Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "1382MiB"
+
+  - it: parses decimal SI and scientific Kubernetes memory quantities accurately
+    set:
+      web:
+        resources:
+          limits:
+            memory: 1000M
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "858MiB"
+
+  - it: renders KiB and B suffixes for small memory limits
+    set:
+      web:
+        resources:
+          limits:
+            memory: 512Ki
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "460KiB"
+
+  - it: honours a custom gomemlimit.ratio
+    set:
+      gomemlimit:
+        ratio: 0.8
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "409MiB"
+
+  - it: honours an explicit gomemlimit.web override (and "off" / unquoted off)
+    set:
+      gomemlimit:
+        web: 768MiB
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "768MiB"
+
+  - it: maps unquoted YAML off (boolean false) on gomemlimit.web to "off"
+    set:
+      gomemlimit:
+        web: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "off"
+
+  - it: formats an unquoted integer byte override cleanly without scientific notation
+    set:
+      gomemlimit:
+        web: 536870912
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "536870912"
+
+  - it: omits GOMEMLIMIT when gomemlimit.enabled is false
+    set:
+      gomemlimit:
+        enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+          any: true
+
+  - it: omits GOMEMLIMIT cleanly when web.resources.limits.memory is unset
+    set:
+      web:
+        resources:
+          limits:
+            memory: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+          any: true
+
+  - it: tolerates a missing gomemlimit block (--reuse-values from pre-#608 releases)
+    set:
+      gomemlimit: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "460MiB"
+
+  - it: rejects a Kubernetes Mi/Gi suffix on gomemlimit.web at render time
+    # Go's runtime rejects "512Mi" with malformed GOMEMLIMIT at startup; catch it
+    # during helm template/upgrade instead of crashlooping the pod.
+    set:
+      gomemlimit:
+        web: 512Mi
+    asserts:
+      - failedTemplate:
+          errorPattern: "not a valid Go GOMEMLIMIT"
+
+  - it: rejects an out-of-range gomemlimit.ratio at render time
+    set:
+      gomemlimit:
+        ratio: 1.1
+    asserts:
+      - failedTemplate:
+          errorPattern: "gomemlimit.ratio must be in \\(0, 1\\]"
+
+  - it: rejects an invalid web.resources.limits.memory quantity at render time
+    set:
+      web:
+        resources:
+          limits:
+            memory: 512mb
+    asserts:
+      - failedTemplate:
+          errorPattern: "not a valid Kubernetes memory quantity"
+
   - it: hardens the web container's securityContext by default
     asserts:
       - equal:
