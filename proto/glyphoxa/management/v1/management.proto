@@ -615,6 +615,56 @@ service CampaignService {
   rpc CreateBridgePairingCode(CreateBridgePairingCodeRequest) returns (CreateBridgePairingCodeResponse);
   // RevokeBridgePairingCode cancels an unredeemed pairing code of the Campaign.
   rpc RevokeBridgePairingCode(RevokeBridgePairingCodeRequest) returns (RevokeBridgePairingCodeResponse);
+
+  // ── Tenant Theme Library & Preferences (ADR-0076, #874) ───────────────────
+  // Tenant-owned declarative UI Themes with optional blob-backed wallpaper
+  // assets (served via GET /api/v1/themes/{themeId}/assets/{surface}),
+  // portable Theme Package import/export, Campaign Theme binding, and per-user
+  // personal default Theme preference.
+
+  // ListThemes returns all custom Themes in the caller's active Tenant library,
+  // ordered by case-insensitive name. GM-only; read-only.
+  rpc ListThemes(ListThemesRequest) returns (ListThemesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  // GetTheme returns one custom Theme from the caller's active Tenant library
+  // including its validated manifest and stored wallpaper asset metadata.
+  // GM-only; read-only.
+  rpc GetTheme(GetThemeRequest) returns (GetThemeResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  // CreateTheme validates a Theme manifest (and optional wallpaper assets),
+  // enforces WCAG AA contrast, SVG sanitization, MIME sniffing, and the
+  // max_themes / max_blob_bytes Plan Limits, and persists the Theme. GM-only.
+  rpc CreateTheme(CreateThemeRequest) returns (CreateThemeResponse);
+  // UpdateTheme validates and updates an existing Tenant Theme, replacing or
+  // removing wallpaper assets and explicitly deleting superseded blobs via the
+  // blob seam. GM-only.
+  rpc UpdateTheme(UpdateThemeRequest) returns (UpdateThemeResponse);
+  // DeleteTheme removes a Tenant Theme, clears any Campaign or User default
+  // references to it, and explicitly deletes its wallpaper blobs via the blob
+  // seam. GM-only.
+  rpc DeleteTheme(DeleteThemeRequest) returns (DeleteThemeResponse);
+  // SetCampaignTheme binds a Tenant Theme to a Campaign (or clears it when
+  // theme_id is empty). GM-only; Campaign-scoped.
+  rpc SetCampaignTheme(SetCampaignThemeRequest) returns (SetCampaignThemeResponse);
+  // SetUserDefaultTheme saves or clears the caller's personal default Theme
+  // (users.default_theme_id). Built-in IDs ("arcane-dark", "arcane-light") or
+  // empty are allowed for any authenticated user including Campaign Guests; a
+  // custom Theme UUID is allowed ONLY when it belongs to the caller's own
+  // Tenant.
+  rpc SetUserDefaultTheme(SetUserDefaultThemeRequest) returns (SetUserDefaultThemeResponse);
+  // ImportThemePackage imports a portable Theme Package (.json color-only or
+  // .zip with wallpaper assets) into the caller's active Tenant library,
+  // enforcing full manifest/SVG/raster/contrast validation and Plan Limits.
+  // GM-only; rate-limited under ClassImport.
+  rpc ImportThemePackage(ImportThemePackageRequest) returns (ImportThemePackageResponse);
+  // ExportThemePackage exports a Tenant Theme as a portable Theme Package
+  // (standalone .json when color-only, .zip when wallpaper assets are attached).
+  // GM-only; read-only.
+  rpc ExportThemePackage(ExportThemePackageRequest) returns (ExportThemePackageResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
 
 // ToolGrant is one built-in Tool's availability and grant state for a single
@@ -1971,6 +2021,13 @@ message Campaign {
   // framing, and format of session Recaps for this campaign (e.g. humorous,
   // grim, riddle-based). Empty means the default Butler recap style.
   string recap_style = 12;
+  // theme_id is the UUID of the custom Tenant Theme bound to this campaign
+  // (ADR-0076), or empty when no Campaign Theme is bound.
+  string theme_id = 13;
+  // theme is the resolved Campaign Theme (summary, manifest, and wallpaper
+  // asset surfaces/etags) when theme_id is set, allowing GMs and Campaign
+  // Guests to apply the Campaign Theme automatically on campaign reads.
+  Theme theme = 14;
 }
 
 // GetActiveCampaignRequest is the (empty) request for GetActiveCampaign; the
@@ -2254,6 +2311,14 @@ message GetCurrentUserResponse {
   // guest_workspaces lists every Campaign the caller is a Campaign Guest of —
   // the workspace switcher's "shared with me" entries.
   repeated GuestWorkspace guest_workspaces = 7;
+  // default_theme_id is the user's personal default Theme (ADR-0076): empty
+  // (falls back to arcane-dark), a built-in ID ("arcane-dark" / "arcane-light"),
+  // or a custom Theme UUID owned by the user's own Tenant.
+  string default_theme_id = 8;
+  // default_theme is the resolved personal custom Theme when default_theme_id
+  // references a Tenant Theme owned by the user's own Tenant; unset for
+  // built-in IDs or empty.
+  Theme default_theme = 9;
 }
 
 // GuestRight is one capability a GM grants a Campaign Guest on one Campaign
@@ -2300,6 +2365,164 @@ message GuestWorkspace {
   // has_character is true when the caller plays a Character in this Campaign
   // (ADR-0066) — the "My character" destination exists only then.
   bool has_character = 5;
+  // theme_id is the Campaign's bound custom Theme UUID (ADR-0076), or empty
+  // when no Campaign Theme is bound.
+  string theme_id = 6;
+  // theme is the resolved Campaign Theme (populated on the active guest
+  // workspace in GetCurrentUser) so Campaign Guests load the Campaign Theme
+  // automatically at bootstrap.
+  Theme theme = 7;
+}
+
+// ── Theme Library & Packages (ADR-0076, #874) ───────────────────────────────
+
+// ThemeAsset describes one stored wallpaper asset attached to a Theme. The
+// asset bytes are served over GET /api/v1/themes/{themeId}/assets/{surface}
+// (accepting ?campaign= for Campaign Guest scoping).
+message ThemeAsset {
+  // surface is the authenticated wallpaper surface ("app", "session", or "planning").
+  string surface = 1;
+  // content_type is the verified MIME type (image/svg+xml, image/webp, image/png, image/jpeg).
+  string content_type = 2;
+  // byte_size is the stored payload size in bytes.
+  int64 byte_size = 3;
+  // sha256 is the lowercase hex SHA-256 digest of the stored asset bytes.
+  string sha256 = 4;
+  // etag is the strong HTTP validator matching the byte mount's ETag header.
+  string etag = 5;
+  // updated_at is when this asset was last written.
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+// Theme is a Tenant-owned declarative UI Theme (ADR-0076).
+message Theme {
+  // id is the Theme's UUID.
+  string id = 1;
+  // tenant_id is the owning Tenant's UUID.
+  string tenant_id = 2;
+  // name is the unique (case-insensitive per Tenant) Theme display name.
+  string name = 3;
+  // description is an optional short description.
+  string description = 4;
+  // mode is the normalized color mode ("dark" or "light").
+  string mode = 5;
+  // manifest_json is the canonical validated schema-v1 Theme manifest JSON.
+  string manifest_json = 6;
+  // assets lists the Theme's stored wallpaper assets (at most 3: app, session, planning).
+  repeated ThemeAsset assets = 7;
+  // created_at is when the Theme was created.
+  google.protobuf.Timestamp created_at = 8;
+  // updated_at is when the Theme was last modified.
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+// ThemeAssetUpload carries one wallpaper file uploaded with CreateTheme or UpdateTheme.
+message ThemeAssetUpload {
+  // surface is one of "app", "session", or "planning".
+  string surface = 1 [(limit) = {max_len: 32}];
+  // filename is the uploaded file's name (extension must match sniffed MIME type).
+  string filename = 2 [(limit) = {max_len: 128}];
+  // data is the raw file bytes (<= 512 KiB for .svg, <= 4 MiB for raster).
+  bytes data = 3 [(limit) = {max_len: 4194304}];
+}
+
+message ListThemesRequest {}
+
+message ListThemesResponse {
+  repeated Theme themes = 1;
+}
+
+message GetThemeRequest {
+  string id = 1 [(limit) = {max_len: 64}];
+}
+
+message GetThemeResponse {
+  Theme theme = 1;
+}
+
+message CreateThemeRequest {
+  // manifest_json is the strict schema-v1 Theme manifest JSON (<= 64 KiB).
+  string manifest_json = 1 [(limit) = {max_len: 65536}];
+  // assets carries the wallpaper files referenced by manifest.wallpapers (at most 3).
+  repeated ThemeAssetUpload assets = 2 [(limit) = {max_items: 3}];
+}
+
+message CreateThemeResponse {
+  Theme theme = 1;
+}
+
+message UpdateThemeRequest {
+  // id is the Theme UUID to update.
+  string id = 1 [(limit) = {max_len: 64}];
+  // manifest_json is the full replacement schema-v1 Theme manifest JSON (<= 64 KiB).
+  string manifest_json = 2 [(limit) = {max_len: 65536}];
+  // assets carries new or replacement wallpaper files (surfaces not uploaded
+  // that remain referenced in manifest.wallpapers keep their existing stored asset).
+  repeated ThemeAssetUpload assets = 3 [(limit) = {max_items: 3}];
+  // remove_surfaces optionally names surfaces to remove explicitly (any surface
+  // omitted from manifest.wallpapers is also removed).
+  repeated string remove_surfaces = 4 [(limit) = {
+    max_items: 3
+    max_len: 32
+  }];
+}
+
+message UpdateThemeResponse {
+  Theme theme = 1;
+}
+
+message DeleteThemeRequest {
+  string id = 1 [(limit) = {max_len: 64}];
+}
+
+message DeleteThemeResponse {}
+
+message SetCampaignThemeRequest {
+  // campaign_id scopes the request to the target Campaign of the caller's Workspace.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  // theme_id is the Tenant Theme UUID to bind, or empty to clear the Campaign Theme.
+  string theme_id = 2 [(limit) = {max_len: 64}];
+}
+
+message SetCampaignThemeResponse {
+  Campaign campaign = 1;
+}
+
+message SetUserDefaultThemeRequest {
+  // theme_id is empty (clear), "arcane-dark", "arcane-light", or a Theme UUID
+  // owned by the caller's own Tenant.
+  string theme_id = 1 [(limit) = {max_len: 64}];
+}
+
+message SetUserDefaultThemeResponse {
+  string default_theme_id = 1;
+  Theme default_theme = 2;
+}
+
+message ImportThemePackageRequest {
+  // filename hints the package format (".json" or ".zip").
+  string filename = 1 [(limit) = {max_len: 256}];
+  // data is the raw .json (<= 64 KiB) or .zip (<= 16 MiB) Theme Package bytes.
+  bytes data = 2 [(limit) = {max_len: 16777216}];
+  // name_override optionally replaces the manifest's name on import.
+  string name_override = 3 [(limit) = {max_len: 128}];
+}
+
+message ImportThemePackageResponse {
+  Theme theme = 1;
+}
+
+message ExportThemePackageRequest {
+  string id = 1 [(limit) = {max_len: 64}];
+}
+
+message ExportThemePackageResponse {
+  // filename is the suggested download filename (<slug>.json or <slug>.zip).
+  string filename = 1;
+  // content_type is "application/json" or "application/zip".
+  string content_type = 2;
+  // data is the exported Theme Package bytes.
+  bytes data = 3;
 }
 
 // InvitationKind says what a `/join/<token>` link grants (ADR-0065).

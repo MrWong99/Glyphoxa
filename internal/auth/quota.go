@@ -49,7 +49,9 @@ func quotaAdd(row ProcedureLimit, msg proto.Message, streaming bool) limits.Usag
 			}
 			add.TextBytes += n
 		case limits.MaxBlobBytes:
-			add.BlobBytes++
+			if row.Count == nil {
+				add.BlobBytes++
+			}
 		default:
 			if row.Count == nil {
 				add.Add(r, 1)

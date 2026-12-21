@@ -137,8 +137,18 @@ func (s *Store) eraseTenant(ctx context.Context, tenantID uuid.UUID, jobKind str
 			res.SessionsRevoked = tag.RowsAffected()
 		}
 
+		// Clear any users.default_theme_id pointing at a Theme belonging to
+		// this Tenant before cascading themes away (ADR-0076 §6: users.default_theme_id
+		// is TEXT to support built-in IDs without an FK).
+		if _, err := tx.db.Exec(ctx,
+			`UPDATE users SET default_theme_id = NULL, updated_at = now()
+			  WHERE default_theme_id IN (SELECT id::text FROM themes WHERE tenant_id = $1)`, tenantID); err != nil {
+			return fmt.Errorf("storage: clear users default_theme_id for tenant %s: %w", tenantID, err)
+		}
+
 		// Delete the Tenant; ON DELETE CASCADE (including migration 00078 on
-		// blob and highlight) removes all Tenant-owned rows atomically.
+		// blob and highlight, and migration 00080 on themes/theme_assets)
+		// removes all Tenant-owned rows atomically.
 		tag, err := tx.db.Exec(ctx, `DELETE FROM tenant WHERE id = $1`, tenantID)
 		if err != nil {
 			return fmt.Errorf("storage: delete tenant %s: %w", tenantID, err)

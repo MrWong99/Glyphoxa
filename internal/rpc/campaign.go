@@ -58,6 +58,7 @@ type CampaignServer struct {
 	*campaignAssist
 	*campaignAccess
 	*bridgeTokens
+	*tenantThemes
 }
 
 // CampaignStores groups the per-feature store slices CampaignServer composes
@@ -118,6 +119,9 @@ type CampaignStores struct {
 	Assist assistStore
 	// Bridge backs campaign-scoped machine tokens and pairing codes (ADR-0016, #729).
 	Bridge bridgeTokenStore
+	// Themes backs the Tenant Theme library, Theme Package import/export,
+	// Campaign Theme binding, and user default Theme preference (ADR-0076, #874).
+	Themes themeStore
 }
 
 // NewCampaignServer wires every feature module over the one concrete store —
@@ -147,6 +151,7 @@ func NewCampaignServer(s *storage.Store) *CampaignServer {
 		Grants:        s,
 		Assist:        s,
 		Bridge:        s,
+		Themes:        s,
 	})
 }
 
@@ -159,7 +164,7 @@ func NewCampaignServerWith(stores CampaignStores) *CampaignServer {
 	return &CampaignServer{
 		active:             active,
 		campaignAccess:     newCampaignAccess(stores.Access, active),
-		campaignManagement: &campaignManagement{store: stores.Campaigns, active: active},
+		campaignManagement: &campaignManagement{store: stores.Campaigns, themes: stores.Themes, active: active},
 		campaignArchive:    &campaignArchive{store: stores.Archive, active: active},
 		agentRoster:        &agentRoster{store: stores.Agents, active: active},
 		characterRoster:    &characterRoster{store: stores.Characters, active: active},
@@ -176,6 +181,7 @@ func NewCampaignServerWith(stores CampaignStores) *CampaignServer {
 		toolGrants:         &toolGrants{store: stores.Grants, active: active, tools: tool.BuiltinRegistry(tool.Deps{})},
 		campaignAssist:     &campaignAssist{store: stores.Assist, active: active},
 		bridgeTokens:       newBridgeTokens(stores.Bridge, active),
+		tenantThemes:       &tenantThemes{store: stores.Themes, active: active},
 	}
 }
 
@@ -192,6 +198,14 @@ func (s *CampaignServer) SetBlobs(blobs blob.Store) {
 	s.campaignMaps.blobs = blobs
 	s.nodePortraits.blobs = blobs
 	s.kgNodes.blobs = blobs
+	s.tenantThemes.blobs = blobs
+}
+
+// SetOwnTenantResolver wires the own-Tenant lookup used by SetUserDefaultTheme
+// so a Campaign Guest can bind a custom Theme ONLY from their OWN Tenant and
+// never from the host Tenant of a Guest Workspace (ADR-0076 §5).
+func (s *CampaignServer) SetOwnTenantResolver(fn func(ctx context.Context, u storage.User) (uuid.UUID, error)) {
+	s.ownTenant = fn
 }
 
 // SetQuota wires the Plan Limits an approval is held to (ADR-0069 S3). The
@@ -290,6 +304,7 @@ func (s *CampaignServer) SetCampaignBlobSweeper(sw CampaignBlobSweeper) {
 // Language catalog (#268 — a pure registry read).
 type campaignManagement struct {
 	store  campaignManagementStore
+	themes themeStore
 	active *activeCampaignSource
 }
 
@@ -333,8 +348,21 @@ func (s *campaignManagement) GetActiveCampaign(
 		return nil, err
 	}
 	return connect.NewResponse(&managementv1.GetActiveCampaignResponse{
-		Campaign: toProtoCampaign(c),
+		Campaign: s.toProtoCampaignWithTheme(ctx, c),
 	}), nil
+}
+
+// toProtoCampaignWithTheme maps c onto managementv1.Campaign and attaches its
+// resolved Theme (when theme_id is set and the theme store is wired) so both
+// GMs and Campaign Guests receive the Campaign Theme automatically on read.
+func (s *campaignManagement) toProtoCampaignWithTheme(ctx context.Context, c storage.Campaign) *managementv1.Campaign {
+	pb := toProtoCampaign(c)
+	if c.ThemeID.Valid && s.themes != nil {
+		if th, err := s.themes.GetThemeByID(ctx, c.ThemeID.UUID); err == nil {
+			pb.Theme = toProtoTheme(th)
+		}
+	}
+	return pb
 }
 
 // toProtoCampaign maps a storage.Campaign onto its wire representation. The
@@ -360,6 +388,9 @@ func toProtoCampaign(c storage.Campaign) *managementv1.Campaign {
 	// active" contract holds; set only when the campaign is archived (#269).
 	if c.ArchivedAt != nil {
 		pb.ArchivedAt = timestamppb.New(*c.ArchivedAt)
+	}
+	if c.ThemeID.Valid {
+		pb.ThemeId = c.ThemeID.UUID.String()
 	}
 	return pb
 }

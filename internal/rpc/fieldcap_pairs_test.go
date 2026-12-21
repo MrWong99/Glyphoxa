@@ -12,6 +12,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/portraitgen"
 	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/theme"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 )
 
@@ -74,6 +75,11 @@ func TestEdgeCapNotBelowHandlerCap(t *testing.T) {
 		{"CreatePlanningThreadRequest.title", maxThreadTitleRunes, false},
 		{"RenamePlanningThreadRequest.title", maxThreadTitleRunes, false},
 		{"GenerateRecapRequest.session_ids", maxRecapSessions, true},
+		{"CreateThemeRequest.manifest_json", theme.MaxManifestBytes, false},
+		{"UpdateThemeRequest.manifest_json", theme.MaxManifestBytes, false},
+		{"ThemeAssetUpload.data", theme.MaxRasterBytes, false},
+		{"ImportThemePackageRequest.data", theme.MaxZipCompressedBytes, false},
+		{"ImportThemePackageRequest.name_override", theme.MaxNameRunes, false},
 	}
 	for _, p := range pairs {
 		maxLen, maxItems := fieldcap.MustCap(protoreflect.FullName(pkg + p.field))

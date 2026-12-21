@@ -101,6 +101,11 @@ type Campaign struct {
 	// framing, and format of this Campaign's session Recaps. Empty means the
 	// default Butler recap style. Appended LAST in campaignColumns/scanCampaign.
 	RecapStyle string
+	// ThemeID is the optional Tenant Theme bound to this Campaign (ADR-0076,
+	// migration 00080). NULL means no Campaign override (fall back to the
+	// user's personal default or arcane-dark). Appended LAST in
+	// campaignColumns/scanCampaign.
+	ThemeID uuid.NullUUID
 }
 
 // ProviderConfig is a Tenant-scoped, encrypted BYOK credential record binding a
@@ -409,6 +414,12 @@ type User struct {
 	// (#518). nil for allowlist-mode logins (not gated) and pre-column
 	// accounts. Appended LAST — userColumns/scanUser are column-order-coupled.
 	AUPAcceptedAt *time.Time
+	// DefaultThemeID is the user's personal default Theme (ADR-0076, migration
+	// 00080): empty = unset (falls back to arcane-dark), built-in ID
+	// ("arcane-dark" / "arcane-light"), or a custom Theme UUID belonging to
+	// the user's own Tenant. Appended LAST — userColumns/scanUser are
+	// column-order-coupled.
+	DefaultThemeID string
 }
 
 // Session is a server-side login session (ADR-0016): the row is the authority

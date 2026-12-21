@@ -124,6 +124,7 @@ const PLAN_LIMIT_SUFFIX = {
   max_blob_bytes: "blobBytes",
   max_text_bytes: "textBytes",
   max_history_bytes: "historyBytes",
+  max_themes: "themes",
 } as const;
 
 // limitReached returns the Plan Limit a refusal names (its Glyphoxa-Limit

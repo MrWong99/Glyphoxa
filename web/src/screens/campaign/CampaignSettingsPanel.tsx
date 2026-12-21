@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useDirtyGuard } from "@/components/ui/useDirtyGuard";
 import { useI18n } from "@/i18n";
 import { BridgeTokensSection } from "./BridgeTokensSection";
+import { CampaignThemeSection } from "./CampaignThemeSection";
 
 import "./campaignSettings.css";
 
@@ -98,6 +99,8 @@ export function CampaignSettingsPanel() {
               onSaved={() => toast.success(t("shell.campaignSettingsSaved"))}
               onDirtyChange={edits.markDirty}
             />
+
+            <CampaignThemeSection campaign={campaign} />
 
             <section className="gx-settings-section" aria-labelledby={dataId}>
               <h2 id={dataId} className="gx-settings-section__title">

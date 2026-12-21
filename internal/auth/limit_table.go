@@ -2,6 +2,7 @@ package auth
 
 import (
 	"maps"
+	"strings"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
@@ -69,6 +70,9 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.AuthServiceDeleteTenantProcedure: {Class: limits.ClassHeavy},
 	managementv1connect.AdminServiceEraseTenantProcedure: {Class: limits.ClassHeavy},
 
+	// ── import: archive / package imports ──────────────────────────────────
+	managementv1connect.CampaignServiceImportThemePackageProcedure: {Class: limits.ClassImport, Quota: []limits.Resource{limits.MaxThemes, limits.MaxBlobBytes}, Count: countImportThemePackage},
+
 	// ── search: reads that run full-text or vector search ──────────────────
 	managementv1connect.CampaignServiceSearchNodesProcedure:          {Class: limits.ClassSearch},
 	managementv1connect.CampaignServiceListSimilarKnowledgeProcedure: {Class: limits.ClassSearch},
@@ -133,6 +137,11 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.CampaignServiceRevokeMachineTokenProcedure:          {Class: limits.ClassWrite},
 	managementv1connect.CampaignServiceCreateBridgePairingCodeProcedure:     {Class: limits.ClassWrite},
 	managementv1connect.CampaignServiceRevokeBridgePairingCodeProcedure:     {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceCreateThemeProcedure:                 {Class: limits.ClassWrite, Quota: []limits.Resource{limits.MaxThemes, limits.MaxBlobBytes}, Count: countCreateTheme},
+	managementv1connect.CampaignServiceUpdateThemeProcedure:                 {Class: limits.ClassWrite, Quota: []limits.Resource{limits.MaxBlobBytes}, Count: countUpdateTheme},
+	managementv1connect.CampaignServiceDeleteThemeProcedure:                 {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetCampaignThemeProcedure:            {Class: limits.ClassWrite},
+	managementv1connect.CampaignServiceSetUserDefaultThemeProcedure:         {Class: limits.ClassWrite},
 	managementv1connect.AuthServiceLogoutProcedure:                          {Class: limits.ClassWrite},
 	managementv1connect.AuthServiceRenameTenantProcedure:                    {Class: limits.ClassWrite},
 	managementv1connect.AuthServiceSwitchWorkspaceProcedure:                 {Class: limits.ClassWrite},
@@ -178,6 +187,42 @@ func countGeneratedKnowledge(m proto.Message) limits.Usage {
 // countInvitation: a campaign invitation is held to max_guests against the
 // live invitations, separately from the guests already in.
 func countInvitation(proto.Message) limits.Usage { return limits.Usage{Invitations: 1} }
+
+// countCreateTheme counts one Theme and requests max_blob_bytes headroom ONLY
+// when wallpaper uploads are present, so a Tenant at max_blob_bytes can still
+// create color-only Themes (ADR-0076 §6).
+func countCreateTheme(m proto.Message) limits.Usage {
+	u := limits.Usage{Themes: 1}
+	if req, ok := m.(*managementv1.CreateThemeRequest); ok && len(req.GetAssets()) > 0 {
+		u.BlobBytes = 1
+	}
+	return u
+}
+
+// countUpdateTheme requests max_blob_bytes headroom ONLY when new wallpaper
+// uploads are present, so a Tenant at max_blob_bytes can still edit colors or
+// remove wallpapers (remove_surfaces) to free quota.
+func countUpdateTheme(m proto.Message) limits.Usage {
+	if req, ok := m.(*managementv1.UpdateThemeRequest); ok && len(req.GetAssets()) > 0 {
+		return limits.Usage{BlobBytes: 1}
+	}
+	return limits.Usage{}
+}
+
+// countImportThemePackage counts one Theme and requests max_blob_bytes headroom
+// ONLY for .zip packages (color-only .json packages write zero blobs).
+func countImportThemePackage(m proto.Message) limits.Usage {
+	u := limits.Usage{Themes: 1}
+	if req, ok := m.(*managementv1.ImportThemePackageRequest); ok {
+		data := req.GetData()
+		isZip := strings.HasSuffix(strings.ToLower(strings.TrimSpace(req.GetFilename())), ".zip") ||
+			(len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && (data[2] == 3 || data[2] == 5 || data[2] == 7))
+		if isZip {
+			u.BlobBytes = 1
+		}
+	}
+	return u
+}
 
 // LimitFor returns a procedure's row. An unlisted NO_SIDE_EFFECTS procedure
 // is a read; an unlisted mutation is paid, the tightest class.

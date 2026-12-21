@@ -180,7 +180,7 @@ describe("planLimitMessage", () => {
     for (const key of [
       "max_campaigns", "max_agents", "max_nodes", "max_maps", "max_edges", "max_pins", "max_boards",
       "max_planning_threads", "max_characters", "max_guests", "max_blob_bytes", "max_text_bytes",
-      "max_history_bytes",
+      "max_history_bytes", "max_themes",
     ]) {
       expect(planLimitMessage(planLimitRefusal(key), t)).toMatch(/^«common\.errPlanLimit\./);
     }

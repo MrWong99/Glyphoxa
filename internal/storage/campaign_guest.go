@@ -672,6 +672,8 @@ type GuestWorkspace struct {
 	// (character.discord_user_id is theirs) — what makes the "My character"
 	// destination exist for them (ADR-0066).
 	HasCharacter bool
+	// ThemeID is the Campaign's bound Theme UUID, if any (ADR-0076).
+	ThemeID uuid.NullUUID
 }
 
 // ListGuestWorkspaces returns every Campaign the user can act in as a guest,
@@ -683,7 +685,8 @@ func (s *Store) ListGuestWorkspaces(ctx context.Context, userID uuid.UUID) ([]Gu
 	rows, err := s.db.Query(ctx,
 		`SELECT c.id, c.name, t.name, cg.rights, cg.created_at,
 		        EXISTS (SELECT 1 FROM character pc
-		                 WHERE pc.campaign_id = c.id AND pc.discord_user_id = u.discord_user_id)
+		                 WHERE pc.campaign_id = c.id AND pc.discord_user_id = u.discord_user_id),
+		        c.theme_id
 		   FROM campaign_guest cg
 		   JOIN users u ON u.id = cg.user_id
 		   JOIN campaign c ON c.id = cg.campaign_id
@@ -700,7 +703,7 @@ func (s *Store) ListGuestWorkspaces(ctx context.Context, userID uuid.UUID) ([]Gu
 	var out []GuestWorkspace
 	for rows.Next() {
 		var w GuestWorkspace
-		if err := rows.Scan(&w.CampaignID, &w.CampaignName, &w.TenantName, &w.Rights, &w.AddedAt, &w.HasCharacter); err != nil {
+		if err := rows.Scan(&w.CampaignID, &w.CampaignName, &w.TenantName, &w.Rights, &w.AddedAt, &w.HasCharacter, &w.ThemeID); err != nil {
 			return nil, fmt.Errorf("storage: scan guest workspace: %w", err)
 		}
 		w.Rights = nonNilRights(w.Rights)

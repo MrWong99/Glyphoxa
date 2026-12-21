@@ -215,6 +215,7 @@ defaults:
 | `max_planning_threads` | 200 | planning chats |
 | `max_characters` | 100 | Characters |
 | `max_guests` | 25 | Campaign Guests; live campaign invitations are compared on their own |
+| `max_themes` | 10 | Tenant Themes (built-ins excluded; wallpaper assets count toward `max_blob_bytes`) |
 | `max_blob_bytes` | 268435456 (256 MiB) | `SUM(blob.size)` |
 | `max_text_bytes` | 33554432 (32 MiB) | `octet_length` of Node bodies and Aspect values, plus each planning message + 256 |
 | `max_history_bytes` | 67108864 (64 MiB) | imported History: Transcript Line text + 256, Chunk content + 4096, 256 per Node Appearance, Journal Entry text + 256; checked on import only |
@@ -223,7 +224,7 @@ The chart's `beta-trial` and `byok-free` carry these values explicitly
 (`deploy/charts/glyphoxa/values.yaml`, pinned to the code by
 `internal/billing/catalog_chart_test.go`). **A key you leave out takes the beta
 default**, so a Plan without `limits` is not unlimited: an unlimited Plan
-names all thirteen keys with `0`.
+names all fourteen keys with `0`.
 
 > **Upgrading to the release that enforces Plan Limits, in `allowlist`
 > mode:** the limits apply on that upgrade, not at the open flip, to every
@@ -833,6 +834,7 @@ Work through the *Pre-flip checklist* below before step 3.
              max_planning_threads: 200
              max_characters: 100
              max_guests: 25
+             max_themes: 10
              max_blob_bytes: 268435456    # 256 MiB
              max_text_bytes: 33554432     # 32 MiB
              max_history_bytes: 67108864  # 64 MiB
@@ -854,6 +856,7 @@ Work through the *Pre-flip checklist* below before step 3.
              max_planning_threads: 200
              max_characters: 100
              max_guests: 25
+             max_themes: 10
              max_blob_bytes: 268435456
              max_text_bytes: 33554432
              max_history_bytes: 67108864
@@ -872,6 +875,7 @@ Work through the *Pre-flip checklist* below before step 3.
              max_planning_threads: 0
              max_characters: 0
              max_guests: 0
+             max_themes: 0
              max_blob_bytes: 0
              max_text_bytes: 0
              max_history_bytes: 0
@@ -890,6 +894,7 @@ Work through the *Pre-flip checklist* below before step 3.
              max_planning_threads: 0
              max_characters: 0
              max_guests: 0
+             max_themes: 0
              max_blob_bytes: 0
              max_text_bytes: 0
              max_history_bytes: 0

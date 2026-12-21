@@ -79,6 +79,11 @@ var guestProcedures = map[string]GuestPosture{
 	managementv1connect.CampaignServiceGetActiveCampaignProcedure: GuestAny(),
 	// A static registry read (language codes) the header renders with.
 	managementv1connect.CampaignServiceListSupportedLanguagesProcedure: GuestAny(),
+	// Personal default Theme preference (ADR-0076 §5): any authenticated user
+	// (including a Campaign Guest) may pick a built-in Theme or clear their
+	// default; custom Theme UUIDs are restricted to the caller's OWN Tenant in
+	// the handler.
+	managementv1connect.CampaignServiceSetUserDefaultThemeProcedure: GuestAny(),
 	// The player's own Character (ADR-0066): their Profile, their Stand-in
 	// Consent, their Journal Entries. No right gates these — a guest with no
 	// rights at all still decides whether an AI may speak for them. Each handler
@@ -205,6 +210,19 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.CampaignServiceRevokeMachineTokenProcedure:      {},
 	managementv1connect.CampaignServiceCreateBridgePairingCodeProcedure: {},
 	managementv1connect.CampaignServiceRevokeBridgePairingCodeProcedure: {},
+
+	// Tenant Theme library & Campaign Theme binding (ADR-0076): GM-only.
+	// Campaign Guests receive the active Campaign's bound Theme automatically
+	// via GetCurrentUser / GetActiveCampaign and load its assets over the
+	// Campaign-scoped byte mount.
+	managementv1connect.CampaignServiceListThemesProcedure:         {},
+	managementv1connect.CampaignServiceGetThemeProcedure:           {},
+	managementv1connect.CampaignServiceCreateThemeProcedure:        {},
+	managementv1connect.CampaignServiceUpdateThemeProcedure:        {},
+	managementv1connect.CampaignServiceDeleteThemeProcedure:        {},
+	managementv1connect.CampaignServiceSetCampaignThemeProcedure:   {},
+	managementv1connect.CampaignServiceImportThemePackageProcedure: {},
+	managementv1connect.CampaignServiceExportThemePackageProcedure: {},
 
 	// Scenes (ADR-0072) prepare who is present at the table: like the cast
 	// and the live controls they are the GM's, and a Scene's note can be a

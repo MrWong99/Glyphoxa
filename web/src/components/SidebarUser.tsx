@@ -3,15 +3,17 @@ import * as RMenu from "@radix-ui/react-dropdown-menu";
 import { useMutation } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, ChevronsUpDown, ExternalLink, LogOut } from "lucide-react";
+import { Check, ChevronsUpDown, ExternalLink, LogOut, Palette } from "lucide-react";
 import { toast } from "sonner";
 
 import { AuthService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { User } from "@gen/glyphoxa/management/v1/management_pb";
 
+import { AppearanceDialog } from "./AppearanceDialog";
 import { Avatar } from "./ui/Avatar";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "./ui/Menu";
+import { useCurrentUser, type CurrentUser } from "@/app/currentUser";
 import { LANGS, LANG_NAMES, useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 import { useReduceMotion } from "@/lib/reducedMotion";
@@ -56,15 +58,24 @@ const LEGAL_LINKS: { href: string; label: MessageKey }[] = [
   { href: "/terms", label: "components.legalTerms" },
 ];
 
-export function SidebarUser({ user }: { user: User }) {
+export function SidebarUser({ user }: { user: User | CurrentUser }) {
   const { t, lang, setLang } = useI18n();
   const { reduced, setReduced } = useReduceMotion();
+  const currentUser = useCurrentUser();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   // Tenant-wide (#692): a session live in another campaign than this tab's
   // keeps running without its console just the same.
   const { liveAnywhere } = useLiveSession();
   const [confirming, setConfirming] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+
+  const hasOwnTenant =
+    "hasOwnTenant" in user ? user.hasOwnTenant : (currentUser?.hasOwnTenant ?? true);
+  const defaultThemeId =
+    ("defaultThemeId" in user ? user.defaultThemeId : currentUser?.defaultThemeId) ?? "";
+  const defaultTheme =
+    "defaultTheme" in user ? user.defaultTheme : currentUser?.defaultTheme;
 
   const logout = useMutation(AuthService.method.logout, {
     onSuccess: () => {
@@ -132,6 +143,13 @@ export function SidebarUser({ user }: { user: User }) {
         </RMenu.RadioGroup>
 
         <MenuSeparator />
+        {/* Appearance & Themes (ADR-0076 / #874): personal default theme,
+            browser-local force-personal / strong-veil toggles, and (for Tenant
+            members) the Theme Library. */}
+        <MenuItem icon={<Palette />} onSelect={() => setAppearanceOpen(true)}>
+          {t("theme.menuLabel")}
+        </MenuItem>
+
         {/* Explicit reduced-motion override (ADR-0017 / #833): persists in
             localStorage and sets `data-reduce-motion="true"` on <html>, beside
             the automatic OS `prefers-reduced-motion: reduce` media query. */}
@@ -171,6 +189,15 @@ export function SidebarUser({ user }: { user: User }) {
           {t("components.logOut")}
         </MenuItem>
       </Menu>
+
+      <AppearanceDialog
+        open={appearanceOpen}
+        onOpenChange={setAppearanceOpen}
+        isGuest={guest}
+        hasOwnTenant={hasOwnTenant}
+        defaultThemeId={defaultThemeId}
+        defaultTheme={defaultTheme}
+      />
 
       <ConfirmDialog
         open={confirming}

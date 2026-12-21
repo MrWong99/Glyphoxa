@@ -579,6 +579,7 @@ SELECT
   (SELECT count(*) FROM invitation WHERE kind = 'campaign' AND campaign_id IN (SELECT id FROM c)
       AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
       AND (max_uses IS NULL OR uses < max_uses)),
+  (SELECT count(*) FROM themes WHERE tenant_id = $1),
   (SELECT COALESCE(SUM(size), 0) FROM blob WHERE tenant_id = $1),
   (SELECT COALESCE(SUM(octet_length(body)), 0) FROM kg_node WHERE campaign_id IN (SELECT id FROM c))
   + (SELECT COALESCE(SUM(octet_length(value)), 0) FROM kg_node_aspect WHERE campaign_id IN (SELECT id FROM c))
@@ -592,6 +593,7 @@ SELECT
   ELSE 0 END`, tenantID, withHistory).Scan(
 		&u.Campaigns, &u.Agents, &u.Nodes, &u.Maps, &u.Edges, &u.Pins, &u.Boards,
 		&u.PlanningThreads, &u.Characters, &u.Guests, &u.Invitations,
+		&u.Themes,
 		&u.BlobBytes, &u.TextBytes, &u.HistoryBytes)
 	if err != nil {
 		return limits.Usage{}, fmt.Errorf("storage: resource usage for tenant %s: %w", tenantID, err)

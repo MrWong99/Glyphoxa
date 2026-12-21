@@ -24,6 +24,7 @@ const (
 	tenantKey
 	guestKey
 	campaignScopeKey
+	auditTargetsKey
 )
 
 // WithUser returns a copy of ctx carrying the authenticated operator. The auth

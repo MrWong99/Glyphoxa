@@ -140,7 +140,7 @@ func TestRunbookCatalogKeepsChartDefaults(t *testing.T) {
 			t.Errorf("%s included_usage_usd = %v, want none (no allowance gate)", slug, *op.IncludedUsageUSD)
 		}
 		if got := resolved(op); !reflect.DeepEqual(got, limits.Limits{}) {
-			t.Errorf("%s limits = %+v, want all thirteen at 0 (unlimited)", slug, got)
+			t.Errorf("%s limits = %+v, want all fourteen at 0 (unlimited)", slug, got)
 		}
 	}
 }
