@@ -1,14 +1,17 @@
-import { createContext, Fragment, useContext, useMemo, type ReactNode } from "react";
+import { createContext, Fragment, lazy, Suspense, useContext, useMemo, type ReactNode } from "react";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import { TransportProvider, useQuery, useTransport } from "@connectrpc/connect-query";
 import { Link } from "@tanstack/react-router";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import { OWN_WORKSPACE_SLUG } from "@/app/workspace";
-import { WorkspaceNotice } from "@/app/WorkspaceNotice";
 import { useI18n } from "@/i18n";
 import { campaignTransport } from "@/lib/campaignTransport";
 import { errorReason } from "@/lib/connectError";
+
+const WorkspaceNotice = lazy(() =>
+  import("@/app/WorkspaceNotice").then((m) => ({ default: m.WorkspaceNotice })),
+);
 
 // CampaignScope is the Campaign Scope of a /c/:campaignId tab (#692): the
 // campaign the URL names, put on every request below it (lib/campaignTransport
@@ -82,14 +85,16 @@ function ScopeGate({ campaignId, children }: { campaignId: string; children: Rea
   const refused = probe.isError ? unavailable(probe.error) : null;
   if (refused) {
     return (
-      <WorkspaceNotice
-        title={t("access.campaignUnavailableTitle")}
-        body={refused === "archived" ? t("access.campaignArchivedBody") : t("access.campaignUnavailableBody")}
-      >
-        <Link className="gx-btn gx-btn--secondary gx-btn--sm" to="/t/$tenantSlug" params={{ tenantSlug: OWN_WORKSPACE_SLUG }}>
-          {t("access.openMyTable")}
-        </Link>
-      </WorkspaceNotice>
+      <Suspense fallback={<div className="gx-auth-boot" aria-busy="true" aria-label={t("common.loading")} />}>
+        <WorkspaceNotice
+          title={t("access.campaignUnavailableTitle")}
+          body={refused === "archived" ? t("access.campaignArchivedBody") : t("access.campaignUnavailableBody")}
+        >
+          <Link className="gx-btn gx-btn--secondary gx-btn--sm" to="/t/$tenantSlug" params={{ tenantSlug: OWN_WORKSPACE_SLUG }}>
+            {t("access.openMyTable")}
+          </Link>
+        </WorkspaceNotice>
+      </Suspense>
     );
   }
 

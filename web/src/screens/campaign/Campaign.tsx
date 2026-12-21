@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { create } from "@bufbuild/protobuf";
 import { useQuery } from "@connectrpc/connect-query";
 
@@ -15,19 +15,25 @@ import { FirstCampaignCTA } from "@/components/FirstCampaignCTA";
 import { useI18n } from "@/i18n";
 import { isNotFound } from "@/lib/connectError";
 import { CampaignScreenProvider, rosterRetry, type CampaignScreen } from "./campaignContext";
-import { CampaignSettingsPanel } from "./CampaignSettingsPanel";
-import { CastPanel } from "./CastPanel";
-import { KnowledgePanel } from "./KnowledgePanel";
-import { MapsPanel } from "./MapsPanel";
-import { MyCharacterPanel } from "./MyCharacterPanel";
 import { OverviewPanel } from "./OverviewPanel";
-import { PlanningPanel } from "./PlanningPanel";
 import { stopExchangesOutside } from "./planningStream";
-import { PlayersPanel } from "./PlayersPanel";
-import { ProposalsPanel } from "./ProposalsPanel";
-import { ScenesPanel } from "./ScenesPanel";
-import { SharingPanel } from "./SharingPanel";
 import { DEFAULT_CAMPAIGN_VIEW, type CampaignView } from "./views";
+
+// Secondary campaign views are split into on-demand chunks (#832) so landing
+// on Overview never downloads the Knowledge Graph (d3-force), Maps, Planning
+// chat, or Proposals inbox up front.
+const CampaignSettingsPanel = lazy(() =>
+  import("./CampaignSettingsPanel").then((m) => ({ default: m.CampaignSettingsPanel })),
+);
+const CastPanel = lazy(() => import("./CastPanel").then((m) => ({ default: m.CastPanel })));
+const KnowledgePanel = lazy(() => import("./KnowledgePanel").then((m) => ({ default: m.KnowledgePanel })));
+const MapsPanel = lazy(() => import("./MapsPanel").then((m) => ({ default: m.MapsPanel })));
+const MyCharacterPanel = lazy(() => import("./MyCharacterPanel").then((m) => ({ default: m.MyCharacterPanel })));
+const PlanningPanel = lazy(() => import("./PlanningPanel").then((m) => ({ default: m.PlanningPanel })));
+const PlayersPanel = lazy(() => import("./PlayersPanel").then((m) => ({ default: m.PlayersPanel })));
+const ProposalsPanel = lazy(() => import("./ProposalsPanel").then((m) => ({ default: m.ProposalsPanel })));
+const ScenesPanel = lazy(() => import("./ScenesPanel").then((m) => ({ default: m.ScenesPanel })));
+const SharingPanel = lazy(() => import("./SharingPanel").then((m) => ({ default: m.SharingPanel })));
 
 import "./campaign.css";
 import "./campaignHost.css";
@@ -198,49 +204,51 @@ function CampaignHost({ view }: { view: CampaignView }) {
           />
         )}
 
-        {view === "overview" ? (
-          <OverviewPanel />
-        ) : view === "cast" ? (
-          <CastPanel />
-        ) : view === "scenes" ? (
-          <ScenesPanel />
-        ) : view === "knowledge" ? (
-          <KnowledgePanel
-            onOpenCast={screen.openAgent}
-            onOpenLine={openTranscriptLine}
-          />
-        ) : view === "maps" ? (
-          <MapsPanel onOpenNode={screen.openNode} />
-        ) : view === "players" ? (
-          <PlayersPanel />
-        ) : view === "proposals" ? (
-          <ProposalsPanel />
-        ) : view === "sharing" ? (
-          <SharingPanel />
-        ) : view === "character" ? (
-          <MyCharacterPanel />
-        ) : view === "planning" && guestCampaign ? (
-          // A guest's campaign id comes with their Workspace: nothing to wait for.
-          <PlanningPanel key={guestCampaign.id} campaignId={guestCampaign.id} />
-        ) : view === "planning" ? (
-          // The ChatService RPCs are campaign-scoped (ADR-0062), so the panel
-          // waits for the roster read to hand it the campaign id.
-          // Until then: a placeholder, or — when the campaign cannot be read —
-          // the reason and a way to try again.
-          <QueryBoundary
-            query={rosterQ}
-            errorTitle={t("home.campaignLoadError")}
-            skeleton={<Skeleton.Row count={4} avatar={false} />}
-          >
-            {(loaded) =>
-              loaded.campaign ? (
-                <PlanningPanel key={loaded.campaign.id} campaignId={loaded.campaign.id} />
-              ) : null
-            }
-          </QueryBoundary>
-        ) : (
-          <CampaignSettingsPanel />
-        )}
+        <Suspense fallback={<Skeleton.Row count={4} avatar={false} />}>
+          {view === "overview" ? (
+            <OverviewPanel />
+          ) : view === "cast" ? (
+            <CastPanel />
+          ) : view === "scenes" ? (
+            <ScenesPanel />
+          ) : view === "knowledge" ? (
+            <KnowledgePanel
+              onOpenCast={screen.openAgent}
+              onOpenLine={openTranscriptLine}
+            />
+          ) : view === "maps" ? (
+            <MapsPanel onOpenNode={screen.openNode} />
+          ) : view === "players" ? (
+            <PlayersPanel />
+          ) : view === "proposals" ? (
+            <ProposalsPanel />
+          ) : view === "sharing" ? (
+            <SharingPanel />
+          ) : view === "character" ? (
+            <MyCharacterPanel />
+          ) : view === "planning" && guestCampaign ? (
+            // A guest's campaign id comes with their Workspace: nothing to wait for.
+            <PlanningPanel key={guestCampaign.id} campaignId={guestCampaign.id} />
+          ) : view === "planning" ? (
+            // The ChatService RPCs are campaign-scoped (ADR-0062), so the panel
+            // waits for the roster read to hand it the campaign id.
+            // Until then: a placeholder, or — when the campaign cannot be read —
+            // the reason and a way to try again.
+            <QueryBoundary
+              query={rosterQ}
+              errorTitle={t("home.campaignLoadError")}
+              skeleton={<Skeleton.Row count={4} avatar={false} />}
+            >
+              {(loaded) =>
+                loaded.campaign ? (
+                  <PlanningPanel key={loaded.campaign.id} campaignId={loaded.campaign.id} />
+                ) : null
+              }
+            </QueryBoundary>
+          ) : (
+            <CampaignSettingsPanel />
+          )}
+        </Suspense>
       </Page>
     </CampaignScreenProvider>
   );

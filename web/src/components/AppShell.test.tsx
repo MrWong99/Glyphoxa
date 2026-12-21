@@ -530,14 +530,17 @@ describe("AppShell chrome around the screen", () => {
 
     expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
     fireEvent.click(search);
-    expect(screen.getByRole("dialog", { name: "Search and jump" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Search and jump" })).toBeInTheDocument();
   });
 
   it("opens the palette on Ctrl+K from anywhere in the shell", async () => {
     const { container } = renderShell();
     await settled(container);
     fireEvent.keyDown(document, { key: "k", ctrlKey: true });
-    expect(screen.getByTestId("command-palette")).toBeInTheDocument();
+    expect(await screen.findByTestId("command-palette")).toBeInTheDocument();
+    // Once lazy-mounted, Ctrl+K toggles cleanly without a duplicate listener.
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
   });
 
   it("keeps the display language out of the topbar — it lives in the account menu", async () => {

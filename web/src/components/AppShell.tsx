@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useQuery } from "@connectrpc/connect-query";
 import { Toaster } from "sonner";
@@ -12,7 +12,11 @@ import { SidebarUser } from "./SidebarUser";
 import { LegalFooter } from "./LegalFooter";
 import { CampaignSwitcher } from "./CampaignSwitcher";
 import { GuestWorkspaceSwitcher } from "./GuestWorkspaceSwitcher";
-import { CommandPalette, PaletteShortcut, isApplePlatform, paletteShortcut } from "./CommandPalette";
+import { PaletteShortcut, isApplePlatform, paletteShortcut } from "./paletteShortcut";
+
+// Lazy-loaded on first open (#832) so cmdk, CreateCampaignForm, Markdown, and
+// @radix-ui/react-select stay out of the initial authenticated shell bundle.
+const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
 import { ConnectionBanner } from "./ConnectionBanner";
 import type { CurrentUser } from "@/app/currentUser";
 import { ScreenLink, type ShellScope } from "@/app/shellPaths";
@@ -277,6 +281,25 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   // The Ctrl+K palette, lifted so the topbar's search button can open it too —
   // a keyboard chord alone is undiscoverable and unreachable on touch.
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMounted, setPaletteMounted] = useState(false);
+  const openPalette = () => {
+    setPaletteMounted(true);
+    setPaletteOpen(true);
+  };
+  // Bootstrap Ctrl/Cmd+K listener before CommandPalette has ever mounted; once
+  // mounted, CommandPalette owns its own toggle listener.
+  useEffect(() => {
+    if (paletteMounted) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteMounted(true);
+        setPaletteOpen(true);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [paletteMounted]);
   // Below the "stack" breakpoint the search button is down to its icon, and
   // only then does it need a tooltip to say what it is.
   const searchIconOnly = useAtMost("stack");
@@ -502,7 +525,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
               className="gx-topbar__search"
               aria-keyshortcuts={isApplePlatform() ? "Meta+K" : "Control+K"}
               aria-haspopup="dialog"
-              onClick={() => setPaletteOpen(true)}
+              onClick={openPalette}
             >
               <Search size={16} aria-hidden="true" />
               <span className="gx-topbar__search-label">{t("palette.searchButton")}</span>
@@ -537,11 +560,15 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
           authenticated screen and never renders for an unauthenticated visitor
           (the shell sits inside the AuthGate). Closed it renders nothing and
           fires no RPCs, so screen tests stay clean. */}
-      <CommandPalette
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
-        platformAdmin={user.isPlatformAdmin}
-      />
+      {paletteMounted && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            platformAdmin={user.isPlatformAdmin}
+          />
+        </Suspense>
+      )}
 
       {/* Single toast host for the whole app (ADR-0017: sonner). Mounted here, not
           in Providers, so the screen unit tests that render without the shell get a
