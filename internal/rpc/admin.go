@@ -32,6 +32,7 @@ type AdminStore interface {
 	RevokeAccessInvitation(ctx context.Context, id uuid.UUID) error
 	SetUserSuspended(ctx context.Context, discordUserID string, suspended bool) error
 	SetTenantPlatformKeys(ctx context.Context, tenantID uuid.UUID, enabled bool) error
+	ListAuditEvents(ctx context.Context, f storage.AuditFilter) ([]storage.AuditEvent, error)
 }
 
 // Input caps of the Admin console. Notes and labels are one-line reminders

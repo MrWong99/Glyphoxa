@@ -1073,6 +1073,10 @@ func (stubProviderStore) SetTenantSpendCaps(context.Context, uuid.UUID, storage.
 	return nil
 }
 
+func (stubProviderStore) ListAuditEvents(context.Context, storage.AuditFilter) ([]storage.AuditEvent, error) {
+	return nil, nil
+}
+
 // ptr returns a pointer to v, for proto3 optional scalar fields.
 func ptr[T any](v T) *T { return &v }
 

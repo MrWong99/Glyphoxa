@@ -103,6 +103,7 @@ var guestProcedures = map[string]GuestPosture{
 	managementv1connect.AdminServiceRevokeAccessInvitationProcedure: GuestAny(),
 	managementv1connect.AdminServiceSetUserSuspendedProcedure:       GuestAny(),
 	managementv1connect.AdminServiceSetTenantPlatformKeysProcedure:  GuestAny(),
+	managementv1connect.AdminServiceListAuditEventsProcedure:        GuestAny(),
 
 	// ── wiki.read ───────────────────────────────────────────────────────────
 	managementv1connect.CampaignServiceListNodesProcedure:         GuestWith(RightWikiRead),
@@ -258,19 +259,20 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.CampaignServiceDeleteMapProcedure:        {},
 
 	// Provider keys, Discord, spend, usage.
-	managementv1connect.ProviderServiceListProviderConfigsProcedure:  {},
-	managementv1connect.ProviderServiceSaveProviderConfigProcedure:   {},
-	managementv1connect.ProviderServiceDeleteProviderConfigProcedure: {},
-	managementv1connect.ProviderServiceGetUsageSummaryProcedure:      {},
-	managementv1connect.ProviderServiceSaveDiscordSettingsProcedure:  {},
-	managementv1connect.ProviderServiceReleaseDiscordGuildProcedure:  {},
-	managementv1connect.ProviderServiceResolveGuildInviteProcedure:   {},
-	managementv1connect.ProviderServiceGetSpendCapsProcedure:         {},
-	managementv1connect.ProviderServiceSetSpendCapsProcedure:         {},
-	managementv1connect.VoiceServiceListVoicesProcedure:              {},
-	managementv1connect.VoiceServicePreviewVoiceProcedure:            {},
-	managementv1connect.VoiceServiceListModelsProcedure:              {},
-	managementv1connect.VoiceServiceGetProviderHealthProcedure:       {},
+	managementv1connect.ProviderServiceListProviderConfigsProcedure:   {},
+	managementv1connect.ProviderServiceSaveProviderConfigProcedure:    {},
+	managementv1connect.ProviderServiceDeleteProviderConfigProcedure:  {},
+	managementv1connect.ProviderServiceGetUsageSummaryProcedure:       {},
+	managementv1connect.ProviderServiceSaveDiscordSettingsProcedure:   {},
+	managementv1connect.ProviderServiceReleaseDiscordGuildProcedure:   {},
+	managementv1connect.ProviderServiceResolveGuildInviteProcedure:    {},
+	managementv1connect.ProviderServiceGetSpendCapsProcedure:          {},
+	managementv1connect.ProviderServiceSetSpendCapsProcedure:          {},
+	managementv1connect.ProviderServiceListTenantAuditEventsProcedure: {},
+	managementv1connect.VoiceServiceListVoicesProcedure:               {},
+	managementv1connect.VoiceServicePreviewVoiceProcedure:             {},
+	managementv1connect.VoiceServiceListModelsProcedure:               {},
+	managementv1connect.VoiceServiceGetProviderHealthProcedure:        {},
 
 	// Running a Voice Session: the GM console.
 	managementv1connect.SessionServiceGetSessionProcedure:               {},

@@ -1,0 +1,177 @@
+/* ── Audit Trail (ADR-0068 amendment, #751) ──────────────────────────────────
+ * Shared by the Platform Admin deployment-wide view and the Tenant GM
+ * lightweight activity overview. Strictly read-only, GDPR-minimal, no CSV
+ * export, no IP/UA columns.
+ */
+
+.gx-audit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+}
+
+.gx-audit__lede {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--body-sm);
+}
+
+.gx-audit__filters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.gx-audit__filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: var(--spacing-sm);
+  align-items: end;
+}
+
+.gx-audit__filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.gx-audit__table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.gx-audit__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--body-sm);
+  text-align: left;
+}
+
+.gx-audit__table caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.gx-audit__table th {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  color: var(--text-muted);
+  font-size: var(--body-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.gx-audit__table td {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  vertical-align: top;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-default);
+}
+
+.gx-audit__table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.gx-audit__time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-size: var(--body-xs);
+}
+
+.gx-audit__actor {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 7rem;
+}
+
+.gx-audit__actor-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.gx-audit__actor-name {
+  color: var(--text-strong);
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.gx-audit__sub {
+  color: var(--text-muted);
+  font-size: var(--body-xs);
+  overflow-wrap: anywhere;
+}
+
+.gx-audit__action {
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  overflow-wrap: anywhere;
+  color: var(--text-strong);
+}
+
+.gx-audit__campaign {
+  overflow-wrap: anywhere;
+  min-width: 6rem;
+}
+
+.gx-audit__targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.gx-audit__target {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--body-2xs);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.gx-audit__outcome {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.gx-audit__outcome-raw {
+  font-family: var(--font-mono);
+  font-size: var(--body-2xs);
+  color: var(--text-muted);
+}
+
+.gx-audit__more {
+  display: flex;
+  justify-content: center;
+}
+
+.gx-audit__tabs {
+  display: flex;
+  justify-content: flex-start;
+}

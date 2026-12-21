@@ -125,6 +125,13 @@ func fieldCaps(fd protoreflect.FieldDescriptor) (maxLen, maxItems int) {
 // stops a recursive message type at its first repetition.
 func (w worst) fill(m protoreflect.Message, stack []protoreflect.FullName) {
 	md := m.Descriptor()
+	// google.protobuf.Timestamp marshals to RFC 3339 in JSON and rejects
+	// out-of-range seconds (like math.MinInt64); use the longest valid instant.
+	if md.FullName() == "google.protobuf.Timestamp" {
+		m.Set(md.Fields().ByName("seconds"), protoreflect.ValueOfInt64(253402300799))
+		m.Set(md.Fields().ByName("nanos"), protoreflect.ValueOfInt32(999999999))
+		return
+	}
 	if slices.Contains(stack, md.FullName()) {
 		return
 	}

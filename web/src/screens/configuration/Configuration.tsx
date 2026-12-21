@@ -33,6 +33,7 @@ import { SecretRow } from "./SecretRow";
 import { jumpTo, SetupChecklist } from "./SetupChecklist";
 import { SpendLimitsCard } from "./SpendLimitsCard";
 import { TableCard } from "./TableCard";
+import { TenantAuditCard } from "./TenantAuditCard";
 
 import "./configuration.css";
 
@@ -311,6 +312,8 @@ export function Configuration() {
       <SpendLimitsCard anchor={SETUP_ANCHORS.spendingLimits} openSignal={limitsOpened} />
 
       <TableCard />
+
+      <TenantAuditCard />
     </Page>
   );
 }

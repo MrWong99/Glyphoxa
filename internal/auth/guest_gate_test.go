@@ -123,6 +123,7 @@ var wantGuestProcedures = map[string][]auth.GuestRight{
 	"/glyphoxa.management.v1.AdminService/RevokeAccessInvitation": nil,
 	"/glyphoxa.management.v1.AdminService/SetUserSuspended":       nil,
 	"/glyphoxa.management.v1.AdminService/SetTenantPlatformKeys":  nil,
+	"/glyphoxa.management.v1.AdminService/ListAuditEvents":        nil,
 
 	"/glyphoxa.management.v1.CampaignService/ListNodes":           {auth.RightWikiRead},
 	"/glyphoxa.management.v1.CampaignService/ListNodeEdges":       {auth.RightWikiRead},
