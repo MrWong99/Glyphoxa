@@ -188,10 +188,11 @@ kubectl -n glyphoxa exec deploy/glyphoxa-web -- /usr/local/bin/glyphoxa billing 
 Lift a pause by raising the value in your values file and applying it as in
 §9 *Applying a values-only change* (a bare `update.sh` at the deployed
 version does nothing, and a bare `helm upgrade` without the image tag deploys
-the chart's default image). No Tenant can be deleted yet, so a slot is
-never freed: raising `maxTenants` is the lever. `GLYPHOXA_MAX_TENANTS` counts
-**every** row of `tenant`, the Tenants that existed before the flip included
-(`SELECT count(*) FROM tenant`, `internal/storage/signup.go`).
+the chart's default image). Erasing a Tenant (via GM self-service or the Admin
+screen, §8) frees its slot; raising `maxTenants` lifts the overall cap.
+`GLYPHOXA_MAX_TENANTS` counts **every** row of `tenant`, the Tenants that
+existed before the flip included (`SELECT count(*) FROM tenant`,
+`internal/storage/signup.go`).
 
 ### The Plan Limits (ADR-0069)
 
@@ -715,6 +716,49 @@ Three limits to know when you answer a request:
   ([backup-restore.md](backup-restore.md)).
 - **The mark means an open call wrote to the thread**, not that somebody other
   than the GM spoke. A marked thread can hold the GM's words alone.
+
+### Data-subject requests: Tenant and account erasure (GDPR Art. 17)
+
+Two paths permanently erase a Tenant and its bound account (#829):
+
+- **GM self-service:** in the web console under **Setup → Your table (Name and
+  removal) → Delete table & account** (`AuthService.DeleteTenant`, GM-only;
+  Campaign Guests are refused). The GM must type their exact table name to
+  confirm.
+- **Platform Admin:** in the web console under **Admin → People → Erase table**
+  (`AdminService.EraseTenant`, Platform Admin only; Platform Admins' own tables
+  cannot be erased from the Admin console). The Platform Admin must type the
+  target table's exact name to confirm.
+
+Both paths run the same atomic erasure pipeline (`rpc.TenantEraserService`):
+
+1. Stops any live **Voice Session** and any live **Planning Call** belonging to
+   the Tenant (both in-process in `all` mode and via the claim plane in split
+   `web` + `voice` mode). If a worker has not yet confirmed the stop, the RPC
+   returns `CodeUnavailable` so the caller can retry once teardown completes.
+2. Enumerates every physical blob under `t/<tenant_id>/` through the blob seam
+   (`internal/blob.Store`, ADR-0048 / ADR-0073) — Highlight clips, images and
+   sounds, Campaign Maps, and Node portraits — and enqueues a durable sweep
+   backstop job inside the deletion transaction.
+3. Atomically deletes the `tenant` row (cascading all Campaigns, Agents,
+   Characters, Knowledge Graph Nodes/Edges/Boards, Maps/Pins, Voice Sessions,
+   Transcript Lines/Chunks, Highlights, Blobs via migration `00078`, Provider
+   and Deployment Configs, Subscriptions, Usage Ledger rows, and Intents),
+   revokes all active login sessions of the operator, and — when the operator
+   no longer operates any other Tenant — deletes their `users` row along with
+   their `access_grant` and `invitation_refusal` rows.
+4. Immediately deletes every collected blob through `blob.Store.Delete` and
+   detaches any standing Discord presence client for the erased Tenant.
+
+**What is intentionally retained:**
+
+- **Audit Trail (`audit_event`):** deliberately has no foreign keys to `tenant`
+  or `users` (ADR-0068). Erasure itself is recorded as an audit event, and
+  existing `audit_event` rows remain intact until the daily purge drops rows
+  older than `GLYPHOXA_AUDIT_RETENTION` (default 180 days).
+- **Encrypted database backups:** prior nightly dumps keep the pre-erasure
+  state until normal backup rotation deletes them
+  ([backup-restore.md](backup-restore.md)).
 
 ## 9. Flipping to `open` admission (runbook)
 

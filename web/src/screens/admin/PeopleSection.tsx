@@ -18,6 +18,7 @@ import { Switch } from "@/components/ui/Switch";
 import { useI18n, type MessageKey, type TFunc } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 import { relativeTime } from "@/screens/campaign/entryFormat";
+import { EraseTenantDialog } from "./EraseTenantDialog";
 import { useRefreshOverview } from "./refreshOverview";
 
 // People: one row per AccessPerson — everyone the instance knows, once per
@@ -105,6 +106,7 @@ export function PeopleSection({ people, open }: { people: AccessPerson[]; open: 
   // re-read lands so the switch does not flick back to the old value.
   const [busy, setBusy] = useState<{ row: string; keys?: boolean } | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [eraseTarget, setEraseTarget] = useState<AccessPerson | null>(null);
 
   // One shape for every row action: do it, say what happened, re-read. A
   // failure is a toast (ADR-0017: a failed mutation is an event) and leaves the
@@ -203,6 +205,7 @@ export function PeopleSection({ people, open }: { people: AccessPerson[]; open: 
                     t("access.toastRestored", { name: displayName(p) }),
                   )
                 }
+                onErase={() => setEraseTarget(p)}
               />
             );
           })}
@@ -227,6 +230,8 @@ export function PeopleSection({ people, open }: { people: AccessPerson[]; open: 
           if (confirm) confirmed(confirm);
         }}
       />
+
+      <EraseTenantDialog person={eraseTarget} onClose={() => setEraseTarget(null)} />
     </section>
   );
 }
@@ -241,6 +246,7 @@ function PersonRow({
   onRevoke,
   onSuspend,
   onRestore,
+  onErase,
 }: {
   person: AccessPerson;
   open: boolean;
@@ -251,6 +257,7 @@ function PersonRow({
   onRevoke: () => void;
   onSuspend: () => void;
   onRestore: () => void;
+  onErase: () => void;
 }) {
   const { t, lang } = useI18n();
   const keysHintId = useId();
@@ -343,6 +350,11 @@ function PersonRow({
                 {t("access.suspend")}
               </Button>
             ))}
+          {!p.isSelf && Boolean(p.tenantId) && p.tenantName.trim() !== "" && (
+            <Button variant="danger" size="sm" disabled={busy} onClick={onErase}>
+              {t("access.eraseTable")}
+            </Button>
+          )}
         </div>
       )}
     </li>

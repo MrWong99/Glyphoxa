@@ -56,7 +56,9 @@ type AdminServer struct {
 	now    func() time.Time
 	// mint produces an invitation token; a seam so tests can pin it.
 	mint func() (string, error)
-	log  *slog.Logger
+	// eraser backs AdminService.EraseTenant (GDPR Art. 17, #829).
+	eraser auth.TenantEraser
+	log    *slog.Logger
 }
 
 var _ managementv1connect.AdminServiceHandler = (*AdminServer)(nil)

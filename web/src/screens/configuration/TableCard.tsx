@@ -14,13 +14,10 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { errorMessage } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useI18n } from "@/i18n";
-import { operatorHref } from "./operatorContact";
+import { DeleteTableSection } from "./DeleteTableSection";
 
-// "Your table": the Tenant's name (RenameTenant, ADR-0055) and the way to
-// delete it. Deleting a table is not self-service — it needs a cascade over
-// every campaign, an end to its sessions and a decision on what the usage
-// ledger keeps — so the card says whom to ask, with the operator's address
-// from the Impressum.
+// "Your table": the Tenant's name (RenameTenant, ADR-0055) and self-service
+// GDPR Art. 17 erasure (DeleteTenant, #829).
 
 export function TableCard() {
   const { t } = useI18n();
@@ -47,14 +44,12 @@ export function TableCard() {
           retrying={me.isFetching}
         />
       ) : (
-        // Keyed on the stored name, so a rename elsewhere reseeds the field.
-        <RenameForm key={me.data.tenantName} current={me.data.tenantName} />
+        <>
+          {/* Keyed on the stored name, so a rename elsewhere reseeds the field. */}
+          <RenameForm key={me.data.tenantName} current={me.data.tenantName} />
+          <DeleteTableSection tenantName={me.data.tenantName} />
+        </>
       )}
-      <p className="gx-table-card__delete">
-        {t("config.tableDeletePre")}
-        <a href={operatorHref(t("config.tableDeleteSubject"))}>{t("config.tableDeleteLink")}</a>
-        {t("config.tableDeletePost")}
-      </p>
     </Card>
   );
 }

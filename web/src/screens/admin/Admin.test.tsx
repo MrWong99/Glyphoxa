@@ -11,6 +11,7 @@ import {
   AdminService,
   AdmissionMode,
   CreateAccessInvitationResponseSchema,
+  EraseTenantResponseSchema,
   GetAccessOverviewResponseSchema,
   GrantAccessResponseSchema,
   InvitationKind,
@@ -21,6 +22,7 @@ import {
   SetUserSuspendedResponseSchema,
   type AccessPerson,
   type CreateAccessInvitationRequest,
+  type EraseTenantRequest,
   type GrantAccessRequest,
   type Invitation,
   type SetTenantPlatformKeysRequest,
@@ -142,6 +144,7 @@ function backend(opts: Opts = {}) {
     tenantKeys: [] as SetTenantPlatformKeysRequest[],
     created: [] as CreateAccessInvitationRequest[],
     revokedLinks: [] as string[],
+    erased: [] as EraseTenantRequest[],
   };
   const refuse = () => {
     if (opts.writeError) throw new ConnectError(opts.writeError, Code.FailedPrecondition);
@@ -200,6 +203,12 @@ function backend(opts: Opts = {}) {
         state.tenantKeys.push(req);
         for (const p of state.people) if (p.tenantId === req.tenantId) p.platformKeys = req.enabled;
         return create(SetTenantPlatformKeysResponseSchema, {});
+      },
+      eraseTenant: (req) => {
+        refuse();
+        state.erased.push(req);
+        state.people = state.people.filter((p) => p.tenantId !== req.tenantId);
+        return create(EraseTenantResponseSchema, {});
       },
       createAccessInvitation: (req) => {
         refuse();
@@ -338,10 +347,10 @@ describe("Admin: People", () => {
       within(row(name))
         .queryAllByRole("button")
         .map((b) => b.textContent);
-    expect(buttons("Mira")).toEqual(["Revoke access", "Suspend"]);
-    expect(buttons("Odo")).toEqual(["Grant access", "Suspend"]);
+    expect(buttons("Mira")).toEqual(["Revoke access", "Suspend", "Erase table"]);
+    expect(buttons("Odo")).toEqual(["Grant access", "Suspend", "Erase table"]);
     // Invite-only: a self-signup or a guest cannot found/keep a table without a grant.
-    expect(buttons("Rin")).toEqual(["Grant access", "Suspend"]);
+    expect(buttons("Rin")).toEqual(["Grant access", "Suspend", "Erase table"]);
     expect(buttons("Gwen")).toEqual(["Grant access", "Suspend"]);
   });
 
@@ -456,6 +465,28 @@ describe("Admin: People", () => {
   it("has an empty state", async () => {
     await renderAdmin({ people: [] });
     expect(within(section("People")).getByText("Nobody here yet")).toBeInTheDocument();
+  });
+
+  it("erases a table only after typing the exact table name, then refreshes the overview", async () => {
+    const { state } = await renderAdmin();
+    fireEvent.click(within(row("Mira")).getByRole("button", { name: "Erase table" }));
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Erase Mira's Table?" });
+    const confirmBtn = within(dialog).getByRole("button", { name: "Erase permanently" });
+    expect(confirmBtn).toBeDisabled();
+
+    const input = within(dialog).getByTestId("confirm-text-input");
+    fireEvent.change(input, { target: { value: "Wrong Table" } });
+    expect(confirmBtn).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: "Mira's Table" } });
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => expect(state.erased).toHaveLength(1));
+    expect(state.erased[0]).toMatchObject({ tenantId: "t-mira", confirmTenantName: "Mira's Table" });
+    await waitFor(() => expect(within(section("People")).queryByRole("listitem", { name: "Mira" })).not.toBeInTheDocument());
+    expect(toast.success).toHaveBeenCalledWith("Table Mira's Table permanently erased");
   });
 });
 

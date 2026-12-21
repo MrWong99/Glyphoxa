@@ -2103,12 +2103,19 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// What a session acts as — its own Tenant or a guest Campaign — is
 	// resolved per request by ONE value, shared by the policy below and the
 	// AuthServer, so "has a workspace of their own" cannot mean two things.
+	var planningStopper rpc.ErasurePlanningStopper
+	if calls, ok := mgr.(rpc.PlanningCallControl); ok {
+		planningStopper = calls
+	}
+	tenantEraser := rpc.NewTenantEraser(store, blobStore, mgr, planningStopper, presenceRefresh, log)
+
 	workspaces := auth.Workspaces{Store: store, Admins: admins, Mode: admission}
 	authServer := auth.NewAuthServer(store, store, store, admission, edge, log)
 	authServer.SetPlatformAdmins(admins)
 	authServer.SetOwnTenants(store)
 	authServer.SetInvitations(store)
 	authServer.SetWorkspaces(workspaces, store)
+	authServer.SetTenantEraser(tenantEraser)
 
 	// The store satisfies both Authenticator (AuthenticateSession) and
 	// TenantResolver (TenantForUser). ONE policy gates both transports (#446):
@@ -2142,6 +2149,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// as every other service — session, CSRF, tenant — and every one of its
 	// handlers additionally requires a Platform Admin.
 	adminSrv := rpc.NewAdminServer(store, admins, admission, log)
+	adminSrv.SetTenantEraser(tenantEraser)
 	adminPath, adminHandler := stack.Handler(adminSrv.Handler)
 
 	campaignSrv := rpc.NewCampaignServer(store)

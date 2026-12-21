@@ -61,6 +61,10 @@ var procedureLimits = map[string]ProcedureLimit{
 	// messages (ADR-0070).
 	managementv1connect.SessionServiceSpeakRecapProcedure: {Class: limits.ClassHeavy},
 	managementv1connect.SessionServicePostRecapProcedure:  {Class: limits.ClassHeavy},
+	// GDPR Art. 17 Tenant erasure stops live sessions, enumerates/deletes blobs
+	// and cascades an entire Tenant.
+	managementv1connect.AuthServiceDeleteTenantProcedure: {Class: limits.ClassHeavy},
+	managementv1connect.AdminServiceEraseTenantProcedure: {Class: limits.ClassHeavy},
 
 	// ── search: reads that run full-text or vector search ──────────────────
 	managementv1connect.CampaignServiceSearchNodesProcedure:          {Class: limits.ClassSearch},

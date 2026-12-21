@@ -62,6 +62,9 @@ type AuthServer struct {
 	// SwitchWorkspace is unavailable.
 	workspaces *Workspaces
 	guests     GuestWorkspaceStore
+	// eraser backs self-service GDPR Art. 17 Tenant erasure (DeleteTenant, #829).
+	// Unset, DeleteTenant answers CodeUnimplemented.
+	eraser TenantEraser
 }
 
 var _ managementv1connect.AuthServiceHandler = (*AuthServer)(nil)

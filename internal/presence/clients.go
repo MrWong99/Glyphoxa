@@ -386,7 +386,7 @@ func (c *Clients) EnsureTenant(ctx context.Context, tenantID uuid.UUID) error {
 
 	dep, err := c.store.GetDeploymentConfig(ctx, tenantID)
 	if errors.Is(err, storage.ErrNotFound) {
-		c.setWaiting(tenantID)
+		c.removeTenant(tenantID)
 		return nil
 	}
 	if err != nil {
@@ -632,6 +632,24 @@ func (c *Clients) setWaiting(tenantID uuid.UUID) {
 	}
 }
 
+// removeTenant drops tenantID from the registry completely (e.g. when its
+// deployment_config row no longer exists after Tenant erasure, #829) and
+// detaches it from any previously bound token entry so neither zombie map
+// entries nor orphaned gateway refs remain.
+func (c *Clients) removeTenant(tenantID uuid.UUID) {
+	c.mu.Lock()
+	var prevToken string
+	if prev := c.tenants[tenantID]; prev != nil {
+		prevToken = prev.token
+	}
+	delete(c.tenants, tenantID)
+	delete(c.unopened, tenantID)
+	c.mu.Unlock()
+	if prevToken != "" {
+		c.detachFromEntry(prevToken, tenantID)
+	}
+}
+
 // detachFromEntry removes a Tenant's ref from the token's entry, closing the
 // client (off mu) only when the last ref drops — the refcount that keeps a shared
 // central-token client alive while another Tenant still refs it.
@@ -658,19 +676,17 @@ func (c *Clients) detachFromEntry(token string, tenantID uuid.UUID) {
 // EnsureAll seeds the registry from every saved deployment config at boot
 // (ADR-0039: presence-before-request) and is the periodic reconcile (Run). A
 // per-Tenant ensure failure is logged non-fatal so one broken token never blocks
-// the others from standing up.
-//
-// TODO(#489): EnsureAll only ADDS/updates Tenants present in the config table; it
-// never reconciles a DELETED deployment_config row — a removed Tenant's ref +
-// Guild binding persist until process restart. Latent today (there is no
-// deployment-config delete path), so it is left for the reconcile to grow a
-// "prune tenants absent from the list" pass when a delete path lands.
+// the others from standing up. Tenants absent from the current config list
+// (e.g. after GDPR Art. 17 Tenant erasure, #829) are pruned and detached from
+// their standing client entry so refs and Guild bindings do not linger.
 func (c *Clients) EnsureAll(ctx context.Context) error {
 	deps, err := c.store.ListDeploymentConfigs(ctx)
 	if err != nil {
 		return fmt.Errorf("presence: list deployment configs: %w", err)
 	}
+	present := make(map[uuid.UUID]struct{}, len(deps))
 	for _, dep := range deps {
+		present[dep.TenantID] = struct{}{}
 		// Bounded per Tenant (#642): one Tenant's unreachable Discord must not
 		// stop the reconcile from reaching the rest.
 		tctx, cancel := context.WithTimeout(ctx, ensureTimeout)
@@ -684,6 +700,30 @@ func (c *Clients) EnsureAll(ctx context.Context) error {
 				continue
 			}
 			c.log.Warn("presence: ensure tenant failed; standing by", "tenant", dep.TenantID, "err", err)
+		}
+	}
+	// Re-check any Tenant absent from the snapshot through EnsureTenant so
+	// pruning serializes on ensureSem and re-verifies GetDeploymentConfig
+	// against Postgres — a Tenant added concurrently while EnsureAll was in
+	// flight is preserved, while a deleted Tenant is cleanly removed.
+	var candidates []uuid.UUID
+	c.mu.Lock()
+	for tid := range c.tenants {
+		if _, ok := present[tid]; !ok {
+			candidates = append(candidates, tid)
+		}
+	}
+	c.mu.Unlock()
+	for _, tid := range candidates {
+		tctx, cancel := context.WithTimeout(ctx, ensureTimeout)
+		err := c.EnsureTenant(tctx, tid)
+		cancel()
+		if err != nil {
+			if errors.Is(err, ErrRebuildBackoff) {
+				c.log.Debug("presence: standing client rebuild is backing off", "tenant", tid, "err", err)
+				continue
+			}
+			c.log.Warn("presence: prune check for tenant failed; standing by", "tenant", tid, "err", err)
 		}
 	}
 	return nil
