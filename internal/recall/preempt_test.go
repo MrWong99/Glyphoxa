@@ -147,13 +147,10 @@ func (ts *twoSessions) ctxB() context.Context {
 	return session.NewContext(context.Background(), session.Identity{SessionID: ts.sidB, CampaignID: ts.campB})
 }
 
-// settleSpeculator returns once the serial speculator has finished every pass
-// that was pending when it was called: the first wake is taken only after the
-// passes before it, and the second send returns only once the first is taken.
+// settleSpeculator waits for every active per-session speculator goroutine to
+// drain its mailbox and exit.
 func settleSpeculator(r *Recaller) {
-	r.signal <- struct{}{}
-	r.signal <- struct{}{}
-	r.signal <- struct{}{}
+	r.specWG.Wait()
 }
 
 // TestFinal_CancelsTheStaleEmbedAndTakesItsSlot is the heart of #700 on the
@@ -403,5 +400,141 @@ func TestSpeculation_PreemptedDuringTheWorldSearch_IsDroppedQuietly(t *testing.T
 	}
 	if out := logs.String(); strings.Contains(out, "prefetch failed") || strings.Contains(out, "embed failed") {
 		t.Errorf("a preempted speculation logged a failure:\n%s", out)
+	}
+}
+
+// TestSpeculator_ConcurrentSessionsDoNotStarveEachOther pins #691's per-session
+// speculator: while Session A's partial is blocked in Embed, Session B's
+// partial must start embedding concurrently without waiting for A and without
+// overwriting A's mailbox, and both sessions must record speculation hits.
+func TestSpeculator_ConcurrentSessionsDoNotStarveEachOther(t *testing.T) {
+	const (
+		partialA = "Where did the merchant hide the key?"
+		partialB = "Who guards the northern watchtower?"
+	)
+	ts := newTwoSessions(t)
+	emb := newSlotEmbedder(2)
+	ret := campaignRetriever{world: map[uuid.UUID]string{ts.campA: "a-world", ts.campB: "b-world"}}
+	m := newFakeMetrics()
+	r := New(emb, ret, ts.sessions, ts.proc, m, testLogger(), Config{Budget: 5 * time.Second})
+	t.Cleanup(r.Close)
+
+	ts.busA.Publish(voiceevent.STTPartial{Text: partialA, UtteranceID: "a1"})
+	if got := emb.awaitEntered(t, "session A's partial"); got != partialA {
+		t.Fatalf("first embed = %q, want %q", got, partialA)
+	}
+
+	// While Session A is still blocked inside Embed, Session B publishes its
+	// partial and must enter Embed concurrently (no serial head-of-line block).
+	ts.busB.Publish(voiceevent.STTPartial{Text: partialB, UtteranceID: "b1"})
+	if got := emb.awaitEntered(t, "session B's partial while session A is blocked"); got != partialB {
+		t.Fatalf("second embed = %q, want %q", got, partialB)
+	}
+
+	close(emb.release)
+	settleSpeculator(r)
+
+	memA := r.Recall(ts.ctxA(), uuid.NewString(), partialA)
+	memB := r.Recall(ts.ctxB(), uuid.NewString(), partialB)
+	if len(memA.World) != 1 || !strings.Contains(memA.World[0], "a-world") {
+		t.Errorf("session A world = %v, want a-world", memA.World)
+	}
+	if len(memB.World) != 1 || !strings.Contains(memB.World[0], "b-world") {
+		t.Errorf("session B world = %v, want b-world", memB.World)
+	}
+	if m.count(observe.RecallHit) != 2 {
+		t.Errorf("hits = %d, want 2 (both concurrent sessions speculated independently)", m.count(observe.RecallHit))
+	}
+}
+
+// TestSpeculator_BoundedPartialConcurrency verifies that concurrent partial
+// speculations across many sessions respect maxPartialSpeculations (#691) and
+// that a queued session's final preempts cleanly without leaking goroutines.
+func TestSpeculator_BoundedPartialConcurrency(t *testing.T) {
+	emb := newSlotEmbedder(maxPartialSpeculations + 2)
+	proc := voiceevent.NewBus()
+	live := make(map[uuid.UUID]uuid.UUID)
+	buses := make([]*voiceevent.Bus, maxPartialSpeculations+1)
+	sids := make([]uuid.UUID, maxPartialSpeculations+1)
+	for i := range buses {
+		sid, camp := uuid.New(), uuid.New()
+		sids[i] = sid
+		live[sid] = camp
+		buses[i] = voiceevent.NewBus()
+		t.Cleanup(voiceevent.Forward(buses[i], proc, sid.String()))
+	}
+	r := New(emb, &fakeRetriever{}, multiSessions{live: live}, proc, newFakeMetrics(), testLogger(), Config{Budget: 5 * time.Second})
+	t.Cleanup(r.Close)
+
+	// Fill all maxPartialSpeculations permits.
+	for i := range maxPartialSpeculations {
+		buses[i].Publish(voiceevent.STTPartial{Text: "Tell me about the ancient ruins.", UtteranceID: "u1"})
+		emb.awaitEntered(t, "filling partial speculation slot")
+	}
+	// One extra session queues on partialSlots without exceeding the cap.
+	buses[maxPartialSpeculations].Publish(voiceevent.STTPartial{Text: "Where is the hidden vault?", UtteranceID: "u1"})
+	select {
+	case got := <-emb.entered:
+		t.Fatalf("exceeded maxPartialSpeculations=%d: extra embed %q entered immediately", maxPartialSpeculations, got)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Release all blocked embeds: the queued session now runs and drains cleanly.
+	close(emb.release)
+	emb.awaitEntered(t, "queued session after slot freed")
+	settleSpeculator(r)
+}
+
+// TestFinal_BypassesSaturatedPartialSlots proves that when partialSlots is
+// saturated by other sessions' slow partials and a 5th session's partial is
+// queued waiting for a permit, a matching STTFinal on that 5th session does NOT
+// promote the unstarted partial: it cancels it and immediately embeds via
+// finalSlots without waiting for the blocked partials (#691).
+func TestFinal_BypassesSaturatedPartialSlots(t *testing.T) {
+	const fifthText = "Where is the hidden vault?"
+	emb := newSlotEmbedder(maxPartialSpeculations + 2)
+	proc := voiceevent.NewBus()
+	live := make(map[uuid.UUID]uuid.UUID)
+	buses := make([]*voiceevent.Bus, maxPartialSpeculations+1)
+	sids := make([]uuid.UUID, maxPartialSpeculations+1)
+	for i := range buses {
+		sid, camp := uuid.New(), uuid.New()
+		sids[i] = sid
+		live[sid] = camp
+		buses[i] = voiceevent.NewBus()
+		t.Cleanup(voiceevent.Forward(buses[i], proc, sid.String()))
+	}
+	r := New(emb, &fakeRetriever{}, multiSessions{live: live}, proc, newFakeMetrics(), testLogger(), Config{Budget: 5 * time.Second})
+	t.Cleanup(r.Close)
+	t.Cleanup(func() { close(emb.release) })
+
+	// Saturate all maxPartialSpeculations permits with 4 slow partials.
+	for i := range maxPartialSpeculations {
+		buses[i].Publish(voiceevent.STTPartial{Text: "Tell me about the ancient ruins.", UtteranceID: "u1"})
+		emb.awaitEntered(t, "filling partial slot")
+	}
+
+	// 5th session publishes a partial that queues waiting on partialSlots.
+	buses[maxPartialSpeculations].Publish(voiceevent.STTPartial{Text: fifthText, UtteranceID: "u1"})
+	// Give the 5th session's drainer a moment to register in r.specs and block on partialSlots.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		r.cacheMu.Lock()
+		sp := r.specs[live[sids[maxPartialSpeculations]]]
+		r.cacheMu.Unlock()
+		if sp != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("5th session's partial never registered in r.specs")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Matching final arrives on the 5th session while all 4 partialSlots remain
+	// blocked: the final MUST bypass partialSlots via finalSlots immediately!
+	buses[maxPartialSpeculations].Publish(voiceevent.STTFinal{Text: fifthText, UtteranceID: "u1"})
+	if got := emb.awaitEntered(t, "5th session's final bypassing saturated partialSlots"); got != fifthText {
+		t.Fatalf("entered embed = %q, want %q", got, fifthText)
 	}
 }

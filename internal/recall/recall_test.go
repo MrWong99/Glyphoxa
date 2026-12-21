@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -650,26 +651,137 @@ func TestSpeculator_RateLimitDefersNotDrops(t *testing.T) {
 	}
 }
 
-// TestMailbox_LatestWins pins the 1-slot latest-wins mailbox under a partial flood:
-// only the newest text survives to the speculator. Tests the mailbox directly (no
-// goroutine) so it is deterministic.
+// TestMailbox_LatestWins pins the per-session 1-slot latest-wins mailbox under
+// a partial flood: within one session only the newest text survives, while two
+// concurrent sessions keep independent mailboxes without overwriting each other
+// (#691). Tests the mailbox directly (before start) so it is deterministic.
 func TestMailbox_LatestWins(t *testing.T) {
 	sess := fakeSessions{campaignID: uuid.New(), active: true}
 	r := newRecaller(&fakeEmbedder{}, &fakeRetriever{}, sess,
 		newFakeMetrics(), testLogger(), Config{})
 	t.Cleanup(r.cancel)
 
-	r.onPartial(voiceevent.STTPartial{Text: "one"})
-	r.onPartial(voiceevent.STTPartial{Text: "two"})
-	r.onPartial(voiceevent.STTPartial{Text: "three"})
+	r.onPartial(voiceevent.STTPartial{SessionID: "sess-a", Text: "one"})
+	r.onPartial(voiceevent.STTPartial{SessionID: "sess-b", Text: "alpha"})
+	r.onPartial(voiceevent.STTPartial{SessionID: "sess-a", Text: "two"})
+	r.onPartial(voiceevent.STTPartial{SessionID: "sess-a", Text: "three"})
+	r.onPartial(voiceevent.STTPartial{SessionID: "sess-b", Text: "beta"})
 
-	got, _, _, ok := r.takePending()
-	if !ok || got != "three" {
-		t.Errorf("takePending = (%q, %v), want (three, true) — latest wins", got, ok)
+	gotA, _, okA := r.takePendingFor("sess-a")
+	if !okA || gotA != "three" {
+		t.Errorf("takePendingFor(sess-a) = (%q, %v), want (three, true) — latest wins", gotA, okA)
 	}
-	if _, _, _, ok := r.takePending(); ok {
-		t.Error("mailbox not empty after a drain")
+	if _, _, ok := r.takePendingFor("sess-a"); ok {
+		t.Error("sess-a mailbox not empty after a drain")
 	}
+	gotB, _, okB := r.takePendingFor("sess-b")
+	if !okB || gotB != "beta" {
+		t.Errorf("takePendingFor(sess-b) = (%q, %v), want (beta, true) — independent per-session mailbox", gotB, okB)
+	}
+	if _, _, ok := r.takePendingFor("sess-b"); ok {
+		t.Error("sess-b mailbox not empty after a drain")
+	}
+}
+
+// TestRecall_BudgetObservabilityLogsWarn pins #691's recall-budget WARN logs:
+//   - a completed recall exceeding 75% of its budget logs "memory recall approached budget"
+//     with structured campaign_id, outcome, elapsed, and budget fields;
+//   - a fast completed recall below 75% emits no WARN;
+//   - a timed-out recall logs "memory recall skipped: budget exceeded" with
+//     structured campaign_id, elapsed, and budget fields;
+//   - a barge cancellation remains silent.
+func TestRecall_BudgetObservabilityLogsWarn(t *testing.T) {
+	t.Run("approached budget emits WARN", func(t *testing.T) {
+		logs := &syncBuffer{}
+		emb := &slowEmbedder{delay: 160 * time.Millisecond}
+		ret := &fakeRetriever{
+			agentChunks: []storage.ChunkMatch{chunkMatch("personal")},
+			campChunks:  []storage.ChunkMatch{chunkMatch("world")},
+		}
+		sess := fakeSessions{campaignID: uuid.New(), active: true}
+		r := New(emb, ret, sess, stampedProc(t, voiceevent.NewBus()), newFakeMetrics(),
+			slog.New(slog.NewTextHandler(logs, nil)), Config{Budget: 200 * time.Millisecond})
+		t.Cleanup(r.Close)
+
+		mem := r.Recall(recallCtx(sess), uuid.NewString(), "do you remember the dragon")
+		if mem.IsZero() {
+			t.Fatal("expected recall to complete within budget")
+		}
+		out := logs.String()
+		if !strings.Contains(out, "memory recall approached budget") || !strings.Contains(out, sess.campaignID.String()) {
+			t.Errorf("expected approached-budget WARN with campaign_id, got:\n%s", out)
+		}
+	})
+
+	t.Run("fast recall below threshold emits no WARN", func(t *testing.T) {
+		logs := &syncBuffer{}
+		emb := &fakeEmbedder{vec: fixedVec()}
+		ret := &fakeRetriever{agentChunks: []storage.ChunkMatch{chunkMatch("personal")}}
+		sess := fakeSessions{campaignID: uuid.New(), active: true}
+		r := New(emb, ret, sess, stampedProc(t, voiceevent.NewBus()), newFakeMetrics(),
+			slog.New(slog.NewTextHandler(logs, nil)), Config{Budget: time.Second})
+		t.Cleanup(r.Close)
+
+		_ = r.Recall(recallCtx(sess), uuid.NewString(), "do you remember the dragon")
+		if out := logs.String(); out != "" {
+			t.Errorf("fast recall logged unexpected warning:\n%s", out)
+		}
+	})
+
+	t.Run("budget exceeded logs structured timeout WARN", func(t *testing.T) {
+		logs := &syncBuffer{}
+		emb := &fakeEmbedder{block: true}
+		sess := fakeSessions{campaignID: uuid.New(), active: true}
+		r := New(emb, &fakeRetriever{}, sess, stampedProc(t, voiceevent.NewBus()), newFakeMetrics(),
+			slog.New(slog.NewTextHandler(logs, nil)), Config{Budget: 30 * time.Millisecond})
+		t.Cleanup(r.Close)
+
+		mem := r.Recall(recallCtx(sess), uuid.NewString(), "do you remember the dragon")
+		if !mem.IsZero() {
+			t.Fatalf("expected zero Memory on timeout, got %+v", mem)
+		}
+		out := logs.String()
+		if !strings.Contains(out, "memory recall skipped: budget exceeded") || !strings.Contains(out, sess.campaignID.String()) {
+			t.Errorf("expected budget-exceeded WARN with campaign_id, got:\n%s", out)
+		}
+	})
+
+	t.Run("barge cancellation stays silent", func(t *testing.T) {
+		logs := &syncBuffer{}
+		sess := fakeSessions{campaignID: uuid.New(), active: true}
+		r := New(&fakeEmbedder{vec: fixedVec()}, &fakeRetriever{}, sess, stampedProc(t, voiceevent.NewBus()), newFakeMetrics(),
+			slog.New(slog.NewTextHandler(logs, nil)), Config{Budget: 200 * time.Millisecond})
+		t.Cleanup(r.Close)
+
+		ctx, cancel := context.WithCancel(recallCtx(sess))
+		cancel()
+		mem := r.Recall(ctx, uuid.NewString(), "do you remember the dragon")
+		if !mem.IsZero() {
+			t.Fatalf("expected zero Memory on barge cancel, got %+v", mem)
+		}
+		if out := logs.String(); out != "" {
+			t.Errorf("barge cancellation logged unexpected warning:\n%s", out)
+		}
+	})
+}
+
+type slowEmbedder struct {
+	delay time.Duration
+}
+
+func (s *slowEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	t := time.NewTimer(s.delay)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-t.C:
+	}
+	out := make([][]float32, len(texts))
+	for i := range out {
+		out[i] = fixedVec()
+	}
+	return out, nil
 }
 
 // multiSessions resolves distinct stamped SessionIDs to distinct campaigns — the

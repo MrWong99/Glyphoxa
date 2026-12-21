@@ -34,53 +34,97 @@ type specCache struct {
 	at time.Time
 }
 
+// sessionSpec holds one streaming-STT session's partial-speculation state (#691).
+// Giving each session its own 1-slot latest-wins mailbox, rate-limit window,
+// and on-demand drainer goroutine prevents concurrent sessions from overwriting
+// or starving one another, while exiting the drainer as soon as the mailbox is
+// empty avoids leaking idle goroutines for ended sessions.
+type sessionSpec struct {
+	sessionID string
+
+	// Mailbox and lifecycle fields guarded by Recaller.mailMu.
+	pending      string
+	pendingSeq   uint64
+	hasPending   bool
+	lastFinalSeq uint64
+	running      bool
+	lastActivity time.Time
+
+	// Rate-limit / dedup state owned exclusively by this session's single
+	// active runSessionSpec goroutine (running == true enforces single-flight
+	// per session, so no mutex is needed while running).
+	lastEmbedNorm string
+	lastEmbedAt   time.Time
+}
+
+// sessionSpecLocked returns sessionID's sessionSpec, creating one if absent and
+// sweeping idle entries older than cacheTTL. Caller holds r.mailMu.
+func (r *Recaller) sessionSpecLocked(sessionID string, wallNow time.Time) *sessionSpec {
+	for id, st := range r.sessionSpecs {
+		if id != sessionID && !st.running && !st.hasPending && wallNow.Sub(st.lastActivity) > cacheTTL {
+			delete(r.sessionSpecs, id)
+		}
+	}
+	st, ok := r.sessionSpecs[sessionID]
+	if !ok {
+		st = &sessionSpec{sessionID: sessionID}
+		r.sessionSpecs[sessionID] = st
+	}
+	st.lastActivity = wallNow
+	return st
+}
+
 // onPartial is the bus callback for [voiceevent.STTPartial]. The bus delivers
-// synchronously and callbacks MUST NOT block (relay/chunker precedent), so it only
-// stows the latest text in a 1-slot latest-wins mailbox and pokes the speculator;
-// all embedding/retrieval happens on the speculator goroutine. A stale-text
-// partial (a previous utterance's interim arriving ~1 RTT after speech_start, per
-// the #180 STTPartial doc) is harmless: it is just another candidate, and the
-// final's normalized match self-heals a wrong speculation.
+// synchronously and callbacks MUST NOT block (relay/chunker precedent), so it
+// only stows the latest text in this session's 1-slot latest-wins mailbox and
+// launches its on-demand drainer if not already running; all embedding and
+// retrieval happens off the bus callback (#691).
 func (r *Recaller) onPartial(p voiceevent.STTPartial) {
+	wallNow := time.Now()
 	r.mailMu.Lock()
+	defer r.mailMu.Unlock()
+	if r.closed {
+		return
+	}
+	s := r.sessionSpecLocked(p.SessionID, wallNow)
 	r.mailSeq++
-	r.pending = p.Text
-	r.pendingSID = p.SessionID // #487: scope the prefetch to the partial's session
-	r.pendingSeq = r.mailSeq
-	r.hasPending = true
-	r.mailMu.Unlock()
-	select {
-	case r.signal <- struct{}{}:
-	default: // a wake is already pending; the speculator will read the latest text
+	s.pending = p.Text
+	s.pendingSeq = r.mailSeq
+	s.hasPending = true
+	if r.started && !s.running {
+		s.running = true
+		r.specWG.Add(1)
+		go r.runSessionSpec(s)
 	}
 }
 
-// flight is one embed-and-prefetch of a FINAL utterance, started the moment the
-// final is published. Its point is not a head start — Address Detection is a
-// synchronous text match, so the turn's [Recaller.Recall] follows within
-// microseconds — but that the embed runs under the recaller's own context: a
-// turn that gives up at its budget no longer cancels the request, which for a
-// cold local model aborted the load every time. Recall joins the flight rather
-// than embedding the same text a second time behind it; done is closed when the
-// result is in the cache, or will never be.
+// flight is one embed-and-prefetch of a FINAL or PARTIAL utterance, started off
+// the turn path. Recall joins the flight rather than embedding the same text a
+// second time behind it; done is closed when the result is in the cache, or
+// will never be.
 type flight struct {
 	norm string
 	done chan struct{}
-	// campaignID and cancel are set only on a SPECULATIVE flight (a partial's embed,
-	// tracked as Recaller.spec): the campaign scopes which final may join or preempt
-	// it, and cancel is how a final of a different text preempts it (#700).
+	// campaignID, cancel, and started are set on a SPECULATIVE flight (a
+	// partial's embed, tracked in Recaller.specs[campaignID]): the campaign
+	// scopes which final may join or preempt it, cancel is how a final of a
+	// different text (or a final arriving before partialSlots is acquired)
+	// preempts it, and started (guarded by cacheMu) records that the partial
+	// holds a partialSlots permit so finalPreempts never promotes an unstarted
+	// partial that would block a final behind other sessions' partials (#691, #700).
 	campaignID uuid.UUID
 	cancel     context.CancelFunc
+	started    bool
 	// result is the flight's own outcome, valid once done is closed (result.valid
 	// false = the embed failed). Recall reads it from here, not from the cache: a
 	// later final of the same campaign may have replaced the cache slot meanwhile.
 	result specCache
 }
 
-// onFinal is the bus callback for [voiceevent.STTFinal]. Finals do not go through
-// the serial speculator: each gets its own goroutine (bounded by finalSlots), so
-// one table's chatter cannot queue ahead of another turn's recall. Like onPartial
-// it must not block.
+// onFinal is the bus callback for [voiceevent.STTFinal]. Finals do not wait for
+// partial speculation: each gets its own goroutine (bounded by finalSlots), so
+// one table's chatter cannot queue ahead of another turn's recall. Like
+// onPartial it must not block.
 func (r *Recaller) onFinal(f voiceevent.STTFinal) {
 	r.finalArrived(f.SessionID)
 	norm := normalize(f.Text)
@@ -104,12 +148,20 @@ func (r *Recaller) onFinal(f voiceevent.STTFinal) {
 	default:
 		return // saturated: Recall embeds inline, as it did before finals speculated
 	}
+	r.mailMu.Lock()
+	if r.closed {
+		r.mailMu.Unlock()
+		<-r.finalSlots
+		return
+	}
+	r.finals.Add(1)
+	r.mailMu.Unlock()
+
 	fl := &flight{norm: norm, done: make(chan struct{})}
 	r.cacheMu.Lock()
 	r.flights[campaignID] = fl
 	r.cacheMu.Unlock()
 
-	r.finals.Add(1)
 	go func() {
 		defer r.finals.Done()
 		defer func() { <-r.finalSlots }()
@@ -118,30 +170,31 @@ func (r *Recaller) onFinal(f voiceevent.STTFinal) {
 	}()
 }
 
-// finalPreempts settles a final against the partials' speculation (#700) and
-// reports whether the final needs no embed of its own. One embeddings slot serves
-// every caller in turn, so at speech end the final must not queue behind work it
-// makes pointless:
+// finalPreempts settles a final against its campaign's partial speculation
+// (#700) and reports whether the final needs no embed of its own:
 //
 //   - the cache already holds this exact text: nothing to do;
-//   - the in-flight speculation is for this exact text and campaign: it becomes
-//     the campaign's flight, so Recall joins it instead of embedding it again;
-//   - the in-flight speculation of this campaign is for another text (an earlier
-//     partial): it is cancelled, freeing the slot for the final's own embed.
+//   - the in-flight partial speculation of this campaign is for this exact text:
+//     it becomes the campaign's flight, so Recall joins it instead of embedding
+//     it again;
+//   - the in-flight partial speculation of this campaign is for another text (an
+//     earlier partial): it is cancelled, freeing the slot for the final's own
+//     embed.
 //
-// One critical section, so a speculation finishing between the cache check and the
-// in-flight check cannot be missed by both.
+// One critical section, so a speculation finishing between the cache check and
+// the in-flight check cannot be missed by both.
 func (r *Recaller) finalPreempts(norm string, campaignID uuid.UUID) bool {
 	r.cacheMu.Lock()
 	defer r.cacheMu.Unlock()
 	if c := r.cache[campaignID]; c.valid && c.norm == norm && time.Since(c.at) <= cacheTTL {
 		return true
 	}
-	sp := r.spec
-	if sp == nil || sp.campaignID != campaignID {
+	sp := r.specs[campaignID]
+	if sp == nil {
 		return false
 	}
-	if sp.norm == norm {
+	delete(r.specs, campaignID)
+	if sp.norm == norm && sp.started {
 		r.flights[campaignID] = sp
 		return true
 	}
@@ -160,98 +213,114 @@ func (r *Recaller) flightFor(norm string, campaignID uuid.UUID) *flight {
 	return nil
 }
 
-// finalArrived ends the session's speculation over partials (#700): once the
-// final text is known, a partial of that utterance can no longer help. The
-// session's waiting partial is dropped from the mailbox, and the arrival is
-// stamped so a partial the speculator had ALREADY taken (and has not embedded yet)
-// is recognised as stale by [Recaller.supersededByFinal].
+// finalArrived ends this session's speculation over partials (#700): once the
+// final text is known, a partial of that utterance can no longer help. Only
+// THIS session's waiting partial is dropped and stamped, so another concurrent
+// session's partial is never affected (#691).
 func (r *Recaller) finalArrived(sessionID string) {
+	wallNow := time.Now()
 	r.mailMu.Lock()
 	defer r.mailMu.Unlock()
+	s := r.sessionSpecLocked(sessionID, wallNow)
 	r.mailSeq++
-	r.lastFinalSID, r.lastFinalSeq = sessionID, r.mailSeq
-	if r.hasPending && r.pendingSID == sessionID {
-		r.hasPending = false
-	}
+	s.lastFinalSeq = r.mailSeq
+	s.hasPending = false
 }
 
-// supersededByFinal reports whether a partial taken from the mailbox at seq
-// predates the latest final of its own session.
+// supersededByFinal reports whether a partial taken from sessionID's mailbox at
+// seq predates the latest final of that same session.
 func (r *Recaller) supersededByFinal(sessionID string, seq uint64) bool {
 	r.mailMu.Lock()
 	defer r.mailMu.Unlock()
-	return r.lastFinalSID == sessionID && seq < r.lastFinalSeq
+	s := r.sessionSpecs[sessionID]
+	return s != nil && seq < s.lastFinalSeq
 }
 
-// takePending drains the latest-wins mailbox (text, originating session id, and
-// the arrival sequence number that orders it against finals).
-func (r *Recaller) takePending() (text, sessionID string, seq uint64, ok bool) {
+// takeSessionPending drains one session's latest-wins mailbox.
+func (r *Recaller) takeSessionPending(s *sessionSpec) (text string, seq uint64, ok bool) {
 	r.mailMu.Lock()
 	defer r.mailMu.Unlock()
-	if !r.hasPending {
-		return "", "", 0, false
+	if !s.hasPending {
+		return "", 0, false
 	}
-	r.hasPending = false
-	return r.pending, r.pendingSID, r.pendingSeq, true
+	s.hasPending = false
+	return s.pending, s.pendingSeq, true
 }
 
-// speculateLoop is the single speculator goroutine: it wakes on the mailbox
-// signal, speculates on the latest pending text, and exits when the recaller's
-// context is cancelled ([Recaller.Close]). One goroutine gives single-flight for
-// free — a slow embed simply defers the next candidate.
-func (r *Recaller) speculateLoop() {
-	defer close(r.specDone)
+// takePendingFor drains sessionID's latest-wins mailbox directly (used by
+// white-box mailbox tests before start is called).
+func (r *Recaller) takePendingFor(sessionID string) (text string, seq uint64, ok bool) {
+	r.mailMu.Lock()
+	defer r.mailMu.Unlock()
+	s := r.sessionSpecs[sessionID]
+	if s == nil || !s.hasPending {
+		return "", 0, false
+	}
+	s.hasPending = false
+	return s.pending, s.pendingSeq, true
+}
+
+// runSessionSpec drains one session's partial mailbox until it is empty (or the
+// recaller closes), then clears s.running and exits so ended sessions keep zero
+// idle goroutines (#691).
+func (r *Recaller) runSessionSpec(s *sessionSpec) {
+	defer r.specWG.Done()
 	for {
-		select {
-		case <-r.ctx.Done():
+		if r.ctx.Err() != nil {
+			r.mailMu.Lock()
+			s.running = false
+			s.lastActivity = time.Now()
+			r.mailMu.Unlock()
 			return
-		case <-r.signal:
-			r.drainAndSpeculate()
-			// Notify a white-box test that one pass completed (non-blocking).
-			select {
-			case r.speculated <- struct{}{}:
-			default:
+		}
+		text, seq, ok := r.takeSessionPending(s)
+		if !ok {
+			r.mailMu.Lock()
+			if !s.hasPending || r.ctx.Err() != nil {
+				s.running = false
+				s.lastActivity = time.Now()
+				r.mailMu.Unlock()
+				return
 			}
+			r.mailMu.Unlock()
+			continue
+		}
+		r.drainSessionSpec(s, text, seq)
+		// Notify a white-box test that one pass completed (non-blocking).
+		select {
+		case r.speculated <- struct{}{}:
+		default:
 		}
 	}
 }
 
-// drainAndSpeculate speculates on the latest pending text, honoring the embed rate
-// limit WITHOUT dropping the candidate: when [maybeSpeculate] reports the interval
-// has not elapsed, it waits out the remainder and retries on the latest text (a
-// newer partial supersedes, else the same one). Without this the last pre-final
-// partial inside the interval window would never be embedded — a systematic
-// speculation miss on exactly the utterance the final matches.
-func (r *Recaller) drainAndSpeculate() {
-	text, sid, seq, ok := r.takePending()
-	if !ok {
-		return
-	}
+// drainSessionSpec speculates on one session's latest pending text, honoring
+// that session's embed rate limit WITHOUT dropping the candidate: when
+// [maybeSpeculateSession] reports the interval has not elapsed, it waits out
+// the remainder and retries on the latest text for this session.
+func (r *Recaller) drainSessionSpec(s *sessionSpec, text string, seq uint64) {
 	for {
-		wait := r.maybeSpeculate(text, sid, seq)
+		wait := r.maybeSpeculateSession(s, text, seq)
 		if wait <= 0 {
 			return
 		}
 		if err := r.sleep(r.ctx, wait); err != nil {
 			return // Close cancelled the recaller
 		}
-		if newer, newSID, newSeq, ok := r.takePending(); ok {
-			text, sid, seq = newer, newSID, newSeq
+		if newer, newSeq, ok := r.takeSessionPending(s); ok {
+			text, seq = newer, newSeq
 		}
 	}
 }
 
-// maybeSpeculate embeds text and prefetches its world-context chunks when the text
-// is worth it: at least [minSpeculateWords] words and changed since the last embed.
-// It returns 0 when the pass is done (embedded, or permanently skipped as too-short
-// / unchanged); it returns a positive duration when the embed rate limit
-// ([minEmbedInterval]) has not yet elapsed — the remaining wait the caller sleeps
-// before retrying, so the candidate is deferred, never dropped. World context is
-// prefetched here (the vector is in hand); NPC-knowledge is deferred to Recall (the
-// target agent is unknown during speech). On success it replaces the single-slot
-// cache.
-func (r *Recaller) maybeSpeculate(text, sessionID string, seq uint64) time.Duration {
-	if r.supersededByFinal(sessionID, seq) {
+// maybeSpeculateSession embeds text and prefetches its world-context chunks for
+// session s when the text is worth it: ends a sentence, has at least
+// [minSpeculateWords] words, and changed since this session's last embed. It
+// returns 0 when the pass is done, or a positive duration when this session's
+// [minEmbedInterval] has not elapsed yet. Concurrent partial embeds across all
+// sessions are bounded by r.partialSlots (#691).
+func (r *Recaller) maybeSpeculateSession(s *sessionSpec, text string, seq uint64) time.Duration {
+	if r.supersededByFinal(s.sessionID, seq) {
 		return 0 // the utterance's final is already known; nothing can use this
 	}
 	if !endsSentence(text) {
@@ -261,19 +330,19 @@ func (r *Recaller) maybeSpeculate(text, sessionID string, seq uint64) time.Durat
 	if wordCount(norm) < minSpeculateWords {
 		return 0 // no retrieval signal in a one/two-word interim
 	}
-	if norm == r.lastEmbedNorm {
-		return 0 // unchanged since the last embed
+	if norm == s.lastEmbedNorm {
+		return 0 // unchanged since this session's last embed
 	}
 	now := r.now()
-	if !r.lastEmbedAt.IsZero() {
-		if since := now.Sub(r.lastEmbedAt); since < minEmbedInterval {
+	if !s.lastEmbedAt.IsZero() {
+		if since := now.Sub(s.lastEmbedAt); since < minEmbedInterval {
 			return minEmbedInterval - since // defer, do not drop (finding 2)
 		}
 	}
 	// Resolve the Campaign from the partial's OWN session (#487): an empty or
-	// unparsable SessionID (a pre-stamp / session-local straggler), or a session the
-	// registry no longer resolves, has nothing to scope the prefetch to.
-	sid, err := uuid.Parse(sessionID)
+	// unparsable SessionID (a pre-stamp / session-local straggler), or a session
+	// the registry no longer resolves, has nothing to scope the prefetch to.
+	sid, err := uuid.Parse(s.sessionID)
 	if err != nil {
 		return 0
 	}
@@ -282,26 +351,62 @@ func (r *Recaller) maybeSpeculate(text, sessionID string, seq uint64) time.Durat
 		return 0
 	}
 	campaignID := vs.CampaignID
-	// Commit to this attempt BEFORE the call so a failing/hung provider is not
-	// hammered and the same text is not re-embedded on the next tick.
-	r.lastEmbedNorm = norm
-	r.lastEmbedAt = now
 
-	// Track the embed as the in-flight speculation so a final can join or cancel it
-	// (see finalPreempts). Its context is its own, under the recaller's.
+	// Re-check before registering so a final that arrived during Resolve does
+	// not race ahead of our registration.
+	if r.supersededByFinal(s.sessionID, seq) {
+		return 0
+	}
+
+	// Register this speculation in r.specs[campaignID] BEFORE acquiring a
+	// partialSlots permit so a final for this campaign can join or cancel it
+	// immediately even while waiting for a permit (#700).
 	ctx, cancel := context.WithCancel(r.ctx)
 	defer cancel()
 	fl := &flight{norm: norm, done: make(chan struct{}), campaignID: campaignID, cancel: cancel}
 	r.cacheMu.Lock()
-	r.spec = fl
+	if prev := r.specs[campaignID]; prev != nil {
+		prev.cancel()
+	}
+	r.specs[campaignID] = fl
 	r.cacheMu.Unlock()
+	defer func() {
+		r.cacheMu.Lock()
+		if r.specs[campaignID] == fl {
+			delete(r.specs, campaignID)
+		}
+		r.cacheMu.Unlock()
+		close(fl.done)
+	}()
+
+	select {
+	case r.partialSlots <- struct{}{}:
+		defer func() { <-r.partialSlots }()
+	case <-ctx.Done():
+		return 0
+	}
+
+	// Atomically check cancellation and mark started under cacheMu so
+	// finalPreempts either sees started==false and cancels us (letting onFinal
+	// take finalSlots immediately) or sees started==true and promotes our active
+	// embed (#691).
+	r.cacheMu.Lock()
+	if ctx.Err() != nil {
+		if r.specs[campaignID] == fl {
+			delete(r.specs, campaignID)
+		}
+		r.cacheMu.Unlock()
+		return 0
+	}
+	fl.started = true
+	r.cacheMu.Unlock()
+
+	// Commit to this attempt BEFORE the call so a failing/hung provider is not
+	// hammered and the same text is not re-embedded on the next tick.
+	s.lastEmbedNorm = norm
+	s.lastEmbedAt = now
 
 	fl.result = r.embedAndCache(ctx, text, norm, campaignID)
-
-	r.cacheMu.Lock()
-	r.spec = nil
-	r.cacheMu.Unlock()
-	close(fl.done)
 	return 0
 }
 

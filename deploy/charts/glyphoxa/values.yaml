@@ -363,7 +363,8 @@ postgres:
   enabled: true
   image:
     repository: pgvector/pgvector
-    tag: pg17
+    # Pinned >= 0.8.0 so hnsw.iterative_scan is guaranteed on every deploy (#691).
+    tag: 0.8.7-pg17
     pullPolicy: IfNotPresent
   service:
     port: 5432

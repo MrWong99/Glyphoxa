@@ -33,3 +33,10 @@ The HNSW indexes `transcript_chunk_embedding_hnsw_idx` and `kg_node_embedding_hn
 ADR-0066 adds a second retrieval mode over the same grain, not a new grain. `Store.SearchChunksBySpeaker` returns the nearest Transcript Chunks of a Campaign in which one Discord User was a speaker; it is the whole of a Stand-in's memory, reached through `recall.ForSpeaker`. It is the same exact scan as the 2026-11-20 amendment with one more predicate and needs no index. Because a chunk is three to six utterances from mixed speakers, this is "scenes the player spoke in", not "only the player's words". Chunks written before Speaker Lanes (ADR-0050) carry no speaker and are never returned.
 
 A Stand-in's own speech is chunked as `Name (stand-in): …` (`storage.StandInChunkMark`, the one definition) where an ordinary line is `Name: …`. The speaker search excludes every chunk carrying the mark, so a Stand-in never recalls what a Stand-in said. The mark is a text predicate and fails closed: a chunk that merely contains the literal is excluded too.
+
+## Amendment: pinned pgvector >= 0.8.0 and HNSW iterative scan restored (2026-12-21, #691)
+
+The chart pins Postgres to `pgvector/pgvector:0.8.7-pg17` (>= 0.8.0), migration `00076` restores the partial HNSW indexes `transcript_chunk_embedding_hnsw_idx` and `kg_node_embedding_hnsw_idx`, and both `searchChunks` and `SimilarNodes` execute inside a read-only transaction with `SET LOCAL hnsw.iterative_scan = strict_order`.
+
+Removing the `MATERIALIZED` pre-filter fence lets Postgres choose the `campaign_id` btree exact scan for small campaigns (~0.4 ms) and the HNSW index for large campaigns (~0.3 ms at 12,000 rows vs ~21 ms exact), while `hnsw.iterative_scan = strict_order` ensures any HNSW scan walks past foreign-campaign neighbours in strict cosine-distance order instead of returning empty results past `hnsw.ef_search`.
+
