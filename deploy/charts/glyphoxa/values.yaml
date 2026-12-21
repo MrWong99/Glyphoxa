@@ -125,10 +125,10 @@ ollama:
   enabled: false
   image:
     repository: ollama/ollama
-    # Pin this for a reproducible install: `latest` is a moving target and the
-    # model cache below outlives the pod, so an unexpected engine bump is the
-    # one upgrade that can surprise a running deployment.
-    tag: latest
+    # Pinned to an immutable release tag for reproducible installs: the model
+    # cache below outlives the pod, so a floating tag could silently bump the
+    # engine across restarts (#826).
+    tag: "0.40.25"
     pullPolicy: IfNotPresent
   port: 11434
   # The embedding model pulled on first start (ADR-0011: v1.0 embeds through
@@ -212,7 +212,8 @@ backup:
       secretAccessKeyKey: "" # defaults to "secret-access-key"
     image:
       repository: amazon/aws-cli
-      tag: latest
+      # Pinned to an immutable release tag for reproducible offsite backups (#826).
+      tag: "2.44.5"
       pullPolicy: IfNotPresent
 
 # cloudflared Tunnel (#517) — outbound-only public exposure for a deployment
@@ -237,8 +238,9 @@ cloudflared:
     key: "" # defaults to "tunnel-token"
   image:
     repository: cloudflare/cloudflared
-    # Pin this for a reproducible install (cloudflared releases roughly monthly).
-    tag: latest
+    # Pinned to an immutable release tag for reproducible installs (cloudflared
+    # releases roughly monthly; bump deliberately, #826).
+    tag: "2026.12.2"
     pullPolicy: IfNotPresent
   # Two replicas give the tunnel redundant edge connections; one is fine for a
   # single-node home cluster (the default — nothing else here is HA).
