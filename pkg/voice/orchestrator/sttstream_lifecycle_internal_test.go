@@ -114,7 +114,7 @@ func bindLifecycle(t *testing.T, m *StreamManager, d *dialScript, clock *lifeClo
 	t.Helper()
 	m.now = clock.now
 	m.sleep = clock.sleep
-	stop := m.bind(t.Context(), voiceevent.NewBus())
+	stop := m.Bind(t.Context(), voiceevent.NewBus())
 	t.Cleanup(stop)
 	if i := d.awaitDial(t); i != 0 {
 		t.Fatalf("first dial opened session %d, want 0", i)
@@ -147,14 +147,14 @@ func TestStreamManager_SessionDeath_RedialsBeforeTheNextUtterance(t *testing.T) 
 		t.Errorf("the maintainer slept %v before redialing a session that had been healthy; want an immediate redial", got)
 	}
 
-	m.beginUtterance(clock.now())
-	m.send(streamFrame(t, 1))
-	c, ok := m.endUtterance()
-	if !ok {
+	u := m.Begin(clock.now())
+	u.Send(streamFrame(t, 1))
+	c := u.End()
+	if c == nil {
 		t.Fatal("the utterance after an idle close did not stream")
 	}
-	if tr, ok := m.awaitCommit(c); !ok || tr.Text != "ok" {
-		t.Fatalf("awaitCommit = (%+v, %v), want the committed text", tr, ok)
+	if tr, ok := c.Await(); !ok || tr.Text != "ok" {
+		t.Fatalf("Await = (%+v, %v), want the committed text", tr, ok)
 	}
 	if n := len(d.session(1).sentFrames()); n != 1 {
 		t.Errorf("fresh session received %d frames, want 1", n)
@@ -252,22 +252,22 @@ func TestStreamManager_DeathMidUtterance_UtteranceStaysBatchAfterTheRedial(t *te
 	m := NewStreamManager(d, WithStreamMetrics(spy, "elevenlabs"))
 	bindLifecycle(t, m, d, clock)
 
-	m.beginUtterance(clock.now())
-	m.send(streamFrame(t, 1))
+	u := m.Begin(clock.now())
+	u.Send(streamFrame(t, 1))
 	clock.advance(time.Minute)
 	d.kill(0, idleClose())
 	d.awaitDial(t)
 	if !m.WaitStreamUp(2 * time.Second) {
 		t.Fatal("redial never installed")
 	}
-	m.send(streamFrame(t, 2))
-	m.send(streamFrame(t, 3))
+	u.Send(streamFrame(t, 2))
+	u.Send(streamFrame(t, 3))
 
 	if n := len(d.session(1).sentFrames()); n != 0 {
 		t.Errorf("the fresh session received %d frames of an utterance that began on the dead one; want 0", n)
 	}
-	if _, ok := m.endUtterance(); ok {
-		t.Fatal("endUtterance ok=true; a split utterance must go to batch")
+	if c := u.End(); c != nil {
+		t.Fatal("End returned non-nil; a split utterance must go to batch")
 	}
 	if n := d.session(1).commitCount(); n != 0 {
 		t.Errorf("the fresh session was asked to commit %d times; want 0", n)
@@ -278,13 +278,13 @@ func TestStreamManager_DeathMidUtterance_UtteranceStaysBatchAfterTheRedial(t *te
 	}
 
 	// The next utterance streams on the fresh session.
-	m.beginUtterance(clock.now())
-	m.send(streamFrame(t, 4))
-	c, ok := m.endUtterance()
-	if !ok {
+	u2 := m.Begin(clock.now())
+	u2.Send(streamFrame(t, 4))
+	c := u2.End()
+	if c == nil {
 		t.Fatal("the utterance after the redial did not stream")
 	}
-	if _, ok := m.awaitCommit(c); !ok {
+	if _, ok := c.Await(); !ok {
 		t.Fatal("its commit did not resolve")
 	}
 	if got := spy.finalCounts(); len(got) != 2 || got[1] != (spyFinal{observe.STTTransportStream, observe.STTFinalCommitted}) {
@@ -309,14 +309,14 @@ func TestStreamManager_CommitError_RetiresTheSession(t *testing.T) {
 	first.result = &stt.CommitResult{Err: &stt.StreamError{Code: "some_future_commit_error", Fatal: false, Err: errors.New("nope")}}
 	first.mu.Unlock()
 
-	m.beginUtterance(clock.now())
-	m.send(streamFrame(t, 1))
-	c, ok := m.endUtterance()
-	if !ok {
-		t.Fatal("endUtterance ok=false on a live utterance")
+	u := m.Begin(clock.now())
+	u.Send(streamFrame(t, 1))
+	c := u.End()
+	if c == nil {
+		t.Fatal("End returned nil on a live utterance")
 	}
-	if _, ok := m.awaitCommit(c); ok {
-		t.Fatal("awaitCommit ok=true on a commit error")
+	if _, ok := c.Await(); ok {
+		t.Fatal("Await ok=true on a commit error")
 	}
 	if i := d.awaitDial(t); i != 1 {
 		t.Fatalf("no redial after a commit error (opened %d)", i)
@@ -347,11 +347,10 @@ func TestStreamManager_CountsWhyAnUtteranceWentBatch(t *testing.T) {
 	t.Run("stream_down", func(t *testing.T) {
 		spy := &spyStage{}
 		m := NewStreamManager(&fakeStreamingRecognizer{}, WithStreamMetrics(spy, "elevenlabs"))
-		m.bus = voiceevent.NewBus()
-		m.beginUtterance(time.Now()) // no session installed
-		m.send(streamFrame(t, 1))
-		if _, ok := m.endUtterance(); ok {
-			t.Fatal("endUtterance ok=true with no session")
+		u := m.Begin(time.Now()) // no session installed
+		u.Send(streamFrame(t, 1))
+		if c := u.End(); c != nil {
+			t.Fatal("End returned non-nil with no session")
 		}
 		want := spyFinal{observe.STTTransportBatchFallback, observe.STTFinalStreamDown}
 		if got := spy.finalCounts(); len(got) != 1 || got[0] != want {
@@ -360,18 +359,16 @@ func TestStreamManager_CountsWhyAnUtteranceWentBatch(t *testing.T) {
 	})
 	t.Run("commit_timeout", func(t *testing.T) {
 		spy := &spyStage{}
-		m := NewStreamManager(&fakeStreamingRecognizer{}, WithStreamMetrics(spy, "elevenlabs"),
+		m := bindFakeStream(t, &fakeStream{}, nil, WithStreamMetrics(spy, "elevenlabs"),
 			WithCommitTimeout(10*time.Millisecond))
-		m.stream = &fakeStream{} // commits never resolve
-		m.bus = voiceevent.NewBus()
-		m.beginUtterance(time.Now())
-		m.send(streamFrame(t, 1))
-		c, ok := m.endUtterance()
-		if !ok {
-			t.Fatal("endUtterance ok=false on a live utterance")
+		u := m.Begin(time.Now())
+		u.Send(streamFrame(t, 1))
+		c := u.End()
+		if c == nil {
+			t.Fatal("End returned nil on a live utterance")
 		}
-		if _, ok := m.awaitCommit(c); ok {
-			t.Fatal("awaitCommit ok=true on a stalled commit")
+		if _, ok := c.Await(); ok {
+			t.Fatal("Await ok=true on a stalled commit")
 		}
 		want := spyFinal{observe.STTTransportBatchFallback, observe.STTFinalCommitTimeout}
 		if got := spy.finalCounts(); len(got) != 1 || got[0] != want {
@@ -401,7 +398,7 @@ func TestStreamManager_LogsDialFailuresOncePerRun(t *testing.T) {
 			return ctx.Err()
 		}
 	}
-	stop := m.bind(t.Context(), voiceevent.NewBus())
+	stop := m.Bind(t.Context(), voiceevent.NewBus())
 	t.Cleanup(stop)
 
 	for range 3 { // three failed dials
@@ -485,7 +482,7 @@ func TestStreamManager_SessionDeadOnArrival_IsNotInstalled(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	stop := m.bind(t.Context(), voiceevent.NewBus())
+	stop := m.Bind(t.Context(), voiceevent.NewBus())
 	t.Cleanup(stop)
 
 	select {
@@ -552,8 +549,7 @@ func TestSegmenter_StreamedLaneIsNotCountedTwice(t *testing.T) {
 	spy := &spyStage{}
 	seg := NewSegmenter(NewVAD(bus, silentSession{}),
 		NewSTT(bus, stubRec{}, WithSTTMetrics(spy, observe.ProviderElevenLabs)))
-	sm := NewStreamManager(&fakeStreamingRecognizer{}) // down: the utterance fell back before this job
-	job := transcribeJob{ctx: t.Context(), seg: []audio.Frame{streamFrame(t, 1)}, stream: sm}
+	job := transcribeJob{ctx: t.Context(), seg: []audio.Frame{streamFrame(t, 1)}, hasStream: true}
 	if err := seg.transcribe(job); err != nil {
 		t.Fatalf("transcribe: %v", err)
 	}
@@ -571,7 +567,7 @@ func TestStreamManager_DialOnDemand_WaitsForTheFirstSpeech(t *testing.T) {
 	d := newDialScript()
 	spy := &spyStage{}
 	m := NewStreamManager(d, WithStreamDialOnDemand(), WithStreamMetrics(spy, "elevenlabs"))
-	stop := m.bind(t.Context(), voiceevent.NewBus())
+	stop := m.Bind(t.Context(), voiceevent.NewBus())
 	t.Cleanup(stop)
 
 	select {
@@ -580,9 +576,9 @@ func TestStreamManager_DialOnDemand_WaitsForTheFirstSpeech(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	m.beginUtterance(time.Now()) // first speech: this utterance is batch, and it triggers the dial
-	m.send(streamFrame(t, 1))
-	if _, ok := m.endUtterance(); ok {
+	u1 := m.Begin(time.Now()) // first speech: this utterance is batch, and it triggers the dial
+	u1.Send(streamFrame(t, 1))
+	if c := u1.End(); c != nil {
 		t.Fatal("the first utterance streamed with no session up")
 	}
 	d.awaitDial(t)
@@ -590,13 +586,13 @@ func TestStreamManager_DialOnDemand_WaitsForTheFirstSpeech(t *testing.T) {
 		t.Fatal("the first speech did not bring a session up")
 	}
 
-	m.beginUtterance(time.Now())
-	m.send(streamFrame(t, 2))
-	c, ok := m.endUtterance()
-	if !ok {
+	u2 := m.Begin(time.Now())
+	u2.Send(streamFrame(t, 2))
+	c := u2.End()
+	if c == nil {
 		t.Fatal("the second utterance did not stream")
 	}
-	if _, ok := m.awaitCommit(c); !ok {
+	if _, ok := c.Await(); !ok {
 		t.Fatal("its commit did not resolve")
 	}
 	want := []spyFinal{
@@ -621,7 +617,7 @@ func TestStreamManager_LogsAnUnexpectedSessionEnd_NotTheTeardown(t *testing.T) {
 	m.now = clock.now
 	m.sleep = clock.sleep
 	ctx, cancel := context.WithCancel(t.Context())
-	stop := m.bind(ctx, voiceevent.NewBus())
+	stop := m.Bind(ctx, voiceevent.NewBus())
 	d.awaitDial(t)
 	if !m.WaitStreamUp(2 * time.Second) {
 		t.Fatal("never up")
@@ -686,14 +682,14 @@ func TestStreamManager_UnansweredCommits_BackOffHoweverOldTheSession(t *testing.
 				s.result = tc.result
 				s.mu.Unlock()
 				clock.advance(15 * time.Second) // well past the healthy lifetime
-				m.beginUtterance(clock.now())
-				m.send(streamFrame(t, 1))
-				c, ok := m.endUtterance()
-				if !ok {
+				u := m.Begin(clock.now())
+				u.Send(streamFrame(t, 1))
+				c := u.End()
+				if c == nil {
 					t.Fatalf("turn %d did not stream", i)
 				}
-				if _, ok := m.awaitCommit(c); ok {
-					t.Fatalf("turn %d: awaitCommit ok=true on a failed commit", i)
+				if _, ok := c.Await(); ok {
+					t.Fatalf("turn %d: Await ok=true on a failed commit", i)
 				}
 				d.awaitDial(t)
 			}
@@ -786,10 +782,10 @@ func TestStreamManager_DeathThatFailsACommit_BacksOffWhicheverPathSeesItFirst(t 
 				s.result = nil // the commit stays pending until the death resolves it
 				s.mu.Unlock()
 				clock.advance(15 * time.Second) // well past the healthy lifetime
-				m.beginUtterance(clock.now())
-				m.send(streamFrame(t, 1))
-				c, ok := m.endUtterance()
-				if !ok {
+				u := m.Begin(clock.now())
+				u.Send(streamFrame(t, 1))
+				c := u.End()
+				if c == nil {
 					t.Fatalf("turn %d did not stream", i)
 				}
 				s.mu.Lock()
@@ -799,8 +795,8 @@ func TestStreamManager_DeathThatFailsACommit_BacksOffWhicheverPathSeesItFirst(t 
 					func() { d.kill(i, death()) },
 					func() { pending <- stt.CommitResult{Err: death()} },
 					func() {
-						if _, ok := m.awaitCommit(c); ok {
-							t.Errorf("turn %d: awaitCommit ok=true on a failed commit", i)
+						if _, ok := c.Await(); ok {
+							t.Errorf("turn %d: Await ok=true on a failed commit", i)
 						}
 					})
 				d.awaitDial(t)
@@ -843,13 +839,13 @@ func TestStreamManager_AnsweredCommitThenHealthyDeath_IsForgiven(t *testing.T) {
 	m := NewStreamManager(d, WithStreamBackoff(time.Second, 30*time.Second), WithCommitTimeout(2*time.Second))
 	bindLifecycle(t, m, d, clock)
 
-	m.beginUtterance(clock.now())
-	m.send(streamFrame(t, 1))
-	c, ok := m.endUtterance()
-	if !ok {
+	u := m.Begin(clock.now())
+	u.Send(streamFrame(t, 1))
+	c := u.End()
+	if c == nil {
 		t.Fatal("the utterance did not stream")
 	}
-	if _, ok := m.awaitCommit(c); !ok {
+	if _, ok := c.Await(); !ok {
 		t.Fatal("the commit failed")
 	}
 	clock.advance(15 * time.Second)
@@ -878,9 +874,9 @@ func TestStreamManager_CommitRefusedOnTheSpot_LeavesNoCommitInFlight(t *testing.
 	s.mu.Lock()
 	s.commitErr = &stt.StreamError{Code: "input_error", Fatal: false, Err: errors.New("nothing to commit")}
 	s.mu.Unlock()
-	m.beginUtterance(clock.now()) // no pre-roll, no voiced frame: nothing streamed
-	if _, ok := m.endUtterance(); ok {
-		t.Fatal("endUtterance ok=true on a refused commit")
+	u := m.Begin(clock.now()) // no pre-roll, no voiced frame: nothing streamed
+	if c := u.End(); c != nil {
+		t.Fatal("End returned non-nil on a refused commit")
 	}
 	m.mu.Lock()
 	kept := m.stream == stt.Stream(s)
