@@ -234,9 +234,11 @@ describe("ThemeStudioDialog", () => {
     expect(b.state.generateCalls).toHaveLength(2);
     expect(b.state.generateCalls[1]?.baseManifestJson).toContain("Lantern Harbour");
 
-    // 3. Live Preview updates :root vars without calling CreateTheme
+    // 3. Live Preview updates :root vars with unsaved-draft banner copy without calling CreateTheme
     fireEvent.click(screen.getByRole("button", { name: "Preview live" }));
-    expect(screen.getByTestId("theme-preview-banner")).toHaveTextContent('Previewing "Warm Lantern Harbour"');
+    expect(screen.getByTestId("theme-preview-banner")).toHaveTextContent(
+      'Previewing "Warm Lantern Harbour" — not saved yet.',
+    );
     expect(document.documentElement.style.getPropertyValue("--surface-base")).toBe("#10171f");
 
     // 4. Close without saving -> clears live preview, revokes blob URLs, zero DB writes

@@ -144,6 +144,7 @@ export function draftToCustomTheme(
     kind: "custom",
     id,
     manifest,
+    isDraft: true,
     ...(assetUrls && Object.keys(assetUrls).length > 0 ? { assetUrls } : {}),
   };
 }

@@ -23,6 +23,7 @@ import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 import {
   BUILTIN_THEMES,
+  isDraftTheme,
   protoThemeToDefinition,
   themeSwatches,
   useTheme,
@@ -348,7 +349,7 @@ export function AppearanceDialog({
             <Alert tone="info">
               <div className="gx-appearance__section-head">
                 <span>
-                  {t("theme.previewBanner", {
+                  {t(isDraftTheme(livePreview) ? "theme.previewDraftBanner" : "theme.previewBanner", {
                     name: livePreview.kind === "builtin" ? livePreview.name : livePreview.manifest.name,
                   })}
                 </span>

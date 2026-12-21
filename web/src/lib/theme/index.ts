@@ -48,6 +48,7 @@ export {
   WALLPAPER_SURFACES,
   WALLPAPER_VEILS,
   isBuiltinThemeId,
+  isDraftTheme,
   isReservedThemeName,
   isSafeWallpaperUrl,
   validateThemeManifest,

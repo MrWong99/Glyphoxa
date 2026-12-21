@@ -11,7 +11,8 @@ export const en = {
   "theme.builtinBadge": "Built-in",
   "theme.activeBadge": "Active",
   "theme.previewBadge": "Previewing",
-  "theme.previewBanner": "Previewing \"{name}\" — not saved yet.",
+  "theme.previewBanner": "Previewing \"{name}\" — not applied yet.",
+  "theme.previewDraftBanner": "Previewing \"{name}\" — not saved yet.",
   "theme.exitPreview": "Exit preview",
 
   // Personal default theme picker
@@ -160,7 +161,8 @@ export const de: Record<keyof typeof en, string> = {
   "theme.builtinBadge": "Integriert",
   "theme.activeBadge": "Aktiv",
   "theme.previewBadge": "Vorschau",
-  "theme.previewBanner": "Vorschau für „{name}“ — noch nicht gespeichert.",
+  "theme.previewBanner": "Vorschau für „{name}“ — noch nicht übernommen.",
+  "theme.previewDraftBanner": "Vorschau für „{name}“ — noch nicht gespeichert.",
   "theme.exitPreview": "Vorschau beenden",
 
   "theme.sectionPersonal": "Persönliches Standard-Theme",
