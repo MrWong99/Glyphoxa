@@ -11,6 +11,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // /scene (ADR-0072): the GM switches the running Voice Session to one of the
@@ -154,14 +155,14 @@ func sceneConfirmation(st session.SceneState) string {
 	if sceneName == "" {
 		return "The scene has been switched."
 	}
-	sceneName = clipRunes(sceneName, storage.MaxSceneNameRunes)
+	sceneName = textnorm.FitRunes(sceneName, storage.MaxSceneNameRunes)
 	names := make([]string, 0, len(st.Active.Members))
 	for _, m := range st.Active.Members {
 		n := strings.TrimSpace(m.Name)
 		if n == "" {
 			return fmt.Sprintf("The scene is now %s.", sceneName)
 		}
-		names = append(names, clipRunes(n, sceneConfirmNameRunes))
+		names = append(names, textnorm.FitRunes(n, sceneConfirmNameRunes))
 	}
 	if len(names) == 0 {
 		return fmt.Sprintf("The scene is now %s. No NPC is present.", sceneName)
@@ -171,16 +172,6 @@ func sceneConfirmation(st session.SceneState) string {
 			sceneName, strings.Join(names[:sceneConfirmNames], ", "), more)
 	}
 	return fmt.Sprintf("The scene is now %s. Present: %s.", sceneName, joinNames(names))
-}
-
-// clipRunes cuts s to at most limit runes, the last one an ellipsis when it
-// was cut.
-func clipRunes(s string, limit int) string {
-	r := []rune(s)
-	if len(r) <= limit {
-		return s
-	}
-	return string(r[:limit-1]) + "…"
 }
 
 // joinNames lists names as "A", "A and B" or "A, B and C".

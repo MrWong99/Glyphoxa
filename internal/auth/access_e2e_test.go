@@ -3,7 +3,6 @@
 package auth_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,7 +49,7 @@ func joinRoundTrip(t *testing.T, o *auth.OAuth, token string) *httptest.Response
 // spent; and revoking the grant signs the first one out and keeps them out.
 func TestAccessEndToEnd(t *testing.T) {
 	store, pool := migratedStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	admin, err := store.UpsertUser(ctx, storage.UpsertUserParams{DiscordUserID: "100000000000000001", Name: "Admin Ada"})
 	if err != nil {

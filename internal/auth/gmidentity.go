@@ -209,8 +209,7 @@ func (g *GMIdentity) IsOperatorOfTenant(tenantID uuid.UUID, discordUserID string
 func (g *GMIdentity) kickRefreshLocked() {
 	if !g.now().Before(g.expires) && !g.inflight {
 		g.inflight = true
-		g.wg.Add(1)
-		go g.refreshAsync()
+		g.wg.Go(g.refreshAsync)
 	}
 }
 
@@ -218,8 +217,6 @@ func (g *GMIdentity) kickRefreshLocked() {
 // good snapshot (warned, so a silent GM freeze is diagnosable) and re-stamps
 // the expiry either way — a broken DB retries once per TTL, not per call.
 func (g *GMIdentity) refreshAsync() {
-	defer g.wg.Done()
-
 	ctx, cancel := context.WithTimeout(context.Background(), gmRefreshTimeout)
 	defer cancel()
 	bindings, err := g.bindings.ListTenantOperatorBindings(ctx)

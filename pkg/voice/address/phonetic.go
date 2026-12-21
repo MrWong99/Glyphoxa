@@ -21,7 +21,8 @@
 package address
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/antzucaro/matchr"
@@ -101,12 +102,7 @@ func (r *EncoderRegistry) Register(lang string, enc Encoder) {
 // truth source for the Campaign Language choices (ADR-0024): a newly registered
 // encoder appears here automatically.
 func (r *EncoderRegistry) Languages() []string {
-	langs := make([]string, 0, len(r.byLang))
-	for lang := range r.byLang {
-		langs = append(langs, lang)
-	}
-	sort.Strings(langs)
-	return langs
+	return slices.Sorted(maps.Keys(r.byLang))
 }
 
 // For returns the [Encoder] registered for lang and whether one was found.

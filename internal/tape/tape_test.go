@@ -77,7 +77,7 @@ func TestRingBounded(t *testing.T) {
 	defer tp.Close()
 
 	total := 1050
-	for i := 0; i < total; i++ {
+	for i := range total {
 		tp.AppendInbound("alice", []byte{byte(i)}, base.Add(time.Duration(i)*20*time.Millisecond))
 	}
 	// Wide range so every retained frame is in-range.
@@ -244,9 +244,7 @@ func TestSnapshotConsistentUnderConcurrentAppends(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for _, id := range []string{"alice", "bob"} {
-		wg.Add(1)
-		go func(id string) {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := 0; ; i++ {
 				select {
 				case <-stop:
@@ -255,10 +253,10 @@ func TestSnapshotConsistentUnderConcurrentAppends(t *testing.T) {
 				}
 				tp.AppendInbound(id, []byte{byte(i)}, base.Add(time.Duration(i)*time.Millisecond))
 			}
-		}(id)
+		})
 	}
 	// Take many snapshots concurrently; the race detector guards internal state.
-	for i := 0; i < 200; i++ {
+	for range 200 {
 		snap := tp.Snapshot(base, base.Add(time.Hour))
 		for _, lane := range snap.Lanes {
 			// Frames must be sorted ascending — a torn read would violate this.
@@ -280,8 +278,7 @@ func BenchmarkAppendInbound(b *testing.B) {
 	// under backlog, the drop-oldest path) — both must be allocation-free.
 	opus := []byte{0x01, 0x02, 0x03}
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		tp.AppendInbound("alice", opus, base)
 	}
 }
@@ -313,7 +310,7 @@ func TestSnapshotNeverReturnsAudioOlderThanTheWindow(t *testing.T) {
 	tp := New(Window, []string{"u1"}, nil)
 	defer tp.Close()
 	t0 := time.Now().Add(-time.Hour)
-	for i := 0; i < 500; i++ { // 10s of frames, an hour ago
+	for i := range 500 { // 10s of frames, an hour ago
 		tp.AppendInbound("u1", []byte{1}, t0.Add(time.Duration(i)*20*time.Millisecond))
 	}
 	recent := time.Now().Add(-time.Second)
@@ -336,7 +333,7 @@ func TestSweepDropsExpiredAudioWithoutAnyTraffic(t *testing.T) {
 	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	tp := newTape(Window, []string{"u1"}, nil, clock.now, 2*time.Millisecond)
 	defer tp.Close()
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		tp.AppendInbound("u1", []byte{1}, clock.now())
 	}
 	if got := tp.heldFrames(); got != 50 {

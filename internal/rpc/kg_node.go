@@ -34,9 +34,7 @@ type kgNodes struct {
 // *storage.Store satisfies it. Mutations are campaign-scoped (#342), so another
 // campaign's Nodes are never mutable.
 type kgNodeStore interface {
-	CreateNode(ctx context.Context, n storage.NewKGNode) (storage.KGNode, error)
 	ListNodesPage(ctx context.Context, campaignID uuid.UUID, p storage.KGNodePage) ([]storage.KGNode, error)
-	UpdateNode(ctx context.Context, u storage.KGNodeUpdate) (storage.KGNode, error)
 	// DeleteNode returns the deleted Node's portrait blob key ('' when it had
 	// none) so the handler can release the bytes through the seam (#590).
 	DeleteNode(ctx context.Context, campaignID, id uuid.UUID) (portraitBlobKey string, err error)

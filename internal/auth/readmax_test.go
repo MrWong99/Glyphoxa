@@ -60,12 +60,12 @@ func TestHandlerOptions_BoundRequestBodies(t *testing.T) {
 		t.Parallel()
 		_, h := (&auth.Stack{}).Handler(echoHandler)
 		client := echoClient(t, h)
-		if _, err := client.CallUnary(context.Background(), connect.NewRequest(&managementv1.CreateMapRequest{
+		if _, err := client.CallUnary(t.Context(), connect.NewRequest(&managementv1.CreateMapRequest{
 			ImageBytes: make([]byte, 512<<10),
 		})); err != nil {
 			t.Fatalf("512 KiB message: %v, want success", err)
 		}
-		_, err := client.CallUnary(context.Background(), connect.NewRequest(&managementv1.CreateMapRequest{
+		_, err := client.CallUnary(t.Context(), connect.NewRequest(&managementv1.CreateMapRequest{
 			ImageBytes: make([]byte, auth.MaxRequestBytes+1),
 		}))
 		if connect.CodeOf(err) != connect.CodeResourceExhausted {
@@ -86,10 +86,10 @@ func TestHandlerOptions_BoundRequestBodies(t *testing.T) {
 			req.Header().Set("X-CSRF-Token", csrfValue)
 			return req
 		}
-		if _, err := client.CallUnary(context.Background(), signedIn(4<<20)); err != nil {
+		if _, err := client.CallUnary(t.Context(), signedIn(4<<20)); err != nil {
 			t.Fatalf("4 MiB upload: %v, want success", err)
 		}
-		_, err := client.CallUnary(context.Background(), signedIn(auth.MaxUploadRequestBytes+1))
+		_, err := client.CallUnary(t.Context(), signedIn(auth.MaxUploadRequestBytes+1))
 		if connect.CodeOf(err) != connect.CodeResourceExhausted {
 			t.Fatalf("oversized upload: err = %v, want ResourceExhausted", err)
 		}
@@ -226,7 +226,7 @@ func TestUploadHandler_ValidSessionAuthenticatesOnce(t *testing.T) {
 	req := connect.NewRequest(&managementv1.CreateMapRequest{ImageBytes: make([]byte, 2<<20)})
 	req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
 	req.Header().Set("X-CSRF-Token", csrfValue)
-	if _, err := client.CallUnary(context.Background(), req); err != nil {
+	if _, err := client.CallUnary(t.Context(), req); err != nil {
 		t.Fatalf("authenticated 2 MiB upload: %v, want success", err)
 	}
 	if got := authn.calls.Load(); got != 1 {
@@ -236,7 +236,7 @@ func TestUploadHandler_ValidSessionAuthenticatesOnce(t *testing.T) {
 	// The CSRF gate still runs behind the pre-body check.
 	noCSRF := connect.NewRequest(&managementv1.CreateMapRequest{})
 	noCSRF.Header().Set("Cookie", auth.SessionCookieName+"="+validToken)
-	if _, err := client.CallUnary(context.Background(), noCSRF); connect.CodeOf(err) != connect.CodePermissionDenied {
+	if _, err := client.CallUnary(t.Context(), noCSRF); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Errorf("mutation without the CSRF pair: err = %v, want PermissionDenied", err)
 	}
 }

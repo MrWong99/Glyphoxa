@@ -68,9 +68,7 @@ func TestRunState_ConcurrentClaimsHonourTheCap(t *testing.T) {
 	var mu sync.Mutex
 	won := 0
 	for range 50 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if claimPerRun(ctx, "a", 3) {
 				mu.Lock()
 				won++
@@ -78,7 +76,7 @@ func TestRunState_ConcurrentClaimsHonourTheCap(t *testing.T) {
 			}
 			markUntrusted(ctx)
 			_ = runUntrusted(ctx)
-		}()
+		})
 	}
 	wg.Wait()
 	if won != 3 {

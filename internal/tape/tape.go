@@ -20,9 +20,11 @@
 package tape
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
-	"sort"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -104,7 +106,7 @@ func (s Snapshot) SpeakerIDs() []string {
 		}
 		ids = append(ids, l.LaneID)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 
@@ -189,12 +191,9 @@ func New(window time.Duration, consented []string, log *slog.Logger) *Tape {
 // newTape is [New] with the retention clock and sweep period injectable.
 func newTape(window time.Duration, consented []string, log *slog.Logger, now func() time.Time, sweepEvery time.Duration) *Tape {
 	if log == nil {
-		log = slog.New(slog.NewTextHandler(discardWriter{}, nil))
+		log = slog.New(slog.DiscardHandler)
 	}
-	capFrames := int(window / frameInterval)
-	if capFrames < 1 {
-		capFrames = 1
-	}
+	capFrames := max(int(window/frameInterval), 1)
 	t := &Tape{
 		capFrames:  capFrames,
 		window:     window,
@@ -270,9 +269,7 @@ func (t *Tape) SetConsent(userID string, granted bool) {
 	t.consentMu.Lock()
 	old, _ := t.consent.Load().(map[string]struct{})
 	next := make(map[string]struct{}, len(old)+1)
-	for id := range old {
-		next[id] = struct{}{}
-	}
+	maps.Copy(next, old)
 	if granted {
 		next[userID] = struct{}{}
 	} else {
@@ -499,7 +496,7 @@ func buildSnapshot(rings map[string]*ring, from, to time.Time) Snapshot {
 		}
 		s.Lanes = append(s.Lanes, LaneSnapshot{LaneID: lane, Frames: frames})
 	}
-	sort.Slice(s.Lanes, func(i, j int) bool { return s.Lanes[i].LaneID < s.Lanes[j].LaneID })
+	slices.SortFunc(s.Lanes, func(a, b LaneSnapshot) int { return cmp.Compare(a.LaneID, b.LaneID) })
 	return s
 }
 
@@ -543,18 +540,13 @@ func (r *ring) dropBefore(cutoff time.Time) {
 // sorted ascending by At.
 func (r *ring) inRange(from, to time.Time) []Frame {
 	var out []Frame
-	for i := 0; i < r.n; i++ {
+	for i := range r.n {
 		f := r.buf[(r.start+i)%len(r.buf)]
 		if f.At.Before(from) || f.At.After(to) {
 			continue
 		}
 		out = append(out, f)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	slices.SortFunc(out, func(a, b Frame) int { return a.At.Compare(b.At) })
 	return out
 }
-
-// discardWriter is the sink for the default no-op logger.
-type discardWriter struct{}
-
-func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }

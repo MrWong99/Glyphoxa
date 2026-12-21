@@ -15,6 +15,7 @@ package discordshare
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"sort"
+	"slices"
 
 	"github.com/MrWong99/Glyphoxa/internal/discordrest"
 )
@@ -144,11 +145,8 @@ func listChannelsOfType(ctx context.Context, token, guildID, baseURL string, cha
 		}
 		kept = append(kept, positioned{ch: Channel{ID: c.ID, Name: c.Name}, pos: c.Position})
 	}
-	sort.SliceStable(kept, func(i, j int) bool {
-		if kept[i].pos != kept[j].pos {
-			return kept[i].pos < kept[j].pos
-		}
-		return kept[i].ch.Name < kept[j].ch.Name
+	slices.SortStableFunc(kept, func(a, b positioned) int {
+		return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.ch.Name, b.ch.Name))
 	})
 	out := make([]Channel, len(kept))
 	for i, k := range kept {

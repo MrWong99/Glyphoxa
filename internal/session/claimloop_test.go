@@ -1,10 +1,11 @@
 package session_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -133,11 +134,8 @@ func (f *fakeIntentStore) ListPendingVoiceSessionControls(_ context.Context, int
 			out = append(out, *c)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].CreatedAt.Before(out[j].CreatedAt)
-		}
-		return out[i].ID.String() < out[j].ID.String()
+	slices.SortFunc(out, func(a, b storage.VoiceSessionControl) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID.String(), b.ID.String()))
 	})
 	return out, nil
 }

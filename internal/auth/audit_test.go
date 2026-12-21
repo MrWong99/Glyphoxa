@@ -63,7 +63,7 @@ func TestAudit_ConnectMutationRecordsActor(t *testing.T) {
 	sink := &recordingSink{}
 	client := auditedAuthClient(t, u, &fakeWorkspaces{ws: storage.Workspace{TenantID: tenant}}, &fakeRenamer{}, sink)
 
-	if _, err := client.RenameTenant(context.Background(), signedIn(&managementv1.RenameTenantRequest{Name: "Ilse's Table"})); err != nil {
+	if _, err := client.RenameTenant(t.Context(), signedIn(&managementv1.RenameTenantRequest{Name: "Ilse's Table"})); err != nil {
 		t.Fatalf("RenameTenant: %v", err)
 	}
 	got := sink.all()
@@ -98,7 +98,7 @@ func TestAudit_ConnectMutationRecordsFailure(t *testing.T) {
 	sink := &recordingSink{}
 	client := auditedAuthClient(t, u, &fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}, &fakeRenamer{err: errors.New("db down")}, sink)
 
-	if _, err := client.RenameTenant(context.Background(), signedIn(&managementv1.RenameTenantRequest{Name: "x"})); err == nil {
+	if _, err := client.RenameTenant(t.Context(), signedIn(&managementv1.RenameTenantRequest{Name: "x"})); err == nil {
 		t.Fatal("RenameTenant succeeded over a failing store")
 	}
 	got := sink.all()
@@ -114,7 +114,7 @@ func TestAudit_ReadsAreNotRecorded(t *testing.T) {
 	sink := &recordingSink{}
 	client := auditedAuthClient(t, u, &fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}, &fakeRenamer{}, sink)
 
-	_, _ = client.GetAdmissionMode(context.Background(), signedIn(&managementv1.GetAdmissionModeRequest{}))
+	_, _ = client.GetAdmissionMode(t.Context(), signedIn(&managementv1.GetAdmissionModeRequest{}))
 	if got := sink.all(); len(got) != 0 {
 		t.Fatalf("a read was audited: %+v", got)
 	}
@@ -131,7 +131,7 @@ func TestAudit_Denials(t *testing.T) {
 		t.Parallel()
 		sink := &recordingSink{}
 		client := auditedAuthClient(t, u, guestOf(host, campaign, auth.RightWikiRead), &fakeRenamer{}, sink)
-		_, err := client.RenameTenant(context.Background(), signedIn(&managementv1.RenameTenantRequest{Name: "mine now"}))
+		_, err := client.RenameTenant(t.Context(), signedIn(&managementv1.RenameTenantRequest{Name: "mine now"}))
 		if connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("RenameTenant as guest = %v, want permission_denied", err)
 		}
@@ -150,7 +150,7 @@ func TestAudit_Denials(t *testing.T) {
 		t.Parallel()
 		sink := &recordingSink{}
 		client := auditedAuthClient(t, u, &fakeWorkspaces{}, &fakeRenamer{}, sink)
-		_, err := client.RenameTenant(context.Background(), connect.NewRequest(&managementv1.RenameTenantRequest{Name: "x"}))
+		_, err := client.RenameTenant(t.Context(), connect.NewRequest(&managementv1.RenameTenantRequest{Name: "x"}))
 		if connect.CodeOf(err) != connect.CodeUnauthenticated {
 			t.Fatalf("anonymous RenameTenant = %v, want unauthenticated", err)
 		}
@@ -165,7 +165,7 @@ func TestAudit_Denials(t *testing.T) {
 		client := auditedAuthClient(t, u, guestOf(host, campaign, auth.RightWikiRead), &fakeRenamer{}, sink)
 		req := connect.NewRequest(&managementv1.RenameTenantRequest{Name: "forged"})
 		req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken)
-		_, err := client.RenameTenant(context.Background(), req)
+		_, err := client.RenameTenant(t.Context(), req)
 		if connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("CSRF-denied RenameTenant = %v, want permission_denied", err)
 		}
@@ -284,8 +284,8 @@ func TestAudit_ReadIsNotRecorded(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client := managementv1connect.NewCampaignServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
 
-	_, _ = client.GetActiveCampaign(context.Background(), signedIn(&managementv1.GetActiveCampaignRequest{}))
-	_, _ = client.DeleteMap(context.Background(), signedIn(&managementv1.DeleteMapRequest{Id: "m-1"}))
+	_, _ = client.GetActiveCampaign(t.Context(), signedIn(&managementv1.GetActiveCampaignRequest{}))
+	_, _ = client.DeleteMap(t.Context(), signedIn(&managementv1.DeleteMapRequest{Id: "m-1"}))
 	got := sink.all()
 	if len(got) != 1 || got[0].Action != managementv1connect.CampaignServiceDeleteMapProcedure || got[0].Targets["id"] != "m-1" {
 		t.Fatalf("events = %+v, want only DeleteMap with its id", got)
@@ -307,7 +307,7 @@ func TestAudit_InvalidCampaignScopeIsRecorded(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client := managementv1connect.NewCampaignServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
 
-	_, err := client.DeleteMap(context.Background(), signedIn(&managementv1.DeleteMapRequest{Id: "m-1", CampaignId: "not-a-uuid"}))
+	_, err := client.DeleteMap(t.Context(), signedIn(&managementv1.DeleteMapRequest{Id: "m-1", CampaignId: "not-a-uuid"}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
@@ -317,7 +317,7 @@ func TestAudit_InvalidCampaignScopeIsRecorded(t *testing.T) {
 	}
 
 	// A read with a malformed Campaign Scope is refused too, and writes no row.
-	_, err = client.GetActiveCampaign(context.Background(), signedIn(&managementv1.GetActiveCampaignRequest{CampaignId: "not-a-uuid"}))
+	_, err = client.GetActiveCampaign(t.Context(), signedIn(&managementv1.GetActiveCampaignRequest{CampaignId: "not-a-uuid"}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("GetActiveCampaign code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
@@ -390,10 +390,10 @@ func TestAudit_TableActionsRecordNoNoteAndNoText(t *testing.T) {
 		t.Parallel()
 		sink := &recordingSink{}
 		client := tableActionClient(t, gm(), sink)
-		if _, err := client.Direct(context.Background(), signedIn(direct)); err != nil {
+		if _, err := client.Direct(t.Context(), signedIn(direct)); err != nil {
 			t.Fatalf("Direct: %v", err)
 		}
-		if _, err := client.Say(context.Background(), signedIn(say)); err != nil {
+		if _, err := client.Say(t.Context(), signedIn(say)); err != nil {
 			t.Fatalf("Say: %v", err)
 		}
 		got := sink.all()
@@ -408,10 +408,10 @@ func TestAudit_TableActionsRecordNoNoteAndNoText(t *testing.T) {
 		t.Parallel()
 		sink := &recordingSink{}
 		client := tableActionClient(t, guestOf(uuid.New(), campaign, auth.RightWikiEdit, auth.RightMapsEdit), sink)
-		if _, err := client.Direct(context.Background(), signedIn(direct)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		if _, err := client.Direct(t.Context(), signedIn(direct)); connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("Direct as guest = %v, want permission_denied", err)
 		}
-		if _, err := client.Say(context.Background(), signedIn(say)); connect.CodeOf(err) != connect.CodePermissionDenied {
+		if _, err := client.Say(t.Context(), signedIn(say)); connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("Say as guest = %v, want permission_denied", err)
 		}
 		got := sink.all()

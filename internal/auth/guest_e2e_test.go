@@ -3,7 +3,6 @@
 package auth_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -56,7 +55,7 @@ func stateOf(loc string) string {
 func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := pool.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+	if err := pool.QueryRow(t.Context(), query, args...).Scan(&n); err != nil {
 		t.Fatalf("count %q: %v", query, err)
 	}
 	return n
@@ -71,7 +70,7 @@ func TestCampaignGuestEndToEnd(t *testing.T) {
 	for _, mode := range []auth.AdmissionMode{auth.AdmissionAllowlist, auth.AdmissionOpen} {
 		t.Run(string(mode), func(t *testing.T) {
 			store, pool := migratedStore(t)
-			ctx := context.Background()
+			ctx := t.Context()
 			open := mode == auth.AdmissionOpen
 			planSlug := ""
 			if open {

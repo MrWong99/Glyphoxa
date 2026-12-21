@@ -19,7 +19,7 @@
 package voicebench
 
 import (
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -90,7 +90,7 @@ func Summarize(samples []time.Duration) Distribution {
 		ms[i] = float64(d.Microseconds()) / 1000.0
 		sum += ms[i]
 	}
-	sort.Float64s(ms)
+	slices.Sort(ms)
 	return Distribution{
 		N:    len(ms),
 		P50:  percentile(ms, 0.50),

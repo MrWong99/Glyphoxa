@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 )
 
@@ -296,7 +297,7 @@ func withPendingEcho(lead string, pending []string) string {
 	}
 	quoted := make([]string, len(pending))
 	for i, p := range pending {
-		quoted[i] = fmt.Sprintf("%q", truncateRunes(p, maxEchoedRunes))
+		quoted[i] = fmt.Sprintf("%q", textnorm.TruncateRunesEllipsis(p, maxEchoedRunes))
 	}
 	return lead + " You have already proposed these facts about this subject (do not repeat them): " +
 		strings.Join(quoted, "; ") + "."

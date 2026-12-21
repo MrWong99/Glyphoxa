@@ -110,7 +110,7 @@ func exchangeReq(withSession, withCSRF bool) *connect.Request[managementv1.Plann
 func TestStreamingHandler_NoSession_Unauthenticated(t *testing.T) {
 	t.Parallel()
 	client, probe := newStreamProbeClient(t)
-	stream, err := client.PlanningExchange(context.Background(), exchangeReq(false, false))
+	stream, err := client.PlanningExchange(t.Context(), exchangeReq(false, false))
 	if err == nil {
 		err = drainStream(stream)
 	}
@@ -127,7 +127,7 @@ func TestStreamingHandler_NoCSRF_PermissionDenied(t *testing.T) {
 	client, probe := newStreamProbeClient(t)
 	// A Connect stream open is a POST and PlanningExchange is state-changing:
 	// the double-submit CSRF check applies exactly as to a unary mutation.
-	stream, err := client.PlanningExchange(context.Background(), exchangeReq(true, false))
+	stream, err := client.PlanningExchange(t.Context(), exchangeReq(true, false))
 	if err == nil {
 		err = drainStream(stream)
 	}
@@ -142,7 +142,7 @@ func TestStreamingHandler_NoCSRF_PermissionDenied(t *testing.T) {
 func TestStreamingHandler_FullPolicy_InjectsIdentity(t *testing.T) {
 	t.Parallel()
 	client, probe := newStreamProbeClient(t)
-	stream, err := client.PlanningExchange(context.Background(), exchangeReq(true, true))
+	stream, err := client.PlanningExchange(t.Context(), exchangeReq(true, true))
 	if err == nil {
 		err = drainStream(stream)
 	}
@@ -173,7 +173,7 @@ func TestStreamingAudit_PlanningExchange(t *testing.T) {
 	t.Run("success records thread_id without payload", func(t *testing.T) {
 		t.Parallel()
 		client, _, sink := newAuditedStreamProbeClient(t, &streamProbe{})
-		stream, err := client.PlanningExchange(context.Background(), newReq())
+		stream, err := client.PlanningExchange(t.Context(), newReq())
 		if err == nil {
 			err = drainStream(stream)
 		}
@@ -201,7 +201,7 @@ func TestStreamingAudit_PlanningExchange(t *testing.T) {
 		client, _, sink := newAuditedStreamProbeClient(t, &streamProbe{
 			err: connect.NewError(connect.CodeFailedPrecondition, errors.New("no provider")),
 		})
-		stream, err := client.PlanningExchange(context.Background(), newReq())
+		stream, err := client.PlanningExchange(t.Context(), newReq())
 		if err == nil {
 			err = drainStream(stream)
 		}
@@ -289,7 +289,7 @@ func TestStreamingAudit_EndsBeforeFirstMessage_NoTargets(t *testing.T) {
 		header: hdr,
 		recv:   func(any) error { return io.EOF },
 	}
-	if err := handler(context.Background(), conn); !errors.Is(err, io.EOF) {
+	if err := handler(t.Context(), conn); !errors.Is(err, io.EOF) {
 		t.Fatalf("err = %v, want io.EOF", err)
 	}
 	got := sink.all()

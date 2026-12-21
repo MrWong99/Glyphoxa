@@ -6,7 +6,6 @@ package auth_test
 
 import (
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -54,7 +53,7 @@ func TestLimitTable_EveryMutationIsClassified(t *testing.T) {
 			missing = append(missing, proc)
 		}
 	}
-	sort.Strings(missing)
+	slices.Sort(missing)
 	for _, proc := range missing {
 		t.Errorf("%s changes state but has no Rate Limit Class. Add it to procedureLimits "+
 			"(internal/auth/limit_table.go); until then it is limited as paid, the tightest class.", proc)
@@ -124,16 +123,9 @@ func TestLimitTable_Pinned(t *testing.T) {
 	}
 	for class, want := range wantByClass {
 		g := got[class]
-		sort.Strings(g)
-		if len(g) != len(want) {
+		slices.Sort(g)
+		if !slices.Equal(g, want) {
 			t.Errorf("class %s: got %v, want %v", class, g, want)
-			continue
-		}
-		for i := range g {
-			if g[i] != want[i] {
-				t.Errorf("class %s: got %v, want %v", class, g, want)
-				break
-			}
 		}
 	}
 }

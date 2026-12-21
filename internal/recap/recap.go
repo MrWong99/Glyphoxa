@@ -24,7 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -192,8 +192,8 @@ func (e *Engine) Recap(ctx context.Context, sessionIDs []uuid.UUID) (res Result,
 		}
 	}
 	// Chronological order: multi-session join and the reported SessionIDs both use it.
-	sort.SliceStable(sessions, func(i, j int) bool {
-		return sessions[i].StartedAt.Before(sessions[j].StartedAt)
+	slices.SortStableFunc(sessions, func(a, b storage.VoiceSession) int {
+		return a.StartedAt.Compare(b.StartedAt)
 	})
 
 	campaign, err := e.st.GetCampaign(ctx, campaignID)

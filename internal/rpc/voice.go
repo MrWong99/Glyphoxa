@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -456,7 +456,7 @@ func (s *VoiceServer) ListModels(
 // removes (#227).
 func llmCatalog(provider string, d llmbuild.DeploymentDefault, models []string) []string {
 	rest := slices.Clone(models)
-	sort.Strings(rest)
+	slices.Sort(rest)
 	return pinFirst(d.VoiceModel(provider, ""), rest)
 }
 
@@ -520,10 +520,7 @@ func (s *VoiceServer) PreviewVoice(
 	if voiceID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("voice_id is required"))
 	}
-	text := req.Msg.GetText()
-	if text == "" {
-		text = defaultPreviewText
-	}
+	text := cmp.Or(req.Msg.GetText(), defaultPreviewText)
 	chars := utf8.RuneCountInString(text)
 	if chars > maxPreviewRunes {
 		return nil, connect.NewError(connect.CodeInvalidArgument,
@@ -596,9 +593,7 @@ func (s *VoiceServer) PreviewVoice(
 		}
 		return nil, connect.NewError(connect.CodeCanceled, err)
 	}
-	if channels == 0 {
-		channels = 1
-	}
+	channels = cmp.Or(channels, 1)
 
 	return connect.NewResponse(&managementv1.PreviewVoiceResponse{
 		Audio:      encodeWAV(pcm, sampleRate, channels),
@@ -910,11 +905,9 @@ func (s *VoiceServer) healthDiscord(ctx context.Context, tenantID uuid.UUID, las
 	if err != nil {
 		return s.degraded("discord", err)
 	}
-	if token == "" {
-		// No saved token: the central Bot serves this Tenant (ADR-0057) — probe
-		// the token a session start would use, not an empty one.
-		token = s.envBotToken
-	}
+	// No saved token: the central Bot serves this Tenant (ADR-0057) — probe
+	// the token a session start would use, not an empty one.
+	token = cmp.Or(token, s.envBotToken)
 	if token == "" {
 		return s.degraded("discord", errMissingKey)
 	}
@@ -1077,10 +1070,7 @@ func toProtoVoice(v tts.Voice) *managementv1.Voice {
 // voiceLabel renders the "ElevenLabs · Marcus" display string. ElevenLabs is the
 // only MVP TTS provider (ADR-0039); unknown providers fall back to their id.
 func voiceLabel(v tts.Voice) string {
-	name := v.Name
-	if name == "" {
-		name = v.VoiceID
-	}
+	name := cmp.Or(v.Name, v.VoiceID)
 	provider := v.ProviderID
 	if provider == elevenlabs.ProviderID {
 		provider = "ElevenLabs"

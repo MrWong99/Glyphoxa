@@ -680,10 +680,7 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 	if log == nil {
 		log = slog.Default()
 	}
-	maxSessions := deps.MaxSessions
-	if maxSessions < 1 {
-		maxSessions = 1 // unset / invalid ⇒ today's single-session default (byte-identical)
-	}
+	maxSessions := max(deps.MaxSessions, 1) // unset / invalid ⇒ today's single-session default (byte-identical)
 	m := &Manager{
 		store:                  store,
 		run:                    run,

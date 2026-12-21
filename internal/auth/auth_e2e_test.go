@@ -10,7 +10,6 @@
 package auth_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
@@ -55,7 +54,7 @@ func cookieByName(cookies []*http.Cookie, name string) *http.Cookie {
 // the session row.
 func TestAuthEndToEnd(t *testing.T) {
 	store, pool := migratedStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	disc := &fakeDiscord{user: auth.DiscordUser{
 		ID: "555", Username: "sora", GlobalName: "Sora Vance", AvatarURL: "https://cdn/a.png",

@@ -86,7 +86,7 @@ func TestInterceptor_ConcurrentCreatesAreExact(t *testing.T) {
 	refused := make(chan error, 16)
 	for range 16 {
 		wg.Go(func() {
-			if err := srv.call(context.Background(), proc); err != nil {
+			if err := srv.call(t.Context(), proc); err != nil {
 				refused <- err
 			}
 		})
@@ -127,9 +127,9 @@ func TestInterceptor_BlobOnlyCallDoesNotHoldTenantLock(t *testing.T) {
 		}, nil)
 
 		slowDone := make(chan error, 1)
-		go func() { slowDone <- srv.call(context.Background(), slow) }()
+		go func() { slowDone <- srv.call(t.Context(), slow) }()
 		<-entered
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		err := srv.call(ctx, create)
 		cancel()
 		close(release)
@@ -151,7 +151,7 @@ func TestInterceptor_BlobOnlyCallStillRefusedAtCap(t *testing.T) {
 	srv := newLockServer(t, st, map[string]func(context.Context) error{
 		proc: func(context.Context) error { return errors.New("handler ran past a refused quota") },
 	}, nil)
-	err := srv.call(context.Background(), proc)
+	err := srv.call(t.Context(), proc)
 	var ce *connect.Error
 	if !errors.As(err, &ce) || ce.Code() != connect.CodeResourceExhausted || ce.Meta().Get("Glyphoxa-Limit") != "max_blob_bytes" {
 		t.Fatalf("at blob cap = %v, want max_blob_bytes refusal", err)
@@ -184,14 +184,14 @@ func TestInterceptor_OpenStreamDoesNotHoldTenantLock(t *testing.T) {
 
 	streamDone := make(chan error, 1)
 	go func() {
-		stream, err := client.PlanningExchange(context.Background(), exchangeReq(true, true))
+		stream, err := client.PlanningExchange(t.Context(), exchangeReq(true, true))
 		if err == nil {
 			err = drainStream(stream)
 		}
 		streamDone <- err
 	}()
 	<-chat.entered
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	err := srv.call(ctx, create)
 	cancel()
 	close(chat.release)

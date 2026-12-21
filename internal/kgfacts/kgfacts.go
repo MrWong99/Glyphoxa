@@ -31,6 +31,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 )
@@ -310,7 +311,7 @@ func renderFacts(nodes []storage.KGNode) []string {
 // SQL. The defensive skip below costs nothing and keeps the guarantee readable at
 // the point it matters.
 func renderFact(n storage.KGNode) string {
-	head := fmt.Sprintf("### %s (%s)", truncateRunes(n.Name, MaxNameChars), typeLabel(n.Type))
+	head := fmt.Sprintf("### %s (%s)", textnorm.TruncateRunesEllipsis(n.Name, MaxNameChars), typeLabel(n.Type))
 	// composeContent owns the whole per-fact bound. Truncating its result AGAIN
 	// here would cut from the tail and undo the split — deleting the body it just
 	// reserved room for.
@@ -387,9 +388,9 @@ func composeContent(n storage.KGNode) string {
 	// One source: the pre-aspect behaviour, unchanged.
 	switch {
 	case body == "":
-		return truncateRunes(aspects, MaxFactChars)
+		return textnorm.TruncateRunesEllipsis(aspects, MaxFactChars)
 	case aspects == "":
-		return truncateRunes(body, MaxFactChars)
+		return textnorm.TruncateRunesEllipsis(body, MaxFactChars)
 	}
 
 	const sep = "\n\n"
@@ -411,30 +412,7 @@ func composeContent(n storage.KGNode) string {
 		bodyShare += aspectShare - aspectRunes
 		aspectShare = aspectRunes
 	}
-	return fitRunes(aspects, aspectShare) + sep + fitRunes(body, bodyShare)
-}
-
-// fitRunes trims s to at most max runes INCLUDING the ellipsis it adds when it
-// cuts — unlike truncateRunes, whose result is max+1 when it cuts. The split above
-// needs exactness: two parts that each overshoot by a rune would push the composed
-// fact past the budget the split exists to respect.
-func fitRunes(s string, max int) string {
-	// A negative max would panic on the slice below. It is unreachable with the
-	// current constants — every share is either >= MinBodyShare of a positive
-	// budget or equal to an actual rune count — but this function is one tuning
-	// change away from being called with one, and a panic in the prompt path takes
-	// down a live turn.
-	if max <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	if max == 1 {
-		return string(r[:1])
-	}
-	return string(r[:max-1]) + "…"
+	return textnorm.FitRunes(aspects, aspectShare) + sep + textnorm.FitRunes(body, bodyShare)
 }
 
 // MaxRelationChars bounds the per-edge relation clause. One clause, and a short
@@ -447,10 +425,10 @@ const MaxRelationChars = 120
 // agreed to.
 func relationClause(n storage.KGNode) string {
 	if note := strings.TrimSpace(n.RelationNote); note != "" {
-		return truncateRunes(note, MaxRelationChars)
+		return textnorm.TruncateRunesEllipsis(note, MaxRelationChars)
 	}
 	e := storage.KGEdge{Disposition: n.RelationDisposition}
-	return truncateRunes(e.DispositionClause(strings.TrimSpace(n.Name)), MaxRelationChars)
+	return textnorm.TruncateRunesEllipsis(e.DispositionClause(strings.TrimSpace(n.Name)), MaxRelationChars)
 }
 
 // typeLabel maps a Node type onto its GM-facing label (#126 test contract) via
@@ -458,19 +436,6 @@ func relationClause(n storage.KGNode) string {
 // "Note" there.
 func typeLabel(t storage.KGNodeType) string {
 	return kgvocab.NodeTypeLabel(string(t))
-}
-
-// truncateRunes trims s to at most max runes, appending an ellipsis when it cut —
-// rune-safe so a multibyte character is never split mid-codepoint.
-func truncateRunes(s string, max int) string {
-	if max <= 0 {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }
 
 // discardMetrics is the no-op Metrics used when none is configured.

@@ -1,12 +1,12 @@
 package llmbench
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -80,15 +80,18 @@ func ReadReports(dir string) ([]CandidateReport, error) {
 	for i, c := range Candidates() {
 		rank[c.Name] = i + 1
 	}
-	sort.SliceStable(reports, func(i, j int) bool {
-		a, b := rank[reports[i].Candidate.Name], rank[reports[j].Candidate.Name]
+	slices.SortStableFunc(reports, func(a, b CandidateReport) int {
+		ra, rb := rank[a.Candidate.Name], rank[b.Candidate.Name]
 		switch {
-		case a != 0 && b != 0:
-			return a < b
-		case a != 0 || b != 0:
-			return a != 0
+		case ra != 0 && rb != 0:
+			return cmp.Compare(ra, rb)
+		case ra != 0:
+			return -1
+		case rb != 0:
+			return 1
+		default:
+			return cmp.Compare(a.Candidate.Name, b.Candidate.Name)
 		}
-		return reports[i].Candidate.Name < reports[j].Candidate.Name
 	})
 	return reports, nil
 }

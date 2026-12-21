@@ -69,13 +69,13 @@ func TestDirective_TurnBudgetConsumedOnCommittedTurnsOnly(t *testing.T) {
 		t.Fatalf("DirectAs: %v", err)
 	}
 	// Peeks (speculative paths) return the text without consuming — any number.
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if got := mgr.Directive(ctx, id, false); got != "Bart lies about the key." {
 			t.Fatalf("peek %d = %q, want the directive", i, got)
 		}
 	}
 	// Two committed turns ride the directive...
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if got := mgr.Directive(ctx, id, true); got != "Bart lies about the key." {
 			t.Fatalf("committed consult %d = %q, want the directive", i, got)
 		}
@@ -99,7 +99,7 @@ func TestDirective_StickyReplaceAndClear(t *testing.T) {
 	if err := mgr.DirectAs(ctx, tenantID, id, "Speak in riddles.", 0); err != nil {
 		t.Fatalf("DirectAs sticky: %v", err)
 	}
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if got := mgr.Directive(ctx, id, true); got != "Speak in riddles." {
 			t.Fatalf("sticky consult %d = %q, want the directive", i, got)
 		}

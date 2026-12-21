@@ -46,7 +46,7 @@ func TestInterceptor_RateLimitedIsResourceExhausted(t *testing.T) {
 	cfg.Actor[limits.ClassWrite] = limits.Rate{PerMinute: 6, Burst: 1}
 	u := operator()
 	client := limitedAuthClient(t, u, &fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}, cfg, &recordingSink{})
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := client.RenameTenant(ctx, signedIn(&managementv1.RenameTenantRequest{Name: "a"})); err != nil {
 		t.Fatalf("first RenameTenant: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestRateLimitedIsNeverAudited(t *testing.T) {
 	cfg.Actor[limits.ClassWrite] = limits.Rate{PerMinute: 6, Burst: 1}
 	sink := &recordingSink{}
 	client := limitedAuthClient(t, operator(), &fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}, cfg, sink)
-	ctx := context.Background()
+	ctx := t.Context()
 	for range 5 {
 		_, _ = client.RenameTenant(ctx, signedIn(&managementv1.RenameTenantRequest{Name: "a"}))
 	}
@@ -97,7 +97,7 @@ func TestRecordDenial_BudgetSuppressesRows(t *testing.T) {
 	sink := &recordingSink{}
 	// A guest probing a GM-only mutation over and over.
 	client := limitedAuthClient(t, operator(), guestOf(uuid.New(), uuid.New(), auth.RightWikiRead), cfg, sink)
-	ctx := context.Background()
+	ctx := t.Context()
 	for range 6 {
 		_, err := client.RenameTenant(ctx, signedIn(&managementv1.RenameTenantRequest{Name: "x"}))
 		if connect.CodeOf(err) != connect.CodePermissionDenied {
@@ -157,7 +157,7 @@ func TestAdapterParity_RateLimited(t *testing.T) {
 	var connectErr error
 	var rec *httptest.ResponseRecorder
 	for range 2 {
-		_, connectErr = client.Logout(context.Background(), signedIn(&managementv1.LogoutRequest{}))
+		_, connectErr = client.Logout(t.Context(), signedIn(&managementv1.LogoutRequest{}))
 		req := httptest.NewRequest(http.MethodPost, "/write", nil)
 		req.Header.Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
 		req.Header.Set("X-CSRF-Token", csrfValue)
@@ -305,7 +305,7 @@ func classStubCall(t *testing.T, cfg limits.Config, procs map[string]connect.Ide
 	t.Cleanup(srv.Close)
 	return func(proc string) error {
 		c := connect.NewClient[managementv1.CreateMapRequest, managementv1.CreateMapResponse](srv.Client(), srv.URL+proc)
-		_, err := c.CallUnary(context.Background(), signedIn(&managementv1.CreateMapRequest{}))
+		_, err := c.CallUnary(t.Context(), signedIn(&managementv1.CreateMapRequest{}))
 		return err
 	}
 }
@@ -450,7 +450,7 @@ func TestRecordDenial_BudgetIsPerActor(t *testing.T) {
 		req := connect.NewRequest(&managementv1.RenameTenantRequest{Name: "x"})
 		req.Header().Set("Cookie", auth.SessionCookieName+"="+token+"; "+auth.CSRFCookieName+"="+csrfValue)
 		req.Header().Set("X-CSRF-Token", csrfValue)
-		if _, err := client.RenameTenant(context.Background(), req); connect.CodeOf(err) != connect.CodePermissionDenied {
+		if _, err := client.RenameTenant(t.Context(), req); connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("probe = %v, want permission_denied", err)
 		}
 	}
@@ -482,7 +482,7 @@ func TestStreamingHandler_RateLimited(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client := managementv1connect.NewChatServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
 	open := func() error {
-		stream, err := client.PlanningExchange(context.Background(), exchangeReq(true, true))
+		stream, err := client.PlanningExchange(t.Context(), exchangeReq(true, true))
 		if err == nil {
 			err = drainStream(stream)
 		}

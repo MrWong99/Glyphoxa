@@ -119,7 +119,7 @@ func TestSend_WriteQueueFull_RestoresAggregatedAudio(t *testing.T) {
 	// Four 32 ms frames cross the 100 ms threshold on the fourth, triggering a
 	// flush that cannot enqueue.
 	var lastErr error
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		f, err := audio.NewFrame(samples, 16000, 32)
 		if err != nil {
 			t.Fatalf("NewFrame: %v", err)

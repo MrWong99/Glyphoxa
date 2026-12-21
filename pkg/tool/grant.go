@@ -1,6 +1,10 @@
 package tool
 
-import "sort"
+import (
+	"cmp"
+	"maps"
+	"slices"
+)
 
 // Grant is an Agent's explicit permission to invoke one named Tool, with
 // optional per-grant Config that may narrow the Tool's authority for that Agent
@@ -55,13 +59,8 @@ func NewGrantSet(registry *Registry, grants ...Grant) *GrantSet {
 // tool-call round) without affecting any other turn. Removing a name that is not
 // granted is a no-op copy.
 func (gs *GrantSet) Without(toolName string) *GrantSet {
-	m := make(map[string]Grant, len(gs.grants))
-	for name, g := range gs.grants {
-		if name == toolName {
-			continue
-		}
-		m[name] = g
-	}
+	m := maps.Clone(gs.grants)
+	delete(m, toolName)
 	return &GrantSet{registry: gs.registry, grants: m}
 }
 
@@ -100,6 +99,6 @@ func (gs *GrantSet) Declarations() []Decl {
 			InputSchema: t.InputSchema(),
 		})
 	}
-	sort.Slice(decls, func(i, j int) bool { return decls[i].Name < decls[j].Name })
+	slices.SortFunc(decls, func(a, b Decl) int { return cmp.Compare(a.Name, b.Name) })
 	return decls
 }

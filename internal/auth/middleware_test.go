@@ -124,7 +124,7 @@ func TestRequireTenant_ChainInjectsTenant(t *testing.T) {
 // TestRequireTenant_ResolveFailure401 documents the byte-endpoint posture: when the
 // operator has no bound tenant (storage.ErrNotFound), RequireTenant rejects 401 (the handlers
 // require a tenant, so proceeding tenantless only 401s deeper — this fails fast
-// with the same code). Unlike the Connect NewTenantInterceptor, which proceeds
+// with the same code). Unlike the Connect TenantOptional posture, which proceeds
 // tenantless and lets each handler fail on its own terms.
 func TestRequireTenant_ResolveFailure401(t *testing.T) {
 	op := storage.User{ID: uuid.New(), Name: "op", Role: "operator"}

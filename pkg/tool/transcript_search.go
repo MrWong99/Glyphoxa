@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // Result budgets shared by the knowledge Tools (#296), mirroring the kgfacts
@@ -149,7 +151,7 @@ func renderTranscriptHits(hits []TranscriptHit) string {
 	runes := 0
 	n := 0
 	for _, h := range hits {
-		line := fmt.Sprintf("%d. [%s] %s: %s", n+1, h.Kind, h.Who, truncateRunes(h.Text, MaxTranscriptLineRunes))
+		line := fmt.Sprintf("%d. [%s] %s: %s", n+1, h.Kind, h.Who, textnorm.TruncateRunesEllipsis(h.Text, MaxTranscriptLineRunes))
 		add := line
 		if n > 0 {
 			add = "\n" + line
@@ -163,17 +165,4 @@ func renderTranscriptHits(hits []TranscriptHit) string {
 		n++
 	}
 	return b.String()
-}
-
-// truncateRunes trims s to at most max runes, appending an ellipsis when it cut —
-// rune-safe so a multibyte character is never split (mirrors kgfacts).
-func truncateRunes(s string, max int) string {
-	if max <= 0 {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }

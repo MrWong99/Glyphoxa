@@ -75,7 +75,7 @@ const (
 func TestGMIdentityUnion(t *testing.T) {
 	bindings := &fakeBindings{ids: []string{boundGM}}
 	g := NewGMIdentity(bindings, ParseOperatorAllowlist(allowedGM), nil)
-	if err := g.Refresh(context.Background()); err != nil {
+	if err := g.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 
@@ -106,7 +106,7 @@ func TestIsGMInTenant(t *testing.T) {
 		{TenantID: tenantA, DiscordUserID: boundGM},
 	}}
 	g := NewGMIdentity(bindings, ParseOperatorAllowlist(allowedGM), nil)
-	if err := g.Refresh(context.Background()); err != nil {
+	if err := g.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestIsGMInTenant(t *testing.T) {
 func TestGMIdentityRefreshErrorKeepsAllowlist(t *testing.T) {
 	bindings := &fakeBindings{err: errors.New("db down")}
 	g := NewGMIdentity(bindings, ParseOperatorAllowlist(allowedGM), nil)
-	if err := g.Refresh(context.Background()); err == nil {
+	if err := g.Refresh(t.Context()); err == nil {
 		t.Fatal("Refresh must surface the lister error")
 	}
 
@@ -166,7 +166,7 @@ func TestGMIdentityStaleServesSnapshotAndRefreshesOnce(t *testing.T) {
 		return now
 	}
 
-	if err := g.Refresh(context.Background()); err != nil {
+	if err := g.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 	if got := bindings.callCount(); got != 1 {
@@ -220,7 +220,7 @@ func TestGMIdentityFailedBackgroundRefreshKeepsSnapshot(t *testing.T) {
 		return now
 	}
 
-	if err := g.Refresh(context.Background()); err != nil {
+	if err := g.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 
@@ -253,19 +253,19 @@ func TestGMIdentityFailedBackgroundRefreshKeepsSnapshot(t *testing.T) {
 // all — the "Butler unaddressable by voice" warning condition.
 func TestGMIdentityEmpty(t *testing.T) {
 	g := NewGMIdentity(&fakeBindings{}, ParseOperatorAllowlist(""), nil)
-	_ = g.Refresh(context.Background())
+	_ = g.Refresh(t.Context())
 	if !g.Empty() {
 		t.Error("no bindings + empty allowlist must report Empty")
 	}
 
 	g = NewGMIdentity(&fakeBindings{ids: []string{boundGM}}, ParseOperatorAllowlist(""), nil)
-	_ = g.Refresh(context.Background())
+	_ = g.Refresh(t.Context())
 	if g.Empty() {
 		t.Error("a tenant-bound operator must clear Empty")
 	}
 
 	g = NewGMIdentity(&fakeBindings{}, ParseOperatorAllowlist(allowedGM), nil)
-	_ = g.Refresh(context.Background())
+	_ = g.Refresh(t.Context())
 	if g.Empty() {
 		t.Error("an allowlisted snowflake must clear Empty")
 	}
@@ -285,7 +285,7 @@ func TestIsOperatorOfTenant(t *testing.T) {
 		{TenantID: tenantB, DiscordUserID: allowedGM},
 	}}
 	g := NewGMIdentity(bindings, ParseOperatorAllowlist(allowedGM), nil)
-	if err := g.Refresh(context.Background()); err != nil {
+	if err := g.Refresh(t.Context()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 

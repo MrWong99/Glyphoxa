@@ -1,8 +1,9 @@
 package address
 
 import (
+	"cmp"
 	"log/slog"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -658,22 +659,12 @@ func (m *Matcher) match(speakerID, text string, excludeButler bool) []voiceevent
 	// hit survives only when it is the ONLY thing addressed (a solo address to a
 	// muted NPC), so its decision flows to the reactor's mute gate and ends the
 	// turn with TurnEndMute rather than re-routing.
-	anyUnmuted := false
-	for i := range hits {
-		if _, isMuted := m.muted[hits[i].agent.Target.AgentID]; !isMuted {
-			anyUnmuted = true
-			break
-		}
+	isMuted := func(h scored) bool {
+		_, muted := m.muted[h.agent.Target.AgentID]
+		return muted
 	}
-	if anyUnmuted {
-		kept := hits[:0]
-		for _, h := range hits {
-			if _, isMuted := m.muted[h.agent.Target.AgentID]; isMuted {
-				continue
-			}
-			kept = append(kept, h)
-		}
-		hits = kept
+	if slices.ContainsFunc(hits, func(h scored) bool { return !isMuted(h) }) {
+		hits = slices.DeleteFunc(hits, isMuted)
 	}
 
 	// Tie-break chain (ADR-0024 amendment, #400/#413):
@@ -696,19 +687,23 @@ func (m *Matcher) match(speakerID, text string, excludeButler bool) []voiceevent
 	// still keeps a phonetic topic-collision ("geht" ≈ "Gott") from stealing an
 	// exactly-addressed Character (#413), and #198/#199 char-vs-char resolve on tiers
 	// 3–4 exactly as before. (A GM-gated-out Butler is excluded above the sort.)
-	flag := func(a Agent) bool { return nameFlagged[a.index] }
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].total != hits[j].total {
-			return hits[i].total > hits[j].total
+	flagOrder := func(a, b Agent) int {
+		switch fa, fb := nameFlagged[a.index], nameFlagged[b.index]; {
+		case fa == fb:
+			return 0
+		case fa:
+			return -1
+		default:
+			return 1
 		}
-		if fi, fj := flag(hits[i].agent), flag(hits[j].agent); fi != fj {
-			return fi
-		}
-		si, sj := nameScores[hits[i].agent.index], nameScores[hits[j].agent.index]
-		if si != sj {
-			return si > sj
-		}
-		return namePositions[hits[i].agent.index] < namePositions[hits[j].agent.index]
+	}
+	slices.SortStableFunc(hits, func(a, b scored) int {
+		return cmp.Or(
+			cmp.Compare(b.total, a.total),
+			flagOrder(a.agent, b.agent),
+			cmp.Compare(nameScores[b.agent.index], nameScores[a.agent.index]),
+			cmp.Compare(namePositions[a.agent.index], namePositions[b.agent.index]),
+		)
 	})
 
 	// Cap the published set before building it, so lastAddressed records only

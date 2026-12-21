@@ -3,7 +3,6 @@ package rpc
 import (
 	"context"
 	"slices"
-	"sort"
 
 	"github.com/google/uuid"
 
@@ -43,7 +42,7 @@ var geminiChatFallbackModels = []string{gemini.ChatModel, "gemini-4-neon", "gemi
 // without repeats.
 func chatCatalog(provider string, models []string) []string {
 	rest := slices.Clone(models)
-	sort.Strings(rest)
+	slices.Sort(rest)
 	var head []string
 	for _, m := range chatRecommendedModels[provider] {
 		if slices.Contains(models, m) {

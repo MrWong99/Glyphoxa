@@ -1,10 +1,12 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"time"
 	"unicode"
 
@@ -349,7 +351,7 @@ func (m *Manager) ActiveStandIns(campaignID uuid.UUID) []wirenpc.StandIn {
 			out = append(out, s)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CharacterID < out[j].CharacterID })
+	slices.SortFunc(out, func(a, b wirenpc.StandIn) int { return cmp.Compare(a.CharacterID, b.CharacterID) })
 	return out
 }
 
@@ -553,7 +555,7 @@ func (m *Manager) standInsHeard(as *activeSession, e voiceevent.STTFinal) (ids [
 		}
 	}
 	m.mu.Unlock()
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids, heard
 }
 
@@ -595,9 +597,7 @@ func (m *Manager) reconcileStandIns(ctx context.Context, as *activeSession) {
 	stale := as.standInStale
 	as.standInStale = false // a delete that fails from here on sets it again
 	held := make(map[string]wirenpc.StandIn, len(as.standIns))
-	for id, s := range as.standIns {
-		held[id] = s
-	}
+	maps.Copy(held, as.standIns)
 	m.mu.Unlock()
 	if len(held) == 0 && !stale {
 		return
@@ -763,13 +763,5 @@ func (m *Manager) standInReadFailed(as *activeSession, held map[string]wirenpc.S
 // standInIDsLocked returns the active Stand-in Character ids as a sorted slice.
 // Caller holds Manager.mu.
 func standInIDsLocked(set map[string]wirenpc.StandIn) []string {
-	if len(set) == 0 {
-		return nil
-	}
-	ids := make([]string, 0, len(set))
-	for id := range set {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
+	return slices.Sorted(maps.Keys(set))
 }

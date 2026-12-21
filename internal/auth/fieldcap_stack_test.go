@@ -1,7 +1,6 @@
 package auth_test
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -23,7 +22,7 @@ func TestStack_FieldCapRefusalIsAudited(t *testing.T) {
 	renamer := &fakeRenamer{}
 	client := auditedAuthClient(t, u, &fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}, renamer, sink)
 
-	_, err := client.RenameTenant(context.Background(), signedIn(&managementv1.RenameTenantRequest{Name: strings.Repeat("n", 257)}))
+	_, err := client.RenameTenant(t.Context(), signedIn(&managementv1.RenameTenantRequest{Name: strings.Repeat("n", 257)}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("RenameTenant over cap = %v, want invalid_argument", err)
 	}
@@ -50,7 +49,7 @@ func TestStack_TenantNameAtHandlerCapReachesHandler(t *testing.T) {
 	client := auditedAuthClient(t, u, &fakeWorkspaces{ws: storage.Workspace{TenantID: uuid.New()}}, renamer, &recordingSink{})
 
 	name := strings.Repeat("n", 200)
-	if _, err := client.RenameTenant(context.Background(), signedIn(&managementv1.RenameTenantRequest{Name: name})); err != nil {
+	if _, err := client.RenameTenant(t.Context(), signedIn(&managementv1.RenameTenantRequest{Name: name})); err != nil {
 		t.Fatalf("RenameTenant(200 runes) = %v, want accepted", err)
 	}
 	if renamer.gotName != name {

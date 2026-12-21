@@ -13,13 +13,14 @@
 package discordinvite
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 
 	"github.com/MrWong99/Glyphoxa/internal/discordrest"
 )
@@ -127,11 +128,8 @@ func resolve(ctx context.Context, token, code, baseURL string, log *slog.Logger)
 		}
 		kept = append(kept, positioned{vc: VoiceChannel{ID: c.ID, Name: c.Name}, pos: c.Position})
 	}
-	sort.SliceStable(kept, func(i, j int) bool {
-		if kept[i].pos != kept[j].pos {
-			return kept[i].pos < kept[j].pos
-		}
-		return kept[i].vc.Name < kept[j].vc.Name
+	slices.SortStableFunc(kept, func(a, b positioned) int {
+		return cmp.Or(cmp.Compare(a.pos, b.pos), cmp.Compare(a.vc.Name, b.vc.Name))
 	})
 	voices := make([]VoiceChannel, len(kept))
 	for i, k := range kept {

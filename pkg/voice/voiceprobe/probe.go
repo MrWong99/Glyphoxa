@@ -25,13 +25,14 @@
 package voiceprobe
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -585,11 +586,11 @@ func (r *recorder) tracksSnapshot() []Track {
 	out := make([]Track, 0, len(r.tracks))
 	for id, t := range r.tracks {
 		out = append(out, Track{
-			UserID: id, PCM: append([]int16(nil), t.pcm...), Frames: t.frames, DecodeErrors: t.errs,
+			UserID: id, PCM: slices.Clone(t.pcm), Frames: t.frames, DecodeErrors: t.errs,
 			Voiced: time.Duration(float64(t.voiced) / SampleRate * float64(time.Second)),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	slices.SortFunc(out, func(a, b Track) int { return cmp.Compare(a.UserID, b.UserID) })
 	return out
 }
 

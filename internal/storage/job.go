@@ -68,28 +68,13 @@ func scanJob(row pgx.Row) (Job, error) {
 // returning its id. A non-positive maxAttempts takes DefaultJobMaxAttempts. The
 // job is immediately runnable (run_after defaults to now()).
 func (s *Store) EnqueueJob(ctx context.Context, kind string, payload []byte, maxAttempts int) (uuid.UUID, error) {
-	if maxAttempts <= 0 {
-		maxAttempts = DefaultJobMaxAttempts
-	}
-	if len(payload) == 0 {
-		payload = []byte("{}")
-	}
-	var id uuid.UUID
-	err := s.db.QueryRow(ctx,
-		`INSERT INTO job (kind, payload, max_attempts)
-		 VALUES ($1, $2, $3)
-		 RETURNING id`,
-		kind, payload, maxAttempts).Scan(&id)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("storage: enqueue job %q: %w", kind, err)
-	}
-	return id, nil
+	return s.EnqueueJobAt(ctx, kind, payload, maxAttempts, time.Time{})
 }
 
 // EnqueueJobAt is EnqueueJob with an explicit run_after: the job stays pending
 // (not runnable) until runAfter arrives. It backs deferred work like the Session
 // Highlights 7-day candidate purge (#308, ADR-0051/0049). A zero runAfter falls
-// back to now() (immediately runnable), matching EnqueueJob.
+// back to the database clock's now() (immediately runnable), matching EnqueueJob.
 func (s *Store) EnqueueJobAt(ctx context.Context, kind string, payload []byte, maxAttempts int, runAfter time.Time) (uuid.UUID, error) {
 	if maxAttempts <= 0 {
 		maxAttempts = DefaultJobMaxAttempts
@@ -97,16 +82,20 @@ func (s *Store) EnqueueJobAt(ctx context.Context, kind string, payload []byte, m
 	if len(payload) == 0 {
 		payload = []byte("{}")
 	}
-	if runAfter.IsZero() {
-		runAfter = time.Now()
+	var runAfterArg any
+	if !runAfter.IsZero() {
+		runAfterArg = runAfter
 	}
 	var id uuid.UUID
 	err := s.db.QueryRow(ctx,
 		`INSERT INTO job (kind, payload, max_attempts, run_after)
-		 VALUES ($1, $2, $3, $4)
+		 VALUES ($1, $2, $3, COALESCE($4::timestamptz, now()))
 		 RETURNING id`,
-		kind, payload, maxAttempts, runAfter).Scan(&id)
+		kind, payload, maxAttempts, runAfterArg).Scan(&id)
 	if err != nil {
+		if runAfter.IsZero() {
+			return uuid.Nil, fmt.Errorf("storage: enqueue job %q: %w", kind, err)
+		}
 		return uuid.Nil, fmt.Errorf("storage: enqueue job %q at %s: %w", kind, runAfter, err)
 	}
 	return id, nil

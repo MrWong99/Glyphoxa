@@ -13,6 +13,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/discordshare"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // Highlight Discord delivery (#310, Epic 8, ADR-0051 GM-only sharing): ShareHighlight
@@ -247,7 +248,7 @@ func (s *SessionServer) shareToChannel(
 			"clip exceeds Discord's %d MB upload limit", discordshare.MaxUploadBytes/(1<<20)))
 	}
 
-	caption := truncateRunes(h.Excerpt, captionMaxRunes)
+	caption := textnorm.TruncateRunes(h.Excerpt, captionMaxRunes)
 	if perr := s.sharer.PostClip(ctx, channelID, caption, "highlight.wav", h.ClipContentType, data); perr != nil {
 		if errors.Is(perr, ErrNoDiscordToken) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("save a Discord Bot token first"))
@@ -303,13 +304,4 @@ func (s *SessionServer) replayToVoice(
 // error (build/transport) is CodeInternal. The mapping is [discordCallError].
 func (s *SessionServer) discordError(op string, err error) *connect.Error {
 	return discordCallError(s.log, op, err)
-}
-
-// truncateRunes clamps s to at most n runes (rune-safe, never splits a codepoint).
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
 }

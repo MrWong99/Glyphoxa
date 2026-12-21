@@ -3,7 +3,7 @@ package session_test
 import (
 	"context"
 	"log/slog"
-	"sort"
+	"slices"
 	"sync"
 	"testing"
 
@@ -183,7 +183,7 @@ func TestMutedAgentIDs_SortedSnapshot(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("MutedAgentIDs = %v, want 2", got)
 	}
-	if !sort.StringsAreSorted(got) {
+	if !slices.IsSorted(got) {
 		t.Fatalf("MutedAgentIDs = %v, want sorted", got)
 	}
 }
@@ -307,18 +307,14 @@ func TestMute_ConcurrentOpsConvergeSubscriberToManager(t *testing.T) {
 
 	// Interleave a mute-all with per-Agent unmutes of half the roster.
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		_, _ = mgr.SetAllMute(context.Background(), tenantID, true)
-	}()
+	})
 	for i := 0; i < len(agents); i += 2 {
 		a := agents[i]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_, _ = mgr.SetAgentMute(context.Background(), tenantID, a.ID.String(), false)
-		}()
+		})
 	}
 	wg.Wait()
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // Recap Tool budgets/defaults (#372, #297 decision 5). The recap prose is a whole
@@ -133,5 +135,5 @@ func (r *Recap) Execute(ctx context.Context, args json.RawMessage, _ any) (strin
 	if err != nil {
 		return "", fmt.Errorf("recap: %w", err)
 	}
-	return truncateRunes(text, RecapResultBudgetRunes), nil
+	return textnorm.TruncateRunesEllipsis(text, RecapResultBudgetRunes), nil
 }

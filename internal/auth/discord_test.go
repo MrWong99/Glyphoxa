@@ -1,7 +1,6 @@
 package auth_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,7 +45,7 @@ func TestDiscordClient_Exchange(t *testing.T) {
 		HTTPClient:   srv.Client(),
 	})
 
-	du, err := client.Exchange(context.Background(), "the-code")
+	du, err := client.Exchange(t.Context(), "the-code")
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
 	}

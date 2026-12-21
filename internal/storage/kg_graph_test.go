@@ -406,8 +406,8 @@ func TestPrepBoards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBoard: %v", err)
 	}
-	if err := st.SetBoardNodes(ctx, campaignID, board.ID, []uuid.UUID{c.ID, a.ID, b.ID}); err != nil {
-		t.Fatalf("SetBoardNodes: %v", err)
+	if err := st.UpdateBoard(ctx, campaignID, board.ID, board.Name, []uuid.UUID{c.ID, a.ID, b.ID}); err != nil {
+		t.Fatalf("UpdateBoard: %v", err)
 	}
 
 	boards, err := st.ListBoards(ctx, campaignID)
@@ -423,8 +423,8 @@ func TestPrepBoards(t *testing.T) {
 	}
 
 	// Replace-in-full: reorder and remove in one save.
-	if err := st.SetBoardNodes(ctx, campaignID, board.ID, []uuid.UUID{b.ID, a.ID}); err != nil {
-		t.Fatalf("SetBoardNodes (rewrite): %v", err)
+	if err := st.UpdateBoard(ctx, campaignID, board.ID, board.Name, []uuid.UUID{b.ID, a.ID}); err != nil {
+		t.Fatalf("UpdateBoard (rewrite): %v", err)
 	}
 	boards, _ = st.ListBoards(ctx, campaignID)
 	if len(boards[0].NodeIDs) != 2 || boards[0].NodeIDs[0] != b.ID {
@@ -479,8 +479,8 @@ func TestTagsAndBoardsNeverReachAPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBoard: %v", err)
 	}
-	if err := st.SetBoardNodes(ctx, campaignID, board.ID, []uuid.UUID{own.ID}); err != nil {
-		t.Fatalf("SetBoardNodes: %v", err)
+	if err := st.UpdateBoard(ctx, campaignID, board.ID, board.Name, []uuid.UUID{own.ID}); err != nil {
+		t.Fatalf("UpdateBoard: %v", err)
 	}
 
 	assertClean := func(op string, nodes []storage.KGNode, err error) {

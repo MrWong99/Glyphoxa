@@ -327,8 +327,8 @@ func TestDeleteCharacter_KeepsAnEntryTheGMOrganised(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateBoard: %v", err)
 			}
-			if err := w.st.SetBoardNodes(ctx, w.campaign, board.ID, []uuid.UUID{nodeID}); err != nil {
-				t.Fatalf("SetBoardNodes: %v", err)
+			if err := w.st.UpdateBoard(ctx, w.campaign, board.ID, board.Name, []uuid.UUID{nodeID}); err != nil {
+				t.Fatalf("UpdateBoard: %v", err)
 			}
 		},
 		"made private": func(t *testing.T, nodeID uuid.UUID) {
