@@ -823,10 +823,64 @@ button.gx-select__item:focus-visible {
  * gx-shell* / gx-topbar* classes here, driven by TanStack Router in AppShell.tsx.
  */
 .gx-shell {
+  position: relative;
+  isolation: isolate;
   display: flex;
   height: 100%;
   min-height: 0;
   background: var(--surface-base);
+}
+/* Full-app & per-surface wallpaper backdrop behind .gx-sidebar and .gx-main
+ * (ADR-0076 / #873). Painted first inside .gx-shell; later positioned siblings
+ * (.gx-sidebar, .gx-main) naturally sit above it without altering the --z-*
+ * ladder. */
+.gx-wallpaper {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.gx-wallpaper__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.gx-wallpaper[data-rendering="pixelated"] .gx-wallpaper__img {
+  image-rendering: pixelated;
+}
+.gx-wallpaper__veil {
+  position: absolute;
+  inset: 0;
+  background: var(--wallpaper-veil);
+}
+/* Calibrated translucent chrome & cards when an authenticated wallpaper is
+ * active, keeping dense content crisp without handing translucency to untrusted
+ * CSS (ADR-0076 §1, §4). */
+:root[data-has-wallpaper="true"] .gx-sidebar {
+  background: color-mix(in srgb, var(--surface-raised) 84%, transparent);
+  backdrop-filter: blur(12px);
+}
+:root[data-has-wallpaper="true"] .gx-topbar {
+  background: color-mix(in srgb, var(--surface-base) 78%, transparent);
+  backdrop-filter: blur(12px);
+}
+:root[data-has-wallpaper="true"] .gx-card {
+  background: color-mix(in srgb, var(--surface-card) 86%, transparent);
+  backdrop-filter: blur(8px);
+}
+:root[data-has-wallpaper="true"] .gx-card--flat {
+  background: color-mix(in srgb, var(--surface-raised) 86%, transparent);
+  backdrop-filter: blur(8px);
+}
+:root[data-has-wallpaper="true"] .gx-confirm,
+:root[data-has-wallpaper="true"] .gx-dialog,
+:root[data-has-wallpaper="true"] .gx-select__content,
+:root[data-has-wallpaper="true"] .gx-popover,
+:root[data-has-wallpaper="true"] .gx-menu {
+  background: color-mix(in srgb, var(--surface-overlay) 92%, transparent);
+  backdrop-filter: blur(12px);
 }
 /* Collapsed (#88 slice 4): the topbar toggle hides the sidebar. On wide
  * viewports this is a focus mode; on narrow ones the sidebar is an off-canvas
@@ -846,6 +900,7 @@ button.gx-select__item:focus-visible {
   margin-left: calc(var(--spacing-xs) * -1);
 }
 .gx-sidebar {
+  position: relative;
   width: 248px;
   flex: 0 0 248px;
   display: flex;
@@ -1026,6 +1081,7 @@ button.gx-select__item:focus-visible {
   min-width: 224px;
 }
 .gx-main {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1342,6 +1398,9 @@ button.gx-select__item:focus-visible {
   .gx-skeleton {
     animation: none;
   }
+  .gx-wallpaper[data-animated="true"] {
+    display: none;
+  }
 }
 :root[data-reduce-motion="true"] .gx-shell > .gx-sidebar,
 :root[data-reduce-motion="true"] .gx-shell[data-collapsed="true"] > .gx-sidebar,
@@ -1354,6 +1413,9 @@ button.gx-select__item:focus-visible {
 :root[data-reduce-motion="true"] .gx-avatar__status--live::after,
 :root[data-reduce-motion="true"] .gx-skeleton {
   animation: none;
+}
+:root[data-reduce-motion="true"] .gx-wallpaper[data-animated="true"] {
+  display: none;
 }
 
 /* ===================== Confirm dialog (#209) ===========================
@@ -2665,5 +2727,21 @@ button.gx-select__item:focus-visible {
   .gx-spinner {
     border-color: GrayText;
     border-top-color: CanvasText;
+  }
+  /* Wallpapers are disabled under forced-colors so system contrast wins. */
+  .gx-wallpaper {
+    display: none;
+  }
+  :root[data-has-wallpaper="true"] .gx-sidebar,
+  :root[data-has-wallpaper="true"] .gx-topbar,
+  :root[data-has-wallpaper="true"] .gx-card,
+  :root[data-has-wallpaper="true"] .gx-card--flat,
+  :root[data-has-wallpaper="true"] .gx-confirm,
+  :root[data-has-wallpaper="true"] .gx-dialog,
+  :root[data-has-wallpaper="true"] .gx-select__content,
+  :root[data-has-wallpaper="true"] .gx-popover,
+  :root[data-has-wallpaper="true"] .gx-menu {
+    background: Canvas;
+    backdrop-filter: none;
   }
 }

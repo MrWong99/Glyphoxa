@@ -147,6 +147,7 @@
   --surface-overlay: var(--color-ink-50);
   --surface-scrim: rgba(0, 0, 0, 0.6);
   --surface-scrim-strong: rgba(0, 0, 0, 0.8);
+  --wallpaper-veil: transparent;
 
   /* Scrollbars — derived from surface + arcane seed */
   --scrollbar-thumb: color-mix(in srgb, var(--arcane) 22%, var(--surface-card));
@@ -507,4 +508,27 @@
   --duration-fast: 0.001ms;
   --duration-base: 0.001ms;
   --duration-slow: 0.001ms;
+}
+
+/* ===== WALLPAPER READABILITY VEIL (ADR-0076 / #873) ====================
+ * Calibrated veil over authenticated wallpapers, deriving from --surface-base
+ * so dark, light, and custom themes keep dense tables and text legible.
+ */
+:root[data-has-wallpaper="true"][data-wallpaper-veil="subtle"] {
+  --wallpaper-veil: color-mix(in srgb, var(--surface-base) 26%, transparent);
+}
+:root[data-has-wallpaper="true"][data-wallpaper-veil="medium"] {
+  --wallpaper-veil: color-mix(in srgb, var(--surface-base) 44%, transparent);
+}
+:root[data-has-wallpaper="true"][data-wallpaper-veil="strong"] {
+  --wallpaper-veil: color-mix(in srgb, var(--surface-base) 64%, transparent);
+}
+:root[data-has-wallpaper="true"][data-strong-veil="true"][data-wallpaper-veil="subtle"] {
+  --wallpaper-veil: color-mix(in srgb, var(--surface-base) 64%, transparent);
+}
+:root[data-has-wallpaper="true"][data-strong-veil="true"][data-wallpaper-veil="medium"] {
+  --wallpaper-veil: color-mix(in srgb, var(--surface-base) 74%, transparent);
+}
+:root[data-has-wallpaper="true"][data-strong-veil="true"][data-wallpaper-veil="strong"] {
+  --wallpaper-veil: color-mix(in srgb, var(--surface-base) 82%, transparent);
 }

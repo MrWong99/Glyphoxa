@@ -4,6 +4,7 @@ import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import type { Transport } from "@connectrpc/connect";
 
 import { I18nProvider } from "@/i18n";
+import { ThemeProvider } from "@/lib/theme";
 
 // Wraps the app in the Connect transport + one root QueryClient (ADR-0018),
 // plus the display-language provider. Transport and QueryClient are injectable
@@ -22,7 +23,9 @@ export function Providers({
   return (
     <TransportProvider transport={transport}>
       <QueryClientProvider client={queryClient}>
-        <I18nProvider>{children}</I18nProvider>
+        <I18nProvider>
+          <ThemeProvider>{children}</ThemeProvider>
+        </I18nProvider>
       </QueryClientProvider>
     </TransportProvider>
   );
