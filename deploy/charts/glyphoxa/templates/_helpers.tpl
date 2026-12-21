@@ -680,6 +680,120 @@ reach the binary rather than fall back to the binary's $50 default.
 {{- end }}
 
 {{/*
+Go GC soft memory limit env (GOMEMLIMIT, #608), shared by the web and voice
+pods. Takes a dict with keys:
+  - root: the top-level chart context (.)
+  - component: "web" or "voice"
+  - resources: the container's resources block (.Values.<component>.resources)
+
+Why Helm-computed instead of resourceFieldRef: Kubernetes Downward API divisors
+only allow powers of 10/1024 (no 0.9 scaling) and emit bare integers with no
+unit suffix (divisor: 1Mi emits e.g. "512", which Go's runtime parses as 512
+bytes!). Computing from resources.limits.memory × gomemlimit.ratio here renders
+a Go-valid MiB/KiB/B value directly and catches invalid units at render time.
+
+Missing gomemlimit block (e.g. --reuse-values from before #608) defaults safely
+to enabled: true, ratio: 0.9. When gomemlimit.enabled is false, or when neither
+an explicit override nor resources.limits.memory is set, renders nothing.
+*/}}
+{{- define "glyphoxa.gomemlimitEnv" -}}
+{{- $cfg := .root.Values.gomemlimit | default dict -}}
+{{- $enabled := true -}}
+{{- if hasKey $cfg "enabled" -}}
+  {{- if not (kindIs "bool" $cfg.enabled) -}}
+    {{- fail (printf "gomemlimit.enabled must be a boolean, got %v" $cfg.enabled) -}}
+  {{- end -}}
+  {{- $enabled = $cfg.enabled -}}
+{{- end -}}
+{{- if $enabled -}}
+  {{- $overrideRaw := "" -}}
+  {{- if hasKey $cfg .component -}}
+    {{- $overrideRaw = index $cfg .component -}}
+  {{- end -}}
+  {{- $override := "" -}}
+  {{- if kindIs "bool" $overrideRaw -}}
+    {{- if $overrideRaw -}}
+      {{- fail (printf "gomemlimit.%s must be a Go GOMEMLIMIT string (e.g. \"460MiB\", \"off\") or empty, got true" .component) -}}
+    {{- end -}}
+    {{- $override = "off" -}}
+  {{- else if or (kindIs "float64" $overrideRaw) (kindIs "int64" $overrideRaw) (kindIs "int" $overrideRaw) -}}
+    {{- $f := float64 $overrideRaw -}}
+    {{- $i := int64 $f -}}
+    {{- if and (ge $f 0.0) (eq $f (float64 $i)) -}}
+      {{- $override = printf "%d" $i -}}
+    {{- else -}}
+      {{- fail (printf "gomemlimit.%s %v is not a valid Go GOMEMLIMIT: use non-negative integer bytes with optional Go suffix B, KiB, MiB, GiB, TiB, or \"off\" (not Kubernetes suffixes like Mi/Gi)" .component $overrideRaw) -}}
+    {{- end -}}
+  {{- else if not (kindIs "invalid" $overrideRaw) -}}
+    {{- $override = toString $overrideRaw | trim -}}
+  {{- end -}}
+  {{- $value := "" -}}
+  {{- if $override -}}
+    {{- if and (ne $override "off") (not (regexMatch "^[0-9]+(B|KiB|MiB|GiB|TiB)?$" $override)) -}}
+      {{- fail (printf "gomemlimit.%s %q is not a valid Go GOMEMLIMIT: use non-negative integer bytes with optional Go suffix B, KiB, MiB, GiB, TiB, or \"off\" (not Kubernetes suffixes like Mi/Gi)" .component $override) -}}
+    {{- end -}}
+    {{- $value = $override -}}
+  {{- else -}}
+    {{- $res := .resources | default dict -}}
+    {{- $limits := $res.limits | default dict -}}
+    {{- if and (hasKey $limits "memory") (not (kindIs "invalid" $limits.memory)) (ne (toString $limits.memory | trim) "") -}}
+      {{- $ratioRaw := 0.9 -}}
+      {{- if and (hasKey $cfg "ratio") (not (kindIs "invalid" $cfg.ratio)) -}}
+        {{- $ratioRaw = $cfg.ratio -}}
+      {{- end -}}
+      {{- $ratioStr := toString $ratioRaw | trim -}}
+      {{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?$" $ratioStr) -}}
+        {{- fail (printf "gomemlimit.ratio must be a number in (0, 1], got %q" $ratioStr) -}}
+      {{- end -}}
+      {{- $ratio := float64 $ratioStr -}}
+      {{- if or (le $ratio 0.0) (gt $ratio 1.0) -}}
+        {{- fail (printf "gomemlimit.ratio must be in (0, 1], got %v" $ratio) -}}
+      {{- end -}}
+      {{- $memStr := toString $limits.memory | trim -}}
+      {{- if not (regexMatch "^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)(([eE][+-]?[0-9]+)|(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E|m))?$" $memStr) -}}
+        {{- fail (printf "%s.resources.limits.memory %q is not a valid Kubernetes memory quantity for GOMEMLIMIT calculation" .component $memStr) -}}
+      {{- end -}}
+      {{- $suffix := regexFind "(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E|m)$" $memStr -}}
+      {{- $numStr := trimSuffix $suffix $memStr -}}
+      {{- $mults := dict
+        ""   1.0
+        "m"  0.001
+        "k"  1000.0
+        "M"  1000000.0
+        "G"  1000000000.0
+        "T"  1000000000000.0
+        "P"  1000000000000000.0
+        "E"  1000000000000000000.0
+        "Ki" 1024.0
+        "Mi" 1048576.0
+        "Gi" 1073741824.0
+        "Ti" 1099511627776.0
+        "Pi" 1125899906842624.0
+        "Ei" 1152921504606846976.0
+      -}}
+      {{- $bytes := mulf (float64 $numStr) (index $mults $suffix) -}}
+      {{- $target := floor (mulf $bytes $ratio) -}}
+      {{- if lt $target 1.0 -}}
+        {{- fail (printf "%s.resources.limits.memory %q scaled by gomemlimit.ratio %v is less than 1 byte" .component $memStr $ratio) -}}
+      {{- end -}}
+      {{- if ge $target 10485760.0 -}}
+        {{- $value = printf "%dMiB" (int64 (floor (divf $target 1048576.0))) -}}
+      {{- else if ge $target 10240.0 -}}
+        {{- $value = printf "%dKiB" (int64 (floor (divf $target 1024.0))) -}}
+      {{- else -}}
+        {{- $value = printf "%dB" (int64 $target) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if $value }}
+# Go GC soft memory limit (~90% of limits.memory by default, #608) in Go byte-count syntax.
+- name: GOMEMLIMIT
+  value: {{ $value | quote }}
+  {{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 The blob encryption keys (ADR-0073), shared by the web and voice pods. Both are
 optional: without blobKey the binary derives the key from GLYPHOXA_SECRET.
 */}}

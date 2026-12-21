@@ -138,6 +138,9 @@ spec:
                   containerName: voice
                   resource: limits.cpu
                   divisor: "1"
+            {{- with (include "glyphoxa.gomemlimitEnv" (dict "root" . "component" "voice" "resources" .Values.voice.resources)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # The in-cluster Postgres Service URL: RunFromDB loads the seeded NPC
             # from it and /readyz pings through it. Same key the migrate/seed
             # hooks used, so the host can never drift.

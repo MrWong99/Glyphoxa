@@ -130,6 +130,9 @@ spec:
                   containerName: web
                   resource: limits.cpu
                   divisor: "1"
+            {{- with (include "glyphoxa.gomemlimitEnv" (dict "root" . "component" "web" "resources" .Values.web.resources)) }}
+            {{- . | nindent 12 }}
+            {{- end }}
             # The DB the Connect handlers read/write and /readyz pings. Same key
             # the migrate/seed hooks used, so the host can never drift.
             - name: GLYPHOXA_DATABASE_URL

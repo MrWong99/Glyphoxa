@@ -433,6 +433,83 @@ tests:
                 resource: limits.cpu
                 divisor: "1"
 
+  - it: derives GOMEMLIMIT at ~90% of limits.memory in Go byte-count syntax by default (#608)
+    # Default voice.resources.limits.memory is 1Gi -> floor(1024 * 0.9) = 921MiB.
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "921MiB"
+
+  - it: scales GOMEMLIMIT automatically when voice.resources.limits.memory changes
+    set:
+      voice:
+        resources:
+          limits:
+            memory: 2Gi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "1843MiB"
+
+  - it: honours a custom gomemlimit.ratio on voice
+    set:
+      gomemlimit:
+        ratio: 0.85
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "870MiB"
+
+  - it: honours an explicit gomemlimit.voice override independently of web
+    set:
+      gomemlimit:
+        web: 400MiB
+        voice: 900MiB
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+            value: "900MiB"
+
+  - it: omits GOMEMLIMIT when gomemlimit.enabled is false
+    set:
+      gomemlimit:
+        enabled: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+          any: true
+
+  - it: omits GOMEMLIMIT cleanly when voice.resources.limits.memory is unset
+    set:
+      voice:
+        resources:
+          limits:
+            memory: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+          any: true
+
+  - it: rejects a Kubernetes Gi suffix on gomemlimit.voice at render time
+    set:
+      gomemlimit:
+        voice: 1Gi
+    asserts:
+      - failedTemplate:
+          errorPattern: "not a valid Go GOMEMLIMIT"
+
   - it: hardens the voice container's securityContext by default
     # The image runs as USER 65532 (#31); the container locks down further —
     # non-root, no privilege escalation, a read-only rootfs (the k3d e2e proved
