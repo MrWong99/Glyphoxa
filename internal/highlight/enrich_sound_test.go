@@ -64,8 +64,33 @@ func (f *fakeSoundEnrichStore) SetHighlightSound(_ context.Context, id uuid.UUID
 		return storage.ErrNotFound
 	}
 	h.SoundKey, h.SoundContentType, h.SoundSizeBytes = key, ct, sz
+	h.SoundEnrichmentStatus = storage.EnrichmentDone
+	now := time.Now()
+	h.SoundEnrichedAt = &now
 	f.rows[id] = h
 	f.lastKey, f.lastCT, f.lastSize = key, ct, sz
+	return nil
+}
+
+func (f *fakeSoundEnrichStore) MarkHighlightSoundEnrichment(_ context.Context, id uuid.UUID, kind string, requestedAt *time.Time, status string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h, ok := f.rows[id]
+	if !ok || h.SoundKind != kind || h.SoundKey != "" {
+		return storage.ErrNotFound
+	}
+	if (h.SoundRequestedAt == nil) != (requestedAt == nil) ||
+		(h.SoundRequestedAt != nil && !h.SoundRequestedAt.Equal(*requestedAt)) {
+		return storage.ErrNotFound
+	}
+	h.SoundEnrichmentStatus = status
+	if status == storage.EnrichmentPending {
+		h.SoundEnrichedAt = nil
+	} else {
+		now := time.Now()
+		h.SoundEnrichedAt = &now
+	}
+	f.rows[id] = h
 	return nil
 }
 
@@ -73,8 +98,10 @@ func (f *fakeSoundEnrichStore) TryClaimHighlightSoundEnrich(_ context.Context, i
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claimCalls++
-	if h, ok := f.rows[id]; ok && (h.SoundKey != "" || h.SoundKind == "") {
-		return false, nil
+	if h, ok := f.rows[id]; ok {
+		if h.SoundKey != "" || h.SoundKind == "" || (h.SoundEnrichmentStatus != "" && h.SoundEnrichmentStatus != storage.EnrichmentPending) {
+			return false, nil
+		}
 	}
 	if prev, ok := f.claimed[id]; ok && time.Since(prev) < ttl {
 		return false, nil
@@ -452,5 +479,37 @@ func TestEnrichSoundCassette(t *testing.T) {
 				t.Errorf("landed size = 0, want the stub bytes")
 			}
 		})
+	}
+}
+
+// TestEnrichSoundHandler_MarksDurableSkippedAndShortCircuitsReruns pins #827:
+// an unconfigured sound skip stamps SoundEnrichmentStatus='skipped' scoped to
+// (kind, SoundRequestedAt), and a duplicate job re-run short-circuits before
+// claiming or calling the generator.
+func TestEnrichSoundHandler_MarksDurableSkippedAndShortCircuitsReruns(t *testing.T) {
+	tenantID, id := uuid.New(), uuid.New()
+	store := newFakeSoundEnrichStore()
+	store.rows[id] = soundRow(tenantID, id, storage.SoundKindSting)
+	payload := soundPayload(t, id, tenantID, storage.SoundKindSting)
+
+	h := EnrichSoundHandler(store, newFakeBlobs(), soundFactoryOf(nil, ErrSoundNotConfigured), billing.NewOffSession(store, nil, nil), nil)
+	if err := h(context.Background(), payload); err != nil {
+		t.Fatalf("unconfigured skip: %v", err)
+	}
+	got, _ := store.GetHighlight(context.Background(), tenantID, id)
+	if got.SoundEnrichmentStatus != storage.EnrichmentSkipped || got.SoundEnrichedAt == nil {
+		t.Fatalf("row after skip = (status=%q, enrichedAt=%v), want (skipped, non-nil)",
+			got.SoundEnrichmentStatus, got.SoundEnrichedAt)
+	}
+
+	gen := &fakeSoundGen{res: soundgen.Result{Data: []byte("MP3"), ContentType: "audio/mpeg"}}
+	claimsBefore := store.claimCalls
+	rerun := EnrichSoundHandler(store, newFakeBlobs(), soundFactoryOf(gen, nil), billing.NewOffSession(store, nil, nil), nil)
+	if err := rerun(context.Background(), payload); err != nil {
+		t.Fatalf("rerun on skipped sound: %v", err)
+	}
+	if gen.genCalls != 0 || store.claimCalls != claimsBefore {
+		t.Errorf("rerun on skipped sound did work: genCalls=%d claimDelta=%d, want 0/0",
+			gen.genCalls, store.claimCalls-claimsBefore)
 	}
 }

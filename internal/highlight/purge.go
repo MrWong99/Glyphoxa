@@ -96,15 +96,17 @@ type PurgeScheduleStore interface {
 // #184 "rows are the source of truth, reconcile on boot" spirit / ADR-0043): a
 // crash between a session ending and Finalize scheduling its purge would strand
 // that session's candidate highlights forever (their 7-day horizon never enqueued).
-// At boot — before serving — this finds every ended session with candidates and NO
-// pending/running/done purge job and enqueues one. The horizon anchors at session
-// END (ended_at + 7d), NOT boot time, so ADR-0051's 7-day safety purge is honored
-// regardless of when the crash-restart lands: a session that ended 8 days ago is
-// past-due and purges immediately (a now-floor keeps run_after from going negative),
-// while one that ended yesterday keeps its remaining ~6 days. It complements, not
-// replaces, Finalize's per-session scheduling. A per-session enqueue failure logs
-// and the sweep continues (the next boot retries), so one bad row never stalls the
-// rest; a store-list failure is returned (a boot-time diagnostic).
+// At boot — before serving — this finds every unpurged ended session with
+// candidates and NO pending/running purge job and enqueues one (completion is
+// recorded durably on voice_sessions.candidates_purged_at, #827). The horizon
+// anchors at session END (ended_at + 7d), NOT boot time, so ADR-0051's 7-day
+// safety purge is honored regardless of when the crash-restart lands: a session
+// that ended 8 days ago is past-due and purges immediately (a now-floor keeps
+// run_after from going negative), while one that ended yesterday keeps its
+// remaining ~6 days. It complements, not replaces, Finalize's per-session
+// scheduling. A per-session enqueue failure logs and the sweep continues (the
+// next boot retries), so one bad row never stalls the rest; a store-list failure
+// is returned (a boot-time diagnostic).
 func SweepMissingCandidatePurges(ctx context.Context, store PurgeScheduleStore, enqueue JobEnqueuer, log *slog.Logger) error {
 	if log == nil {
 		log = slog.Default()

@@ -84,6 +84,10 @@ const enrichClaimTTL = 10 * time.Minute
 type EnrichStore interface {
 	GetHighlight(ctx context.Context, tenantID, id uuid.UUID) (storage.Highlight, error)
 	SetHighlightImage(ctx context.Context, id uuid.UUID, imageKey, contentType string, sizeBytes int64) error
+	// MarkHighlightImageEnrichment records a durable non-image enrichment state
+	// (such as storage.EnrichmentSkipped) on an imageless Highlight (#827) so
+	// boot reconciliation does not depend on job.status='done'.
+	MarkHighlightImageEnrichment(ctx context.Context, id uuid.UUID, status string) error
 	// TryClaimHighlightEnrich atomically claims the enrichment of an imageless
 	// Highlight: it reports true iff THIS caller won the claim (the row is still
 	// imageless and no fresh claim within ttl is held). A false (no error) means a
@@ -144,19 +148,23 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 		if err != nil {
 			return fmt.Errorf("highlight enrich: load highlight %s: %w", p.HighlightID, err)
 		}
-		if h.ImageKey != "" {
-			// Already enriched (a re-run of an at-least-once job): stop before any
-			// spend so the same Highlight is never billed twice.
+		if h.ImageKey != "" || h.ImageEnrichmentStatus == storage.EnrichmentDone || h.ImageEnrichmentStatus == storage.EnrichmentSkipped {
+			// Already enriched or durably skipped (a re-run of an at-least-once
+			// job): stop before any spend so the same Highlight is never billed twice.
 			return nil
 		}
 
 		// The off-session metering seam (#658), before the claim and before any
-		// spend. An exhausted allowance is a clean SKIP, not a failure: see the
-		// handler doc for why this must not retry. Any other error (the allowance
-		// could not be read) is returned, so the job retries rather than spending
-		// ungated.
+		// spend. An exhausted allowance is a clean SKIP, not a failure: mark the
+		// durable state on the highlight row (#827) so boot reconciliation does
+		// not re-sweep it even after old 'done' jobs are pruned. Any other error
+		// (the allowance could not be read) is returned, so the job retries
+		// rather than spending ungated.
 		call, err := metering.Begin(ctx, p.TenantID, rec)
 		if errors.Is(err, billing.ErrAllowanceExhausted) {
+			if merr := store.MarkHighlightImageEnrichment(ctx, p.HighlightID, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
+				return fmt.Errorf("highlight enrich: mark skipped (allowance exhausted): %w", merr)
+			}
 			log.Warn("highlight enrich: plan allowance exhausted, leaving highlight without media",
 				"highlight", p.HighlightID, "tenant", p.TenantID)
 			return nil
@@ -205,8 +213,23 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 			}
 		}
 
+		// markSkippedBestEffort records EnrichmentSkipped on post-generation
+		// permanent-skip exits using a cancel-immune bounded ctx (the release
+		// posture): retrying after generation would re-bill the same provider call.
+		markSkippedBestEffort := func() {
+			mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if merr := store.MarkHighlightImageEnrichment(mctx, p.HighlightID, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
+				log.Error("highlight enrich: mark skipped", "err", merr, "highlight", p.HighlightID)
+			}
+		}
+
 		gen, model, err := factory(ctx, p.TenantID)
 		if errors.Is(err, ErrImageNotConfigured) {
+			if merr := store.MarkHighlightImageEnrichment(ctx, p.HighlightID, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
+				release()
+				return fmt.Errorf("highlight enrich: mark skipped (unconfigured): %w", merr)
+			}
 			release()
 			log.Info("highlight enrich: image generation not configured, leaving highlight without media",
 				"highlight", p.HighlightID, "tenant", p.TenantID)
@@ -220,8 +243,9 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 		res, err := gen.Generate(ctx, buildImagePrompt(h.Excerpt, h.Reason))
 		if errors.Is(err, imagegen.ErrImageTooLarge) {
 			// PERMANENT: an oversize image can never be stored, and a retry only
-			// re-bills the same generation. Log + return nil — the Highlight stays
-			// intact without media (AC), no dead-letter churn.
+			// re-bills the same generation. Record skipped + return nil — the
+			// Highlight stays intact without media (AC), no dead-letter churn.
+			markSkippedBestEffort()
 			release()
 			log.Warn("highlight enrich: generated image exceeds blob cap, leaving highlight without media",
 				"highlight", p.HighlightID)
@@ -230,10 +254,9 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 		if errors.Is(err, imagegen.ErrNoImage) {
 			// PERMANENT too: the provider answered, with no image (a safety refusal,
 			// or prose). The excerpt will be refused again, so a retry only re-bills
-			// it. Returning the error instead dead-lettered the job after its
-			// retries, and the boot sweep treats a 'dead' job as absent, so EVERY
-			// boot re-enqueued it and paid for another full round of refusals,
-			// forever. 'done' is the honest state: there is nothing to come back for.
+			// it. Marking image_enrichment_status='skipped' durably prevents the boot
+			// sweep from re-enqueuing it even after old 'done' jobs are pruned (#827).
+			markSkippedBestEffort()
 			release()
 			log.Warn("highlight enrich: provider returned no image (refused or text only), leaving highlight without media",
 				"highlight", p.HighlightID, "tenant", p.TenantID)
@@ -300,6 +323,7 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 		if err := blobs.Put(ctx, key, res.ContentType, bytes.NewReader(res.Data), int64(len(res.Data))); err != nil {
 			if errors.Is(err, blob.ErrTooLarge) {
 				// Same PERMANENT posture as an oversize generation: never retryable.
+				markSkippedBestEffort()
 				release()
 				log.Warn("highlight enrich: image exceeds blob cap at Put, leaving highlight without media",
 					"highlight", p.HighlightID)
@@ -308,7 +332,8 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 			if errors.Is(err, limits.ErrLimitReached) {
 				// The Tenant is at its max_blob_bytes Plan Limit (ADR-0069). Also
 				// PERMANENT: a retry re-bills the generation into the same refusal,
-				// and a dead job is re-enqueued by the boot sweep.
+				// and marking skipped prevents the boot sweep from re-enqueuing it.
+				markSkippedBestEffort()
 				release()
 				log.Warn("highlight enrich: tenant at blob plan limit, leaving highlight without media",
 					"err", err, "highlight", p.HighlightID, "tenant", p.TenantID)

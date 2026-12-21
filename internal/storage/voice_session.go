@@ -15,12 +15,12 @@ import (
 // thin and domain-neutral, mirroring the rest of the storage layer.
 
 const voiceSessionColumns = `
-	id, campaign_id, started_at, ended_at, status, line_count, end_reason`
+	id, campaign_id, started_at, ended_at, status, line_count, end_reason, candidates_purged_at`
 
 func scanVoiceSession(row pgx.Row) (VoiceSession, error) {
 	var v VoiceSession
 	err := row.Scan(
-		&v.ID, &v.CampaignID, &v.StartedAt, &v.EndedAt, &v.Status, &v.LineCount, &v.EndReason,
+		&v.ID, &v.CampaignID, &v.StartedAt, &v.EndedAt, &v.Status, &v.LineCount, &v.EndReason, &v.CandidatesPurgedAt,
 	)
 	return v, err
 }

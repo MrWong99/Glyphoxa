@@ -199,13 +199,14 @@ const VoiceSessionReasonOrphaned = "orphaned: reconciled at startup"
 // set when the boot reconciliation closed an orphaned row (#143) or a fatal
 // gateway rejection ended the session as 'failed' (#123, the readable cause).
 type VoiceSession struct {
-	ID         uuid.UUID
-	CampaignID uuid.UUID
-	StartedAt  time.Time
-	EndedAt    *time.Time
-	Status     VoiceSessionStatus
-	LineCount  int
-	EndReason  *string
+	ID                 uuid.UUID
+	CampaignID         uuid.UUID
+	StartedAt          time.Time
+	EndedAt            *time.Time
+	Status             VoiceSessionStatus
+	LineCount          int
+	EndReason          *string
+	CandidatesPurgedAt *time.Time
 }
 
 // VoiceSessionIntentStatus is a Voice Session Intent's lifecycle state (#491,

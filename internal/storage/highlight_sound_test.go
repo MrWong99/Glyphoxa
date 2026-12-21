@@ -141,6 +141,31 @@ func TestTryClaimHighlightSoundEnrich_ConditionalTransition(t *testing.T) {
 		t.Fatalf("stale-claim reclaim: won=%v err=%v; want won", won, err)
 	}
 
+	// Once marked 'skipped' and released, the row is unclaimable so a racing
+	// duplicate job cannot double-spend (#827). A fresh SetHighlightSoundKind
+	// resets status to 'pending' and re-opens claims.
+	row, err := st.GetHighlight(ctx, tenantID, id)
+	if err != nil {
+		t.Fatalf("get highlight: %v", err)
+	}
+	if err := st.MarkHighlightSoundEnrichment(ctx, id, storage.SoundKindSting, row.SoundRequestedAt, storage.EnrichmentSkipped); err != nil {
+		t.Fatalf("mark sound skipped: %v", err)
+	}
+	if err := st.ReleaseHighlightSoundEnrichClaim(ctx, id); err != nil {
+		t.Fatalf("release after skip: %v", err)
+	}
+	won, err = st.TryClaimHighlightSoundEnrich(ctx, id, time.Hour)
+	if err != nil || won {
+		t.Fatalf("claim on skipped row: won=%v err=%v; want lost", won, err)
+	}
+	if _, err := st.SetHighlightSoundKind(ctx, tenantID, id, storage.SoundKindSting); err != nil {
+		t.Fatalf("re-request kind: %v", err)
+	}
+	won, err = st.TryClaimHighlightSoundEnrich(ctx, id, time.Hour)
+	if err != nil || !won {
+		t.Fatalf("claim after re-request: won=%v err=%v; want won", won, err)
+	}
+
 	key := "t/" + tenantID.String() + "/highlight/" + id.String() + "/sound"
 	if err := st.SetHighlightSound(ctx, id, storage.SoundKindSting, key, "audio/mpeg", 9); err != nil {
 		t.Fatalf("land sound: %v", err)
@@ -216,20 +241,34 @@ func TestListPromotedHighlightsNeedingSoundEnrichment(t *testing.T) {
 	// promoted with no request → excluded.
 	promote()
 
-	// (want) re-requested the SAME kind after a job of that kind completed → a
-	// target again: a 'done' job only satisfies the request it was enqueued for
-	// (created_at >= sound_requested_at), so a regenerate whose enqueue was lost
-	// is re-driven instead of being blocked by the earlier completion forever.
+	// requested, durably marked 'skipped' (with NO job row at all) → excluded (#827).
+	skippedID := promote()
+	request(skippedID, storage.SoundKindSting)
+	skippedRow, err := st.GetHighlight(ctx, tenantID, skippedID)
+	if err != nil {
+		t.Fatalf("get skipped: %v", err)
+	}
+	if err := st.MarkHighlightSoundEnrichment(ctx, skippedID, storage.SoundKindSting, skippedRow.SoundRequestedAt, storage.EnrichmentSkipped); err != nil {
+		t.Fatalf("mark sound skipped: %v", err)
+	}
+
+	// (want) re-requested the SAME kind after an earlier request was marked
+	// 'skipped' → a target again: SetHighlightSoundKind resets
+	// sound_enrichment_status back to 'pending', and a stale mark carrying the
+	// old requested_at cannot overwrite the newer request (#827).
 	reRequestedID := promote()
 	request(reRequestedID, storage.SoundKindSting)
-	doneJob, err := st.EnqueueJob(ctx, highlight.JobKindEnrichSound, soundJobPayload(t, reRequestedID, tenantID, storage.SoundKindSting), 0)
+	oldRow, err := st.GetHighlight(ctx, tenantID, reRequestedID)
 	if err != nil {
-		t.Fatalf("enqueue done job: %v", err)
+		t.Fatalf("get old reRequested: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE job SET status = 'done' WHERE id = $1`, doneJob); err != nil {
-		t.Fatalf("mark job done: %v", err)
+	if err := st.MarkHighlightSoundEnrichment(ctx, reRequestedID, storage.SoundKindSting, oldRow.SoundRequestedAt, storage.EnrichmentSkipped); err != nil {
+		t.Fatalf("mark old reRequested skipped: %v", err)
 	}
-	request(reRequestedID, storage.SoundKindSting) // regenerate: re-stamps sound_requested_at
+	request(reRequestedID, storage.SoundKindSting) // regenerate: resets status to 'pending' and re-stamps sound_requested_at
+	if err := st.MarkHighlightSoundEnrichment(ctx, reRequestedID, storage.SoundKindSting, oldRow.SoundRequestedAt, storage.EnrichmentSkipped); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("stale MarkHighlightSoundEnrichment with old requested_at = %v, want ErrNotFound", err)
+	}
 
 	got, err := st.ListPromotedHighlightsNeedingSoundEnrichment(ctx, highlight.JobKindEnrichSound)
 	if err != nil {

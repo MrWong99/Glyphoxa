@@ -190,3 +190,57 @@ func TestPurgeExpiredPairingCodes_RunsAtBootAndOnTheCadence(t *testing.T) {
 		t.Fatal("the pairing code purge loop did not stop when its context was cancelled")
 	}
 }
+
+// fakeJobPruner scripts PruneTerminalJobsBefore and records the cutoff passed.
+type fakeJobPruner struct {
+	calls   atomic.Int64
+	results []error
+	cutoffs chan time.Time
+}
+
+func (f *fakeJobPruner) PruneTerminalJobsBefore(_ context.Context, cutoff time.Time) (int64, error) {
+	n := int(f.calls.Add(1))
+	var err error
+	if n <= len(f.results) {
+		err = f.results[n-1]
+	}
+	f.cutoffs <- cutoff
+	return 4, err
+}
+
+// TestPruneTerminalJobs_RunsAtBootAndOnTheCadence pins the #827 schedule:
+// one prune immediately at boot with cutoff ≈ now - retention, then once per
+// interval; a transient DB error does not stop the loop; cancelling ctx stops it.
+func TestPruneTerminalJobs_RunsAtBootAndOnTheCadence(t *testing.T) {
+	const retention = 30 * 24 * time.Hour
+	pruner := &fakeJobPruner{
+		cutoffs: make(chan time.Time, 16),
+		results: []error{nil, errors.New("connection refused")},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	before := time.Now()
+	go func() {
+		defer close(done)
+		pruneTerminalJobs(ctx, pruner, retention, 20*time.Millisecond, slog.New(slog.DiscardHandler))
+	}()
+
+	for i := 1; i <= 3; i++ {
+		select {
+		case cutoff := <-pruner.cutoffs:
+			want := before.Add(-retention)
+			if diff := cutoff.Sub(want); diff < -time.Second || diff > 5*time.Second {
+				t.Errorf("pass #%d cutoff = %v, want ≈ %v (retention %v)", i, cutoff, want, retention)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("prune #%d never ran", i)
+		}
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the job prune loop did not stop when its context was cancelled")
+	}
+}

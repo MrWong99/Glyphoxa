@@ -136,6 +136,10 @@ func clampDuration(d, min, max time.Duration) time.Duration {
 type SoundEnrichStore interface {
 	GetHighlight(ctx context.Context, tenantID, id uuid.UUID) (storage.Highlight, error)
 	SetHighlightSound(ctx context.Context, id uuid.UUID, kind, soundKey, contentType string, sizeBytes int64) error
+	// MarkHighlightSoundEnrichment records a durable non-sound enrichment state
+	// (such as storage.EnrichmentSkipped) for one specific sound request (#827)
+	// so boot reconciliation does not depend on job.status='done'.
+	MarkHighlightSoundEnrichment(ctx context.Context, id uuid.UUID, kind string, requestedAt *time.Time, status string) error
 	TryClaimHighlightSoundEnrich(ctx context.Context, id uuid.UUID, ttl time.Duration) (bool, error)
 	ReleaseHighlightSoundEnrichClaim(ctx context.Context, id uuid.UUID) error
 }
@@ -193,18 +197,23 @@ func EnrichSoundHandler(store SoundEnrichStore, blobs blob.Store, factory SoundG
 			// the newer SetHighlightSound call enqueued its own job. Done.
 			return nil
 		}
-		if h.SoundKey != "" {
-			// Already landed (a re-run of an at-least-once job): stop before any
-			// spend so the same request is never billed twice.
+		if h.SoundKey != "" || h.SoundEnrichmentStatus == storage.EnrichmentDone || h.SoundEnrichmentStatus == storage.EnrichmentSkipped {
+			// Already landed or durably skipped for this request (a re-run of an
+			// at-least-once job): stop before any spend so the same request is
+			// never billed twice.
 			return nil
 		}
 
 		// The off-session metering seam (#658), before the claim and before any
-		// spend: an exhausted allowance is a clean skip (handler doc); a gate
-		// that could not be read is returned so the job retries rather than
-		// spending ungated.
+		// spend: an exhausted allowance is a clean skip — mark the durable state
+		// on the highlight row (#827) so boot reconciliation does not re-sweep it
+		// even after old 'done' jobs are pruned; a gate that could not be read is
+		// returned so the job retries rather than spending ungated.
 		call, err := metering.Begin(ctx, p.TenantID, nil)
 		if errors.Is(err, billing.ErrAllowanceExhausted) {
+			if merr := store.MarkHighlightSoundEnrichment(ctx, p.HighlightID, p.Kind, h.SoundRequestedAt, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
+				return fmt.Errorf("highlight sound enrich: mark skipped (allowance exhausted): %w", merr)
+			}
 			log.Warn("highlight sound enrich: plan allowance exhausted, leaving highlight without sound",
 				"highlight", p.HighlightID, "tenant", p.TenantID)
 			return nil
@@ -242,8 +251,20 @@ func EnrichSoundHandler(store SoundEnrichStore, blobs blob.Store, factory SoundG
 			}
 		}
 
+		markSkippedBestEffort := func() {
+			mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if merr := store.MarkHighlightSoundEnrichment(mctx, p.HighlightID, p.Kind, h.SoundRequestedAt, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
+				log.Error("highlight sound enrich: mark skipped", "err", merr, "highlight", p.HighlightID)
+			}
+		}
+
 		gen, err := factory(ctx, p.TenantID)
 		if errors.Is(err, ErrSoundNotConfigured) {
+			if merr := store.MarkHighlightSoundEnrichment(ctx, p.HighlightID, p.Kind, h.SoundRequestedAt, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
+				release()
+				return fmt.Errorf("highlight sound enrich: mark skipped (unconfigured): %w", merr)
+			}
 			release()
 			log.Info("highlight sound enrich: sound generation not configured, leaving highlight without sound",
 				"highlight", p.HighlightID, "tenant", p.TenantID)
@@ -311,6 +332,7 @@ func EnrichSoundHandler(store SoundEnrichStore, blobs blob.Store, factory SoundG
 			if errors.Is(err, blob.ErrTooLarge) {
 				// PERMANENT: an oversize asset can never be stored, and a retry only
 				// re-bills the same generation. The Highlight stays intact.
+				markSkippedBestEffort()
 				release()
 				log.Warn("highlight sound enrich: generated sound exceeds blob cap, leaving highlight without sound",
 					"highlight", p.HighlightID)
@@ -319,6 +341,7 @@ func EnrichSoundHandler(store SoundEnrichStore, blobs blob.Store, factory SoundG
 			if errors.Is(err, limits.ErrLimitReached) {
 				// The Tenant is at its max_blob_bytes Plan Limit (ADR-0069): just as
 				// permanent, a retry only re-bills into the same refusal.
+				markSkippedBestEffort()
 				release()
 				log.Warn("highlight sound enrich: tenant at blob plan limit, leaving highlight without sound",
 					"err", err, "highlight", p.HighlightID, "tenant", p.TenantID)
