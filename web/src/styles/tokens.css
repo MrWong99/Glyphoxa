@@ -1,16 +1,22 @@
-/* Design tokens (ADR-0017) — ported verbatim from
- * web/design-handoff/2026-06-24/tokens/{colors,typography,spacing,effects}.css.
- * Plain CSS so the next Claude Design iteration reads them back. The arcane
- * Mozilla-Protocol theme: a raw Protocol palette tier + the SEMANTIC tier you
- * build with. Token names + values match the handoff, with the additions and
- * the one changed value the 2026-11 amendment to ADR-0017 records:
- * --text-subtle (contrast), --arcane-fill*, --border-control*, the page,
- * control-size, layer and focus-outline tokens, and the breakpoint block at
- * the end of the file.
+/* Design tokens (ADR-0017, ADR-0076) — plain CSS custom properties so the
+ * next Claude Design iteration reads them back directly.
+ *
+ * Architecture:
+ * - Raw Mozilla-Protocol palette tier (`--color-*`) lives ONLY inside this
+ *   file. Component, layout, and screen stylesheets consume semantic tokens.
+ * - `:root` defines **Arcane Dark** (canonical default).
+ * - `:root[data-theme-mode="light"]` defines **Arcane Light** (the built-in
+ *   Light Mode reference theme).
+ * - Derived borders, status tints, glows, gradients, washes, scrollbars, and
+ *   grid lines derive via `color-mix()` from semantic seeds (`--arcane`,
+ *   `--rune`, `--spell`, `--gold`, `--status-*`) so custom Themes (ADR-0076)
+ *   re-tint the entire UI cleanly when seed tokens change.
  */
 
 :root {
-  /* ===== RAW PROTOCOL PALETTE (reference) ============================== */
+  color-scheme: dark;
+
+  /* ===== RAW PROTOCOL PALETTE (internal reference only) ================ */
 
   /* Violet — the arcane spellcasting core */
   --color-violet-05: #e7dfff;
@@ -106,7 +112,7 @@
   --color-black: #000000;
   --color-white: #ffffff;
 
-  /* ===== SEMANTIC — ARCANE (dark, canonical) ========================== */
+  /* ===== SEMANTIC — ARCANE DARK (canonical default) ==================== */
 
   /* Brand */
   --arcane: var(--color-violet-50);
@@ -119,11 +125,14 @@
    * button label meets WCAG AA at rest and on hover. */
   --arcane-fill: var(--color-violet-60);
   --arcane-fill-hover: var(--color-violet-70);
+  /* Readable arcane-tinted text on surfaces (active nav rows, arcane badges,
+   * switcher actions). */
+  --arcane-text: var(--color-violet-10);
   --rune: var(--color-blue-20);
   /* Soft = a tint, not a solid: full-strength blue as a background fill
-   * glares against the dark violet surfaces (highlighted transcript lines,
-   * selected session chips). */
-  --rune-soft: color-mix(in srgb, var(--color-blue-20) 12%, transparent);
+   * glares against the surfaces (highlighted transcript lines, selected
+   * session chips). */
+  --rune-soft: color-mix(in srgb, var(--rune) 12%, transparent);
   --spell: var(--color-blue-40);
   --gold: var(--color-yellow-40);
   --ember: var(--color-orange-50);
@@ -136,12 +145,18 @@
   --surface-card-hover: var(--color-ink-60);
   --surface-inset: #170d2c;
   --surface-overlay: var(--color-ink-50);
+  --surface-scrim: rgba(0, 0, 0, 0.6);
+  --surface-scrim-strong: rgba(0, 0, 0, 0.8);
 
-  /* Borders */
-  --border-subtle: rgba(144, 89, 255, 0.14);
-  --border-default: rgba(144, 89, 255, 0.24);
-  --border-strong: rgba(144, 89, 255, 0.42);
-  --border-rune: rgba(0, 221, 255, 0.45);
+  /* Scrollbars — derived from surface + arcane seed */
+  --scrollbar-thumb: color-mix(in srgb, var(--arcane) 22%, var(--surface-card));
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--arcane) 36%, var(--surface-card));
+
+  /* Borders — translucent borders derive from semantic brand seeds */
+  --border-subtle: color-mix(in srgb, var(--arcane) 14%, transparent);
+  --border-default: color-mix(in srgb, var(--arcane) 24%, transparent);
+  --border-strong: color-mix(in srgb, var(--arcane) 42%, transparent);
+  --border-rune: color-mix(in srgb, var(--rune) 45%, transparent);
   /* The boundary of a form control (input, select, switch track). WCAG 1.4.11
    * asks 3:1 between a control's edge and what surrounds it, and the three
    * alpha borders above reach 1.4:1 at best. Solid, because an alpha value
@@ -162,19 +177,23 @@
    * so below AA for the small hint text it is used for. */
   --text-subtle: var(--color-light-gray-80);
   --text-on-arcane: var(--color-white);
+  --text-on-accent: var(--color-white);
+  --text-on-gold: var(--color-ink-70);
+  --text-on-danger: #2a0509;
   --text-link: var(--color-blue-10);
   --text-link-hover: var(--color-blue-05);
 
-  /* Status */
+  /* Status — tinted backgrounds derive from semantic status seeds */
   --status-live: var(--color-green-50);
-  --status-live-bg: rgba(63, 225, 176, 0.12);
+  --status-live-bg: color-mix(in srgb, var(--status-live) 12%, transparent);
   --status-success: var(--color-green-50);
   --status-warning: var(--color-yellow-40);
-  --status-warning-bg: rgba(255, 189, 79, 0.12);
+  --status-warning-bg: color-mix(in srgb, var(--status-warning) 12%, transparent);
   --status-danger: var(--color-red-50);
-  --status-danger-bg: rgba(255, 79, 94, 0.12);
+  --status-danger-text: var(--color-red-20);
+  --status-danger-bg: color-mix(in srgb, var(--status-danger) 12%, transparent);
   --status-info: var(--color-blue-40);
-  --status-info-bg: rgba(0, 144, 237, 0.12);
+  --status-info-bg: color-mix(in srgb, var(--status-info) 12%, transparent);
 
   /* Speaker palette — transcript NPC/voice colour-coding */
   --speaker-1: var(--color-blue-20);
@@ -183,6 +202,23 @@
   --speaker-4: var(--color-yellow-40);
   --speaker-5: var(--color-pink-40);
   --speaker-6: var(--color-orange-40);
+
+  /* Knowledge Graph node-type palette (ADR-0008 / knowledgeVocab.ts) */
+  --node-character: #4fa9ff;
+  --node-npc: var(--color-violet-40);
+  --node-location: #35c48d;
+  --node-faction: var(--color-yellow-40);
+  --node-item: var(--color-orange-50);
+  --node-plot-thread: var(--color-red-50);
+  --node-note: #8b93a7;
+
+  /* Avatar deterministic gradient fills (components/ui/Avatar.tsx) */
+  --avatar-bg-1: linear-gradient(135deg, var(--color-blue-40), var(--color-violet-50));
+  --avatar-bg-2: linear-gradient(135deg, var(--color-violet-50), var(--color-purple-50));
+  --avatar-bg-3: linear-gradient(135deg, var(--color-blue-30), var(--color-blue-50));
+  --avatar-bg-4: linear-gradient(135deg, var(--color-green-60), var(--color-blue-50));
+  --avatar-bg-5: linear-gradient(135deg, var(--color-orange-50), var(--color-pink-60));
+  --avatar-bg-6: linear-gradient(135deg, var(--color-yellow-50), var(--color-orange-60));
 
   /* ===== TYPOGRAPHY =================================================== */
   --font-display: 'Zilla Slab', 'Mozilla Headline', Georgia, serif;
@@ -292,19 +328,37 @@
   --shadow-lg: 0 24px 48px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(9, 32, 77, 0.4);
   --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
-  --glow-arcane: 0 0 0 1px rgba(144, 89, 255, 0.4), 0 0 24px rgba(144, 89, 255, 0.35);
-  --glow-arcane-soft: 0 0 32px rgba(144, 89, 255, 0.22);
-  --glow-rune: 0 0 0 1px rgba(0, 221, 255, 0.5), 0 0 20px rgba(0, 221, 255, 0.4);
-  --glow-rune-soft: 0 0 28px rgba(0, 221, 255, 0.25);
-  --glow-live: 0 0 0 1px rgba(63, 225, 176, 0.5), 0 0 16px rgba(63, 225, 176, 0.45);
-  --glow-gold: 0 0 24px rgba(255, 189, 79, 0.4);
+  /* Glows, gradients, washes, and grid derive from semantic brand/status seeds */
+  --glow-arcane: 0 0 0 1px color-mix(in srgb, var(--arcane) 40%, transparent),
+    0 0 24px color-mix(in srgb, var(--arcane) 35%, transparent);
+  --glow-arcane-soft: 0 0 32px color-mix(in srgb, var(--arcane) 22%, transparent);
+  --glow-rune: 0 0 0 1px color-mix(in srgb, var(--rune) 50%, transparent),
+    0 0 20px color-mix(in srgb, var(--rune) 40%, transparent);
+  --glow-rune-soft: 0 0 28px color-mix(in srgb, var(--rune) 25%, transparent);
+  --glow-live: 0 0 0 1px color-mix(in srgb, var(--status-live) 50%, transparent),
+    0 0 16px color-mix(in srgb, var(--status-live) 45%, transparent);
+  --glow-gold: 0 0 24px color-mix(in srgb, var(--gold) 40%, transparent);
 
-  --gradient-arcane: linear-gradient(90deg, #3a8ee6, #9059ff, #c139e6);
-  --gradient-arcane-diag: linear-gradient(135deg, #3a8ee6, #9059ff 55%, #c139e6);
-  --gradient-rune: linear-gradient(90deg, #00ddff, #9059ff);
-  --gradient-spell: linear-gradient(90deg, #9059ff, #0090ed);
-  --wash-arcane: radial-gradient(120% 80% at 50% -10%, rgba(144, 89, 255, 0.18), transparent 60%),
-    radial-gradient(90% 60% at 85% 0%, rgba(0, 221, 255, 0.1), transparent 55%);
+  --gradient-arcane: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--spell) 72%, var(--arcane)),
+    var(--arcane),
+    color-mix(in srgb, var(--arcane) 70%, var(--arcane-hover))
+  );
+  --gradient-arcane-diag: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--spell) 72%, var(--arcane)),
+    var(--arcane) 55%,
+    color-mix(in srgb, var(--arcane) 70%, var(--arcane-hover))
+  );
+  --gradient-rune: linear-gradient(90deg, var(--rune), var(--arcane));
+  --gradient-spell: linear-gradient(90deg, var(--arcane), var(--spell));
+  --wash-arcane: radial-gradient(
+      120% 80% at 50% -10%,
+      color-mix(in srgb, var(--arcane) 18%, transparent),
+      transparent 60%
+    ),
+    radial-gradient(90% 60% at 85% 0%, color-mix(in srgb, var(--rune) 10%, transparent), transparent 55%);
 
   /* Keyboard focus is an OUTLINE (base.css :focus-visible): an outline is not
    * part of the box, so a selected row's own box-shadow or a forced-colors
@@ -321,9 +375,98 @@
   --duration-base: 160ms;
   --duration-slow: 280ms;
 
-  --rune-grid: linear-gradient(rgba(144, 89, 255, 0.05) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(144, 89, 255, 0.05) 1px, transparent 1px);
+  --rune-grid: linear-gradient(color-mix(in srgb, var(--arcane) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--arcane) 5%, transparent) 1px, transparent 1px);
   --rune-grid-size: 32px 32px;
+}
+
+/* ===== SEMANTIC — ARCANE LIGHT (built-in Light Mode reference, ADR-0076) ==
+ * Overrides only colour/surface/status/shadow seeds; every derived color-mix()
+ * border, tint, glow, gradient, wash, and scrollbar token on :root recomputes
+ * automatically from these values.
+ */
+:root[data-theme-mode="light"] {
+  color-scheme: light;
+
+  /* Brand */
+  --arcane: var(--color-violet-60);
+  --arcane-hover: var(--color-violet-70);
+  --arcane-active: var(--color-violet-80);
+  --arcane-ink: var(--color-violet-05);
+  --arcane-fill: #6835dc;
+  --arcane-fill-hover: #5426be;
+  --arcane-text: var(--color-violet-70);
+  --rune: #00698c;
+  --spell: var(--color-blue-60);
+  --gold: #945a00;
+  --ember: #b84414;
+
+  /* Surfaces */
+  --surface-void: #ede8f7;
+  --surface-base: #f7f5fc;
+  --surface-raised: #f1edf9;
+  --surface-card: var(--color-white);
+  --surface-card-hover: #f5f1fc;
+  --surface-inset: #f4f0fa;
+  --surface-overlay: var(--color-white);
+  --surface-scrim: rgba(18, 10, 36, 0.45);
+  --surface-scrim-strong: rgba(18, 10, 36, 0.72);
+
+  /* Control borders — solid colours clearing WCAG 1.4.11 >= 3:1 on every
+   * light surface (--surface-card, --surface-overlay, --surface-inset). */
+  --border-control: #7b6c99;
+  --border-control-hover: #5c4a7d;
+
+  /* Text */
+  --text-strong: var(--color-ink-90);
+  --text-default: #2c2046;
+  --text-muted: #52466b;
+  --text-subtle: #605478;
+  --text-on-arcane: var(--color-white);
+  --text-on-accent: var(--color-white);
+  --text-on-gold: var(--color-white);
+  --text-on-danger: var(--color-white);
+  --text-link: var(--color-blue-60);
+  --text-link-hover: var(--color-blue-70);
+
+  /* Status */
+  --status-live: #007a5e;
+  --status-success: #007a5e;
+  --status-warning: #945a00;
+  --status-danger: var(--color-red-70);
+  --status-danger-text: #a80036;
+  --status-info: var(--color-blue-60);
+
+  /* Speaker palette — WCAG AA >= 4.5:1 on light card & base surfaces */
+  --speaker-1: #00698c;
+  --speaker-2: #007a5e;
+  --speaker-3: var(--color-violet-60);
+  --speaker-4: #945a00;
+  --speaker-5: #b8146b;
+  --speaker-6: #b84414;
+
+  /* Knowledge Graph node-type palette — WCAG AA >= 4.5:1 on light surfaces */
+  --node-character: #0258b8;
+  --node-npc: #6835dc;
+  --node-location: #0a7a56;
+  --node-faction: #945a00;
+  --node-item: #b84414;
+  --node-plot-thread: var(--color-red-70);
+  --node-note: #585f72;
+
+  /* Avatar deterministic gradient fills — rich stops for white initials on light cards */
+  --avatar-bg-1: linear-gradient(135deg, var(--color-blue-50), var(--color-violet-60));
+  --avatar-bg-2: linear-gradient(135deg, var(--color-violet-60), var(--color-purple-60));
+  --avatar-bg-3: linear-gradient(135deg, var(--color-blue-50), var(--color-blue-70));
+  --avatar-bg-4: linear-gradient(135deg, var(--color-green-70), var(--color-blue-60));
+  --avatar-bg-5: linear-gradient(135deg, var(--color-orange-60), var(--color-pink-60));
+  --avatar-bg-6: linear-gradient(135deg, #b86e00, var(--color-orange-60));
+
+  /* Shadows — crisp violet-ink elevation on light surfaces */
+  --shadow-sm: 0 1px 2px rgba(29, 17, 51, 0.08), 0 1px 3px rgba(29, 17, 51, 0.06);
+  --shadow-md: 0 8px 16px rgba(29, 17, 51, 0.1), 0 2px 6px rgba(29, 17, 51, 0.07);
+  --shadow-lg: 0 24px 48px rgba(29, 17, 51, 0.16), 0 8px 24px rgba(29, 17, 51, 0.1);
+  --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 /* ===== BREAKPOINTS =====================================================

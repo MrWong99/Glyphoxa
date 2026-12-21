@@ -129,7 +129,7 @@
   width: 32px;
   height: 32px;
   border-radius: 9px;
-  color: #fff;
+  color: var(--text-on-accent);
   background: var(--gradient-arcane-diag);
 }
 
@@ -140,13 +140,13 @@
 
 .gx-legal__lede {
   margin: 0 0 12px;
-  color: var(--text-subtle, #9a93a8);
+  color: var(--text-subtle);
 }
 
 .gx-legal__updated {
   margin: 0 0 24px;
-  color: var(--text-subtle, #9a93a8);
-  font-size: var(--body-sm, 0.875rem);
+  color: var(--text-subtle);
+  font-size: var(--body-sm);
 }
 
 /* The operator-TODO banner: an unfilled Impressum must look wrong, not just
@@ -154,10 +154,10 @@
 .gx-legal__todo {
   margin: 0 0 20px;
   padding: 12px 14px;
-  border: 1px solid var(--status-danger, #ff5c7a);
-  border-radius: var(--radius-sm, 8px);
-  color: var(--status-danger, #ff5c7a);
-  font-size: var(--body-sm, 0.875rem);
+  border: 1px solid var(--status-danger);
+  border-radius: var(--radius-sm);
+  color: var(--status-danger);
+  font-size: var(--body-sm);
 }
 
 .gx-legal__todo code {
@@ -166,7 +166,7 @@
 
 /* One unfilled field inside the running text. */
 .gx-legal__placeholder {
-  color: var(--status-danger, #ff5c7a);
+  color: var(--status-danger);
   font-weight: 600;
 }
 
@@ -199,5 +199,5 @@
 .gx-legal__footer {
   margin-top: 32px;
   padding-top: 16px;
-  border-top: 1px solid var(--border-subtle, #2a2535);
+  border-top: 1px solid var(--border-subtle);
 }

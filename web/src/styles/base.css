@@ -98,7 +98,7 @@ pre {
 
 ::selection {
   background: color-mix(in srgb, var(--arcane) 40%, transparent);
-  color: var(--color-white);
+  color: var(--text-strong);
 }
 
 /* Keyboard focus: an outline, on every focusable element. It was a box-shadow
@@ -129,13 +129,13 @@ svg g:focus-visible {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--color-ink-30);
+  background: var(--scrollbar-thumb);
   border-radius: var(--radius-pill);
   border: 2px solid var(--surface-base);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-ink-10);
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* ---- Utilities ---------------------------------------------------------- */

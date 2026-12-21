@@ -8,13 +8,13 @@ type Size = "xs" | "sm" | "md" | "lg" | "xl";
 type Status = "live" | "idle" | "offline" | null;
 
 const HUES = [
-  "linear-gradient(135deg,#3a8ee6,#9059ff)",
-  "linear-gradient(135deg,#9059ff,#c139e6)",
-  "linear-gradient(135deg,#00ddff,#0090ed)",
-  "linear-gradient(135deg,#3fe1b0,#0090ed)",
-  "linear-gradient(135deg,#ff7139,#e31587)",
-  "linear-gradient(135deg,#ffbd4f,#ff7139)",
-];
+  "var(--avatar-bg-1)",
+  "var(--avatar-bg-2)",
+  "var(--avatar-bg-3)",
+  "var(--avatar-bg-4)",
+  "var(--avatar-bg-5)",
+  "var(--avatar-bg-6)",
+] as const;
 
 function hueFor(name = ""): string {
   let h = 0;

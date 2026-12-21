@@ -24,6 +24,7 @@ import {
 import { Providers } from "@/app/Providers";
 import { toCurrentUser, type CurrentUser } from "@/app/currentUser";
 import { makeQueryClient } from "@/lib/queryClient";
+import { applyThemeMode } from "@/lib/theme";
 
 // The shell is driven by TanStack Router; mock the bits AppShell + SidebarUser
 // touch so it renders without a live router (mirrors AuthGate.test.tsx). The
@@ -1025,5 +1026,35 @@ describe("AppShell pending-suggestions count", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(cards()).toHaveLength(2);
     expect(screen.getByRole("link", { name: "Suggestions, 2 pending" })).toBeInTheDocument();
+  });
+
+  it("synchronizes the Sonner Toaster theme with the active document theme mode", async () => {
+    applyThemeMode("dark");
+    const { container } = renderShell();
+    await settled(container);
+
+    // Trigger a toast so Sonner mounts its <ol data-sonner-toaster> host.
+    act(() => {
+      toast.info("Theme probe");
+    });
+
+    await waitFor(() => {
+      const toaster = document.querySelector("[data-sonner-toaster]");
+      expect(toaster).toHaveAttribute("data-sonner-theme", "dark");
+    });
+
+    act(() => {
+      applyThemeMode("light");
+    });
+
+    await waitFor(() => {
+      const toaster = document.querySelector("[data-sonner-toaster]");
+      expect(toaster).toHaveAttribute("data-sonner-theme", "light");
+    });
+
+    act(() => {
+      applyThemeMode("dark");
+      toast.dismiss();
+    });
   });
 });
