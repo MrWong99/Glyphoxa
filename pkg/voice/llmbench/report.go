@@ -3,11 +3,11 @@ package llmbench
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -94,11 +94,8 @@ func percentile(vals []float64, p float64) float64 {
 		return -1
 	}
 	sorted := slices.Clone(vals)
-	sort.Float64s(sorted)
-	rank := int(math.Ceil(p / 100 * float64(len(sorted))))
-	if rank < 1 {
-		rank = 1
-	}
+	slices.Sort(sorted)
+	rank := max(int(math.Ceil(p/100*float64(len(sorted)))), 1)
 	return sorted[rank-1]
 }
 
@@ -209,15 +206,11 @@ func signals(m map[string]int) string {
 	if len(m) == 0 {
 		return "0"
 	}
-	keys := make([]string, 0, len(m))
+	keys := slices.Sorted(maps.Keys(m))
 	total := 0
-	for k, v := range m {
-		keys = append(keys, k)
-		total += v
-	}
-	sort.Strings(keys)
 	parts := make([]string, len(keys))
 	for i, k := range keys {
+		total += m[k]
 		parts[i] = fmt.Sprintf("%s×%d", k, m[k])
 	}
 	return fmt.Sprintf("%d (%s)", total, strings.Join(parts, ", "))

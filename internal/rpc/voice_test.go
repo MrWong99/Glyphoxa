@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"connectrpc.com/connect"
@@ -614,39 +615,41 @@ func healthyStore(t *testing.T, cipher *crypto.Cipher) *fakeVoiceStore {
 // ~360ms and fail the <300ms bound.
 func TestGetProviderHealth_ChecksRunConcurrently(t *testing.T) {
 	t.Parallel()
-	const checkDelay = 120 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		const checkDelay = 120 * time.Millisecond
 
-	cipher := voiceTestCipher(t)
-	srv := NewVoiceServer(healthyStore(t, cipher), cipher, nil)
-	srv.newLister = func(string) tts.VoiceLister { return &slowLister{delay: checkDelay} }
-	srv.pingLLM = func(ctx context.Context, _ string) error {
-		sleepCtx(ctx, checkDelay)
-		return nil
-	}
-	srv.pingImage = func(ctx context.Context, _ string) error {
-		sleepCtx(ctx, checkDelay)
-		return nil
-	}
-	srv.botTag = func(ctx context.Context, _ string) (string, error) {
-		sleepCtx(ctx, checkDelay)
-		return "Glyphoxa#4823", nil
-	}
+		cipher := voiceTestCipher(t)
+		srv := NewVoiceServer(healthyStore(t, cipher), cipher, nil)
+		srv.newLister = func(string) tts.VoiceLister { return &slowLister{delay: checkDelay} }
+		srv.pingLLM = func(ctx context.Context, _ string) error {
+			sleepCtx(ctx, checkDelay)
+			return nil
+		}
+		srv.pingImage = func(ctx context.Context, _ string) error {
+			sleepCtx(ctx, checkDelay)
+			return nil
+		}
+		srv.botTag = func(ctx context.Context, _ string) (string, error) {
+			sleepCtx(ctx, checkDelay)
+			return "Glyphoxa#4823", nil
+		}
 
-	start := time.Now()
-	resp, err := srv.GetProviderHealth(tenantCtx(), connect.NewRequest(&managementv1.GetProviderHealthRequest{}))
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("GetProviderHealth: %v", err)
-	}
-	if got := len(resp.Msg.GetProviders()); got != 4 {
-		t.Fatalf("providers = %d, want 4", got)
-	}
-	if elapsed < checkDelay {
-		t.Errorf("elapsed %v < one check's delay %v — checks were skipped, not run", elapsed, checkDelay)
-	}
-	if elapsed >= 300*time.Millisecond {
-		t.Errorf("elapsed %v suggests sequential checks; concurrent should be ~%v", elapsed, checkDelay)
-	}
+		start := time.Now()
+		resp, err := srv.GetProviderHealth(tenantCtx(), connect.NewRequest(&managementv1.GetProviderHealthRequest{}))
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("GetProviderHealth: %v", err)
+		}
+		if got := len(resp.Msg.GetProviders()); got != 4 {
+			t.Fatalf("providers = %d, want 4", got)
+		}
+		if elapsed < checkDelay {
+			t.Errorf("elapsed %v < one check's delay %v — checks were skipped, not run", elapsed, checkDelay)
+		}
+		if elapsed >= 300*time.Millisecond {
+			t.Errorf("elapsed %v suggests sequential checks; concurrent should be ~%v", elapsed, checkDelay)
+		}
+	})
 }
 
 // slowLister blocks ~delay before returning an empty healthy catalog.
@@ -850,60 +853,66 @@ func (b *blockingVoiceStore) GetDeploymentConfig(ctx context.Context, id uuid.UU
 // forever, wedging every later health call for the tenant.
 func TestGetProviderHealth_HungStoreDoesNotWedgeTenant(t *testing.T) {
 	t.Parallel()
-	cipher := voiceTestCipher(t)
-	bs := &blockingVoiceStore{release: make(chan struct{}), inner: healthyStore(t, cipher)}
-	srv := NewVoiceServer(bs, cipher, nil)
-	var seams countingHealthSeams
-	seams.wire(srv)
-	srv.probeTimeout = 50 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		cipher := voiceTestCipher(t)
+		bs := &blockingVoiceStore{release: make(chan struct{}), inner: healthyStore(t, cipher)}
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(bs.release) }) }
+		defer release()
 
-	ctx := tenantCtx()
-	call := func(label string) *managementv1.GetProviderHealthResponse {
-		t.Helper()
-		done := make(chan *managementv1.GetProviderHealthResponse, 1)
-		go func() {
-			resp, err := srv.GetProviderHealth(ctx, connect.NewRequest(&managementv1.GetProviderHealthRequest{}))
-			if err != nil {
-				t.Errorf("%s: GetProviderHealth: %v", label, err)
-				done <- nil
-				return
+		srv := NewVoiceServer(bs, cipher, nil)
+		var seams countingHealthSeams
+		seams.wire(srv)
+		srv.probeTimeout = 50 * time.Millisecond
+
+		ctx := tenantCtx()
+		call := func(label string) *managementv1.GetProviderHealthResponse {
+			t.Helper()
+			done := make(chan *managementv1.GetProviderHealthResponse, 1)
+			go func() {
+				resp, err := srv.GetProviderHealth(ctx, connect.NewRequest(&managementv1.GetProviderHealthRequest{}))
+				if err != nil {
+					t.Errorf("%s: GetProviderHealth: %v", label, err)
+					done <- nil
+					return
+				}
+				done <- resp.Msg
+			}()
+			select {
+			case msg := <-done:
+				return msg
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s: GetProviderHealth wedged >2s on a hung store read", label)
+				return nil
 			}
-			done <- resp.Msg
-		}()
-		select {
-		case msg := <-done:
-			return msg
-		case <-time.After(2 * time.Second):
-			t.Fatalf("%s: GetProviderHealth wedged >2s on a hung store read", label)
-			return nil
 		}
-	}
 
-	first := call("first")
-	if first == nil {
-		return
-	}
-	for _, p := range first.GetProviders() {
-		if p.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_DEGRADED {
-			t.Errorf("first call: %s should be degraded while the store hangs: %+v", p.GetProvider(), p)
+		first := call("first")
+		if first == nil {
+			return
 		}
-	}
-
-	// The entry lock must be free again: a second call also returns within bound.
-	call("second")
-
-	// A timed-out probe must not be cached: once the store recovers, the next
-	// call probes fresh and reports healthy.
-	close(bs.release)
-	third := call("third")
-	if third == nil {
-		return
-	}
-	for _, p := range third.GetProviders() {
-		if p.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_HEALTHY {
-			t.Errorf("after store recovery %s should be healthy: %+v", p.GetProvider(), p)
+		for _, p := range first.GetProviders() {
+			if p.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_DEGRADED {
+				t.Errorf("first call: %s should be degraded while the store hangs: %+v", p.GetProvider(), p)
+			}
 		}
-	}
+
+		// The entry lock must be free again: a second call also returns within bound.
+		call("second")
+
+		// A timed-out probe must not be cached: once the store recovers, the next
+		// call probes fresh and reports healthy.
+		release()
+		third := call("third")
+		if third == nil {
+			return
+		}
+		for _, p := range third.GetProviders() {
+			if p.GetStatus() != managementv1.HealthStatus_HEALTH_STATUS_HEALTHY {
+				t.Errorf("after store recovery %s should be healthy: %+v", p.GetProvider(), p)
+			}
+		}
+	})
 }
 
 // TestGetProviderHealth_ActiveSessionKeepsLastKnownBotTag pins that the
@@ -1087,38 +1096,42 @@ func ptr[T any](v T) *T { return &v }
 // Pre-fix N canceled callers serialized at N x probeTimeout on a hung store.
 func TestGetProviderHealth_CanceledCallersDoNotProbe(t *testing.T) {
 	t.Parallel()
-	cipher := voiceTestCipher(t)
-	bs := &blockingVoiceStore{release: make(chan struct{}), inner: healthyStore(t, cipher)}
-	srv := NewVoiceServer(bs, cipher, nil)
-	var seams countingHealthSeams
-	seams.wire(srv)
-	srv.probeTimeout = 200 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		cipher := voiceTestCipher(t)
+		bs := &blockingVoiceStore{release: make(chan struct{}), inner: healthyStore(t, cipher)}
+		defer close(bs.release)
 
-	canceled, cancel := context.WithCancel(tenantCtx())
-	cancel()
+		srv := NewVoiceServer(bs, cipher, nil)
+		var seams countingHealthSeams
+		seams.wire(srv)
+		srv.probeTimeout = 200 * time.Millisecond
 
-	const n = 5
-	errs := make([]error, n)
-	start := time.Now()
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, errs[i] = srv.GetProviderHealth(canceled, connect.NewRequest(&managementv1.GetProviderHealthRequest{}))
-		}()
-	}
-	wg.Wait()
-	elapsed := time.Since(start)
+		canceled, cancel := context.WithCancel(tenantCtx())
+		cancel()
 
-	if elapsed >= 2*srv.probeTimeout {
-		t.Errorf("%d canceled callers took %v — they serialized full probe slots (probeTimeout %v)", n, elapsed, srv.probeTimeout)
-	}
-	for i, err := range errs {
-		if err == nil {
-			t.Errorf("call %d: canceled caller got nil error, want ctx error", i)
+		const n = 5
+		errs := make([]error, n)
+		start := time.Now()
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[i] = srv.GetProviderHealth(canceled, connect.NewRequest(&managementv1.GetProviderHealthRequest{}))
+			}()
 		}
-	}
+		wg.Wait()
+		elapsed := time.Since(start)
+
+		if elapsed >= 2*srv.probeTimeout {
+			t.Errorf("%d canceled callers took %v — they serialized full probe slots (probeTimeout %v)", n, elapsed, srv.probeTimeout)
+		}
+		for i, err := range errs {
+			if err == nil {
+				t.Errorf("call %d: canceled caller got nil error, want ctx error", i)
+			}
+		}
+	})
 }
 
 // TestGetProviderHealth_WaitersShareLeaderProbe pins true singleflight: calls
@@ -1129,39 +1142,43 @@ func TestGetProviderHealth_CanceledCallersDoNotProbe(t *testing.T) {
 // store saw N probes' worth of reads.
 func TestGetProviderHealth_WaitersShareLeaderProbe(t *testing.T) {
 	t.Parallel()
-	cipher := voiceTestCipher(t)
-	bs := &blockingVoiceStore{release: make(chan struct{}), inner: healthyStore(t, cipher)}
-	srv := NewVoiceServer(bs, cipher, nil)
-	var seams countingHealthSeams
-	seams.wire(srv)
-	srv.probeTimeout = 200 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		cipher := voiceTestCipher(t)
+		bs := &blockingVoiceStore{release: make(chan struct{}), inner: healthyStore(t, cipher)}
+		defer close(bs.release) // release abandoned timed-out probe goroutines before bubble exit
 
-	ctx := tenantCtx()
-	const n = 5
-	start := time.Now()
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if i > 0 {
-				time.Sleep(50 * time.Millisecond) // join while the leader's probe is in flight
-			}
-			if _, err := srv.GetProviderHealth(ctx, connect.NewRequest(&managementv1.GetProviderHealthRequest{})); err != nil {
-				t.Errorf("call %d: GetProviderHealth: %v", i, err)
-			}
-		}()
-	}
-	wg.Wait()
-	elapsed := time.Since(start)
+		srv := NewVoiceServer(bs, cipher, nil)
+		var seams countingHealthSeams
+		seams.wire(srv)
+		srv.probeTimeout = 200 * time.Millisecond
 
-	if elapsed >= 2*srv.probeTimeout {
-		t.Errorf("%d concurrent callers took %v — waiters ran their own probes instead of sharing the leader's (probeTimeout %v)", n, elapsed, srv.probeTimeout)
-	}
-	// One probe = 4 store reads (LLM config, TTS config, image config, deployment config).
-	if got := bs.reads.Load(); got != 4 {
-		t.Errorf("store reads = %d, want 4 (exactly one probe launched)", got)
-	}
+		ctx := tenantCtx()
+		const n = 5
+		start := time.Now()
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if i > 0 {
+					time.Sleep(50 * time.Millisecond) // join while the leader's probe is in flight
+				}
+				if _, err := srv.GetProviderHealth(ctx, connect.NewRequest(&managementv1.GetProviderHealthRequest{})); err != nil {
+					t.Errorf("call %d: GetProviderHealth: %v", i, err)
+				}
+			}()
+		}
+		wg.Wait()
+		elapsed := time.Since(start)
+
+		if elapsed >= 2*srv.probeTimeout {
+			t.Errorf("%d concurrent callers took %v — waiters ran their own probes instead of sharing the leader's (probeTimeout %v)", n, elapsed, srv.probeTimeout)
+		}
+		// One probe = 4 store reads (LLM config, TTS config, image config, deployment config).
+		if got := bs.reads.Load(); got != 4 {
+			t.Errorf("store reads = %d, want 4 (exactly one probe launched)", got)
+		}
+	})
 }
 
 // TestPreviewVoice_TerminalErrorIsUnavailable pins the #436 stream contract on

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -95,11 +96,26 @@ func (c *capHandler) has(sub string) bool {
 	return false
 }
 
+// closeChunker stops any remaining open-chunk window timers and shuts down the
+// chunker's async writer queue so synctest bubbles unwind with zero leaked
+// goroutines.
+func closeChunker(c *Chunker) {
+	c.mu.Lock()
+	for _, oc := range c.open {
+		if oc.timer != nil {
+			oc.timer.Stop()
+		}
+	}
+	c.mu.Unlock()
+	c.queue.Close()
+}
+
 func newChunker(t *testing.T, store ChunkStore, gauge BacklogGauge, cfg ChunkerConfig) (*voiceevent.Bus, *fakeSessions, *Chunker) {
 	t.Helper()
 	bus := voiceevent.NewBus()
 	fs := &fakeSessions{id: uuid.New(), active: true}
 	c := NewChunker(fwd(t, bus, fs), fs, store, gauge, slog.New(slog.DiscardHandler), cfg)
+	t.Cleanup(func() { closeChunker(c) })
 	return bus, fs, c
 }
 
@@ -112,6 +128,7 @@ func liveChunker(t *testing.T, store ChunkStore, gauge BacklogGauge, cfg Chunker
 	bus := voiceevent.NewBus()
 	fs := &fakeSessions{id: vs.ID, campaign: vs.CampaignID, active: true}
 	c := NewChunker(fwd(t, bus, fs), fs, store, gauge, slog.New(slog.DiscardHandler), cfg)
+	t.Cleanup(func() { closeChunker(c) })
 	return bus, c
 }
 
@@ -123,119 +140,121 @@ func agentReply(bus *voiceevent.Bus, turnID, sentence string, at time.Time) {
 	bus.Publish(voiceevent.FirstAudio{At: at, TurnID: turnID})
 }
 
-// eventually polls fn until it returns true or the deadline passes.
-func eventually(t *testing.T, within time.Duration, fn func() bool) bool {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if fn() {
-			return true
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	return fn()
-}
-
 // TestChunker_FiveUtterancesOneInsert is #104 rule CLOSE: a chunk closes at the
 // fifth utterance into ONE insert whose content is the five lines in order — and
 // the write happens on the auto-close path WITHOUT any FlushSession draining it.
 // It also pins started_at = the first utterance's event time and the row's
 // campaign/session FKs.
 func TestChunker_FiveUtterancesOneInsert(t *testing.T) {
-	store := &fakeChunkStore{}
-	vs := storage.VoiceSession{ID: uuid.New(), CampaignID: uuid.New()}
-	bus, _ := liveChunker(t, store, nil, ChunkerConfig{}, vs)
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeChunkStore{}
+		vs := storage.VoiceSession{ID: uuid.New(), CampaignID: uuid.New()}
+		bus, _ := liveChunker(t, store, nil, ChunkerConfig{}, vs)
 
-	for i := 1; i <= 5; i++ {
-		bus.Publish(voiceevent.STTFinal{At: at(i), Text: "line" + string(rune('0'+i)), TurnID: "t"})
-	}
+		for i := 1; i <= 5; i++ {
+			bus.Publish(voiceevent.STTFinal{At: at(i), Text: "line" + string(rune('0'+i)), TurnID: "t"})
+		}
 
-	// The fifth utterance auto-closes the chunk and the async writer inserts it —
-	// no FlushSession barrier involved.
-	if !eventually(t, 2*time.Second, func() bool { return store.count() == 1 }) {
-		t.Fatalf("five utterances did not auto-close into one insert: inserts = %d", store.count())
-	}
-	got := store.all()
-	want := "Player / DM: line1\nPlayer / DM: line2\nPlayer / DM: line3\nPlayer / DM: line4\nPlayer / DM: line5"
-	if got[0].Content != want {
-		t.Errorf("content = %q,\nwant %q", got[0].Content, want)
-	}
-	if len(got[0].ParticipatedAgentIDs) != 0 {
-		t.Errorf("participated = %v, want empty (human-only chunk)", got[0].ParticipatedAgentIDs)
-	}
-	if len(got[0].SpeakerDiscordUserIDs) != 0 {
-		t.Errorf("speakers = %v, want empty (anonymous STT lane)", got[0].SpeakerDiscordUserIDs)
-	}
-	if !got[0].StartedAt.Equal(at(1)) {
-		t.Errorf("started_at = %s, want the first utterance's event time %s", got[0].StartedAt, at(1))
-	}
-	if got[0].CampaignID != vs.CampaignID || got[0].VoiceSessionID != vs.ID {
-		t.Errorf("row FKs = campaign %s / session %s, want %s / %s",
-			got[0].CampaignID, got[0].VoiceSessionID, vs.CampaignID, vs.ID)
-	}
+		// The fifth utterance auto-closes the chunk and the async writer inserts it —
+		// no FlushSession barrier involved.
+		synctest.Wait()
+		if store.count() != 1 {
+			t.Fatalf("five utterances did not auto-close into one insert: inserts = %d", store.count())
+		}
+		got := store.all()
+		want := "Player / DM: line1\nPlayer / DM: line2\nPlayer / DM: line3\nPlayer / DM: line4\nPlayer / DM: line5"
+		if got[0].Content != want {
+			t.Errorf("content = %q,\nwant %q", got[0].Content, want)
+		}
+		if len(got[0].ParticipatedAgentIDs) != 0 {
+			t.Errorf("participated = %v, want empty (human-only chunk)", got[0].ParticipatedAgentIDs)
+		}
+		if len(got[0].SpeakerDiscordUserIDs) != 0 {
+			t.Errorf("speakers = %v, want empty (anonymous STT lane)", got[0].SpeakerDiscordUserIDs)
+		}
+		if !got[0].StartedAt.Equal(at(1)) {
+			t.Errorf("started_at = %s, want the first utterance's event time %s", got[0].StartedAt, at(1))
+		}
+		if got[0].CampaignID != vs.CampaignID || got[0].VoiceSessionID != vs.ID {
+			t.Errorf("row FKs = campaign %s / session %s, want %s / %s",
+				got[0].CampaignID, got[0].VoiceSessionID, vs.CampaignID, vs.ID)
+		}
+	})
 }
 
 // TestChunker_WindowClosesWithTwo is #104 rule CLOSE: with two utterances the
 // window timer closes the chunk on its own (no fifth utterance, no session end).
 func TestChunker_WindowClosesWithTwo(t *testing.T) {
-	store := &fakeChunkStore{}
-	bus, _, _ := newChunker(t, store, nil, ChunkerConfig{Window: 40 * time.Millisecond})
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeChunkStore{}
+		const window = 40 * time.Millisecond
+		bus, _, _ := newChunker(t, store, nil, ChunkerConfig{Window: window})
 
-	bus.Publish(voiceevent.STTFinal{At: at(1), Text: "one", TurnID: "t"})
-	bus.Publish(voiceevent.STTFinal{At: at(2), Text: "two", TurnID: "t"})
+		bus.Publish(voiceevent.STTFinal{At: at(1), Text: "one", TurnID: "t"})
+		bus.Publish(voiceevent.STTFinal{At: at(2), Text: "two", TurnID: "t"})
 
-	if !eventually(t, 2*time.Second, func() bool { return store.count() == 1 }) {
-		t.Fatalf("window did not close the 2-utterance chunk: inserts = %d", store.count())
-	}
-	if lines := strings.Count(store.all()[0].Content, "\n") + 1; lines != 2 {
-		t.Errorf("closed chunk has %d lines, want 2", lines)
-	}
+		time.Sleep(window)
+		synctest.Wait()
+		if store.count() != 1 {
+			t.Fatalf("window did not close the 2-utterance chunk: inserts = %d", store.count())
+		}
+		if lines := strings.Count(store.all()[0].Content, "\n") + 1; lines != 2 {
+			t.Errorf("closed chunk has %d lines, want 2", lines)
+		}
+	})
 }
 
 // TestChunker_WindowKeepsLoneUtterance is #104 rule CLOSE + ADR-0011: a single
 // utterance is NOT closed by the window (timer fire with count==1 keeps it open);
 // it is flushed only at session end (FlushSession).
 func TestChunker_WindowKeepsLoneUtterance(t *testing.T) {
-	store := &fakeChunkStore{}
-	bus, fs, c := newChunker(t, store, nil, ChunkerConfig{Window: 40 * time.Millisecond})
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeChunkStore{}
+		bus, fs, c := newChunker(t, store, nil, ChunkerConfig{Window: 40 * time.Millisecond})
 
-	bus.Publish(voiceevent.STTFinal{At: at(1), Text: "alone", TurnID: "t"})
+		bus.Publish(voiceevent.STTFinal{At: at(1), Text: "alone", TurnID: "t"})
 
-	// Well past the window: the lone utterance must still be open (0 inserts).
-	time.Sleep(150 * time.Millisecond)
-	if n := store.count(); n != 0 {
-		t.Fatalf("lone utterance closed by window: inserts = %d, want 0", n)
-	}
+		// Well past the window: the lone utterance must still be open (0 inserts).
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		if n := store.count(); n != 0 {
+			t.Fatalf("lone utterance closed by window: inserts = %d, want 0", n)
+		}
 
-	// Session end is the ONLY way a lone utterance flushes.
-	if err := c.FlushSession(context.Background(), fs.id); err != nil {
-		t.Fatalf("FlushSession: %v", err)
-	}
-	if n := store.count(); n != 1 {
-		t.Fatalf("session end did not flush the lone utterance: inserts = %d, want 1", n)
-	}
-	if store.all()[0].Content != "Player / DM: alone" {
-		t.Errorf("content = %q", store.all()[0].Content)
-	}
+		// Session end is the ONLY way a lone utterance flushes.
+		if err := c.FlushSession(context.Background(), fs.id); err != nil {
+			t.Fatalf("FlushSession: %v", err)
+		}
+		if n := store.count(); n != 1 {
+			t.Fatalf("session end did not flush the lone utterance: inserts = %d, want 1", n)
+		}
+		if store.all()[0].Content != "Player / DM: alone" {
+			t.Errorf("content = %q", store.all()[0].Content)
+		}
+	})
 }
 
 // TestChunker_SecondUtteranceAfterWindowClosesImmediately is #104 rule CLOSE: a
 // timer fire with count==1 leaves the chunk open; the next utterance re-checks
 // elapsed and closes it immediately.
 func TestChunker_SecondUtteranceAfterWindowClosesImmediately(t *testing.T) {
-	store := &fakeChunkStore{}
-	bus, _, _ := newChunker(t, store, nil, ChunkerConfig{Window: 40 * time.Millisecond})
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeChunkStore{}
+		bus, _, _ := newChunker(t, store, nil, ChunkerConfig{Window: 40 * time.Millisecond})
 
-	bus.Publish(voiceevent.STTFinal{At: at(1), Text: "one", TurnID: "t"})
-	time.Sleep(120 * time.Millisecond) // timer fired with count==1, chunk stayed open
-	if n := store.count(); n != 0 {
-		t.Fatalf("chunk closed with a lone utterance: inserts = %d", n)
-	}
-	bus.Publish(voiceevent.STTFinal{At: at(2), Text: "two", TurnID: "t"})
+		bus.Publish(voiceevent.STTFinal{At: at(1), Text: "one", TurnID: "t"})
+		time.Sleep(120 * time.Millisecond) // timer fired with count==1, chunk stayed open
+		synctest.Wait()
+		if n := store.count(); n != 0 {
+			t.Fatalf("chunk closed with a lone utterance: inserts = %d", n)
+		}
+		bus.Publish(voiceevent.STTFinal{At: at(2), Text: "two", TurnID: "t"})
+		synctest.Wait()
 
-	if !eventually(t, 2*time.Second, func() bool { return store.count() == 1 }) {
-		t.Fatalf("second utterance past the window did not close immediately: inserts = %d", store.count())
-	}
+		if store.count() != 1 {
+			t.Fatalf("second utterance past the window did not close immediately: inserts = %d", store.count())
+		}
+	})
 }
 
 // TestChunker_AgentReplyCoalesces is #104 rule UTTERANCES: an Agent turn is ONE
@@ -868,50 +887,57 @@ func (b *blockingChunkStore) done() int {
 // rather than blocking Publish — so only the in-flight + queued chunks (1 + cap)
 // are ever written.
 func TestChunker_BusCallbackNeverBlocks(t *testing.T) {
-	store := &blockingChunkStore{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	cap := &capHandler{}
-	bus := voiceevent.NewBus()
-	fs := &fakeSessions{id: uuid.New(), active: true}
-	// MaxUtterances=1: each STTFinal closes and enqueues its own chunk insert. The
-	// chunker is driven entirely through the bus, so it needs no local handle.
-	_ = NewChunker(fwd(t, bus, fs), fs, store, nil, slog.New(cap), ChunkerConfig{MaxUtterances: 1})
+	synctest.Test(t, func(t *testing.T) {
+		store := &blockingChunkStore{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(store.release) }) }
+		cap := &capHandler{}
+		bus := voiceevent.NewBus()
+		fs := &fakeSessions{id: uuid.New(), active: true}
+		// MaxUtterances=1: each STTFinal closes and enqueues its own chunk insert.
+		c := NewChunker(fwd(t, bus, fs), fs, store, nil, slog.New(cap), ChunkerConfig{MaxUtterances: 1})
+		t.Cleanup(func() { closeChunker(c) })
+		t.Cleanup(release) // LIFO: unblock the writer before closeChunker waits on it
 
-	// First close: the writer dequeues it and pins on release. entered confirms the
-	// queue is drained to empty before we fill it, so the accepted count is exact.
-	bus.Publish(voiceevent.STTFinal{At: at(0), Text: "0", TurnID: "t0"})
-	select {
-	case <-store.entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("writer never reached InsertTranscriptChunk")
-	}
-
-	// Fill the bounded queue (chunkQueue) and then overflow it. Each Publish must
-	// return promptly; a blocked send would hang the test (caught by go test).
-	total := chunkQueue + 25
-	done := make(chan struct{})
-	go func() {
-		for i := 1; i <= total; i++ {
-			bus.Publish(voiceevent.STTFinal{At: at(i), Text: "x", TurnID: "t" + string(rune(i))})
+		// First close: the writer dequeues it and pins on release. entered confirms the
+		// queue is drained to empty before we fill it, so the accepted count is exact.
+		bus.Publish(voiceevent.STTFinal{At: at(0), Text: "0", TurnID: "t0"})
+		synctest.Wait()
+		select {
+		case <-store.entered:
+		default:
+			t.Fatal("writer never reached InsertTranscriptChunk")
 		}
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("a full-queue Publish blocked the bus callback")
-	}
 
-	if !cap.has("queue full") {
-		t.Errorf("overflow was not logged")
-	}
+		// Fill the bounded queue (chunkQueue) and then overflow it. Each Publish must
+		// return promptly; a blocked send would hang the test (caught by go test).
+		total := chunkQueue + 25
+		done := make(chan struct{})
+		go func() {
+			for i := 1; i <= total; i++ {
+				bus.Publish(voiceevent.STTFinal{At: at(i), Text: "x", TurnID: "t" + string(rune(i))})
+			}
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("a full-queue Publish blocked the bus callback")
+		}
 
-	// Release the writer; exactly 1 (in-flight) + chunkQueue accepted are written,
-	// the rest dropped.
-	close(store.release)
-	want := 1 + chunkQueue
-	if !eventually(t, 3*time.Second, func() bool { return store.done() == want }) {
-		t.Fatalf("writer wrote %d chunks, want %d (in-flight + queue; overflow dropped)", store.done(), want)
-	}
+		if !cap.has("queue full") {
+			t.Errorf("overflow was not logged")
+		}
+
+		// Release the writer; exactly 1 (in-flight) + chunkQueue accepted are written,
+		// the rest dropped.
+		release()
+		synctest.Wait()
+		want := 1 + chunkQueue
+		if store.done() != want {
+			t.Fatalf("writer wrote %d chunks, want %d (in-flight + queue; overflow dropped)", store.done(), want)
+		}
+	})
 }
 
 // TestChunker_HeldSentence_CommitsOnDelivery pins the look-ahead lane at the chunk

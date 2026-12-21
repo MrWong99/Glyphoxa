@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
@@ -586,12 +587,8 @@ func (a providerAdapter) recordUsage(have bool, u llm.Usage, sent []tool.Message
 		a.rec.LLMTokens(a.provName, a.model, u.InputTokens, u.OutputTokens)
 		return
 	}
-	a.rec.LLMTokens(a.provName, a.model, estimateTokens(sentRunes(sent)), estimateTokens(utf8.RuneCountInString(received)))
+	a.rec.LLMTokens(a.provName, a.model, textnorm.EstimateTokens(sentRunes(sent)), textnorm.EstimateTokens(utf8.RuneCountInString(received)))
 }
-
-// estimateTokens is the ceil(chars/4) per-direction token estimate (ADR-0045): the
-// classic ~4-characters-per-token heuristic, integer ceil for a non-negative count.
-func estimateTokens(runes int) int { return (runes + 3) / 4 }
 
 // sentRunes sums the prose runes across the sent conversation — the input side of
 // the estimate. It counts message text only (an approximation, as documented on the

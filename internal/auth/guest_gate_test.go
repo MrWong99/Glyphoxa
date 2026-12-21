@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -64,7 +63,7 @@ func managementProcedures(t *testing.T) []string {
 	if len(out) < 100 {
 		t.Fatalf("descriptor walk found only %d procedures — the walk is broken", len(out))
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -339,7 +338,7 @@ func TestPolicy_GuestGate_RightsMatrix(t *testing.T) {
 			for _, r := range needs {
 				want = want || effective[r]
 			}
-			v := policy.Evaluate(context.Background(),
+			v := policy.Evaluate(t.Context(),
 				auth.Input{SessionToken: validToken},
 				auth.Check{Tenant: auth.TenantOptional, Guest: auth.GuestProcedurePosture(proc)})
 			switch {
@@ -367,7 +366,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 		t.Parallel()
 		for _, mode := range []auth.TenantMode{auth.TenantNone, auth.TenantOptional, auth.TenantRequired} {
 			v := auth.NewPolicy(authn, nil).WithWorkspaces(everything).
-				Evaluate(context.Background(), in, auth.Check{Tenant: mode})
+				Evaluate(t.Context(), in, auth.Check{Tenant: mode})
 			if v.Deny != auth.DenyGuest {
 				t.Errorf("tenant mode %d: verdict = %v, want DenyGuest", mode, v.Deny)
 			}
@@ -385,7 +384,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 		t.Parallel()
 		ws := guestOf(tenantID, campaignID, allGuestRights...)
 		v := auth.NewPolicy(authn, nil).WithWorkspaces(ws).
-			Evaluate(context.Background(), in, auth.Check{Tenant: auth.TenantNone, Guest: auth.GuestAny()})
+			Evaluate(t.Context(), in, auth.Check{Tenant: auth.TenantNone, Guest: auth.GuestAny()})
 		if v.Deny != auth.DenyNone || !v.IsGuest || v.HasTenant {
 			t.Fatalf("verdict = %+v, want an admitted guest with NO tenant injected", v)
 		}
@@ -398,7 +397,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 		t.Parallel()
 		ws := guestOf(tenantID, campaignID)
 		auth.NewPolicy(authn, nil).WithWorkspaces(ws).
-			Evaluate(context.Background(), in, auth.Check{Tenant: auth.TenantOptional, Guest: auth.GuestAny()})
+			Evaluate(t.Context(), in, auth.Check{Tenant: auth.TenantOptional, Guest: auth.GuestAny()})
 		if ws.gotToken != validToken || ws.gotUser.ID != op.ID {
 			t.Fatalf("resolver got token %q user %s, want the session's", ws.gotToken, ws.gotUser.ID)
 		}
@@ -408,7 +407,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 		t.Parallel()
 		own := &fakeWorkspaces{ws: storage.Workspace{TenantID: tenantID}}
 		v := auth.NewPolicy(authn, nil).WithWorkspaces(own).
-			Evaluate(context.Background(), in, auth.Check{Tenant: auth.TenantRequired})
+			Evaluate(t.Context(), in, auth.Check{Tenant: auth.TenantRequired})
 		if v.Deny != auth.DenyNone || v.IsGuest || v.Tenant != tenantID {
 			t.Fatalf("verdict = %+v, want the operator admitted in their own tenant", v)
 		}
@@ -418,10 +417,10 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 		t.Parallel()
 		none := &fakeWorkspaces{err: storage.ErrNotFound}
 		p := auth.NewPolicy(authn, nil).WithWorkspaces(none)
-		if v := p.Evaluate(context.Background(), in, auth.Check{Tenant: auth.TenantRequired, Guest: auth.GuestAny()}); v.Deny != auth.DenyUnauthenticated {
+		if v := p.Evaluate(t.Context(), in, auth.Check{Tenant: auth.TenantRequired, Guest: auth.GuestAny()}); v.Deny != auth.DenyUnauthenticated {
 			t.Errorf("TenantRequired: verdict = %v, want DenyUnauthenticated", v.Deny)
 		}
-		if v := p.Evaluate(context.Background(), in, auth.Check{Tenant: auth.TenantOptional}); v.Deny != auth.DenyNone || v.HasTenant || v.IsGuest {
+		if v := p.Evaluate(t.Context(), in, auth.Check{Tenant: auth.TenantOptional}); v.Deny != auth.DenyNone || v.HasTenant || v.IsGuest {
 			t.Errorf("TenantOptional: verdict = %+v, want tenantless and not a guest", v)
 		}
 	})
@@ -431,7 +430,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 		down := &fakeWorkspaces{err: errors.New("pool timeout")}
 		for _, mode := range []auth.TenantMode{auth.TenantNone, auth.TenantOptional, auth.TenantRequired} {
 			v := auth.NewPolicy(authn, nil).WithWorkspaces(down).
-				Evaluate(context.Background(), in, auth.Check{Tenant: mode, Guest: auth.GuestAny()})
+				Evaluate(t.Context(), in, auth.Check{Tenant: mode, Guest: auth.GuestAny()})
 			if v.Deny != auth.DenyUnavailable {
 				t.Errorf("tenant mode %d: verdict = %v, want DenyUnavailable", mode, v.Deny)
 			}
@@ -441,7 +440,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 	t.Run("an undeclared tenant mode fails closed", func(t *testing.T) {
 		t.Parallel()
 		v := auth.NewPolicy(authn, nil).WithWorkspaces(everything).
-			Evaluate(context.Background(), in, auth.Check{Guest: auth.GuestAny()})
+			Evaluate(t.Context(), in, auth.Check{Guest: auth.GuestAny()})
 		if v.Deny == auth.DenyNone {
 			t.Fatal("a Check with no tenant mode was admitted")
 		}
@@ -450,7 +449,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 	t.Run("without WithWorkspaces nobody is ever a guest", func(t *testing.T) {
 		t.Parallel()
 		v := auth.NewPolicy(authn, fakeTenant{id: tenantID}).
-			Evaluate(context.Background(), in, auth.Check{Tenant: auth.TenantRequired})
+			Evaluate(t.Context(), in, auth.Check{Tenant: auth.TenantRequired})
 		if v.Deny != auth.DenyNone || v.IsGuest {
 			t.Fatalf("verdict = %+v, want the plain tenant pass-through", v)
 		}
@@ -463,7 +462,7 @@ func TestPolicy_GuestGate_Postures(t *testing.T) {
 			Rights: []string{"wiki.admin", "*", "WIKI.READ", ""},
 		}}
 		v := auth.NewPolicy(authn, nil).WithWorkspaces(odd).
-			Evaluate(context.Background(), in, auth.Check{Tenant: auth.TenantOptional, Guest: auth.GuestWith(auth.RightWikiRead)})
+			Evaluate(t.Context(), in, auth.Check{Tenant: auth.TenantOptional, Guest: auth.GuestWith(auth.RightWikiRead)})
 		if v.Deny != auth.DenyGuest {
 			t.Fatalf("verdict = %v, want DenyGuest: an unrecognised right must not open anything", v.Deny)
 		}
@@ -525,7 +524,7 @@ func TestInterceptor_GuestGate(t *testing.T) {
 	tenantID, campaignID := uuid.New(), uuid.New()
 	client, seen := guestStack(t, guestOf(tenantID, campaignID, auth.RightMapsEdit))
 
-	if _, err := client.GetCurrentUser(context.Background(), signedIn(&managementv1.GetCurrentUserRequest{})); err != nil {
+	if _, err := client.GetCurrentUser(t.Context(), signedIn(&managementv1.GetCurrentUserRequest{})); err != nil {
 		t.Fatalf("GetCurrentUser as a guest: %v", err)
 	}
 	if !seen.isGuest || seen.guest.CampaignID != campaignID || seen.tenant != tenantID {
@@ -537,7 +536,7 @@ func TestInterceptor_GuestGate(t *testing.T) {
 		t.Fatalf("injected rights = %v, want maps.read + maps.edit", seen.guest.Rights.List())
 	}
 
-	_, err := client.RenameTenant(context.Background(), signedIn(&managementv1.RenameTenantRequest{Name: "Mine now"}))
+	_, err := client.RenameTenant(t.Context(), signedIn(&managementv1.RenameTenantRequest{Name: "Mine now"}))
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("RenameTenant as a guest: err = %v, want CodePermissionDenied", err)
 	}
@@ -551,7 +550,7 @@ func TestInterceptor_GuestGate(t *testing.T) {
 
 	// The same call from the Tenant's own operator goes through.
 	own, ownSeen := guestStack(t, &fakeWorkspaces{ws: storage.Workspace{TenantID: tenantID}})
-	if _, err := own.RenameTenant(context.Background(), signedIn(&managementv1.RenameTenantRequest{Name: "Mine"})); err != nil {
+	if _, err := own.RenameTenant(t.Context(), signedIn(&managementv1.RenameTenantRequest{Name: "Mine"})); err != nil {
 		t.Fatalf("RenameTenant as the operator: %v", err)
 	}
 	if ownSeen.renameHits != 1 {
@@ -672,10 +671,10 @@ func TestWorkspaces_OwnTenantNeedsGrant(t *testing.T) {
 	for _, tc := range cases {
 		store := &fakeWorkspaceStore{}
 		ws := auth.Workspaces{Store: store, Admins: tc.admins, Mode: tc.mode}
-		if _, err := ws.ResolveWorkspace(context.Background(), tc.user, "tok"); err != nil {
+		if _, err := ws.ResolveWorkspace(t.Context(), tc.user, "tok"); err != nil {
 			t.Fatalf("%s: ResolveWorkspace: %v", tc.name, err)
 		}
-		if _, err := ws.OwnTenant(context.Background(), tc.user); err != nil {
+		if _, err := ws.OwnTenant(t.Context(), tc.user); err != nil {
 			t.Fatalf("%s: OwnTenant: %v", tc.name, err)
 		}
 		if store.resolveNeedsGrant != tc.want || store.ownNeedsGrant != tc.want {

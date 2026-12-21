@@ -239,7 +239,7 @@ func TestAdapterParity_NoDrift(t *testing.T) {
 			// Read path: GetCurrentUser (NO_SIDE_EFFECTS) vs the GET mount.
 			readReq := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 			applyCell(readReq.Header(), cell)
-			_, readErr := client.GetCurrentUser(context.Background(), readReq)
+			_, readErr := client.GetCurrentUser(t.Context(), readReq)
 
 			httpRead := httptest.NewRequest(http.MethodGet, "/read", nil)
 			applyCell(httpRead.Header, cell)
@@ -261,7 +261,7 @@ func TestAdapterParity_NoDrift(t *testing.T) {
 			// Write path: Logout (mutating) vs the POST mount.
 			writeReq := connect.NewRequest(&managementv1.LogoutRequest{})
 			applyCell(writeReq.Header(), cell)
-			_, writeErr := client.Logout(context.Background(), writeReq)
+			_, writeErr := client.Logout(t.Context(), writeReq)
 
 			httpWrite := httptest.NewRequest(http.MethodPost, "/write", nil)
 			applyCell(httpWrite.Header, cell)
@@ -299,7 +299,7 @@ func TestAdapterParity_PrincipalInjection(t *testing.T) {
 	client, connectSeen := recordingConnectAdapter(t, authn, tenants)
 	req := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 	req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken)
-	if _, err := client.GetCurrentUser(context.Background(), req); err != nil {
+	if _, err := client.GetCurrentUser(t.Context(), req); err != nil {
 		t.Fatalf("GetCurrentUser: %v", err)
 	}
 	if !connectSeen.hasUser || connectSeen.user.ID != op.ID {
@@ -353,7 +353,7 @@ func TestAdapterTenantPosture(t *testing.T) {
 	client, connectSeen := recordingConnectAdapter(t, authn, broken)
 	req := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 	req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken)
-	if _, err := client.GetCurrentUser(context.Background(), req); err != nil {
+	if _, err := client.GetCurrentUser(t.Context(), req); err != nil {
 		t.Errorf("TenantOptional (Connect): resolve failure must proceed tenantless, got %v", err)
 	}
 	if !connectSeen.hasUser || connectSeen.hasTenant {
@@ -413,13 +413,13 @@ func TestAdapterParity_AuthenticatorFailureIsUnavailable(t *testing.T) {
 
 	readReq := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 	readReq.Header().Set("Cookie", cookie)
-	if _, err := client.GetCurrentUser(context.Background(), readReq); connect.CodeOf(err) != connect.CodeUnavailable {
+	if _, err := client.GetCurrentUser(t.Context(), readReq); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Errorf("GetCurrentUser code = %v, want Unavailable (err=%v)", connect.CodeOf(err), err)
 	}
 	writeReq := connect.NewRequest(&managementv1.LogoutRequest{})
 	writeReq.Header().Set("Cookie", cookie)
 	writeReq.Header().Set("X-CSRF-Token", csrfValue)
-	if _, err := client.Logout(context.Background(), writeReq); connect.CodeOf(err) != connect.CodeUnavailable {
+	if _, err := client.Logout(t.Context(), writeReq); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Errorf("Logout code = %v, want Unavailable (err=%v)", connect.CodeOf(err), err)
 	}
 
@@ -458,7 +458,7 @@ func TestAdapterParity_TenantResolverFailureIsUnavailable(t *testing.T) {
 	client, connectSeen := recordingConnectAdapter(t, authn, broken)
 	req := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 	req.Header().Set("Cookie", cookie)
-	if _, err := client.GetCurrentUser(context.Background(), req); connect.CodeOf(err) != connect.CodeUnavailable {
+	if _, err := client.GetCurrentUser(t.Context(), req); connect.CodeOf(err) != connect.CodeUnavailable {
 		t.Errorf("TenantOptional (Connect): code = %v, want Unavailable (err=%v)", connect.CodeOf(err), err)
 	}
 	if connectSeen.hasUser {

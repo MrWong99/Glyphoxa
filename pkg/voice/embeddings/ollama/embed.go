@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/embeddings"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
 )
 
 // embedRequest is the POST /api/embed body. Ollama's batch embed endpoint takes
@@ -69,7 +69,7 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, readErrorResponse(resp)
+		return nil, providererr.FromResponse(resp, "ollama.Embed")
 	}
 
 	var decoded embedResponse
@@ -88,12 +88,4 @@ func (c *Client) Embed(ctx context.Context, texts []string) ([][]float32, error)
 		}
 	}
 	return decoded.Embeddings, nil
-}
-
-// readErrorResponse reads up to 512 bytes of a non-2xx response body for
-// diagnostic context and wraps it as an error naming the provider and status.
-func readErrorResponse(resp *http.Response) error {
-	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return fmt.Errorf("ollama.Embed: HTTP %d %s: %s",
-		resp.StatusCode, resp.Status, strings.TrimSpace(string(snippet)))
 }

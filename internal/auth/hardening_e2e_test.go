@@ -3,7 +3,6 @@
 package auth_test
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -21,7 +20,7 @@ import (
 // anybody else, and the Campaign they were added to is in their switcher.
 func TestOpenMode_AddedGuestStillSelfSignsUp(t *testing.T) {
 	store, pool := migratedStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	if _, err := pool.Exec(ctx, `INSERT INTO plan (slug, display_name) VALUES ('free', 'Free')`); err != nil {
 		t.Fatalf("seed plan: %v", err)
 	}
@@ -91,7 +90,7 @@ func TestOpenMode_AddedGuestStillSelfSignsUp(t *testing.T) {
 // needs no grant.
 func TestRevokeAccess_EndsGMOnDiscord(t *testing.T) {
 	store, _ := migratedStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	const adminID, gmID = "100000000000000001", "300000000000000002"
 	allow := auth.ParseOperatorAllowlist(adminID)
 	store.SetAccessPolicy(storage.AccessPolicy{OperatorsNeedGrant: true, PlatformAdmins: allow.IDs()})

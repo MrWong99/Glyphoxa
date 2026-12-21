@@ -2,9 +2,9 @@ package mapgen
 
 import (
 	"strings"
-	"unicode/utf8"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // Prompt composition for a generated map (#541).
@@ -83,11 +83,12 @@ func buildPrompt(c storage.Campaign, gmPrompt string, seed seedContext) string {
 	return b.String()
 }
 
-// truncateRunes returns s cut to at most n runes, on a rune boundary.
+// truncateRunes returns s cut to at most n runes on a rune boundary, trimming
+// trailing whitespace before the ellipsis when cut.
 func truncateRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
+	cut := textnorm.TruncateRunes(s, n)
+	if len(cut) == len(s) {
 		return s
 	}
-	r := []rune(s)
-	return strings.TrimSpace(string(r[:n])) + "…"
+	return strings.TrimSpace(cut) + "…"
 }

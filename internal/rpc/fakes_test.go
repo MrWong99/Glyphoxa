@@ -790,11 +790,20 @@ func (f *fakeKGNodeStore) saveAspects(nodeID uuid.UUID, w storage.KGNodeAspectWr
 	f.aspects[nodeID] = saved
 }
 
-func (f *fakeKGNodeStore) CreateNodeWithAspects(ctx context.Context, n storage.NewKGNode, in []storage.NewKGNodeAspect) (storage.KGNode, error) {
-	created, err := f.CreateNode(ctx, n)
-	if err != nil {
-		return storage.KGNode{}, err
+func (f *fakeKGNodeStore) CreateNodeWithAspects(_ context.Context, n storage.NewKGNode, in []storage.NewKGNodeAspect) (storage.KGNode, error) {
+	if f.nodeCreateErr != nil {
+		return storage.KGNode{}, f.nodeCreateErr
 	}
+	f.nodesCreated = append(f.nodesCreated, n)
+	created := storage.KGNode{
+		ID:         uuid.New(),
+		CampaignID: n.CampaignID,
+		Type:       n.Type,
+		Name:       n.Name,
+		Body:       n.Body,
+		GMPrivate:  n.GMPrivate,
+	}
+	f.nodes = append(f.nodes, created)
 	f.aspectsCampaign = n.CampaignID
 	f.aspectWrites = append(f.aspectWrites, replaceAspectsCall{nodeID: created.ID, aspects: in})
 	if f.nodeAspectSaveErr != nil {
@@ -805,11 +814,26 @@ func (f *fakeKGNodeStore) CreateNodeWithAspects(ctx context.Context, n storage.N
 	return created, nil
 }
 
-func (f *fakeKGNodeStore) UpdateNodeWithAspects(ctx context.Context, u storage.KGNodeUpdate, w storage.KGNodeAspectWrite) (storage.KGNode, error) {
-	updated, err := f.UpdateNode(ctx, u)
-	if err != nil {
-		return storage.KGNode{}, err
+func (f *fakeKGNodeStore) UpdateNodeWithAspects(_ context.Context, u storage.KGNodeUpdate, w storage.KGNodeAspectWrite) (storage.KGNode, error) {
+	f.updateNodeCampaign = u.CampaignID
+	f.nodeUpdates = append(f.nodeUpdates, u)
+	if f.nodeUpdateErr != nil {
+		return storage.KGNode{}, f.nodeUpdateErr
 	}
+	idx := -1
+	for i := range f.nodes {
+		if f.nodes[i].ID == u.ID {
+			f.nodes[i].Name = u.Name
+			f.nodes[i].Body = u.Body
+			f.nodes[i].GMPrivate = u.GMPrivate
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return storage.KGNode{}, storage.ErrNotFound
+	}
+	updated := f.nodes[idx]
 	f.aspectsCampaign = u.CampaignID
 	f.aspectWrites = append(f.aspectWrites, replaceAspectsCall{nodeID: u.ID, aspects: w.Rows, known: w.Known})
 	if f.nodeAspectSaveErr != nil {
@@ -825,23 +849,6 @@ func (f *fakeKGNodeStore) UpdateNodeWithAspects(ctx context.Context, u storage.K
 	}
 	updated.Aspects = f.aspects[u.ID]
 	return updated, nil
-}
-
-func (f *fakeKGNodeStore) CreateNode(_ context.Context, n storage.NewKGNode) (storage.KGNode, error) {
-	if f.nodeCreateErr != nil {
-		return storage.KGNode{}, f.nodeCreateErr
-	}
-	f.nodesCreated = append(f.nodesCreated, n)
-	created := storage.KGNode{
-		ID:         uuid.New(),
-		CampaignID: n.CampaignID,
-		Type:       n.Type,
-		Name:       n.Name,
-		Body:       n.Body,
-		GMPrivate:  n.GMPrivate,
-	}
-	f.nodes = append(f.nodes, created)
-	return created, nil
 }
 
 var fakeNodeTypeOrder = map[storage.KGNodeType]int{
@@ -888,23 +895,6 @@ func (f *fakeKGNodeStore) ListNodesPage(_ context.Context, campaignID uuid.UUID,
 		}
 	}
 	return out, nil
-}
-
-func (f *fakeKGNodeStore) UpdateNode(_ context.Context, u storage.KGNodeUpdate) (storage.KGNode, error) {
-	f.updateNodeCampaign = u.CampaignID
-	f.nodeUpdates = append(f.nodeUpdates, u)
-	if f.nodeUpdateErr != nil {
-		return storage.KGNode{}, f.nodeUpdateErr
-	}
-	for i := range f.nodes {
-		if f.nodes[i].ID == u.ID {
-			f.nodes[i].Name = u.Name
-			f.nodes[i].Body = u.Body
-			f.nodes[i].GMPrivate = u.GMPrivate
-			return f.nodes[i], nil
-		}
-	}
-	return storage.KGNode{}, storage.ErrNotFound
 }
 
 func (f *fakeKGNodeStore) DeleteNode(_ context.Context, campaignID, id uuid.UUID) (string, error) {

@@ -4,7 +4,6 @@ package auth_test
 // policy interceptor extracts it once; internal/rpc validates it once.
 
 import (
-	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,7 +15,7 @@ func TestCampaignScope_ContextRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	// No holder: nothing requested, noting is a no-op.
-	bare := context.Background()
+	bare := t.Context()
 	if _, ok := auth.RequestedCampaign(bare); ok {
 		t.Fatal("RequestedCampaign on a bare ctx = ok, want ambient")
 	}

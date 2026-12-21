@@ -455,7 +455,7 @@ func TestGetInvitation_Campaign(t *testing.T) {
 	client := accessAuthClient(t, fakeAuthN{}, fakeTenant{}, func(s *auth.AuthServer) { s.SetInvitations(inv) })
 	preview := func(token string) *managementv1.GetInvitationResponse {
 		t.Helper()
-		resp, err := client.GetInvitation(context.Background(), connect.NewRequest(&managementv1.GetInvitationRequest{Token: token}))
+		resp, err := client.GetInvitation(t.Context(), connect.NewRequest(&managementv1.GetInvitationRequest{Token: token}))
 		if err != nil {
 			t.Fatalf("GetInvitation(%q): %v", token, err)
 		}
@@ -489,7 +489,7 @@ func TestGetInvitation_Campaign(t *testing.T) {
 		failing.campaignErr = errors.New("db down")
 		s.SetInvitations(failing)
 	})
-	_, err := broken.GetInvitation(context.Background(), connect.NewRequest(&managementv1.GetInvitationRequest{Token: "live"}))
+	_, err := broken.GetInvitation(t.Context(), connect.NewRequest(&managementv1.GetInvitationRequest{Token: "live"}))
 	if connect.CodeOf(err) != connect.CodeInternal {
 		t.Errorf("campaign lookup failure = %v, want CodeInternal", err)
 	}
@@ -581,7 +581,7 @@ func TestGetCurrentUser_GuestWorkspace(t *testing.T) {
 	t.Run("acting as a guest", func(t *testing.T) {
 		t.Parallel()
 		client := workspaceAuthClient(t, u, guestOf(host, campaignA, auth.RightMapsEdit), ownTenantStore{}, guests, tenants)
-		resp, err := client.GetCurrentUser(context.Background(), signedIn(&managementv1.GetCurrentUserRequest{}))
+		resp, err := client.GetCurrentUser(t.Context(), signedIn(&managementv1.GetCurrentUserRequest{}))
 		if err != nil {
 			t.Fatalf("GetCurrentUser: %v", err)
 		}
@@ -624,7 +624,7 @@ func TestGetCurrentUser_GuestWorkspace(t *testing.T) {
 		own := uuid.New()
 		ownTenants := map[uuid.UUID]storage.Tenant{own: {ID: own, Name: "Mika's Table"}}
 		client := workspaceAuthClient(t, u, &fakeWorkspaces{ws: storage.Workspace{TenantID: own}}, ownTenantStore{own: own}, guests, ownTenants)
-		resp, err := client.GetCurrentUser(context.Background(), signedIn(&managementv1.GetCurrentUserRequest{}))
+		resp, err := client.GetCurrentUser(t.Context(), signedIn(&managementv1.GetCurrentUserRequest{}))
 		if err != nil {
 			t.Fatalf("GetCurrentUser: %v", err)
 		}
@@ -640,7 +640,7 @@ func TestGetCurrentUser_GuestWorkspace(t *testing.T) {
 	t.Run("the guest row vanished mid-request", func(t *testing.T) {
 		t.Parallel()
 		client := workspaceAuthClient(t, u, guestOf(host, campaignA, auth.RightWikiRead), ownTenantStore{}, &fakeGuestWorkspaces{}, tenants)
-		resp, err := client.GetCurrentUser(context.Background(), signedIn(&managementv1.GetCurrentUserRequest{}))
+		resp, err := client.GetCurrentUser(t.Context(), signedIn(&managementv1.GetCurrentUserRequest{}))
 		if err != nil {
 			t.Fatalf("GetCurrentUser: %v", err)
 		}
@@ -653,7 +653,7 @@ func TestGetCurrentUser_GuestWorkspace(t *testing.T) {
 	t.Run("a list failure is an internal error", func(t *testing.T) {
 		t.Parallel()
 		client := workspaceAuthClient(t, u, guestOf(host, campaignA), ownTenantStore{}, &fakeGuestWorkspaces{listErr: errors.New("db down")}, tenants)
-		_, err := client.GetCurrentUser(context.Background(), signedIn(&managementv1.GetCurrentUserRequest{}))
+		_, err := client.GetCurrentUser(t.Context(), signedIn(&managementv1.GetCurrentUserRequest{}))
 		if connect.CodeOf(err) != connect.CodeInternal {
 			t.Errorf("err = %v, want CodeInternal", err)
 		}
@@ -669,7 +669,7 @@ func TestSwitchWorkspace(t *testing.T) {
 	asGuest := func() auth.WorkspaceResolver { return guestOf(host, shared) }
 	call := func(t *testing.T, client managementv1connect.AuthServiceClient, campaignID string) error {
 		t.Helper()
-		_, err := client.SwitchWorkspace(context.Background(), signedIn(&managementv1.SwitchWorkspaceRequest{CampaignId: campaignID}))
+		_, err := client.SwitchWorkspace(t.Context(), signedIn(&managementv1.SwitchWorkspaceRequest{CampaignId: campaignID}))
 		return err
 	}
 
@@ -750,7 +750,7 @@ func TestSwitchWorkspace(t *testing.T) {
 		client := workspaceAuthClient(t, u, asGuest(), ownTenantStore{}, guests, nil)
 		req := connect.NewRequest(&managementv1.SwitchWorkspaceRequest{CampaignId: shared.String()})
 		req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken)
-		if _, err := client.SwitchWorkspace(context.Background(), req); connect.CodeOf(err) != connect.CodePermissionDenied {
+		if _, err := client.SwitchWorkspace(t.Context(), req); connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Errorf("err = %v, want CodePermissionDenied", err)
 		}
 		if guests.setCalls != 0 {
@@ -775,7 +775,7 @@ func TestRenameTenant_RefusesAGuestInTheHandler(t *testing.T) {
 	renamer := &fakeRenamer{}
 	server := auth.NewAuthServer(&fakeDeleter{}, fakeNamer{}, renamer, auth.AdmissionAllowlist, auth.EdgeConfig{}, slog.New(slog.DiscardHandler))
 	host := uuid.New()
-	ctx := auth.WithTenant(auth.WithUser(context.Background(), operator()), host)
+	ctx := auth.WithTenant(auth.WithUser(t.Context(), operator()), host)
 	ctx = auth.WithGuest(ctx, auth.GuestScope{CampaignID: uuid.New(), Rights: auth.NewRightSet(allGuestRights...)})
 
 	_, err := server.RenameTenant(ctx, connect.NewRequest(&managementv1.RenameTenantRequest{Name: "Mine now"}))

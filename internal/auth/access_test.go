@@ -660,7 +660,7 @@ func TestGetInvitation(t *testing.T) {
 	client := accessAuthClient(t, fakeAuthN{}, fakeTenant{}, func(s *auth.AuthServer) { s.SetInvitations(inv) })
 	preview := func(token string) *managementv1.GetInvitationResponse {
 		t.Helper()
-		resp, err := client.GetInvitation(context.Background(), connect.NewRequest(&managementv1.GetInvitationRequest{Token: token}))
+		resp, err := client.GetInvitation(t.Context(), connect.NewRequest(&managementv1.GetInvitationRequest{Token: token}))
 		if err != nil {
 			t.Fatalf("GetInvitation(%q): %v (must never be an error for a token that merely does not work)", token, err)
 		}
@@ -693,7 +693,7 @@ func TestGetInvitation(t *testing.T) {
 // internal error — not a NotFound, and not a "valid" answer.
 func TestGetInvitation_FailsClosed(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 	req := func() *connect.Request[managementv1.GetInvitationRequest] {
 		return connect.NewRequest(&managementv1.GetInvitationRequest{Token: "live"})
 	}
@@ -743,7 +743,7 @@ func TestGetCurrentUser_PlatformAdminAndOwnTenant(t *testing.T) {
 	me := func(client managementv1connect.AuthServiceClient, token string) (*managementv1.GetCurrentUserResponse, error) {
 		req := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 		req.Header().Set("Cookie", auth.SessionCookieName+"="+token)
-		resp, err := client.GetCurrentUser(context.Background(), req)
+		resp, err := client.GetCurrentUser(t.Context(), req)
 		if err != nil {
 			return nil, err
 		}

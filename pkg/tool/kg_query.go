@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // MaxKGFactBodyRunes caps one rendered KG fact's body length, in runes (mirrors
@@ -209,8 +211,8 @@ func renderKGFacts(facts []KGFact) string {
 	runes := 0
 	n := 0
 	for _, f := range facts {
-		head := fmt.Sprintf("### %s (%s)", truncateRunes(f.Name, MaxKGNameRunes), f.Type)
-		body := truncateRunes(strings.TrimSpace(f.Body), MaxKGFactBodyRunes)
+		head := fmt.Sprintf("### %s (%s)", textnorm.TruncateRunesEllipsis(f.Name, MaxKGNameRunes), f.Type)
+		body := textnorm.TruncateRunesEllipsis(strings.TrimSpace(f.Body), MaxKGFactBodyRunes)
 		block := head
 		if body != "" {
 			block = head + "\n" + body

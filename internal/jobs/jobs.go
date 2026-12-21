@@ -28,7 +28,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -146,7 +146,7 @@ func (r *Runner) Register(kind string, h HandlerFunc) {
 	}
 	r.handlers[kind] = h
 	r.kinds = append(r.kinds, kind)
-	sort.Strings(r.kinds)
+	slices.Sort(r.kinds)
 }
 
 // Run drives the poll loop until ctx is cancelled, then returns. It blocks, so

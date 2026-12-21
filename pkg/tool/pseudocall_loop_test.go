@@ -49,10 +49,7 @@ func (p *scriptedStreamingProvider) GenerateStream(ctx context.Context, messages
 	if onText != nil {
 		txt := step.reply.Text
 		for i := 0; i < len(txt); i += n {
-			end := i + n
-			if end > len(txt) {
-				end = len(txt)
-			}
+			end := min(i+n, len(txt))
 			if err := onText(txt[i:end]); err != nil {
 				return AssistantMessage{}, err
 			}

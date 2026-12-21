@@ -3,7 +3,6 @@
 package storage_test
 
 import (
-	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -41,7 +40,7 @@ func eventually(t *testing.T, d time.Duration, fn func() error) {
 
 func TestEnqueueThenClaim(t *testing.T) {
 	st := migrateForJobs(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	id, err := st.EnqueueJob(ctx, "test.echo", []byte(`{"n":1}`), 0)
 	if err != nil {
@@ -87,9 +86,9 @@ func TestEnqueueThenClaim(t *testing.T) {
 // neither blocks on the other's locked candidate.
 func TestConcurrentClaimSkipLocked(t *testing.T) {
 	st := migrateForJobs(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if _, err := st.EnqueueJob(ctx, "test.echo", []byte(`{}`), 0); err != nil {
 			t.Fatalf("EnqueueJob %d: %v", i, err)
 		}
@@ -98,13 +97,11 @@ func TestConcurrentClaimSkipLocked(t *testing.T) {
 	var wg sync.WaitGroup
 	ids := make([]uuid.UUID, 2)
 	errs := make([]error, 2)
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
+	for i := range 2 {
+		wg.Go(func() {
 			j, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute)
 			errs[i], ids[i] = err, j.ID
-		}(i)
+		})
 	}
 	wg.Wait()
 
@@ -122,7 +119,7 @@ func TestConcurrentClaimSkipLocked(t *testing.T) {
 // again (still below max_attempts) and re-claims as the SAME row with attempts=2.
 func TestLeaseExpiryReclaim(t *testing.T) {
 	st := migrateForJobs(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	id, err := st.EnqueueJob(ctx, "test.echo", []byte(`{}`), 5)
 	if err != nil {
@@ -157,7 +154,7 @@ func TestLeaseExpiryReclaim(t *testing.T) {
 // dead-lettered with a last_error; a below-max expired job is left alone.
 func TestSweepExpiredJobs(t *testing.T) {
 	st := migrateForJobs(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// atMax: max_attempts=1, claimed once (attempts==1==max), lease expires.
 	atMax, err := st.EnqueueJob(ctx, "test.echo", []byte(`{}`), 1)
@@ -221,7 +218,7 @@ func TestSweepExpiredJobs(t *testing.T) {
 // exactly as B left it, so a done/dead job never silently re-runs (ADR-0049).
 func TestTerminalWritesFencedByClaimGeneration(t *testing.T) {
 	st := migrateForJobs(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	id, err := st.EnqueueJob(ctx, "test.echo", []byte(`{}`), 5)
 	if err != nil {
@@ -284,7 +281,7 @@ func TestTerminalWritesFencedByClaimGeneration(t *testing.T) {
 // cleared lease, and explicit run_after backoff (#645).
 func TestRetryJobReturnsToPendingWithBackoff(t *testing.T) {
 	st := migrateForJobs(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	idA, err := st.EnqueueJob(ctx, "test.echo", []byte(`{"id":"a"}`), 5)
 	if err != nil {
@@ -356,7 +353,7 @@ func TestEnqueueJobAtDefersUntilDue(t *testing.T) {
 	dsn := startPostgres(t)
 	pool, _, _ := seedCampaign(t, dsn)
 	st := storage.New(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	deferredID, err := st.EnqueueJobAt(ctx, "test.echo", nil, 0, time.Now().Add(time.Hour))
 	if err != nil {
@@ -413,7 +410,7 @@ func TestCountJobBacklog(t *testing.T) {
 	dsn := startPostgres(t)
 	pool, _, _ := seedCampaign(t, dsn)
 	st := storage.New(pool)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// 1. Due pending -> counted.
 	if _, err := st.EnqueueJob(ctx, "test.echo", nil, 5); err != nil {
@@ -488,7 +485,7 @@ func TestCountJobBacklog(t *testing.T) {
 func TestPruneTerminalJobsBefore(t *testing.T) {
 	dsn := startPostgres(t)
 	pool, _, _ := seedCampaign(t, dsn)
-	ctx := context.Background()
+	ctx := t.Context()
 	st := storage.New(pool)
 
 	now := time.Now().UTC()

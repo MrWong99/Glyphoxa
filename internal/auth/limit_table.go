@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"maps"
+
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
@@ -191,9 +193,5 @@ func LimitFor(procedure string, idem connect.IdempotencyLevel) ProcedureLimit {
 
 // ProcedureLimits returns a copy of the table (for the drift tests).
 func ProcedureLimits() map[string]ProcedureLimit {
-	out := make(map[string]ProcedureLimit, len(procedureLimits))
-	for k, v := range procedureLimits {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(procedureLimits)
 }

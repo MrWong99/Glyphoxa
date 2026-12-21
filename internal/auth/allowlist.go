@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -23,7 +24,7 @@ type OperatorAllowlist struct {
 func ParseOperatorAllowlist(s string) OperatorAllowlist {
 	sep := func(r rune) bool { return r == ',' || unicode.IsSpace(r) }
 	ids := make(map[string]struct{})
-	for _, f := range strings.FieldsFunc(s, sep) {
+	for f := range strings.FieldsFuncSeq(s, sep) {
 		ids[f] = struct{}{}
 	}
 	return OperatorAllowlist{ids: ids}
@@ -62,10 +63,5 @@ func (a OperatorAllowlist) Malformed() []string {
 // session sweep (#184) hands them to storage, which cannot import this package
 // (auth already depends on storage).
 func (a OperatorAllowlist) IDs() []string {
-	ids := make([]string, 0, len(a.ids))
-	for id := range a.ids {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	return ids
+	return slices.Sorted(maps.Keys(a.ids))
 }

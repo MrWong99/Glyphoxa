@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -188,10 +189,13 @@ func (c *Client) openStream(ctx context.Context, cfg stt.StreamConfig, timings s
 		stopCh:    make(chan struct{}),
 		threshold: supportedSampleRate * minChunkMs / 1000 * 2, // bytes of s16le
 	}
-	s.wg.Add(3)
-	go s.readPump()
-	go s.writePump(timings)
-	go s.ctxWatch(ctx)
+	s.mu.Lock()
+	s.stopCtx = context.AfterFunc(ctx, func() {
+		s.shutdown(&stt.StreamError{Code: stt.CodeTransport, Fatal: true, Err: ctx.Err()})
+	})
+	s.mu.Unlock()
+	s.wg.Go(s.readPump)
+	s.wg.Go(func() { s.writePump(timings) })
 	return s, nil
 }
 
@@ -295,8 +299,9 @@ type stream struct {
 	agg   []byte
 
 	// mu guards the FIFO pending-commit queue, the auto-commit carryover text,
-	// and the pendingClosed latch.
+	// the pendingClosed latch, and stopCtx (registered by openStream).
 	mu            sync.Mutex
+	stopCtx       func() bool
 	pending       []chan stt.CommitResult
 	autoText      string
 	pendingClosed bool
@@ -414,33 +419,30 @@ func (s *stream) enqueue(w wsWrite) error {
 }
 
 // shutdown tears the session down exactly once: it records the death cause,
-// signals the pumps, and closes the connection to unblock the read pump.
+// unregisters the context watcher, signals the pumps, closes the connection to
+// unblock the read pump, and invokes [stt.StreamConfig.OnClosed] once on its
+// own goroutine (tracked by s.wg so Close waits for it, and off the caller's
+// goroutine since Send can trigger a shutdown).
 func (s *stream) shutdown(cause *stt.StreamError) {
 	s.closeOnce.Do(func() {
 		s.deadErr.Store(cause)
+		s.mu.Lock()
+		stopCtx := s.stopCtx
+		s.mu.Unlock()
+		if stopCtx != nil {
+			stopCtx()
+		}
 		close(s.stopCh)
 		if s.conn != nil { // nil only in pump-less unit tests
 			_ = s.conn.Close()
 		}
+		if s.cfg.OnClosed != nil {
+			s.wg.Go(func() {
+				defer safego.Recover(s.ctx, safego.ComponentProvider)
+				s.cfg.OnClosed(cause)
+			})
+		}
 	})
-}
-
-// ctxWatch mirrors context cancellation onto session teardown (cancel == Close),
-// then reports the session's end to the owner. It is the one goroutine that
-// outlives every death path (shutdown closes stopCh exactly once), so calling
-// [stt.StreamConfig.OnClosed] from here gives the exactly-once guarantee and keeps
-// the callback off the caller's own goroutine (Send can trigger a shutdown).
-func (s *stream) ctxWatch(ctx context.Context) {
-	defer s.wg.Done()
-	defer safego.Recover(ctx, safego.ComponentProvider)
-	select {
-	case <-ctx.Done():
-		s.shutdown(&stt.StreamError{Code: stt.CodeTransport, Fatal: true, Err: ctx.Err()})
-	case <-s.stopCh:
-	}
-	if s.cfg.OnClosed != nil {
-		s.cfg.OnClosed(s.deadErr.Load())
-	}
 }
 
 // writePump owns every websocket write: audio chunks, commit sentinels, the idle
@@ -450,7 +452,6 @@ func (s *stream) ctxWatch(ctx context.Context) {
 // timings.idleKeepalive of client silence; it then writes one empty chunk
 // (wsWrite{}: no audio, commit false), which the provider counts as activity.
 func (s *stream) writePump(timings streamTimings) {
-	defer s.wg.Done()
 	defer func() {
 		if val := recover(); val != nil {
 			safego.HandlePanic(s.ctx, safego.ComponentProvider, val)
@@ -501,7 +502,6 @@ func (s *stream) writePump(timings streamTimings) {
 // readPump routes server frames until the connection fails or is closed, then
 // resolves any still-pending commits.
 func (s *stream) readPump() {
-	defer s.wg.Done()
 	defer s.drainPending()
 	defer func() {
 		if val := recover(); val != nil {
@@ -669,16 +669,12 @@ func (s *stream) drainPending() {
 // exactly once.
 func (s *stream) failCommit(ch chan stt.CommitResult, err error) {
 	s.mu.Lock()
-	removed := false
-	for i, c := range s.pending {
-		if c == ch {
-			s.pending = append(s.pending[:i], s.pending[i+1:]...)
-			removed = true
-			break
-		}
+	idx := slices.Index(s.pending, ch)
+	if idx >= 0 {
+		s.pending = slices.Delete(s.pending, idx, idx+1)
 	}
 	s.mu.Unlock()
-	if removed {
+	if idx >= 0 {
 		ch <- stt.CommitResult{Err: err}
 	}
 }
@@ -689,10 +685,8 @@ func transportErr(err error) *stt.StreamError {
 
 // appendPCM16LE appends the little-endian int16 byte encoding of samples to *b.
 func appendPCM16LE(b *[]byte, samples []int16) {
-	var buf [2]byte
 	for _, s := range samples {
-		binary.LittleEndian.PutUint16(buf[:], uint16(s))
-		*b = append(*b, buf[:]...)
+		*b = binary.LittleEndian.AppendUint16(*b, uint16(s))
 	}
 }
 

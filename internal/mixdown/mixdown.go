@@ -17,7 +17,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/blob"
@@ -151,9 +151,8 @@ func mixLane(accum []int32, lane LaneSnapshot, from time.Time, factory DecoderFa
 		return err
 	}
 
-	frames := make([]Frame, len(lane.Frames))
-	copy(frames, lane.Frames)
-	sort.SliceStable(frames, func(i, j int) bool { return frames[i].At.Before(frames[j].At) })
+	frames := slices.Clone(lane.Frames)
+	slices.SortStableFunc(frames, func(a, b Frame) int { return a.At.Compare(b.At) })
 
 	// Per-lane buffer with overwrite (later-frame-wins) semantics, folded into
 	// accum once at the end.

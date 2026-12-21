@@ -61,7 +61,7 @@ func TestDiceExecuteSingleDie(t *testing.T) {
 
 func TestDiceExecuteTotalInRange(t *testing.T) {
 	// Every 4d6 total must land in [4,24]; sample a chunk of seeds and rolls.
-	for seed := uint64(0); seed < 50; seed++ {
+	for seed := range uint64(50) {
 		d := NewDiceWithRand(rand.New(rand.NewPCG(seed, seed+1)))
 		for range 20 {
 			out, err := d.Execute(context.Background(), json.RawMessage(`{"count":4,"sides":6}`), nil)
@@ -111,13 +111,11 @@ func TestDiceConcurrentRolls(t *testing.T) {
 	d := NewDice()
 	var wg sync.WaitGroup
 	for range 64 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			if _, err := d.Execute(context.Background(), json.RawMessage(`{"count":5,"sides":20}`), nil); err != nil {
 				t.Errorf("concurrent Execute: %v", err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

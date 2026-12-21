@@ -34,6 +34,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/embeddings"
 )
 
@@ -198,7 +199,7 @@ func (e *Engine) SearchTranscripts(ctx context.Context, campaignID uuid.UUID, ac
 			hit := TranscriptHit{
 				VoiceSessionID: m.Chunk.VoiceSessionID,
 				At:             m.Chunk.StartedAt,
-				Snippet:        truncateRunes(m.Chunk.Content, SnippetRunes),
+				Snippet:        textnorm.TruncateRunesEllipsis(m.Chunk.Content, SnippetRunes),
 			}
 			if m.Chunk.VoiceSessionID != uuid.Nil {
 				lineID, err := e.store.FirstLineIDAtOrAfter(ctx, m.Chunk.VoiceSessionID, m.Chunk.StartedAt)
@@ -229,7 +230,7 @@ func (e *Engine) SearchTranscripts(ctx context.Context, campaignID uuid.UUID, ac
 			Who:            l.Who,
 			Kind:           l.Kind,
 			At:             l.TS,
-			Snippet:        truncateRunes(l.Text, SnippetRunes),
+			Snippet:        textnorm.TruncateRunesEllipsis(l.Text, SnippetRunes),
 		})
 	}
 	return TranscriptResults{Semantic: false, Hits: hits}, nil
@@ -275,26 +276,13 @@ func (e *Engine) embedQuery(ctx context.Context, query string) ([]float32, bool)
 		return nil, false
 	}
 
-	tokens := (utf8.RuneCountInString(query) + 3) / 4
+	tokens := textnorm.EstimateTokens(utf8.RuneCountInString(query))
 	e.log.Info("search: query embedded",
 		"provider", e.provider,
 		"model", e.model,
 		"estimated_tokens", tokens,
 		"estimated_usd", spend.EstimateEmbeddingUSD(e.provider, tokens))
 	return vecs[0], true
-}
-
-// truncateRunes trims s to at most max runes, appending an ellipsis when it
-// cut — rune-safe so a multibyte character is never split (mirrors kgfacts).
-func truncateRunes(s string, max int) string {
-	if max <= 0 {
-		return s
-	}
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }
 
 // Compile-time pins: *storage.Store satisfies every narrow store seam this

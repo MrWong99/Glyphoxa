@@ -3,7 +3,8 @@ package session
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -445,13 +446,5 @@ func applyMuteLocked(set map[string]struct{}, agentID string, muted bool) bool {
 
 // mutedIDsLocked returns the muted ids as a sorted slice. Caller holds Manager.mu.
 func mutedIDsLocked(set map[string]struct{}) []string {
-	if len(set) == 0 {
-		return nil
-	}
-	ids := make([]string, 0, len(set))
-	for id := range set {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
+	return slices.Sorted(maps.Keys(set))
 }

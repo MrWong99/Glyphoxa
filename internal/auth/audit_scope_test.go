@@ -76,7 +76,7 @@ func TestAudit_RecordsResolvedCampaign(t *testing.T) {
 		if explicit {
 			req.CampaignId = resolved.String()
 		}
-		if _, err := client.DeletePin(context.Background(), signedIn(req)); err != nil {
+		if _, err := client.DeletePin(t.Context(), signedIn(req)); err != nil {
 			t.Fatalf("DeletePin: %v", err)
 		}
 		e := oneEvent(t, sink)
@@ -92,7 +92,7 @@ func TestAudit_GuestCampaignWins(t *testing.T) {
 	guestCampaign := uuid.New()
 	sink := &recordingSink{}
 	client := auditScopeClient(t, guestOf(uuid.New(), guestCampaign, auth.RightMapsEdit), &auditScopeService{resolve: uuid.New()}, sink)
-	if _, err := client.DeletePin(context.Background(), signedIn(&managementv1.DeletePinRequest{Id: "p-1", CampaignId: guestCampaign.String()})); err != nil {
+	if _, err := client.DeletePin(t.Context(), signedIn(&managementv1.DeletePinRequest{Id: "p-1", CampaignId: guestCampaign.String()})); err != nil {
 		t.Fatalf("DeletePin: %v", err)
 	}
 	if e := oneEvent(t, sink); e.CampaignID == nil || *e.CampaignID != guestCampaign || !e.Guest {
@@ -118,7 +118,7 @@ func TestAudit_ExplicitUnresolvedSetsNoFallback(t *testing.T) {
 	for name, tc := range cases {
 		sink := &recordingSink{}
 		client := auditScopeClient(t, gm(), &auditScopeService{err: tc.err}, sink)
-		_, err := client.DeletePin(context.Background(), signedIn(&managementv1.DeletePinRequest{Id: "p-1", CampaignId: tc.campaignID}))
+		_, err := client.DeletePin(t.Context(), signedIn(&managementv1.DeletePinRequest{Id: "p-1", CampaignId: tc.campaignID}))
 		if err == nil {
 			t.Fatalf("%s: DeletePin succeeded", name)
 		}
@@ -137,7 +137,7 @@ func TestAudit_AmbientUnresolvedKeepsFallback(t *testing.T) {
 	t.Parallel()
 	sink := &recordingSink{}
 	client := auditScopeClient(t, gm(), &auditScopeService{err: connect.NewError(connect.CodeNotFound, errors.New("nope"))}, sink)
-	_, _ = client.DeletePin(context.Background(), signedIn(&managementv1.DeletePinRequest{Id: "p-1"}))
+	_, _ = client.DeletePin(t.Context(), signedIn(&managementv1.DeletePinRequest{Id: "p-1"}))
 	if e := oneEvent(t, sink); e.CampaignID != nil || e.NoCampaignFallback {
 		t.Fatalf("campaign %v fallback-off %v, want none and the fallback on", e.CampaignID, e.NoCampaignFallback)
 	}
@@ -148,7 +148,7 @@ func TestAudit_DenialPassesNoScope(t *testing.T) {
 	t.Parallel()
 	sink := &recordingSink{}
 	client := auditScopeClient(t, guestOf(uuid.New(), uuid.New(), auth.RightWikiRead), &auditScopeService{}, sink)
-	_, err := client.DeletePin(context.Background(), signedIn(&managementv1.DeletePinRequest{Id: "p-1", CampaignId: uuid.NewString()}))
+	_, err := client.DeletePin(t.Context(), signedIn(&managementv1.DeletePinRequest{Id: "p-1", CampaignId: uuid.NewString()}))
 	if connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("DeletePin = %v, want permission_denied", err)
 	}
@@ -163,11 +163,11 @@ func TestAudit_MalformedScopeOnReadIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	sink := &recordingSink{}
 	client := auditScopeClient(t, gm(), &auditScopeService{}, sink)
-	_, err := client.ListMaps(context.Background(), signedIn(&managementv1.ListMapsRequest{CampaignId: "not-a-uuid"}))
+	_, err := client.ListMaps(t.Context(), signedIn(&managementv1.ListMapsRequest{CampaignId: "not-a-uuid"}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("ListMaps = %v, want invalid_argument", err)
 	}
-	_, err = client.GetActiveCampaign(context.Background(), signedIn(&managementv1.GetActiveCampaignRequest{CampaignId: "not-a-uuid"}))
+	_, err = client.GetActiveCampaign(t.Context(), signedIn(&managementv1.GetActiveCampaignRequest{CampaignId: "not-a-uuid"}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("GetActiveCampaign = %v, want invalid_argument", err)
 	}

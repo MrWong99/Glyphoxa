@@ -1,6 +1,9 @@
 package auth
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 )
 
@@ -58,12 +61,7 @@ func (g GuestPosture) Admits(rights RightSet) bool {
 	if len(g.anyOf) == 0 {
 		return true
 	}
-	for _, r := range g.anyOf {
-		if rights.Has(r) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(g.anyOf, rights.Has)
 }
 
 // guestProcedures maps every guest-reachable Connect procedure to what it
@@ -323,11 +321,7 @@ func GuestProcedurePosture(procedure string) GuestPosture {
 // GuestProcedures returns a copy of the guest-reachable procedure table, for
 // tests and tooling that need to enumerate it.
 func GuestProcedures() map[string]GuestPosture {
-	out := make(map[string]GuestPosture, len(guestProcedures))
-	for proc, posture := range guestProcedures {
-		out[proc] = posture
-	}
-	return out
+	return maps.Clone(guestProcedures)
 }
 
 // GMOnlyProcedure reports whether the procedure is explicitly classified

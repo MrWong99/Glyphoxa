@@ -1,11 +1,12 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -566,12 +567,11 @@ func (c *IntentControl) SetScene(ctx context.Context, tenantID uuid.UUID, sceneI
 		}
 		st.Active.Members = append(st.Active.Members, SceneMember{ID: a.String(), Name: name})
 	}
-	sort.SliceStable(st.Active.Members, func(i, j int) bool {
-		mi, mj := st.Active.Members[i], st.Active.Members[j]
-		if li, lj := strings.ToLower(mi.Name), strings.ToLower(mj.Name); li != lj {
-			return li < lj
-		}
-		return mi.ID < mj.ID
+	slices.SortStableFunc(st.Active.Members, func(a, b SceneMember) int {
+		return cmp.Or(
+			cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)),
+			cmp.Compare(a.ID, b.ID),
+		)
 	})
 	return st, nil
 }

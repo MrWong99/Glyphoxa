@@ -12,6 +12,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/discordmsg"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // transcriptSearchLimit is how many top matches /glyphoxa search quotes back
@@ -107,7 +108,7 @@ func SearchCommand(store SearchStore, voice VoiceControl) Command {
 				return fmt.Errorf("presence: search transcript for campaign %s: %w", c.ID, err)
 			}
 			if len(lines) == 0 {
-				return ic.ReplyEphemeral(fmt.Sprintf("No lines match %q.", truncateRunes(query, maxQueryEcho)))
+				return ic.ReplyEphemeral(fmt.Sprintf("No lines match %q.", textnorm.TruncateRunesEllipsis(query, maxQueryEcho)))
 			}
 			return ic.ReplyEphemeral(formatTranscriptMatches(query, lines))
 		},
@@ -125,13 +126,13 @@ func SearchCommand(store SearchStore, voice VoiceControl) Command {
 // dropped rather than risking a 400 that hides ALL the matches from the GM.
 func formatTranscriptMatches(query string, lines []storage.TranscriptLine) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Top matches for %q:", truncateRunes(query, maxQueryEcho))
+	fmt.Fprintf(&b, "Top matches for %q:", textnorm.TruncateRunesEllipsis(query, maxQueryEcho))
 	for _, l := range lines {
 		who := l.Who
 		if l.Tag != "" {
 			who = fmt.Sprintf("%s (%s)", l.Who, l.Tag)
 		}
-		line := fmt.Sprintf("\n**%s** · %s — %q", who, discordTimestamp(l.TS), truncateRunes(l.Text, maxQuoteChars))
+		line := fmt.Sprintf("\n**%s** · %s — %q", who, discordTimestamp(l.TS), textnorm.TruncateRunesEllipsis(l.Text, maxQuoteChars))
 		if b.Len()+len(line) > discordMessageLimit {
 			break
 		}
@@ -144,15 +145,4 @@ func formatTranscriptMatches(query string, lines []storage.TranscriptLine) strin
 // each client shows it in the reader's own timezone and locale.
 func discordTimestamp(t time.Time) string {
 	return fmt.Sprintf("<t:%d:f>", t.Unix())
-}
-
-// truncateRunes clips s to at most max runes (never bytes — German campaigns), so
-// a long line or query can't blow the Discord content cap; a clipped value gets a
-// trailing ellipsis to signal the cut.
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }

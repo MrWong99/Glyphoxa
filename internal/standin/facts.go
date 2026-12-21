@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 )
 
@@ -148,7 +149,7 @@ const (
 // can open a section there. The notes are not called the GM's: an Aspect can
 // also come from a guest with wiki.edit.
 func profileFact(n storage.KGNode) string {
-	body := truncateRunes(strings.TrimSpace(n.Body), MaxProfileRunes)
+	body := textnorm.TruncateRunesEllipsis(strings.TrimSpace(n.Body), MaxProfileRunes)
 
 	var notes strings.Builder
 	for _, a := range n.Aspects {
@@ -174,7 +175,7 @@ func profileFact(n storage.KGNode) string {
 			notes.WriteString(key + ": " + value)
 		}
 	}
-	noted := truncateRunes(notes.String(), maxNotesRunes)
+	noted := textnorm.TruncateRunesEllipsis(notes.String(), maxNotesRunes)
 
 	if body == "" && noted == "" {
 		return ""
@@ -233,7 +234,7 @@ func journalFact(e storage.CharacterJournalEntry) string {
 		{"What you wanted: ", e.Wanted},
 		{"What you last did: ", e.LastDid},
 	} {
-		if text := truncateRunes(oneLine(line.text), MaxJournalFieldRunes); text != "" {
+		if text := textnorm.TruncateRunesEllipsis(oneLine(line.text), MaxJournalFieldRunes); text != "" {
 			b.WriteString("\n" + line.label + text)
 		}
 	}
@@ -241,15 +242,6 @@ func journalFact(e storage.CharacterJournalEntry) string {
 		return ""
 	}
 	return head + b.String()
-}
-
-// truncateRunes trims s to at most max runes, appending an ellipsis when it cut.
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }
 
 // Static assertion that Facts is a FactsRecaller.

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
 )
 
 // WriteBaseline marshals r to path as indented JSON — the committed regression
@@ -37,14 +36,7 @@ func LoadBaseline(path string) (Report, error) {
 // makes the headline stage read first).
 func marshalStable(r Report) ([]byte, error) {
 	// encoding/json already sorts string-keyed maps lexically, which is stable;
-	// but we want the report's own field order + a trailing newline for a clean
-	// git diff. A plain MarshalIndent over Report suffices for stability since
-	// Stages is a map[Stage]… that json sorts deterministically.
-	keys := make([]string, 0, len(r.Stages))
-	for k := range r.Stages {
-		keys = append(keys, string(k))
-	}
-	sort.Strings(keys) // documents the determinism even though json re-sorts
+	// adding a trailing newline keeps the committed baseline.json diff clean.
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return nil, err

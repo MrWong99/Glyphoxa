@@ -296,15 +296,6 @@ func (s *Store) ListBoards(ctx context.Context, campaignID uuid.UUID) ([]KGBoard
 	return out, nil
 }
 
-// SetBoardNodes replaces a board's entries with exactly the supplied list, in
-// order. Replace-in-full for the same reason the aspect editor uses it: add,
-// remove and reorder are one save, and positions stay dense by construction.
-func (s *Store) SetBoardNodes(ctx context.Context, campaignID, boardID uuid.UUID, nodeIDs []uuid.UUID) error {
-	return s.InTx(ctx, func(tx *Store) error {
-		return tx.setBoardNodesTx(ctx, campaignID, boardID, nodeIDs)
-	})
-}
-
 // UpdateBoard renames a board AND replaces its entries in ONE transaction.
 //
 // The two were separate calls, so a failed entry write (a stale node id, an entry
@@ -385,24 +376,6 @@ func (s *Store) setBoardNodesTx(ctx context.Context, campaignID, boardID uuid.UU
 		}
 		return nil
 	}
-}
-
-// RenameBoard renames a prep board.
-func (s *Store) RenameBoard(ctx context.Context, campaignID, id uuid.UUID, name string) error {
-	name, err := validBoardName("rename", name)
-	if err != nil {
-		return err
-	}
-	tag, err := s.db.Exec(ctx,
-		`UPDATE kg_board SET name = $3, updated_at = now() WHERE id = $1 AND campaign_id = $2`,
-		id, campaignID, name)
-	if err != nil {
-		return fmt.Errorf("storage: rename board %s: %w", id, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // DeleteBoard removes a prep board and its entries. The ENTRIES themselves are

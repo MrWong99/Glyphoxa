@@ -152,11 +152,8 @@ func (sc *streamScrubber) emit(s string) error {
 
 // commonPrefixLen returns the length of the longest common prefix of a and b.
 func commonPrefixLen(a, b string) int {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
-	for i := 0; i < n; i++ {
+	n := min(len(a), len(b))
+	for i := range n {
 		if a[i] != b[i] {
 			return i
 		}
@@ -167,10 +164,7 @@ func commonPrefixLen(a, b string) int {
 // tailPrefixOf returns the longest suffix of s that is a prefix of marker (the
 // bytes worth keeping to detect marker across a delta boundary). "" if none.
 func tailPrefixOf(s, marker string) string {
-	start := len(s) - len(marker)
-	if start < 0 {
-		start = 0
-	}
+	start := max(len(s)-len(marker), 0)
 	for i := start; i < len(s); i++ {
 		if strings.HasPrefix(marker, s[i:]) {
 			return s[i:]

@@ -253,14 +253,12 @@ func (l *ClaimLoop) startClaimedPlanning(ctx context.Context, intent storage.Voi
 	if err != nil {
 		// The call runs but must not be reported. Stopping it waits for its
 		// loop to leave the channel, which the tick must not wait for.
-		l.wg.Add(1)
-		go l.abortPlanningStart(intent, call.ID, err)
+		l.wg.Go(func() { l.abortPlanningStart(intent, call.ID, err) })
 		return
 	}
 
 	l.planningMetrics.PlanningCallIntent(planningOutcomeStarted)
-	l.wg.Add(1)
-	go l.runPlanningCall(ctx, row, call.ID, markSentAt)
+	l.wg.Go(func() { l.runPlanningCall(ctx, row, call.ID, markSentAt) })
 	l.log.Info("claim loop: planning call started",
 		"intent", intent.ID, "planning_call", call.ID, "tenant", intent.TenantID, "campaign", intent.CampaignID,
 		"thread", intent.ThreadID.UUID, "open_to_all", intent.OpenToAll, "instance", l.instanceID)
@@ -282,7 +280,6 @@ func (l *ClaimLoop) refusePlanningStart(intent storage.VoiceSessionIntent, cause
 // kept out of the row. The row stays 'claimed' while the call winds down, so
 // the drain heartbeat keeps it from being reaped as a dead worker's.
 func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID uuid.UUID, cause error) {
-	defer l.wg.Done()
 	defer func() {
 		if val := recover(); val != nil {
 			pctx := safego.WithScope(context.Background(), safego.Scope{
@@ -330,7 +327,6 @@ func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID
 // can outlive its call, and the Tenant's next call on this Manager is not its
 // to end. A Planning Call has no live controls, so nothing is drained here.
 func (l *ClaimLoop) runPlanningCall(ctx context.Context, intent storage.VoiceSessionIntent, callID uuid.UUID, markSentAt time.Time) {
-	defer l.wg.Done()
 	tenant := intent.TenantID
 	defer func() {
 		if val := recover(); val != nil {

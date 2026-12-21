@@ -1,11 +1,11 @@
 package session_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -227,11 +227,8 @@ func (f *fakePlanningStore) GetPlanningCallIntentForTenant(_ context.Context, te
 	if len(found) == 0 {
 		return storage.VoiceSessionIntent{}, 0, storage.ErrNotFound
 	}
-	sort.Slice(found, func(i, j int) bool {
-		if rank(found[i]) != rank(found[j]) {
-			return rank(found[i]) < rank(found[j])
-		}
-		return found[i].CreatedAt.After(found[j].CreatedAt)
+	slices.SortFunc(found, func(a, b *storage.VoiceSessionIntent) int {
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), b.CreatedAt.Compare(a.CreatedAt))
 	})
 	var beatAge time.Duration
 	if found[0].HeartbeatAt != nil {

@@ -132,7 +132,7 @@ func TestGetCurrentUser_ValidCookie(t *testing.T) {
 	req := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 	req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken)
 
-	resp, err := client.GetCurrentUser(context.Background(), req)
+	resp, err := client.GetCurrentUser(t.Context(), req)
 	if err != nil {
 		t.Fatalf("GetCurrentUser(valid): %v", err)
 	}
@@ -156,7 +156,7 @@ func TestGetCurrentUser_MissingCookie_401(t *testing.T) {
 	t.Parallel()
 	client, _ := newAuthClient(t, fakeAuthN{}, &fakeDeleter{})
 
-	_, err := client.GetCurrentUser(context.Background(),
+	_, err := client.GetCurrentUser(t.Context(),
 		connect.NewRequest(&managementv1.GetCurrentUserRequest{}))
 	if got := connect.CodeOf(err); got != connect.CodeUnauthenticated {
 		t.Fatalf("code = %v, want CodeUnauthenticated", got)
@@ -172,7 +172,7 @@ func TestGetCurrentUser_ExpiredCookie_401(t *testing.T) {
 	req := connect.NewRequest(&managementv1.GetCurrentUserRequest{})
 	req.Header().Set("Cookie", auth.SessionCookieName+"=expired-or-unknown")
 
-	_, err := client.GetCurrentUser(context.Background(), req)
+	_, err := client.GetCurrentUser(t.Context(), req)
 	if got := connect.CodeOf(err); got != connect.CodeUnauthenticated {
 		t.Fatalf("code = %v, want CodeUnauthenticated", got)
 	}
@@ -185,7 +185,7 @@ func TestLogout_Unauthenticated_Rejected(t *testing.T) {
 	del := &fakeDeleter{}
 	client, _ := newAuthClient(t, fakeAuthN{}, del)
 
-	_, err := client.Logout(context.Background(), connect.NewRequest(&managementv1.LogoutRequest{}))
+	_, err := client.Logout(t.Context(), connect.NewRequest(&managementv1.LogoutRequest{}))
 	if got := connect.CodeOf(err); got != connect.CodeUnauthenticated {
 		t.Fatalf("code = %v, want CodeUnauthenticated", got)
 	}
@@ -204,7 +204,7 @@ func TestLogout_MissingCSRF_Rejected(t *testing.T) {
 	req := connect.NewRequest(&managementv1.LogoutRequest{})
 	req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
 
-	_, err := client.Logout(context.Background(), req)
+	_, err := client.Logout(t.Context(), req)
 	if got := connect.CodeOf(err); got != connect.CodePermissionDenied {
 		t.Fatalf("code = %v, want CodePermissionDenied", got)
 	}
@@ -223,7 +223,7 @@ func TestLogout_Authenticated_DeletesAndClears(t *testing.T) {
 	req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
 	req.Header().Set("X-CSRF-Token", csrfValue)
 
-	resp, err := client.Logout(context.Background(), req)
+	resp, err := client.Logout(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Logout(valid): %v", err)
 	}
@@ -262,7 +262,7 @@ func TestGetAdmissionMode(t *testing.T) {
 			client := newAuthClientWith(t, fakeAuthN{}, &fakeDeleter{},
 				fakeTenant{err: storage.ErrNotFound}, fakeNamer{}, &fakeRenamer{}, c.mode)
 			// Deliberately NO session cookie: the login screen probes before auth.
-			resp, err := client.GetAdmissionMode(context.Background(),
+			resp, err := client.GetAdmissionMode(t.Context(),
 				connect.NewRequest(&managementv1.GetAdmissionModeRequest{}))
 			if err != nil {
 				t.Fatalf("GetAdmissionMode unauthenticated: %v", err)
@@ -294,7 +294,7 @@ func TestRenameTenant(t *testing.T) {
 		ren := &fakeRenamer{}
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{id: tenantID}, fakeNamer{}, ren, auth.AdmissionOpen)
-		resp, err := client.RenameTenant(context.Background(), authedReq("  Curse of Strahd  "))
+		resp, err := client.RenameTenant(t.Context(), authedReq("  Curse of Strahd  "))
 		if err != nil {
 			t.Fatalf("RenameTenant: %v", err)
 		}
@@ -311,7 +311,7 @@ func TestRenameTenant(t *testing.T) {
 		ren := &fakeRenamer{}
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{id: uuid.New()}, fakeNamer{}, ren, auth.AdmissionOpen)
-		_, err := client.RenameTenant(context.Background(), authedReq(strings.Repeat("x", 201)))
+		_, err := client.RenameTenant(t.Context(), authedReq(strings.Repeat("x", 201)))
 		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
 			t.Fatalf("code = %v, want CodeInvalidArgument for a 201-char name", got)
 		}
@@ -324,7 +324,7 @@ func TestRenameTenant(t *testing.T) {
 		t.Parallel()
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{id: uuid.New()}, fakeNamer{}, &fakeRenamer{}, auth.AdmissionOpen)
-		_, err := client.RenameTenant(context.Background(), authedReq("   "))
+		_, err := client.RenameTenant(t.Context(), authedReq("   "))
 		if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
 			t.Fatalf("code = %v, want CodeInvalidArgument", got)
 		}
@@ -334,7 +334,7 @@ func TestRenameTenant(t *testing.T) {
 		t.Parallel()
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{err: storage.ErrNotFound}, fakeNamer{}, &fakeRenamer{}, auth.AdmissionOpen)
-		_, err := client.RenameTenant(context.Background(), authedReq("X"))
+		_, err := client.RenameTenant(t.Context(), authedReq("X"))
 		if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
 			t.Fatalf("code = %v, want CodeFailedPrecondition", got)
 		}
@@ -344,7 +344,7 @@ func TestRenameTenant(t *testing.T) {
 		t.Parallel()
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{id: uuid.New()}, fakeNamer{}, &fakeRenamer{err: storage.ErrNotFound}, auth.AdmissionOpen)
-		_, err := client.RenameTenant(context.Background(), authedReq("X"))
+		_, err := client.RenameTenant(t.Context(), authedReq("X"))
 		if got := connect.CodeOf(err); got != connect.CodeNotFound {
 			t.Fatalf("code = %v, want CodeNotFound", got)
 		}
@@ -355,7 +355,7 @@ func TestRenameTenant(t *testing.T) {
 		ren := &fakeRenamer{}
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{id: uuid.New()}, fakeNamer{}, ren, auth.AdmissionOpen)
-		_, err := client.RenameTenant(context.Background(),
+		_, err := client.RenameTenant(t.Context(),
 			connect.NewRequest(&managementv1.RenameTenantRequest{Name: "X"}))
 		if got := connect.CodeOf(err); got != connect.CodeUnauthenticated {
 			t.Fatalf("code = %v, want CodeUnauthenticated", got)
@@ -372,7 +372,7 @@ func TestRenameTenant(t *testing.T) {
 			fakeTenant{id: uuid.New()}, fakeNamer{}, ren, auth.AdmissionOpen)
 		req := connect.NewRequest(&managementv1.RenameTenantRequest{Name: "X"})
 		req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
-		_, err := client.RenameTenant(context.Background(), req)
+		_, err := client.RenameTenant(t.Context(), req)
 		if got := connect.CodeOf(err); got != connect.CodePermissionDenied {
 			t.Fatalf("code = %v, want CodePermissionDenied", got)
 		}
@@ -401,7 +401,7 @@ func TestGetCurrentUser_TenantBranches(t *testing.T) {
 		t.Parallel()
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{err: storage.ErrNotFound}, fakeNamer{}, &fakeRenamer{}, auth.AdmissionAllowlist)
-		resp, err := client.GetCurrentUser(context.Background(), authedReq())
+		resp, err := client.GetCurrentUser(t.Context(), authedReq())
 		if err != nil {
 			t.Fatalf("GetCurrentUser(tenantless): %v", err)
 		}
@@ -419,7 +419,7 @@ func TestGetCurrentUser_TenantBranches(t *testing.T) {
 		tenantID := uuid.New()
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{id: tenantID}, fakeNamer{}, &fakeRenamer{}, auth.AdmissionAllowlist) // namer knows no tenants -> ErrNotFound
-		resp, err := client.GetCurrentUser(context.Background(), authedReq())
+		resp, err := client.GetCurrentUser(t.Context(), authedReq())
 		if err != nil {
 			t.Fatalf("GetCurrentUser(deletion race): %v", err)
 		}
@@ -435,7 +435,7 @@ func TestGetCurrentUser_TenantBranches(t *testing.T) {
 		t.Parallel()
 		client := newAuthClientWith(t, authn, &fakeDeleter{},
 			fakeTenant{id: uuid.New()}, errNamer{err: errors.New("db down")}, &fakeRenamer{}, auth.AdmissionAllowlist)
-		_, err := client.GetCurrentUser(context.Background(), authedReq())
+		_, err := client.GetCurrentUser(t.Context(), authedReq())
 		if got := connect.CodeOf(err); got != connect.CodeInternal {
 			t.Fatalf("code = %v, want CodeInternal on a tenant read failure", got)
 		}
@@ -474,7 +474,7 @@ func TestLogout_SecureFromConfigNotRequest(t *testing.T) {
 			if tc.forwarded != "" {
 				req.Header().Set("X-Forwarded-Proto", tc.forwarded)
 			}
-			resp, err := client.Logout(context.Background(), req)
+			resp, err := client.Logout(t.Context(), req)
 			if err != nil {
 				t.Fatalf("Logout: %v", err)
 			}

@@ -527,7 +527,7 @@ func residualLogs(t *testing.T, l *Loop) []map[string]string {
 	t.Cleanup(func() { slog.SetDefault(orig) })
 	streamRun(t, l)
 	var out []map[string]string
-	for _, line := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+	for line := range bytes.SplitSeq(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
 		var rec map[string]any
 		if json.Unmarshal(line, &rec) != nil || !strings.HasPrefix(fmt.Sprint(rec["msg"]), "tool: follow-up round spoke") {
 			continue

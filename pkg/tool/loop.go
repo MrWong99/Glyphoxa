@@ -205,14 +205,10 @@ type StreamingProvider interface {
 // ctx governs generation and tool execution exactly as [Loop.Run]; cancelling it
 // (barge-in) aborts the in-flight generation and the loop.
 func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(delta string) error) (string, error) {
-	// Per-run state (ADR-0071): one-call caps and the untrusted-content taint.
-	// Installed before the non-streaming fallback so Run shares it.
-	ctx = withRunState(ctx)
-
 	streamer, ok := l.provider.(StreamingProvider)
 	if !ok {
 		// Non-streaming provider: run to completion, then forward the whole answer.
-		full, err := l.Run(ctx, messages)
+		full, err := l.run(ctx, messages, nil, nil)
 		if err != nil {
 			return "", err
 		}
@@ -223,98 +219,7 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 		}
 		return full, nil
 	}
-
-	maxRounds := l.MaxRounds
-	if maxRounds <= 0 {
-		maxRounds = DefaultMaxRounds
-	}
-
-	convo := make([]Message, len(messages), len(messages)+2*maxRounds)
-	copy(convo, messages)
-
-	decls, marked := l.declarations()
-
-	failedRounds := 0 // consecutive all-error rounds (no-progress tracker)
-	prevMark := markNone
-	for round := 0; ; round++ {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-
-		// Wrap onText in a streamScrubber so pseudo-XML tool-call syntax (issue
-		// #410) never reaches TTS live. Extraction/recovery is driven off the
-		// accumulated asst.Text below (single source of truth) — the scrubber only
-		// suppresses. A nil onText streams nothing, so no scrubber is needed.
-		var sc *streamScrubber
-		streamText := onText
-		if onText != nil {
-			sc = &streamScrubber{out: onText}
-			streamText = sc.Write
-		}
-
-		asst, err := streamer.GenerateStream(ctx, convo, decls, streamText)
-		if err != nil {
-			return "", fmt.Errorf("tool: provider generate stream (round %d): %w", round, err)
-		}
-		if sc != nil {
-			if err := sc.Flush(); err != nil {
-				return "", err
-			}
-		}
-
-		l.recoverPseudoCalls(ctx, round, maxRounds, &asst)
-
-		if len(asst.ToolCalls) == 0 {
-			if l.LogUnmarkedFollowUps && (prevMark == markAbsent || prevMark == markDeclined) && strings.TrimSpace(asst.Text) != "" {
-				// The #687 shape on a Voice Session loop: a prose round whose
-				// proposal calls did not mark it complete, followed by a round
-				// that spoke again. Logged with the mark off too
-				// (mark_declared=false). Blind to a repeat after an errored or
-				// prose-less round in between: the mark cannot end those either.
-				slog.Info("tool: follow-up round spoke after a prose round whose proposal calls did not mark the reply complete",
-					"round", round, "mark", prevMark.String(), "mark_declared", len(marked) > 0)
-			}
-			return asst.Text, nil
-		}
-
-		// Prose streamed in a tool-calling round ("Let me check.") is followed
-		// by the NEXT round's prose with nothing in between, so a consumer that
-		// segments the stream would read "Let me check.The dragon sleeps." as
-		// one sentence. One space marks the round boundary.
-		if onText != nil && strings.TrimSpace(asst.Text) != "" {
-			if err := onText(" "); err != nil {
-				return "", err
-			}
-		}
-
-		if round >= maxRounds {
-			convo = appendBudgetExhausted(convo, asst)
-			return l.finalAnswer(ctx, round+1, maxRounds, 0, convo, decls, streamer, onText)
-		}
-
-		convo = append(convo, Message{
-			Role:      RoleAssistant,
-			Text:      asst.Text,
-			ToolCalls: asst.ToolCalls,
-		})
-
-		results, allErrors, mark := l.executeRound(ctx, asst, marked)
-		if mark == markComplete {
-			logReplyComplete(round, asst)
-			return asst.Text, nil
-		}
-		prevMark = mark
-		convo = append(convo, Message{Role: RoleTool, ToolResults: results})
-
-		if !allErrors {
-			failedRounds = 0
-			continue
-		}
-		if failedRounds++; failedRounds >= noProgressRounds {
-			l.warnNoProgress(failedRounds)
-			return l.finalAnswer(ctx, round+1, maxRounds, failedRounds, convo, decls, streamer, onText)
-		}
-	}
+	return l.run(ctx, messages, streamer, onText)
 }
 
 // Run drives the conversation to completion and returns the model's final text.
@@ -341,6 +246,12 @@ func (l *Loop) RunStream(ctx context.Context, messages []Message, onText func(de
 // The loop forces ONE extra, marked generation (see [IsFinalAnswerRound]) whose
 // prose is the answer; only an EMPTY final answer returns ErrMaxRoundsExceeded.
 func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
+	return l.run(ctx, messages, nil, nil)
+}
+
+// run is the unified tool-round loop behind [Loop.Run] (streamer == nil) and
+// [Loop.RunStream] (streamer != nil).
+func (l *Loop) run(ctx context.Context, messages []Message, streamer StreamingProvider, onText func(delta string) error) (string, error) {
 	// Per-run state (ADR-0071): one-call caps and the untrusted-content taint.
 	ctx = withRunState(ctx)
 
@@ -356,14 +267,40 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
 	decls, marked := l.declarations()
 
 	failedRounds := 0 // consecutive all-error rounds (no-progress tracker)
+	prevMark := markNone
 	for round := 0; ; round++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 
-		asst, err := l.provider.Generate(ctx, convo, decls)
-		if err != nil {
-			return "", fmt.Errorf("tool: provider generate (round %d): %w", round, err)
+		var asst AssistantMessage
+		var err error
+		if streamer != nil {
+			// Wrap onText in a streamScrubber so pseudo-XML tool-call syntax (issue
+			// #410) never reaches TTS live. Extraction/recovery is driven off the
+			// accumulated asst.Text below (single source of truth) — the scrubber only
+			// suppresses. A nil onText streams nothing, so no scrubber is needed.
+			var sc *streamScrubber
+			streamText := onText
+			if onText != nil {
+				sc = &streamScrubber{out: onText}
+				streamText = sc.Write
+			}
+
+			asst, err = streamer.GenerateStream(ctx, convo, decls, streamText)
+			if err != nil {
+				return "", fmt.Errorf("tool: provider generate stream (round %d): %w", round, err)
+			}
+			if sc != nil {
+				if err := sc.Flush(); err != nil {
+					return "", err
+				}
+			}
+		} else {
+			asst, err = l.provider.Generate(ctx, convo, decls)
+			if err != nil {
+				return "", fmt.Errorf("tool: provider generate (round %d): %w", round, err)
+			}
 		}
 
 		// Scrub + recover any pseudo-XML tool calls the model emitted as text
@@ -372,12 +309,31 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
 		l.recoverPseudoCalls(ctx, round, maxRounds, &asst)
 
 		if len(asst.ToolCalls) == 0 {
+			if streamer != nil && l.LogUnmarkedFollowUps && (prevMark == markAbsent || prevMark == markDeclined) && strings.TrimSpace(asst.Text) != "" {
+				// The #687 shape on a Voice Session loop: a prose round whose
+				// proposal calls did not mark it complete, followed by a round
+				// that spoke again. Logged with the mark off too
+				// (mark_declared=false). Blind to a repeat after an errored or
+				// prose-less round in between: the mark cannot end those either.
+				slog.Info("tool: follow-up round spoke after a prose round whose proposal calls did not mark the reply complete",
+					"round", round, "mark", prevMark.String(), "mark_declared", len(marked) > 0)
+			}
 			return asst.Text, nil
+		}
+
+		// Prose streamed in a tool-calling round ("Let me check.") is followed
+		// by the NEXT round's prose with nothing in between, so a consumer that
+		// segments the stream would read "Let me check.The dragon sleeps." as
+		// one sentence. One space marks the round boundary.
+		if onText != nil && strings.TrimSpace(asst.Text) != "" {
+			if err := onText(" "); err != nil {
+				return "", err
+			}
 		}
 
 		if round >= maxRounds {
 			convo = appendBudgetExhausted(convo, asst)
-			return l.finalAnswer(ctx, round+1, maxRounds, 0, convo, decls, nil, nil)
+			return l.finalAnswer(ctx, round+1, maxRounds, 0, convo, decls, streamer, onText)
 		}
 
 		// Record the assistant's tool_call turn, then the tool-role results.
@@ -392,6 +348,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
 			logReplyComplete(round, asst)
 			return asst.Text, nil
 		}
+		prevMark = mark
 		convo = append(convo, Message{Role: RoleTool, ToolResults: results})
 
 		if !allErrors {
@@ -400,7 +357,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (string, error) {
 		}
 		if failedRounds++; failedRounds >= noProgressRounds {
 			l.warnNoProgress(failedRounds)
-			return l.finalAnswer(ctx, round+1, maxRounds, failedRounds, convo, decls, nil, nil)
+			return l.finalAnswer(ctx, round+1, maxRounds, failedRounds, convo, decls, streamer, onText)
 		}
 	}
 }

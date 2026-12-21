@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // web_search budgets (ADR-0071). Counted in RUNES so a multibyte (German) answer
@@ -252,7 +254,7 @@ func sanitizeWebText(s string, maxRunes int) string {
 	for range maxWebSanitizePasses {
 		next := sanitizeWebTextOnce(s)
 		if next == s {
-			return truncateRunes(s, maxRunes)
+			return textnorm.TruncateRunesEllipsis(s, maxRunes)
 		}
 		s = next
 	}
@@ -272,7 +274,7 @@ func sanitizeWebTextOnce(s string) string {
 // truncateAtSentence trims s to at most max runes, preferring the end of the
 // last whole sentence in the second half of the budget over a cut mid-sentence:
 // the digest is read aloud, and half a sentence sounds like a fault. With no
-// sentence end there it falls back to [truncateRunes].
+// sentence end there it falls back to [textnorm.TruncateRunesEllipsis].
 func truncateAtSentence(s string, max int) string {
 	r := []rune(s)
 	if max <= 0 || len(r) <= max {
@@ -283,7 +285,7 @@ func truncateAtSentence(s string, max int) string {
 			return string(r[:i+1])
 		}
 	}
-	return truncateRunes(s, max)
+	return textnorm.TruncateRunesEllipsis(s, max)
 }
 
 // webSearchHost returns the site name to show for rawURL, or "" when there is
@@ -365,7 +367,7 @@ func renderWebSearchResult(query string, r WebSearchResult) string {
 		}
 		fmt.Fprintf(&b, "No web search ran for \"%s\". The line below is the search model's own recollection, "+
 			"not a web source: say so, and do not name a source.\n%s%s", q, webQuotePrefix, answer)
-		return truncateRunes(b.String(), WebSearchResultBudgetRunes)
+		return textnorm.TruncateRunesEllipsis(b.String(), WebSearchResultBudgetRunes)
 	}
 
 	sources := renderableWebSources(r.Sources)
@@ -402,7 +404,7 @@ func renderWebSearchResult(query string, r WebSearchResult) string {
 			}
 		}
 	}
-	return truncateRunes(b.String(), WebSearchResultBudgetRunes)
+	return textnorm.TruncateRunesEllipsis(b.String(), WebSearchResultBudgetRunes)
 }
 
 // WebSearchQuotedText returns the web-sourced part of a rendered web_search

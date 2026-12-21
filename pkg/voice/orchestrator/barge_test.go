@@ -3,6 +3,7 @@ package orchestrator_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
@@ -165,24 +166,27 @@ func TestBargeIn_SoftOverlapDoesNotCancel(t *testing.T) {
 // TestBargeIn_ConfirmWindowCrossingCancels proves speech that persists past the
 // confirm window fires the barge, over an audibly-speaking Agent.
 func TestBargeIn_ConfirmWindowCrossingCancels(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
-	parent := voiceevent.WithTurnID(context.Background(), "T1")
-	turnCtx, release, _ := floor.Take(parent, "")
-	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
+		parent := voiceevent.WithTurnID(context.Background(), "T1")
+		turnCtx, release, _ := floor.Take(parent, "")
+		defer release()
 
-	t.Cleanup(orchestrator.NewBargeIn(floor, 20*time.Millisecond).Bind(t.Context(), h.Bus))
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the Agent is audibly speaking
-	h.Bus.Publish(voiceevent.VADSpeechStart{})        // no speech_end → window elapses
+		const window = 20 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the Agent is audibly speaking
+		h.Bus.Publish(voiceevent.VADSpeechStart{})        // no speech_end → window elapses
 
-	select {
-	case <-turnCtx.Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("speech crossing the confirm window must cancel the turn")
-	}
-	if floor.Active() {
-		t.Fatal("barge must free the floor")
-	}
+		time.Sleep(window)
+		synctest.Wait()
+		if turnCtx.Err() == nil {
+			t.Fatal("speech crossing the confirm window must cancel the turn")
+		}
+		if floor.Active() {
+			t.Fatal("barge must free the floor")
+		}
+	})
 }
 
 // TestBargeIn_PerSpeakerWindowNotDisarmedByOther is step 9 (ADR-0050): speaker A's
@@ -191,32 +195,33 @@ func TestBargeIn_ConfirmWindowCrossingCancels(t *testing.T) {
 // the BargeDetected names A. Under one shared VAD (the pre-lane MVP) B's pause would
 // have disarmed A's window and swallowed the interruption.
 func TestBargeIn_PerSpeakerWindowNotDisarmedByOther(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
-	parent := voiceevent.WithTurnID(context.Background(), "T1")
-	turnCtx, release, _ := floor.Take(parent, "")
-	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
+		parent := voiceevent.WithTurnID(context.Background(), "T1")
+		turnCtx, release, _ := floor.Take(parent, "")
+		defer release()
 
-	t.Cleanup(orchestrator.NewBargeIn(floor, 40*time.Millisecond).Bind(t.Context(), h.Bus))
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the Agent is audibly speaking
+		const window = 40 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the Agent is audibly speaking
 
-	// A starts interrupting; B backchannels and stops — B's speech_end must leave A's
-	// window armed.
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "B"})
-	h.Bus.Publish(voiceevent.VADSpeechEnd{SpeakerID: "B"}) // only B stopped
+		// A starts interrupting; B backchannels and stops — B's speech_end must leave A's
+		// window armed.
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "B"})
+		h.Bus.Publish(voiceevent.VADSpeechEnd{SpeakerID: "B"}) // only B stopped
 
-	// fire() cancels turnCtx BEFORE it publishes BargeDetected, so syncing on
-	// turnCtx.Done() then snapshotting the log races the publish (the sibling flake
-	// this fix targets). WaitEvent polls until the BargeDetected is observed; once
-	// it is, the earlier cancel is guaranteed visible.
-	voicetest.WaitEvent(t, h, 2*time.Second,
-		func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "A" },
-		"barge.detected attributed to speaker A (A's sustained interruption; B's speech_end must not disarm A's window)",
-	)
-	if turnCtx.Err() == nil {
-		t.Fatal("the barge must have cancelled the turn before publishing BargeDetected")
-	}
+		time.Sleep(window)
+		synctest.Wait()
+		voicetest.AssertEvent(t, h,
+			func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "A" },
+			"barge.detected attributed to speaker A (A's sustained interruption; B's speech_end must not disarm A's window)",
+		)
+		if turnCtx.Err() == nil {
+			t.Fatal("the barge must have cancelled the turn before publishing BargeDetected")
+		}
+	})
 }
 
 // TestBargeIn_SameSpeakerSoftOverlapDisarms pins the complement: a speaker's OWN
@@ -249,31 +254,34 @@ func TestBargeIn_SameSpeakerSoftOverlapDisarms(t *testing.T) {
 // The test waits out the window to prove the timer really was disarmed, not
 // merely not-yet-fired, then delivers the late speech_end as production would.
 func TestBargeIn_VoicingStoppedDisarms(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
-	parent := voiceevent.WithTurnID(context.Background(), "T1")
-	turnCtx, release, _ := floor.Take(parent, "")
-	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
+		parent := voiceevent.WithTurnID(context.Background(), "T1")
+		turnCtx, release, _ := floor.Take(parent, "")
+		defer release()
 
-	const window = 60 * time.Millisecond
-	t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
-	h.Bus.Publish(voiceevent.VADVoicingStopped{SpeakerID: "A"}) // the burst really ended
+		const window = 60 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
+		h.Bus.Publish(voiceevent.VADVoicingStopped{SpeakerID: "A"}) // the burst really ended
 
-	time.Sleep(3 * window) // the armed timer would have fired by now
-	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
-	if turnCtx.Err() != nil {
-		t.Fatal("a voicing_stopped inside the window must disarm it: the burst was a soft-overlap backchannel")
-	}
+		time.Sleep(3 * window) // the armed timer would have fired by now
+		synctest.Wait()
+		voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+		if turnCtx.Err() != nil {
+			t.Fatal("a voicing_stopped inside the window must disarm it: the burst was a soft-overlap backchannel")
+		}
 
-	// The segment-final speech_end lands only after the hangover — far too late
-	// to have been the disarm — and must stay a harmless no-op.
-	h.Bus.Publish(voiceevent.VADSpeechEnd{SpeakerID: "A"})
-	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
-	if turnCtx.Err() != nil {
-		t.Fatal("the hangover-delayed speech_end must not cancel anything")
-	}
+		// The segment-final speech_end lands only after the hangover — far too late
+		// to have been the disarm — and must stay a harmless no-op.
+		h.Bus.Publish(voiceevent.VADSpeechEnd{SpeakerID: "A"})
+		voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+		if turnCtx.Err() != nil {
+			t.Fatal("the hangover-delayed speech_end must not cancel anything")
+		}
+	})
 }
 
 // TestBargeIn_VoicingResumedReArms pins the onset half of #431: a speaker who
@@ -282,49 +290,59 @@ func TestBargeIn_VoicingStoppedDisarms(t *testing.T) {
 // only onset signal — so it must re-arm the window, and the now-continuous
 // speech must still barge the Agent.
 func TestBargeIn_VoicingResumedReArms(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
-	parent := voiceevent.WithTurnID(context.Background(), "T1")
-	turnCtx, release, _ := floor.Take(parent, "")
-	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
+		parent := voiceevent.WithTurnID(context.Background(), "T1")
+		turnCtx, release, _ := floor.Take(parent, "")
+		defer release()
 
-	t.Cleanup(orchestrator.NewBargeIn(floor, 30*time.Millisecond).Bind(t.Context(), h.Bus))
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
-	h.Bus.Publish(voiceevent.VADVoicingStopped{SpeakerID: "A"}) // brief pause: disarm
-	h.Bus.Publish(voiceevent.VADVoicingResumed{SpeakerID: "A"}) // keeps talking: re-arm
+		const window = 30 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
+		h.Bus.Publish(voiceevent.VADVoicingStopped{SpeakerID: "A"}) // brief pause: disarm
+		h.Bus.Publish(voiceevent.VADVoicingResumed{SpeakerID: "A"}) // keeps talking: re-arm
 
-	voicetest.WaitEvent(t, h, 2*time.Second,
-		func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "A" },
-		"barge.detected for A's resumed, sustained speech (voicing_resumed must re-arm the window)",
-	)
-	if turnCtx.Err() == nil {
-		t.Fatal("resumed sustained speech must cancel the turn")
-	}
+		time.Sleep(window)
+		synctest.Wait()
+		voicetest.AssertEvent(t, h,
+			func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "A" },
+			"barge.detected for A's resumed, sustained speech (voicing_resumed must re-arm the window)",
+		)
+		if turnCtx.Err() == nil {
+			t.Fatal("resumed sustained speech must cancel the turn")
+		}
+	})
 }
 
 // TestBargeIn_VoicingStoppedOtherSpeakerKeepsWindow extends the ADR-0050
 // per-speaker keying to the provisional transitions: B's voicing_stopped must
 // not disarm A's window — A's sustained interruption still fires.
 func TestBargeIn_VoicingStoppedOtherSpeakerKeepsWindow(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
-	parent := voiceevent.WithTurnID(context.Background(), "T1")
-	turnCtx, release, _ := floor.Take(parent, "")
-	defer release()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
+		parent := voiceevent.WithTurnID(context.Background(), "T1")
+		turnCtx, release, _ := floor.Take(parent, "")
+		defer release()
 
-	t.Cleanup(orchestrator.NewBargeIn(floor, 40*time.Millisecond).Bind(t.Context(), h.Bus))
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
-	h.Bus.Publish(voiceevent.VADVoicingStopped{SpeakerID: "B"}) // only B paused
+		const window = 40 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
+		h.Bus.Publish(voiceevent.VADVoicingStopped{SpeakerID: "B"}) // only B paused
 
-	voicetest.WaitEvent(t, h, 2*time.Second,
-		func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "A" },
-		"barge.detected attributed to A (B's voicing_stopped must not disarm A's window)",
-	)
-	if turnCtx.Err() == nil {
-		t.Fatal("A's sustained interruption must cancel the turn")
-	}
+		time.Sleep(window)
+		synctest.Wait()
+		voicetest.AssertEvent(t, h,
+			func(e voiceevent.BargeDetected) bool { return e.SpeakerID == "A" },
+			"barge.detected attributed to A (B's voicing_stopped must not disarm A's window)",
+		)
+		if turnCtx.Err() == nil {
+			t.Fatal("A's sustained interruption must cancel the turn")
+		}
+	})
 }
 
 // TestBargeIn_ExpiryAfterHolderChange_DoesNotCancelNewTurn is the #432
@@ -335,33 +353,36 @@ func TestBargeIn_VoicingStoppedOtherSpeakerKeepsWindow(t *testing.T) {
 // aimed at T1, and killing a turn that has produced no audio is exactly the
 // `no_audio` self-cancel class ADR-0027's Gate 1 exists to prevent.
 func TestBargeIn_ExpiryAfterHolderChange_DoesNotCancelNewTurn(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
 
-	const window = 60 * time.Millisecond
-	t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		const window = 60 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
 
-	// T1 speaks; a participant starts talking over it: the window arms on T1.
-	parent1 := voiceevent.WithTurnID(context.Background(), "T1")
-	_, release1, _ := floor.Take(parent1, "")
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
+		// T1 speaks; a participant starts talking over it: the window arms on T1.
+		parent1 := voiceevent.WithTurnID(context.Background(), "T1")
+		_, release1, _ := floor.Take(parent1, "")
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
 
-	// T1 finishes naturally inside the window; T2 takes the floor, pre-audio.
-	release1()
-	parent2 := voiceevent.WithTurnID(context.Background(), "T2")
-	turnCtx2, release2, _ := floor.Take(parent2, "")
-	defer release2()
+		// T1 finishes naturally inside the window; T2 takes the floor, pre-audio.
+		release1()
+		parent2 := voiceevent.WithTurnID(context.Background(), "T2")
+		turnCtx2, release2, _ := floor.Take(parent2, "")
+		defer release2()
 
-	time.Sleep(3 * window) // let the armed timer expire
-	if turnCtx2.Err() != nil {
-		t.Fatal("the expiring window armed on T1 must not cancel the new, not-yet-audible turn T2")
-	}
-	if !floor.Active() {
-		t.Fatal("T2 must still hold the floor")
-	}
-	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
-	voicetest.AssertNoEvent[voiceevent.TurnEnded](t, h)
+		time.Sleep(3 * window) // let the armed timer expire
+		synctest.Wait()
+		if turnCtx2.Err() != nil {
+			t.Fatal("the expiring window armed on T1 must not cancel the new, not-yet-audible turn T2")
+		}
+		if !floor.Active() {
+			t.Fatal("T2 must still hold the floor")
+		}
+		voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+		voicetest.AssertNoEvent[voiceevent.TurnEnded](t, h)
+	})
 }
 
 // TestBargeIn_ExpiryAfterHolderChange_SparesNewSpeakingTurn pins the STRICT
@@ -371,29 +392,32 @@ func TestBargeIn_ExpiryAfterHolderChange_DoesNotCancelNewTurn(t *testing.T) {
 // their speech cannot have been an interruption of it. T2's own barge window
 // arms on the human's next voicing onset, not this stale one.
 func TestBargeIn_ExpiryAfterHolderChange_SparesNewSpeakingTurn(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
 
-	const window = 60 * time.Millisecond
-	t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		const window = 60 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
 
-	parent1 := voiceevent.WithTurnID(context.Background(), "T1")
-	_, release1, _ := floor.Take(parent1, "")
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
+		parent1 := voiceevent.WithTurnID(context.Background(), "T1")
+		_, release1, _ := floor.Take(parent1, "")
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
 
-	// T1 ends; T2 takes the floor AND becomes audible inside the window.
-	release1()
-	parent2 := voiceevent.WithTurnID(context.Background(), "T2")
-	turnCtx2, release2, _ := floor.Take(parent2, "")
-	defer release2()
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T2"})
+		// T1 ends; T2 takes the floor AND becomes audible inside the window.
+		release1()
+		parent2 := voiceevent.WithTurnID(context.Background(), "T2")
+		turnCtx2, release2, _ := floor.Take(parent2, "")
+		defer release2()
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T2"})
 
-	time.Sleep(3 * window)
-	if turnCtx2.Err() != nil {
-		t.Fatal("a window armed on T1 must not cancel T2, even though T2 is speaking at expiry")
-	}
-	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+		time.Sleep(3 * window)
+		synctest.Wait()
+		if turnCtx2.Err() != nil {
+			t.Fatal("a window armed on T1 must not cancel T2, even though T2 is speaking at expiry")
+		}
+		voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+	})
 }
 
 // TestBargeIn_SoftOverlapBurst_StillTranscribed closes #431's remaining half:
@@ -405,61 +429,67 @@ func TestBargeIn_ExpiryAfterHolderChange_SparesNewSpeakingTurn(t *testing.T) {
 // survives the window expiry, and the utterance still reaches the recognizer
 // and publishes its STTFinal.
 func TestBargeIn_SoftOverlapBurst_StillTranscribed(t *testing.T) {
-	h := voicetest.New(t)
-	rec := &recordingRecognizer{}
-	vadStage := orchestrator.NewVAD(h.Bus, &scriptedVAD{events: []vad.VADEventType{
-		vad.VADSpeechStart,    // burst onset: window arms
-		vad.VADVoicingStopped, // burst really ended: window disarms
-		vad.VADSpeechContinue, // hangover still counting
-		vad.VADSpeechEnd,      // segment closes: transcription dispatches
-	}})
-	sttStage := orchestrator.NewSTT(h.Bus, rec)
-	seg := orchestrator.NewSegmenter(vadStage, sttStage)
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		rec := &recordingRecognizer{}
+		vadStage := orchestrator.NewVAD(h.Bus, &scriptedVAD{events: []vad.VADEventType{
+			vad.VADSpeechStart,    // burst onset: window arms
+			vad.VADVoicingStopped, // burst really ended: window disarms
+			vad.VADSpeechContinue, // hangover still counting
+			vad.VADSpeechEnd,      // segment closes: transcription dispatches
+		}})
+		sttStage := orchestrator.NewSTT(h.Bus, rec)
+		seg := orchestrator.NewSegmenter(vadStage, sttStage)
 
-	floor := orchestrator.NewFloor()
-	parent := voiceevent.WithTurnID(context.Background(), "T1")
-	turnCtx, release, _ := floor.Take(parent, "")
-	defer release()
+		floor := orchestrator.NewFloor()
+		parent := voiceevent.WithTurnID(context.Background(), "T1")
+		turnCtx, release, _ := floor.Take(parent, "")
+		defer release()
 
-	const window = 50 * time.Millisecond
-	t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
-	t.Cleanup(seg.Bind(t.Context(), h.Bus))
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the Agent is audibly speaking
+		const window = 50 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		t.Cleanup(seg.Bind(t.Context(), h.Bus))
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"}) // the Agent is audibly speaking
 
-	feed(t, seg, 2)        // start + voicing_stopped: armed, then disarmed
-	time.Sleep(3 * window) // the window would have fired had the stop not disarmed it
-	feed(t, seg, 2)        // hangover frame + speech_end: the burst commits to STT
+		feed(t, seg, 2)        // start + voicing_stopped: armed, then disarmed
+		time.Sleep(3 * window) // the window would have fired had the stop not disarmed it
+		synctest.Wait()
+		feed(t, seg, 2) // hangover frame + speech_end: the burst commits to STT
 
-	if err := seg.Flush(); err != nil {
-		t.Fatalf("seg.Flush: %v", err)
-	}
-	if got := len(rec.batches()); got != 1 {
-		t.Fatalf("recognizer saw %d segments, want 1: the soft-overlap burst must still be transcribed", got)
-	}
-	voicetest.AssertEventCount[voiceevent.STTFinal](t, h, 1)
-	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
-	if turnCtx.Err() != nil {
-		t.Fatal("the soft-overlap burst must not cancel the Agent's turn")
-	}
+		if err := seg.Flush(); err != nil {
+			t.Fatalf("seg.Flush: %v", err)
+		}
+		if got := len(rec.batches()); got != 1 {
+			t.Fatalf("recognizer saw %d segments, want 1: the soft-overlap burst must still be transcribed", got)
+		}
+		voicetest.AssertEventCount[voiceevent.STTFinal](t, h, 1)
+		voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+		if turnCtx.Err() != nil {
+			t.Fatal("the soft-overlap burst must not cancel the Agent's turn")
+		}
+	})
 }
 
 // TestBargeIn_ExpiryOnFreeFloor_NoSpuriousEvent: the window arms on a speaking
 // turn which then ends naturally, leaving the floor free at expiry. Nothing is
 // cancelled and no BargeDetected/TurnEnded is announced (#432 AC3).
 func TestBargeIn_ExpiryOnFreeFloor_NoSpuriousEvent(t *testing.T) {
-	h := voicetest.New(t)
-	floor := orchestrator.NewFloor()
+	synctest.Test(t, func(t *testing.T) {
+		h := voicetest.New(t)
+		floor := orchestrator.NewFloor()
 
-	const window = 60 * time.Millisecond
-	t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
+		const window = 60 * time.Millisecond
+		t.Cleanup(orchestrator.NewBargeIn(floor, window).Bind(t.Context(), h.Bus))
 
-	parent := voiceevent.WithTurnID(context.Background(), "T1")
-	_, release, _ := floor.Take(parent, "")
-	h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
-	h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
-	release() // T1 finishes on its own; floor is free
+		parent := voiceevent.WithTurnID(context.Background(), "T1")
+		_, release, _ := floor.Take(parent, "")
+		h.Bus.Publish(voiceevent.FirstOpus{TurnID: "T1"})
+		h.Bus.Publish(voiceevent.VADSpeechStart{SpeakerID: "A"})
+		release() // T1 finishes on its own; floor is free
 
-	time.Sleep(3 * window)
-	voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
-	voicetest.AssertNoEvent[voiceevent.TurnEnded](t, h)
+		time.Sleep(3 * window)
+		synctest.Wait()
+		voicetest.AssertNoEvent[voiceevent.BargeDetected](t, h)
+		voicetest.AssertNoEvent[voiceevent.TurnEnded](t, h)
+	})
 }

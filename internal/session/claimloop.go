@@ -81,8 +81,8 @@ const dbOpCap = 3 * time.Second
 // dbOpTimeout is min(cadence, dbOpCap): one DB call may never eat more than its
 // own tick, and never more than the 3s cap regardless of cadence.
 func dbOpTimeout(cadence time.Duration) time.Duration {
-	if cadence > 0 && cadence < dbOpCap {
-		return cadence
+	if cadence > 0 {
+		return min(cadence, dbOpCap)
 	}
 	return dbOpCap
 }
@@ -370,8 +370,7 @@ func (l *ClaimLoop) startClaimed(ctx context.Context, intent storage.VoiceSessio
 		return
 	}
 
-	l.wg.Add(1)
-	go l.runSession(ctx, live)
+	l.wg.Go(func() { l.runSession(ctx, live) })
 }
 
 // unknownIntentKindCode is the fail code of a claimed row whose kind the
@@ -408,7 +407,6 @@ func (l *ClaimLoop) release(intent storage.VoiceSessionIntent, cause error) {
 // claim (reaped: kill the local session, the row is already terminal), the loop
 // self-exiting, or ctx cancellation (graceful shutdown).
 func (l *ClaimLoop) runSession(ctx context.Context, intent storage.VoiceSessionIntent) {
-	defer l.wg.Done()
 	tenant := intent.TenantID
 	defer func() {
 		if val := recover(); val != nil {

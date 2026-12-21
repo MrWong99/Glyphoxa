@@ -13,6 +13,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/foundry/htmlmd"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 )
@@ -190,7 +191,7 @@ func (h *Handler) handlePushProposal(
 	}
 
 	// Bound proposal prose to tool.MaxProposalTextRunes.
-	proposalText := truncateRunes(body, tool.MaxProposalTextRunes)
+	proposalText := textnorm.TruncateRunes(body, tool.MaxProposalTextRunes)
 	var pw tool.ProposedWrite
 	var targetNodeID string
 
@@ -404,7 +405,7 @@ func (h *Handler) writeSecretAspects(r *http.Request, tok storage.MachineToken, 
 		}
 		rows = append(rows, storage.NewKGNodeAspect{
 			Key:       "GM note",
-			Value:     truncateRunes(s, kgvocab.MaxAspectValueRunes),
+			Value:     textnorm.TruncateRunes(s, kgvocab.MaxAspectValueRunes),
 			GMPrivate: true,
 		})
 	}
@@ -417,15 +418,7 @@ func secretTextBytes(secrets []string) int64 {
 		if i >= kgvocab.MaxAspectsPerNode {
 			break
 		}
-		total += int64(len(truncateRunes(s, kgvocab.MaxAspectValueRunes)))
+		total += int64(len(textnorm.TruncateRunes(s, kgvocab.MaxAspectValueRunes)))
 	}
 	return total
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
-		return s
-	}
-	runes := []rune(s)
-	return string(runes[:maxRunes])
 }

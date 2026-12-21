@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -102,12 +103,7 @@ func (f *fakeSessionManager) SetStandIn(_ context.Context, tenantID uuid.UUID, c
 	} else {
 		delete(f.standIns, characterID)
 	}
-	ids := make([]string, 0, len(f.standIns))
-	for id := range f.standIns {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids, nil
+	return slices.Sorted(maps.Keys(f.standIns)), nil
 }
 
 // matchesTenant reports whether the fake's session answers for tenantID (#488 item
@@ -197,12 +193,7 @@ func (f *fakeSessionManager) SetAgentMute(_ context.Context, tenantID uuid.UUID,
 }
 
 func (f *fakeSessionManager) inRoster(agentID string) bool {
-	for _, id := range f.campaignAgentIDs {
-		if id == agentID {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(f.campaignAgentIDs, agentID)
 }
 
 func (f *fakeSessionManager) SetAllMute(_ context.Context, tenantID uuid.UUID, muted bool) ([]string, error) {
@@ -244,15 +235,7 @@ func (f *fakeSessionManager) Spend(tenantID uuid.UUID) spend.Status {
 }
 
 func (f *fakeSessionManager) mutedIDsLocked() []string {
-	if len(f.muted) == 0 {
-		return nil
-	}
-	ids := make([]string, 0, len(f.muted))
-	for id := range f.muted {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
+	return slices.Sorted(maps.Keys(f.muted))
 }
 
 // fakeSessionStore serves the durable per-operator selection, the implicit active

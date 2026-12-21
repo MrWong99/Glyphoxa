@@ -1,8 +1,10 @@
 package tool
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 )
 
 // Registry maps a Tool name to its [Tool]. It is deliberately dumb (ADR-0028):
@@ -61,10 +63,7 @@ func (r *Registry) Get(name string) (Tool, bool) {
 // current grant state (#117). The stable sort keeps the rendered list order
 // deterministic across process restarts.
 func (r *Registry) Tools() []Tool {
-	out := make([]Tool, 0, len(r.tools))
-	for _, t := range r.tools {
-		out = append(out, t)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	out := slices.Collect(maps.Values(r.tools))
+	slices.SortFunc(out, func(a, b Tool) int { return cmp.Compare(a.Name(), b.Name()) })
 	return out
 }

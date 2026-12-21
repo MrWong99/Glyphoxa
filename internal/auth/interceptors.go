@@ -300,28 +300,6 @@ func NewCSRFInterceptor() connect.UnaryInterceptorFunc {
 	}
 }
 
-// NewTenantInterceptor enforces only the [TenantOptional] tenant resolution:
-// an authenticated operator's bound tenant is resolved server-side (ADR-0039)
-// and injected ([TenantID]); an unauthenticated context or an operator with no
-// bound tenant (logged) proceeds without one, and a lookup failure is
-// CodeUnavailable.
-func NewTenantInterceptor(tr TenantResolver) connect.UnaryInterceptorFunc {
-	p := NewPolicy(nil, tr)
-	return func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			u, hasUser := CurrentUser(ctx)
-			id, hasTenant, deny := p.evaluateTenant(ctx, u, hasUser, TenantOptional)
-			if deny != DenyNone {
-				return nil, denialError(Verdict{Deny: deny})
-			}
-			if hasTenant {
-				ctx = WithTenant(ctx, id)
-			}
-			return next(ctx, req)
-		}
-	}
-}
-
 // Stack is the Connect interceptor stack the web tier mounts on every
 // management handler. Build it with [Policy.Stack] and apply it with
 // [Stack.HandlerOptions]. Every service reuses the same Stack so the gate is

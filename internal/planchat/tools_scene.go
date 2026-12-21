@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 )
 
 // The Scene tools of the chat belt (ADR-0072). A Scene is a Campaign's
@@ -132,7 +133,7 @@ func (t listScenesTool) Execute(ctx context.Context, _ json.RawMessage, _ any) (
 		}
 		line := fmt.Sprintf("- %s (present: %s)", s.Name, present)
 		if note := strings.TrimSpace(s.Note); note != "" {
-			line += " Note: " + capRunes(note, nodeBodyExcerptMax)
+			line += " Note: " + textnorm.TruncateRunesEllipsis(note, nodeBodyExcerptMax)
 		}
 		line += "\n"
 		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(line) > toolResultBudget/2 {
@@ -144,7 +145,7 @@ func (t listScenesTool) Execute(ctx context.Context, _ json.RawMessage, _ any) (
 	if len(cast) == 0 {
 		b.WriteString("The campaign has no NPCs yet.")
 	} else {
-		b.WriteString("NPC cast: " + capRunes(castNames(cast), toolResultBudget/2))
+		b.WriteString("NPC cast: " + textnorm.TruncateRunesEllipsis(castNames(cast), toolResultBudget/2))
 	}
 	return b.String(), nil
 }
@@ -243,7 +244,7 @@ func (t prepareSceneTool) Execute(ctx context.Context, args json.RawMessage, _ a
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s the scene %q.", verb, sc.Name)
 	if sc.Note != "" {
-		fmt.Fprintf(&b, " Note: %s", capRunes(sc.Note, nodeBodyExcerptMax))
+		fmt.Fprintf(&b, " Note: %s", textnorm.TruncateRunesEllipsis(sc.Note, nodeBodyExcerptMax))
 	}
 	if len(present) == 0 {
 		b.WriteString(" No NPC is in it.")
@@ -252,7 +253,7 @@ func (t prepareSceneTool) Execute(ctx context.Context, args json.RawMessage, _ a
 	}
 	if len(unknown) > 0 {
 		fmt.Fprintf(&b, " Not an NPC of this campaign, left out: %s. NPC cast: %s.",
-			strings.Join(unknown, ", "), capRunes(castNames(cast), toolResultBudget/2))
+			strings.Join(unknown, ", "), textnorm.TruncateRunesEllipsis(castNames(cast), toolResultBudget/2))
 	}
 	if len(ambiguous) > 0 {
 		fmt.Fprintf(&b, " More than one NPC has this name, left out: %s.", strings.Join(ambiguous, ", "))

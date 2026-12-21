@@ -68,7 +68,7 @@ func quotaStub(t *testing.T, st *quotaStore, sink *recordingSink, procs ...strin
 	t.Cleanup(srv.Close)
 	return func(proc string, msg *managementv1.CreateNodeRequest) error {
 		c := connect.NewClient[managementv1.CreateNodeRequest, managementv1.CreateNodeResponse](srv.Client(), srv.URL+proc)
-		_, err := c.CallUnary(context.Background(), signedIn(msg))
+		_, err := c.CallUnary(t.Context(), signedIn(msg))
 		return err
 	}, calls
 }
@@ -192,11 +192,11 @@ func TestInterceptor_PlanningCallStartChecksWithoutLock(t *testing.T) {
 	}
 
 	started := make(chan error, 1)
-	go func() { started <- call(context.Background(), start) }()
+	go func() { started <- call(t.Context(), start) }()
 	<-entered
 
 	// Another gated write of the same Tenant goes through while the start waits.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := call(ctx, create); err != nil {
 		t.Fatalf("a write of the Tenant during a call start = %v, want it not to wait for the start", err)
@@ -210,7 +210,7 @@ func TestInterceptor_PlanningCallStartChecksWithoutLock(t *testing.T) {
 	st.mu.Lock()
 	st.bag, st.usage = `{"max_text_bytes": 10}`, limits.Usage{TextBytes: 10}
 	st.mu.Unlock()
-	err := call(context.Background(), start)
+	err := call(t.Context(), start)
 	var ce *connect.Error
 	if !errors.As(err, &ce) || ce.Code() != connect.CodeResourceExhausted || ce.Meta().Get("Glyphoxa-Limit") != "max_text_bytes" {
 		t.Fatalf("StartPlanningCall at the text cap = %v, want the max_text_bytes refusal", err)
@@ -230,7 +230,7 @@ func TestInterceptor_StreamChecksWithoutLock(t *testing.T) {
 	t.Cleanup(srv.Close)
 	client := managementv1connect.NewChatServiceClient(http.DefaultClient, srv.URL, connect.WithProtoJSON())
 	open := func() error {
-		stream, err := client.PlanningExchange(context.Background(), exchangeReq(true, true))
+		stream, err := client.PlanningExchange(t.Context(), exchangeReq(true, true))
 		if err == nil {
 			err = drainStream(stream)
 		}

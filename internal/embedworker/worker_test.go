@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -430,48 +431,52 @@ func TestGaugeDecreasesToZero(t *testing.T) {
 // batches deep is drained in one go. With an hour-long Interval the worker would
 // otherwise embed exactly one batch and sleep.
 func TestRunDrainsBacklogWithoutSleepingBetweenFullBatches(t *testing.T) {
-	var pending []storage.TranscriptChunk
-	for i := 0; i < 10; i++ {
-		pending = append(pending, chunk("c"))
-	}
-	var pendingNodes []storage.KGNode
-	for i := 0; i < 7; i++ {
-		pendingNodes = append(pendingNodes, node("n", "b"))
-	}
-	store := &fakeStore{pending: pending, pendingNodes: pendingNodes}
-	provider := &timingProvider{}
-	const pause = 30 * time.Millisecond
-	w := New(store, provider, "m", nil, discardLog(), Config{BatchSize: 3, Interval: time.Hour, DrainPause: pause})
+	synctest.Test(t, func(t *testing.T) {
+		var pending []storage.TranscriptChunk
+		for i := 0; i < 10; i++ {
+			pending = append(pending, chunk("c"))
+		}
+		var pendingNodes []storage.KGNode
+		for i := 0; i < 7; i++ {
+			pendingNodes = append(pendingNodes, node("n", "b"))
+		}
+		store := &fakeStore{pending: pending, pendingNodes: pendingNodes}
+		provider := &timingProvider{}
+		const pause = 30 * time.Millisecond
+		w := New(store, provider, "m", nil, discardLog(), Config{BatchSize: 3, Interval: time.Hour, DrainPause: pause})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() { w.Run(ctx); close(done) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { w.Run(ctx); close(done) }()
+		defer func() {
+			cancel()
+			<-done
+		}()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for store.pendingCount() > 0 || store.pendingNodeCount() > 0 {
-		if time.Now().After(deadline) {
+		// Advance past the drain passes while staying far short of the hour-long Interval.
+		time.Sleep(10 * pause)
+		synctest.Wait()
+		if store.pendingCount() > 0 || store.pendingNodeCount() > 0 {
 			t.Fatalf("backlog not drained within one Run cycle: %d chunks, %d nodes left (one batch per Interval)",
 				store.pendingCount(), store.pendingNodeCount())
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	cancel()
-	<-done
+		cancel()
+		<-done
 
-	// The drain is paced: between two passes the provider is left idle for
-	// DrainPause, the window a live recall query needs on the shared Ollama.
-	// Each pass makes its chunk call and then its node call back to back, so the
-	// gap that crosses a pass boundary is the one before every chunk call.
-	gaps := provider.gapsBeforeChunkCalls()
-	if len(gaps) < 2 {
-		t.Fatalf("observed %d pass boundaries, want at least 2", len(gaps))
-	}
-	for i, g := range gaps {
-		if g < pause {
-			t.Errorf("pass boundary %d: provider idle for %s, want at least the %s drain pause", i, g, pause)
+		// The drain is paced: between two passes the provider is left idle for
+		// DrainPause, the window a live recall query needs on the shared Ollama.
+		// Each pass makes its chunk call and then its node call back to back, so the
+		// gap that crosses a pass boundary is the one before every chunk call.
+		gaps := provider.gapsBeforeChunkCalls()
+		if len(gaps) < 2 {
+			t.Fatalf("observed %d pass boundaries, want at least 2", len(gaps))
 		}
-	}
+		for i, g := range gaps {
+			if g < pause {
+				t.Errorf("pass boundary %d: provider idle for %s, want at least the %s drain pause", i, g, pause)
+			}
+		}
+	})
 }
 
 // timingProvider is a deterministic embedder that records when each call
@@ -548,45 +553,51 @@ func (p *blockingProvider) Embed(ctx context.Context, _ []string) ([][]float32, 
 // Test 4a: cancelling the context while the worker sleeps between passes returns
 // Run promptly.
 func TestRunReturnsOnCancelMidSleep(t *testing.T) {
-	store := &fakeStore{} // empty backlog: pass does nothing, Run sleeps
-	w := New(store, embeddingstest.Deterministic{}, "m", nil, discardLog(), Config{Interval: time.Hour})
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{} // empty backlog: pass does nothing, Run sleeps
+		w := New(store, embeddingstest.Deterministic{}, "m", nil, discardLog(), Config{Interval: time.Hour})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { w.Run(ctx); close(done) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { w.Run(ctx); close(done) }()
 
-	time.Sleep(20 * time.Millisecond) // let Run reach the inter-pass sleep
-	cancel()
+		synctest.Wait() // let Run reach the inter-pass sleep
+		cancel()
 
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run did not return promptly after cancel during sleep")
-	}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Run did not return promptly after cancel during sleep")
+		}
+	})
 }
 
 // Test 4b: cancelling the context while a provider call is in flight aborts the
 // call (ctx is carried into Embed) and Run returns promptly.
 func TestRunReturnsOnCancelMidCall(t *testing.T) {
-	store := &fakeStore{pending: []storage.TranscriptChunk{chunk("alpha")}}
-	prov := &blockingProvider{entered: make(chan struct{})}
-	w := New(store, prov, "m", nil, discardLog(), Config{Interval: time.Hour})
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{pending: []storage.TranscriptChunk{chunk("alpha")}}
+		prov := &blockingProvider{entered: make(chan struct{})}
+		w := New(store, prov, "m", nil, discardLog(), Config{Interval: time.Hour})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { w.Run(ctx); close(done) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { w.Run(ctx); close(done) }()
 
-	<-prov.entered // block until the worker is inside Embed
-	cancel()
+		<-prov.entered // block until the worker is inside Embed
+		cancel()
 
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run did not return promptly after cancel during a provider call")
-	}
-	if store.embeddedCount() != 0 {
-		t.Errorf("embedded = %d, want 0 (call aborted, nothing written)", store.embeddedCount())
-	}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Run did not return promptly after cancel during a provider call")
+		}
+		if store.embeddedCount() != 0 {
+			t.Errorf("embedded = %d, want 0 (call aborted, nothing written)", store.embeddedCount())
+		}
+	})
 }
 
 // Test 5: a wrong-dimension vector from the provider leaves every chunk NULL,

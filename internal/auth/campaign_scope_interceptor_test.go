@@ -108,7 +108,7 @@ func TestPolicyInterceptor_CampaignIDReachesHandler(t *testing.T) {
 	t.Parallel()
 	c, seen := scopeStack(t)
 	want := uuid.New()
-	if _, err := c.campaign.CreateNode(context.Background(), signedIn(&managementv1.CreateNodeRequest{CampaignId: want.String()})); err != nil {
+	if _, err := c.campaign.CreateNode(t.Context(), signedIn(&managementv1.CreateNodeRequest{CampaignId: want.String()})); err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
 	if !seen.explicit || seen.requested != want {
@@ -122,7 +122,7 @@ func TestPolicyInterceptor_SessionServiceCampaignIDReachesHandler(t *testing.T) 
 	t.Parallel()
 	c, seen := scopeStack(t)
 	want := uuid.New()
-	if _, err := c.session.ListSessions(context.Background(), signedIn(&managementv1.ListSessionsRequest{CampaignId: want.String()})); err != nil {
+	if _, err := c.session.ListSessions(t.Context(), signedIn(&managementv1.ListSessionsRequest{CampaignId: want.String()})); err != nil {
 		t.Fatalf("ListSessions: %v", err)
 	}
 	if !seen.explicit || seen.requested != want {
@@ -133,7 +133,7 @@ func TestPolicyInterceptor_SessionServiceCampaignIDReachesHandler(t *testing.T) 
 func TestPolicyInterceptor_SessionServiceInvalidCampaignID(t *testing.T) {
 	t.Parallel()
 	c, seen := scopeStack(t)
-	_, err := c.session.ListSessions(context.Background(), signedIn(&managementv1.ListSessionsRequest{CampaignId: "not-a-uuid"}))
+	_, err := c.session.ListSessions(t.Context(), signedIn(&managementv1.ListSessionsRequest{CampaignId: "not-a-uuid"}))
 	if connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("code = %v, want InvalidArgument", connect.CodeOf(err))
 	}
@@ -146,7 +146,7 @@ func TestPolicyInterceptor_InvalidCampaignID(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{"not-a-uuid", uuid.Nil.String()} {
 		c, seen := scopeStack(t)
-		_, err := c.campaign.CreateNode(context.Background(), signedIn(&managementv1.CreateNodeRequest{CampaignId: raw}))
+		_, err := c.campaign.CreateNode(t.Context(), signedIn(&managementv1.CreateNodeRequest{CampaignId: raw}))
 		if connect.CodeOf(err) != connect.CodeInvalidArgument {
 			t.Fatalf("campaign_id %q: code = %v, want InvalidArgument", raw, connect.CodeOf(err))
 		}
@@ -159,7 +159,7 @@ func TestPolicyInterceptor_InvalidCampaignID(t *testing.T) {
 func TestPolicyInterceptor_EmptyCampaignIDIsAmbient(t *testing.T) {
 	t.Parallel()
 	c, seen := scopeStack(t)
-	if _, err := c.campaign.CreateNode(context.Background(), signedIn(&managementv1.CreateNodeRequest{})); err != nil {
+	if _, err := c.campaign.CreateNode(t.Context(), signedIn(&managementv1.CreateNodeRequest{})); err != nil {
 		t.Fatalf("CreateNode: %v", err)
 	}
 	if seen.explicit {
@@ -179,15 +179,15 @@ func TestPolicyInterceptor_SetActiveCampaignIsTargetNotScope(t *testing.T) {
 	const raw = "not-a-uuid"
 	calls := map[string]func(scopeClients) error{
 		"SetActiveCampaign": func(c scopeClients) error {
-			_, err := c.campaign.SetActiveCampaign(context.Background(), signedIn(&managementv1.SetActiveCampaignRequest{CampaignId: raw}))
+			_, err := c.campaign.SetActiveCampaign(t.Context(), signedIn(&managementv1.SetActiveCampaignRequest{CampaignId: raw}))
 			return err
 		},
 		"SwitchWorkspace": func(c scopeClients) error {
-			_, err := c.auth.SwitchWorkspace(context.Background(), signedIn(&managementv1.SwitchWorkspaceRequest{CampaignId: raw}))
+			_, err := c.auth.SwitchWorkspace(t.Context(), signedIn(&managementv1.SwitchWorkspaceRequest{CampaignId: raw}))
 			return err
 		},
 		"ListPlanningThreads": func(c scopeClients) error {
-			_, err := c.chat.ListPlanningThreads(context.Background(), signedIn(&managementv1.ListPlanningThreadsRequest{CampaignId: raw}))
+			_, err := c.chat.ListPlanningThreads(t.Context(), signedIn(&managementv1.ListPlanningThreadsRequest{CampaignId: raw}))
 			return err
 		},
 	}

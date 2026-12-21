@@ -1,8 +1,10 @@
-// Package textnorm holds the single text-normalisation used across Glyphoxa to
-// compare free text for equivalence: lower case, punctuation stripped, whitespace
-// collapsed to single spaces and trimmed. It is a stdlib-only leaf so any package
-// can depend on it without risking an import cycle (the ADR-0042 speculation cache
-// in internal/recall and the #411 write-time proposal dedup in pkg/tool share it).
+// Package textnorm holds shared stdlib-only text helpers used across Glyphoxa:
+// comparison-form normalisation ([Normalize]), rune-safe truncation
+// ([TruncateRunes], [TruncateRunesEllipsis], [FitRunes]), and the ADR-0045
+// ceil(runes/4) token estimator ([EstimateTokens]). It is a stdlib-only leaf so
+// any package can depend on it without risking an import cycle (the ADR-0042
+// speculation cache in internal/recall and the #411 write-time proposal dedup
+// in pkg/tool share it).
 package textnorm
 
 import (

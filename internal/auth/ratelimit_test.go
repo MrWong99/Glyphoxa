@@ -95,7 +95,7 @@ func TestEvaluate_ActorBucketDeniesWithRetryAfter(t *testing.T) {
 	cfg := roomy()
 	cfg.Actor[limits.ClassWrite] = limits.Rate{PerMinute: 6, Burst: 2}
 	w := newRLWorld(cfg)
-	ctx := context.Background()
+	ctx := t.Context()
 	for i := range 2 {
 		if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyNone {
 			t.Fatalf("write %d denied: %v", i+1, v.Deny)
@@ -128,7 +128,7 @@ func TestEvaluate_GuestsShareOneTenantBucket(t *testing.T) {
 	cfg := roomy()
 	cfg.Guests[limits.ClassWrite] = limits.Rate{PerMinute: 6, Burst: 2}
 	w := newRLWorld(cfg)
-	ctx := context.Background()
+	ctx := t.Context()
 	for i := range 2 {
 		if v := w.policy.Evaluate(ctx, write(tokGuestA), writeCheck); v.Deny != auth.DenyNone {
 			t.Fatalf("guest A write %d denied: %v", i+1, v.Deny)
@@ -147,7 +147,7 @@ func TestEvaluate_OperatorNeverDrawsGuestBucket(t *testing.T) {
 	cfg := roomy()
 	cfg.Guests[limits.ClassWrite] = limits.Rate{PerMinute: 6, Burst: 2}
 	w := newRLWorld(cfg)
-	ctx := context.Background()
+	ctx := t.Context()
 	for i := range 10 {
 		if v := w.policy.Evaluate(ctx, write(tokOp), writeCheck); v.Deny != auth.DenyNone {
 			t.Fatalf("operator write %d denied: %v", i+1, v.Deny)
@@ -165,7 +165,7 @@ func TestEvaluate_DailyBucketOnlyOnMutations(t *testing.T) {
 	cfg := roomy()
 	cfg.ActorDaily = limits.Rate{PerMinute: 0, Burst: 2}
 	w := newRLWorld(cfg)
-	ctx := context.Background()
+	ctx := t.Context()
 	for i := range 10 {
 		if v := w.policy.Evaluate(ctx, auth.Input{SessionToken: tokOp}, readCheck); v.Deny != auth.DenyNone {
 			t.Fatalf("read %d denied: %v", i+1, v.Deny)
@@ -203,7 +203,7 @@ func TestEvaluate_RateCheckBeforeGuestDenial(t *testing.T) {
 	cfg := roomy()
 	cfg.Actor[limits.ClassWrite] = limits.Rate{PerMinute: 6, Burst: 1}
 	w := newRLWorld(cfg)
-	ctx := context.Background()
+	ctx := t.Context()
 	gmOnly := auth.Check{CSRF: true, Tenant: auth.TenantOptional}
 	if v := w.policy.Evaluate(ctx, write(tokGuestA), gmOnly); v.Deny != auth.DenyGuest {
 		t.Fatalf("first GM-only probe: %v, want DenyGuest", v.Deny)
@@ -222,7 +222,7 @@ func TestEvaluate_NoLimiterNeverLimits(t *testing.T) {
 	authn := fakeAuthN{users: map[string]storage.User{tokOp: operator()}}
 	p := auth.NewPolicy(authn, nil)
 	for i := range 500 {
-		if v := p.Evaluate(context.Background(), write(tokOp), auth.Check{CSRF: true, Tenant: auth.TenantNone}); v.Deny != auth.DenyNone {
+		if v := p.Evaluate(t.Context(), write(tokOp), auth.Check{CSRF: true, Tenant: auth.TenantNone}); v.Deny != auth.DenyNone {
 			t.Fatalf("call %d denied without a limiter: %v", i+1, v.Deny)
 		}
 	}
@@ -230,7 +230,7 @@ func TestEvaluate_NoLimiterNeverLimits(t *testing.T) {
 
 func TestEvaluate_ActorAndGuestBucketsAreIsolated(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// (1) Actor write and daily buckets are isolated per user.
 	t.Run("actor write isolated per user", func(t *testing.T) {

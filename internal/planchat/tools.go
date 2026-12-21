@@ -12,6 +12,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/search"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/internal/transcript"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 )
@@ -48,15 +49,6 @@ func limitArg(v, fallback, max int) int {
 		return max
 	}
 	return v
-}
-
-// capRunes truncates s to at most n runes, appending an ellipsis when trimmed.
-func capRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:n]) + "…"
 }
 
 // stamp renders a result timestamp compactly (UTC date); the chat surface
@@ -136,7 +128,7 @@ func (t searchTranscriptsTool) Execute(ctx context.Context, args json.RawMessage
 	if query == "" {
 		return "", fmt.Errorf("search_transcripts: query must not be empty")
 	}
-	query = capRunes(query, transcriptQueryMax)
+	query = textnorm.TruncateRunesEllipsis(query, transcriptQueryMax)
 
 	res, err := t.eng.SearchTranscripts(ctx, t.campaignID, search.AccessOperator, query, limitArg(a.Limit, defaultSearchLimit, maxSearchLimit))
 	if err != nil {
@@ -202,7 +194,7 @@ func (t findNodeTool) Execute(ctx context.Context, args json.RawMessage, _ any) 
 	if query == "" {
 		return "", fmt.Errorf("find_node: query must not be empty")
 	}
-	query = capRunes(query, appearancesQueryMax)
+	query = textnorm.TruncateRunesEllipsis(query, appearancesQueryMax)
 
 	nodes, err := t.eng.SearchNodes(ctx, t.campaignID, search.AccessOperator, query, limitArg(a.Limit, defaultNodeLimit, maxNodeLimit))
 	if err != nil {
@@ -247,7 +239,7 @@ func formatNode(n storage.KGNode) string {
 			b.WriteString(a.Key)
 			b.WriteString(": ")
 		}
-		b.WriteString(capRunes(v, nodeBodyExcerptMax))
+		b.WriteString(textnorm.TruncateRunesEllipsis(v, nodeBodyExcerptMax))
 		b.WriteString("\n")
 	}
 	if body := strings.TrimSpace(n.Body); body != "" {
@@ -259,7 +251,7 @@ func formatNode(n storage.KGNode) string {
 			b.WriteString(playerProfileLabel)
 			b.WriteString("\n")
 		}
-		b.WriteString(capRunes(body, nodeBodyExcerptMax))
+		b.WriteString(textnorm.TruncateRunesEllipsis(body, nodeBodyExcerptMax))
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
@@ -313,7 +305,7 @@ func (t appearancesOfTool) Execute(ctx context.Context, args json.RawMessage, _ 
 	if name == "" {
 		return "", fmt.Errorf("appearances_of: name must not be empty")
 	}
-	name = capRunes(name, appearancesQueryMax)
+	name = textnorm.TruncateRunesEllipsis(name, appearancesQueryMax)
 
 	// Resolve the name to a Node via the same search the GM's palette uses; the
 	// top hit is the entity, the runners-up are disambiguation hints.
@@ -337,7 +329,7 @@ func (t appearancesOfTool) Execute(ctx context.Context, args json.RawMessage, _ 
 		fmt.Fprintf(&b, "None recorded — %s has not been mentioned in any voice session.\n", node.Name)
 	}
 	for _, h := range hits {
-		line := fmt.Sprintf("- [%s] %s%s\n", stamp(h.SessionStartedAt), speakerLabel(h.Who, h.Kind), capRunes(h.Text, search.SnippetRunes))
+		line := fmt.Sprintf("- [%s] %s%s\n", stamp(h.SessionStartedAt), speakerLabel(h.Who, h.Kind), textnorm.TruncateRunesEllipsis(h.Text, search.SnippetRunes))
 		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(line) > toolResultBudget {
 			break
 		}

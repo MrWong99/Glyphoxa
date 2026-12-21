@@ -65,7 +65,7 @@ func twoProcClient(t *testing.T, h http.Handler, proc string, opts ...connect.Cl
 		req := connect.NewRequest(&managementv1.CreateMapRequest{ImageBytes: make([]byte, size)})
 		req.Header().Set("Cookie", auth.SessionCookieName+"="+validToken+"; "+auth.CSRFCookieName+"="+csrfValue)
 		req.Header().Set("X-CSRF-Token", csrfValue)
-		_, err := client.CallUnary(context.Background(), req)
+		_, err := client.CallUnary(t.Context(), req)
 		return err
 	}
 }
@@ -227,11 +227,9 @@ func TestUploadHandler_ThirdConcurrentUploadSameActorRefusedBeforeBody(t *testin
 
 	var wg sync.WaitGroup
 	hold := func(token string) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			h.ServeHTTP(httptest.NewRecorder(), uploadRequest(token, &readSpy{Reader: strings.NewReader("{}")}))
-		}()
+		})
 		<-entered
 	}
 	t.Cleanup(func() {
@@ -447,11 +445,9 @@ func TestGuard_MaxStreamsPerActor(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	open := func(token string) chan struct{} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			h.ServeHTTP(httptest.NewRecorder(), get(token))
-		}()
+		})
 		<-entered
 		return <-releases
 	}
@@ -483,12 +479,10 @@ func TestGuard_MaxStreamsPerActor(t *testing.T) {
 	for {
 		rec := httptest.NewRecorder()
 		done := make(chan struct{})
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer close(done)
 			h.ServeHTTP(rec, get("tok-a"))
-		}()
+		})
 		select {
 		case <-entered:
 			held = append(held, <-releases)

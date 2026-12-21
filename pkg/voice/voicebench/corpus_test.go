@@ -83,7 +83,7 @@ func repoSubdir(t *testing.T, rel string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		cand := filepath.Join(dir, rel)
 		if fi, err := os.Stat(cand); err == nil && fi.IsDir() {
 			return cand

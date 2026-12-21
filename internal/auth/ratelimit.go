@@ -133,10 +133,7 @@ func (p *Policy) allowDenialAudit(v Verdict) bool {
 // retryAfterSeconds is the Retry-After value for d: whole seconds, rounded up,
 // at least 1.
 func retryAfterSeconds(d time.Duration) string {
-	s := int64(math.Ceil(d.Seconds()))
-	if s < 1 {
-		s = 1
-	}
+	s := max(int64(math.Ceil(d.Seconds())), 1)
 	return strconv.FormatInt(s, 10)
 }
 
