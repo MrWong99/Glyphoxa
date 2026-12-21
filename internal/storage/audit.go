@@ -17,6 +17,7 @@ const (
 	AuditSourceAuth    = "auth"    // a Discord OAuth sign-in outcome
 	AuditSourceDiscord = "discord" // a Discord slash command
 	AuditSourceBridge  = "bridge"  // a machine-token VTT bridge endpoint (#729)
+	AuditSourceMCP     = "mcp"     // a machine-token MCP tool call (#731)
 )
 
 // AuditOutcomeOK is the outcome of an event that succeeded.

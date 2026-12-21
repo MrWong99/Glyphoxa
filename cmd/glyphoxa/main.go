@@ -44,6 +44,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
+	"github.com/MrWong99/Glyphoxa/internal/mcp"
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
 	"github.com/MrWong99/Glyphoxa/internal/nodeportrait"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
@@ -2462,6 +2463,33 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	for _, p := range bridgePatterns {
 		h := policy.GuardIP(bridgeMounts[p], limitCfg.IP, nil)
 		guardedMounts = append(guardedMounts, web.Mount{Path: p, Handler: bridge.WithCORS(h)})
+	}
+
+	// Glyphoxa MCP Server (/mcp, ADR-0028 amendment, #731): Streamable HTTP
+	// reusing #729 campaign-scoped machine tokens (never cookies) with
+	// non-credentialed CORS outside GuardIP.
+	var mcpRecap mcp.RecapEngine
+	if recapEngine != nil {
+		mcpRecap = recapEngine
+	}
+	mcpHandler := &mcp.Handler{
+		Store:           store,
+		Recap:           mcpRecap,
+		Limiter:         limiter,
+		LimitCfg:        limitCfg,
+		Audit:           auditRec,
+		TrustedIPHeader: edge.ClientIPHeader,
+		Log:             log,
+	}
+	mcpMounts := mcpHandler.Mounts()
+	mcpPatterns := make([]string, 0, len(mcpMounts))
+	for p := range mcpMounts {
+		mcpPatterns = append(mcpPatterns, p)
+	}
+	slices.Sort(mcpPatterns)
+	for _, p := range mcpPatterns {
+		h := policy.GuardIP(mcpMounts[p], limitCfg.IP, nil)
+		guardedMounts = append(guardedMounts, web.Mount{Path: p, Handler: mcp.WithCORS(h)})
 	}
 	return guardedMounts
 }
