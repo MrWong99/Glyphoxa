@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func (denyLimiter) Unlock(int)                        {}
 func TestIdentifyCounterCountsAtSend(t *testing.T) {
 	spy := &budgetSpy{}
 	appID := snowflake.ID(42).String()
-	rl := newIdentifyCounter(appID, spy)
+	rl := newIdentifyCounter(appID, spy, gatewayBudgetConfig{})
 	// Its own bucket: on the process-wide one a -count run past the burst
 	// waits three minutes per further run.
 	rl.pacer = NewIdentifyPacer(time.Now)
@@ -480,6 +482,467 @@ func TestGatewayBudgetClientOptsSettleARealOpen(t *testing.T) {
 		}
 		if nextWait == 0 {
 			t.Fatal("after a dialed open the next IDENTIFY does not wait: the token was given back")
+		}
+	})
+}
+
+// fakeIdentifyBudgetStore is an in-memory test double for IdentifyBudgetStore
+// modelling a shared Postgres table across processes with injectable faults.
+type fakeIdentifyBudgetStore struct {
+	mu       sync.Mutex
+	buckets  map[string]*fakeBucket
+	now      func() time.Time
+	err      error
+	block    <-chan struct{} // if non-nil, Reserve/Refund wait for block or ctx.Done
+	reserves int
+	refunds  int
+}
+
+type fakeBucket struct {
+	tokens    float64
+	updatedAt time.Time
+}
+
+func newFakeIdentifyBudgetStore(now func() time.Time) *fakeIdentifyBudgetStore {
+	return &fakeIdentifyBudgetStore{
+		buckets: map[string]*fakeBucket{},
+		now:     now,
+	}
+}
+
+func (f *fakeIdentifyBudgetStore) ReserveIdentifyToken(ctx context.Context, appID string, burst int, refill time.Duration) (float64, time.Time, error) {
+	if ch := f.block; ch != nil {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return 0, time.Time{}, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return 0, time.Time{}, f.err
+	}
+	f.reserves++
+	now := f.now()
+	b, ok := f.buckets[appID]
+	if !ok {
+		b = &fakeBucket{tokens: float64(burst), updatedAt: now}
+		f.buckets[appID] = b
+	}
+	elapsed := max(0.0, now.Sub(b.updatedAt).Seconds())
+	b.tokens = min(float64(burst), b.tokens+elapsed/refill.Seconds()) - 1.0
+	b.updatedAt = now
+	return b.tokens, b.updatedAt, nil
+}
+
+func (f *fakeIdentifyBudgetStore) RefundIdentifyToken(ctx context.Context, appID string, burst int, refill time.Duration) (float64, time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return 0, time.Time{}, f.err
+	}
+	f.refunds++
+	now := f.now()
+	b, ok := f.buckets[appID]
+	if !ok {
+		return float64(burst), time.Time{}, nil
+	}
+	elapsed := max(0.0, now.Sub(b.updatedAt).Seconds())
+	b.tokens = min(float64(burst), b.tokens+elapsed/refill.Seconds()+1.0)
+	b.updatedAt = now
+	return b.tokens, b.updatedAt, nil
+}
+
+// TestIdentifyCounter_DurableStoreSharingAndRestart proves that two separate
+// counters with independent in-memory pacers share a single burst via the
+// durable store, a fresh counter after a "restart" inherits the spent bucket,
+// and failed dials + cancelled waits refund back to the durable store (#686).
+func TestIdentifyCounter_DurableStoreSharingAndRestart(t *testing.T) {
+	clock := time.Unix(1_800_000_000, 0)
+	store := newFakeIdentifyBudgetStore(func() time.Time { return clock })
+
+	makeCounter := func() (*identifyCounter, func(), func()) {
+		c := &identifyCounter{
+			inner:     gateway.NewNoopIdentifyRateLimiter(),
+			appID:     "app-durable",
+			budget:    &budgetSpy{},
+			pacer:     NewIdentifyPacer(func() time.Time { return clock }),
+			store:     store,
+			dbTimeout: time.Second,
+		}
+		dialErr := errors.New("dial tcp: refused")
+		dFail := c.dialer(func(context.Context, string, string) (net.Conn, error) {
+			return nil, dialErr
+		})
+		dOK := c.dialer(func(context.Context, string, string) (net.Conn, error) {
+			conn, peer := net.Pipe()
+			t.Cleanup(func() { _ = conn.Close(); _ = peer.Close() })
+			return conn, nil
+		})
+		failFn := func() {
+			if _, err := dFail.NetDialContext(context.Background(), "tcp", "gateway.discord.gg:443"); !errors.Is(err, dialErr) {
+				t.Fatalf("failed dial = %v, want %v", err, dialErr)
+			}
+		}
+		okFn := func() {
+			if _, err := dOK.NetDialContext(context.Background(), "tcp", "gateway.discord.gg:443"); err != nil {
+				t.Fatalf("ok dial = %v", err)
+			}
+		}
+		return c, failFn, okFn
+	}
+
+	c1, fail1, ok1 := makeCounter()
+	c2, _, ok2 := makeCounter()
+
+	// Process 1 sends 2, Process 2 sends 1, Process 1 fails 1 dial (refunded),
+	// Process 2 sends 1 -> total 4 sent, burst exhausted.
+	for range 2 {
+		waitNow(t, c1)
+		ok1()
+		c1.Unlock(0)
+	}
+	waitNow(t, c2)
+	ok2()
+	c2.Unlock(0)
+
+	waitNow(t, c1)
+	fail1()
+	c1.Unlock(0)
+	if store.refunds != 1 {
+		t.Fatalf("store refunds after failed dial = %d, want 1", store.refunds)
+	}
+
+	waitNow(t, c2)
+	ok2()
+	c2.Unlock(0)
+
+	// Process 3 ("restarted pod") has a fresh full in-memory pacer, but the
+	// durable store still holds it back; cancelling its Wait refunds the DB.
+	c3, _, _ := makeCounter()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := c3.Wait(ctx, 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("restarted Wait = %v, want DeadlineExceeded", err)
+	}
+	if store.refunds != 2 {
+		t.Fatalf("store refunds after cancelled wait = %d, want 2", store.refunds)
+	}
+}
+
+// TestIdentifyCounter_DBUnavailableFallback proves that when the durable store
+// returns an error or stalls past dbTimeout, the counter falls back to its
+// in-memory pacer (preserving the synced balance from earlier DB calls so an
+// outage right after spending the burst does not hand out a fresh burst),
+// whereas a caller context cancellation returns ctx.Err() without falling back.
+func TestIdentifyCounter_DBUnavailableFallback(t *testing.T) {
+	t.Run("error fallback preserves synced balance", func(t *testing.T) {
+		clock := time.Unix(1_800_000_000, 0)
+		store := newFakeIdentifyBudgetStore(func() time.Time { return clock })
+		c := &identifyCounter{
+			inner:     gateway.NewNoopIdentifyRateLimiter(),
+			appID:     "app-fallback",
+			budget:    &budgetSpy{},
+			pacer:     NewIdentifyPacer(func() time.Time { return clock }),
+			store:     store,
+			dbTimeout: time.Second,
+		}
+		dOK := c.dialer(func(context.Context, string, string) (net.Conn, error) {
+			conn, peer := net.Pipe()
+			t.Cleanup(func() { _ = conn.Close(); _ = peer.Close() })
+			return conn, nil
+		})
+		for range identifyBurst {
+			waitNow(t, c)
+			if _, err := dOK.NetDialContext(context.Background(), "tcp", "gateway.discord.gg:443"); err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			c.Unlock(0)
+		}
+
+		// DB goes down immediately after burst is spent: fallback must NOT hand
+		// out another burst because syncFromDB mirrored balance = 0.
+		store.mu.Lock()
+		store.err = errors.New("connection refused")
+		store.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if err := c.Wait(ctx, 0); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Wait during DB outage after burst spent = %v, want DeadlineExceeded", err)
+		}
+
+		// After one refill interval passes, the in-memory fallback admits one
+		// IDENTIFY; a failed dial refunds ONLY in memory (not the DB, even if
+		// the DB comes back before the refund).
+		clock = clock.Add(identifyRefill)
+		waitNow(t, c)
+		store.mu.Lock()
+		store.err = nil
+		refundsBefore := store.refunds
+		store.mu.Unlock()
+
+		dFail := c.dialer(func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("dial refused")
+		})
+		_, _ = dFail.NetDialContext(context.Background(), "tcp", "gateway.discord.gg:443")
+		c.Unlock(0)
+
+		store.mu.Lock()
+		refundsAfter := store.refunds
+		store.mu.Unlock()
+		if refundsAfter != refundsBefore {
+			t.Fatalf("in-memory fallback reservation refunded DB (%d -> %d), want unchanged", refundsBefore, refundsAfter)
+		}
+	})
+
+	t.Run("stalled DB times out into in-memory fallback", func(t *testing.T) {
+		clock := time.Unix(1_800_000_000, 0)
+		block := make(chan struct{})
+		defer close(block)
+		store := newFakeIdentifyBudgetStore(func() time.Time { return clock })
+		store.block = block
+		c := &identifyCounter{
+			inner:     gateway.NewNoopIdentifyRateLimiter(),
+			appID:     "app-stall",
+			budget:    &budgetSpy{},
+			pacer:     NewIdentifyPacer(func() time.Time { return clock }),
+			store:     store,
+			dbTimeout: 20 * time.Millisecond,
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := c.Wait(ctx, 0); err != nil {
+			t.Fatalf("Wait with stalled DB = %v, want nil via in-memory fallback", err)
+		}
+		c.Unlock(0)
+	})
+
+	t.Run("cancelled caller ctx does not fall back", func(t *testing.T) {
+		clock := time.Unix(1_800_000_000, 0)
+		block := make(chan struct{})
+		defer close(block)
+		store := newFakeIdentifyBudgetStore(func() time.Time { return clock })
+		store.block = block
+		c := &identifyCounter{
+			inner:     gateway.NewNoopIdentifyRateLimiter(),
+			appID:     "app-cancel",
+			budget:    &budgetSpy{},
+			pacer:     NewIdentifyPacer(func() time.Time { return clock }),
+			store:     store,
+			dbTimeout: time.Second,
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if err := c.Wait(ctx, 0); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Wait with expired caller ctx = %v, want DeadlineExceeded", err)
+		}
+		// In-memory pacer must still have full burst untouched.
+		for i := range identifyBurst {
+			if wait := c.pacer.Reserve(); wait != 0 {
+				t.Fatalf("pacer token %d waited %s, want 0 (cancelled ctx must not touch fallback)", i+1, wait)
+			}
+		}
+	})
+}
+
+// TestCloseLatch_RefusesDialAndUnblocksWait proves the per-client CloseLatch
+// (#686) immediately refuses dials, cancels an in-flight dial, unblocks a
+// sleeping Wait, refunds any pending token, and counts zero IDENTIFYs.
+func TestCloseLatch_RefusesDialAndUnblocksWait(t *testing.T) {
+	t.Run("refuses dial after latch closed and refunds token", func(t *testing.T) {
+		clock := time.Unix(1_800_000_000, 0)
+		store := newFakeIdentifyBudgetStore(func() time.Time { return clock })
+		latch := NewCloseLatch()
+		spy := &budgetSpy{}
+		c := &identifyCounter{
+			inner:     gateway.NewNoopIdentifyRateLimiter(),
+			appID:     "app-latch-dial",
+			budget:    spy,
+			pacer:     NewIdentifyPacer(func() time.Time { return clock }),
+			store:     store,
+			dbTimeout: time.Second,
+			latch:     latch,
+		}
+		var dials atomic.Int32
+		d := c.dialer(func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			conn, peer := net.Pipe()
+			t.Cleanup(func() { _ = conn.Close(); _ = peer.Close() })
+			return conn, nil
+		})
+
+		// Admitted Wait, then latch trips BEFORE the dial runs.
+		waitNow(t, c)
+		latch.Close()
+		if _, err := d.NetDialContext(context.Background(), "tcp", "gateway.discord.gg:443"); !errors.Is(err, ErrClientClosed) {
+			t.Fatalf("NetDialContext after latch.Close() = %v, want ErrClientClosed", err)
+		}
+		c.Unlock(0)
+
+		if got := dials.Load(); got != 0 {
+			t.Fatalf("underlying dial called %d times after latch closed, want 0", got)
+		}
+		if len(spy.identifies) != 0 {
+			t.Fatalf("counted %d IDENTIFYs after closed dial, want 0", len(spy.identifies))
+		}
+		if store.refunds != 1 {
+			t.Fatalf("store refunds = %d, want 1", store.refunds)
+		}
+		// Further Waits fail immediately without touching the store.
+		reservesBefore := store.reserves
+		if err := c.Wait(context.Background(), 0); !errors.Is(err, ErrClientClosed) {
+			t.Fatalf("Wait after latch.Close() = %v, want ErrClientClosed", err)
+		}
+		if store.reserves != reservesBefore {
+			t.Fatalf("Wait after latch.Close() hit store (%d -> %d)", reservesBefore, store.reserves)
+		}
+	})
+
+	t.Run("cancels in-flight dial when latch trips", func(t *testing.T) {
+		clock := time.Unix(1_800_000_000, 0)
+		latch := NewCloseLatch()
+		c := &identifyCounter{
+			inner:  gateway.NewNoopIdentifyRateLimiter(),
+			appID:  "app-latch-inflight",
+			budget: &budgetSpy{},
+			pacer:  NewIdentifyPacer(func() time.Time { return clock }),
+			latch:  latch,
+		}
+		dialStarted := make(chan struct{})
+		d := c.dialer(func(ctx context.Context, _, _ string) (net.Conn, error) {
+			close(dialStarted)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+
+		waitNow(t, c)
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := d.NetDialContext(context.Background(), "tcp", "gateway.discord.gg:443")
+			errCh <- err
+		}()
+		<-dialStarted
+		latch.Close()
+
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, ErrClientClosed) {
+				t.Fatalf("in-flight dial after latch.Close() = %v, want ErrClientClosed", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("in-flight dial did not unwind when latch closed")
+		}
+		c.Unlock(0)
+		// Token was refunded: full burst remains available.
+		for i := range identifyBurst {
+			if wait := c.pacer.Reserve(); wait != 0 {
+				t.Fatalf("token %d after cancelled dial waited %s, want 0", i+1, wait)
+			}
+		}
+	})
+
+	t.Run("unblocks sleeping Wait and refunds token", func(t *testing.T) {
+		clock := time.Unix(1_800_000_000, 0)
+		latch := NewCloseLatch()
+		c := &identifyCounter{
+			inner:  gateway.NewNoopIdentifyRateLimiter(),
+			appID:  "app-latch-wait",
+			budget: &budgetSpy{},
+			pacer:  NewIdentifyPacer(func() time.Time { return clock }),
+			latch:  latch,
+		}
+		for range identifyBurst {
+			c.pacer.Reserve()
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- c.Wait(context.Background(), 0)
+		}()
+		time.Sleep(20 * time.Millisecond)
+		latch.Close()
+
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, ErrClientClosed) {
+				t.Fatalf("sleeping Wait after latch.Close() = %v, want ErrClientClosed", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("sleeping Wait did not wake when latch closed")
+		}
+		// Next Wait waits 1 refill (not 2), proving the woken Wait refunded.
+		if wait := c.pacer.Reserve(); wait != identifyRefill {
+			t.Fatalf("next Reserve waited %s, want %s (refunded)", wait, identifyRefill)
+		}
+	})
+
+	t.Run("real disgo client stops reconnecting on context.Background when latch closes", func(t *testing.T) {
+		t.Parallel()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+
+		var accepted atomic.Int32
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				accepted.Add(1)
+				_ = conn.Close()
+			}
+		}()
+
+		restAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"url":"ws://`+ln.Addr().String()+`"}`)
+		}))
+		t.Cleanup(restAPI.Close)
+
+		app := strconv.FormatUint(rand.Uint64N(1<<62), 10)
+		token := base64.RawStdEncoding.EncodeToString([]byte(app)) + ".x.y"
+		latch := NewCloseLatch()
+		spy := &budgetSpy{}
+		opts := append(GatewayBudgetClientOpts(token, spy, WithCloseLatch(latch)),
+			bot.WithLogger(slog.New(slog.DiscardHandler)),
+			bot.WithRestClientConfigOpts(
+				rest.WithURL(restAPI.URL),
+				rest.WithHTTPClient(restAPI.Client()),
+				rest.WithRateLimiter(rest.NewNoopRateLimiter()),
+			),
+		)
+		client, err := disgo.New(token, opts...)
+		if err != nil {
+			t.Fatalf("disgo.New: %v", err)
+		}
+		t.Cleanup(func() { client.Close(context.Background()) })
+
+		// Trip the latch BEFORE OpenGateway(context.Background()) (modelling
+		// disgo's background reconnect loop running on context.Background()).
+		latch.Close()
+		openDone := make(chan error, 1)
+		go func() {
+			openDone <- client.OpenGateway(context.Background())
+		}()
+
+		select {
+		case err := <-openDone:
+			if !errors.Is(err, ErrClientClosed) {
+				t.Fatalf("OpenGateway(Background) after latch.Close() = %v, want ErrClientClosed", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("OpenGateway(Background) did not terminate after latch.Close()")
+		}
+		if got := accepted.Load(); got != 0 {
+			t.Fatalf("listener accepted %d TCP connections after latch.Close(), want 0", got)
+		}
+		if len(spy.identifies) != 0 {
+			t.Fatalf("counted %d IDENTIFYs after latch.Close(), want 0", len(spy.identifies))
 		}
 	})
 }

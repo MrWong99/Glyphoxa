@@ -55,6 +55,9 @@ func RunFromDB(ctx context.Context, cfg Config, pool *pgxpool.Pool, cipher *cryp
 	}
 
 	st := storage.New(pool)
+	if cfg.IdentifyBudgetStore == nil {
+		cfg.IdentifyBudgetStore = st
+	}
 	npcs, primary, campaign, err := loadCampaignNPCs(ctx, st, cfg.CampaignID, cfg.LLMDefault)
 	if err != nil {
 		return err

@@ -89,12 +89,17 @@ var newDiscordClient = disgo.New
 // a provider error fails the cycle so runWithReconnect retries. Otherwise it
 // builds and opens a per-cycle client (today's behavior) and reports owned=true.
 func acquireClient(ctx context.Context, cfg Config, bus *voiceevent.Bus, log *slog.Logger) (client *bot.Client, owned bool, err error) {
+	c, owned, _, err := acquireClientWithLatch(ctx, cfg, bus, log)
+	return c, owned, err
+}
+
+func acquireClientWithLatch(ctx context.Context, cfg Config, bus *voiceevent.Bus, log *slog.Logger) (client *bot.Client, owned bool, latch *CloseLatch, err error) {
 	if cfg.Client != nil {
 		c, err := cfg.Client(ctx)
 		if err != nil {
-			return nil, false, fmt.Errorf("wirenpc: standing Discord client unavailable: %w", err)
+			return nil, false, nil, fmt.Errorf("wirenpc: standing Discord client unavailable: %w", err)
 		}
-		return c, false, nil
+		return c, false, nil, nil
 	}
 
 	// Per-cycle client: DAVE/MLS is wired at construction (it cannot be enabled
@@ -133,7 +138,11 @@ func acquireClient(ctx context.Context, cfg Config, bus *voiceevent.Bus, log *sl
 	// standing client (handled above) is instrumented by the presence, so no
 	// establishment is double-counted. A nil budget still installs the IDENTIFY
 	// pacing, which protects the token and is not observability.
-	opts = append(opts, GatewayBudgetClientOpts(cfg.Token, cfg.GatewayBudget)...)
+	latch = NewCloseLatch()
+	opts = append(opts, GatewayBudgetClientOpts(cfg.Token, cfg.GatewayBudget,
+		WithIdentifyBudgetStore(cfg.IdentifyBudgetStore),
+		WithCloseLatch(latch),
+	)...)
 	// Standalone voice mode has no boot-owned presence to answer the tape consent
 	// disclosure's buttons (#306, finding 5), so THIS per-cycle client must carry
 	// the listener itself — otherwise every Consent/Revoke press fails. The all-mode
@@ -154,13 +163,15 @@ func acquireClient(ctx context.Context, cfg Config, bus *voiceevent.Bus, log *sl
 	}
 	c, err := newDiscordClient(cfg.Token, opts...)
 	if err != nil {
-		return nil, false, fmt.Errorf("wirenpc: build Discord client: %w", err)
+		latch.Close()
+		return nil, false, nil, fmt.Errorf("wirenpc: build Discord client: %w", err)
 	}
 	if err := c.OpenGateway(ctx); err != nil {
+		latch.Close()
 		c.Close(context.Background())
-		return nil, false, fmt.Errorf("wirenpc: open gateway: %w", err)
+		return nil, false, nil, fmt.Errorf("wirenpc: open gateway: %w", err)
 	}
-	return c, true, nil
+	return c, true, latch, nil
 }
 
 func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.ID, log *slog.Logger, connected func(), disclosed *sessionOnce) error {
@@ -195,12 +206,15 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// Discord client: either the standing shared client the presence owns
 	// (cfg.Client, #102) or a per-cycle client this loop builds and closes. The
 	// shared client is already gateway-open and must NOT be closed here.
-	client, owned, err := acquireClient(cycleCtx, cfg, bus, log)
+	client, owned, latch, err := acquireClientWithLatch(cycleCtx, cfg, bus, log)
 	if err != nil {
 		return err
 	}
 	if owned {
-		defer client.Close(context.Background())
+		defer func() {
+			latch.Close()
+			client.Close(context.Background())
+		}()
 	}
 
 	mgr := gxvoice.NewManager(client,
