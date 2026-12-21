@@ -173,6 +173,21 @@ func (c *converter) planScenes() []*sceneMap {
 	return scenes
 }
 
+// ExternalSource is the external_source identifier stamped onto Maps, Pins,
+// and Nodes imported from Foundry VTT (#729).
+const ExternalSource = "foundry"
+
+// externalRef returns (ExternalSource, cleaned) when id is non-empty after
+// control-char stripping and length capping, else ("", "") so the database's
+// both-or-neither external-id constraint and bundle caps always hold.
+func externalRef(id string) (string, string) {
+	cleaned := cleanLine(id, maxNameRunes)
+	if cleaned == "" {
+		return "", ""
+	}
+	return ExternalSource, cleaned
+}
+
 // emitMaps turns the planned scenes into Maps, their Notes into Pins and
 // free-text Notes into Location entries. It runs after the journals, because
 // a Pin points at an entry's ref.
@@ -188,16 +203,19 @@ func (c *converter) emitMaps(scenes []*sceneMap) []bundle.Map {
 			return nil
 		}
 		s := sm.scene
+		extSrc, extID := externalRef(s.ID)
 		m := bundle.Map{
-			ID:           c.ref("s:", s.ID),
-			Name:         cleanName(s.Name),
-			WidthPx:      s.Width,
-			HeightPx:     s.Height,
-			GMPrivate:    sm.private,
-			AnchorNodeID: c.journalRef[s.Journal],
-			ContentType:  sm.contentType,
-			ImageBase64:  sm.image,
-			Pins:         c.pins(sm),
+			ID:             c.ref("s:", s.ID),
+			Name:           cleanName(s.Name),
+			WidthPx:        s.Width,
+			HeightPx:       s.Height,
+			GMPrivate:      sm.private,
+			AnchorNodeID:   c.journalRef[s.Journal],
+			ContentType:    sm.contentType,
+			ImageBase64:    sm.image,
+			ExternalSource: extSrc,
+			ExternalID:     extID,
+			Pins:           c.pins(sm),
 		}
 		c.unowned(s.Ownership)
 		c.n.pinsDropped += sm.dropped
@@ -221,16 +239,22 @@ func (c *converter) emitMaps(scenes []*sceneMap) []bundle.Map {
 			if levelName == "" {
 				levelName = "Level " + strconv.Itoa(lv.index+1)
 			}
+			lvlExtSrc, lvlExtID := "", ""
+			if s.ID != "" && lv.level.ID != "" {
+				lvlExtSrc, lvlExtID = externalRef(s.ID + ":" + lv.level.ID)
+			}
 			out = append(out, bundle.Map{
 				ID:       c.ref("s:", s.ID+":"+lv.level.ID),
 				Name:     cleanName(m.Name + " — " + levelName),
 				WidthPx:  s.Width,
 				HeightPx: s.Height,
 				// A level is part of its scene: as private as the scene is.
-				GMPrivate:   sm.private,
-				ParentMapID: m.ID,
-				ContentType: lv.contentType,
-				ImageBase64: lv.image,
+				GMPrivate:      sm.private,
+				ParentMapID:    m.ID,
+				ContentType:    lv.contentType,
+				ImageBase64:    lv.image,
+				ExternalSource: lvlExtSrc,
+				ExternalID:     lvlExtID,
 			})
 		}
 	}
@@ -332,14 +356,28 @@ func (c *converter) pins(sm *sceneMap) []bundle.Pin {
 	for _, p := range sm.places {
 		ref := c.journalRef[p.entry]
 		d := c.byRef[ref]
-		pin := bundle.Pin{NodeID: ref, X: p.x, Y: p.y, GMPrivate: p.private}
+		pinSrc, pinID := externalRef(p.noteID)
+		pin := bundle.Pin{
+			NodeID:         ref,
+			X:              p.x,
+			Y:              p.y,
+			GMPrivate:      p.private,
+			ExternalSource: pinSrc,
+			ExternalID:     pinID,
+		}
 		switch {
 		case p.entry == "":
+			nodeSrc, nodeExtID := "", ""
+			if sm.scene.ID != "" && p.noteID != "" {
+				nodeSrc, nodeExtID = externalRef(sm.scene.ID + ":" + p.noteID)
+			}
 			d = &doc{node: bundle.Node{
-				ID:        c.ref("p:", sm.scene.ID+":"+p.noteID),
-				Type:      kgvocab.NodeTypeLocation,
-				Name:      p.label,
-				GMPrivate: sm.private || p.private,
+				ID:             c.ref("p:", sm.scene.ID+":"+p.noteID),
+				Type:           kgvocab.NodeTypeLocation,
+				Name:           p.label,
+				GMPrivate:      sm.private || p.private,
+				ExternalSource: nodeSrc,
+				ExternalID:     nodeExtID,
 			}}
 			c.add(d)
 			pin.NodeID = d.node.ID

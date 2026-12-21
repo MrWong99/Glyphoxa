@@ -57,6 +57,7 @@ type CampaignServer struct {
 	*toolGrants
 	*campaignAssist
 	*campaignAccess
+	*bridgeTokens
 }
 
 // CampaignStores groups the per-feature store slices CampaignServer composes
@@ -115,6 +116,8 @@ type CampaignStores struct {
 	// (#479): the persona draft's agent read and the knowledge-draft apply. The
 	// drafting engine itself is wired separately via SetAssist.
 	Assist assistStore
+	// Bridge backs campaign-scoped machine tokens and pairing codes (ADR-0016, #729).
+	Bridge bridgeTokenStore
 }
 
 // NewCampaignServer wires every feature module over the one concrete store —
@@ -143,6 +146,7 @@ func NewCampaignServer(s *storage.Store) *CampaignServer {
 		Proposals:     s,
 		Grants:        s,
 		Assist:        s,
+		Bridge:        s,
 	})
 }
 
@@ -171,6 +175,7 @@ func NewCampaignServerWith(stores CampaignStores) *CampaignServer {
 		knowledgeProposals: &knowledgeProposals{store: stores.Proposals, active: active},
 		toolGrants:         &toolGrants{store: stores.Grants, active: active, tools: tool.BuiltinRegistry(tool.Deps{})},
 		campaignAssist:     &campaignAssist{store: stores.Assist, active: active},
+		bridgeTokens:       newBridgeTokens(stores.Bridge, active),
 	}
 }
 

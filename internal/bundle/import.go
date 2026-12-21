@@ -288,11 +288,13 @@ func importInTx(
 			return fmt.Errorf("%w: duplicate node ref %q", ErrInvalidBundle, n.ID)
 		}
 		created, err := tx.CreateNode(ctx, storage.NewKGNode{
-			CampaignID: campaignID,
-			Type:       storage.KGNodeType(n.Type),
-			Name:       n.Name,
-			Body:       n.Body,
-			GMPrivate:  n.GMPrivate,
+			CampaignID:     campaignID,
+			Type:           storage.KGNodeType(n.Type),
+			Name:           n.Name,
+			Body:           n.Body,
+			GMPrivate:      n.GMPrivate,
+			ExternalSource: n.ExternalSource,
+			ExternalID:     n.ExternalID,
 		})
 		if err != nil {
 			return fmt.Errorf("bundle: import: create node %q: %w", n.Name, err)
@@ -587,13 +589,15 @@ func importMaps(
 		}
 
 		created, err := tx.CreateMap(ctx, storage.NewCampaignMap{
-			CampaignID:   campaignID,
-			Name:         m.Name,
-			BlobKey:      key,
-			WidthPx:      m.WidthPx,
-			HeightPx:     m.HeightPx,
-			AnchorNodeID: anchor,
-			GMPrivate:    m.GMPrivate,
+			CampaignID:     campaignID,
+			Name:           m.Name,
+			BlobKey:        key,
+			WidthPx:        m.WidthPx,
+			HeightPx:       m.HeightPx,
+			AnchorNodeID:   anchor,
+			GMPrivate:      m.GMPrivate,
+			ExternalSource: m.ExternalSource,
+			ExternalID:     m.ExternalID,
 		})
 		if err != nil {
 			return fmt.Errorf("bundle: import: create map %q: %w", m.Name, err)
@@ -639,13 +643,15 @@ func importMaps(
 				return fmt.Errorf("%w: pin on map %q references unknown entry %q", ErrInvalidBundle, m.Name, p.NodeID)
 			}
 			if _, err := tx.CreatePin(ctx, storage.NewMapPin{
-				MapID:         mapIDs[m.ID],
-				CampaignID:    campaignID,
-				NodeID:        nodeID,
-				X:             p.X,
-				Y:             p.Y,
-				LabelOverride: p.LabelOverride,
-				GMPrivate:     p.GMPrivate,
+				MapID:          mapIDs[m.ID],
+				CampaignID:     campaignID,
+				NodeID:         nodeID,
+				X:              p.X,
+				Y:              p.Y,
+				LabelOverride:  p.LabelOverride,
+				GMPrivate:      p.GMPrivate,
+				ExternalSource: p.ExternalSource,
+				ExternalID:     p.ExternalID,
 			}); err != nil {
 				return fmt.Errorf("bundle: import: pin on map %q: %w", m.Name, err)
 			}

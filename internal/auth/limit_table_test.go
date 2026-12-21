@@ -184,8 +184,10 @@ var wantQuota = map[string][]limits.Resource{
 // quotaExempt lists the creating procedures that count against no Plan
 // Limit, each with its reason.
 var quotaExempt = map[string]string{
-	"/glyphoxa.management.v1.AdminService/CreateAccessInvitation": "Platform Admin only; founds Tenants, bounded by the Signup Throttle",
-	"/glyphoxa.management.v1.CampaignService/CreateScene":         "capped per Campaign in storage (MaxScenesPerCampaign, ADR-0072), so max_campaigns bounds it",
+	"/glyphoxa.management.v1.AdminService/CreateAccessInvitation":     "Platform Admin only; founds Tenants, bounded by the Signup Throttle",
+	"/glyphoxa.management.v1.CampaignService/CreateScene":             "capped per Campaign in storage (MaxScenesPerCampaign, ADR-0072), so max_campaigns bounds it",
+	"/glyphoxa.management.v1.CampaignService/CreateMachineToken":      "GM-only bridge access credential (ADR-0016 amendment, #729); rate-limited per tenant (ClassWrite) and not a campaign content quota",
+	"/glyphoxa.management.v1.CampaignService/CreateBridgePairingCode": "GM-only 10-minute single-use VTT pairing code (ADR-0016 amendment, #729); rate-limited per tenant (ClassWrite) and auto-expiring",
 }
 
 func TestQuotaTable_Pinned(t *testing.T) {

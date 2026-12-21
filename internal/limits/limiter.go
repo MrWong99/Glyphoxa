@@ -66,14 +66,17 @@ type Rate struct {
 type Scope string
 
 const (
-	ScopeActor       Scope = "actor"
-	ScopeActorDaily  Scope = "actor_daily"
-	ScopeGuests      Scope = "guests"
-	ScopeGuestsDaily Scope = "guests_daily"
-	ScopeIP          Scope = "ip"
-	ScopeAuth        Scope = "auth"
-	ScopeDenial      Scope = "deny"
-	ScopeSlash       Scope = "slash"
+	ScopeActor        Scope = "actor"
+	ScopeActorDaily   Scope = "actor_daily"
+	ScopeGuests       Scope = "guests"
+	ScopeGuestsDaily  Scope = "guests_daily"
+	ScopeIP           Scope = "ip"
+	ScopeAuth         Scope = "auth"
+	ScopeDenial       Scope = "deny"
+	ScopeSlash        Scope = "slash"
+	ScopeBridgeToken  Scope = "bridge_token"
+	ScopeBridgeTenant Scope = "bridge_tenant"
+	ScopeBridgeDaily  Scope = "bridge_daily"
 )
 
 // dailyIdleTTL is how long an untouched daily bucket is kept.
@@ -96,6 +99,9 @@ type Config struct {
 	Denial Rate
 	// Slash bounds slash commands per Discord user.
 	Slash Rate
+	// BridgeToken and BridgeTenant bound VTT bridge API requests per token and
+	// per tenant (ADR-0069, #729); BridgeDaily bounds bridge mutations per day.
+	BridgeToken, BridgeTenant, BridgeDaily Rate
 	// MaxKeysPerScope bounds each scope's key map. Past it, new keys share
 	// one overflow bucket per rate.
 	MaxKeysPerScope int
@@ -131,6 +137,9 @@ func DefaultConfig() Config {
 		AuthGlobal:      Rate{PerMinute: 120, Burst: 60},
 		Denial:          Rate{PerMinute: 1, Burst: 10},
 		Slash:           Rate{PerMinute: 20, Burst: 10},
+		BridgeToken:     Rate{PerMinute: 120, Burst: 60},
+		BridgeTenant:    Rate{PerMinute: 300, Burst: 150},
+		BridgeDaily:     daily,
 		MaxKeysPerScope: 50000,
 		IdleTTL:         10 * time.Minute,
 	}
@@ -160,6 +169,7 @@ func (c Config) Scaled(f float64) Config {
 	c.ActorDaily, c.GuestsDaily = s(c.ActorDaily), s(c.GuestsDaily)
 	c.IP, c.Auth, c.AuthGlobal = s(c.IP), s(c.Auth), s(c.AuthGlobal)
 	c.Denial, c.Slash = s(c.Denial), s(c.Slash)
+	c.BridgeToken, c.BridgeTenant, c.BridgeDaily = s(c.BridgeToken), s(c.BridgeTenant), s(c.BridgeDaily)
 	return c
 }
 
@@ -349,7 +359,7 @@ func (l *Limiter) sweep() {
 	l.mu.Unlock()
 	for s, m := range scopes {
 		ttl := l.idleTTL
-		if s == ScopeActorDaily || s == ScopeGuestsDaily {
+		if s == ScopeActorDaily || s == ScopeGuestsDaily || s == ScopeBridgeDaily {
 			ttl = dailyIdleTTL
 		}
 		m.mu.Lock()

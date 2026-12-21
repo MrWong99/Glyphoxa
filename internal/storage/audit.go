@@ -15,6 +15,7 @@ const (
 	AuditSourceHTTP    = "http"    // a guarded plain mount
 	AuditSourceAuth    = "auth"    // a Discord OAuth sign-in outcome
 	AuditSourceDiscord = "discord" // a Discord slash command
+	AuditSourceBridge  = "bridge"  // a machine-token VTT bridge endpoint (#729)
 )
 
 // AuditOutcomeOK is the outcome of an event that succeeded.

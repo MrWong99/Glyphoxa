@@ -100,6 +100,10 @@ type Node struct {
 	Aspects []Aspect `json:"aspects,omitempty"`
 	// Tags are the GM's own free-form labels (#543).
 	Tags []string `json:"tags,omitempty"`
+	// ExternalSource and ExternalID link an imported Node back to its VTT record
+	// (e.g. external_source="foundry", external_id="<_id>"; #729).
+	ExternalSource string `json:"external_source,omitempty"`
+	ExternalID     string `json:"external_id,omitempty"`
 }
 
 // Aspect is one (key, value) fact on a Node, with its own visibility (#542).
@@ -135,19 +139,23 @@ type Map struct {
 	GMPrivate   bool   `json:"gm_private,omitempty"`
 	ParentMapID string `json:"parent_map_id,omitempty"`
 	// AnchorNodeID is the Location entry this map DEPICTS, as a Node ref key.
-	AnchorNodeID string `json:"anchor_node_id,omitempty"`
-	ContentType  string `json:"content_type,omitempty"`
-	ImageBase64  string `json:"image_base64,omitempty"`
-	Pins         []Pin  `json:"pins,omitempty"`
+	AnchorNodeID   string `json:"anchor_node_id,omitempty"`
+	ContentType    string `json:"content_type,omitempty"`
+	ImageBase64    string `json:"image_base64,omitempty"`
+	ExternalSource string `json:"external_source,omitempty"`
+	ExternalID     string `json:"external_id,omitempty"`
+	Pins           []Pin  `json:"pins,omitempty"`
 }
 
 // Pin is a normalized position on a Map, referencing a Node ref key (#538).
 type Pin struct {
-	NodeID        string  `json:"node_id"`
-	X             float64 `json:"x"`
-	Y             float64 `json:"y"`
-	LabelOverride string  `json:"label_override,omitempty"`
-	GMPrivate     bool    `json:"gm_private,omitempty"`
+	NodeID         string  `json:"node_id"`
+	X              float64 `json:"x"`
+	Y              float64 `json:"y"`
+	LabelOverride  string  `json:"label_override,omitempty"`
+	GMPrivate      bool    `json:"gm_private,omitempty"`
+	ExternalSource string  `json:"external_source,omitempty"`
+	ExternalID     string  `json:"external_id,omitempty"`
 }
 
 // Board is a saved session prep board: a named, ordered shortlist of Node ref

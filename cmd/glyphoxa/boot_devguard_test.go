@@ -155,3 +155,38 @@ func TestPurgeExpiredSessions_RunsAtBootAndOnTheCadence(t *testing.T) {
 		t.Fatal("the purge loop did not stop when its context was cancelled")
 	}
 }
+
+func (f *fakePurger) PurgeExpiredPairingCodes(context.Context) (int64, error) {
+	n := int(f.calls.Add(1))
+	var err error
+	if n <= len(f.results) {
+		err = f.results[n-1]
+	}
+	f.called <- struct{}{}
+	return 2, err
+}
+
+func TestPurgeExpiredPairingCodes_RunsAtBootAndOnTheCadence(t *testing.T) {
+	purger := &fakePurger{called: make(chan struct{}, 16), results: []error{nil, errors.New("connection refused")}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		purgeExpiredPairingCodes(ctx, purger, 20*time.Millisecond, slog.New(slog.DiscardHandler))
+	}()
+
+	for i := 1; i <= 3; i++ {
+		select {
+		case <-purger.called:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("pairing code purge #%d never ran", i)
+		}
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pairing code purge loop did not stop when its context was cancelled")
+	}
+}

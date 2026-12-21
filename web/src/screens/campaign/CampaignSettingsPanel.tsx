@@ -12,6 +12,7 @@ import { QueryBoundary } from "@/components/ui/QueryBoundary";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useDirtyGuard } from "@/components/ui/useDirtyGuard";
 import { useI18n } from "@/i18n";
+import { BridgeTokensSection } from "./BridgeTokensSection";
 
 import "./campaignSettings.css";
 
@@ -116,6 +117,8 @@ export function CampaignSettingsPanel() {
                 </Button>
               </div>
             </section>
+
+            <BridgeTokensSection campaignId={campaign.id} />
 
             <section className="gx-settings-section gx-settings-section--danger" aria-labelledby={dangerId}>
               <h2 id={dangerId} className="gx-settings-section__title">

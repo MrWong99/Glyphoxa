@@ -4,15 +4,22 @@ import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 
 import {
   ArchiveCampaignResponseSchema,
+  BridgePairingCodeSchema,
   CampaignSchema,
   CampaignService,
+  CreateBridgePairingCodeResponseSchema,
   CreateCampaignResponseSchema,
+  CreateMachineTokenResponseSchema,
   DeleteCampaignResponseSchema,
   GetActiveCampaignResponseSchema,
   GetCampaignRosterResponseSchema,
   GetSessionResponseSchema,
   ListCampaignsResponseSchema,
+  ListMachineTokensResponseSchema,
   ListSupportedLanguagesResponseSchema,
+  MachineTokenSchema,
+  RevokeBridgePairingCodeResponseSchema,
+  RevokeMachineTokenResponseSchema,
   SessionService,
   SetActiveCampaignResponseSchema,
   UnarchiveCampaignResponseSchema,
@@ -229,6 +236,33 @@ export function campaignBackend(
         return create(DeleteCampaignResponseSchema, {});
       },
       listSupportedLanguages: () => create(ListSupportedLanguagesResponseSchema, { languages: ["de", "en"] }),
+      listMachineTokens: () => create(ListMachineTokensResponseSchema, { tokens: [], pairingCodes: [] }),
+      createMachineToken: (req) =>
+        create(CreateMachineTokenResponseSchema, {
+          token: create(MachineTokenSchema, {
+            id: `tok-${state.next++}`,
+            name: req.name,
+            lastFour: "abcd",
+            visibility: req.visibility,
+            scopes: req.scopes,
+            createdAt: timestampFromDate(new Date("2026-12-21T00:00:00Z")),
+          }),
+          rawToken: "glx_test_secret_token_abcd",
+        }),
+      revokeMachineToken: () => create(RevokeMachineTokenResponseSchema, {}),
+      createBridgePairingCode: (req) =>
+        create(CreateBridgePairingCodeResponseSchema, {
+          pairingCode: create(BridgePairingCodeSchema, {
+            id: `pair-${state.next++}`,
+            name: req.name,
+            visibility: req.visibility,
+            scopes: req.scopes,
+            createdAt: timestampFromDate(new Date("2026-12-21T00:00:00Z")),
+            expiresAt: timestampFromDate(new Date("2026-12-21T00:10:00Z")),
+          }),
+          rawCode: "ABCD-EFGH-JKLM",
+        }),
+      revokeBridgePairingCode: () => create(RevokeBridgePairingCodeResponseSchema, {}),
     });
     service(SessionService, {
       getSession: (req) => {

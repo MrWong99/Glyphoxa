@@ -31,6 +31,8 @@ const (
 	// Stored verbatim without a request field that writes them: a relay line
 	// id or kind is a short key.
 	maxKeyRunes           = 64
+	maxExternalSource     = 64
+	maxExternalID         = 256
 	maxEndReasonRunes     = 512
 	maxGrantsPerAgent     = 64
 	maxChunkRefs          = 64
@@ -100,6 +102,18 @@ func (c *capCheck) count(path string, n, maxItems int) {
 	}
 }
 
+func (c *capCheck) externalRef(path, src, id string) {
+	if c.err != nil {
+		return
+	}
+	if (src == "") != (id == "") {
+		c.err = fmt.Errorf("%w: %s: external_source and external_id must both be set or both empty", ErrInvalidBundle, path)
+		return
+	}
+	c.text(path+".external_source", src, maxExternalSource)
+	c.text(path+".external_id", id, maxExternalID)
+}
+
 func (c *capCheck) list(path string, vs []string, tc textCap) {
 	c.count(path, len(vs), tc.items)
 	for i, v := range vs {
@@ -143,6 +157,7 @@ func ValidateCaps(b *Bundle) error {
 			c.text(ap+".value", a.Value, capAspectValue.runes)
 		}
 		c.list(p+".tags", n.Tags, capNodeTags)
+		c.externalRef(p, n.ExternalSource, n.ExternalID)
 	}
 	for i, e := range cp.Edges {
 		c.text(fmt.Sprintf("edges[%d].note", i), e.Note, capEdgeNote.runes)
@@ -151,8 +166,11 @@ func ValidateCaps(b *Bundle) error {
 		p := fmt.Sprintf("maps[%d]", i)
 		c.text(p+".name", m.Name, capMapName.runes)
 		c.text(p+".content_type", m.ContentType, capMapContentType.runes)
+		c.externalRef(p, m.ExternalSource, m.ExternalID)
 		for j, pin := range m.Pins {
-			c.text(fmt.Sprintf("%s.pins[%d].label_override", p, j), pin.LabelOverride, capPinLabel.runes)
+			pp := fmt.Sprintf("%s.pins[%d]", p, j)
+			c.text(pp+".label_override", pin.LabelOverride, capPinLabel.runes)
+			c.externalRef(pp, pin.ExternalSource, pin.ExternalID)
 		}
 	}
 	for i, bd := range cp.Boards {

@@ -182,10 +182,13 @@ func TestConvertRichWorld(t *testing.T) {
 		if town.ContentType != "image/png" || town.ImageBase64 != base64.StdEncoding.EncodeToString(pngBytes) {
 			t.Errorf("town image: %q, %d base64 bytes", town.ContentType, len(town.ImageBase64))
 		}
+		if town.ExternalSource != foundry.ExternalSource || town.ExternalID != idTown {
+			t.Errorf("town external = (%q, %q), want (%q, %q)", town.ExternalSource, town.ExternalID, foundry.ExternalSource, idTown)
+		}
 		wantPins := []bundle.Pin{
-			{NodeID: "j:" + idPhandalin, X: 0.2875, Y: (1300.0 - 800) / 3000, LabelOverride: "Town square"},
-			{NodeID: "p:" + idTown + ":nDocks0000000001", X: 0.5, Y: 0.5},
-			{NodeID: "j:" + idMill, X: 1, Y: 1},
+			{NodeID: "j:" + idPhandalin, X: 0.2875, Y: (1300.0 - 800) / 3000, LabelOverride: "Town square", ExternalSource: foundry.ExternalSource, ExternalID: "nMill00000000001"},
+			{NodeID: "p:" + idTown + ":nDocks0000000001", X: 0.5, Y: 0.5, ExternalSource: foundry.ExternalSource, ExternalID: "nDocks0000000001"},
+			{NodeID: "j:" + idMill, X: 1, Y: 1, ExternalSource: foundry.ExternalSource, ExternalID: "nMillPin00000001"},
 		}
 		if !slices.Equal(town.Pins, wantPins) {
 			t.Errorf("pins = %+v\n  want %+v", town.Pins, wantPins)
@@ -199,7 +202,7 @@ func TestConvertRichWorld(t *testing.T) {
 			t.Errorf("cave = %+v; want a private map without image", cave)
 		}
 		// Sildar's entry is GM-private, and so is the Pin to it.
-		if want := []bundle.Pin{{NodeID: "j:" + idSildar, GMPrivate: true}}; !slices.Equal(cave.Pins, want) {
+		if want := []bundle.Pin{{NodeID: "j:" + idSildar, GMPrivate: true, ExternalSource: foundry.ExternalSource, ExternalID: "nCave00000000001"}}; !slices.Equal(cave.Pins, want) {
 			t.Errorf("cave pins = %+v", cave.Pins)
 		}
 		if tower := findMap(t, b, "s:"+idTower); tower.ContentType != "image/jpeg" || len(tower.Pins) != 0 {
@@ -860,14 +863,14 @@ func TestPinTargets(t *testing.T) {
 	b, notices := mustConvert(t, w, foundry.Options{})
 	m := findMap(t, b, "s:s")
 	want := []bundle.Pin{
-		{NodeID: "j:inn", X: 0.25, Y: 1200.0 / 3000},
-		{NodeID: "p:s:n3", X: 0.25, Y: 1200.0 / 3000},
+		{NodeID: "j:inn", X: 0.25, Y: 1200.0 / 3000, ExternalSource: foundry.ExternalSource, ExternalID: "n1"},
+		{NodeID: "p:s:n3", X: 0.25, Y: 1200.0 / 3000, ExternalSource: foundry.ExternalSource, ExternalID: "n3"},
 		// Its journal is not in the export, and may be one players could not
 		// see: the label is the GM's.
-		{NodeID: "p:s:n6", X: 0.25, Y: 1200.0 / 3000, GMPrivate: true},
+		{NodeID: "p:s:n6", X: 0.25, Y: 1200.0 / 3000, GMPrivate: true, ExternalSource: foundry.ExternalSource, ExternalID: "n6"},
 		// The journal carries no ownership: its entry is private, and the Pin.
-		{NodeID: "j:bare", X: 0.25, Y: 1200.0 / 3000, LabelOverride: "Storeroom", GMPrivate: true},
-		{NodeID: "p:s:n9", X: 0.25, Y: 1200.0 / 3000},
+		{NodeID: "j:bare", X: 0.25, Y: 1200.0 / 3000, LabelOverride: "Storeroom", GMPrivate: true, ExternalSource: foundry.ExternalSource, ExternalID: "n8"},
+		{NodeID: "p:s:n9", X: 0.25, Y: 1200.0 / 3000, ExternalSource: foundry.ExternalSource, ExternalID: "n9"},
 	}
 	if !slices.Equal(m.Pins, want) {
 		t.Errorf("pins = %+v\n  want %+v", m.Pins, want)

@@ -192,3 +192,22 @@ func (s *Store) GetLatestVoiceSession(ctx context.Context, campaignID uuid.UUID)
 	}
 	return v, nil
 }
+
+// GetRunningVoiceSession returns a Campaign's currently running Voice Session
+// (status = 'running'), or ErrNotFound when no Voice Session is live.
+func (s *Store) GetRunningVoiceSession(ctx context.Context, campaignID uuid.UUID) (VoiceSession, error) {
+	row := s.db.QueryRow(ctx,
+		`SELECT `+voiceSessionColumns+`
+		   FROM voice_sessions
+		  WHERE campaign_id = $1 AND status = 'running'
+		  ORDER BY started_at DESC, id DESC
+		  LIMIT 1`, campaignID)
+	v, err := scanVoiceSession(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return VoiceSession{}, ErrNotFound
+	}
+	if err != nil {
+		return VoiceSession{}, fmt.Errorf("storage: get running voice session for campaign %s: %w", campaignID, err)
+	}
+	return v, nil
+}

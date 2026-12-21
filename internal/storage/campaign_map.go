@@ -35,24 +35,28 @@ type CampaignMap struct {
 	// Node this Map DEPICTS. Together they give the continent → region → city →
 	// building hierarchy GMs actually draw, and let a pin on one map open the map
 	// beneath it.
-	ParentMapID  uuid.NullUUID
-	AnchorNodeID uuid.NullUUID
-	GMPrivate    bool
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ParentMapID    uuid.NullUUID
+	AnchorNodeID   uuid.NullUUID
+	GMPrivate      bool
+	ExternalSource string
+	ExternalID     string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // NewCampaignMap is the input to CreateMap. The blob is written FIRST and its key
 // passed here, so a row never references bytes that do not exist.
 type NewCampaignMap struct {
-	CampaignID   uuid.UUID
-	Name         string
-	BlobKey      string
-	WidthPx      int
-	HeightPx     int
-	ParentMapID  uuid.NullUUID
-	AnchorNodeID uuid.NullUUID
-	GMPrivate    bool
+	CampaignID     uuid.UUID
+	Name           string
+	BlobKey        string
+	WidthPx        int
+	HeightPx       int
+	ParentMapID    uuid.NullUUID
+	AnchorNodeID   uuid.NullUUID
+	GMPrivate      bool
+	ExternalSource string
+	ExternalID     string
 }
 
 // MapPin is one persisted Pin: a normalized position on a Map for a KG Node.
@@ -60,16 +64,18 @@ type NewCampaignMap struct {
 // without a second read; LabelOverride replaces the Node's name on this Map only
 // ("the back door" for an entry called "Rusty Anchor cellar").
 type MapPin struct {
-	ID            uuid.UUID
-	MapID         uuid.UUID
-	CampaignID    uuid.UUID
-	NodeID        uuid.UUID
-	X, Y          float64
-	LabelOverride string
-	GMPrivate     bool
-	NodeName      string
-	NodeType      KGNodeType
-	NodeGMPrivate bool
+	ID             uuid.UUID
+	MapID          uuid.UUID
+	CampaignID     uuid.UUID
+	NodeID         uuid.UUID
+	X, Y           float64
+	LabelOverride  string
+	GMPrivate      bool
+	ExternalSource string
+	ExternalID     string
+	NodeName       string
+	NodeType       KGNodeType
+	NodeGMPrivate  bool
 }
 
 // Label is what the Pin shows: its override when set, else the Node's name.
@@ -89,13 +95,17 @@ func (p MapPin) Hidden() bool { return p.GMPrivate || p.NodeGMPrivate }
 
 const campaignMapColumns = `
 	id, campaign_id, name, blob_key, width_px, height_px,
-	parent_map_id, anchor_node_id, gm_private, created_at, updated_at`
+	parent_map_id, anchor_node_id, gm_private,
+	COALESCE(external_source, ''), COALESCE(external_id, ''),
+	created_at, updated_at`
 
 func scanCampaignMap(row pgx.Row) (CampaignMap, error) {
 	var m CampaignMap
 	err := row.Scan(
 		&m.ID, &m.CampaignID, &m.Name, &m.BlobKey, &m.WidthPx, &m.HeightPx,
-		&m.ParentMapID, &m.AnchorNodeID, &m.GMPrivate, &m.CreatedAt, &m.UpdatedAt,
+		&m.ParentMapID, &m.AnchorNodeID, &m.GMPrivate,
+		&m.ExternalSource, &m.ExternalID,
+		&m.CreatedAt, &m.UpdatedAt,
 	)
 	return m, err
 }
@@ -106,11 +116,11 @@ func scanCampaignMap(row pgx.Row) (CampaignMap, error) {
 func (s *Store) CreateMap(ctx context.Context, m NewCampaignMap) (CampaignMap, error) {
 	row := s.db.QueryRow(ctx,
 		`INSERT INTO campaign_map
-		     (campaign_id, name, blob_key, width_px, height_px, parent_map_id, anchor_node_id, gm_private)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		     (campaign_id, name, blob_key, width_px, height_px, parent_map_id, anchor_node_id, gm_private, external_source, external_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), NULLIF($10, ''))
 		 RETURNING `+campaignMapColumns,
 		m.CampaignID, m.Name, m.BlobKey, m.WidthPx, m.HeightPx,
-		m.ParentMapID, m.AnchorNodeID, m.GMPrivate)
+		m.ParentMapID, m.AnchorNodeID, m.GMPrivate, m.ExternalSource, m.ExternalID)
 	created, err := scanCampaignMap(row)
 	// A parent Map or anchor Node from another Campaign is refused by the composite
 	// FKs (ADR-0060). That is the GM naming something that does not exist HERE — a

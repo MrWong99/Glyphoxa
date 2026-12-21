@@ -198,6 +198,13 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.CampaignServiceCreateCampaignInvitationProcedure: {},
 	managementv1connect.CampaignServiceRevokeCampaignInvitationProcedure: {},
 
+	// Campaign-scoped VTT bridge machine tokens & pairing codes (ADR-0016, #729): GM-only.
+	managementv1connect.CampaignServiceListMachineTokensProcedure:       {},
+	managementv1connect.CampaignServiceCreateMachineTokenProcedure:      {},
+	managementv1connect.CampaignServiceRevokeMachineTokenProcedure:      {},
+	managementv1connect.CampaignServiceCreateBridgePairingCodeProcedure: {},
+	managementv1connect.CampaignServiceRevokeBridgePairingCodeProcedure: {},
+
 	// Scenes (ADR-0072) prepare who is present at the table: like the cast
 	// and the live controls they are the GM's, and a Scene's note can be a
 	// spoiler, so even listing them is GM-only.

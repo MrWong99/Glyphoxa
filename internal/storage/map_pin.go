@@ -27,12 +27,14 @@ var ErrInvalidPin = errors.New("storage: pin coordinates must be within 0..1")
 // CHECK enforces it, so an out-of-range pin is refused rather than stored and
 // silently clamped at render time.
 type NewMapPin struct {
-	MapID         uuid.UUID
-	CampaignID    uuid.UUID
-	NodeID        uuid.UUID
-	X, Y          float64
-	LabelOverride string
-	GMPrivate     bool
+	MapID          uuid.UUID
+	CampaignID     uuid.UUID
+	NodeID         uuid.UUID
+	X, Y           float64
+	LabelOverride  string
+	GMPrivate      bool
+	ExternalSource string
+	ExternalID     string
 }
 
 // mapPinJoinColumns selects a Pin plus the joined Node fields the Maps tab needs
@@ -41,12 +43,14 @@ type NewMapPin struct {
 // the same Campaign.
 const mapPinJoinColumns = `
 	p.id, p.map_id, p.campaign_id, p.node_id, p.x, p.y, p.label_override, p.gm_private,
+	COALESCE(p.external_source, ''), COALESCE(p.external_id, ''),
 	n.name, n.node_type, n.gm_private`
 
 func scanMapPin(row pgx.Row) (MapPin, error) {
 	var p MapPin
 	err := row.Scan(
 		&p.ID, &p.MapID, &p.CampaignID, &p.NodeID, &p.X, &p.Y, &p.LabelOverride, &p.GMPrivate,
+		&p.ExternalSource, &p.ExternalID,
 		&p.NodeName, &p.NodeType, &p.NodeGMPrivate,
 	)
 	return p, err
@@ -59,10 +63,10 @@ func scanMapPin(row pgx.Row) (MapPin, error) {
 func (s *Store) CreatePin(ctx context.Context, n NewMapPin) (MapPin, error) {
 	var id uuid.UUID
 	err := s.db.QueryRow(ctx,
-		`INSERT INTO map_pin (map_id, campaign_id, node_id, x, y, label_override, gm_private)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`INSERT INTO map_pin (map_id, campaign_id, node_id, x, y, label_override, gm_private, external_source, external_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), NULLIF($9, ''))
 		 RETURNING id`,
-		n.MapID, n.CampaignID, n.NodeID, n.X, n.Y, n.LabelOverride, n.GMPrivate).Scan(&id)
+		n.MapID, n.CampaignID, n.NodeID, n.X, n.Y, n.LabelOverride, n.GMPrivate, n.ExternalSource, n.ExternalID).Scan(&id)
 	if code, ok := pgErrCode(err); ok {
 		switch code {
 		case pgUniqueViolation:

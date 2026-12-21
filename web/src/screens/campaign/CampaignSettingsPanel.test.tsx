@@ -78,6 +78,7 @@ describe("CampaignSettingsPanel", () => {
       "General",
       "Session Highlights",
       "Data",
+      "VTT & API access",
       "Danger zone",
     ]);
     // Recording and its two settings are in the open, not behind "Advanced".
