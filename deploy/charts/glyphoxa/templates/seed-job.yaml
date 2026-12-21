@@ -9,14 +9,18 @@ pod has no NPC and crashloops. The seed is idempotent on the demo Tenant name
 (it skips when the Tenant already exists), so the pre-upgrade run neither errors
 nor duplicates data on a chart bump.
 
-- hook + hook-weight: pre-install,pre-upgrade at weight -4 — after the migrate
-  Job (-5), so the schema is current before seeding, yet still ahead of the
-  non-hook serving workloads at weight 0. Helm waits for each weight's hook Jobs
-  to complete before the next, so the migration has finished when the seed runs.
-- hook-delete-policy before-hook-creation: the prior run's Job is cleared before
-  re-running on upgrade, so a leftover completed Job never blocks the new one and
-  its logs stay around until the next upgrade for inspection.
-- initContainer: like the migrate hook, the seed Pod can start before Postgres
+- hook + hook-weight: on upgrade (when Postgres already exists) and against an
+  external DB (postgres.enabled=false), this is a pre-upgrade (or
+  pre-install,pre-upgrade) hook at weight -4 — after the migrate Job (-5), so
+  the schema is current before seeding, yet still ahead of the non-hook serving
+  workloads at weight 0. On a fresh install with in-cluster Postgres
+  (postgres.enabled=true), Postgres is a regular release resource so this Job
+  also renders as a regular resource (avoiding a pre-install deadlock) and
+  relies on wait-for-postgres + backoffLimit: 6 to run once migrations land.
+- hook-delete-policy before-hook-creation (when hooked): the prior run's Job is
+  cleared before re-running on upgrade, so a leftover completed Job never blocks
+  the new one and its logs stay around until the next upgrade for inspection.
+- initContainer: like the migrate Job, the seed Pod can start before Postgres
   accepts connections, so an initContainer blocks on pg_isready against the
   Postgres Service before the seed container runs.
 - GLYPHOXA_DATABASE_URL comes from the DB Secret, pointed at the in-cluster
@@ -32,10 +36,12 @@ metadata:
   labels:
     {{- include "glyphoxa.labels" . | nindent 4 }}
     app.kubernetes.io/component: seed
+  {{- if or .Release.IsUpgrade (not .Values.postgres.enabled) }}
   annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook": {{ ternary "pre-upgrade" "pre-install,pre-upgrade" .Values.postgres.enabled }}
     "helm.sh/hook-weight": {{ .Values.seed.hookWeight | quote }}
     "helm.sh/hook-delete-policy": before-hook-creation
+  {{- end }}
 spec:
   backoffLimit: 6
   template:

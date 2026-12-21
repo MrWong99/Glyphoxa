@@ -209,4 +209,159 @@ plans:
 EOF
 pass "a pre-throttle open-mode values file whose catalog lacks byok-free upgrades with an empty fallback, and says so"
 
+# --- 10. upgrade dry-run plan mentions Postgres StatefulSet/Service adoption -
+d="$workdir/adopt-plan"; make_state "$d" v1.2.3
+out="$(run_update "$d" --dry-run --version v1.3.0 2>&1)" \
+  || fail "adopt dry-run failed: $out"
+grep -q 'adopt existing Postgres StatefulSet/Service' <<<"$out" \
+  || fail "dry-run plan does not mention Postgres adoption: $out"
+pass "upgrade dry-run plan names the Postgres StatefulSet/Service adoption step"
+
+# --- 11-15. live-adoption upgrade paths (offline, stubbed kubectl/helm/curl) -
+# Package the local chart once into a release-shaped tarball so stub curl serves
+# it offline without touching the network.
+chart_tar="$workdir/chart.tar.gz"
+tar -czf "$chart_tar" --transform='s,^,Glyphoxa-v1.3.0/,' deploy/charts/glyphoxa
+
+make_stubs() { # BIN_DIR LOG_FILE STS_META SVC_META [STS_RC] [SVC_RC]
+  local bin="$1" log_file="$2" sts_meta="$3" svc_meta="$4"
+  local sts_rc="${5:-0}" svc_rc="${6:-0}"
+  mkdir -p "$bin"
+
+  cat >"$bin/curl" <<EOF
+#!/usr/bin/env bash
+cat "${chart_tar}"
+EOF
+  chmod +x "$bin/curl"
+
+  cat >"$bin/helm" <<EOF
+#!/usr/bin/env bash
+printf 'helm %s\n' "\$*" >>"${log_file}"
+EOF
+  chmod +x "$bin/helm"
+
+  cat >"$bin/kubectl" <<EOF
+#!/usr/bin/env bash
+printf 'kubectl %s\n' "\$*" >>"${log_file}"
+# Args start with: -n <ns> <verb> <target> ...
+if [ "\${3-}" = "get" ]; then
+  case "\${4-}" in
+    deployment/*-web)
+      printf 'ghcr.io/mrwong99/glyphoxa:v1.2.3'
+      exit 0
+      ;;
+    statefulset/*-postgres)
+      if [ "${sts_rc}" -ne 0 ]; then
+        printf '%s\n' "${sts_meta}" >&2
+        exit "${sts_rc}"
+      fi
+      printf '%s' "${sts_meta}"
+      exit 0
+      ;;
+    service/*-postgres)
+      if [ "${svc_rc}" -ne 0 ]; then
+        printf '%s\n' "${svc_meta}" >&2
+        exit "${svc_rc}"
+      fi
+      printf '%s' "${svc_meta}"
+      exit 0
+      ;;
+  esac
+fi
+exit 0
+EOF
+  chmod +x "$bin/kubectl"
+}
+
+run_update_stubbed() { # BIN_DIR DIR [args...]
+  local bin="$1" dir="$2"; shift 2
+  env -i PATH="${bin}:${PATH}" HOME="$workdir" bash "$UPDATE" --config-dir "$dir" "$@" </dev/null
+}
+
+# --- 11. hook-created Postgres StatefulSet + Service are adopted before upgrade
+d="$workdir/adopt-live"; make_state "$d" v1.2.3
+bin="$workdir/bin-adopt-live"; logf="$workdir/adopt-live.log"; : >"$logf"
+# StatefulSet lacks managed-by + release annotations and has stale hook annotations;
+# Service already has managed-by=Helm, lacks release annotations, and has hook annotations.
+make_stubs "$bin" "$logf" \
+  "|||pre-install,pre-upgrade|-10|before-hook-creation" \
+  "Helm|||pre-install,pre-upgrade|-10|before-hook-creation"
+out="$(run_update_stubbed "$bin" "$d" --version v1.3.0 --skip-backup 2>&1)" \
+  || fail "live-adoption upgrade failed: $out"
+grep -q 'kubectl -n glyphoxa label statefulset/glyphoxa-postgres app.kubernetes.io/managed-by=Helm --overwrite' "$logf" \
+  || fail "StatefulSet missing managed-by was not labeled: $(cat "$logf")"
+if grep -q 'kubectl -n glyphoxa label service/glyphoxa-postgres' "$logf"; then
+  fail "Service already carrying managed-by=Helm was redundantly labeled: $(cat "$logf")"
+fi
+grep -q 'kubectl -n glyphoxa annotate statefulset/glyphoxa-postgres meta.helm.sh/release-name=glyphoxa meta.helm.sh/release-namespace=glyphoxa helm.sh/hook- helm.sh/hook-weight- helm.sh/hook-delete-policy- --overwrite' "$logf" \
+  || fail "StatefulSet was not annotated for Helm adoption: $(cat "$logf")"
+grep -q 'kubectl -n glyphoxa annotate service/glyphoxa-postgres meta.helm.sh/release-name=glyphoxa meta.helm.sh/release-namespace=glyphoxa helm.sh/hook- helm.sh/hook-weight- helm.sh/hook-delete-policy- --overwrite' "$logf" \
+  || fail "Service was not annotated for Helm adoption: $(cat "$logf")"
+if grep -q 'kubectl .* delete ' "$logf"; then
+  fail "adoption must never delete Postgres resources: $(cat "$logf")"
+fi
+adopt_line="$(grep -n 'annotate service/glyphoxa-postgres' "$logf" | cut -d: -f1 | head -n1)"
+helm_line="$(grep -n '^helm upgrade ' "$logf" | cut -d: -f1 | head -n1)"
+[ -n "$adopt_line" ] && [ -n "$helm_line" ] && [ "$adopt_line" -lt "$helm_line" ] \
+  || fail "adoption did not run before helm upgrade: $(cat "$logf")"
+grep -q '^GX_VERSION=v1.3.0$' "$d/install.env" \
+  || fail "install.env was not updated after live-adoption upgrade"
+pass "hook-created Postgres StatefulSet/Service are labeled, annotated, and stripped of hook annotations before helm upgrade"
+
+# --- 12. already-adopted Postgres resources are an idempotent no-op ----------
+d="$workdir/adopt-idempotent"; make_state "$d" v1.2.3
+bin="$workdir/bin-adopt-idempotent"; logf="$workdir/adopt-idempotent.log"; : >"$logf"
+make_stubs "$bin" "$logf" "Helm|glyphoxa|glyphoxa|||" "Helm|glyphoxa|glyphoxa|||"
+out="$(run_update_stubbed "$bin" "$d" --version v1.3.0 --skip-backup 2>&1)" \
+  || fail "already-adopted upgrade failed: $out"
+if grep -Eq 'kubectl .* (label|annotate) ' "$logf"; then
+  fail "already-adopted resources should not be mutated: $(cat "$logf")"
+fi
+grep -q '^helm upgrade ' "$logf" || fail "helm upgrade did not run on idempotent path: $(cat "$logf")"
+pass "already-adopted Postgres StatefulSet/Service are an idempotent no-op"
+
+# --- 13. missing Postgres (external DB / fresh install) is a clean no-op -----
+d="$workdir/adopt-extdb"; make_state "$d" v1.2.3
+bin="$workdir/bin-adopt-extdb"; logf="$workdir/adopt-extdb.log"; : >"$logf"
+make_stubs "$bin" "$logf" \
+  'Error from server (NotFound): statefulsets.apps "glyphoxa-postgres" not found' \
+  'Error from server (NotFound): services "glyphoxa-postgres" not found' \
+  1 1
+out="$(run_update_stubbed "$bin" "$d" --version v1.3.0 --skip-backup 2>&1)" \
+  || fail "external-DB upgrade failed: $out"
+if grep -Eq 'kubectl .* (label|annotate) ' "$logf"; then
+  fail "NotFound Postgres resources should not trigger label/annotate: $(cat "$logf")"
+fi
+grep -q '^helm upgrade ' "$logf" || fail "helm upgrade did not run on external-DB path: $(cat "$logf")"
+pass "missing Postgres resources (external DB / fresh install) are skipped cleanly"
+
+# --- 14. Postgres owned by a different Helm release is refused ---------------
+d="$workdir/adopt-conflict"; make_state "$d" v1.2.3
+bin="$workdir/bin-adopt-conflict"; logf="$workdir/adopt-conflict.log"; : >"$logf"
+make_stubs "$bin" "$logf" "Helm|other-release|glyphoxa|||" "Helm|glyphoxa|glyphoxa|||"
+if out="$(run_update_stubbed "$bin" "$d" --version v1.3.0 --skip-backup 2>&1)"; then
+  fail "adoption overwrote a StatefulSet owned by another Helm release: $out"
+fi
+grep -q 'other-release' <<<"$out" || fail "ownership conflict error does not name the existing release: $out"
+if grep -Eq '^(helm upgrade|kubectl .* (label|annotate)) ' "$logf"; then
+  fail "ownership conflict mutated resources or ran helm upgrade: $(cat "$logf")"
+fi
+pass "Postgres owned by another Helm release is refused before mutating or upgrading"
+
+# --- 15. non-NotFound kubectl errors fail loudly -----------------------------
+d="$workdir/adopt-err"; make_state "$d" v1.2.3
+bin="$workdir/bin-adopt-err"; logf="$workdir/adopt-err.log"; : >"$logf"
+make_stubs "$bin" "$logf" \
+  'Error from server (Forbidden): statefulsets.apps "glyphoxa-postgres" is forbidden' \
+  "Helm|glyphoxa|glyphoxa|||" \
+  1 0
+if out="$(run_update_stubbed "$bin" "$d" --version v1.3.0 --skip-backup 2>&1)"; then
+  fail "Forbidden kubectl error during adoption was swallowed: $out"
+fi
+grep -q 'Forbidden' <<<"$out" || fail "kubectl error did not surface Forbidden: $out"
+if grep -q '^helm upgrade ' "$logf"; then
+  fail "helm upgrade ran despite adoption inspection error: $(cat "$logf")"
+fi
+pass "non-NotFound kubectl errors abort adoption before helm upgrade"
+
 echo "update-test: OK"

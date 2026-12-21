@@ -739,9 +739,10 @@ Field Caps, Rate Limits and the memory bounds apply in both modes
 ### Steps
 
 Two upgrades, not one: `billing subscribe` needs the Plan row, and the
-plans-sync hook writes it only when a `helm upgrade` runs
-(`deploy/charts/glyphoxa/templates/plans-sync-job.yaml`, pre-install and
-pre-upgrade). A single upgrade that also sets `open` boots the pod open while
+plans-sync Job writes it only when a `helm upgrade` runs
+(`deploy/charts/glyphoxa/templates/plans-sync-job.yaml`, `pre-upgrade` hook on
+in-cluster Postgres and `pre-install,pre-upgrade` on an external DB). A single
+upgrade that also sets `open` boots the pod open while
 your own Tenants are still Plan-less: beta limits, no env-fallback keys (their
 sessions fail to start), Highlight clips over 256 MiB of blobs dropped. Binding
 in `allowlist` first is harmless: the allowance gate and the Platform Spend
@@ -1089,6 +1090,70 @@ Every number below is read from the code as merged; check each against
       and raise it to at least 1Gi before the flip.
 - [ ] **Room under `GLYPHOXA_MAX_TENANTS`.** It counts the Tenants that exist
       already: run `glyphoxa billing signups` before the flip.
+
+## 10. Adopting the in-cluster Postgres StatefulSet (#824)
+
+Earlier chart releases annotated the in-cluster Postgres StatefulSet
+(`postgres-statefulset.yaml`) and headless Service (`postgres-service.yaml`) as
+Helm `pre-install,pre-upgrade` hooks with `before-hook-creation`, which deleted
+and recreated the StatefulSet on every `helm upgrade` while the old app pods
+were still connected. Both resources are now regular Helm-managed release
+resources so routine app upgrades patch them in place and leave Postgres
+running untouched unless Postgres-specific values change.
+
+### Automatic adoption (`deploy/saas/update.sh` and `install.sh`)
+
+Before invoking `helm upgrade`, `deploy/saas/update.sh` (and re-runs of
+`deploy/saas/install.sh`) idempotently adopts any existing
+`statefulset/<fullname>-postgres` and `service/<fullname>-postgres` in place:
+
+1. If the resource does not exist (`NotFound`, e.g., an external-DB deployment
+   with `postgres.enabled=false` or a fresh install), it is skipped cleanly.
+2. If `meta.helm.sh/release-name` or `meta.helm.sh/release-namespace` already
+   names a **different** Helm release, the script aborts instead of overwriting
+   ownership.
+3. If the resource already carries `app.kubernetes.io/managed-by=Helm` and the
+   matching release annotations with no stale `helm.sh/hook*` annotations, it is
+   a no-op.
+4. Otherwise, it labels `app.kubernetes.io/managed-by=Helm`, sets
+   `meta.helm.sh/release-name` and `meta.helm.sh/release-namespace`, and strips
+   the stale `helm.sh/hook`, `helm.sh/hook-weight`, and
+   `helm.sh/hook-delete-policy` annotations.
+
+Existing deployments (such as `glyphoxa.com`) therefore upgrade cleanly without
+deleting, recreating, or restarting Postgres.
+
+### Manual adoption (direct `helm upgrade`)
+
+If you manage the release with raw `helm upgrade` instead of `update.sh`, run
+these two idempotent commands **once** before upgrading from a hook-managed
+release (adjusting the namespace, release name, and `<fullname>-postgres` name
+if overridden):
+
+```sh
+kubectl -n glyphoxa label statefulset/glyphoxa-postgres service/glyphoxa-postgres \
+  app.kubernetes.io/managed-by=Helm --overwrite
+kubectl -n glyphoxa annotate statefulset/glyphoxa-postgres service/glyphoxa-postgres \
+  meta.helm.sh/release-name=glyphoxa \
+  meta.helm.sh/release-namespace=glyphoxa \
+  helm.sh/hook- helm.sh/hook-weight- helm.sh/hook-delete-policy- \
+  --overwrite
+```
+
+Without this one-time ownership handoff, Helm refuses to adopt the pre-existing
+hook-created StatefulSet/Service during `helm upgrade` with an
+`invalid ownership metadata` error.
+
+### Fresh install vs. upgrade Job ordering
+
+On a fresh install with `postgres.enabled=true`, the `migrate`, `seed`, and
+`plans-sync` Jobs render as regular release resources alongside Postgres (each
+waiting on its `pg_isready` initContainer and `backoffLimit: 6`) so
+`pre-install` hooks cannot deadlock waiting for a Postgres StatefulSet Helm has
+not created yet. On every `helm upgrade` (and on all installs against an
+external database where `postgres.enabled=false`), they render as `pre-upgrade`
+(or `pre-install,pre-upgrade`) hooks and complete in weight order (`-5`, `-4`,
+`-3`) before the serving pods roll.
 
 ## See also
 

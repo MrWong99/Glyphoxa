@@ -106,6 +106,7 @@ PY
 # broke it. Both render the Web Instance (#118, enabled by default) + the voice
 # Deployment, so the new web Deployment + Service are schema-validated on both.
 validate_path in-cluster-postgres
+validate_path in-cluster-postgres-upgrade --is-upgrade
 validate_path external-db \
   --set postgres.enabled=false \
   --set database.url='postgres://u:p@external.example.com:5432/glyphoxa?sslmode=require'

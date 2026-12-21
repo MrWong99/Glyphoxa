@@ -12,8 +12,10 @@
 #      overrides both refusals once you have read that caveat;
 #   4. when a backup CronJob is configured, takes a pre-upgrade pg_dump and
 #      waits for it — an upgrade without a fresh dump is a bet, not an update;
-#   5. downloads the target release's source tarball and `helm upgrade`s with
-#      ITS chart and its image tag — chart and image move in lockstep, and the
+#   5. downloads the target release's source tarball, idempotently adopts any
+#      pre-existing hook-managed Postgres StatefulSet/Service into the Helm
+#      release in place (no Postgres restart), and `helm upgrade`s with ITS
+#      chart and its image tag — chart and image move in lockstep, and the
 #      chart's pre-upgrade migrate hook brings the schema current BEFORE the
 #      new pod rolls (ADR-0031/0034; `all` mode uses a Recreate strategy, so
 #      expect a brief outage — schedule around live Voice Sessions);
@@ -132,7 +134,7 @@ fi
 if [ -z "${KUBECONFIG-}" ] && [ -n "${GX_KUBECONFIG-}" ] && [ -f "$GX_KUBECONFIG" ]; then
   export KUBECONFIG="$GX_KUBECONFIG"
 fi
-export PATH="/usr/local/bin:$PATH"   # k3s symlinks kubectl here
+export PATH="${PATH}:/usr/local/bin"   # k3s symlinks kubectl here
 
 # ---------------------------------------------------------------- versions --
 log "Resolving versions"
@@ -203,6 +205,7 @@ if [ -n "$DRY_RUN" ]; then
   else
     note "would take NO pre-upgrade backup ($([ -n "$SKIP_BACKUP" ] && echo '--skip-backup' || echo 'none configured'))"
   fi
+  note "would adopt existing Postgres StatefulSet/Service (${GX_FULLNAME}-postgres) into Helm release '${GX_RELEASE}' if still hook-managed (no restart)"
   note "would helm upgrade with the ${TARGET} chart + image (migrate hook runs first)"
   note "would run: helm upgrade ${GX_RELEASE} <${TARGET} chart> ${HELM_ARGS[*]}"
   [ -z "$FALLBACK_NOTE" ] || note "$FALLBACK_NOTE"
@@ -263,9 +266,60 @@ curl -fsSL "https://github.com/${GX_REPO}/archive/refs/tags/${TARGET}.tar.gz" \
 CHART_DIR="$(echo "$WORKDIR"/*/deploy/charts/glyphoxa)"
 [ -d "$CHART_DIR" ] || die "release ${TARGET} has no deploy/charts/glyphoxa"
 
+# adopt_postgres_resources — idempotently transfers ownership of an existing
+# hook-created Postgres StatefulSet and headless Service into the Helm release
+# in place (issue #824) so `helm upgrade` adopts them without deleting or
+# recreating Postgres. Already-adopted resources and external-DB installs
+# (NotFound) are clean no-ops; resources owned by a different Helm release fail
+# loudly instead of overwriting ownership.
+adopt_postgres_resources() {
+  local res meta managed_by rel_name rel_ns hook hook_weight hook_delete
+  local -a ann_args
+  for res in "statefulset/${GX_FULLNAME}-postgres" "service/${GX_FULLNAME}-postgres"; do
+    if ! meta="$(kubectl -n "$GX_NAMESPACE" get "$res" \
+      -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}|{.metadata.annotations.meta\.helm\.sh/release-name}|{.metadata.annotations.meta\.helm\.sh/release-namespace}|{.metadata.annotations.helm\.sh/hook}|{.metadata.annotations.helm\.sh/hook-weight}|{.metadata.annotations.helm\.sh/hook-delete-policy}' 2>&1)"; then
+      if grep -qi 'notfound' <<<"$meta"; then
+        continue
+      fi
+      die "cannot inspect ${res} for Helm adoption: ${meta}"
+    fi
+
+    IFS='|' read -r managed_by rel_name rel_ns hook hook_weight hook_delete <<<"$meta"
+
+    if { [ -n "$rel_name" ] && [ "$rel_name" != "$GX_RELEASE" ]; } \
+      || { [ -n "$rel_ns" ] && [ "$rel_ns" != "$GX_NAMESPACE" ]; }; then
+      die "refusing to adopt ${res}: already owned by Helm release '${rel_name:-<unset>}' (namespace '${rel_ns:-<unset>}'), expected '${GX_RELEASE}' ('${GX_NAMESPACE}')"
+    fi
+
+    if [ "$managed_by" = "Helm" ] \
+      && [ "$rel_name" = "$GX_RELEASE" ] \
+      && [ "$rel_ns" = "$GX_NAMESPACE" ] \
+      && [ -z "$hook" ] \
+      && [ -z "$hook_weight" ] \
+      && [ -z "$hook_delete" ]; then
+      continue
+    fi
+
+    note "adopting ${res} into Helm release '${GX_RELEASE}' (namespace '${GX_NAMESPACE}')"
+    if [ "$managed_by" != "Helm" ]; then
+      kubectl -n "$GX_NAMESPACE" label "$res" \
+        app.kubernetes.io/managed-by=Helm --overwrite
+    fi
+    ann_args=(
+      "meta.helm.sh/release-name=${GX_RELEASE}"
+      "meta.helm.sh/release-namespace=${GX_NAMESPACE}"
+    )
+    [ -n "$hook" ] && ann_args+=("helm.sh/hook-")
+    [ -n "$hook_weight" ] && ann_args+=("helm.sh/hook-weight-")
+    [ -n "$hook_delete" ] && ann_args+=("helm.sh/hook-delete-policy-")
+    kubectl -n "$GX_NAMESPACE" annotate "$res" "${ann_args[@]}" --overwrite
+  done
+}
+
 # ----------------------------------------------------------------- upgrade --
 log "Upgrading ${CURRENT} -> ${TARGET}"
 [ -z "$FALLBACK_NOTE" ] || note "$FALLBACK_NOTE"
+adopt_postgres_resources
 if ! helm upgrade "$GX_RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}"; then
   log "UPGRADE FAILED — diagnostics"
   kubectl -n "$GX_NAMESPACE" get pods -o wide 2>/dev/null || true

@@ -260,12 +260,13 @@ cleanup() {
   local rc=$?
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null || true
   if [ "$rc" -ne 0 ]; then dump_diagnostics; fi
-  # Best-effort release teardown. Helm leaves the chart's HOOK resources (the
-  # Postgres StatefulSet + PVC, the Secret, and the migrate/seed Jobs — all
-  # hook-delete-policy before-hook-creation) in place on uninstall; on a reused
-  # cluster they linger until the next install, while CI deletes the whole
-  # cluster (always()) which reclaims everything. No --wait: teardown readiness
-  # is not asserted and a wedged uninstall must not delay the real exit code.
+  # Best-effort release teardown. Helm removes the regular release resources
+  # (including the Postgres StatefulSet, Service, and fresh-install Jobs) while
+  # leaving hook resources (the Secret) and StatefulSet PVCs in place; on a
+  # reused cluster they linger until the next install, while CI deletes the
+  # whole cluster (always()) which reclaims everything. No --wait: teardown
+  # readiness is not asserted and a wedged uninstall must not delay the real
+  # exit code.
   log "helm uninstall ${RELEASE}"
   helm uninstall "$RELEASE" -n "$NAMESPACE" --timeout 60s >/dev/null 2>&1 || true
   rm -f "$VALUES_FILE"
@@ -311,11 +312,12 @@ web:
 EOF
 
 log "helm install ${RELEASE} (chart ${CHART}, image ${IMAGE_REPO}:${IMAGE_TAG})"
-# --wait blocks until the ORDERED pre-install hook chain succeeds — Postgres
-# (weight -10) up, migrate Job (-5) Completed, seed Job (-4) Completed — and then
-# BOTH the voice and web Deployments reach Available. So a zero exit here already
-# proves the whole chain converged; the explicit asserts below name the exact
-# link on a regression and double as the #37/#118/#128 acceptance checklist.
+# --wait blocks until the regular release resources converge — Postgres Ready,
+# migrate/seed Jobs Completed (they wait on pg_isready and retry via
+# backoffLimit), and BOTH the voice and web Deployments reach Available. So a
+# zero exit here already proves the whole chain converged; the explicit asserts
+# below name the exact link on a regression and double as the #37/#118/#128
+# acceptance checklist.
 helm install "$RELEASE" "$CHART" \
   --namespace "$NAMESPACE" --create-namespace \
   --values "$VALUES_FILE" \

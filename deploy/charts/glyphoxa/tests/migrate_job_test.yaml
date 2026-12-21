@@ -14,23 +14,48 @@ tests:
           path: metadata.name
           value: RELEASE-NAME-glyphoxa-migrate
 
-  - it: is a pre-install AND pre-upgrade Helm hook
+  - it: is a regular release resource on fresh install with in-cluster Postgres
+    # Postgres is a regular release resource (#824), so a pre-install hook would
+    # deadlock waiting for a database Helm has not created yet.
+    asserts:
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-weight"]
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+
+  - it: is a pre-upgrade Helm hook on upgrade with in-cluster Postgres
+    # On upgrade Postgres is already running, so migrate runs as a pre-upgrade
+    # hook at weight -5 ahead of seed (-4), plans (-3), and serving workloads.
+    release:
+      upgrade: true
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-5"
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation
+
+  - it: is a pre-install AND pre-upgrade Helm hook against an external database
+    # An external Postgres already exists before install, so pre-install hooks
+    # run cleanly ahead of serving workloads.
+    set:
+      postgres:
+        enabled: false
+      database:
+        url: postgres://u:p@external.example.com:5432/glyphoxa?sslmode=require
     asserts:
       - equal:
           path: metadata.annotations["helm.sh/hook"]
           value: pre-install,pre-upgrade
-
-  - it: carries a hook-weight that orders it before serving workloads
-    # Serving workloads (#35 seed Job, #36 voice Deployment) are NOT hooks and
-    # so apply at weight 0 / after hooks; a negative weight guarantees the
-    # migration runs first. We pin the exact value the templates use.
-    asserts:
       - equal:
           path: metadata.annotations["helm.sh/hook-weight"]
           value: "-5"
-
-  - it: cleans up the prior hook Job before re-running on upgrade
-    asserts:
       - equal:
           path: metadata.annotations["helm.sh/hook-delete-policy"]
           value: before-hook-creation
