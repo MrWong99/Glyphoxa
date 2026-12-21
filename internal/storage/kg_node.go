@@ -60,6 +60,10 @@ type KGNode struct {
 	// empty means no portrait. Written only by SetNodePortrait — the editor
 	// mutations never touch it, so a save cannot drop a portrait.
 	PortraitBlobKey string
+	// ExternalSource and ExternalID link an imported or bridged Node back to its
+	// external VTT record (e.g. external_source="foundry", external_id="<_id>"; #729).
+	ExternalSource string
+	ExternalID     string
 	// Aspects is the Node's ordered per-fact visibility layer (#542, ADR-0008 third
 	// amendment), populated only by the reads that project it. A PROMPT-FACING read
 	// returns public Aspects ONLY — the exclusion lives in the read's SQL, so this
@@ -78,21 +82,25 @@ type KGNode struct {
 // NewKGNode is the input to CreateNode. node_type is set once at insert and never
 // updated (ADR-0008: type is immutable).
 type NewKGNode struct {
-	CampaignID uuid.UUID
-	Type       KGNodeType
-	Name       string
-	Body       string
-	GMPrivate  bool
+	CampaignID     uuid.UUID
+	Type           KGNodeType
+	Name           string
+	Body           string
+	GMPrivate      bool
+	ExternalSource string
+	ExternalID     string
 }
 
 const kgNodeColumns = `
-	id, campaign_id, node_type, name, body, gm_private, agent_id, created_at, updated_at, portrait_blob_key, character_id`
+	id, campaign_id, node_type, name, body, gm_private, agent_id, created_at, updated_at, portrait_blob_key, character_id,
+	COALESCE(external_source, ''), COALESCE(external_id, '')`
 
 func scanKGNode(row pgx.Row) (KGNode, error) {
 	var n KGNode
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
 		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID,
+		&n.ExternalSource, &n.ExternalID,
 	)
 	return n, err
 }
@@ -118,7 +126,8 @@ func scanKGNodeAspects(row pgx.Row) (KGNode, error) {
 	var aspects []byte
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
-		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID, &aspects,
+		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID,
+		&n.ExternalSource, &n.ExternalID, &aspects,
 	)
 	if err != nil {
 		return n, err
@@ -134,10 +143,10 @@ func scanKGNodeAspects(row pgx.Row) (KGNode, error) {
 // is rejected by Postgres rather than silently stored.
 func (s *Store) CreateNode(ctx context.Context, n NewKGNode) (KGNode, error) {
 	row := s.db.QueryRow(ctx,
-		`INSERT INTO kg_node (campaign_id, node_type, name, body, gm_private)
-		 VALUES ($1, $2::kg_node_type, $3, $4, $5)
+		`INSERT INTO kg_node (campaign_id, node_type, name, body, gm_private, external_source, external_id)
+		 VALUES ($1, $2::kg_node_type, $3, $4, $5, NULLIF($6, ''), NULLIF($7, ''))
 		 RETURNING `+kgNodeColumns,
-		n.CampaignID, n.Type, n.Name, n.Body, n.GMPrivate)
+		n.CampaignID, n.Type, n.Name, n.Body, n.GMPrivate, n.ExternalSource, n.ExternalID)
 	created, err := scanKGNode(row)
 	if err != nil {
 		return KGNode{}, fmt.Errorf("storage: create kg node: %w", err)
@@ -365,7 +374,8 @@ const kgFactsCap = 50
 // Node columns from `kg_node n` joined to a ranked CTE — the bare list would be
 // ambiguous.
 const kgNodeColumnsN = `
-	n.id, n.campaign_id, n.node_type, n.name, n.body, n.gm_private, n.agent_id, n.created_at, n.updated_at, n.portrait_blob_key, n.character_id`
+	n.id, n.campaign_id, n.node_type, n.name, n.body, n.gm_private, n.agent_id, n.created_at, n.updated_at, n.portrait_blob_key, n.character_id,
+	COALESCE(n.external_source, ''), COALESCE(n.external_id, '')`
 
 // AgentNodeFacts returns the edge-aware Hot Context fact set for a Character NPC
 // Agent (#133, ADR-0008 amendment): the Agent's own linked Node plus its
@@ -472,7 +482,8 @@ func scanKGNodeFact(row pgx.Row) (KGNode, error) {
 	var aspects []byte
 	err := row.Scan(
 		&n.ID, &n.CampaignID, &n.Type, &n.Name, &n.Body, &n.GMPrivate, &n.AgentID,
-		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID, &aspects, &n.RelationNote, &n.RelationDisposition,
+		&n.CreatedAt, &n.UpdatedAt, &n.PortraitBlobKey, &n.CharacterID,
+		&n.ExternalSource, &n.ExternalID, &aspects, &n.RelationNote, &n.RelationDisposition,
 	)
 	if err != nil {
 		return n, err

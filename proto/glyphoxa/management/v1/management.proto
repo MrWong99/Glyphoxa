@@ -595,6 +595,26 @@ service CampaignService {
   // RevokeCampaignInvitation stops one of the Active Campaign's links from
   // working. Guests it already admitted stay.
   rpc RevokeCampaignInvitation(RevokeCampaignInvitationRequest) returns (RevokeCampaignInvitationResponse);
+
+  // ── VTT Live Bridge Machine Tokens & Pairing Codes (ADR-0016, #729) ───────
+  // All five procedures are GM-only: a Campaign Guest can never view, create,
+  // or revoke campaign machine tokens or pairing codes.
+
+  // ListMachineTokens returns the Campaign's machine tokens (metadata only;
+  // secrets are never stored or returned) and active pairing codes.
+  rpc ListMachineTokens(ListMachineTokensRequest) returns (ListMachineTokensResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  // CreateMachineToken mints a campaign-scoped glx_ bearer token directly and
+  // returns the raw secret ONCE.
+  rpc CreateMachineToken(CreateMachineTokenRequest) returns (CreateMachineTokenResponse);
+  // RevokeMachineToken immediately revokes one machine token of the Campaign.
+  rpc RevokeMachineToken(RevokeMachineTokenRequest) returns (RevokeMachineTokenResponse);
+  // CreateBridgePairingCode mints a 10-minute single-use pairing code an
+  // external VTT client exchanges at POST /api/bridge/v1/pair for a glx_ token.
+  rpc CreateBridgePairingCode(CreateBridgePairingCodeRequest) returns (CreateBridgePairingCodeResponse);
+  // RevokeBridgePairingCode cancels an unredeemed pairing code of the Campaign.
+  rpc RevokeBridgePairingCode(RevokeBridgePairingCodeRequest) returns (RevokeBridgePairingCodeResponse);
 }
 
 // ToolGrant is one built-in Tool's availability and grant state for a single
@@ -4850,3 +4870,94 @@ message StopPlanningCallRequest {
 message StopPlanningCallResponse {
   PlanningCall call = 1;
 }
+
+// ── VTT Live Bridge Machine Tokens & Pairing Codes (ADR-0016, #729) ─────────
+
+// MachineToken is one campaign-scoped bearer token's metadata. The secret is
+// never stored and never returned after creation/pairing; last_four identifies
+// the token in the UI.
+message MachineToken {
+  string id = 1;
+  string name = 2;
+  string last_four = 3;
+  // visibility is "gm" or "player".
+  string visibility = 4;
+  // scopes lists narrow capabilities ("map:write", "kg:read", "kg:write", "recap:read").
+  repeated string scopes = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  google.protobuf.Timestamp revoked_at = 8;
+  google.protobuf.Timestamp last_used_at = 9;
+}
+
+// BridgePairingCode is one active, unredeemed 10-minute pairing code's metadata.
+message BridgePairingCode {
+  string id = 1;
+  string name = 2;
+  string visibility = 3;
+  repeated string scopes = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp expires_at = 6;
+  google.protobuf.Timestamp token_expires_at = 7;
+}
+
+message ListMachineTokensRequest {
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
+
+message ListMachineTokensResponse {
+  repeated MachineToken tokens = 1;
+  repeated BridgePairingCode pairing_codes = 2;
+}
+
+message CreateMachineTokenRequest {
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string name = 2 [(limit) = {max_len: 120}];
+  // visibility is "gm" or "player".
+  string visibility = 3 [(limit) = {max_len: 16}];
+  repeated string scopes = 4 [(limit) = {
+    max_len: 32
+    max_items: 16
+  }];
+  // expires_in_days 0 = never expires; at most 365.
+  int32 expires_in_days = 5;
+}
+
+message CreateMachineTokenResponse {
+  MachineToken token = 1;
+  // raw_token is the plaintext glx_<random> bearer token, returned ONCE.
+  string raw_token = 2;
+}
+
+message RevokeMachineTokenRequest {
+  string id = 1 [(limit) = {max_len: 64}];
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+message RevokeMachineTokenResponse {}
+
+message CreateBridgePairingCodeRequest {
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string name = 2 [(limit) = {max_len: 120}];
+  // visibility is "gm" or "player".
+  string visibility = 3 [(limit) = {max_len: 16}];
+  repeated string scopes = 4 [(limit) = {
+    max_len: 32
+    max_items: 16
+  }];
+  // token_expires_in_days 0 = minted token never expires; at most 365.
+  int32 token_expires_in_days = 5;
+}
+
+message CreateBridgePairingCodeResponse {
+  BridgePairingCode pairing_code = 1;
+  // raw_code is the single-use pairing code (XXXX-XXXX-XXXX), returned ONCE.
+  string raw_code = 2;
+}
+
+message RevokeBridgePairingCodeRequest {
+  string id = 1 [(limit) = {max_len: 64}];
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+message RevokeBridgePairingCodeResponse {}

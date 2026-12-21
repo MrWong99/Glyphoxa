@@ -1299,6 +1299,33 @@ func purgeExpiredSessions(ctx context.Context, store expiredSessionPurger, inter
 	}
 }
 
+// expiredPairingCodePurger is the housekeeping write [purgeExpiredPairingCodes]
+// needs. *storage.Store satisfies it.
+type expiredPairingCodePurger interface {
+	PurgeExpiredPairingCodes(ctx context.Context) (int64, error)
+}
+
+// purgeExpiredPairingCodes deletes expired or redeemed VTT bridge pairing codes
+// now and then once per interval until ctx is cancelled (#729). Idempotent
+// across replicas and never fails boot.
+func purgeExpiredPairingCodes(ctx context.Context, store expiredPairingCodePurger, interval time.Duration, log *slog.Logger) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		switch purged, err := store.PurgeExpiredPairingCodes(ctx); {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("purge of expired bridge pairing codes failed; retrying on the next pass", "err", err)
+		case err == nil && purged > 0:
+			log.Info("purged expired bridge pairing codes", "count", purged)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 // auditPurger is the housekeeping write [purgeAuditEvents] needs.
 // *storage.Store satisfies it.
 type auditPurger interface {

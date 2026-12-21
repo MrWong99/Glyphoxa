@@ -31,6 +31,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
+	"github.com/MrWong99/Glyphoxa/internal/bridge"
 	"github.com/MrWong99/Glyphoxa/internal/bundle"
 	"github.com/MrWong99/Glyphoxa/internal/embedworker"
 	"github.com/MrWong99/Glyphoxa/internal/foundry"
@@ -1141,10 +1142,11 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	if err := sweepAllowlistSessions(ctx, store, dev, admission, allow, log); err != nil {
 		return err
 	}
-	// Expired-session housekeeping (#643): one pass now, then daily, in every
-	// posture — allowlist, open and dev mode alike. Rides the process signal
-	// ctx, so SIGTERM stops it.
+	// Expired-session and bridge pairing-code housekeeping (#643, #729): one
+	// pass now, then daily, in every posture — allowlist, open and dev mode
+	// alike. Rides the process signal ctx, so SIGTERM stops them.
 	go purgeExpiredSessions(ctx, store, sessionPurgeInterval, log)
+	go purgeExpiredPairingCodes(ctx, store, sessionPurgeInterval, log)
 
 	// The Audit Trail (ADR-0068): one recorder for every entry point this
 	// process serves — Connect mutations and plain mounts (the policy below),
@@ -2419,8 +2421,34 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		web.Mount{Path: oauthLoginPath, Handler: http.HandlerFunc(oauth.Login)},
 		web.Mount{Path: oauthCallbackPath, Handler: http.HandlerFunc(oauth.Callback)},
 	)
-	// Every mount, before its body is read: the per-address Rate Limit.
-	return guardMountsByAddress(policy, limitCfg, mounts)
+	// Every non-bridge mount, before its body is read: the per-address Rate Limit.
+	guardedMounts := guardMountsByAddress(policy, limitCfg, mounts)
+
+	// VTT live bridge REST endpoints (/api/bridge/v1/..., ADR-0016 amendment,
+	// #729): strict bearer-token auth (never cookies) with permissive
+	// non-credentialed CORS, mounted outside MustGuardMounts so cookie routes
+	// never gain Access-Control-Allow-Origin. WithCORS sits OUTSIDE GuardIP so
+	// even outer per-IP 429 responses remain readable by browser VTT origins.
+	bridgeHandler := &bridge.Handler{
+		Store:           store,
+		Limiter:         limiter,
+		LimitCfg:        limitCfg,
+		Quota:           quota,
+		Audit:           auditRec,
+		TrustedIPHeader: edge.ClientIPHeader,
+		Log:             log,
+	}
+	bridgeMounts := bridgeHandler.Mounts()
+	bridgePatterns := make([]string, 0, len(bridgeMounts))
+	for p := range bridgeMounts {
+		bridgePatterns = append(bridgePatterns, p)
+	}
+	slices.Sort(bridgePatterns)
+	for _, p := range bridgePatterns {
+		h := policy.GuardIP(bridgeMounts[p], limitCfg.IP, nil)
+		guardedMounts = append(guardedMounts, web.Mount{Path: p, Handler: bridge.WithCORS(h)})
+	}
+	return guardedMounts
 }
 
 // publicProcedures is the interceptor stack's public set: the ONLY Connect

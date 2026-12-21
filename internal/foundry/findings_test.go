@@ -544,7 +544,10 @@ func TestPinPaddingMatchesFoundry(t *testing.T) {
 		},
 	}
 	b, notices := mustConvert(t, &fvtt.World{Scenes: []fvtt.Scene{s}}, foundry.Options{})
-	want := []bundle.Pin{{NodeID: "p:s:centre", X: 0.5, Y: 0.5}, {NodeID: "p:s:corner", X: 1, Y: 1}}
+	want := []bundle.Pin{
+		{NodeID: "p:s:centre", X: 0.5, Y: 0.5, ExternalSource: foundry.ExternalSource, ExternalID: "centre"},
+		{NodeID: "p:s:corner", X: 1, Y: 1, ExternalSource: foundry.ExternalSource, ExternalID: "corner"},
+	}
 	if got := findMap(t, b, "s:s").Pins; !slices.Equal(got, want) {
 		t.Errorf("pins = %+v\n  want %+v", got, want)
 	}

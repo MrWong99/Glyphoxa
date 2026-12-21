@@ -99,12 +99,14 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 	bNodes := make([]Node, 0, len(nodes))
 	for _, n := range nodes {
 		bn := Node{
-			ID:        n.ID.String(),
-			Type:      string(n.Type),
-			Name:      n.Name,
-			Body:      n.Body,
-			GMPrivate: n.GMPrivate,
-			Tags:      tagsByNode[n.ID],
+			ID:             n.ID.String(),
+			Type:           string(n.Type),
+			Name:           n.Name,
+			Body:           n.Body,
+			GMPrivate:      n.GMPrivate,
+			Tags:           tagsByNode[n.ID],
+			ExternalSource: n.ExternalSource,
+			ExternalID:     n.ExternalID,
 		}
 		if n.AgentID.Valid {
 			bn.AgentID = n.AgentID.UUID.String()
@@ -375,11 +377,13 @@ func exportMaps(ctx context.Context, st ExportStore, campaignID uuid.UUID, withI
 	out := make([]Map, 0, len(maps))
 	for _, m := range maps {
 		bm := Map{
-			ID:        m.ID.String(),
-			Name:      m.Name,
-			WidthPx:   m.WidthPx,
-			HeightPx:  m.HeightPx,
-			GMPrivate: m.GMPrivate,
+			ID:             m.ID.String(),
+			Name:           m.Name,
+			WidthPx:        m.WidthPx,
+			HeightPx:       m.HeightPx,
+			GMPrivate:      m.GMPrivate,
+			ExternalSource: m.ExternalSource,
+			ExternalID:     m.ExternalID,
 		}
 		if m.ParentMapID.Valid {
 			bm.ParentMapID = m.ParentMapID.UUID.String()
@@ -407,11 +411,13 @@ func exportMaps(ctx context.Context, st ExportStore, campaignID uuid.UUID, withI
 		}
 		for _, p := range pins {
 			bm.Pins = append(bm.Pins, Pin{
-				NodeID:        p.NodeID.String(),
-				X:             p.X,
-				Y:             p.Y,
-				LabelOverride: p.LabelOverride,
-				GMPrivate:     p.GMPrivate,
+				NodeID:         p.NodeID.String(),
+				X:              p.X,
+				Y:              p.Y,
+				LabelOverride:  p.LabelOverride,
+				GMPrivate:      p.GMPrivate,
+				ExternalSource: p.ExternalSource,
+				ExternalID:     p.ExternalID,
 			})
 		}
 		out = append(out, bm)

@@ -775,15 +775,18 @@ func (c *converter) convertJournals() {
 		if j.CompendiumSource != "" {
 			c.n.moduleContent++
 		}
+		extSrc, extID := externalRef(j.ID)
 		n := &doc{
 			node: bundle.Node{
-				ID:        c.ref("j:", j.ID),
-				Type:      typ,
-				Name:      cleanName(j.Name),
-				Body:      body,
-				GMPrivate: d.private,
-				Aspects:   d.notes,
-				Tags:      folder.tagList(),
+				ID:             c.ref("j:", j.ID),
+				Type:           typ,
+				Name:           cleanName(j.Name),
+				Body:           body,
+				GMPrivate:      d.private,
+				Aspects:        d.notes,
+				Tags:           folder.tagList(),
+				ExternalSource: extSrc,
+				ExternalID:     extID,
 			},
 			links: d.links,
 		}
@@ -840,15 +843,18 @@ func (c *converter) convertActors() {
 		if c.stopped() {
 			return
 		}
+		extSrc, extID := externalRef(a.ID)
 		n := &doc{
 			node: bundle.Node{
-				ID:        c.ref("a:", a.ID),
-				Type:      typ,
-				Name:      cleanName(name),
-				Body:      body,
-				GMPrivate: d.private,
-				Aspects:   d.notes,
-				Tags:      folder.tagList(),
+				ID:             c.ref("a:", a.ID),
+				Type:           typ,
+				Name:           cleanName(name),
+				Body:           body,
+				GMPrivate:      d.private,
+				Aspects:        d.notes,
+				Tags:           folder.tagList(),
+				ExternalSource: extSrc,
+				ExternalID:     extID,
 			},
 			links: d.links,
 		}
