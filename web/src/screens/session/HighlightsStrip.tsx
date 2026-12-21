@@ -13,6 +13,7 @@ import { stripMarkdown } from "@/components/ui/Markdown";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { invalidateMethodQueries } from "@/lib/queryClient";
+import { scrollBehavior } from "@/lib/reducedMotion";
 import { useCan } from "@/app/capabilities";
 import { useI18n, type Lang } from "@/i18n";
 import { formatClock } from "./useSessionEvents";
@@ -91,7 +92,7 @@ export function HighlightsStrip({
     if (!highlights.some((h) => h.id === focusHighlightId)) return; // wait for the row
     const el = document.querySelector(`[data-highlight-id="${focusHighlightId}"]`);
     try {
-      (el as HTMLElement | null)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      (el as HTMLElement | null)?.scrollIntoView?.({ block: "center", behavior: scrollBehavior() });
     } catch {
       // jsdom / older browsers: scrollIntoView is a no-op; the focus still resolves.
     }

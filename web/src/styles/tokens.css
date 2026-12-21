@@ -347,3 +347,21 @@
     --page-gutter: 16px;
   }
 }
+
+/* ===== REDUCED MOTION (ADR-0017 / #833) ================================
+ * Collapse motion duration tokens when either the OS requests reduced motion
+ * or the user enabled the in-app toggle (`data-reduce-motion="true"` on <html>).
+ */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0.001ms;
+    --duration-base: 0.001ms;
+    --duration-slow: 0.001ms;
+  }
+}
+
+:root[data-reduce-motion="true"] {
+  --duration-fast: 0.001ms;
+  --duration-base: 0.001ms;
+  --duration-slow: 0.001ms;
+}

@@ -1395,6 +1395,10 @@
     animation: none;
   }
 }
+:root[data-reduce-motion="true"] .gx-voice-row__dot[data-speaking],
+:root[data-reduce-motion="true"] .gx-typing__dots i {
+  animation: none;
+}
 
 /* In-flight player-bind affordance (#279). */
 .gx-session__bind {

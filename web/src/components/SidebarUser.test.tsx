@@ -26,9 +26,11 @@ beforeEach(() => {
   navigate.mockClear();
   vi.mocked(toast.error).mockClear();
   localStorage.clear();
+  document.documentElement.removeAttribute("data-reduce-motion");
 });
 afterEach(() => {
   localStorage.clear();
+  document.documentElement.removeAttribute("data-reduce-motion");
 });
 
 const sora = (role = "operator") => create(UserSchema, { name: "Sora Vance", role, avatar: "" });
@@ -152,7 +154,26 @@ describe("SidebarUser account menu", () => {
     fireEvent.keyDown(button, { key: "Enter" });
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitemradio", { name: "Deutsch" })).toHaveAttribute("aria-checked", "true");
+    expect(within(menu).getByRole("menuitemcheckbox", { name: "Bewegung reduzieren" })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: "Abmelden" })).toBeInTheDocument();
+  });
+
+  it("toggles Reduce motion from the account menu, updating data-reduce-motion and localStorage (#833)", () => {
+    renderUser();
+    const item = within(openMenu()).getByRole("menuitemcheckbox", { name: "Reduce motion" });
+    expect(item).toHaveAttribute("aria-checked", "false");
+    expect(document.documentElement.hasAttribute("data-reduce-motion")).toBe(false);
+
+    fireEvent.click(item);
+    expect(localStorage.getItem("gx-reduce-motion")).toBe("1");
+    expect(document.documentElement.getAttribute("data-reduce-motion")).toBe("true");
+
+    const checked = within(openMenu()).getByRole("menuitemcheckbox", { name: "Reduce motion" });
+    expect(checked).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(checked);
+    expect(localStorage.getItem("gx-reduce-motion")).toBeNull();
+    expect(document.documentElement.hasAttribute("data-reduce-motion")).toBe(false);
   });
 });
 

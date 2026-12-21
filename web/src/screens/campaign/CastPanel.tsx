@@ -18,6 +18,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useDirtyGuard } from "@/components/ui/useDirtyGuard";
 import { useI18n } from "@/i18n";
+import { scrollBehavior } from "@/lib/reducedMotion";
 import { errorMessage } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { AgentEditor } from "./AgentEditor";
@@ -216,7 +217,7 @@ export function CastPanel() {
     lastSelected.current = id;
     if (previous === null || previous === id || castMode !== "edit") return;
     if (typeof window.matchMedia !== "function" || !window.matchMedia("(max-width: 720px)").matches) return;
-    editorPane.current?.scrollIntoView?.({ block: "start", behavior: "smooth" });
+    editorPane.current?.scrollIntoView?.({ block: "start", behavior: scrollBehavior() });
   }, [selected?.id, castMode]);
 
   const npcCount = roster.filter((a) => !isButler(a)).length;

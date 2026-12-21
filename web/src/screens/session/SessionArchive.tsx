@@ -14,6 +14,7 @@ import { QueryBoundary } from "@/components/ui/QueryBoundary";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useI18n } from "@/i18n";
+import { scrollBehavior } from "@/lib/reducedMotion";
 import { HighlightsStrip } from "./HighlightsStrip";
 import { SessionHistory } from "./SessionHistory";
 import { formatDay, formatTime, tsMs } from "./sessionFormat";
@@ -88,7 +89,7 @@ export function SessionArchive() {
     try {
       document
         .querySelector<HTMLElement>(`[data-line-id="${pendingJump.lineId}"]`)
-        ?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+        ?.scrollIntoView?.({ block: "center", behavior: scrollBehavior() });
     } catch {
       // jsdom / older browsers: the highlight still applies.
     }

@@ -18,6 +18,7 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { FirstCampaignCTA } from "@/components/FirstCampaignCTA";
+import { scrollBehavior } from "@/lib/reducedMotion";
 import { useActionHost } from "@/actions/ActionHost";
 import { invocationAvailability } from "@/actions/availability";
 import { pendingKey } from "@/actions/executors";
@@ -299,7 +300,7 @@ export function Session() {
     setHighlightedLineId(lineId);
     const el = document.querySelector(`[data-line-id="${lineId}"]`);
     try {
-      (el as HTMLElement | null)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      (el as HTMLElement | null)?.scrollIntoView?.({ block: "center", behavior: scrollBehavior() });
     } catch {
       // jsdom / older browsers: scrollIntoView is a no-op; the highlight still applies.
     }

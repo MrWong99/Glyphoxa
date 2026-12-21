@@ -316,3 +316,7 @@
     transition: none;
   }
 }
+:root[data-reduce-motion="true"] .gx-inbox .gx-inbox__chip,
+:root[data-reduce-motion="true"] .gx-inbox .gx-inbox__bar > span {
+  transition: none;
+}

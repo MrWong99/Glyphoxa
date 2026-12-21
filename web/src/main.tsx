@@ -5,6 +5,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { Providers } from "@/app/Providers";
 import { router } from "@/app/router";
 import { detectLang, loadCatalog } from "@/i18n";
+import { initReduceMotion } from "@/lib/reducedMotion";
 import { transport } from "@/lib/transport";
 import { makeQueryClient } from "@/lib/queryClient";
 
@@ -12,6 +13,8 @@ import "@/styles/fonts.css";
 import "@/styles/tokens.css";
 import "@/styles/base.css";
 import "@/styles/components.css";
+
+initReduceMotion();
 
 const queryClient = makeQueryClient();
 

@@ -30,8 +30,8 @@ type Opts = {
   members?: ("aravel" | "borin")[];
   /** Start with no Characters at all. */
   empty?: boolean;
-  /** Aravel's player has signed in with Discord. */
-  linked?: boolean;
+  /** Optional legacy linkedUserId payload on the wire (unused since ADR-0065/0066). */
+  legacyLinkedUserId?: string;
   /** ListCharacters fails until this is flipped. */
   failList?: { on: boolean };
 };
@@ -45,7 +45,7 @@ function mockTransport(opts: Opts = {}) {
           name: "Aravel",
           aliases: ["the ranger"],
           discordUserId: ARAVEL_ID,
-          linkedUserId: opts.linked ? "user-1" : "",
+          linkedUserId: opts.legacyLinkedUserId ?? "",
         }),
       ];
   const everyone = {
@@ -141,12 +141,19 @@ describe("PlayersPanel list", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent(/Known only by their Discord user ID/);
   });
 
-  it("explains the Linked badge too", async () => {
-    renderPanel({ members: [], linked: true });
+  it("ignores legacy linkedUserId on the wire (ADR-0056 superseded by Campaign Guests, #833)", async () => {
+    renderPanel({ members: [], legacyLinkedUserId: "user-1" });
     const row = rowOf(await screen.findByText("Aravel").then(() => "Aravel"));
-    const badge = within(row).getByRole("button", { name: "Linked" });
-    act(() => badge.focus());
-    expect(screen.getByRole("tooltip")).toHaveTextContent(/signed in to Glyphoxa with their Discord account/);
+    expect(within(row).queryByRole("button", { name: "Linked" })).not.toBeInTheDocument();
+    // Still falls back to the ordinary Discord ID badge when the player is not in voice.
+    expect(within(row).getByRole("button", { name: "Discord ID" })).toBeInTheDocument();
+  });
+
+  it("shows no Discord ID badge while the player is in voice even if legacy linkedUserId is set", async () => {
+    renderPanel({ members: ["aravel"], legacyLinkedUserId: "user-1" });
+    const row = rowOf(await screen.findByText("Aravel").then(() => "Aravel"));
+    expect(within(row).queryByRole("button", { name: "Linked" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Discord ID" })).not.toBeInTheDocument();
   });
 
   it("an empty campaign says what players are for and offers the one action", async () => {

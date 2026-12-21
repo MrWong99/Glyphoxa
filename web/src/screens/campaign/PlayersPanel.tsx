@@ -307,24 +307,14 @@ export function PlayersPanel() {
                       button is not. A button of its own (the tooltip's
                       trigger), not a focusable span a screen reader announces
                       as bare text. */}
-                  {c.linkedUserId !== "" ? (
-                    <Tooltip content={t("players.badgeLinkedTip")}>
+                  {!member && (
+                    <Tooltip content={t("players.badgeDiscordIdTip")}>
                       <button type="button" className="gx-players__badge">
-                        <Badge variant="gold" size="sm">
-                          {t("campaign.badgeLinked")}
+                        <Badge variant="neutral" size="sm">
+                          {t("campaign.badgeDiscordId")}
                         </Badge>
                       </button>
                     </Tooltip>
-                  ) : (
-                    !member && (
-                      <Tooltip content={t("players.badgeDiscordIdTip")}>
-                        <button type="button" className="gx-players__badge">
-                          <Badge variant="neutral" size="sm">
-                            {t("campaign.badgeDiscordId")}
-                          </Badge>
-                        </button>
-                      </Tooltip>
-                    )
                   )}
                 </li>
               );
