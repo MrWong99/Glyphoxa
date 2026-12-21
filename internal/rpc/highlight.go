@@ -16,6 +16,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -458,6 +459,9 @@ func (s *SessionServer) SetHighlightSound(
 				return nil, connect.NewError(connect.CodeFailedPrecondition,
 					errors.New("sound generation requires an ElevenLabs tts provider configuration"))
 			}
+			if errors.Is(ferr, llmbuild.ErrNoPlatformKeyEntitlement) {
+				return nil, connect.NewError(connect.CodeFailedPrecondition, gmError(llmbuild.ErrNoPlatformKeyEntitlement))
+			}
 			return nil, internalErr(s.log, "SetHighlightSound: probe sound factory failed", ferr)
 		}
 		// Allowance precheck (#658): this request schedules a paid generation it
@@ -606,6 +610,9 @@ func (s *SessionServer) RetryHighlightImage(
 		if errors.Is(ferr, highlight.ErrImageNotConfigured) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition,
 				errors.New("image generation requires a Gemini provider configuration"))
+		}
+		if errors.Is(ferr, llmbuild.ErrNoPlatformKeyEntitlement) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, gmError(llmbuild.ErrNoPlatformKeyEntitlement))
 		}
 		return nil, internalErr(s.log, "RetryHighlightImage: probe image factory failed", ferr)
 	}

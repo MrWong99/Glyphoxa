@@ -1551,34 +1551,39 @@ func newWebSearchKeysFor(providerID, apiKeyEnv string, store providerConfigReade
 }
 
 // newSoundFactory builds the sound-generator factory Highlight sound
-// enrichment uses (#312, ADR-0004 amendment 2026-07-22): sound generation
-// rides the Tenant's existing `tts` Provider Config and uses its key IFF the
-// configured provider is ElevenLabs — deliberately NOT a new Component. Any
-// other tts provider, no tts row at all (the provider identity is then
-// unknown, so the amendment reads it as not configured), or no resolvable key
-// is highlight.ErrSoundNotConfigured — the clean no-op, no retry, no spend.
-// The ADR-0039 hybrid key policy and the ADR-0054 gated resolve apply exactly
-// as in newImageFactory: a saved key needs the cipher (loud error, never a
-// silent env fallback), an entitlement refusal errors before the env fallback
-// can spend the deployment's ELEVENLABS key.
+// enrichment uses (#312, ADR-0004 amendment): sound generation rides the
+// Tenant's existing `tts` Provider Config when one is saved and uses its key
+// iff the configured provider is ElevenLabs — deliberately NOT a new
+// Component. A Tenant with no `tts` row (or a keyless "env" placeholder row)
+// rides the deployment's Platform Key (ELEVENLABS_API_KEY) behind the
+// ADR-0054/0055 entitlement gate, matching live voice TTS, TTS preview,
+// newImageFactory, and newWebSearchKeysFor. An explicit non-ElevenLabs `tts`
+// provider or no resolvable key is highlight.ErrSoundNotConfigured — the clean
+// no-op, no retry, no spend. A saved key needs the cipher (loud error, never a
+// silent env fallback); an unentitled Tenant fails with
+// llmbuild.ErrNoPlatformKeyEntitlement before the env fallback can spend the
+// deployment's ELEVENLABS key.
 func newSoundFactory(store providerConfigReader, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement) highlight.SoundGeneratorFactory {
 	return func(fctx context.Context, tenantID uuid.UUID) (soundgen.Generator, error) {
+		var cfgPtr *storage.ProviderConfig
 		cfg, cerr := store.GetProviderConfigByComponent(fctx, tenantID, storage.ComponentTTS)
-		if errors.Is(cerr, storage.ErrNotFound) {
-			return nil, highlight.ErrSoundNotConfigured
-		}
-		if cerr != nil {
+		switch {
+		case cerr == nil:
+			if cfg.Provider != soundelevenlabs.ProviderID {
+				return nil, highlight.ErrSoundNotConfigured
+			}
+			if cfg.CredentialsLast4 != "" && cfg.CredentialsLast4 != llmbuild.EnvPlaceholderLast4 {
+				cfgPtr = &cfg
+			}
+		case !errors.Is(cerr, storage.ErrNotFound):
 			return nil, cerr
 		}
-		if cfg.Provider != soundelevenlabs.ProviderID {
-			return nil, highlight.ErrSoundNotConfigured
-		}
-		key, kerr := llmbuild.ResolveKeyGated(fctx, keyEnt, tenantID, cipher, &cfg, storage.ComponentTTS)
+		key, kerr := llmbuild.ResolveKeyGated(fctx, keyEnt, tenantID, cipher, cfgPtr, storage.ComponentTTS)
 		if kerr != nil {
-			return nil, kerr // saved key without cipher = loud error (ADR-0039)
+			return nil, kerr // saved key without cipher (ADR-0039) or unentitled platform fallback (ADR-0054)
 		}
 		if key == "" {
-			key = os.Getenv(soundelevenlabs.APIKeyEnv)
+			key = strings.TrimSpace(os.Getenv(soundelevenlabs.APIKeyEnv))
 		}
 		if key == "" {
 			return nil, highlight.ErrSoundNotConfigured

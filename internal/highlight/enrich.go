@@ -18,6 +18,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/imagegen"
 	"github.com/MrWong99/Glyphoxa/internal/jobs"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -243,7 +244,7 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 		}
 
 		gen, model, err := factory(ctx, p.TenantID)
-		if errors.Is(err, ErrImageNotConfigured) {
+		if errors.Is(err, ErrImageNotConfigured) || errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement) {
 			if merr := store.MarkHighlightImageEnrichment(ctx, p.HighlightID, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
 				release()
 				return fmt.Errorf("highlight enrich: mark skipped (unconfigured): %w", merr)

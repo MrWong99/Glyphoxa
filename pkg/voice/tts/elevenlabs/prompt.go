@@ -59,9 +59,13 @@ func (c *Client) AudioMarkupPrompt(voice tts.Voice) string {
 	var b strings.Builder
 	b.WriteString("This voice is rendered by an ElevenLabs model that understands inline audio tags. ")
 	b.WriteString("Format spoken text with inline audio tags in square brackets to control delivery (NOT SSML). ")
+	b.WriteString("Use inline audio tags actively whenever your character laughs, chuckles, sighs, whispers, gasps, hesitates, or shifts tone ")
+	b.WriteString("(for example \"[chuckles] Das glaubst du doch selbst nicht!\" or \"[sighs] Na schön, komm rein.\") ")
+	b.WriteString("instead of describing those reactions in words. ")
+	b.WriteString("Tags are always written in English from the vocabulary below, even when speaking another language. ")
 	b.WriteString("Each tag affects approximately the next 4–5 words before delivery returns to normal. ")
 	b.WriteString("Place tags before the words they modify; never wrap a whole sentence in a tag. ")
-	b.WriteString("Use sparingly: 1–3 tags per sentence is typical. ")
+	b.WriteString("Use naturally when emotion, non-verbal vocalizations, or pacing fit (typically 0–2 tags per sentence). ")
 	b.WriteString("For a pause write [pause] or [long pause]; never use SSML break elements, which are ignored. ")
 	b.WriteString("Do not invent tags outside the listed vocabulary — unrecognised brackets may be read aloud verbatim. ")
 	b.WriteString("Supported tag vocabulary by category: ")
@@ -92,6 +96,28 @@ func (c *Client) AudioMarkupPrompt(voice tts.Voice) string {
 		}
 	}
 	return b.String()
+}
+
+// AllowedAudioTags implements [tts.AudioTagVocabulary]. Returns the base v3/v4
+// audio-tag vocabulary plus any Voice-specific SuggestedAudioTags for
+// tag-capable models, or an empty non-nil slice for models that read brackets
+// aloud (so the delivery scrubber strips every bracketed span).
+func (c *Client) AllowedAudioTags(voice tts.Voice) []string {
+	if !supportsAudioTags(ModelOf(voice)) {
+		return []string{}
+	}
+	tags := AudioTags()
+	if len(voice.Settings) > 0 {
+		var s Settings
+		if err := json.Unmarshal(voice.Settings, &s); err == nil && len(s.SuggestedAudioTags) > 0 {
+			for _, tag := range s.SuggestedAudioTags {
+				if trimmed := strings.TrimSpace(tag); trimmed != "" {
+					tags = append(tags, trimmed)
+				}
+			}
+		}
+	}
+	return tags
 }
 
 // supportsAudioTags reports whether model renders inline bracketed audio tags:

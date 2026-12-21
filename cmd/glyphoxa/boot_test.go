@@ -29,7 +29,9 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
+	soundelevenlabs "github.com/MrWong99/Glyphoxa/pkg/voice/soundgen/elevenlabs"
 	ttseleven "github.com/MrWong99/Glyphoxa/pkg/voice/tts/elevenlabs"
 )
 
@@ -1928,4 +1930,107 @@ func TestWebJobHandlers_RunUnderBackground(t *testing.T) {
 	if err := got[highlight.JobKindSweepCampaignClips](context.Background(), payload); err != nil {
 		t.Fatalf("job handler = %v, want it exempt from the in-flight cap", err)
 	}
+}
+
+type staticProviderConfig struct {
+	cfg storage.ProviderConfig
+	err error
+}
+
+func (s staticProviderConfig) GetProviderConfigByComponent(context.Context, uuid.UUID, storage.Component) (storage.ProviderConfig, error) {
+	return s.cfg, s.err
+}
+
+type staticKeyEntitlement struct{ allowed bool }
+
+func (e staticKeyEntitlement) PlatformKeyAllowed(context.Context, uuid.UUID) (bool, error) {
+	return e.allowed, nil
+}
+
+// TestNewSoundFactory_PlatformAndBYOKResolution pins the ADR-0004 amendment:
+// an entitled Tenant without a saved tts row (or with a keyless "env" row)
+// rides ELEVENLABS_API_KEY, an unentitled BYOK Tenant is refused with
+// ErrNoPlatformKeyEntitlement, a non-ElevenLabs tts provider is not configured,
+// and a saved ElevenLabs BYOK key works regardless of platform entitlement.
+func TestNewSoundFactory_PlatformAndBYOKResolution(t *testing.T) {
+	tenantID := uuid.New()
+
+	t.Run("no tts row with platform entitlement uses env key", func(t *testing.T) {
+		t.Setenv(soundelevenlabs.APIKeyEnv, "el-platform-key")
+		factory := newSoundFactory(noProviderConfig{}, nil, staticKeyEntitlement{allowed: true})
+		gen, err := factory(context.Background(), tenantID)
+		if err != nil {
+			t.Fatalf("factory error = %v, want nil", err)
+		}
+		if gen == nil {
+			t.Fatal("factory returned nil generator")
+		}
+	})
+
+	t.Run("keyless env placeholder tts row with platform entitlement uses env key", func(t *testing.T) {
+		t.Setenv(soundelevenlabs.APIKeyEnv, "el-platform-key")
+		store := staticProviderConfig{cfg: storage.ProviderConfig{
+			Component:        storage.ComponentTTS,
+			Provider:         soundelevenlabs.ProviderID,
+			CredentialsLast4: llmbuild.EnvPlaceholderLast4,
+		}}
+		factory := newSoundFactory(store, nil, staticKeyEntitlement{allowed: true})
+		if _, err := factory(context.Background(), tenantID); err != nil {
+			t.Fatalf("factory error = %v, want nil", err)
+		}
+	})
+
+	t.Run("no tts row without platform entitlement returns ErrNoPlatformKeyEntitlement", func(t *testing.T) {
+		t.Setenv(soundelevenlabs.APIKeyEnv, "el-platform-key")
+		factory := newSoundFactory(noProviderConfig{}, nil, staticKeyEntitlement{allowed: false})
+		_, err := factory(context.Background(), tenantID)
+		if !errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement) {
+			t.Fatalf("factory error = %v, want ErrNoPlatformKeyEntitlement", err)
+		}
+	})
+
+	t.Run("no tts row and no env key returns ErrSoundNotConfigured", func(t *testing.T) {
+		t.Setenv(soundelevenlabs.APIKeyEnv, "")
+		factory := newSoundFactory(noProviderConfig{}, nil, staticKeyEntitlement{allowed: true})
+		_, err := factory(context.Background(), tenantID)
+		if !errors.Is(err, highlight.ErrSoundNotConfigured) {
+			t.Fatalf("factory error = %v, want ErrSoundNotConfigured", err)
+		}
+	})
+
+	t.Run("non-elevenlabs tts provider returns ErrSoundNotConfigured", func(t *testing.T) {
+		t.Setenv(soundelevenlabs.APIKeyEnv, "el-platform-key")
+		store := staticProviderConfig{cfg: storage.ProviderConfig{
+			Component:        storage.ComponentTTS,
+			Provider:         "coqui",
+			CredentialsLast4: "1234",
+		}}
+		factory := newSoundFactory(store, nil, staticKeyEntitlement{allowed: true})
+		_, err := factory(context.Background(), tenantID)
+		if !errors.Is(err, highlight.ErrSoundNotConfigured) {
+			t.Fatalf("factory error = %v, want ErrSoundNotConfigured", err)
+		}
+	})
+
+	t.Run("saved BYOK elevenlabs key works without platform entitlement", func(t *testing.T) {
+		t.Setenv(soundelevenlabs.APIKeyEnv, "")
+		cipher, err := crypto.New(bytes.Repeat([]byte("s"), 32))
+		if err != nil {
+			t.Fatalf("crypto.New: %v", err)
+		}
+		ct, err := cipher.Seal([]byte("el-byok-key"))
+		if err != nil {
+			t.Fatalf("Seal: %v", err)
+		}
+		store := staticProviderConfig{cfg: storage.ProviderConfig{
+			Component:             storage.ComponentTTS,
+			Provider:              soundelevenlabs.ProviderID,
+			CredentialsCiphertext: ct,
+			CredentialsLast4:      "-key",
+		}}
+		factory := newSoundFactory(store, cipher, staticKeyEntitlement{allowed: false})
+		if _, err := factory(context.Background(), tenantID); err != nil {
+			t.Fatalf("factory error = %v, want nil", err)
+		}
+	})
 }

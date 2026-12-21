@@ -13,6 +13,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/soundgen"
@@ -176,6 +177,27 @@ func TestRPCSetHighlightSound_Preconditions(t *testing.T) {
 			connect.NewRequest(&managementv1.SetHighlightSoundRequest{Id: h.ID.String(), Kind: storage.SoundKindSting}))
 		if connect.CodeOf(err) != connect.CodeUnimplemented {
 			t.Fatalf("want CodeUnimplemented, got %v", err)
+		}
+	})
+
+	t.Run("unentitled BYOK tenant is FailedPrecondition before any change", func(t *testing.T) {
+		store := newFakeHighlightStore(tenantID)
+		h := seedRPCHighlight(store, tenantID, uuid.New(), campaignID, storage.HighlightPromoted)
+		enq := &fakeHighlightEnqueuer{}
+		unentitled := func(context.Context, uuid.UUID) (soundgen.Generator, error) {
+			return nil, llmbuild.ErrNoPlatformKeyEntitlement
+		}
+		client := newSoundClient(t, tenantID, store, &fakeRPCBlobs{}, campaignSessionStore(campaignID), enq, unentitled)
+		_, err := client.SetHighlightSound(context.Background(),
+			connect.NewRequest(&managementv1.SetHighlightSoundRequest{Id: h.ID.String(), Kind: storage.SoundKindSting}))
+		if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("want CodeFailedPrecondition, got %v", err)
+		}
+		if got, _ := store.GetHighlight(context.Background(), tenantID, h.ID); got.SoundKind != "" {
+			t.Errorf("row mutated to kind %q despite the refusal", got.SoundKind)
+		}
+		if enq.calls != 0 {
+			t.Errorf("enqueue calls = %d, want 0", enq.calls)
 		}
 	})
 
