@@ -74,8 +74,9 @@ type Store interface {
 	AgentLinkedNode(ctx context.Context, agentID uuid.UUID) (storage.KGNode, bool, error)
 	// CreateKnowledgeProposal records a pending Knowledge Proposal (#300,
 	// ADR-0052) — the sole effect of remember_knowledge. proposedWrite is the raw
-	// jsonb payload; nothing touches kg_node/kg_edge until the GM approves.
-	CreateKnowledgeProposal(ctx context.Context, campaignID, agentID uuid.UUID, proposedWrite []byte) error
+	// jsonb payload; surface names the filing surface (ADR-0052/0062/0074, #646);
+	// nothing touches kg_node/kg_edge until the GM approves.
+	CreateKnowledgeProposal(ctx context.Context, campaignID, agentID uuid.UUID, proposedWrite []byte, surface storage.ProposalSurface) error
 	// ListPendingKnowledgeProposals backs the #411 write-time dedup: the pending
 	// queue a re-proposal is checked against.
 	ListPendingKnowledgeProposals(ctx context.Context, campaignID uuid.UUID) ([]storage.KnowledgeProposal, error)
@@ -111,6 +112,10 @@ func New(store Store, kg PromptKG) *Adapter {
 // travels under, so no other package can collide with or forge it.
 type campaignKey struct{}
 
+// proposalSurfaceKey is the unexported ctx key [WithProposalSurface]'s explicit
+// surface stamp travels under, so no other package can collide with or forge it.
+type proposalSurfaceKey struct{}
+
 // WithCampaign stamps an EXPLICIT Campaign scope onto ctx for the knowledge
 // adapters — the off-session path (#592, ADR-0062): the Butler planning chat
 // runs the same proposal-mediated write and recap tools with no Voice Session
@@ -120,6 +125,40 @@ type campaignKey struct{}
 // though the two never coexist in practice (an exchange ctx is not a turn ctx).
 func WithCampaign(ctx context.Context, campaignID uuid.UUID) context.Context {
 	return context.WithValue(ctx, campaignKey{}, campaignID)
+}
+
+// WithProposalSurface stamps the Knowledge Proposal surface onto ctx for the
+// knowledge adapter (ADR-0052, ADR-0062, ADR-0074, #646). Set by
+// planchat.Engine from server state (never from LLM arguments) so Open
+// Planning Calls stamp [storage.ProposalSurfaceOpenPlanningCall] while typed
+// planning chat and GM-only Planning Calls stamp [storage.ProposalSurfaceChat].
+func WithProposalSurface(ctx context.Context, surface storage.ProposalSurface) context.Context {
+	return context.WithValue(ctx, proposalSurfaceKey{}, surface)
+}
+
+// callerSurfaceFromContext resolves the caller's proposal surface from ctx, or
+// ok=false when an explicit [WithProposalSurface] stamp is empty/invalid or
+// when ctx carries neither [WithCampaign] nor [session.Identity].
+//
+// Callers use ok=false to fail closed in opposite directions:
+//   - CreateProposal stores [storage.ProposalSurfaceChat] (GM-private, never
+//     echoed into player-audible voice surfaces).
+//   - ExistingKnowledge echoes nothing into OwnPending (never leaks GM-private
+//     chat proposals to an unrecognized caller).
+func callerSurfaceFromContext(ctx context.Context) (storage.ProposalSurface, bool) {
+	if s, ok := ctx.Value(proposalSurfaceKey{}).(storage.ProposalSurface); ok {
+		if s.Valid() {
+			return s, true
+		}
+		return "", false
+	}
+	if id, ok := ctx.Value(campaignKey{}).(uuid.UUID); ok && id != uuid.Nil {
+		return storage.ProposalSurfaceChat, true
+	}
+	if _, ok := session.FromContext(ctx); ok {
+		return storage.ProposalSurfaceVoice, true
+	}
+	return "", false
 }
 
 // campaignFromContext resolves the Campaign a knowledge read/write scopes to:
@@ -283,9 +322,13 @@ func (a *Adapter) CreateProposal(ctx context.Context, agentID string, w tool.Pro
 	if err != nil {
 		return fmt.Errorf("knowledge: create proposal: marshal proposed write: %w", err)
 	}
+	surface, ok := callerSurfaceFromContext(ctx)
+	if !ok {
+		surface = storage.ProposalSurfaceChat // fail closed: never expose unknown-surface writes to voice surfaces
+	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proposalWriteTimeout)
 	defer cancel()
-	if err := a.store.CreateKnowledgeProposal(writeCtx, campaignID, aid, payload); err != nil {
+	if err := a.store.CreateKnowledgeProposal(writeCtx, campaignID, aid, payload, surface); err != nil {
 		return fmt.Errorf("knowledge: create proposal: %w", err)
 	}
 	return nil
@@ -351,6 +394,8 @@ func (a *Adapter) ExistingKnowledge(ctx context.Context, agentID string, w tool.
 		}
 	}
 
+	callerSurface, surfaceOK := callerSurfaceFromContext(ctx)
+
 	pending, err := a.store.ListPendingKnowledgeProposals(ctx, campaignID)
 	if err != nil {
 		return tool.KnownForTarget{}, fmt.Errorf("knowledge: existing knowledge: %w", err)
@@ -370,13 +415,17 @@ func (a *Adapter) ExistingKnowledge(ctx context.Context, agentID string, w tool.
 		if canonicalTargetKey(pw, nameToID) == wantKey {
 			if s := tool.ProposalSalient(pw); s != "" {
 				known.Pending = append(known.Pending, s)
-				// Only the caller's own rows are echoed back into its prompt: a
-				// pending proposal another Agent filed (the Butler from the GM-only
-				// planning chat, ADR-0062) is a secret until the GM approves it.
-				// A Session Journal proposal (ADR-0066) names the Butler as its
-				// author only because the column needs one; the Butler never said
-				// it, so it is not echoed to the Butler either.
-				if p.AuthoringAgentID.String() == agentID && !p.JournalCharacterID.Valid {
+				// Only the caller's own rows from the SAME surface are echoed back
+				// into its prompt (#646, ADR-0052/0062/0074): a pending proposal
+				// another Agent filed — or the Butler itself filed from the GM-only
+				// planning chat / GM-only Planning Call — is a secret until the GM
+				// approves it and must never be echoed into a live Voice Session or
+				// an Open Planning Call. A Session Journal proposal (ADR-0066) names
+				// the Butler as its author only because the column needs one; the
+				// Butler never said it, so it is not echoed to the Butler either.
+				// An unrecognized caller or row surface fails closed (no echo).
+				if surfaceOK && p.Surface.Valid() && p.Surface == callerSurface &&
+					p.AuthoringAgentID.String() == agentID && !p.JournalCharacterID.Valid {
 					known.OwnPending = append(known.OwnPending, s)
 				}
 			}

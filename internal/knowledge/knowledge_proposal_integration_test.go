@@ -188,4 +188,177 @@ func TestRememberKnowledge_DoubleRememberOneRow_RealDB(t *testing.T) {
 	if len(pending) != 1 {
 		t.Fatalf("double-remember persisted %d rows, want exactly 1", len(pending))
 	}
+	if pending[0].Surface != storage.ProposalSurfaceVoice {
+		t.Errorf("voice session proposal surface = %q, want %q", pending[0].Surface, storage.ProposalSurfaceVoice)
+	}
+}
+
+// TestRememberKnowledge_ProposalSurfaceSeparation_RealDB drives the full
+// remember_knowledge -> knowledge.Adapter -> real Postgres path for the SAME
+// Butler Agent across all three surfaces (#646, ADR-0052/0062/0074):
+//   - typed planning chat ('chat')
+//   - live Voice Session ('voice')
+//   - Open Planning Call ('open_planning_call')
+//
+// It verifies that GM-private chat proposals are echoed in chat, NEVER echoed
+// (and never confirmed via "Already noted") in a live Voice Session or an Open
+// Planning Call, while still silently deduplicating exact repeats across all
+// surfaces, and that each surface echoes its own pending rows.
+func TestRememberKnowledge_ProposalSurfaceSeparation_RealDB(t *testing.T) {
+	dsn := startPostgres(t)
+	store, _, campaignID, _, _ := seedProposalWorld(t, dsn)
+
+	butler, err := store.GetButler(context.Background(), campaignID)
+	if err != nil {
+		t.Fatalf("GetButler: %v", err)
+	}
+
+	adapter := knowledge.New(store, store.PromptKG())
+	rk := tool.NewRememberKnowledge(adapter)
+	cfg := json.RawMessage(`{"scope":"campaign"}`)
+
+	chatCtx := tool.WithCaller(
+		knowledge.WithProposalSurface(
+			knowledge.WithCampaign(context.Background(), campaignID),
+			storage.ProposalSurfaceChat,
+		),
+		butler.ID.String(),
+	)
+	voiceCtx := tool.WithCaller(
+		session.NewContext(context.Background(), session.Identity{CampaignID: campaignID}),
+		butler.ID.String(),
+	)
+	openCallCtx := tool.WithCaller(
+		knowledge.WithProposalSurface(
+			knowledge.WithCampaign(context.Background(), campaignID),
+			storage.ProposalSurfaceOpenPlanningCall,
+		),
+		butler.ID.String(),
+	)
+
+	const (
+		chatSecret  = "Bartholomew is secretly the spy for the Iron Crown"
+		chatSecond  = "Bartholomew hides coded letters behind the bar"
+		voiceFirst  = "Bartholomew poured the party spiced cider"
+		voiceSecond = "Bartholomew promised a discount on rooms"
+		openFirst   = "Bartholomew knows the harbour master"
+		openSecond  = "Bartholomew opens the tavern at dawn"
+	)
+
+	// 1. Typed chat Butler files a GM secret -> persisted with surface='chat'.
+	if _, err := rk.Execute(chatCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+chatSecret+`"}`), cfg); err != nil {
+		t.Fatalf("chat first Execute: %v", err)
+	}
+
+	// 2. Typed chat Butler files a second fact -> SAME-surface echo quotes the first chat secret.
+	chatOut, err := rk.Execute(chatCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+chatSecond+`"}`), cfg)
+	if err != nil {
+		t.Fatalf("chat second Execute: %v", err)
+	}
+	if !strings.Contains(chatOut, chatSecret) {
+		t.Errorf("same-surface chat call did not echo prior chat proposal: %q", chatOut)
+	}
+
+	// 3. Voice Butler (SAME agentID) files a fact -> persisted with surface='voice',
+	//    must NOT echo either GM-private chat proposal.
+	voiceOut, err := rk.Execute(voiceCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+voiceFirst+`"}`), cfg)
+	if err != nil {
+		t.Fatalf("voice first Execute: %v", err)
+	}
+	if strings.Contains(voiceOut, chatSecret) || strings.Contains(voiceOut, chatSecond) {
+		t.Errorf("voice Butler echoed GM-private chat proposal: %q", voiceOut)
+	}
+
+	// 4. Voice Butler re-proposes the EXACT chat secret -> silently deduplicated
+	//    (no new row) AND no "Already noted" oracle / no echo of the secret.
+	voiceDupOut, err := rk.Execute(voiceCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+chatSecret+`"}`), cfg)
+	if err != nil {
+		t.Fatalf("voice dup Execute: %v", err)
+	}
+	if strings.Contains(voiceDupOut, "Already noted") || strings.Contains(voiceDupOut, chatSecret) {
+		t.Errorf("voice Butler leaked chat secret via dedup oracle: %q", voiceDupOut)
+	}
+	if !strings.Contains(voiceDupOut, "Noted — saved for the GM's review.") {
+		t.Errorf("voice Butler cross-surface dup did not return ordinary saved response: %q", voiceDupOut)
+	}
+
+	// 5. Voice Butler files a second voice fact -> echoes its OWN voice proposal,
+	//    still never the chat proposals.
+	voiceOut2, err := rk.Execute(voiceCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+voiceSecond+`"}`), cfg)
+	if err != nil {
+		t.Fatalf("voice second Execute: %v", err)
+	}
+	if !strings.Contains(voiceOut2, voiceFirst) {
+		t.Errorf("same-surface voice call did not echo prior voice proposal: %q", voiceOut2)
+	}
+	if strings.Contains(voiceOut2, chatSecret) || strings.Contains(voiceOut2, chatSecond) {
+		t.Errorf("voice Butler second call echoed chat proposal: %q", voiceOut2)
+	}
+
+	// 6. Open Planning Call Butler (SAME agentID) files a fact -> persisted with
+	//    surface='open_planning_call', must NOT echo chat OR voice proposals.
+	openOut, err := rk.Execute(openCallCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+openFirst+`"}`), cfg)
+	if err != nil {
+		t.Fatalf("open call first Execute: %v", err)
+	}
+	for _, forbidden := range []string{chatSecret, chatSecond, voiceFirst, voiceSecond} {
+		if strings.Contains(openOut, forbidden) {
+			t.Errorf("open planning call Butler echoed cross-surface proposal %q: %q", forbidden, openOut)
+		}
+	}
+
+	// 7. Open Planning Call Butler re-proposes the EXACT chat secret -> silently
+	//    deduplicated, no oracle, no echo of chat secret.
+	openDupOut, err := rk.Execute(openCallCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+chatSecret+`"}`), cfg)
+	if err != nil {
+		t.Fatalf("open call dup Execute: %v", err)
+	}
+	if strings.Contains(openDupOut, "Already noted") || strings.Contains(openDupOut, chatSecret) {
+		t.Errorf("open planning call Butler leaked chat secret via dedup oracle: %q", openDupOut)
+	}
+	if !strings.Contains(openDupOut, "Noted — saved for the GM's review.") {
+		t.Errorf("open planning call cross-surface dup did not return ordinary saved response: %q", openDupOut)
+	}
+
+	// 8. Open Planning Call Butler files a second fact -> echoes its OWN
+	//    open_planning_call proposal, never chat or voice.
+	openOut2, err := rk.Execute(openCallCtx,
+		json.RawMessage(`{"kind":"fact","subject":"Bartholomew","fact":"`+openSecond+`"}`), cfg)
+	if err != nil {
+		t.Fatalf("open call second Execute: %v", err)
+	}
+	if !strings.Contains(openOut2, openFirst) {
+		t.Errorf("same-surface open planning call did not echo prior open-call proposal: %q", openOut2)
+	}
+	for _, forbidden := range []string{chatSecret, chatSecond, voiceFirst, voiceSecond} {
+		if strings.Contains(openOut2, forbidden) {
+			t.Errorf("open planning call Butler second call echoed cross-surface proposal %q: %q", forbidden, openOut2)
+		}
+	}
+
+	// Verify exact persisted rows and surfaces: 2 chat + 2 voice + 2 open_planning_call = 6
+	// (the 2 exact cross-surface repeats were silently suppressed).
+	pending, err := store.ListPendingKnowledgeProposals(context.Background(), campaignID)
+	if err != nil {
+		t.Fatalf("ListPendingKnowledgeProposals: %v", err)
+	}
+	if len(pending) != 6 {
+		t.Fatalf("pending rows = %d, want 6 (2 chat + 2 voice + 2 open_planning_call)", len(pending))
+	}
+	counts := map[storage.ProposalSurface]int{}
+	for _, p := range pending {
+		counts[p.Surface]++
+	}
+	if counts[storage.ProposalSurfaceChat] != 2 ||
+		counts[storage.ProposalSurfaceVoice] != 2 ||
+		counts[storage.ProposalSurfaceOpenPlanningCall] != 2 {
+		t.Errorf("surface counts = %+v, want 2 each for chat, voice, open_planning_call", counts)
+	}
 }

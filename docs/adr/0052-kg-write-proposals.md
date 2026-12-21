@@ -37,3 +37,12 @@ They are never echoed back to the Butler as its own pending proposals, in voice 
 ## Amendment: no Knowledge Proposal in a turn that read the web (2026-12-10, ADR-0071)
 
 A Knowledge Proposal must come from what was said at the table or what the Campaign already holds, never from a web page. Once the Butler's `web_search` has returned a result in a turn, `remember_knowledge` is refused for the rest of that turn (the untrusted-content taint, ADR-0028 amendment of the same date). The Game Master can still ask the Butler to remember something on a later turn, in their own words; GM review of every proposal is unchanged.
+
+## Amendment: proposals record their filing surface and echo only within the same surface (2026-12-21, #646)
+
+Write-time dedup (#411) echoes a target's pending proposals back into the calling Agent's tool result (`OwnPending`) so the model stops re-proposing the same facts. Scoping `OwnPending` by `authoring_agent_id` (#636) stopped Character NPCs from seeing the Butler's pending proposals, but the typed planning chat Butler, the Planning Call Butler and the live Voice Session Butler share one `agents` row (ADR-0062, ADR-0074) — so a GM secret the Butler proposed in planning chat was still echoed into player-audible voice surfaces.
+
+- **`knowledge_proposal.surface` (migration 00073):** every proposal row records which surface filed it — `voice` (live Voice Session), `chat` (typed planning chat and GM-only Planning Calls), or `open_planning_call` (Open Planning Calls with `open_to_all = true`, ADR-0074).
+- **Fail-closed defaults:** the column defaults to `chat` for legacy rows and pre-00073 writers, and `CreateProposal` defaults any empty or unrecognized surface to `chat`. On read, `Adapter.ExistingKnowledge` echoes a pending row in `OwnPending` only when both the caller's surface and the row's surface are valid and equal (in addition to matching `authoring_agent_id` and excluding Session Journal rows). An unrecognized caller or row surface produces no `OwnPending` echo.
+- **Silent dedup stays global across surfaces:** every same-target pending row across all surfaces still feeds `KnownForTarget.Pending`, so an exact/normalized cross-surface repeat creates no duplicate row and returns the ordinary saved response without an "already noted" oracle.
+- **Campaign Bundle unchanged:** pending Knowledge Proposals are not exported in the Campaign Bundle (ADR-0053), so no bundle format bump is needed; any future import defaults absent or unknown surfaces conservatively to `chat`.

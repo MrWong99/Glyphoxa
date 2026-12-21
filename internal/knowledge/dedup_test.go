@@ -15,7 +15,12 @@ import (
 
 func pendingRow(cid uuid.UUID, w tool.ProposedWrite) storage.KnowledgeProposal {
 	b, _ := json.Marshal(w)
-	return storage.KnowledgeProposal{CampaignID: cid, ProposedWrite: b, Status: "pending"}
+	return storage.KnowledgeProposal{
+		CampaignID:    cid,
+		ProposedWrite: b,
+		Status:        "pending",
+		Surface:       storage.ProposalSurfaceVoice,
+	}
 }
 
 // ExistingKnowledge gathers, for an own_node proposal's target, the target Node's
@@ -249,5 +254,153 @@ func TestExistingKnowledge_LinkedNodeBodyNotEstablished(t *testing.T) {
 	}
 	if len(known.Established) != 1 || known.Established[0] != "ship's navigator" {
 		t.Errorf("established = %q, want only the public Aspect (never the Profile body)", known.Established)
+	}
+}
+
+// TestExistingKnowledge_SurfaceSeparation pins #646 (ADR-0052/0062/0074): even
+// when the SAME Agent (the Campaign's Butler) authored every pending row,
+// OwnPending echoes ONLY rows from the caller's own surface. Every same-target
+// row across all surfaces still feeds Pending for silent deduplication.
+func TestExistingKnowledge_SurfaceSeparation(t *testing.T) {
+	cid := uuid.New()
+	butler := uuid.New()
+	nodeID := uuid.New()
+
+	makeRow := func(fact string, surface storage.ProposalSurface) storage.KnowledgeProposal {
+		p := pendingRow(cid, tool.ProposedWrite{
+			V: kgvocab.ProposalWriteVersion, Kind: "fact",
+			Subject: "Bart", Fact: fact,
+		})
+		p.AuthoringAgentID = butler
+		p.Surface = surface
+		return p
+	}
+
+	const (
+		chatSecret   = "is secretly the head of the Red Hand cult"
+		voiceFact    = "the party bought three ales from him"
+		openCallFact = "his tavern sits by the south gate"
+	)
+
+	store := &fakeStore{
+		allNodes: []storage.KGNode{{ID: nodeID, Name: "Bart"}},
+		pending: []storage.KnowledgeProposal{
+			makeRow(chatSecret, storage.ProposalSurfaceChat),
+			makeRow(voiceFact, storage.ProposalSurfaceVoice),
+			makeRow(openCallFact, storage.ProposalSurfaceOpenPlanningCall),
+		},
+	}
+	adapter := knowledge.New(store, store)
+	probe := tool.ProposedWrite{V: kgvocab.ProposalWriteVersion, Kind: "fact", Subject: "Bart", Fact: "something new"}
+
+	cases := []struct {
+		name    string
+		ctx     context.Context
+		wantOwn string
+	}{
+		{
+			name:    "live voice session echoes only voice proposals (never chat or open_planning_call)",
+			ctx:     liveCtx(cid),
+			wantOwn: voiceFact,
+		},
+		{
+			name:    "typed planning chat (WithCampaign) echoes only chat proposals",
+			ctx:     knowledge.WithCampaign(context.Background(), cid),
+			wantOwn: chatSecret,
+		},
+		{
+			name:    "GM-only planning call (explicit chat) echoes only chat proposals",
+			ctx:     knowledge.WithProposalSurface(knowledge.WithCampaign(context.Background(), cid), storage.ProposalSurfaceChat),
+			wantOwn: chatSecret,
+		},
+		{
+			name:    "open planning call echoes only open_planning_call proposals (never chat or voice)",
+			ctx:     knowledge.WithProposalSurface(knowledge.WithCampaign(context.Background(), cid), storage.ProposalSurfaceOpenPlanningCall),
+			wantOwn: openCallFact,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			known, err := adapter.ExistingKnowledge(tc.ctx, butler.String(), probe)
+			if err != nil {
+				t.Fatalf("ExistingKnowledge: %v", err)
+			}
+			if len(known.Pending) != 3 {
+				t.Errorf("Pending = %q, want all 3 rows for silent deduplication", known.Pending)
+			}
+			if len(known.OwnPending) != 1 || known.OwnPending[0] != tc.wantOwn {
+				t.Errorf("OwnPending = %q, want [%q]", known.OwnPending, tc.wantOwn)
+			}
+		})
+	}
+}
+
+// TestExistingKnowledge_UnknownSurfaceFailsClosed pins fail-closed behavior in
+// both directions: a row with an empty/unknown Surface is never echoed to any
+// surface (though it still feeds silent dedup), and a caller whose context
+// carries an invalid/empty explicit surface receives no OwnPending echoes at
+// all (never falls back to echoing chat secrets).
+func TestExistingKnowledge_UnknownSurfaceFailsClosed(t *testing.T) {
+	cid := uuid.New()
+	butler := uuid.New()
+	nodeID := uuid.New()
+
+	makeRow := func(fact string, surface storage.ProposalSurface) storage.KnowledgeProposal {
+		p := pendingRow(cid, tool.ProposedWrite{
+			V: kgvocab.ProposalWriteVersion, Kind: "fact",
+			Subject: "Bart", Fact: fact,
+		})
+		p.AuthoringAgentID = butler
+		p.Surface = surface
+		return p
+	}
+
+	store := &fakeStore{
+		allNodes: []storage.KGNode{{ID: nodeID, Name: "Bart"}},
+		pending: []storage.KnowledgeProposal{
+			makeRow("empty surface row", ""),
+			makeRow("unknown surface row", storage.ProposalSurface("legacy_unknown")),
+			makeRow("valid chat secret", storage.ProposalSurfaceChat),
+		},
+	}
+	adapter := knowledge.New(store, store)
+	probe := tool.ProposedWrite{V: kgvocab.ProposalWriteVersion, Kind: "fact", Subject: "Bart", Fact: "probe"}
+
+	// Valid chat caller sees ONLY the valid chat row, not empty/unknown rows.
+	known, err := adapter.ExistingKnowledge(knowledge.WithCampaign(context.Background(), cid), butler.String(), probe)
+	if err != nil {
+		t.Fatalf("ExistingKnowledge(chat): %v", err)
+	}
+	if len(known.Pending) != 3 {
+		t.Errorf("Pending = %q, want all 3 rows", known.Pending)
+	}
+	if len(known.OwnPending) != 1 || known.OwnPending[0] != "valid chat secret" {
+		t.Errorf("chat OwnPending = %q, want only valid chat row", known.OwnPending)
+	}
+
+	// Voice caller sees NOTHING in OwnPending.
+	knownVoice, err := adapter.ExistingKnowledge(liveCtx(cid), butler.String(), probe)
+	if err != nil {
+		t.Fatalf("ExistingKnowledge(voice): %v", err)
+	}
+	if len(knownVoice.OwnPending) != 0 {
+		t.Errorf("voice OwnPending = %q, want empty", knownVoice.OwnPending)
+	}
+
+	// Caller with invalid/empty explicit surface sees NOTHING in OwnPending
+	// (must NOT fall back to echoing chat secrets).
+	for _, bad := range []storage.ProposalSurface{"", "bogus"} {
+		badCtx := knowledge.WithProposalSurface(liveCtx(cid), bad)
+		knownBad, err := adapter.ExistingKnowledge(badCtx, butler.String(), probe)
+		if err != nil {
+			t.Fatalf("ExistingKnowledge(bad=%q): %v", bad, err)
+		}
+		if len(knownBad.Pending) != 3 {
+			t.Errorf("bad=%q Pending = %q, want all 3 rows", bad, knownBad.Pending)
+		}
+		if len(knownBad.OwnPending) != 0 {
+			t.Errorf("bad=%q OwnPending = %q, want empty (fail closed)", bad, knownBad.OwnPending)
+		}
 	}
 }

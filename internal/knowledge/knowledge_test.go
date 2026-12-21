@@ -30,14 +30,15 @@ type fakeStore struct {
 	agentQueried bool
 
 	// Knowledge Proposal write seam (#300).
-	linkedNode    storage.KGNode
-	linkedOK      bool
-	gotLinkedAID  uuid.UUID
-	proposalCID   uuid.UUID
-	proposalAID   uuid.UUID
-	proposalJSON  []byte
-	proposalErrAt error // ctx.Err() observed INSIDE the store call
-	createErr     error
+	linkedNode      storage.KGNode
+	linkedOK        bool
+	gotLinkedAID    uuid.UUID
+	proposalCID     uuid.UUID
+	proposalAID     uuid.UUID
+	proposalJSON    []byte
+	proposalSurface storage.ProposalSurface
+	proposalErrAt   error // ctx.Err() observed INSIDE the store call
+	createErr       error
 
 	// Dedup read seam (#411).
 	pending      []storage.KnowledgeProposal // ListPendingKnowledgeProposals result
@@ -61,13 +62,14 @@ func (f *fakeStore) AgentLinkedNode(_ context.Context, aid uuid.UUID) (storage.K
 	f.gotLinkedAID = aid
 	return f.linkedNode, f.linkedOK, nil
 }
-func (f *fakeStore) CreateKnowledgeProposal(ctx context.Context, cid, aid uuid.UUID, pw []byte) error {
+func (f *fakeStore) CreateKnowledgeProposal(ctx context.Context, cid, aid uuid.UUID, pw []byte, surface storage.ProposalSurface) error {
 	if f.createErr != nil {
 		return f.createErr
 	}
 	f.proposalCID = cid
 	f.proposalAID = aid
 	f.proposalJSON = pw
+	f.proposalSurface = surface
 	f.proposalErrAt = ctx.Err()
 	return nil
 }
@@ -252,8 +254,77 @@ func TestCreateProposalShapeAndScope(t *testing.T) {
 		t.Errorf("empty fields not omitted from jsonb: %s", s)
 	}
 
+	if store.proposalSurface != storage.ProposalSurfaceVoice {
+		t.Errorf("proposal surface = %q, want %q for live voice session", store.proposalSurface, storage.ProposalSurfaceVoice)
+	}
 	if store.proposalErrAt != nil {
 		t.Errorf("write ctx observed the barge cancel: %v (WithoutCancel not applied)", store.proposalErrAt)
+	}
+}
+
+// TestCreateProposalSurfaceResolution pins which surface CreateProposal stamps
+// for each context shape (#646, ADR-0052/0062/0074): live voice sessions stamp
+// voice; WithCampaign defaults to chat; explicit WithProposalSurface selects
+// chat or open_planning_call; and an invalid/empty explicit surface fails closed
+// to chat so it can never leak into a player-audible voice surface.
+func TestCreateProposalSurfaceResolution(t *testing.T) {
+	cid := uuid.New()
+	aid := uuid.New()
+	w := tool.ProposedWrite{V: 1, Kind: "fact", Subject: "Bart", Fact: "keeps a secret ledger"}
+
+	cases := []struct {
+		name string
+		ctx  context.Context
+		want storage.ProposalSurface
+	}{
+		{
+			name: "live voice session",
+			ctx:  liveCtx(cid),
+			want: storage.ProposalSurfaceVoice,
+		},
+		{
+			name: "WithCampaign without explicit surface defaults to chat",
+			ctx:  knowledge.WithCampaign(context.Background(), cid),
+			want: storage.ProposalSurfaceChat,
+		},
+		{
+			name: "explicit chat surface",
+			ctx:  knowledge.WithProposalSurface(knowledge.WithCampaign(context.Background(), cid), storage.ProposalSurfaceChat),
+			want: storage.ProposalSurfaceChat,
+		},
+		{
+			name: "explicit open_planning_call surface",
+			ctx:  knowledge.WithProposalSurface(knowledge.WithCampaign(context.Background(), cid), storage.ProposalSurfaceOpenPlanningCall),
+			want: storage.ProposalSurfaceOpenPlanningCall,
+		},
+		{
+			name: "explicit surface overrides voice session ctx",
+			ctx:  knowledge.WithProposalSurface(knowledge.WithCampaign(liveCtx(cid), cid), storage.ProposalSurfaceOpenPlanningCall),
+			want: storage.ProposalSurfaceOpenPlanningCall,
+		},
+		{
+			name: "invalid explicit surface fails closed to chat",
+			ctx:  knowledge.WithProposalSurface(liveCtx(cid), storage.ProposalSurface("bogus")),
+			want: storage.ProposalSurfaceChat,
+		},
+		{
+			name: "empty explicit surface fails closed to chat",
+			ctx:  knowledge.WithProposalSurface(liveCtx(cid), ""),
+			want: storage.ProposalSurfaceChat,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{}
+			adapter := knowledge.New(store, store)
+			if err := adapter.CreateProposal(tc.ctx, aid.String(), w); err != nil {
+				t.Fatalf("CreateProposal: %v", err)
+			}
+			if store.proposalSurface != tc.want {
+				t.Errorf("surface = %q, want %q", store.proposalSurface, tc.want)
+			}
+		})
 	}
 }
 

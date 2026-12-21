@@ -268,3 +268,7 @@ A Planning Thread gains one column, `open_call_speech` (migration 00070). An exc
 ## Amendment: Gemini as a Planning Chat and Planning Voice provider (2026-12-20)
 
 Gemini joins `llmbuild.ChatProviders` (`[gemini, groq, anthropic]`) for both the Planning Chat (`gemini-4-hydrogen` default, `reasoning_effort="medium"`, 16k output-token headroom for thinking tokens) and the Planning Voice Model (`gemini-3.5-flash-lite` default, `reasoning_effort="low"`), with live model catalog support in `VoiceServer.ListModels`.
+
+## Amendment: planning-chat Knowledge Proposals are surface-isolated from voice echoes (2026-12-21, #646)
+
+Because the planning chat Butler and the live Voice Session Butler share one `agents` row, scoping `remember_knowledge` write-time dedup echoes by `authoring_agent_id` alone allowed a pending proposal filed in the GM-only planning chat to be echoed into the voice Butler's tool result — violating the invariant that nothing from the GM-only chat reaches players. `planchat.Engine` now stamps the exchange's proposal surface onto the tool context (`knowledge.WithProposalSurface`): `chat` for typed planning chat and GM-only Planning Calls, and `open_planning_call` for Open Planning Calls ([ADR-0052](0052-kg-write-proposals.md), [ADR-0074](0074-planning-call.md), migration 00073). `knowledge.Adapter.ExistingKnowledge` echoes `OwnPending` only when the row's surface matches the caller's surface, so `chat` proposals are never echoed into live Voice Sessions or Open Planning Calls while silent cross-surface deduplication remains active.

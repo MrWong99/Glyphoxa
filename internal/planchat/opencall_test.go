@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/knowledge"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 )
@@ -370,5 +372,182 @@ func TestVoiceExchange_SceneToolsFollowEachExchangeOfOneCall(t *testing.T) {
 	}
 	if got := systemPrompt(t, typed); got != chatPromptGolden {
 		t.Errorf("typed chat after the call: prompt changed:\n%q", got)
+	}
+}
+
+// memProposalStore is a minimal in-memory knowledge.Store + knowledge.PromptKG
+// used to drive the real knowledge.Adapter through planchat.Engine.
+type memProposalStore struct {
+	nodes     []storage.KGNode
+	proposals []storage.KnowledgeProposal
+}
+
+func (m *memProposalStore) SearchTranscriptLines(context.Context, uuid.UUID, string, int) ([]storage.TranscriptLine, error) {
+	return nil, nil
+}
+func (m *memProposalStore) AgentLinkedNode(context.Context, uuid.UUID) (storage.KGNode, bool, error) {
+	return storage.KGNode{}, false, nil
+}
+func (m *memProposalStore) CreateKnowledgeProposal(_ context.Context, campaignID, agentID uuid.UUID, proposedWrite []byte, surface storage.ProposalSurface) error {
+	m.proposals = append(m.proposals, storage.KnowledgeProposal{
+		ID:               uuid.New(),
+		CampaignID:       campaignID,
+		AuthoringAgentID: agentID,
+		ProposedWrite:    append([]byte(nil), proposedWrite...),
+		Status:           "pending",
+		Surface:          surface,
+	})
+	return nil
+}
+func (m *memProposalStore) ListPendingKnowledgeProposals(_ context.Context, campaignID uuid.UUID) ([]storage.KnowledgeProposal, error) {
+	var out []storage.KnowledgeProposal
+	for _, p := range m.proposals {
+		if p.CampaignID == campaignID && p.Status == "pending" {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+func (m *memProposalStore) ListNodes(_ context.Context, campaignID uuid.UUID) ([]storage.KGNode, error) {
+	return m.nodes, nil
+}
+func (m *memProposalStore) SearchPublicNodes(context.Context, uuid.UUID, string, int) ([]storage.KGNode, error) {
+	return nil, nil
+}
+func (m *memProposalStore) AgentNodeFacts(context.Context, uuid.UUID) ([]storage.KGNode, error) {
+	return nil, nil
+}
+
+// toolResultTexts collects every tool result content delivered in req.Messages.
+func toolResultTexts(req llm.Request) string {
+	var b strings.Builder
+	for _, m := range req.Messages {
+		for _, r := range m.ToolResults {
+			b.WriteString(r.Content)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// TestExchange_ProposalSurfaceSeparation pins #646 end-to-end through
+// planchat.Engine and the real knowledge.Adapter:
+//   - typed planning chat and GM-only Planning Calls stamp 'chat' and share
+//     same-surface OwnPending echoes;
+//   - Open Planning Calls (OpenToAll=true) stamp 'open_planning_call', never
+//     receive OwnPending echoes (or "Already noted" dedup oracles) of 'chat'
+//     proposals, still silently deduplicate exact repeats across surfaces, and
+//     receive same-surface echoes of their own 'open_planning_call' proposals.
+func TestExchange_ProposalSurfaceSeparation(t *testing.T) {
+	campaignID := uuid.New()
+	st := newFakeStore(campaignID)
+	st.grants = []storage.ToolGrant{proposeGrant(st)}
+	mem := &memProposalStore{
+		nodes: []storage.KGNode{{ID: uuid.New(), CampaignID: campaignID, Name: "Bart"}},
+	}
+	adapter := knowledge.New(mem, mem)
+
+	const (
+		chatSecret   = "Bart secretly leads the Red Hand cult"
+		gmCallSecret = "Bart hides the cult cipher under the cellar stairs"
+		openFirst    = "Bart sells roasted chestnuts on market day"
+		openSecond   = "Bart closes the tavern at midnight"
+	)
+
+	proposeScript := func(id, fact string) [][]llm.StreamEvent {
+		return [][]llm.StreamEvent{
+			{
+				{Type: llm.EventToolCall, ToolCall: llm.ToolCall{
+					ID:    id,
+					Name:  "propose_knowledge",
+					Input: []byte(`{"kind":"fact","subject":"Bart","fact":"` + fact + `"}`),
+				}},
+				{Type: llm.EventDone, StopReason: "tool_use"},
+			},
+			textDone("Noted."),
+		}
+	}
+
+	run := func(scripts [][]llm.StreamEvent, exec func(eng *Engine) error) string {
+		t.Helper()
+		provider := &scriptedProvider{scripts: scripts}
+		eng := NewEngine(st, nil, &fakeSearcher{}, adapter, fakeRecapper{},
+			billing.NewOffSession(st, nil, nil), nil, nil,
+			WithProviderFactory(func(string, string) (llm.Provider, error) { return provider, nil }))
+		if err := exec(eng); err != nil {
+			t.Fatalf("exchange failed: %v", err)
+		}
+		if len(provider.reqs) < 2 {
+			t.Fatalf("provider calls = %d, want at least 2 (tool round + follow-up)", len(provider.reqs))
+		}
+		return toolResultTexts(provider.reqs[1])
+	}
+
+	tenantID := uuid.New()
+	campaign := storage.Campaign{ID: campaignID}
+
+	// 1. Typed planning chat files a GM secret -> surface 'chat'.
+	run(proposeScript("c1", chatSecret), func(eng *Engine) error {
+		_, err := eng.Exchange(context.Background(), tenantID, campaign, st.thread.ID, "Note Bart's secret.", &collectEvents{})
+		return err
+	})
+	if len(mem.proposals) != 1 || mem.proposals[0].Surface != storage.ProposalSurfaceChat {
+		t.Fatalf("after typed chat: proposals = %+v, want 1 row with surface=%q", mem.proposals, storage.ProposalSurfaceChat)
+	}
+
+	// 2. GM-only Planning Call files another secret -> surface 'chat', echoes typed chat secret.
+	gmCallToolOut := run(proposeScript("c2", gmCallSecret), func(eng *Engine) error {
+		_, err := eng.VoiceExchange(context.Background(), tenantID, campaign, st.thread.ID, "Note the cipher too.", &collectEvents{}, VoiceOptions{})
+		return err
+	})
+	if len(mem.proposals) != 2 || mem.proposals[1].Surface != storage.ProposalSurfaceChat {
+		t.Fatalf("after GM-only call: proposals = %+v, want 2 rows with surface=%q", mem.proposals, storage.ProposalSurfaceChat)
+	}
+	if !strings.Contains(gmCallToolOut, chatSecret) {
+		t.Errorf("GM-only call tool result did not echo typed chat proposal: %q", gmCallToolOut)
+	}
+
+	// 3. Open Planning Call files a fact -> surface 'open_planning_call', NEVER echoes 'chat' secrets.
+	openToolOut1 := run(proposeScript("c3", openFirst), func(eng *Engine) error {
+		_, err := eng.VoiceExchange(context.Background(), tenantID, campaign, st.thread.ID, "Bart sells chestnuts.", &collectEvents{}, openCall)
+		return err
+	})
+	if len(mem.proposals) != 3 || mem.proposals[2].Surface != storage.ProposalSurfaceOpenPlanningCall {
+		t.Fatalf("after open call 1: proposals = %+v, want 3rd row with surface=%q", mem.proposals, storage.ProposalSurfaceOpenPlanningCall)
+	}
+	if strings.Contains(openToolOut1, chatSecret) || strings.Contains(openToolOut1, gmCallSecret) {
+		t.Errorf("open planning call echoed GM-private chat proposal: %q", openToolOut1)
+	}
+
+	// 4. Open Planning Call files a second fact -> echoes its OWN open_planning_call
+	//    proposal, still never the 'chat' secrets.
+	openToolOut2 := run(proposeScript("c4", openSecond), func(eng *Engine) error {
+		_, err := eng.VoiceExchange(context.Background(), tenantID, campaign, st.thread.ID, "Bart closes at midnight.", &collectEvents{}, openCall)
+		return err
+	})
+	if len(mem.proposals) != 4 || mem.proposals[3].Surface != storage.ProposalSurfaceOpenPlanningCall {
+		t.Fatalf("after open call 2: proposals = %+v, want 4th row with surface=%q", mem.proposals, storage.ProposalSurfaceOpenPlanningCall)
+	}
+	if !strings.Contains(openToolOut2, openFirst) {
+		t.Errorf("open planning call did not echo its own prior proposal: %q", openToolOut2)
+	}
+	if strings.Contains(openToolOut2, chatSecret) || strings.Contains(openToolOut2, gmCallSecret) {
+		t.Errorf("open planning call second call echoed GM-private chat proposal: %q", openToolOut2)
+	}
+
+	// 5. Open Planning Call re-proposes the EXACT typed chat secret -> silently
+	//    deduplicated (still 4 rows), no "Already noted" oracle, no secret echoed.
+	openDupOut := run(proposeScript("c5", chatSecret), func(eng *Engine) error {
+		_, err := eng.VoiceExchange(context.Background(), tenantID, campaign, st.thread.ID, "Does Bart lead the Red Hand?", &collectEvents{}, openCall)
+		return err
+	})
+	if len(mem.proposals) != 4 {
+		t.Errorf("open call repeat created a duplicate row: count = %d, want 4", len(mem.proposals))
+	}
+	if strings.Contains(openDupOut, "Already noted") || strings.Contains(openDupOut, chatSecret) || strings.Contains(openDupOut, gmCallSecret) {
+		t.Errorf("open planning call leaked chat secret via dedup oracle: %q", openDupOut)
+	}
+	if !strings.Contains(openDupOut, "Noted — saved for the GM's review.") {
+		t.Errorf("open planning call cross-surface dup did not return ordinary saved response: %q", openDupOut)
 	}
 }
