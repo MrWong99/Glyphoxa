@@ -33,6 +33,7 @@ jobs:
       audio: ${{ steps.filter.outputs.audio }}
       bench: ${{ steps.filter.outputs.bench }}
       container: ${{ steps.filter.outputs.container }}
+      foundry_module: ${{ steps.filter.outputs.foundry_module }}
     steps:
       - name: Classify changed files
         id: filter
@@ -43,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            for k in buf web helm audio bench container; do
+            for k in buf web helm audio bench container foundry_module; do
               echo "${k}=true" >> "$GITHUB_OUTPUT"
             done
             echo "Non-PR event ($EVENT_NAME): enabling all path-filtered jobs."
@@ -68,8 +69,9 @@ jobs:
           audio="$(match '^(pkg/voice/|internal/mixdown/|cmd/voiceprobe/|cmd/glyphoxa/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)')"
           bench="$(match '^(internal/tape/|internal/textnorm/|internal/storage/|pkg/voice/wire/codec/dsp/|bench/|scripts/bench-gate|go\.(mod|sum)$|\.github/workflows/ci\.yml$)')"
           container="$(match '^(Dockerfile$|\.dockerignore$|deploy/|scripts/(container-smoke|e2e-deploy-smoke)|cmd/|internal/|pkg/|web/|proto/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)')"
+          foundry_module="$(match '^(foundry-module/|\.github/workflows/ci\.yml$)')"
 
-          for pair in "buf=$buf" "web=$web" "helm=$helm" "audio=$audio" "bench=$bench" "container=$container"; do
+          for pair in "buf=$buf" "web=$web" "helm=$helm" "audio=$audio" "bench=$bench" "container=$container" "foundry_module=$foundry_module"; do
             echo "$pair"
             echo "$pair" >> "$GITHUB_OUTPUT"
           done
@@ -942,3 +944,20 @@ jobs:
 
       - name: Run golangci-lint
         run: golangci-lint run ./...
+
+  foundry-module:
+    name: foundry-module (node test)
+    needs: [changes]
+    if: needs.changes.outputs.foundry_module == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Test Foundry VTT module
+        run: node --test foundry-module/test/*.test.mjs

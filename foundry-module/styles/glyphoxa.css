@@ -1,0 +1,45 @@
+.glyphoxa-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.glyphoxa-dialog__status {
+  padding: 0.6rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid var(--color-border-light-tertiary, #7a7971);
+  background: rgba(0, 0, 0, 0.08);
+  font-size: 0.9rem;
+}
+
+.glyphoxa-dialog__status--connected {
+  border-color: #2e8b57;
+}
+
+.glyphoxa-dialog__status--error {
+  border-color: #c0392b;
+}
+
+.glyphoxa-dialog__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.glyphoxa-dialog__field label {
+  font-weight: 600;
+}
+
+.glyphoxa-dialog__hint {
+  margin: 0;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.glyphoxa-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+}

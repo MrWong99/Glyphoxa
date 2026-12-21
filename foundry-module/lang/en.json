@@ -1,0 +1,64 @@
+{
+  "GLYPHOXA": {
+    "ModuleTitle": "Glyphoxa Bridge",
+    "Menu": {
+      "Name": "Glyphoxa Connection & Pairing",
+      "Label": "Configure & Pair",
+      "Hint": "Connect this Foundry world to a Glyphoxa campaign using a short-lived pairing code."
+    },
+    "Settings": {
+      "BaseUrlName": "Glyphoxa Base URL",
+      "BaseUrlHint": "Base URL of your Glyphoxa instance (for example https://glyphoxa.example.com). No trailing slash.",
+      "PartyMarkerSyncName": "Enable Live Party Marker Sync",
+      "PartyMarkerSyncHint": "Opt-in: when enabled, switching scenes or moving the designated Party Token updates the Party Marker in a live Glyphoxa Voice Session.",
+      "PartyTokenName": "Party Token Name",
+      "PartyTokenHint": "Name of the token (or actor) representing the party on the map (case-insensitive). Leave blank to sync active scenes without token coordinates.",
+      "PartyTokenActorIdName": "Party Actor ID (optional)",
+      "PartyTokenActorIdHint": "Exact Foundry Actor ID of the party token. Takes precedence over Party Token Name when set.",
+      "PushModeName": "Send to Glyphoxa Mode",
+      "PushModeHint": "Proposal files a reviewable Butler Knowledge Proposal (recommended). Direct node writes canon immediately (requires a GM-visibility token).",
+      "PushModeProposal": "Proposal (review in Glyphoxa)",
+      "PushModeNode": "Direct wiki entry (GM token only)",
+      "DebounceMsName": "Party Marker Debounce (ms)",
+      "DebounceMsHint": "Delay before sending token movement updates to Glyphoxa (minimum 250 ms)."
+    },
+    "Dialog": {
+      "Title": "Glyphoxa Bridge Connection",
+      "StatusConnected": "Connected to campaign \"{campaign}\" ({visibility} token, scopes: {scopes}).",
+      "StatusDisconnected": "Not paired with a Glyphoxa campaign yet.",
+      "StatusInvalid": "Stored token could not be verified: {message}",
+      "BaseUrlLabel": "Glyphoxa Base URL",
+      "BaseUrlPlaceholder": "https://glyphoxa.example.com",
+      "PairingCodeLabel": "Pairing Code",
+      "PairingCodePlaceholder": "XXXX-XXXX-XXXX",
+      "PairingCodeHint": "Generate a 10-minute pairing code in Glyphoxa under Campaign -> Settings -> VTT & API access.",
+      "PairButton": "Pair with Glyphoxa",
+      "TestButton": "Verify Connection",
+      "DisconnectButton": "Disconnect",
+      "CloseButton": "Close",
+      "PolicyNote": "Your bearer token is stored privately in your GM user settings and is never shared with players. Only documents you explicitly send are pushed to Glyphoxa."
+    },
+    "Actions": {
+      "SendToGlyphoxa": "Send to Glyphoxa",
+      "SyncPartyMarkerNow": "Sync Active Scene to Glyphoxa"
+    },
+    "Notifications": {
+      "Paired": "Paired with Glyphoxa campaign (token: {name}).",
+      "Disconnected": "Disconnected from Glyphoxa and cleared stored bearer token.",
+      "ConnectionValid": "Connected to Glyphoxa campaign \"{campaign}\".",
+      "NotConfigured": "Glyphoxa Bridge is not paired yet. Open Module Settings -> Glyphoxa Connection & Pairing first.",
+      "GMOnly": "Only a Game Master can send content to Glyphoxa.",
+      "SentProposal": "Sent \"{name}\" to Glyphoxa as a Knowledge Proposal for review.",
+      "SentNodeCreated": "Created \"{name}\" in your Glyphoxa campaign wiki.",
+      "SentNodeUpdated": "Updated \"{name}\" in your Glyphoxa campaign wiki.",
+      "SendFailed": "Failed to send \"{name}\" to Glyphoxa: {message}",
+      "PairFailed": "Pairing with Glyphoxa failed: {message}",
+      "StatusFailed": "Could not verify Glyphoxa connection: {message}",
+      "PartyMarkerSynced": "Updated Glyphoxa Party Marker for \"{map}\".",
+      "PartyMarkerNoSession": "Glyphoxa Party Marker skipped: no live Voice Session is running.",
+      "PartyMarkerMapNotFound": "Glyphoxa Party Marker skipped: scene \"{scene}\" is not linked to a Glyphoxa map.",
+      "PartyMarkerFailed": "Glyphoxa Party Marker sync failed: {message}",
+      "EmptyDocument": "\"{name}\" has no readable text content to send."
+    }
+  }
+}
