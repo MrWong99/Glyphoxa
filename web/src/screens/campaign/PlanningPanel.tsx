@@ -32,7 +32,7 @@ import {
   PlanningCallActivity,
   ProviderService,
 } from "@gen/glyphoxa/management/v1/management_pb";
-import type { PlanningMessage, PlanningThread } from "@gen/glyphoxa/management/v1/management_pb";
+import type { PlanningMessage, PlanningThread, ThemeDraft } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 import { useScreenNav } from "@/app/screenNav";
 import { invalidateMethodQueries } from "@/lib/queryClient";
@@ -51,12 +51,14 @@ import { Markdown } from "@/components/ui/Markdown";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Textarea } from "@/components/ui/Textarea";
+import { ThemeStudioDialog } from "@/components/ThemeStudioDialog";
 import { CHAT_MODEL_ANCHOR } from "@/screens/configuration/chatModelAnchor";
 import { llmProviderLabel } from "@/screens/configuration/llmProviders";
 import { sessionActionErrorMessage } from "@/screens/session/startStopError";
 
 import "./planning.css";
 import { PlanningCallBar } from "./PlanningCallBar";
+import { ThemeDraftCard } from "./ThemeDraftCard";
 import { loadDraft, saveDraft, messageLength, MESSAGE_COUNTER_FROM, MESSAGE_MAX } from "./planningDrafts";
 import {
   busyExchange,
@@ -134,6 +136,7 @@ const TOOL_LABEL_KEYS: Record<string, MessageKey> = {
   find_node: "chat.toolFindNode",
   appearances_of: "chat.toolAppearancesOf",
   propose_knowledge: "chat.toolProposeKnowledge",
+  propose_theme: "chat.toolProposeTheme",
   recap: "chat.toolRecap",
 };
 
@@ -370,6 +373,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
   // The thread a delete has been requested for; drives the confirm dialog —
   // no RPC fires until the GM confirms (the #209 pattern).
   const [confirmThread, setConfirmThread] = useState<PlanningThread | null>(null);
+  const [studioDraft, setStudioDraft] = useState<ThemeDraft | null>(null);
   // The phone layout's conversation sheet.
   const [railOpen, setRailOpen] = useState(false);
 
@@ -644,7 +648,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
   useEffect(() => {
     const pane = paneRef.current;
     if (pane && stickRef.current) pane.scrollTop = pane.scrollHeight;
-  }, [selectedId, messages.length, exchange?.reply, exchange?.tools.length, exchange?.status]);
+  }, [selectedId, messages.length, exchange?.reply, exchange?.tools.length, exchange?.themeDrafts.length, exchange?.status]);
 
   const threadTitle = (id: string) => threads.find((th) => th.id === id)?.title || t("chat.untitledThread");
 
@@ -755,11 +759,20 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
               ) : (
                 <AssistantMessage
                   key={m.id}
+                  messageId={m.id}
+                  campaignId={campaignId}
                   content={m.content}
                   when={m.createdAt}
                   tools={streams.toolsByMessage[m.id] ?? (view?.persistedReplyId === m.id ? exchange?.tools : undefined)}
+                  themeDrafts={
+                    can.manage
+                      ? (streams.themeDraftsByMessage[m.id] ??
+                        (view?.persistedReplyId === m.id ? exchange?.themeDrafts : undefined))
+                      : undefined
+                  }
                   stopped={streams.stoppedMessages[m.id] === true || (view?.persistedReplyId === m.id && exchange?.status === "stopped")}
                   onReview={onReview}
+                  onOpenStudio={can.manage ? setStudioDraft : undefined}
                 />
               ),
             )}
@@ -767,10 +780,13 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
             {exchange && view && (
               <ExchangeTail
                 exchange={exchange}
+                campaignId={campaignId}
                 showUser={view.showUser}
                 showReply={view.showReply}
                 showTools={view.persistedReplyId === null}
+                showDrafts={can.manage && view.persistedReplyId === null}
                 onReview={onReview}
+                onOpenStudio={can.manage ? setStudioDraft : undefined}
                 retryDisabled={busy || callHere}
                 onRetry={() => retry(exchange)}
                 onOpenSetup={onOpenSetup}
@@ -867,6 +883,17 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
         </Dialog>
       )}
 
+      {can.manage && (
+        <ThemeStudioDialog
+          open={studioDraft !== null}
+          onOpenChange={(next) => {
+            if (!next) setStudioDraft(null);
+          }}
+          campaignId={campaignId}
+          initialDraft={studioDraft}
+        />
+      )}
+
       {confirmThread && (
         <ConfirmDialog
           open
@@ -920,17 +947,25 @@ function UserMessage({ content, when, pending, notSent }: { content: string; whe
 }
 
 function AssistantMessage({
+  messageId,
+  campaignId,
   content,
   when,
   tools,
+  themeDrafts,
   stopped,
   onReview,
+  onOpenStudio,
 }: {
+  messageId: string;
+  campaignId: string;
   content: string;
   when?: Timestamp;
   tools?: ToolChip[];
+  themeDrafts?: ThemeDraft[];
   stopped?: boolean;
   onReview?: () => void;
+  onOpenStudio?: (draft: ThemeDraft) => void;
 }) {
   const { t, lang } = useI18n();
   const at = stamp(when, lang);
@@ -941,6 +976,19 @@ function AssistantMessage({
       <div className="gx-planning__reply">
         <Markdown text={content} copyable />
       </div>
+      {themeDrafts && themeDrafts.length > 0 && onOpenStudio && (
+        <div className="gx-theme-draft-list">
+          {themeDrafts.map((draft, idx) => (
+            <ThemeDraftCard
+              key={`${messageId}-draft-${idx}`}
+              cardId={`${messageId}-${idx}`}
+              draft={draft}
+              campaignId={campaignId}
+              onOpenStudio={onOpenStudio}
+            />
+          ))}
+        </div>
+      )}
       {stopped && <p className="gx-planning__partial">{t("chat.stopped")}</p>}
       <div className="gx-planning__msgfoot">
         <CopyButton text={content} showLabel label={t("chat.copy")} ariaLabel={t("chat.copyAria")} />
@@ -998,21 +1046,27 @@ const ERROR_TITLE: Record<ExchangeErrorKind, MessageKey> = {
 // "writing" line, and how it ended.
 function ExchangeTail({
   exchange,
+  campaignId,
   showUser,
   showReply,
   showTools,
+  showDrafts,
   retryDisabled,
   onReview,
+  onOpenStudio,
   onRetry,
   onOpenSetup,
   onDismiss,
 }: {
   exchange: Exchange;
+  campaignId: string;
   showUser: boolean;
   showReply: boolean;
   showTools: boolean;
+  showDrafts: boolean;
   retryDisabled: boolean;
   onReview?: () => void;
+  onOpenStudio?: (draft: ThemeDraft) => void;
   onRetry: () => void;
   onOpenSetup?: () => void;
   onDismiss: () => void;
@@ -1064,6 +1118,21 @@ function ExchangeTail({
           </div>
           {status === "stopped" && <p className="gx-planning__partial">{t("chat.stopped")}</p>}
           {status === "failed" && <p className="gx-planning__partial">{t("chat.incomplete")}</p>}
+        </li>
+      )}
+      {showDrafts && exchange.themeDrafts.length > 0 && onOpenStudio && (
+        <li className="gx-planning__notice-item">
+          <div className="gx-theme-draft-list">
+            {exchange.themeDrafts.map((draft, idx) => (
+              <ThemeDraftCard
+                key={`ex-${exchange.id}-draft-${idx}`}
+                cardId={`ex-${exchange.id}-${idx}`}
+                draft={draft}
+                campaignId={campaignId}
+                onOpenStudio={onOpenStudio}
+              />
+            ))}
+          </div>
         </li>
       )}
       {status === "streaming" && exchange.reply === "" && (

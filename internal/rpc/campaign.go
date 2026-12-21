@@ -181,7 +181,7 @@ func NewCampaignServerWith(stores CampaignStores) *CampaignServer {
 		toolGrants:         &toolGrants{store: stores.Grants, active: active, tools: tool.BuiltinRegistry(tool.Deps{})},
 		campaignAssist:     &campaignAssist{store: stores.Assist, active: active},
 		bridgeTokens:       newBridgeTokens(stores.Bridge, active),
-		tenantThemes:       &tenantThemes{store: stores.Themes, active: active},
+		tenantThemes:       &tenantThemes{store: stores.Themes, campaigns: stores.Campaigns, active: active},
 	}
 }
 
@@ -289,6 +289,11 @@ func (s *CampaignServer) SetMapPinSuggester(g MapPinSuggester) { s.suggest = g }
 // CodeUnavailable, which is the honest answer for a deployment with no image
 // provider — portraits still upload.
 func (s *CampaignServer) SetPortraitGenerator(g PortraitGenerator) { s.nodePortraits.gen = g }
+
+// SetThemeGenerator wires the shared AI Theme generator (#876, ADR-0076 §8).
+// Called once at boot before serving; nil leaves GenerateTheme reporting
+// CodeUnavailable while manual Theme CRUD / Theme Package import still work.
+func (s *CampaignServer) SetThemeGenerator(g ThemeGenerator) { s.tenantThemes.gen = g }
 
 // SetCampaignBlobSweeper wires the blob sweep the campaign hard delete runs
 // (#308/#538): Highlight clips and Map images alike. Called once at boot before

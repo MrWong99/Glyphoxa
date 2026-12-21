@@ -13,6 +13,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/theme"
+	"github.com/MrWong99/Glyphoxa/internal/themegen"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 )
 
@@ -80,6 +81,8 @@ func TestEdgeCapNotBelowHandlerCap(t *testing.T) {
 		{"ThemeAssetUpload.data", theme.MaxRasterBytes, false},
 		{"ImportThemePackageRequest.data", theme.MaxZipCompressedBytes, false},
 		{"ImportThemePackageRequest.name_override", theme.MaxNameRunes, false},
+		{"GenerateThemeRequest.prompt", themegen.MaxPromptRunes, false},
+		{"GenerateThemeRequest.base_manifest_json", themegen.MaxBaseManifestBytes, false},
 	}
 	for _, p := range pairs {
 		maxLen, maxItems := fieldcap.MustCap(protoreflect.FullName(pkg + p.field))

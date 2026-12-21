@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type ChangeEvent } from "react";
 import { createConnectQueryKey, useMutation, useQuery } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Eye, EyeOff, Pencil, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Eye, EyeOff, Pencil, Sparkles, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -14,6 +14,7 @@ import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Dialog } from "./ui/Dialog";
+import { ThemeStudioDialog } from "./ThemeStudioDialog";
 import { ErrorState } from "./ui/ErrorState";
 import { Input } from "./ui/Input";
 import { Skeleton } from "./ui/Skeleton";
@@ -90,6 +91,8 @@ export interface AppearanceDialogProps {
   defaultThemeId: string;
   /** User's resolved custom personal theme, if any. */
   defaultTheme?: ProtoTheme;
+  /** Optional active campaign ID, enabling campaign-theme actions in Theme Studio. */
+  campaignId?: string;
 }
 
 export function AppearanceDialog({
@@ -99,6 +102,7 @@ export function AppearanceDialog({
   hasOwnTenant,
   defaultThemeId,
   defaultTheme,
+  campaignId,
 }: AppearanceDialogProps) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
@@ -128,6 +132,7 @@ export function AppearanceDialog({
   const [renameValue, setRenameValue] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ProtoTheme | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const forcePersonalId = useId();
@@ -458,7 +463,15 @@ export function AppearanceDialog({
                     </Badge>
                   )}
                 </h3>
-                <div>
+                <div className="gx-theme-row__actions">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    iconStart={<Sparkles />}
+                    onClick={() => setStudioOpen(true)}
+                  >
+                    {t("theme.studioOpenButton")}
+                  </Button>
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -623,6 +636,14 @@ export function AppearanceDialog({
           )}
         </div>
       </Dialog>
+
+      {canManageLibrary && (
+        <ThemeStudioDialog
+          open={studioOpen}
+          onOpenChange={setStudioOpen}
+          campaignId={campaignId}
+        />
+      )}
 
       <ConfirmDialog
         open={deleteTarget !== null}

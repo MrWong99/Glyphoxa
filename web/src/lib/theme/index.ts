@@ -100,3 +100,18 @@ export {
   type ThemeContextValue,
   type ThemeProviderProps,
 } from "./ThemeProvider";
+export {
+  MAX_RASTER_UPLOAD_BYTES,
+  MAX_SVG_UPLOAD_BYTES,
+  buildThemePackageDownload,
+  createDraftAssetUrls,
+  defaultStudioManifest,
+  draftToCustomTheme,
+  extForFilename,
+  isWallpaperSurface,
+  mimeForFilename,
+  parseThemeDraft,
+  slugifyThemeName,
+  type DraftAsset,
+  type ParsedThemeDraft,
+} from "./draft";

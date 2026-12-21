@@ -35,6 +35,7 @@ function exchange(over: Partial<Exchange> = {}): Exchange {
     userMessage: "Who guards the docks?",
     reply: "",
     tools: [],
+    themeDrafts: [],
     status: "streaming",
     error: null,
     baseCount: 2,

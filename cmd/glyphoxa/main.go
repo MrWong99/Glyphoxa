@@ -63,6 +63,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/theme"
+	"github.com/MrWong99/Glyphoxa/internal/themegen"
 	"github.com/MrWong99/Glyphoxa/internal/transcript"
 	"github.com/MrWong99/Glyphoxa/internal/web"
 	"github.com/MrWong99/Glyphoxa/internal/websearch"
@@ -2044,11 +2045,14 @@ func newAssistEngine(store assist.Store, cipher *crypto.Cipher, offSession *bill
 // default the Configuration read reports (effective_chat_llm): dropping
 // planchat.WithLLMDefault here leaves every package test green while the
 // screen names Anthropic and the chat answers with Groq.
-func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEngine *search.Engine, recapEngine *recap.Engine, offSession *billing.OffSession, metrics observe.StageRecorder, log *slog.Logger, keyEnt llmbuild.PlatformKeyEntitlement, llmDefault llmbuild.DeploymentDefault) *planchat.Engine {
+func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEngine *search.Engine, recapEngine *recap.Engine, offSession *billing.OffSession, metrics observe.StageRecorder, log *slog.Logger, keyEnt llmbuild.PlatformKeyEntitlement, llmDefault llmbuild.DeploymentDefault, extraOpts ...planchat.Option) *planchat.Engine {
 	chatKnowledge := knowledge.New(store, store.PromptKG())
 	chatRecap := knowledge.NewRecap(recapEngine, store)
-	return planchat.NewEngine(store, cipher, searchEngine, chatKnowledge, chatRecap, offSession, metrics, log,
-		planchat.WithKeyEntitlement(keyEnt), planchat.WithLLMDefault(llmDefault))
+	opts := append([]planchat.Option{
+		planchat.WithKeyEntitlement(keyEnt),
+		planchat.WithLLMDefault(llmDefault),
+	}, extraOpts...)
+	return planchat.NewEngine(store, cipher, searchEngine, chatKnowledge, chatRecap, offSession, metrics, log, opts...)
 }
 
 func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.Store, cipher *crypto.Cipher, metrics observe.StageRecorder, log *slog.Logger, mgr sessionControl, relay *transcript.Relay, speakerResolver *speaker.Resolver, recapEngine *recap.Engine, assistEngine *assist.Engine, presenceRefresh func(tenantID uuid.UUID), integrationStatus func(tenantID uuid.UUID) (string, string), memberLister func(context.Context) ([]presence.Member, error), embedProvider embeddings.Provider, embedModel string, admission auth.AdmissionMode, admins auth.PlatformAdmins, signupPlanSlug string, signups auth.SignupPolicy, keyEnt llmbuild.PlatformKeyEntitlement, offSession *billing.OffSession, llmDefault llmbuild.DeploymentDefault, auditRec *audit.Recorder) []web.Mount {
@@ -2214,6 +2218,11 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// SAME factory closure as Highlight enrichment and mapgen (ADR-0039 — one
 	// place for the hybrid key policy).
 	campaignSrv.SetPortraitGenerator(portraitgen.New(newImageFactory(store, cipher, keyEnt), store, offSession, metrics, log))
+	// Shared AI Theme generator (#876, ADR-0076 §8): backs both Theme Studio
+	// (GenerateTheme) and the Butler Planning Chat's GM-only propose_theme tool.
+	themeEngine := themegen.New(store, cipher, newImageFactory(store, cipher, keyEnt), offSession, metrics, log,
+		themegen.WithKeyEntitlement(keyEnt), themegen.WithLLMDefault(llmDefault))
+	campaignSrv.SetThemeGenerator(themeEngine)
 	// CampaignService is the ONE Connect service that takes image uploads
 	// (CreateMap / ReplaceMapImage / SetNodePortrait), so those three alone
 	// carry the 48 MiB read cap; its other procedures read 2 MiB and every
@@ -2345,7 +2354,8 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// Voice Session involved), and the ADR-0055 posture wiring: the platform-key
 	// entitlement plus the shared off-session metering seam, which — in open
 	// admission mode — checks the monthly allowance before each exchange.
-	chatEngine := newPlanningChatEngine(store, cipher, searchEngine, recapEngine, offSession, metrics, log, keyEnt, llmDefault)
+	chatEngine := newPlanningChatEngine(store, cipher, searchEngine, recapEngine, offSession, metrics, log, keyEnt, llmDefault,
+		planchat.WithThemeGenerator(themeEngine))
 	chatSrv := rpc.NewChatServer(store, log)
 	chatSrv.SetEngine(chatEngine)
 	// Planning Call (ADR-0074): the start checks the voice channel against the

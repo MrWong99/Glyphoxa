@@ -60,6 +60,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
+	"github.com/MrWong99/Glyphoxa/internal/themegen"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agenttool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
@@ -182,6 +183,7 @@ type Engine struct {
 	keyEnt      llmbuild.PlatformKeyEntitlement // nil = everything allowed
 	llmDefault  llmbuild.DeploymentDefault      // zero = the code default (Groq)
 	newProvider ProviderFactory
+	themeGen    ThemeGenerator // nil = propose_theme tool disabled
 	maxRounds   int
 }
 
@@ -203,6 +205,12 @@ func WithKeyEntitlement(ent llmbuild.PlatformKeyEntitlement) Option {
 // WithProviderFactory overrides how the LLM provider is constructed (tests).
 func WithProviderFactory(f ProviderFactory) Option {
 	return func(e *Engine) { e.newProvider = f }
+}
+
+// WithThemeGenerator wires the shared AI Theme generator so GM typed Planning
+// Threads expose the propose_theme tool (ADR-0076 §8, #876). Nil leaves it off.
+func WithThemeGenerator(g ThemeGenerator) Option {
+	return func(e *Engine) { e.themeGen = g }
 }
 
 // NewEngine builds the chat engine. store, searcher, writer, recapper and
@@ -382,7 +390,8 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 		}
 	}
 
-	grants, err := e.grantSet(ctx, campaign.ID, grantRows)
+	includeThemeTool := e.themeGen != nil && !mode.voice && !ThemeDraftsWithheld(ctx)
+	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, grantRows, ev, includeThemeTool)
 	if err != nil {
 		return Result{}, err
 	}
@@ -418,10 +427,11 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	runCtx := knowledge.WithCampaign(ctx, campaign.ID)
 	runCtx = knowledge.WithProposalSurface(runCtx, mode.proposalSurface())
 	runCtx = tool.WithCaller(runCtx, butler.ID.String())
-	// The recap Tool's own LLM calls are this exchange's spend: hand the shared
-	// recap engine this exchange's recorder so they reach its Usage Ledger and
-	// estimate instead of only the process recorder.
+	// The recap and propose_theme Tools' own LLM/image calls are this exchange's
+	// spend: hand them this exchange's recorder so they reach its Usage Ledger
+	// and estimate instead of opening a nested off-session call.
 	runCtx = recap.WithMetering(runCtx, recap.Metering{Rec: rec})
+	runCtx = themegen.WithMetering(runCtx, rec)
 	runCtx, cancel := context.WithTimeout(runCtx, exchangeTimeout)
 	defer cancel()
 
@@ -438,7 +448,11 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 		return nil
 	}
 
-	answer, runErr := loop.RunStream(runCtx, buildMessages(mode.systemPrompt(butler, ScenesWithheld(ctx)), history, text), onText)
+	sysPrompt := mode.systemPrompt(butler, ScenesWithheld(ctx))
+	if includeThemeTool {
+		sysPrompt += themeToolInstructions
+	}
+	answer, runErr := loop.RunStream(runCtx, buildMessages(sysPrompt, history, text), onText)
 
 	// A Planning Call's turn is routinely cut while the model is still
 	// answering: with no wake word, the next thing anyone says supersedes it.
@@ -580,6 +594,37 @@ func (e *Engine) grantSet(ctx context.Context, campaignID uuid.UUID, grantRows [
 		return nil, err
 	}
 	return tool.NewGrantSet(registry, storage.GrantsFromRows(grantRows)...), nil
+}
+
+// exchangeGrantSet builds the exchange's tool GrantSet, optionally registering
+// and granting the GM-only propose_theme tool for typed Planning Threads
+// (ADR-0076 §8). Voice calls and Campaign Guest exchanges pass
+// includeThemeTool=false so propose_theme is never exposed there.
+func (e *Engine) exchangeGrantSet(
+	ctx context.Context,
+	tenantID uuid.UUID,
+	campaign storage.Campaign,
+	grantRows []storage.ToolGrant,
+	ev Events,
+	includeThemeTool bool,
+) (*tool.GrantSet, error) {
+	registry, err := e.chatTools(ctx, campaign.ID)
+	if err != nil {
+		return nil, err
+	}
+	grants := storage.GrantsFromRows(grantRows)
+	if includeThemeTool {
+		if err := registry.Register(&proposeThemeTool{
+			gen:      e.themeGen,
+			tenantID: tenantID,
+			campaign: campaign,
+			sink:     ev,
+		}); err != nil {
+			return nil, fmt.Errorf("planchat: register %s: %w", proposeThemeToolName, err)
+		}
+		grants = append(grants, tool.Grant{ToolName: proposeThemeToolName})
+	}
+	return tool.NewGrantSet(registry, grants...), nil
 }
 
 // autoTitle derives an unnamed thread's title from its first user message.

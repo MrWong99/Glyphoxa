@@ -58,7 +58,7 @@ const LEGAL_LINKS: { href: string; label: MessageKey }[] = [
   { href: "/terms", label: "components.legalTerms" },
 ];
 
-export function SidebarUser({ user }: { user: User | CurrentUser }) {
+export function SidebarUser({ user, campaignId }: { user: User | CurrentUser; campaignId?: string }) {
   const { t, lang, setLang } = useI18n();
   const { reduced, setReduced } = useReduceMotion();
   const currentUser = useCurrentUser();
@@ -197,6 +197,7 @@ export function SidebarUser({ user }: { user: User | CurrentUser }) {
         hasOwnTenant={hasOwnTenant}
         defaultThemeId={defaultThemeId}
         defaultTheme={defaultTheme}
+        campaignId={campaignId}
       />
 
       <ConfirmDialog

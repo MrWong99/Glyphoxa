@@ -71,7 +71,9 @@ func (m *themeLockMap) lock(id uuid.UUID) func() {
 // #874) composed onto CampaignServer.
 type tenantThemes struct {
 	store     themeStore
+	campaigns themeCampaignReader
 	blobs     blob.Store
+	gen       ThemeGenerator
 	active    *activeCampaignSource
 	ownTenant func(ctx context.Context, u storage.User) (uuid.UUID, error)
 	locks     themeLockMap

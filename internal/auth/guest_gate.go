@@ -223,6 +223,7 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.CampaignServiceSetCampaignThemeProcedure:   {},
 	managementv1connect.CampaignServiceImportThemePackageProcedure: {},
 	managementv1connect.CampaignServiceExportThemePackageProcedure: {},
+	managementv1connect.CampaignServiceGenerateThemeProcedure:      {},
 
 	// Scenes (ADR-0072) prepare who is present at the table: like the cast
 	// and the live controls they are the GM's, and a Scene's note can be a
