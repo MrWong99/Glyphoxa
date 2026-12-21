@@ -10,27 +10,21 @@ connection URL. PGDATA points at a subdirectory of the mount because the
 pgvector/postgres image refuses to initialise into a volume root that carries a
 lost+found directory (a common PVC backing-store artifact).
 
-It is a pre-install/pre-upgrade hook (weight -10) so the database is up before
-the migrate hook (weight -5) and any serving workload. Helm does not wait for
-non-Job hooks to become Ready — it only waits for them to be created — so the
-migrate Job's own pg_isready initContainer is what blocks until Postgres
-actually accepts connections.
+It is a regular Helm-managed release resource (NOT a pre-install/pre-upgrade
+hook), so routine `helm upgrade`s patch it in place and leave Postgres running
+untouched unless Postgres-specific values change. Existing deployments upgrading
+from older hook-managed releases adopt the live StatefulSet via Helm ownership
+labels/annotations before `helm upgrade` (automated in deploy/saas/update.sh and
+documented in docs/deploy/saas-operations.md).
 
-before-hook-creation means an upgrade deletes and recreates this StatefulSet.
-The data survives: a StatefulSet delete does NOT garbage-collect the PVCs its
-volumeClaimTemplate created, so the recreated pod reattaches the same volume.
-The cost is a Postgres restart per upgrade — and it happens while the OLD app
-pods are still connected (hooks run before the serving workloads roll). The
-postgres image treats SIGTERM as a SMART shutdown, which waits for every client
-to disconnect, so the old pods' pools held the delete open until the kubelet's
-default 30s SIGKILL — an unclean stop and crash recovery on every upgrade. The
-preStop hook below therefore requests a FAST shutdown (SIGINT to the postmaster:
-roll back open transactions, disconnect clients, checkpoint), and
-postgres.terminationGracePeriodSeconds gives that checkpoint room. Operators
-wanting zero-downtime point database.url at an externally managed Postgres and
-set postgres.enabled=false. (Moving this StatefulSet out of the hook lifecycle
-is the proper fix; it needs a one-time ownership migration of the live
-StatefulSet into the release, so it is a separate change.)
+The postgres image treats SIGTERM as a SMART shutdown, which waits for every
+client to disconnect before exiting; if a rollout or node drain terminates the
+pod while app pools are still open, SIGTERM would stall until the kubelet's
+SIGKILL and force crash recovery. The preStop hook below therefore requests a
+FAST shutdown (SIGINT to the postmaster: roll back open transactions, disconnect
+clients, checkpoint), and postgres.terminationGracePeriodSeconds gives that
+checkpoint room. Operators wanting externally managed HA point database.url at
+an external Postgres and set postgres.enabled=false.
 */}}
 apiVersion: apps/v1
 kind: StatefulSet
@@ -39,10 +33,6 @@ metadata:
   labels:
     {{- include "glyphoxa.labels" . | nindent 4 }}
     app.kubernetes.io/component: postgres
-  annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
-    "helm.sh/hook-weight": {{ include "glyphoxa.dbHookWeight" . | quote }}
-    "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   replicas: 1
   serviceName: {{ include "glyphoxa.postgres.fullname" . }}

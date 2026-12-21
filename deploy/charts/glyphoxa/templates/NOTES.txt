@@ -8,10 +8,12 @@ What this release stands up (ADR-0034):
   - No in-cluster Postgres (postgres.enabled=false); using the external
     database.url you supplied.
 {{- end }}
-  - A migrate Job run as a pre-install/pre-upgrade hook that applied the schema
-    with `glyphoxa migrate up` before this release became ready.
+  - A migrate Job (regular resource on fresh in-cluster Postgres install,
+    pre-upgrade hook on upgrades and external DBs) that applied the schema
+    with `glyphoxa migrate up`.
 {{- if .Values.seed.enabled }}
-  - A seed Job run as a pre-install/pre-upgrade hook (after migrate) that loaded
+  - A seed Job (regular resource on fresh in-cluster Postgres install,
+    pre-upgrade hook after migrate on upgrades and external DBs) that loaded
     the demo Tenant/Campaign/NPC with `glyphoxa seed`. The seed is idempotent, so
     it re-runs harmlessly on `helm upgrade`.
 {{- end }}

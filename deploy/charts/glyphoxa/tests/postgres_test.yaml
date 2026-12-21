@@ -14,17 +14,30 @@ tests:
           path: spec.template.spec.containers[0].image
           value: pgvector/pgvector:pg17
 
-  - it: comes up as a hook ahead of the migrate Job
-    # weight -10 < the migrate Job's -5, so the database exists before the
-    # migration connects; same hook events as the migrate Job.
+  - it: is a regular release resource (not a Helm hook) on fresh install
+    # Migrated out of pre-install/pre-upgrade hooks (#824) so routine upgrades
+    # patch Postgres in place instead of deleting and recreating it while old
+    # app pods are still connected.
     template: templates/postgres-statefulset.yaml
     asserts:
-      - equal:
+      - notExists:
           path: metadata.annotations["helm.sh/hook"]
-          value: pre-install,pre-upgrade
-      - equal:
+      - notExists:
           path: metadata.annotations["helm.sh/hook-weight"]
-          value: "-10"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+
+  - it: stays a regular release resource (not a Helm hook) on upgrade
+    release:
+      upgrade: true
+    template: templates/postgres-statefulset.yaml
+    asserts:
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-weight"]
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
 
   - it: is omitted entirely when an external database is used
     template: templates/postgres-statefulset.yaml
@@ -90,20 +103,32 @@ tests:
           path: spec.clusterIP
           value: None
 
-  - it: comes up as a hook ahead of the migrate Job
+  - it: is a regular release resource (not a Helm hook) on install and upgrade
     template: templates/postgres-service.yaml
     asserts:
-      - equal:
+      - notExists:
           path: metadata.annotations["helm.sh/hook"]
-          value: pre-install,pre-upgrade
-      - equal:
+      - notExists:
           path: metadata.annotations["helm.sh/hook-weight"]
-          value: "-10"
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+
+  - it: stays a regular release resource on upgrade
+    release:
+      upgrade: true
+    template: templates/postgres-service.yaml
+    asserts:
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-weight"]
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
 
   - it: requests a FAST shutdown before the kubelet's SMART SIGTERM
-    # Postgres waits on connected clients under SIGTERM; the old app pods are
-    # still connected when an upgrade recreates this hook StatefulSet, so without
-    # the preStop the stop ran into SIGKILL and crash recovery on every upgrade.
+    # Postgres waits on connected clients under SIGTERM; keeping the preStop
+    # ensures clean checkpoints whenever Postgres rolls (image bump, resource
+    # resize, or node drain) instead of stalling until SIGKILL crash recovery.
     template: templates/postgres-statefulset.yaml
     asserts:
       - matchRegex:

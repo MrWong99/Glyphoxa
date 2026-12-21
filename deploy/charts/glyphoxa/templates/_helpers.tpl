@@ -608,19 +608,21 @@ binary understands before the emptiness check.
 {{- end }}
 
 {{/*
-Hook ordering weights. The DB resources (Secret, Service, StatefulSet) come up
-first, then the migrate Job, then the seed Job, then the serving workloads. All
-are pre-install/pre-upgrade hooks EXCEPT the voice + web Deployments, which are
-plain resources applied after every hook — so the migration and seed always
-precede them. Weights sort ascending; lower runs first; Helm waits for each
-weight's hook Jobs to complete before the next, so the seed only starts once the
-migration has finished and the schema is current.
+Hook ordering weights. The app Secret comes up first (pre-install,pre-upgrade
+at -10) so both regular resources on initial install and pre-upgrade Jobs on
+upgrade can mount it. On upgrade (and for external-DB installs where Postgres
+already exists), the migrate (-5), seed (-4), plans ConfigMap (-4), and
+plans-sync (-3) hooks run in ascending weight order ahead of the regular
+release resources (Postgres Service/StatefulSet and the voice + web
+Deployments). On fresh in-cluster Postgres installs, Postgres and the DB Jobs
+render as regular resources so pre-install hooks cannot deadlock waiting for
+Postgres.
 
-  -10  DB Secret + Postgres Service + StatefulSet
-   -5  migrate Job
-   -4  seed Job
-    0  voice Deployment (#36) + web Deployment/Service (#118) — plain resources,
-       applied after every hook
+  -10  app Secret (pre-install,pre-upgrade)
+   -5  migrate Job (pre-upgrade, or pre-install,pre-upgrade for external DB)
+   -4  seed Job + plans ConfigMap
+   -3  plans-sync Job
+    0  Postgres Service/StatefulSet + voice/web Deployments — regular resources
 */}}
 {{- define "glyphoxa.dbHookWeight" -}}-10{{- end }}
 

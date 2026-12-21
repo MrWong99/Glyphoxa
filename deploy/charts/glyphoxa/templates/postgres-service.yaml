@@ -5,8 +5,8 @@ per-pod DNS. Its name is the host both the assembled connection URL and the
 migrate Job's pg_isready wait target resolve — that single name is the contract
 between the database and everything that connects to it.
 
-A pre-install/pre-upgrade hook (weight -10) so its DNS is resolvable before the
-migrate hook (weight -5) connects through it.
+A regular Helm-managed release resource (NOT a hook), paired with the Postgres
+StatefulSet so upgrades patch it in place without recreating DNS endpoints.
 */}}
 apiVersion: v1
 kind: Service
@@ -15,10 +15,6 @@ metadata:
   labels:
     {{- include "glyphoxa.labels" . | nindent 4 }}
     app.kubernetes.io/component: postgres
-  annotations:
-    "helm.sh/hook": pre-install,pre-upgrade
-    "helm.sh/hook-weight": {{ include "glyphoxa.dbHookWeight" . | quote }}
-    "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   clusterIP: None
   selector:

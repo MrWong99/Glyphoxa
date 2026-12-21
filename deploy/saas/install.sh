@@ -751,9 +751,59 @@ values.yaml into ${GX_CONFIG_DIR}, or for a TRUE fresh start remove the old rele
 helm -n ${GX_NAMESPACE} uninstall ${GX_RELEASE} && kubectl -n ${GX_NAMESPACE} delete pvc,secret,job --all"
 fi
 
+# adopt_postgres_resources — idempotently transfers ownership of an existing
+# hook-created Postgres StatefulSet and headless Service into the Helm release
+# in place (issue #824) when install.sh is re-run against an older cluster.
+# Fresh installs (NotFound) and already-adopted resources are clean no-ops.
+# Kept in step with update.sh.
+adopt_postgres_resources() {
+  local res meta managed_by rel_name rel_ns hook hook_weight hook_delete
+  local -a ann_args
+  for res in "statefulset/${FULLNAME}-postgres" "service/${FULLNAME}-postgres"; do
+    if ! meta="$(kubectl -n "$GX_NAMESPACE" get "$res" \
+      -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}|{.metadata.annotations.meta\.helm\.sh/release-name}|{.metadata.annotations.meta\.helm\.sh/release-namespace}|{.metadata.annotations.helm\.sh/hook}|{.metadata.annotations.helm\.sh/hook-weight}|{.metadata.annotations.helm\.sh/hook-delete-policy}' 2>&1)"; then
+      if grep -qi 'notfound' <<<"$meta"; then
+        continue
+      fi
+      die "cannot inspect ${res} for Helm adoption: ${meta}"
+    fi
+
+    IFS='|' read -r managed_by rel_name rel_ns hook hook_weight hook_delete <<<"$meta"
+
+    if { [ -n "$rel_name" ] && [ "$rel_name" != "$GX_RELEASE" ]; } \
+      || { [ -n "$rel_ns" ] && [ "$rel_ns" != "$GX_NAMESPACE" ]; }; then
+      die "refusing to adopt ${res}: already owned by Helm release '${rel_name:-<unset>}' (namespace '${rel_ns:-<unset>}'), expected '${GX_RELEASE}' ('${GX_NAMESPACE}')"
+    fi
+
+    if [ "$managed_by" = "Helm" ] \
+      && [ "$rel_name" = "$GX_RELEASE" ] \
+      && [ "$rel_ns" = "$GX_NAMESPACE" ] \
+      && [ -z "$hook" ] \
+      && [ -z "$hook_weight" ] \
+      && [ -z "$hook_delete" ]; then
+      continue
+    fi
+
+    note "adopting ${res} into Helm release '${GX_RELEASE}' (namespace '${GX_NAMESPACE}')"
+    if [ "$managed_by" != "Helm" ]; then
+      kubectl -n "$GX_NAMESPACE" label "$res" \
+        app.kubernetes.io/managed-by=Helm --overwrite
+    fi
+    ann_args=(
+      "meta.helm.sh/release-name=${GX_RELEASE}"
+      "meta.helm.sh/release-namespace=${GX_NAMESPACE}"
+    )
+    [ -n "$hook" ] && ann_args+=("helm.sh/hook-")
+    [ -n "$hook_weight" ] && ann_args+=("helm.sh/hook-weight-")
+    [ -n "$hook_delete" ] && ann_args+=("helm.sh/hook-delete-policy-")
+    kubectl -n "$GX_NAMESPACE" annotate "$res" "${ann_args[@]}" --overwrite
+  done
+}
+
 log "Installing Glyphoxa ${GX_VERSION} (release '${GX_RELEASE}', namespace '${GX_NAMESPACE}')"
 kubectl get namespace "$GX_NAMESPACE" >/dev/null 2>&1 \
   || kubectl create namespace "$GX_NAMESPACE"
+adopt_postgres_resources
 [ "${#FALLBACK_ARGS[@]}" -eq 0 ] || note "${VALUES_FILE} sets no web.signupFallbackPlanSlug and its catalog has no byok-free — deploying with none (ADR-0069). \
 If web.signupPlanSlug is a platform-keyed trial, add your BYOK plan's slug there so Young Accounts \
 and signups past the daily trial budget land on it instead of being refused."
