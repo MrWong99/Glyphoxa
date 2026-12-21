@@ -257,6 +257,15 @@ func (c *lockedVoiceConn) Close(ctx context.Context) {
 	c.Conn.Close(ctx)
 }
 
+// serverDeaf forwards the server-deafened flag exposed by guardedConn through
+// the lockedVoiceConn wrapper so [Session.MediaLiveness] can observe it (#688).
+func (c *lockedVoiceConn) serverDeaf() bool {
+	if sd, ok := c.Conn.(interface{ serverDeaf() bool }); ok {
+		return sd.serverDeaf()
+	}
+	return false
+}
+
 // Compile-time guards that disgo's voice.Conn and lockedVoiceConn satisfy our
 // voiceConn subset; if disgo's method signatures drift this fails to build, not
 // at runtime.

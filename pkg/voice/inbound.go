@@ -3,6 +3,7 @@ package voice
 import (
 	"bytes"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo/voice"
@@ -12,6 +13,11 @@ import (
 // rtpClockHz is the 48kHz clock the Discord voice RTP timestamp is sampled at;
 // dividing a per-stream timestamp delta by it yields wall-clock duration.
 const rtpClockHz = 48000
+
+// maxTrackedSSRCs bounds the per-SSRC sequence tracker so long-lived sessions
+// with unmapped SSRCs (userID == 0, which CleanupUser never prunes) cannot
+// accumulate unbounded map entries.
+const maxTrackedSSRCs = 256
 
 // Frame is one inbound Opus packet tagged with its speaker, the unit a Session
 // hands STT. disgo resolves the RTP SSRC to a Discord User ID for us. Audio on
@@ -52,19 +58,44 @@ type inboundDispatcher struct {
 	closed bool
 
 	// basePTS tracks the first RTP timestamp seen per speaker so PTS is
-	// per-stream relative. Guarded by ptsMu, independent of the channel lock.
-	ptsMu   sync.Mutex
-	basePTS map[snowflake.ID]uint32
+	// per-stream relative; seqBySSRC tracks the highest RTP sequence seen per
+	// SSRC for loss/reorder measurement (#688). Both are guarded by ptsMu,
+	// independent of the channel lock.
+	ptsMu     sync.Mutex
+	basePTS   map[snowflake.ID]uint32
+	seqBySSRC map[uint32]rtpSeqState
+
+	// delivered counts non-silence decrypted Opus frames handed to
+	// ReceiveOpusFrame while open; silence counts plaintext Opus silence frames
+	// (0xF8FFFE), which DAVE passes through unencrypted. Separating them lets
+	// the media watchdog detect persistent DAVE desync even when Discord's SFU
+	// injects plaintext silence frames between undecryptable utterances (#688).
+	delivered atomic.Uint64
+	silence   atomic.Uint64
+}
+
+type rtpSeqState struct {
+	lastSeq uint16
+	userID  snowflake.ID
 }
 
 func newInboundDispatcher(guild string, bufferSize int, metrics MetricsRecorder) *inboundDispatcher {
 	return &inboundDispatcher{
-		guild:   guild,
-		metrics: metrics,
-		frames:  make(chan Frame, bufferSize),
-		basePTS: make(map[snowflake.ID]uint32),
+		guild:     guild,
+		metrics:   metrics,
+		frames:    make(chan Frame, bufferSize),
+		basePTS:   make(map[snowflake.ID]uint32),
+		seqBySSRC: make(map[uint32]rtpSeqState),
 	}
 }
+
+// deliveredCount returns the total non-silence decrypted frames delivered to
+// this dispatcher so far.
+func (d *inboundDispatcher) deliveredCount() uint64 { return d.delivered.Load() }
+
+// silenceCount returns the total Opus silence frames (0xF8FFFE) delivered to
+// this dispatcher so far.
+func (d *inboundDispatcher) silenceCount() uint64 { return d.silence.Load() }
 
 // inbound exposes the receive end as the package's read-only channel.
 func (d *inboundDispatcher) inbound() <-chan Frame { return d.frames }
@@ -76,20 +107,72 @@ func (d *inboundDispatcher) ReceiveOpusFrame(userID snowflake.ID, packet *voice.
 	if packet == nil {
 		return nil
 	}
-	frame := Frame{
-		UserID:  userID,
-		Opus:    bytes.Clone(packet.Opus), // disgo reuses its receive buffer
-		PTS:     d.pts(userID, packet.Timestamp),
-		Silence: bytes.Equal(packet.Opus, voice.SilenceAudioFrame),
-	}
 
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.closed {
 		return nil
 	}
+
+	isSilence := bytes.Equal(packet.Opus, voice.SilenceAudioFrame)
+	if isSilence {
+		d.silence.Add(1)
+	} else {
+		d.delivered.Add(1)
+	}
+	d.trackSeq(userID, packet.SSRC, packet.Sequence)
+
+	frame := Frame{
+		UserID:  userID,
+		Opus:    bytes.Clone(packet.Opus), // disgo reuses its receive buffer
+		PTS:     d.pts(userID, packet.Timestamp),
+		Silence: isSilence,
+	}
 	d.send(frame)
 	return nil
+}
+
+// trackSeq compares seq against the highest RTP sequence seen on ssrc
+// (RFC 3550: sequence numbers are per-SSRC, so a speaker reconnecting with a
+// new SSRC starts cleanly) and records missing-packet gaps or out-of-order /
+// duplicate packets via [MetricsRecorder.InboundRTPSeqGap] (#688).
+func (d *inboundDispatcher) trackSeq(userID snowflake.ID, ssrc uint32, seq uint16) {
+	var (
+		gap     int
+		reorder bool
+	)
+	d.ptsMu.Lock()
+	prev, ok := d.seqBySSRC[ssrc]
+	if !ok {
+		if len(d.seqBySSRC) >= maxTrackedSSRCs {
+			clear(d.seqBySSRC)
+		}
+		d.seqBySSRC[ssrc] = rtpSeqState{lastSeq: seq, userID: userID}
+	} else {
+		if userID != 0 && prev.userID == 0 {
+			prev.userID = userID
+		}
+		diff := int16(seq - prev.lastSeq)
+		switch {
+		case diff == 1:
+			prev.lastSeq = seq
+		case diff > 1:
+			gap = int(diff) - 1
+			prev.lastSeq = seq
+		default: // diff <= 0: duplicate (0) or out-of-order (< 0)
+			reorder = true
+			// Keep prev.lastSeq at the highest seen sequence so the next
+			// in-order packet does not report a second phantom gap.
+		}
+		d.seqBySSRC[ssrc] = prev
+	}
+	d.ptsMu.Unlock()
+
+	if gap > 0 {
+		d.metrics.InboundRTPSeqGap(d.guild, false, gap)
+	} else if reorder {
+		d.metrics.InboundRTPSeqGap(d.guild, true, 1)
+	}
 }
 
 // send enqueues frame, dropping the oldest queued frame if the buffer is full.
@@ -134,10 +217,17 @@ func (d *inboundDispatcher) pts(userID snowflake.ID, ts uint32) time.Duration {
 }
 
 // CleanupUser drops per-speaker state when disgo reports a user left, so a
-// returning user's PTS restarts from zero.
+// returning user's PTS and RTP sequence tracking restart cleanly.
 func (d *inboundDispatcher) CleanupUser(userID snowflake.ID) {
 	d.ptsMu.Lock()
 	delete(d.basePTS, userID)
+	if userID != 0 {
+		for ssrc, st := range d.seqBySSRC {
+			if st.userID == userID {
+				delete(d.seqBySSRC, ssrc)
+			}
+		}
+	}
 	d.ptsMu.Unlock()
 }
 

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/snowflake/v2"
 )
@@ -42,7 +43,7 @@ var errConnDiscarded = errors.New("voice: conn was discarded; voice-state update
 // drops into place at that Close's final step — so a normal teardown is
 // unchanged.
 func guardedConnCreate(guildID, userID snowflake.ID, voiceStateUpdateFunc voice.StateUpdateFunc, removeConnFunc func(), opts ...voice.ConnConfigOpt) voice.Conn {
-	g := &connGuard{}
+	g := &connGuard{guildID: guildID, userID: userID}
 	// Install our tracked audio sender before caller opts so Close can stop
 	// outbound sending synchronously BEFORE tearing down the voice gateway and
 	// shard (#747).
@@ -71,11 +72,28 @@ func (c *guardedConn) Close(ctx context.Context) {
 	c.Conn.Close(ctx)
 }
 
+// HandleVoiceStateUpdate intercepts the Bot's own guild voice-state updates to
+// record whether Discord currently marks the Bot server-deafened (GuildDeaf),
+// so the media watchdog skips speaking_without_audio while deafened (#688).
+func (c *guardedConn) HandleVoiceStateUpdate(update gateway.EventVoiceStateUpdate) {
+	if update.GuildID == c.guard.guildID && update.UserID == c.guard.userID {
+		c.guard.serverDeaf.Store(update.GuildDeaf)
+	}
+	c.Conn.HandleVoiceStateUpdate(update)
+}
+
+func (c *guardedConn) serverDeaf() bool {
+	return c.guard.serverDeaf.Load()
+}
+
 // connGuard is the per-conn state behind [guardedConnCreate].
 type connGuard struct {
-	discarded atomic.Bool
-	transport atomic.Pointer[keepaliveUDPConn]
-	gateway   atomic.Pointer[gatewayRef]
+	guildID    snowflake.ID
+	userID     snowflake.ID
+	discarded  atomic.Bool
+	serverDeaf atomic.Bool
+	transport  atomic.Pointer[keepaliveUDPConn]
+	gateway    atomic.Pointer[gatewayRef]
 
 	mu     sync.Mutex
 	sender *trackedAudioSender

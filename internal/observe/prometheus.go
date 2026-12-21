@@ -235,6 +235,11 @@ type PrometheusRecorder struct {
 	// #828: recovered panics in per-session, per-call, per-lane, and per-turn
 	// voice goroutines, split by bounded component label (ADR-0032).
 	voicePanics *prometheus.CounterVec // component
+
+	// #688: inbound RTP sequence discontinuities across speaker SSRC streams,
+	// split by bounded kind ("gap"|"reorder"); guild and SSRC are never labels
+	// (ADR-0032 §2.1).
+	inboundRTPSeqGaps *prometheus.CounterVec // kind
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -671,6 +676,15 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		"Recovered panics in per-session, per-call, per-lane, and per-turn voice goroutines, by bounded component (#828, ADR-0032).",
 		"component")
 	reg.MustRegister(r.voicePanics)
+
+	// #688: per-speaker inbound RTP sequence gaps and reorders.
+	r.inboundRTPSeqGaps = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Subsystem: subsystem,
+		Name:      "inbound_rtp_seq_gaps_total",
+		Help:      "Inbound RTP sequence discontinuities across speaker SSRC streams, split by kind (gap = missing sequence numbers jumped over, reorder = out-of-order or duplicate packets) (#688).",
+	}, []string{"kind"})
+	reg.MustRegister(r.inboundRTPSeqGaps)
 	return r
 }
 
@@ -1142,3 +1156,20 @@ func (r *PrometheusRecorder) VoicePanic(component safego.Component) {
 }
 
 var _ safego.Recorder = (*PrometheusRecorder)(nil)
+
+// --- #688 inbound RTP sequence gaps (voice.MetricsRecorder) ---
+
+// InboundRTPSeqGap counts inbound RTP sequence discontinuities (#688):
+// reorder=false counts missing packets jumped over under kind="gap";
+// reorder=true counts out-of-order or duplicate packets under kind="reorder".
+// Non-positive n is ignored; guild is discarded (ADR-0032 §2.1).
+func (r *PrometheusRecorder) InboundRTPSeqGap(_ string, reorder bool, n int) {
+	if n <= 0 {
+		return
+	}
+	kind := "gap"
+	if reorder {
+		kind = "reorder"
+	}
+	r.inboundRTPSeqGaps.WithLabelValues(kind).Add(float64(n))
+}

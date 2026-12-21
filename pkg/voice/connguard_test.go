@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/godave"
 	"github.com/disgoorg/snowflake/v2"
@@ -59,6 +62,65 @@ func TestConnGuardFencesStateUpdatesAfterDiscard(t *testing.T) {
 	}
 	if removed.Load() != 1 {
 		t.Fatalf("remove func ran %d times, want 1", removed.Load())
+	}
+}
+
+// TestGuardedConnTracksServerDeafAndDelivered verifies #688 plumbing end-to-end:
+// guardedConn observes GuildDeaf on the Bot's own VOICE_STATE_UPDATE (ignoring
+// other guilds/users), forwards serverDeaf through lockedVoiceConn, and
+// Session.MediaLiveness surfaces both ServerDeaf and Delivered frame counts.
+func TestGuardedConnTracksServerDeafAndDelivered(t *testing.T) {
+	t.Parallel()
+	const (
+		guildID = snowflake.ID(1)
+		botID   = snowflake.ID(2)
+	)
+	var rec stateRecorder
+	var removed atomic.Int32
+	fc := newFakePacketConn()
+	conn, ku := guardedTestConn(t, &rec, &removed, make(chan time.Time), fc)
+	defer conn.Close(context.Background())
+
+	locked := &lockedVoiceConn{Conn: conn, mu: &sync.Mutex{}}
+	disp := newInboundDispatcher("1", 8, DiscardMetrics{})
+	_ = disp.ReceiveOpusFrame(99, &voice.Packet{Sequence: 1, SSRC: 7, Opus: []byte{0x01}})
+	_ = disp.ReceiveOpusFrame(99, &voice.Packet{Sequence: 2, SSRC: 7, Opus: []byte{0x02}})
+	ku.packets.Store(10)
+
+	sess := &Session{conn: locked, dispatcher: disp}
+	ml, ok := sess.MediaLiveness()
+	if !ok {
+		t.Fatal("MediaLiveness not ok")
+	}
+	if ml.Delivered != 2 || ml.Packets != 10 || ml.ServerDeaf {
+		t.Fatalf("initial liveness = %+v, want Packets=10 Delivered=2 ServerDeaf=false", ml)
+	}
+
+	// Unrelated guild or user updates must not flip the Bot's ServerDeaf flag.
+	conn.HandleVoiceStateUpdate(gateway.EventVoiceStateUpdate{
+		VoiceState: discord.VoiceState{GuildID: 999, UserID: botID, GuildDeaf: true},
+	})
+	conn.HandleVoiceStateUpdate(gateway.EventVoiceStateUpdate{
+		VoiceState: discord.VoiceState{GuildID: guildID, UserID: 888, GuildDeaf: true},
+	})
+	if ml, _ := sess.MediaLiveness(); ml.ServerDeaf {
+		t.Fatal("unrelated voice state update set ServerDeaf=true")
+	}
+
+	// Bot's own server-deafen flips ServerDeaf=true; un-deafen clears it.
+	ch := snowflake.ID(55)
+	conn.HandleVoiceStateUpdate(gateway.EventVoiceStateUpdate{
+		VoiceState: discord.VoiceState{GuildID: guildID, UserID: botID, ChannelID: &ch, GuildDeaf: true},
+	})
+	if ml, _ := sess.MediaLiveness(); !ml.ServerDeaf {
+		t.Fatal("Bot GuildDeaf=true not reflected in Session.MediaLiveness")
+	}
+
+	conn.HandleVoiceStateUpdate(gateway.EventVoiceStateUpdate{
+		VoiceState: discord.VoiceState{GuildID: guildID, UserID: botID, ChannelID: &ch, GuildDeaf: false},
+	})
+	if ml, _ := sess.MediaLiveness(); ml.ServerDeaf {
+		t.Fatal("Bot GuildDeaf=false did not clear ServerDeaf in Session.MediaLiveness")
 	}
 }
 

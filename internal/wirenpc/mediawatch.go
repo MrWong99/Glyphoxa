@@ -86,6 +86,24 @@ type mediaWatchdog struct {
 	lastPackets uint64
 	lastMove    time.Time // when the packet counter last moved (start until then)
 	everMoved   bool
+	// lastDelivered/lastSilence/undecryptedSince/lastUndecrypted track
+	// non-silence decrypted frames delivered to the inboundDispatcher (#688):
+	// when non-silence RTP keeps arriving while Delivered stays flat
+	// (persistent DAVE desync), undecryptedSince marks the start of that spell
+	// and clears the moment a non-silence frame decrypts or the socket resets.
+	// Plaintext Opus silence frames (SilenceDelivered) are subtracted from the
+	// packet delta so SFU-synthesized silence neither masks desync nor trips
+	// the verdict on a quiet table.
+	lastDelivered    uint64
+	lastSilence      uint64
+	undecryptedSince time.Time
+	lastUndecrypted  time.Time
+	// wasServerDeaf/unDeafSince track server-deafened transitions (#688):
+	// while Discord marks the Bot GuildDeaf it withholds remote RTP, so tier 3
+	// (speaking_without_audio) is skipped and time spent deafened is never
+	// charged once un-deafened.
+	wasServerDeaf bool
+	unDeafSince   time.Time
 	// lastAny/lastAnyMove track packets+echoes combined: on an echo-armed
 	// socket, NOTHING arriving — not even our keepalives reflected back — for
 	// the stall window is a dead socket regardless of anyone speaking.
@@ -106,6 +124,7 @@ type mediaWatchdog struct {
 
 	lastLog       time.Time
 	logPackets    uint64
+	logDelivered  uint64
 	logEchoes     uint64
 	logKeepalives uint64
 	fired         bool
@@ -157,14 +176,45 @@ func (w *mediaWatchdog) check(now time.Time) {
 	// A moved packet counter is the only evidence of inbound media. A RESET
 	// counter (the transport re-opened onto a fresh socket) also lands here and
 	// restarts the grace window — a rebuilt path earns a fresh verdict.
+	var packetsDelta uint64
+	if ml.Packets > w.lastPackets {
+		packetsDelta = ml.Packets - w.lastPackets
+	}
 	if ml.Packets != w.lastPackets {
+		if ml.Packets < w.lastPackets {
+			w.undecryptedSince = time.Time{}
+			w.lastUndecrypted = time.Time{}
+		}
 		w.lastPackets = ml.Packets
 		w.lastMove = now
 		w.everMoved = ml.Packets > 0
 	}
+	silenceDelta := counterDelta(ml.SilenceDelivered, w.lastSilence)
+	w.lastSilence = ml.SilenceDelivered
+	if ml.Delivered != w.lastDelivered {
+		w.lastDelivered = ml.Delivered
+		w.undecryptedSince = time.Time{}
+		w.lastUndecrypted = time.Time{}
+	} else if packetsDelta > silenceDelta && ml.DaveReady {
+		if w.undecryptedSince.IsZero() {
+			w.undecryptedSince = now
+		}
+		w.lastUndecrypted = now
+	}
 	if any := ml.Packets + ml.Echoes; any != w.lastAny {
 		w.lastAny = any
 		w.lastAnyMove = now
+	}
+	if ml.ServerDeaf != w.wasServerDeaf {
+		if ml.ServerDeaf {
+			w.log.Warn("voice bot is server-deafened; skipping speaking_without_audio stall verdicts while deafened",
+				"guild", w.guild)
+		} else {
+			w.unDeafSince = now
+			w.log.Info("voice bot is no longer server-deafened; resuming speaking_without_audio stall verdicts",
+				"guild", w.guild)
+		}
+		w.wasServerDeaf = ml.ServerDeaf
 	}
 	if ml.DaveReady {
 		w.everReady = true
@@ -174,6 +224,8 @@ func (w *mediaWatchdog) check(now time.Time) {
 		}
 		w.handshakeSince = time.Time{}
 	} else {
+		w.undecryptedSince = time.Time{}
+		w.lastUndecrypted = time.Time{}
 		if w.notReadySince.IsZero() {
 			w.notReadySince = now
 		}
@@ -193,15 +245,18 @@ func (w *mediaWatchdog) check(now time.Time) {
 		w.log.Info("voice media liveness",
 			"guild", w.guild,
 			"packets_delta", counterDelta(ml.Packets, w.logPackets),
+			"delivered_delta", counterDelta(ml.Delivered, w.logDelivered),
 			"echoes_delta", counterDelta(ml.Echoes, w.logEchoes),
 			"keepalives_delta", counterDelta(ml.Keepalives, w.logKeepalives),
 			"last_packet_ago", agoOrNever(now, w.lastMove, w.everMoved),
 			"speaking_ago", agoOrNever(now, ml.LastSpeaking, !ml.LastSpeaking.IsZero()),
 			"dave_ready", ml.DaveReady,
 			"dave_peers", ml.DavePeers,
+			"server_deaf", ml.ServerDeaf,
 		)
 		w.lastLog = now
 		w.logPackets = ml.Packets
+		w.logDelivered = ml.Delivered
 		w.logEchoes = ml.Echoes
 		w.logKeepalives = ml.Keepalives
 	}
@@ -261,6 +316,22 @@ func (w *mediaWatchdog) check(now time.Time) {
 		return
 	}
 
+	// Verdict tier 1b — persistent DAVE desync (#688). Inbound RTP packets keep
+	// arriving on the socket across at least the full stall window while ZERO
+	// decrypted Opus frames reach the inboundDispatcher. Measuring the span
+	// between undecryptedSince and lastUndecrypted (not now) guarantees
+	// undecrypted RTP was still arriving across the window — so a brief DAVE
+	// key-roll hiccup straddling a tick boundary followed by a quiet room can
+	// never trip it. Packets are counted before decryption by design, so without
+	// this tier a DAVE-desynced session looks healthy to tiers 1 and 2 while the
+	// Bot sits completely deaf.
+	if !w.undecryptedSince.IsZero() {
+		if stall := w.lastUndecrypted.Sub(w.undecryptedSince); stall >= w.window {
+			w.fire(now, ml, "undecrypted_rtp", stall, w.window)
+			return
+		}
+	}
+
 	// Verdict tier 2 — speaking evidence. No RTP for the (possibly doubled)
 	// window while a remote participant announced ACTIVE speech on the still
 	// healthy voice websocket, comfortably after the last time audio moved
@@ -268,6 +339,13 @@ func (w *mediaWatchdog) check(now time.Time) {
 	// stop-start announcement racing a tick boundary must not convict). A
 	// silent room produces no Speaking events and can never trip this — Idle
 	// Close remains its only policy.
+	//
+	// Skipped while Discord marks the Bot server-deafened (#688): Discord
+	// withholds remote RTP while GuildDeaf is true, so rebuilding would churn
+	// until the reconnect cap ends the session.
+	if ml.ServerDeaf {
+		return
+	}
 	window := w.window
 	if !w.everMoved {
 		// A young connection legitimately shows zero packets (nobody has
@@ -276,7 +354,7 @@ func (w *mediaWatchdog) check(now time.Time) {
 		// before a verdict.
 		window *= 2
 	}
-	base := laterOf(w.lastMove, w.readySince)
+	base := laterOf(laterOf(w.lastMove, w.readySince), w.unDeafSince)
 	stall := now.Sub(base)
 	if stall < window {
 		return
@@ -293,8 +371,8 @@ func (w *mediaWatchdog) fire(now time.Time, ml gxvoice.MediaLiveness, evidence s
 	w.log.Warn("inbound media path stalled; ending cycle to rebuild the voice connection",
 		"guild", w.guild, "evidence", evidence, "stall", stall, "window", window,
 		"speaking_ago", agoOrNever(now, ml.LastSpeaking, !ml.LastSpeaking.IsZero()),
-		"packets", ml.Packets, "echoes", ml.Echoes, "keepalives", ml.Keepalives,
-		"dave_ready", ml.DaveReady, "dave_peers", ml.DavePeers)
+		"packets", ml.Packets, "delivered", ml.Delivered, "echoes", ml.Echoes, "keepalives", ml.Keepalives,
+		"dave_ready", ml.DaveReady, "dave_peers", ml.DavePeers, "server_deaf", ml.ServerDeaf)
 	if w.metrics != nil {
 		w.metrics.MediaStallRebuild(w.guild)
 	}
