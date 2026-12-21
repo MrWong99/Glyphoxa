@@ -202,6 +202,191 @@ func TestMapPlayerVisibility(t *testing.T) {
 	}
 }
 
+// TestPlayerNodePins_HidesSecretMaps pins the prompt-facing spatial read
+// (ADR-0060, #645): PlayerNodePins must exclude pins placed on a gm_private
+// Map (via the campaign_map EXISTS clause), gm_private pins, pins whose Node
+// is gm_private, and foreign-campaign pins.
+func TestPlayerNodePins_HidesSecretMaps(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, campaignID := seedCampaign(t, dsn)
+	_, _, otherCampaign := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	open := mkMap(t, st, campaignID, "Saltmarsh")
+	secretMap, err := st.CreateMap(ctx, storage.NewCampaignMap{
+		CampaignID: campaignID, Name: "The smugglers' routes",
+		BlobKey: "t/" + uuid.New().String() + "/map/" + uuid.New().String() + "/image",
+		WidthPx: 100, HeightPx: 100, GMPrivate: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateMap secret: %v", err)
+	}
+
+	publicNode := mkNode(t, st, campaignID, storage.KGNodeLocation, "The docks")
+	secretNode, err := st.CreateNode(ctx, storage.NewKGNode{
+		CampaignID: campaignID, Type: storage.KGNodeLocation, Name: "The cache", GMPrivate: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateNode secret: %v", err)
+	}
+	hush := mkNode(t, st, campaignID, storage.KGNodeItem, "A loose floorboard")
+
+	// Pin the public Node onto BOTH the public map and the secret map with public pins.
+	if _, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: open.ID, CampaignID: campaignID, NodeID: publicNode.ID, X: 0.1, Y: 0.5,
+	}); err != nil {
+		t.Fatalf("CreatePin publicNode on open: %v", err)
+	}
+	if _, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: secretMap.ID, CampaignID: campaignID, NodeID: publicNode.ID, X: 0.2, Y: 0.5,
+	}); err != nil {
+		t.Fatalf("CreatePin publicNode on secretMap: %v", err)
+	}
+	// Pin a gm_private Node (with a public pin) and a gm_private pin (on a public Node) onto open.
+	if _, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: open.ID, CampaignID: campaignID, NodeID: secretNode.ID, X: 0.3, Y: 0.5,
+	}); err != nil {
+		t.Fatalf("CreatePin secretNode on open: %v", err)
+	}
+	if _, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: open.ID, CampaignID: campaignID, NodeID: hush.ID, X: 0.4, Y: 0.5, GMPrivate: true,
+	}); err != nil {
+		t.Fatalf("CreatePin hush on open: %v", err)
+	}
+
+	// Confirm the pin really exists on secretMap for GM reads.
+	secretMapPins, err := st.ListPins(ctx, campaignID, secretMap.ID)
+	if err != nil {
+		t.Fatalf("ListPins(secretMap): %v", err)
+	}
+	if len(secretMapPins) != 1 || secretMapPins[0].NodeID != publicNode.ID {
+		t.Fatalf("GM ListPins(secretMap) = %+v, want the pin on secretMap", secretMapPins)
+	}
+
+	// PlayerNodePins must return ONLY the pin on the public map.
+	got, err := st.PlayerNodePins(ctx, campaignID, publicNode.ID)
+	if err != nil {
+		t.Fatalf("PlayerNodePins(publicNode): %v", err)
+	}
+	if len(got) != 1 || got[0].MapID != open.ID {
+		t.Fatalf("PlayerNodePins(publicNode) = %+v, want exactly 1 pin on open map %s", got, open.ID)
+	}
+
+	// A pin on a gm_private Node and a gm_private pin on a public map are excluded.
+	for name, nodeID := range map[string]uuid.UUID{
+		"secretNode": secretNode.ID,
+		"hush":       hush.ID,
+	} {
+		pins, err := st.PlayerNodePins(ctx, campaignID, nodeID)
+		if err != nil {
+			t.Fatalf("PlayerNodePins(%s): %v", name, err)
+		}
+		if len(pins) != 0 {
+			t.Errorf("PlayerNodePins(%s) = %+v, want none (secret leaked)", name, pins)
+		}
+	}
+
+	// Foreign campaign sees nothing.
+	foreign, err := st.PlayerNodePins(ctx, otherCampaign, publicNode.ID)
+	if err != nil {
+		t.Fatalf("PlayerNodePins(foreign): %v", err)
+	}
+	if len(foreign) != 0 {
+		t.Errorf("PlayerNodePins(foreign) = %+v, want none", foreign)
+	}
+}
+
+// TestMapPinUpdateGetDelete exercises GetPin, UpdatePin, and DeletePin directly
+// against Postgres: coordinate bounds CHECK, campaign scoping, and round-trip
+// mutations (#645).
+func TestMapPinUpdateGetDelete(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, campaignA := seedCampaign(t, dsn)
+	_, _, campaignB := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	city := mkMap(t, st, campaignA, "Saltmarsh")
+	inn := mkNode(t, st, campaignA, storage.KGNodeLocation, "Rusty Anchor")
+	pin, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: city.ID, CampaignID: campaignA, NodeID: inn.ID, X: 0.2, Y: 0.3,
+	})
+	if err != nil {
+		t.Fatalf("CreatePin: %v", err)
+	}
+
+	// GetPin happy path and campaign scoping.
+	loaded, err := st.GetPin(ctx, campaignA, pin.ID)
+	if err != nil {
+		t.Fatalf("GetPin: %v", err)
+	}
+	if loaded.ID != pin.ID || loaded.NodeName != "Rusty Anchor" || loaded.X != 0.2 || loaded.Y != 0.3 {
+		t.Fatalf("GetPin = %+v, want created pin", loaded)
+	}
+	if _, err := st.GetPin(ctx, campaignB, pin.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("GetPin foreign campaign = %v, want ErrNotFound", err)
+	}
+	if _, err := st.GetPin(ctx, campaignA, uuid.New()); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("GetPin missing id = %v, want ErrNotFound", err)
+	}
+
+	// UpdatePin rejects out-of-range coordinates (CHECK violation -> ErrInvalidPin).
+	if _, err := st.UpdatePin(ctx, storage.MapPinUpdate{
+		ID: pin.ID, CampaignID: campaignA, X: 1.5, Y: 0.5,
+	}); !errors.Is(err, storage.ErrInvalidPin) {
+		t.Errorf("UpdatePin X=1.5 = %v, want ErrInvalidPin", err)
+	}
+	if _, err := st.UpdatePin(ctx, storage.MapPinUpdate{
+		ID: pin.ID, CampaignID: campaignA, X: 0.5, Y: -0.1,
+	}); !errors.Is(err, storage.ErrInvalidPin) {
+		t.Errorf("UpdatePin Y=-0.1 = %v, want ErrInvalidPin", err)
+	}
+
+	// UpdatePin enforces campaign scoping.
+	if _, err := st.UpdatePin(ctx, storage.MapPinUpdate{
+		ID: pin.ID, CampaignID: campaignB, X: 0.6, Y: 0.7, LabelOverride: "Hijacked",
+	}); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("UpdatePin foreign campaign = %v, want ErrNotFound", err)
+	}
+
+	// Valid UpdatePin round-trips through GetPin.
+	updated, err := st.UpdatePin(ctx, storage.MapPinUpdate{
+		ID: pin.ID, CampaignID: campaignA, X: 0.75, Y: 0.85,
+		LabelOverride: "The Old Anchor", GMPrivate: true,
+	})
+	if err != nil {
+		t.Fatalf("UpdatePin valid: %v", err)
+	}
+	if updated.X != 0.75 || updated.Y != 0.85 || updated.LabelOverride != "The Old Anchor" || !updated.GMPrivate {
+		t.Fatalf("UpdatePin returned %+v, want updated fields", updated)
+	}
+	after, err := st.GetPin(ctx, campaignA, pin.ID)
+	if err != nil {
+		t.Fatalf("GetPin after UpdatePin: %v", err)
+	}
+	if after.X != 0.75 || after.Y != 0.85 || after.LabelOverride != "The Old Anchor" || !after.GMPrivate || after.NodeName != "Rusty Anchor" {
+		t.Fatalf("GetPin after UpdatePin = %+v, want persisted update with joined node", after)
+	}
+
+	// DeletePin enforces campaign scoping, then deletes cleanly.
+	if err := st.DeletePin(ctx, campaignB, pin.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("DeletePin foreign campaign = %v, want ErrNotFound", err)
+	}
+	if _, err := st.GetPin(ctx, campaignA, pin.ID); err != nil {
+		t.Fatalf("foreign DeletePin removed pin: %v", err)
+	}
+	if err := st.DeletePin(ctx, campaignA, pin.ID); err != nil {
+		t.Fatalf("DeletePin: %v", err)
+	}
+	if _, err := st.GetPin(ctx, campaignA, pin.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("GetPin after DeletePin = %v, want ErrNotFound", err)
+	}
+	if err := st.DeletePin(ctx, campaignA, pin.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("second DeletePin = %v, want ErrNotFound", err)
+	}
+}
+
 // TestMapNestingAndDelete covers the breadcrumb chain, the self-parent refusal,
 // the bounded walk, and the SET NULL rather than cascade on a middle delete.
 func TestMapNestingAndDelete(t *testing.T) {

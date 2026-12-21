@@ -278,3 +278,206 @@ func TestTerminalWritesFencedByClaimGeneration(t *testing.T) {
 		t.Errorf("job re-claimable after stale writes = %v, want ErrNotFound (no re-run)", err)
 	}
 }
+
+// TestRetryJobReturnsToPendingWithBackoff exercises RetryJob's happy path
+// against Postgres: returning a claimed job to pending with recorded last_error,
+// cleared lease, and explicit run_after backoff (#645).
+func TestRetryJobReturnsToPendingWithBackoff(t *testing.T) {
+	st := migrateForJobs(t)
+	ctx := context.Background()
+
+	idA, err := st.EnqueueJob(ctx, "test.echo", []byte(`{"id":"a"}`), 5)
+	if err != nil {
+		t.Fatalf("EnqueueJob A: %v", err)
+	}
+	idB, err := st.EnqueueJob(ctx, "test.echo", []byte(`{"id":"b"}`), 5)
+	if err != nil {
+		t.Fatalf("EnqueueJob B: %v", err)
+	}
+
+	claim1, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimJob 1: %v", err)
+	}
+	claim2, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimJob 2: %v", err)
+	}
+	// Map claims back to idA / idB deterministically regardless of ordering.
+	if claim1.ID != idA {
+		idA, idB = claim1.ID, claim2.ID
+	}
+
+	futureRun := time.Now().Add(time.Hour)
+	if err := st.RetryJob(ctx, idA, 1, "boom", futureRun); err != nil {
+		t.Fatalf("RetryJob A: %v", err)
+	}
+	if err := st.RetryJob(ctx, idB, 1, "boom", time.Now().Add(-time.Second)); err != nil {
+		t.Fatalf("RetryJob B: %v", err)
+	}
+
+	gotA, err := st.GetJob(ctx, idA)
+	if err != nil {
+		t.Fatalf("GetJob A: %v", err)
+	}
+	if gotA.Status != storage.JobPending {
+		t.Errorf("job A status = %q, want pending", gotA.Status)
+	}
+	if gotA.LastError == nil || *gotA.LastError != "boom" {
+		t.Errorf("job A last_error = %v, want %q", gotA.LastError, "boom")
+	}
+	if gotA.LeasedUntil != nil {
+		t.Errorf("job A leased_until = %v, want nil", gotA.LeasedUntil)
+	}
+	if remaining := time.Until(gotA.RunAfter); remaining < 55*time.Minute || remaining > 65*time.Minute {
+		t.Errorf("job A run_after in %s, want ~1h", remaining)
+	}
+
+	// Only job B is due now; re-claiming bumps Attempts to 2, and queue is then empty.
+	reclaimed, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute)
+	if err != nil {
+		t.Fatalf("re-ClaimJob B: %v", err)
+	}
+	if reclaimed.ID != idB {
+		t.Errorf("re-claimed id = %s, want B (%s)", reclaimed.ID, idB)
+	}
+	if reclaimed.Attempts != 2 {
+		t.Errorf("re-claimed attempts = %d, want 2", reclaimed.Attempts)
+	}
+	if _, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("ClaimJob after B claimed = %v, want ErrNotFound (A still backed off)", err)
+	}
+}
+
+// TestEnqueueJobAtDefersUntilDue exercises EnqueueJobAt's future run_after
+// deferral, zero-time immediate fallback with DefaultJobMaxAttempts, and
+// becoming claimable once run_after arrives (#645).
+func TestEnqueueJobAtDefersUntilDue(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, _ := seedCampaign(t, dsn)
+	st := storage.New(pool)
+	ctx := context.Background()
+
+	deferredID, err := st.EnqueueJobAt(ctx, "test.echo", nil, 0, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("EnqueueJobAt deferred: %v", err)
+	}
+	// Deferred job is not claimable yet.
+	if _, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("ClaimJob with only deferred job = %v, want ErrNotFound", err)
+	}
+	got, err := st.GetJob(ctx, deferredID)
+	if err != nil {
+		t.Fatalf("GetJob deferred: %v", err)
+	}
+	if got.Status != storage.JobPending || got.MaxAttempts != storage.DefaultJobMaxAttempts {
+		t.Errorf("deferred job = status %q max_attempts %d, want pending / %d", got.Status, got.MaxAttempts, storage.DefaultJobMaxAttempts)
+	}
+	if remaining := time.Until(got.RunAfter); remaining < 55*time.Minute || remaining > 65*time.Minute {
+		t.Errorf("deferred run_after in %s, want ~1h", remaining)
+	}
+
+	// Zero time falls back to immediate run_after and DefaultJobMaxAttempts.
+	immID, err := st.EnqueueJobAt(ctx, "test.echo", []byte(`{"imm":true}`), 0, time.Time{})
+	if err != nil {
+		t.Fatalf("EnqueueJobAt zero time: %v", err)
+	}
+	claimed, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimJob immediate: %v", err)
+	}
+	if claimed.ID != immID || claimed.MaxAttempts != storage.DefaultJobMaxAttempts {
+		t.Errorf("claimed immediate = (id=%s max=%d), want (id=%s max=%d)",
+			claimed.ID, claimed.MaxAttempts, immID, storage.DefaultJobMaxAttempts)
+	}
+
+	// Backdating deferred run_after into the past makes it claimable.
+	if _, err := pool.Exec(ctx,
+		`UPDATE job SET run_after = now() - interval '1 second' WHERE id = $1`, deferredID); err != nil {
+		t.Fatalf("backdate run_after: %v", err)
+	}
+	due, err := st.ClaimJob(ctx, []string{"test.echo"}, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimJob after backdate: %v", err)
+	}
+	if due.ID != deferredID {
+		t.Errorf("claimed after backdate = %s, want %s", due.ID, deferredID)
+	}
+}
+
+// TestCountJobBacklog verifies CountJobBacklog's runnable predicate against
+// Postgres: counts due-pending and expired-lease-retryable running jobs, while
+// excluding future-pending, fresh-lease running, expired-at-max running, dead,
+// done, and unrequested kinds (#645).
+func TestCountJobBacklog(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, _ := seedCampaign(t, dsn)
+	st := storage.New(pool)
+	ctx := context.Background()
+
+	// 1. Due pending -> counted.
+	if _, err := st.EnqueueJob(ctx, "test.echo", nil, 5); err != nil {
+		t.Fatalf("enqueue due pending: %v", err)
+	}
+	// 2. Future pending -> NOT counted.
+	if _, err := st.EnqueueJobAt(ctx, "test.echo", nil, 5, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("enqueue future pending: %v", err)
+	}
+	// 3. Running with fresh lease -> NOT counted.
+	freshID, err := st.EnqueueJob(ctx, "test.echo", nil, 5)
+	if err != nil {
+		t.Fatalf("enqueue fresh running: %v", err)
+	}
+	// 4. Running with expired lease and attempts < max_attempts -> counted.
+	expiredRetryableID, err := st.EnqueueJob(ctx, "test.echo", nil, 5)
+	if err != nil {
+		t.Fatalf("enqueue expired retryable: %v", err)
+	}
+	// 5. Running with expired lease at max_attempts -> NOT counted.
+	expiredAtMaxID, err := st.EnqueueJob(ctx, "test.echo", nil, 1)
+	if err != nil {
+		t.Fatalf("enqueue expired at max: %v", err)
+	}
+	// 6. Dead -> NOT counted.
+	deadID, err := st.EnqueueJob(ctx, "test.echo", nil, 5)
+	if err != nil {
+		t.Fatalf("enqueue dead: %v", err)
+	}
+	// 7. Due pending of a different kind -> excluded unless requested.
+	if _, err := st.EnqueueJob(ctx, "test.other", nil, 5); err != nil {
+		t.Fatalf("enqueue other kind: %v", err)
+	}
+
+	// Move jobs 3..6 directly into their target post-claim states so job 1 stays
+	// untouched pending.
+	if _, err := pool.Exec(ctx,
+		`UPDATE job SET status = 'running', attempts = 1, leased_until = now() + interval '5 minutes' WHERE id = $1`,
+		freshID); err != nil {
+		t.Fatalf("set fresh running: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE job SET status = 'running', attempts = 1, leased_until = now() - interval '1 second' WHERE id = ANY($1)`,
+		[]uuid.UUID{expiredRetryableID, expiredAtMaxID}); err != nil {
+		t.Fatalf("set expired running: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`UPDATE job SET status = 'dead', attempts = 1, last_error = 'fatal', leased_until = NULL WHERE id = $1`,
+		deadID); err != nil {
+		t.Fatalf("set dead: %v", err)
+	}
+
+	counts, err := st.CountJobBacklog(ctx, []string{"test.echo", "test.empty"})
+	if err != nil {
+		t.Fatalf("CountJobBacklog: %v", err)
+	}
+	if counts["test.echo"] != 2 {
+		t.Errorf("backlog[test.echo] = %d, want 2 (1 due pending + 1 expired-lease retryable running); full map=%v",
+			counts["test.echo"], counts)
+	}
+	if _, present := counts["test.empty"]; present {
+		t.Errorf("backlog unexpectedly included empty kind: %v", counts)
+	}
+	if _, present := counts["test.other"]; present {
+		t.Errorf("backlog included unrequested kind test.other: %v", counts)
+	}
+}

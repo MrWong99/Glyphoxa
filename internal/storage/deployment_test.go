@@ -260,3 +260,138 @@ func TestListTenantOperatorBindings(t *testing.T) {
 		}
 	}
 }
+
+// TestSaveDiscordGuildKeepsChannelOnSameGuildClearsOnRebind exercises
+// SaveDiscordGuild's CASE expression and unique-owner index against Postgres:
+// re-saving the same guild preserves VoiceChannelID and token last4, rebinding
+// to another guild clears VoiceChannelID while preserving the token, a second
+// tenant colliding on the bound guild gets ErrGuildTaken, and a fresh tenant's
+// insert takes the empty default VoiceChannelID (#645).
+func TestSaveDiscordGuildKeepsChannelOnSameGuildClearsOnRebind(t *testing.T) {
+	st := migrated(t)
+	ctx := context.Background()
+
+	a, err := st.CreateTenant(ctx, "A")
+	if err != nil {
+		t.Fatalf("CreateTenant A: %v", err)
+	}
+	b, err := st.CreateTenant(ctx, "B")
+	if err != nil {
+		t.Fatalf("CreateTenant B: %v", err)
+	}
+	c, err := st.CreateTenant(ctx, "C")
+	if err != nil {
+		t.Fatalf("CreateTenant C: %v", err)
+	}
+
+	const (
+		guild1 = "710000000000000001"
+		guild2 = "710000000000000002"
+		guild3 = "710000000000000003"
+	)
+
+	if _, err := st.SaveDiscordBotToken(ctx, a, []byte("sealed-a"), "4242"); err != nil {
+		t.Fatalf("SaveDiscordBotToken A: %v", err)
+	}
+	if _, err := st.SaveDiscordChannels(ctx, a, guild1, "chan1"); err != nil {
+		t.Fatalf("SaveDiscordChannels A: %v", err)
+	}
+
+	// Same-guild re-save preserves VoiceChannelID and token last4.
+	same, err := st.SaveDiscordGuild(ctx, a, guild1)
+	if err != nil {
+		t.Fatalf("SaveDiscordGuild same guild: %v", err)
+	}
+	if same.GuildID != guild1 || same.VoiceChannelID != "chan1" || same.DiscordBotTokenLast4 != "4242" {
+		t.Fatalf("same-guild re-save = (guild=%q voice=%q last4=%q), want (%q, %q, %q)",
+			same.GuildID, same.VoiceChannelID, same.DiscordBotTokenLast4, guild1, "chan1", "4242")
+	}
+
+	// Re-bind to guild2 clears VoiceChannelID while keeping the Bot token.
+	rebound, err := st.SaveDiscordGuild(ctx, a, guild2)
+	if err != nil {
+		t.Fatalf("SaveDiscordGuild rebind to G2: %v", err)
+	}
+	if rebound.GuildID != guild2 || rebound.VoiceChannelID != "" || rebound.DiscordBotTokenLast4 != "4242" {
+		t.Fatalf("rebind to G2 = (guild=%q voice=%q last4=%q), want (%q, \"\", %q)",
+			rebound.GuildID, rebound.VoiceChannelID, rebound.DiscordBotTokenLast4, guild2, "4242")
+	}
+
+	// Second tenant claiming G2 gets ErrGuildTaken and ownership stays with A.
+	if _, err := st.SaveDiscordGuild(ctx, b, guild2); !errors.Is(err, storage.ErrGuildTaken) {
+		t.Fatalf("SaveDiscordGuild B on A's G2 = %v, want ErrGuildTaken", err)
+	}
+	owner, err := st.GetTenantIDByGuildID(ctx, guild2)
+	if err != nil {
+		t.Fatalf("GetTenantIDByGuildID(G2): %v", err)
+	}
+	if owner != a {
+		t.Errorf("owner of G2 = %s, want A (%s)", owner, a)
+	}
+
+	// Fresh tenant insert path takes the empty '' default VoiceChannelID.
+	fresh, err := st.SaveDiscordGuild(ctx, c, guild3)
+	if err != nil {
+		t.Fatalf("SaveDiscordGuild fresh tenant C: %v", err)
+	}
+	if fresh.GuildID != guild3 || fresh.VoiceChannelID != "" {
+		t.Fatalf("fresh SaveDiscordGuild = (guild=%q voice=%q), want (%q, \"\")",
+			fresh.GuildID, fresh.VoiceChannelID, guild3)
+	}
+}
+
+// TestSaveDefaultVoiceChannelRequiresLinkedGuild verifies SaveDefaultVoiceChannel's
+// `guild_id <> ”` guard against Postgres: no row -> ErrNotFound, token-only
+// row (empty guild_id) -> ErrNotFound, linked guild -> saved and read back,
+// and after releasing the guild -> ErrNotFound again (#645).
+func TestSaveDefaultVoiceChannelRequiresLinkedGuild(t *testing.T) {
+	st := migrated(t)
+	ctx := context.Background()
+
+	a, err := st.CreateTenant(ctx, "A")
+	if err != nil {
+		t.Fatalf("CreateTenant A: %v", err)
+	}
+
+	// No deployment_config row yet -> ErrNotFound.
+	if _, err := st.SaveDefaultVoiceChannel(ctx, a, "chan1"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("SaveDefaultVoiceChannel(no row) = %v, want ErrNotFound", err)
+	}
+
+	// Row exists with Bot token only (guild_id = '') -> ErrNotFound.
+	if _, err := st.SaveDiscordBotToken(ctx, a, []byte("sealed-a"), "9999"); err != nil {
+		t.Fatalf("SaveDiscordBotToken A: %v", err)
+	}
+	if _, err := st.SaveDefaultVoiceChannel(ctx, a, "chan1"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("SaveDefaultVoiceChannel(token only, no guild) = %v, want ErrNotFound", err)
+	}
+
+	// Once a guild is linked, saving the default voice channel succeeds and persists.
+	const guild = "720000000000000001"
+	if _, err := st.SaveDiscordGuild(ctx, a, guild); err != nil {
+		t.Fatalf("SaveDiscordGuild A: %v", err)
+	}
+	saved, err := st.SaveDefaultVoiceChannel(ctx, a, "chan1")
+	if err != nil {
+		t.Fatalf("SaveDefaultVoiceChannel(linked): %v", err)
+	}
+	if saved.GuildID != guild || saved.VoiceChannelID != "chan1" || saved.DiscordBotTokenLast4 != "9999" {
+		t.Fatalf("SaveDefaultVoiceChannel returned (guild=%q voice=%q last4=%q), want (%q, %q, %q)",
+			saved.GuildID, saved.VoiceChannelID, saved.DiscordBotTokenLast4, guild, "chan1", "9999")
+	}
+	got, err := st.GetDeploymentConfig(ctx, a)
+	if err != nil {
+		t.Fatalf("GetDeploymentConfig after SaveDefaultVoiceChannel: %v", err)
+	}
+	if got.VoiceChannelID != "chan1" {
+		t.Errorf("persisted VoiceChannelID = %q, want %q", got.VoiceChannelID, "chan1")
+	}
+
+	// Releasing the guild clears guild_id so SaveDefaultVoiceChannel fails again.
+	if _, err := st.ReleaseDiscordGuild(ctx, a, guild); err != nil {
+		t.Fatalf("ReleaseDiscordGuild A: %v", err)
+	}
+	if _, err := st.SaveDefaultVoiceChannel(ctx, a, "chan2"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("SaveDefaultVoiceChannel(after release) = %v, want ErrNotFound", err)
+	}
+}
