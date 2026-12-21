@@ -13,6 +13,7 @@ import {
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
 import { clearPaintCache, resetDocumentTheme, useAuthenticatedThemeScope } from "@/lib/theme";
+import { ThemePreviewBanner } from "@/components/ThemePreviewBanner";
 import { CampaignThemeSection } from "./CampaignThemeSection";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -44,7 +45,12 @@ function Host({ themeId = "" }: { themeId?: string }) {
     themeId,
     theme: themeId ? SALTMARSH : undefined,
   });
-  return <CampaignThemeSection campaign={campaign} />;
+  return (
+    <>
+      <ThemePreviewBanner />
+      <CampaignThemeSection campaign={campaign} />
+    </>
+  );
 }
 
 describe("CampaignThemeSection", () => {
@@ -110,8 +116,11 @@ describe("CampaignThemeSection", () => {
     const option = await screen.findByRole("option", { name: /Saltmarsh Fog/i });
     fireEvent.click(option);
 
-    // Preview applies :root tokens before saving.
+    // Preview applies :root tokens and shows saved-theme banner copy ("not applied yet") before applying.
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(screen.getByTestId("theme-preview-banner")).toHaveTextContent(
+      'Previewing "Saltmarsh Fog" — not applied yet.',
+    );
     expect(document.documentElement.style.getPropertyValue("--surface-base")).toBe("#121a21");
 
     // Apply persists via SetCampaignTheme and clears the transient preview.

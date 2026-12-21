@@ -195,9 +195,12 @@ describe("AppearanceDialog", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Strong contrast veil" }));
     expect(localStorage.getItem(STRONG_VEIL_KEY)).toBe("1");
 
-    // 3. Live Preview activates banner and switches :root vars without mutating saved prefs
+    // 3. Live Preview activates banner with saved-theme copy ("not applied yet") and switches :root vars without mutating saved prefs
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-    expect(screen.getByTestId("theme-preview-banner")).toHaveTextContent('Previewing "Saltmarsh Fog"');
+    expect(screen.getByTestId("theme-preview-banner")).toHaveTextContent(
+      'Previewing "Saltmarsh Fog" — not applied yet.',
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent('Previewing "Saltmarsh Fog" — not applied yet.');
     expect(document.documentElement.style.getPropertyValue("--surface-base")).toBe("#121a21");
 
     // Exit preview (inside the open dialog's preview banner) restores Arcane Light cleanly

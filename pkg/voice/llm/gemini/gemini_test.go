@@ -286,3 +286,72 @@ func TestNormalizeAndFilterModelIDs(t *testing.T) {
 		}
 	}
 }
+
+// TestComplete_MultiRoundToolCall_PreservesThoughtSignature pins the live
+// Gemini 4 planning-chat tool-call loop: round 0 emits a tool call carrying
+// `extra_content.google.thought_signature`, and round 1 echoes it verbatim so
+// Gemini's OpenAI-compat endpoint accepts the tool result instead of 400ing.
+func TestComplete_MultiRoundToolCall_PreservesThoughtSignature(t *testing.T) {
+	var round atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := readBody(r)
+		if round.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_theme_1","type":"function","function":{"name":"propose_theme","arguments":"{\"prompt\":\"saltmarsh\"}"},"extra_content":{"google":{"thought_signature":"gemini4_opaque_sig"}}}]}}]}`) +
+					sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			))
+			return
+		}
+		if !strings.Contains(string(body), `"thought_signature":"gemini4_opaque_sig"`) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`[{"error":{"code":400,"message":"Function call is missing a thought_signature","status":"INVALID_ARGUMENT"}}]`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{"content":"Here is your Saltmarsh theme."},"finish_reason":"stop"}]}`)))
+	}))
+	defer srv.Close()
+
+	c := gemini.New("k", gemini.WithBaseURL(srv.URL), gemini.WithReasoningEffort(gemini.ChatReasoningEffort))
+
+	ch0, err := c.Complete(context.Background(), llm.Request{
+		Model:    gemini.ChatModel,
+		Messages: []llm.Message{{Role: llm.RoleUser, Text: "Propose a Saltmarsh theme."}},
+	})
+	if err != nil {
+		t.Fatalf("round 0 Complete: %v", err)
+	}
+	var calls []llm.ToolCall
+	for ev := range ch0 {
+		if ev.Type == llm.EventToolCall {
+			calls = append(calls, ev.ToolCall)
+		}
+	}
+	if len(calls) != 1 || calls[0].ID != "call_theme_1" {
+		t.Fatalf("round 0 tool calls = %+v, want call_theme_1", calls)
+	}
+
+	ch1, err := c.Complete(context.Background(), llm.Request{
+		Model: gemini.ChatModel,
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Text: "Propose a Saltmarsh theme."},
+			{Role: llm.RoleAssistant, ToolCalls: calls},
+			{Role: llm.RoleTool, ToolResults: []llm.ToolResult{{CallID: "call_theme_1", Content: `{"status":"proposed"}`}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("round 1 Complete: %v", err)
+	}
+	var text strings.Builder
+	for ev := range ch1 {
+		if ev.Type == llm.EventText {
+			text.WriteString(ev.Text)
+		}
+	}
+	if text.String() != "Here is your Saltmarsh theme." {
+		t.Errorf("round 1 text = %q, want %q", text.String(), "Here is your Saltmarsh theme.")
+	}
+}

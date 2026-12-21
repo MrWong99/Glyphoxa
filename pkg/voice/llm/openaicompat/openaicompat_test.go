@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1171,6 +1172,410 @@ func TestComplete_InStreamToolUseFailed_ClassifiesToolSyntax(t *testing.T) {
 		}
 		if last.ErrClass != llm.ErrClassNone {
 			t.Errorf("ErrClass = %q, want none for a non-tool-syntax stream error", last.ErrClass)
+		}
+	})
+}
+
+// TestComplete_ToolExtraContent_EchoedVerbatimOnRound1 pins the Gemini 3/4
+// OpenAI-compat multi-round tool-call contract: an opaque `extra_content`
+// object (carrying `google.thought_signature`) received on a streamed
+// `delta.tool_calls[i]` must be echoed back verbatim on the corresponding
+// `messages[k].tool_calls[i]` in round 1. Parallel calls that did not receive
+// `extra_content` must omit the key.
+func TestComplete_ToolExtraContent_EchoedVerbatimOnRound1(t *testing.T) {
+	var round atomic.Int32
+	var round1Body atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := readBody(r)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if round.Add(1) == 1 {
+			_, _ = w.Write([]byte(
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_sig_1","type":"function","function":{"name":"propose_theme","arguments":"{\"mood\":\"gothic\"}"},"extra_content":{"google":{"thought_signature":"Ep0BCpoB_sig_v1"}}}]}}]}`) +
+					sse(`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_plain_2","type":"function","function":{"name":"dice","arguments":"{\"notation\":\"1d20\"}"}}]}}]}`) +
+					sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`) +
+					"data: [DONE]\n\n",
+			))
+			return
+		}
+		round1Body.Store(body)
+		_, _ = w.Write([]byte(
+			sse(`{"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}`) +
+				"data: [DONE]\n\n",
+		))
+	}))
+	defer srv.Close()
+
+	c := newClient(srv.URL)
+
+	// Round 0: receive tool calls (one with extra_content, one without).
+	ch0, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{{Role: llm.RoleUser, Text: "Propose a gothic theme and roll a d20."}},
+	})
+	if err != nil {
+		t.Fatalf("round 0 Complete: %v", err)
+	}
+	var calls []llm.ToolCall
+	for _, ev := range collect(t, ch0) {
+		if ev.Type == llm.EventToolCall {
+			calls = append(calls, ev.ToolCall)
+		}
+	}
+	if len(calls) != 2 {
+		t.Fatalf("round 0 tool calls = %d, want 2", len(calls))
+	}
+
+	// Round 1: replay assistant tool calls + tool results.
+	ch1, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Text: "Propose a gothic theme and roll a d20."},
+			{Role: llm.RoleAssistant, ToolCalls: calls},
+			{Role: llm.RoleTool, ToolResults: []llm.ToolResult{
+				{CallID: "call_sig_1", Content: `{"ok":true}`},
+				{CallID: "call_plain_2", Content: "17"},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("round 1 Complete: %v", err)
+	}
+	collect(t, ch1)
+
+	raw, _ := round1Body.Load().([]byte)
+	var body struct {
+		Messages []struct {
+			Role      string            `json:"role"`
+			ToolCalls []json.RawMessage `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("round 1 body not JSON: %v\n%s", err, raw)
+	}
+	if len(body.Messages) < 2 || body.Messages[1].Role != "assistant" || len(body.Messages[1].ToolCalls) != 2 {
+		t.Fatalf("unexpected round 1 messages: %s", raw)
+	}
+
+	// Tool call 0 must echo extra_content.google.thought_signature verbatim as a JSON object.
+	var tc0 struct {
+		ID           string `json:"id"`
+		ExtraContent *struct {
+			Google struct {
+				ThoughtSignature string `json:"thought_signature"`
+			} `json:"google"`
+		} `json:"extra_content"`
+	}
+	if err := json.Unmarshal(body.Messages[1].ToolCalls[0], &tc0); err != nil {
+		t.Fatalf("unmarshal tool_calls[0]: %v\nraw: %s", err, body.Messages[1].ToolCalls[0])
+	}
+	if tc0.ID != "call_sig_1" || tc0.ExtraContent == nil || tc0.ExtraContent.Google.ThoughtSignature != "Ep0BCpoB_sig_v1" {
+		t.Errorf("tool_calls[0] = %s, want extra_content.google.thought_signature == Ep0BCpoB_sig_v1", body.Messages[1].ToolCalls[0])
+	}
+
+	// Tool call 1 never received extra_content and must omit the key completely.
+	var tc1 map[string]json.RawMessage
+	if err := json.Unmarshal(body.Messages[1].ToolCalls[1], &tc1); err != nil {
+		t.Fatalf("unmarshal tool_calls[1]: %v", err)
+	}
+	if _, hasExtra := tc1["extra_content"]; hasExtra {
+		t.Errorf("tool_calls[1] unexpectedly carried extra_content: %s", body.Messages[1].ToolCalls[1])
+	}
+}
+
+// TestComplete_ToolExtraContent_SplitDelta pins that `id` and `extra_content`
+// arriving in separate SSE chunks for the same tool call index (in either order)
+// are correlated and echoed back on round 1.
+func TestComplete_ToolExtraContent_SplitDelta(t *testing.T) {
+	cases := []struct {
+		name   string
+		chunks []string
+		wantID string
+		want   string
+	}{
+		{
+			name: "id first then extra_content",
+			chunks: []string{
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_split_a","type":"function","function":{"name":"propose_theme","arguments":""}}]}}]}`),
+				sse(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"mood\":\"fog\"}"}}]}}]}`),
+				sse(`{"choices":[{"delta":{"tool_calls":[{"index":0,"extra_content":{"vertex":{"thought_signature":"vtx_sig_42"}}}]}}]}`),
+				sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			},
+			wantID: "call_split_a",
+			want:   `{"vertex":{"thought_signature":"vtx_sig_42"}}`,
+		},
+		{
+			name: "extra_content first then id",
+			chunks: []string{
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"extra_content":{"google":{"thought_signature":"early_sig"}}}]}}]}`),
+				sse(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_split_b","type":"function","function":{"name":"propose_theme","arguments":"{}"}}]}}]}`),
+				sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			},
+			wantID: "call_split_b",
+			want:   `{"google":{"thought_signature":"early_sig"}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var round atomic.Int32
+			var round1Body atomic.Value
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := readBody(r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				if round.Add(1) == 1 {
+					for _, c := range tc.chunks {
+						_, _ = w.Write([]byte(c))
+					}
+					return
+				}
+				round1Body.Store(body)
+				_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)))
+			}))
+			defer srv.Close()
+
+			c := newClient(srv.URL)
+			ch0, err := c.Complete(context.Background(), llm.Request{
+				Messages: []llm.Message{{Role: llm.RoleUser, Text: "go"}},
+			})
+			if err != nil {
+				t.Fatalf("round 0 Complete: %v", err)
+			}
+			var calls []llm.ToolCall
+			for _, ev := range collect(t, ch0) {
+				if ev.Type == llm.EventToolCall {
+					calls = append(calls, ev.ToolCall)
+				}
+			}
+			if len(calls) != 1 || calls[0].ID != tc.wantID {
+				t.Fatalf("round 0 calls = %+v, want single call %q", calls, tc.wantID)
+			}
+
+			ch1, err := c.Complete(context.Background(), llm.Request{
+				Messages: []llm.Message{
+					{Role: llm.RoleUser, Text: "go"},
+					{Role: llm.RoleAssistant, ToolCalls: calls},
+					{Role: llm.RoleTool, ToolResults: []llm.ToolResult{{CallID: tc.wantID, Content: "ok"}}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("round 1 Complete: %v", err)
+			}
+			collect(t, ch1)
+
+			raw, _ := round1Body.Load().([]byte)
+			var body struct {
+				Messages []struct {
+					ToolCalls []struct {
+						ExtraContent json.RawMessage `json:"extra_content"`
+					} `json:"tool_calls"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("unmarshal round 1: %v", err)
+			}
+			got := string(body.Messages[1].ToolCalls[0].ExtraContent)
+			if got != tc.want {
+				t.Errorf("extra_content = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestComplete_NoExtraContent_OmitsKey pins that non-Gemini providers (Groq,
+// OpenAI, Ollama) that never emit `extra_content` produce outgoing wire JSON
+// with no `extra_content` key at all.
+func TestComplete_NoExtraContent_OmitsKey(t *testing.T) {
+	var round atomic.Int32
+	var round1Body atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := readBody(r)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if round.Add(1) == 1 {
+			_, _ = w.Write([]byte(
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_groq_1","type":"function","function":{"name":"dice","arguments":"{\"sides\":20}"}}]}}]}`) +
+					sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			))
+			return
+		}
+		round1Body.Store(body)
+		_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{"content":"17"},"finish_reason":"stop"}]}`)))
+	}))
+	defer srv.Close()
+
+	c := newClient(srv.URL)
+	ch0, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{{Role: llm.RoleUser, Text: "roll"}},
+	})
+	if err != nil {
+		t.Fatalf("round 0: %v", err)
+	}
+	var calls []llm.ToolCall
+	for _, ev := range collect(t, ch0) {
+		if ev.Type == llm.EventToolCall {
+			calls = append(calls, ev.ToolCall)
+		}
+	}
+	ch1, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Text: "roll"},
+			{Role: llm.RoleAssistant, ToolCalls: calls},
+			{Role: llm.RoleTool, ToolResults: []llm.ToolResult{{CallID: "call_groq_1", Content: "17"}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("round 1: %v", err)
+	}
+	collect(t, ch1)
+
+	raw, _ := round1Body.Load().([]byte)
+	if strings.Contains(string(raw), "extra_content") {
+		t.Errorf("wire JSON unexpectedly contains extra_content for non-Gemini call: %s", raw)
+	}
+}
+
+// TestComplete_ToolExtraContent_ConcurrentRace exercises concurrent multi-round
+// tool loops sharing one Client under -race, asserting each goroutine's tool
+// call receives its own exact thought_signature without cross-talk.
+func TestComplete_ToolExtraContent_ConcurrentRace(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := readBody(r)
+		var req struct {
+			Messages []struct {
+				Role      string `json:"role"`
+				Content   string `json:"content"`
+				ToolCalls []struct {
+					ID           string `json:"id"`
+					ExtraContent *struct {
+						Google struct {
+							ThoughtSignature string `json:"thought_signature"`
+						} `json:"google"`
+					} `json:"extra_content"`
+				} `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(body, &req)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(req.Messages) == 1 {
+			// Round 0: echo a call ID and signature unique to this goroutine's prompt.
+			tag := req.Messages[0].Content
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_`+tag+`","type":"function","function":{"name":"dice","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig_`+tag+`"}}}]}}]}`) +
+					sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			))
+			return
+		}
+		// Round 1: strictly require the matching thought_signature (like Gemini does).
+		tag := req.Messages[0].Content
+		wantSig := "sig_" + tag
+		gotSig := ""
+		if len(req.Messages) >= 2 && len(req.Messages[1].ToolCalls) == 1 && req.Messages[1].ToolCalls[0].ExtraContent != nil {
+			gotSig = req.Messages[1].ToolCalls[0].ExtraContent.Google.ThoughtSignature
+		}
+		if gotSig != wantSig {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`[{"error":{"code":400,"message":"missing thought_signature","status":"INVALID_ARGUMENT"}}]`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{"content":"ok_` + tag + `"},"finish_reason":"stop"}]}`)))
+	}))
+	defer srv.Close()
+
+	c := newClient(srv.URL)
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			tag := string(rune('a' + id))
+			ch0, err := c.Complete(context.Background(), llm.Request{
+				Messages: []llm.Message{{Role: llm.RoleUser, Text: tag}},
+			})
+			if err != nil {
+				t.Errorf("worker %s round 0: %v", tag, err)
+				return
+			}
+			var calls []llm.ToolCall
+			for _, ev := range collect(t, ch0) {
+				if ev.Type == llm.EventToolCall {
+					calls = append(calls, ev.ToolCall)
+				}
+			}
+			ch1, err := c.Complete(context.Background(), llm.Request{
+				Messages: []llm.Message{
+					{Role: llm.RoleUser, Text: tag},
+					{Role: llm.RoleAssistant, ToolCalls: calls},
+					{Role: llm.RoleTool, ToolResults: []llm.ToolResult{{CallID: calls[0].ID, Content: "ok"}}},
+				},
+			})
+			if err != nil {
+				t.Errorf("worker %s round 1: %v", tag, err)
+				return
+			}
+			collect(t, ch1)
+		}(i)
+	}
+	wg.Wait()
+}
+
+// TestComplete_GeminiArrayErrorBody_SurfacesInHTTPError pins that non-standard
+// error envelopes (such as Gemini's top-level JSON array `[{"error":{...}}]`,
+// where openai-go's top-level `"error"` extractor leaves RawJSON() empty) still
+// surface cleanly in HTTPError.Body without leaking URLs or headers, and that
+// oversized error bodies are bounded.
+func TestComplete_GeminiArrayErrorBody_SurfacesInHTTPError(t *testing.T) {
+	t.Run("gemini array envelope", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`[{"error":{"code":400,"message":"Function call is missing a thought_signature in functionCall parts.","status":"INVALID_ARGUMENT"}}]`))
+		}))
+		defer srv.Close()
+
+		c := newClient(srv.URL)
+		_, err := c.Complete(context.Background(), llm.Request{
+			Messages: []llm.Message{{Role: llm.RoleUser, Text: "hi"}},
+		})
+		var he *providererr.HTTPError
+		if !errors.As(err, &he) {
+			t.Fatalf("error %v is not *providererr.HTTPError", err)
+		}
+		if he.StatusCode != 400 {
+			t.Errorf("StatusCode = %d, want 400", he.StatusCode)
+		}
+		for _, must := range []string{"thought_signature", "INVALID_ARGUMENT"} {
+			if !strings.Contains(he.Error(), must) {
+				t.Errorf("error %q missing required substring %q", he.Error(), must)
+			}
+		}
+		if strings.Contains(he.Error(), srv.URL) {
+			t.Errorf("error %q leaked request URL %q", he.Error(), srv.URL)
+		}
+	})
+
+	t.Run("oversized body is bounded", func(t *testing.T) {
+		huge := `[{"error":{"message":"` + strings.Repeat("x", 10_000) + `"}}]`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(huge))
+		}))
+		defer srv.Close()
+
+		c := newClient(srv.URL)
+		_, err := c.Complete(context.Background(), llm.Request{
+			Messages: []llm.Message{{Role: llm.RoleUser, Text: "hi"}},
+		})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if len(err.Error()) > 4500 {
+			t.Errorf("error length = %d, expected bounded error text", len(err.Error()))
+		}
+		if !strings.HasSuffix(err.Error(), "…") {
+			t.Errorf("truncated error should end with ellipsis; tail = %q", err.Error()[len(err.Error())-20:])
 		}
 	})
 }

@@ -2,7 +2,7 @@ import { Eye } from "lucide-react";
 
 import { Button } from "./ui/Button";
 import { useI18n } from "@/i18n";
-import { useTheme } from "@/lib/theme";
+import { isDraftTheme, useTheme } from "@/lib/theme";
 
 import "./appearance.css";
 
@@ -16,12 +16,13 @@ export function ThemePreviewBanner() {
   if (!livePreview) return null;
 
   const name = livePreview.kind === "builtin" ? livePreview.name : livePreview.manifest.name;
+  const bannerKey = isDraftTheme(livePreview) ? "theme.previewDraftBanner" : "theme.previewBanner";
 
   return (
     <div className="gx-preview-banner" role="status" data-testid="theme-preview-banner">
       <span className="gx-preview-banner__label">
         <Eye size={16} aria-hidden="true" />
-        <span>{t("theme.previewBanner", { name })}</span>
+        <span>{t(bannerKey, { name })}</span>
       </span>
       <Button variant="secondary" size="sm" onClick={clearLivePreview}>
         {t("theme.exitPreview")}

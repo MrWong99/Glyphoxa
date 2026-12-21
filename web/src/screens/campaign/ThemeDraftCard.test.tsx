@@ -166,9 +166,11 @@ describe("ThemeDraftCard & Butler planningStream themeDraft handling", () => {
     expect(thumb.getAttribute("src")).toMatch(/^blob:/);
     expect(document.querySelector('[data-inline-svg-leak="no"]')).toBeNull();
 
-    // Explicit Preview toggle activates live preview
+    // Explicit Preview toggle activates live preview with unsaved-draft banner copy
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-    expect(screen.getByTestId("theme-preview-banner")).toHaveTextContent('Previewing "Crypt Candlelight"');
+    expect(screen.getByTestId("theme-preview-banner")).toHaveTextContent(
+      'Previewing "Crypt Candlelight" — not saved yet.',
+    );
     expect(document.documentElement.style.getPropertyValue("--surface-base")).toBe("#121015");
 
     // Open in Theme Studio hands the draft up

@@ -1,12 +1,15 @@
 package openaicompat
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -54,7 +57,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (<-chan llm.Stre
 		return nil, fmt.Errorf("%s.Complete: missing API key%s", c.name, c.missingKeyHint())
 	}
 
-	messages := toMessages(req.Messages)
+	messages := toMessages(req.Messages, c.toolExtras)
 	if len(messages) == 0 {
 		return nil, fmt.Errorf("%s.Complete: request has no messages", c.name)
 	}
@@ -144,22 +147,70 @@ func (c *Client) startError(err error) error {
 	return fmt.Errorf("%s.Complete: %w", c.name, err)
 }
 
+// maxErrorBodyBytes caps raw HTTP error response bodies read off an
+// [*openai.Error] fallback when RawJSON() is empty (for instance, Gemini's
+// OpenAI-compat endpoint wraps errors in a top-level JSON array `[{"error":…}]`
+// that openai-go's top-level `"error"` gjson lookup skips). Bounding the body
+// keeps error messages concise and diagnosable even if an upstream proxy
+// returns a large HTML error page.
+const maxErrorBodyBytes = 4096
+
 // apiErrorText renders err for the typed provider errors, restoring the
 // provider's response body to the message. openai-go's [*openai.Error].Error()
 // carried it at v3.43; by v3.105 it is a bare status summary ("OpenAI API
-// error: 401 Unauthorized") and the body must be read off RawJSON explicitly.
-// The body is what makes a BYOK failure diagnosable (invalid_api_key vs
-// model_not_found vs a quota code), and it is the provider's own words about
-// the request — it carries no request URL or Authorization header. It is
-// already bounded by [budgetTransport].
+// error: 401 Unauthorized") and the body must be read off RawJSON (or, when
+// RawJSON is empty because the provider's error JSON is not a top-level
+// `{"error":…}` object, off Response.Body) explicitly. The body is what makes
+// a BYOK or protocol failure diagnosable (invalid_api_key vs model_not_found
+// vs missing thought_signature), and it carries no request URL or
+// Authorization header.
 func apiErrorText(err error) string {
 	var apiErr *openai.Error
 	if errors.As(err, &apiErr) {
-		if raw := strings.TrimSpace(apiErr.RawJSON()); raw != "" {
-			return err.Error() + ": " + raw
+		if body := apiErrorBody(apiErr); body != "" {
+			return err.Error() + ": " + body
 		}
 	}
 	return err.Error()
+}
+
+// apiErrorBody extracts a bounded, trimmed error body from apiErr: RawJSON()
+// first, falling back to apiErr.Response.Body (non-destructively re-buffered)
+// when the SDK's `"error"` extractor returned empty (e.g. Gemini's JSON-array
+// error envelope `[{"error": {...}}]`).
+func apiErrorBody(apiErr *openai.Error) string {
+	if apiErr == nil {
+		return ""
+	}
+	if raw := strings.TrimSpace(apiErr.RawJSON()); raw != "" {
+		return truncateErrorBody(raw)
+	}
+	if apiErr.Response == nil || apiErr.Response.Body == nil {
+		return ""
+	}
+	orig := apiErr.Response.Body
+	buf, _ := io.ReadAll(io.LimitReader(orig, maxErrorBodyBytes+1))
+	apiErr.Response.Body = struct {
+		io.Reader
+		io.Closer
+	}{
+		Reader: io.MultiReader(bytes.NewReader(buf), orig),
+		Closer: orig,
+	}
+	return truncateErrorBody(strings.TrimSpace(string(buf)))
+}
+
+// truncateErrorBody bounds s to maxErrorBodyBytes without splitting a UTF-8
+// rune.
+func truncateErrorBody(s string) string {
+	if len(s) <= maxErrorBodyBytes {
+		return s
+	}
+	n := maxErrorBodyBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return strings.TrimSpace(s[:n]) + "…"
 }
 
 // missingKeyHint renders the actionable tail of the missing-key error, naming the
@@ -178,14 +229,14 @@ func (c *Client) missingKeyHint() string {
 // expands to one tool-role message PER result, correlated by tool_call_id — the
 // OpenAI shape, where parallel results are separate messages rather than blocks
 // on one message (ADR-0028).
-func toMessages(msgs []llm.Message) []openai.ChatCompletionMessageParamUnion {
+func toMessages(msgs []llm.Message, extras *toolExtraStore) []openai.ChatCompletionMessageParamUnion {
 	var out []openai.ChatCompletionMessageParamUnion
 	for _, m := range msgs {
 		switch m.Role {
 		case llm.RoleSystem:
 			out = append(out, openai.SystemMessage(m.Text))
 		case llm.RoleAssistant:
-			out = append(out, assistantMessage(m))
+			out = append(out, assistantMessage(m, extras))
 		case llm.RoleTool:
 			out = append(out, toolResultMessages(m)...)
 		default: // RoleUser and any unknown role
@@ -198,8 +249,11 @@ func toMessages(msgs []llm.Message) []openai.ChatCompletionMessageParamUnion {
 // assistantMessage renders an assistant [llm.Message]. A turn that only spoke
 // uses the SDK's plain helper; a turn that requested tools carries its spoken
 // text (if any) plus one tool_call per [llm.ToolCall], the arguments travelling
-// as a JSON string per the OpenAI wire shape.
-func assistantMessage(m llm.Message) openai.ChatCompletionMessageParamUnion {
+// as a JSON string per the OpenAI wire shape. When extras holds a stored
+// `extra_content` payload for a tool call's ID (e.g. Gemini's
+// `google.thought_signature`), it is reattached verbatim via SetExtraFields;
+// calls without stored extra_content stay byte-identical on the wire.
+func assistantMessage(m llm.Message, extras *toolExtraStore) openai.ChatCompletionMessageParamUnion {
 	if len(m.ToolCalls) == 0 {
 		return openai.AssistantMessage(m.Text)
 	}
@@ -213,14 +267,20 @@ func assistantMessage(m llm.Message) openai.ChatCompletionMessageParamUnion {
 		if args == "" {
 			args = "{}" // a no-argument call still needs valid JSON arguments
 		}
-		am.ToolCalls = append(am.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
-			OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
-				ID: tc.ID,
-				Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
-					Name:      tc.Name,
-					Arguments: args,
-				},
+		fnCall := &openai.ChatCompletionMessageFunctionToolCallParam{
+			ID: tc.ID,
+			Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+				Name:      tc.Name,
+				Arguments: args,
 			},
+		}
+		if extra := extras.get(tc.ID); len(extra) > 0 {
+			fnCall.SetExtraFields(map[string]any{
+				"extra_content": extra,
+			})
+		}
+		am.ToolCalls = append(am.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+			OfFunction: fnCall,
 		})
 	}
 	return openai.ChatCompletionMessageParamUnion{OfAssistant: &am}
@@ -305,9 +365,10 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 	defer safego.Recover(ctx, safego.ComponentProvider)
 
 	type pendingTool struct {
-		id   string
-		name string
-		args strings.Builder
+		id           string
+		name         string
+		args         strings.Builder
+		extraContent json.RawMessage
 	}
 	tools := map[int64]*pendingTool{}
 	var order []int64
@@ -333,6 +394,12 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 			args := pt.args.String()
 			if args == "" {
 				args = "{}" // a no-argument tool streams no argument fragments
+			}
+			if len(pt.extraContent) > 0 {
+				// Store BEFORE sending EventToolCall so a consumer that
+				// immediately starts round 1 on receipt sees the cached
+				// extra_content with a happens-before edge.
+				c.toolExtras.put(pt.id, pt.extraContent)
 			}
 			if !send(llm.StreamEvent{
 				Type:     llm.EventToolCall,
@@ -430,6 +497,15 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 			if args := tc.Function.Arguments; args != "" {
 				pt.args.WriteString(args)
 			}
+			// Untyped ExtraFields in openai-go carry status=invalid (no typed
+			// destination field exists), so read Raw() directly rather than
+			// checking Valid(). Ignore empty or JSON null values so a later
+			// delta cannot clobber an earlier extra_content.
+			if f, ok := tc.JSON.ExtraFields["extra_content"]; ok {
+				if raw := strings.TrimSpace(f.Raw()); raw != "" && raw != "null" {
+					pt.extraContent = json.RawMessage(raw)
+				}
+			}
 		}
 
 		if choice.FinishReason != "" {
@@ -492,7 +568,7 @@ func isToolSyntaxErr(err error) bool {
 		if apiErr.Code == toolUseFailedCode {
 			return true
 		}
-		if codeInJSON(apiErr.RawJSON()) == toolUseFailedCode {
+		if codeInJSON(apiErrorBody(apiErr)) == toolUseFailedCode {
 			return true
 		}
 	}

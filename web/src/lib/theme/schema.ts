@@ -78,9 +78,16 @@ export interface CustomThemeDefinition {
   assetUrls?: Partial<Record<WallpaperSurface, string>>;
   /** Optional hint flagging animated surfaces (e.g. animated WebP / SVG). */
   animatedSurfaces?: Partial<Record<WallpaperSurface, boolean>>;
+  /** True when this theme is an unsaved in-memory draft (Theme Studio / Butler). */
+  isDraft?: boolean;
 }
 
 export type ThemeDefinition = BuiltinThemeDefinition | CustomThemeDefinition;
+
+/** Reports whether a runtime ThemeDefinition is an unsaved in-memory draft. */
+export function isDraftTheme(theme: ThemeDefinition): boolean {
+  return theme.kind === "custom" && theme.isDraft === true;
+}
 
 export const BUILTIN_THEMES: Record<BuiltinThemeId, BuiltinThemeDefinition> = {
   "arcane-dark": {

@@ -79,6 +79,11 @@ type Client struct {
 	// (Groq, OpenAI); Gemini leaves it off.
 	includeUsage bool
 
+	// toolExtras caches provider-opaque `extra_content` objects emitted on
+	// streamed tool calls (e.g. Gemini thought signatures) so subsequent tool
+	// rounds echo them back verbatim (see passthrough.go).
+	toolExtras *toolExtraStore
+
 	oai openai.Client
 }
 
@@ -272,6 +277,7 @@ func New(opts ...Option) *Client {
 		reasoningEffortFor: s.reasoningEffortFor,
 		extraFields:        s.extraFields,
 		includeUsage:       s.includeUsage,
+		toolExtras:         newToolExtraStore(),
 		oai:                openai.NewClient(reqOpts...),
 	}
 }
