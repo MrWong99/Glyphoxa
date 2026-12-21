@@ -47,6 +47,11 @@ type fakeProviderStore struct {
 	// beforeInsert runs inside InsertKeylessProviderConfig before it looks for
 	// an existing row: a test uses it to land a concurrent key save there.
 	beforeInsert func()
+
+	auditEvents []storage.AuditEvent
+	auditFilter storage.AuditFilter
+	auditCalls  int
+	auditErr    error
 }
 
 func newFakeProviderStore() *fakeProviderStore {
@@ -406,6 +411,15 @@ func (f *fakeProviderStore) SetTenantSpendCaps(_ context.Context, _ uuid.UUID, c
 	f.caps = caps
 	f.capsSet = true
 	return nil
+}
+
+func (f *fakeProviderStore) ListAuditEvents(_ context.Context, filter storage.AuditFilter) ([]storage.AuditEvent, error) {
+	f.auditCalls++
+	f.auditFilter = filter
+	if f.auditErr != nil {
+		return nil, f.auditErr
+	}
+	return f.auditEvents, nil
 }
 
 func testCipher(t *testing.T) *crypto.Cipher {

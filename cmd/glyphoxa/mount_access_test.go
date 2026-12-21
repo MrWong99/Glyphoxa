@@ -79,6 +79,8 @@ func TestManagementMounts_AccessSurface(t *testing.T) {
 	for _, procedure := range []string{
 		managementv1connect.AdminServiceGetAccessOverviewProcedure,
 		managementv1connect.AdminServiceGrantAccessProcedure,
+		managementv1connect.AdminServiceListAuditEventsProcedure,
+		managementv1connect.ProviderServiceListTenantAuditEventsProcedure,
 	} {
 		if rec := post(procedure, `{}`); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s without a session: status = %d, want 401", procedure, rec.Code)

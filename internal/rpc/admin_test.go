@@ -45,6 +45,10 @@ type fakeAdminStore struct {
 	revokedInvitation uuid.UUID
 	revokedAccess     string
 
+	auditEvents []storage.AuditEvent
+	auditFilter storage.AuditFilter
+	auditErr    error
+
 	err error
 }
 
@@ -100,6 +104,15 @@ func (f *fakeAdminStore) SetTenantPlatformKeys(_ context.Context, id uuid.UUID, 
 	f.calls = append(f.calls, "SetTenantPlatformKeys")
 	f.keysArg.id, f.keysArg.on = id, on
 	return f.err
+}
+
+func (f *fakeAdminStore) ListAuditEvents(_ context.Context, filter storage.AuditFilter) ([]storage.AuditEvent, error) {
+	f.calls = append(f.calls, "ListAuditEvents")
+	f.auditFilter = filter
+	if f.auditErr != nil {
+		return nil, f.auditErr
+	}
+	return f.auditEvents, f.err
 }
 
 var adminNow = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)

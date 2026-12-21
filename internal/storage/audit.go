@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,6 +29,34 @@ const (
 	AuditOutcomeAborted = "aborted"
 )
 
+// AuditOutcomeCategory values bucket the raw outcome strings recorded across
+// Connect RPCs, plain mounts, OAuth callbacks, and Discord slash commands into
+// the three filterable UI categories (ADR-0068 amendment).
+const (
+	AuditOutcomeCategoryOK     = "ok"
+	AuditOutcomeCategoryDenied = "denied"
+	AuditOutcomeCategoryError  = "error"
+)
+
+// ClassifyAuditOutcome maps a raw audit_event.outcome string into one of
+// AuditOutcomeCategoryOK, AuditOutcomeCategoryDenied, or
+// AuditOutcomeCategoryError. Keep in sync with the SQL filter in
+// [Store.ListAuditEvents].
+func ClassifyAuditOutcome(outcome string) string {
+	if outcome == AuditOutcomeOK {
+		return AuditOutcomeCategoryOK
+	}
+	if outcome == "denied" ||
+		(strings.HasPrefix(outcome, "denied_") && outcome != "denied_unavailable") ||
+		outcome == "permission_denied" ||
+		outcome == "unauthenticated" ||
+		outcome == "401" ||
+		outcome == "403" {
+		return AuditOutcomeCategoryDenied
+	}
+	return AuditOutcomeCategoryError
+}
+
 // AuditEvent is one row of the Audit Trail (ADR-0068): who did what, when,
 // from where, and how it ended. Every id is a copy, not a reference — the
 // table has no foreign keys so an event outlives what it names.
@@ -43,11 +72,15 @@ type AuditEvent struct {
 	ActorDiscordID string
 	ActorName      string
 	TenantID       *uuid.UUID
+	// TenantName is resolved on read via LEFT JOIN tenant; empty when deleted or unscoped.
+	TenantName string
 	// CampaignID is the guest Campaign for a Campaign Guest, else the Campaign
 	// the handler resolved (the request's Campaign Scope or the ambient Active
 	// Campaign walk, #692). Left nil, the insert fills in the actor's Active
 	// Campaign at the time unless NoCampaignFallback is set.
 	CampaignID *uuid.UUID
+	// CampaignName is resolved on read via LEFT JOIN campaign; empty when deleted or unscoped.
+	CampaignName string
 	// NoCampaignFallback: CampaignID is final as given (nil stays NULL); the
 	// insert must not fill in the actor's Active Campaign. Set for a request
 	// that named its Campaign Scope (#692): it acted on that Campaign or on
@@ -110,13 +143,35 @@ func (s *Store) AppendAuditEvent(ctx context.Context, e AuditEvent) error {
 	return nil
 }
 
+// MaxAuditListLimit is the defensive upper bound enforced by
+// [Store.ListAuditEvents]. UI RPCs enforce a stricter page-size cap on top.
+const MaxAuditListLimit = 500
+
 // AuditFilter narrows [Store.ListAuditEvents]. Zero fields do not filter.
 type AuditFilter struct {
-	Since          time.Time
+	Since time.Time
+	Until time.Time
+	// ActorDiscordID matches actor_discord_id exactly.
 	ActorDiscordID string
-	TenantID       *uuid.UUID
-	// Limit caps the rows returned (newest first); <= 0 means 100.
+	// ActorQuery matches actor_name or actor_discord_id case-insensitively.
+	ActorQuery string
+	TenantID   *uuid.UUID
+	CampaignID *uuid.UUID
+	// ActionQuery matches action case-insensitively as a substring.
+	ActionQuery string
+	// OutcomeCategory narrows to "ok", "denied", or "error" when non-empty.
+	OutcomeCategory string
+	// BeforeAt / BeforeID form a keyset cursor strictly older than the last
+	// seen row in (at DESC, id DESC) order. Ignored when BeforeAt is zero.
+	BeforeAt time.Time
+	BeforeID int64
+	// Limit caps the rows returned (newest first); <= 0 means 100, capped at MaxAuditListLimit.
 	Limit int
+}
+
+func escapeAuditLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(s) + "%"
 }
 
 // ListAuditEvents returns Audit Trail rows matching f, newest first.
@@ -125,22 +180,65 @@ func (s *Store) ListAuditEvents(ctx context.Context, f AuditFilter) ([]AuditEven
 	if limit <= 0 {
 		limit = 100
 	}
-	var since *time.Time
+	if limit > MaxAuditListLimit {
+		limit = MaxAuditListLimit
+	}
+	var since, until, beforeAt *time.Time
 	if !f.Since.IsZero() {
-		since = &f.Since
+		t := f.Since.UTC()
+		since = &t
+	}
+	if !f.Until.IsZero() {
+		t := f.Until.UTC()
+		until = &t
+	}
+	if !f.BeforeAt.IsZero() {
+		t := f.BeforeAt.UTC()
+		beforeAt = &t
+	}
+	var actorLike, actionLike string
+	if q := strings.TrimSpace(f.ActorQuery); q != "" {
+		actorLike = escapeAuditLike(q)
+	}
+	if q := strings.TrimSpace(f.ActionQuery); q != "" {
+		actionLike = escapeAuditLike(q)
 	}
 	rows, err := s.db.Query(ctx,
-		`SELECT id, at, source, action, outcome, actor_user_id,
-		        COALESCE(actor_discord_id, ''), COALESCE(actor_name, ''),
-		        tenant_id, campaign_id, guest, targets,
-		        COALESCE(ip, ''), COALESCE(ua, ''), COALESCE(duration_ms, 0)
-		   FROM audit_event
-		  WHERE ($1::timestamptz IS NULL OR at >= $1)
-		    AND ($2 = '' OR actor_discord_id = $2)
-		    AND ($3::uuid IS NULL OR tenant_id = $3)
-		  ORDER BY at DESC, id DESC
-		  LIMIT $4`,
-		since, f.ActorDiscordID, f.TenantID, limit)
+		`SELECT ae.id, ae.at, ae.source, ae.action, ae.outcome, ae.actor_user_id,
+		        COALESCE(ae.actor_discord_id, ''), COALESCE(ae.actor_name, ''),
+		        ae.tenant_id, COALESCE(t.name, ''),
+		        ae.campaign_id, COALESCE(c.name, ''),
+		        ae.guest, ae.targets,
+		        COALESCE(ae.ip, ''), COALESCE(ae.ua, ''), COALESCE(ae.duration_ms, 0)
+		   FROM audit_event ae
+		   LEFT JOIN tenant t ON t.id = ae.tenant_id
+		   LEFT JOIN campaign c ON c.id = ae.campaign_id
+		  WHERE ($1::timestamptz IS NULL OR ae.at >= $1)
+		    AND ($2::timestamptz IS NULL OR ae.at <= $2)
+		    AND ($3 = '' OR ae.actor_discord_id = $3)
+		    AND ($4 = '' OR COALESCE(ae.actor_name, '') ILIKE $4 ESCAPE '\' OR COALESCE(ae.actor_discord_id, '') ILIKE $4 ESCAPE '\')
+		    AND ($5::uuid IS NULL OR ae.tenant_id = $5)
+		    AND ($6::uuid IS NULL OR ae.campaign_id = $6)
+		    AND ($7 = '' OR ae.action ILIKE $7 ESCAPE '\')
+		    AND (
+		          $8 = ''
+		       OR ($8 = 'ok' AND ae.outcome = 'ok')
+		       OR ($8 = 'denied' AND (
+		              ae.outcome = 'denied'
+		           OR (ae.outcome LIKE 'denied\_%' ESCAPE '\' AND ae.outcome <> 'denied_unavailable')
+		           OR ae.outcome IN ('permission_denied', 'unauthenticated', '401', '403')
+		          ))
+		       OR ($8 = 'error' AND ae.outcome <> 'ok' AND NOT (
+		              ae.outcome = 'denied'
+		           OR (ae.outcome LIKE 'denied\_%' ESCAPE '\' AND ae.outcome <> 'denied_unavailable')
+		           OR ae.outcome IN ('permission_denied', 'unauthenticated', '401', '403')
+		          ))
+		    )
+		    AND ($9::timestamptz IS NULL OR (ae.at, ae.id) < ($9::timestamptz, $10::bigint))
+		  ORDER BY ae.at DESC, ae.id DESC
+		  LIMIT $11`,
+		since, until, f.ActorDiscordID, actorLike, f.TenantID, f.CampaignID, actionLike,
+		f.OutcomeCategory, beforeAt, f.BeforeID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list audit events: %w", err)
 	}
@@ -153,7 +251,8 @@ func (s *Store) ListAuditEvents(ctx context.Context, f AuditFilter) ([]AuditEven
 			ms      int64
 		)
 		if err := rows.Scan(&e.ID, &e.At, &e.Source, &e.Action, &e.Outcome, &e.ActorUserID,
-			&e.ActorDiscordID, &e.ActorName, &e.TenantID, &e.CampaignID, &e.Guest, &targets,
+			&e.ActorDiscordID, &e.ActorName, &e.TenantID, &e.TenantName,
+			&e.CampaignID, &e.CampaignName, &e.Guest, &targets,
 			&e.IP, &e.UA, &ms); err != nil {
 			return nil, fmt.Errorf("storage: list audit events: scan: %w", err)
 		}

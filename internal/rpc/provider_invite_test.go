@@ -74,6 +74,10 @@ func (f *fakeInviteStore) SetTenantSpendCaps(context.Context, uuid.UUID, storage
 	return nil
 }
 
+func (f *fakeInviteStore) ListAuditEvents(context.Context, storage.AuditFilter) ([]storage.AuditEvent, error) {
+	return nil, nil
+}
+
 // savedInviteStore builds a store holding a real Bot token sealed under a fresh
 // cipher, returning both so the test decrypts the token the handler passes to
 // the seam.

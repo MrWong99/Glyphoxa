@@ -2352,6 +2352,13 @@ service AdminService {
   // Platform Keys (`allowlist` Admission Mode; in `open` mode the Plan decides
   // and this is CodeFailedPrecondition).
   rpc SetTenantPlatformKeys(SetTenantPlatformKeysRequest) returns (SetTenantPlatformKeysResponse);
+  // ListAuditEvents returns the deployment-wide GDPR-minimal Audit Trail
+  // (ADR-0068 amendment). Platform Admins only. IP addresses, user agents, and
+  // request payloads stay strictly SQL-only and are never returned. Reading
+  // the trail is NO_SIDE_EFFECTS and is never audited itself.
+  rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
 
 // AccessStatus is how a person on the Admin screen is admitted.
@@ -2462,6 +2469,73 @@ message SetTenantPlatformKeysRequest {
 }
 
 message SetTenantPlatformKeysResponse {}
+
+// AuditOutcomeCategory buckets the raw audit_event.outcome values recorded
+// across Connect RPCs, plain HTTP mounts, OAuth sign-ins, and Discord slash
+// commands into the three UI filter categories (ADR-0068 amendment).
+enum AuditOutcomeCategory {
+  AUDIT_OUTCOME_CATEGORY_UNSPECIFIED = 0;
+  AUDIT_OUTCOME_CATEGORY_OK = 1;
+  AUDIT_OUTCOME_CATEGORY_DENIED = 2;
+  AUDIT_OUTCOME_CATEGORY_ERROR = 3;
+}
+
+// AuditEvent is the GDPR-minimal read-only wire view of one audit_event row
+// (ADR-0068 amendment). Client IP addresses, User-Agent strings, and request
+// payloads stay strictly SQL-only and are never included on this message.
+message AuditEvent {
+  int64 id = 1;
+  google.protobuf.Timestamp at = 2;
+  // source is one of "web", "http", "auth", or "discord".
+  string source = 3;
+  // action is the Connect procedure, "METHOD /pattern", "login.<route>", or slash command.
+  string action = 4;
+  // outcome is the raw recorded outcome ("ok", Connect code, HTTP status, denial reason, ...).
+  string outcome = 5;
+  // outcome_category groups outcome into ok, denied, or error.
+  AuditOutcomeCategory outcome_category = 6;
+  // actor_name is the snapshotted display name of the actor (may be empty if unknown).
+  string actor_name = 7;
+  // actor_discord_id is the snapshotted Discord User ID; populated on the
+  // Platform Admin view and omitted on the Tenant GM view.
+  string actor_discord_id = 8;
+  // guest is true when the actor acted as a Campaign Guest.
+  bool guest = 9;
+  // tenant_id and tenant_name are populated on the Platform Admin view and
+  // omitted on the Tenant GM view.
+  string tenant_id = 10;
+  string tenant_name = 11;
+  // campaign_id is the snapshotted Campaign UUID (empty when unscoped).
+  string campaign_id = 12;
+  // campaign_name is the current Campaign name (empty when deleted or unscoped).
+  string campaign_name = 13;
+  // targets holds only the identifier fields extracted from the request (never payloads).
+  map<string, string> targets = 14;
+}
+
+message ListAuditEventsRequest {
+  // since defaults to 30 days before now when omitted.
+  google.protobuf.Timestamp since = 1;
+  // until bounds the upper end of the time window when set.
+  google.protobuf.Timestamp until = 2;
+  // campaign_id narrows to events for one Campaign UUID.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
+  // action narrows to events whose action contains this substring (case-insensitive).
+  string action = 4 [(limit) = {max_len: 128}];
+  // outcome_category narrows to ok, denied, or error when specified.
+  AuditOutcomeCategory outcome_category = 5;
+  // actor narrows to events whose actor display name or Discord ID contains this substring (case-insensitive).
+  string actor = 6 [(limit) = {max_len: 128}];
+  // page_size is capped server-side (default 50, max 100).
+  int32 page_size = 7;
+  // page_token is the opaque keyset cursor returned by a previous page.
+  string page_token = 8 [(limit) = {max_len: 128}];
+}
+
+message ListAuditEventsResponse {
+  repeated AuditEvent events = 1;
+  string next_page_token = 2;
+}
 
 // CampaignGuest is one Campaign Guest of the Active Campaign as its GM sees it.
 message CampaignGuest {
@@ -2753,6 +2827,14 @@ service ProviderService {
   // InvalidArgument). Caps snapshot at the NEXT Voice Session start — a mid-session
   // edit never changes the running session. State-changing: auth + CSRF guard it.
   rpc SetSpendCaps(SetSpendCapsRequest) returns (SetSpendCapsResponse);
+  // ListTenantAuditEvents returns the caller's Tenant-scoped GDPR-minimal Audit
+  // Trail ("who changed what and when", ADR-0068 amendment). Strictly limited
+  // to the caller's own Tenant; Campaign Guests are denied. IP addresses, user
+  // agents, and request payloads stay strictly SQL-only and are never returned.
+  // Reading the trail is NO_SIDE_EFFECTS and is never audited itself.
+  rpc ListTenantAuditEvents(ListTenantAuditEventsRequest) returns (ListTenantAuditEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
 }
 
 // SpendCaps is the wire view of a Tenant's two spend caps (#130, ADR-0046). Each
@@ -2786,6 +2868,28 @@ message SetSpendCapsRequest {
 // SetSpendCapsResponse echoes the stored caps after the save.
 message SetSpendCapsResponse {
   SpendCaps caps = 1;
+}
+
+message ListTenantAuditEventsRequest {
+  // since defaults to 30 days before now when omitted.
+  google.protobuf.Timestamp since = 1;
+  // until bounds the upper end of the time window when set.
+  google.protobuf.Timestamp until = 2;
+  // campaign_id narrows to events for one Campaign UUID within the caller's Tenant.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
+  // action narrows to events whose action contains this substring (case-insensitive).
+  string action = 4 [(limit) = {max_len: 128}];
+  // outcome_category narrows to ok, denied, or error when specified.
+  AuditOutcomeCategory outcome_category = 5;
+  // page_size is capped server-side (default 50, max 100).
+  int32 page_size = 6;
+  // page_token is the opaque keyset cursor returned by a previous page.
+  string page_token = 7 [(limit) = {max_len: 128}];
+}
+
+message ListTenantAuditEventsResponse {
+  repeated AuditEvent events = 1;
+  string next_page_token = 2;
 }
 
 // ProviderCredential is the WRITE-ONLY view of a saved secret: never its value,

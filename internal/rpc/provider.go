@@ -87,6 +87,8 @@ type providerStore interface {
 	// Configuration surface (#130, ADR-0046).
 	GetTenantSpendCaps(ctx context.Context, tenantID uuid.UUID) (storage.SpendCaps, error)
 	SetTenantSpendCaps(ctx context.Context, tenantID uuid.UUID, caps storage.SpendCaps) error
+	// ListAuditEvents backs ProviderService.ListTenantAuditEvents (ADR-0068 amendment).
+	ListAuditEvents(ctx context.Context, f storage.AuditFilter) ([]storage.AuditEvent, error)
 }
 
 // byokSlot is one Bring-Your-Own-Key provider the Configuration screen saves. A
