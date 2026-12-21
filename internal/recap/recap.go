@@ -282,7 +282,7 @@ func (e *Engine) Recap(ctx context.Context, sessionIDs []uuid.UUID) (res Result,
 		e.log.Info("recap: llm usage", attrs...)
 	}()
 
-	butlerSys := butlerSystemPrompt(butler.Persona, campaign.Language)
+	butlerSys := butlerSystemPrompt(butler.Persona, campaign.RecapStyle, campaign.Language)
 	neutralSys := neutralSystemPrompt(campaign.Language)
 
 	multi := len(sessions) > 1

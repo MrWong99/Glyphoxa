@@ -199,6 +199,7 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 			Name:            campaign.Name,
 			System:          campaign.System,
 			Language:        campaign.Language,
+			RecapStyle:      campaign.RecapStyle,
 			Agents:          bAgents,
 			Nodes:           bNodes,
 			Edges:           bEdges,

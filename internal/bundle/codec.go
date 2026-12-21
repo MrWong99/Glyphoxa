@@ -38,7 +38,11 @@ import (
 // the mark with "format is newer" instead of an unknown-field parse error. It
 // comes with a change of what the default export holds: a marked thread is
 // exported only together with the History.
-const FormatVersion = 6
+//
+// v7 added a campaign's optional free-text recap_style guidance. Omitempty
+// again, so a v1 to v6 bundle is a valid v7 bundle with the default Butler
+// recap style.
+const FormatVersion = 7
 
 // MinSupportedVersion is the oldest format this build can import.
 const MinSupportedVersion = 1

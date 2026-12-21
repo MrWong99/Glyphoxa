@@ -139,11 +139,12 @@ func (f *fakeManagementStore) CreateCampaign(_ context.Context, c storage.NewCam
 	id := uuid.New()
 	// Land the row so CreateCampaign's read-back (GetCampaign) resolves it.
 	f.campaignsByID[id] = storage.Campaign{
-		ID:       id,
-		TenantID: c.TenantID,
-		Name:     c.Name,
-		System:   c.System,
-		Language: c.Language,
+		ID:         id,
+		TenantID:   c.TenantID,
+		Name:       c.Name,
+		System:     c.System,
+		Language:   c.Language,
+		RecapStyle: c.RecapStyle,
 	}
 	return id, nil
 }
@@ -172,6 +173,9 @@ func (f *fakeManagementStore) UpdateCampaign(_ context.Context, c storage.Campai
 	}
 	if c.HighlightConfirmWindows != nil {
 		existing.HighlightConfirmWindows = *c.HighlightConfirmWindows
+	}
+	if c.RecapStyle != nil {
+		existing.RecapStyle = *c.RecapStyle
 	}
 	f.campaignsByID[c.ID] = existing
 	return existing, nil

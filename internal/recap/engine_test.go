@@ -345,3 +345,103 @@ func (r *refusingEntitlement) PlatformKeyAllowed(_ context.Context, tenantID uui
 	r.consultedFor = tenantID
 	return false, nil
 }
+
+// TestRecapStylePromptInjection verifies that a campaign's free-text RecapStyle
+// is included in the Butler system prompt (for both single-call and windowed
+// reduce calls), omitted cleanly when empty/whitespace, and never leaks into
+// the neutral factual map step.
+func TestRecapStylePromptInjection(t *testing.T) {
+	const customStyle = "Write the recap as three playful rhyming riddles."
+
+	t.Run("single call includes campaign recap style alongside butler persona and language", func(t *testing.T) {
+		st := newFakeStore()
+		tenantID, campaignID := uuid.New(), uuid.New()
+		butler := storage.Agent{Role: storage.AgentRoleButler, Persona: "You are Gimble."}
+		sid := seedSession(st, tenantID, campaignID, "German", butler, time.Now(), sampleLines())
+		c := st.campaigns[campaignID]
+		c.RecapStyle = "  " + customStyle + "  "
+		st.campaigns[campaignID] = c
+
+		var gotSys string
+		factory := func(_, _ string) (llm.Provider, error) {
+			return &stubProvider{text: "Riddle recap.", capture: func(req llm.Request) {
+				for _, m := range req.Messages {
+					if m.Role == llm.RoleSystem {
+						gotSys = m.Text
+					}
+				}
+			}}, nil
+		}
+		eng := NewEngine(st, nil, billingtest.Ungated(), observe.Discard{}, nil, WithProviderFactory(factory))
+		if _, err := eng.Recap(context.Background(), []uuid.UUID{sid}); err != nil {
+			t.Fatalf("Recap: %v", err)
+		}
+		if !strings.Contains(gotSys, "You are Gimble.") {
+			t.Errorf("system prompt missing butler persona: %q", gotSys)
+		}
+		if !strings.Contains(gotSys, customStyle) {
+			t.Errorf("system prompt missing custom recap style: %q", gotSys)
+		}
+		if !strings.HasSuffix(gotSys, "\n\nAnswer in German.") {
+			t.Errorf("system prompt should keep language pin last: %q", gotSys)
+		}
+	})
+
+	t.Run("whitespace-only recap style produces exact default prompt", func(t *testing.T) {
+		want := butlerSystemPrompt("You are Gimble.", "", "English")
+		got := butlerSystemPrompt("You are Gimble.", "  \n\t ", "English")
+		if got != want {
+			t.Errorf("prompt mismatch:\ngot =%q\nwant=%q", got, want)
+		}
+	})
+
+	t.Run("windowed map-reduce keeps map neutral and applies recap style only in reduce", func(t *testing.T) {
+		st := newFakeStore()
+		tenantID, campaignID := uuid.New(), uuid.New()
+		butler := storage.Agent{Role: storage.AgentRoleButler, Persona: "You are Gimble."}
+		// Build enough lines to exceed singleCallBudgetChars (24_000 runes).
+		lines := make([]storage.TranscriptLine, 40)
+		for i := range lines {
+			lines[i] = storage.TranscriptLine{
+				Seq:  int64(i + 1),
+				Who:  "GM",
+				Text: strings.Repeat("The heroes march through the haunted forest. ", 18),
+			}
+		}
+		sid := seedSession(st, tenantID, campaignID, "English", butler, time.Now(), lines)
+		c := st.campaigns[campaignID]
+		c.RecapStyle = customStyle
+		st.campaigns[campaignID] = c
+
+		var prompts []string
+		factory := func(_, _ string) (llm.Provider, error) {
+			return &stubProvider{text: "partial or final", capture: func(req llm.Request) {
+				for _, m := range req.Messages {
+					if m.Role == llm.RoleSystem {
+						prompts = append(prompts, m.Text)
+					}
+				}
+			}}, nil
+		}
+		eng := NewEngine(st, nil, billingtest.Ungated(), observe.Discard{}, nil, WithProviderFactory(factory))
+		res, err := eng.Recap(context.Background(), []uuid.UUID{sid})
+		if err != nil {
+			t.Fatalf("Recap: %v", err)
+		}
+		if !res.Windowed {
+			t.Fatal("Windowed = false, want true")
+		}
+		if len(prompts) < 3 {
+			t.Fatalf("calls = %d, want at least 3 (2 map + 1 reduce)", len(prompts))
+		}
+		for i, p := range prompts[:len(prompts)-1] {
+			if strings.Contains(p, customStyle) {
+				t.Errorf("map call %d leaked recap style into neutral prompt: %q", i, p)
+			}
+		}
+		reducePrompt := prompts[len(prompts)-1]
+		if !strings.Contains(reducePrompt, customStyle) {
+			t.Errorf("reduce call missing recap style: %q", reducePrompt)
+		}
+	})
+}

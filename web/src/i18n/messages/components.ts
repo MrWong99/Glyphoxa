@@ -61,6 +61,27 @@ export const en = {
     "Consecutive passes at or above the bar before a clip is cut. Empty = default.",
   "components.highlightTuningApplyHint":
     "Tuning only acts while highlight recording is on, and applies from the next session.",
+  "components.recapStyleLabel": "Recap style",
+  "components.recapStylePlaceholder":
+    "e.g. Write like a sarcastic tavern rumor sheet, or summarize the session as three rhyming riddles…",
+  "components.recapStyleHint":
+    "Leave empty for the default Butler recap style. Takes effect on the next recap.",
+  "components.recapStyleTooLong": "Keep the recap style under {max} characters.",
+  "components.recapStyleCharCount": "{count} / {max}",
+  "components.recapStylePresetsLabel": "Quick templates",
+  "components.recapStyleClear": "Use default",
+  "components.recapPresetHumorousLabel": "Playful & funny",
+  "components.recapPresetHumorousText":
+    "Write the recap in a witty, lighthearted, and slightly mischievous tone. Play up the party's blunders, chaotic plans, and comedic timing while still covering the key events.",
+  "components.recapPresetSeriousLabel": "Grim & serious",
+  "components.recapPresetSeriousText":
+    "Write the recap in a solemn, atmospheric, and serious tone. Emphasize danger, tension, and the weight of the party's choices, without jokes or lighthearted asides.",
+  "components.recapPresetRiddleLabel": "Riddle-based",
+  "components.recapPresetRiddleText":
+    "Frame the recap as a sequence of short poetic riddles or cryptic clues hinting at the session's key events, encounters, and choices, so the players can piece together what happened.",
+  "components.recapPresetChronicleLabel": "Bardic chronicle",
+  "components.recapPresetChronicleText":
+    "Tell the recap like a dramatic tavern ballad or heroic chronicle, with vivid imagery and a short closing hook teasing what awaits the party next.",
 
   // — ImportCampaignButton (bundle restore, #294) —
   "components.importing": "Importing…",
@@ -302,6 +323,27 @@ export const de: Record<keyof typeof en, string> = {
     "Aufeinanderfolgende Durchläufe auf oder über der Schwelle, bevor ein Clip geschnitten wird. Leer = Standard.",
   "components.highlightTuningApplyHint":
     "Die Feineinstellung wirkt nur bei aktiver Highlight-Aufnahme und gilt ab der nächsten Session.",
+  "components.recapStyleLabel": "Recap-Stil",
+  "components.recapStylePlaceholder":
+    "z. B. Schreibe wie ein sarkastisches Tavernen-Gerüchteblatt oder fasse die Session als drei gereimte Rätsel zusammen…",
+  "components.recapStyleHint":
+    "Leer lassen für den Standard-Stil deines Butlers. Gilt ab dem nächsten Recap.",
+  "components.recapStyleTooLong": "Der Recap-Stil darf höchstens {max} Zeichen lang sein.",
+  "components.recapStyleCharCount": "{count} / {max}",
+  "components.recapStylePresetsLabel": "Schnell-Vorlagen",
+  "components.recapStyleClear": "Standard nutzen",
+  "components.recapPresetHumorousLabel": "Lustig & chaotisch",
+  "components.recapPresetHumorousText":
+    "Schreibe den Recap locker, humorvoll und mit einer Prise Schelmerei. Hebe chaotische Pläne, Patzer und lustige Momente der Gruppe hervor, ohne die wichtigsten Ereignisse auszulassen.",
+  "components.recapPresetSeriousLabel": "Düster & ernst",
+  "components.recapPresetSeriousText":
+    "Schreibe den Recap ernst, atmosphärisch und düster. Betone Gefahr, Spannung und die Tragweite der Entscheidungen der Gruppe — ohne Witze oder lockere Kommentare.",
+  "components.recapPresetRiddleLabel": "Auf Rätselbasis",
+  "components.recapPresetRiddleText":
+    "Formuliere den Recap als Folge kurzer poetischer Rätsel oder kryptischer Hinweise auf die wichtigsten Ereignisse, Begegnungen und Entscheidungen der Session, damit die Gruppe das Geschehene wiedererkennt.",
+  "components.recapPresetChronicleLabel": "Barden-Chronik",
+  "components.recapPresetChronicleText":
+    "Erzähle den Recap wie eine schwungvolle Tavernen-Ballade oder Heldenchronik, mit bildhafter Sprache und einem kurzen Ausblick am Ende auf das, was die Gruppe als Nächstes erwartet.",
 
   // — ImportCampaignButton —
   "components.importing": "Wird importiert…",

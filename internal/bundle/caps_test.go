@@ -47,6 +47,7 @@ func TestValidateCaps_EveryCappedField(t *testing.T) {
 		{"campaign.name", func(c *Campaign) { c.Name = long(129) }},
 		{"campaign.system", func(c *Campaign) { c.System = long(129) }},
 		{"campaign.language", func(c *Campaign) { c.Language = long(36) }},
+		{"campaign.recap_style", func(c *Campaign) { c.RecapStyle = long(2001) }},
 		{"agents[0].name", func(c *Campaign) { c.Agents[0].Name = long(129) }},
 		{"agents[0].title", func(c *Campaign) { c.Agents[0].Title = long(129) }},
 		{"agents[0].persona", func(c *Campaign) { c.Agents[0].Persona = long(8001) }},

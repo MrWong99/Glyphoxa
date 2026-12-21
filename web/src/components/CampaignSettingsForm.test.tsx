@@ -21,6 +21,7 @@ type Camp = {
   tapeArmed?: boolean;
   highlightBar?: number;
   highlightConfirmWindows?: number;
+  recapStyle?: string;
 };
 
 // A Connect backend for the settings form: ListSupportedLanguages returns the
@@ -51,6 +52,7 @@ function mockBackend(
             tapeArmed: req.tapeArmed,
             highlightBar: req.highlightBar,
             highlightConfirmWindows: req.highlightConfirmWindows,
+            recapStyle: req.recapStyle,
           };
         return create(UpdateCampaignResponseSchema, {
           campaign: create(CampaignSchema, {
@@ -61,6 +63,7 @@ function mockBackend(
             tapeArmed: req.tapeArmed ?? false,
             highlightBar: req.highlightBar ?? 0,
             highlightConfirmWindows: req.highlightConfirmWindows ?? 0,
+            recapStyle: req.recapStyle ?? "",
           }),
         });
       },
@@ -77,6 +80,7 @@ function makeCampaign(c: Camp = {}) {
     tapeArmed: c.tapeArmed ?? false,
     highlightBar: c.highlightBar ?? 0,
     highlightConfirmWindows: c.highlightConfirmWindows ?? 0,
+    recapStyle: c.recapStyle ?? "",
   });
 }
 
@@ -221,6 +225,7 @@ describe("CampaignSettingsForm", () => {
       // The knob fields always ride explicitly; 0 = engine default (#632 follow-up).
       highlightBar: 0,
       highlightConfirmWindows: 0,
+      recapStyle: "",
     });
   });
 
@@ -283,6 +288,7 @@ describe("CampaignSettingsForm", () => {
       tapeArmed: true,
       highlightBar: 0,
       highlightConfirmWindows: 0,
+      recapStyle: "",
     });
   });
 
@@ -331,7 +337,52 @@ describe("CampaignSettingsForm", () => {
       tapeArmed: false,
       highlightBar: 4.5,
       highlightConfirmWindows: 0,
+      recapStyle: "",
     });
+  });
+
+  it("prefills, applies templates, trims, clears, and validates the campaign recap style", async () => {
+    const updated: { req?: Record<string, unknown> } = {};
+    const onSaved = vi.fn();
+    renderForm(
+      {
+        campaign: makeCampaign({ id: "camp-9", recapStyle: "Solemn chronicle" }),
+        onSaved,
+      },
+      mockBackend({ languages: ["de", "en"], updated }),
+    );
+
+    const section = screen.getByRole("region", { name: "Session Recaps" });
+    const textarea = within(section).getByLabelText("Recap style") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("Solemn chronicle");
+
+    // Clicking a template prefills the textarea, marks the chip active, and focuses the textarea.
+    const riddleBtn = within(section).getByRole("button", { name: "Riddle-based" });
+    fireEvent.click(riddleBtn);
+    expect(riddleBtn).toHaveAttribute("aria-pressed", "true");
+    expect(textarea.value).toMatch(/riddles/i);
+    expect(textarea).toHaveFocus();
+
+    // Editing freely turns the template chip inactive and saves trimmed text.
+    fireEvent.change(textarea, { target: { value: "  Sarcastic tavern gossip  " } });
+    expect(riddleBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(updated.req?.recapStyle).toBe("Sarcastic tavern gossip");
+
+    // "Use default" clears the textarea and sends "" on save.
+    fireEvent.click(within(section).getByRole("button", { name: "Use default" }));
+    expect(textarea.value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(updated.req?.recapStyle).toBe("");
+
+    // Over-length text surfaces an inline error and disables Save.
+    fireEvent.change(textarea, { target: { value: "a".repeat(2001) } });
+    expect(textarea).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(/under 2000 characters/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /save/i })).toBeDisabled();
   });
 });
 
@@ -431,19 +482,25 @@ describe("CampaignSettingsForm: saving is explicit and visible", () => {
 describe("CampaignSettingsForm: the two hosts", () => {
   it("on the page, offers Discard changes instead of Cancel, and it restores what is saved", async () => {
     const onCancel = vi.fn();
-    renderForm({ variant: "page", onCancel, campaign: makeCampaign({ tapeArmed: true, highlightBar: 6 }) });
+    renderForm({
+      variant: "page",
+      onCancel,
+      campaign: makeCampaign({ tapeArmed: true, highlightBar: 6, recapStyle: "Grim & moody" }),
+    });
     expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
     const discard = screen.getByRole("button", { name: "Discard changes" });
     // Nothing to discard yet.
     expect(discard).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Half an idea" } });
+    fireEvent.change(screen.getByLabelText("Recap style"), { target: { value: "Silly rhymes" } });
     fireEvent.click(screen.getByRole("switch", { name: /highlight recording/i }));
     fireEvent.change(screen.getByLabelText(/highlight score bar/i), { target: { value: "" } });
     expect(discard).toBeEnabled();
 
     fireEvent.click(discard);
     expect(screen.getByLabelText("Name")).toHaveValue("The Sunless Citadel");
+    expect(screen.getByLabelText("Recap style")).toHaveValue("Grim & moody");
     expect(screen.getByRole("switch", { name: /highlight recording/i })).toBeChecked();
     expect(screen.getByLabelText(/highlight score bar/i)).toHaveValue(6);
     expect(screen.getByRole("status")).toHaveTextContent("");
@@ -456,6 +513,7 @@ describe("CampaignSettingsForm: the two hosts", () => {
   it("heads its sections one level under its host's title", () => {
     renderForm({ variant: "page" });
     expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Session Recaps" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Session Highlights" })).toBeInTheDocument();
   });
 

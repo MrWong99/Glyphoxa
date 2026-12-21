@@ -71,11 +71,11 @@ func threadTitles(b *bundle.Bundle) map[string]bool {
 	return out
 }
 
-func TestExport_FormatVersionIsSix(t *testing.T) {
+func TestExport_FormatVersionIsCurrent(t *testing.T) {
 	t.Parallel()
 	b, _, _ := exportSeeded(t, bundle.ExportOptions{})
-	if b.FormatVersion != 6 {
-		t.Errorf("format_version = %d, want 6", b.FormatVersion)
+	if b.FormatVersion != bundle.FormatVersion {
+		t.Errorf("format_version = %d, want %d", b.FormatVersion, bundle.FormatVersion)
 	}
 }
 

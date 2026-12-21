@@ -245,10 +245,11 @@ func importInTx(
 	res *ImportResult,
 ) error {
 	campaignID, err := tx.CreateCampaign(ctx, storage.NewCampaign{
-		TenantID: tenantID,
-		Name:     b.Campaign.Name,
-		System:   b.Campaign.System,
-		Language: b.Campaign.Language,
+		TenantID:   tenantID,
+		Name:       b.Campaign.Name,
+		System:     b.Campaign.System,
+		Language:   b.Campaign.Language,
+		RecapStyle: strings.TrimSpace(b.Campaign.RecapStyle),
 	})
 	if err != nil {
 		return fmt.Errorf("bundle: import: create campaign: %w", err)

@@ -477,7 +477,7 @@ var butlerDefaultGrants = []string{"dice", "transcript_search", "kg_query", "rec
 func (f *fakeStore) CreateCampaign(_ context.Context, c storage.NewCampaign) (uuid.UUID, error) {
 	id := uuid.New()
 	f.campaigns = append(f.campaigns, storage.Campaign{
-		ID: id, TenantID: c.TenantID, Name: c.Name, System: c.System, Language: c.Language,
+		ID: id, TenantID: c.TenantID, Name: c.Name, System: c.System, Language: c.Language, RecapStyle: c.RecapStyle,
 	})
 	butlerID := uuid.New()
 	f.agents = append(f.agents, storage.Agent{

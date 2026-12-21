@@ -1967,6 +1967,10 @@ message Campaign {
   // highlight_confirm_windows is how many consecutive at-or-above-bar classifier
   // windows promote a moment to a highlight clip. 0 means "engine default" (2).
   int32 highlight_confirm_windows = 11;
+  // recap_style is optional GM-written free-text guidance shaping the tone,
+  // framing, and format of session Recaps for this campaign (e.g. humorous,
+  // grim, riddle-based). Empty means the default Butler recap style.
+  string recap_style = 12;
 }
 
 // GetActiveCampaignRequest is the (empty) request for GetActiveCampaign; the
@@ -2041,6 +2045,10 @@ message UpdateCampaignRequest {
   // (2); out-of-range is CodeInvalidArgument. Absent leaves the current value
   // unchanged.
   optional int32 highlight_confirm_windows = 7;
+  // recap_style, when present, sets the per-campaign free-text Recap style
+  // guidance; empty string clears it back to the default Butler style. Absent
+  // leaves the current value unchanged.
+  optional string recap_style = 8 [(limit) = {max_len: 2000}];
 }
 
 // UpdateCampaignResponse carries the updated campaign.
