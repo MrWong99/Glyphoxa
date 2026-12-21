@@ -246,24 +246,20 @@ func (s *Store) SearchChunksByCampaign(ctx context.Context, campaignID uuid.UUID
 // encodeVector + a server-side ::vector cast, so storage carries no pgvector-go
 // dependency.
 //
-// The search is EXACT over the Campaign's own rows, deliberately not an HNSW
-// index scan (ADR-0011 amendment 2026-11-20; migration 00057 dropped the global
-// HNSW indexes). A global vector index spans every Campaign of every Tenant; an
-// approximate scan over one collects the GLOBAL nearest
-// hnsw.ef_search (40) candidates and applies the campaign filter afterwards, so
-// as soon as other Campaigns' rows crowd the query's neighbourhood the filter
-// discards every candidate and the search returns nothing. The MATERIALIZED CTE
-// is the planner fence that rules that plan out: the Campaign's rows are fetched
-// through transcript_chunk_campaign_idx, their distances computed, and the top k
-// taken by a heap sort. Only (id, distance) is materialized; the k winners are
-// joined back for their columns.
+// The search runs inside a read-only transaction with
+// `SET LOCAL hnsw.iterative_scan = strict_order` (pgvector >= 0.8.0, #691;
+// migration 00076 restored the partial HNSW indexes). Small campaigns are
+// served by the campaign_id btree index on cost, while large campaigns use the
+// HNSW index in sub-millisecond time; whenever Postgres picks the HNSW plan,
+// iterative_scan walks past foreign-campaign neighbours until k matching rows
+// are found in strict cosine-distance order instead of stopping at
+// hnsw.ef_search (40) global candidates. Only (id, distance) is materialized in
+// `nearest`; the k winners are joined back for their columns and tie-broken by
+// id.
 func (s *Store) searchChunks(ctx context.Context, campaignID uuid.UUID, scope chunkScope, query []float32, k int) ([]ChunkMatch, error) {
 	if k <= 0 {
 		return nil, fmt.Errorf("storage: search chunks: k must be > 0, got %d", k)
 	}
-	// Family annotation for the query-latency histogram (#605): the label rides
-	// the context, so the SQL below (and pgx's statement cache) is untouched.
-	ctx = withQueryFamily(ctx, famSearchChunks)
 	// $1 campaign, $2 query vector (also the <=> operand), [$3.. scope], $N limit.
 	args := []any{campaignID, encodeVector(query)}
 	scopeFilter := ""
@@ -276,33 +272,45 @@ func (s *Store) searchChunks(ctx context.Context, campaignID uuid.UUID, scope ch
 		scopeFilter = " AND speaker_discord_user_ids @> ARRAY[$3]::text[] AND strpos(content, $4) = 0"
 	}
 	args = append(args, k)
-	sql := `WITH scoped AS MATERIALIZED (
+	sql := `WITH nearest AS MATERIALIZED (
 		     SELECT id AS hit_id, embedding <=> $2::vector AS distance
 		       FROM transcript_chunk
 		      WHERE campaign_id = $1 AND embedding IS NOT NULL` + scopeFilter + `
-		 ), nearest AS (
-		     SELECT hit_id, distance FROM scoped ORDER BY distance, hit_id LIMIT $` + strconv.Itoa(len(args)) + `
+		      ORDER BY embedding <=> $2::vector
+		      LIMIT $` + strconv.Itoa(len(args)) + `
 		 )
 		 SELECT ` + transcriptChunkColumns + `, nearest.distance
 		   FROM nearest JOIN transcript_chunk ON transcript_chunk.id = nearest.hit_id
 		  ORDER BY nearest.distance, nearest.hit_id`
 
-	rows, err := s.db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, fmt.Errorf("storage: search transcript chunks: %w", err)
-	}
-	defer rows.Close()
-
 	var out []ChunkMatch
-	for rows.Next() {
-		m, err := scanChunkMatch(rows)
-		if err != nil {
-			return nil, fmt.Errorf("storage: scan chunk match: %w", err)
+	err := s.inReadTx(ctx, func(tx *Store) error {
+		if _, err := tx.db.Exec(ctx, `SET LOCAL hnsw.iterative_scan = strict_order`); err != nil {
+			return fmt.Errorf("storage: enable hnsw iterative scan: %w", err)
 		}
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("storage: search transcript chunks: %w", err)
+		// Family annotation for the query-latency histogram (#605): applied ONLY
+		// to the vector SELECT (not BEGIN/SET LOCAL/COMMIT) so each call records
+		// one search_chunks sample and pgx's statement cache stays untouched.
+		rows, err := tx.db.Query(withQueryFamily(ctx, famSearchChunks), sql, args...)
+		if err != nil {
+			return fmt.Errorf("storage: search transcript chunks: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			m, err := scanChunkMatch(rows)
+			if err != nil {
+				return fmt.Errorf("storage: scan chunk match: %w", err)
+			}
+			out = append(out, m)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("storage: search transcript chunks: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

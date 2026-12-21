@@ -50,7 +50,7 @@ tests:
     asserts:
       - equal:
           path: spec.jobTemplate.spec.template.spec.containers[0].image
-          value: pgvector/pgvector:pg17
+          value: pgvector/pgvector:0.8.7-pg17
       - matchRegex:
           path: spec.jobTemplate.spec.template.spec.containers[0].args[0]
           pattern: pg_dump "\$GLYPHOXA_DATABASE_URL" -Fc

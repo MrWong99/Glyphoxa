@@ -5,14 +5,14 @@ templates:
   - templates/postgres-statefulset.yaml
   - templates/postgres-service.yaml
 tests:
-  - it: runs the pgvector/pgvector:pg17 image
+  - it: runs the pinned pgvector/pgvector:0.8.7-pg17 image
     template: templates/postgres-statefulset.yaml
     asserts:
       - isKind:
           of: StatefulSet
       - equal:
           path: spec.template.spec.containers[0].image
-          value: pgvector/pgvector:pg17
+          value: pgvector/pgvector:0.8.7-pg17
 
   - it: is a regular release resource (not a Helm hook) on fresh install
     # Migrated out of pre-install/pre-upgrade hooks (#824) so routine upgrades

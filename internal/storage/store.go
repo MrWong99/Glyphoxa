@@ -78,6 +78,29 @@ func (s *Store) InTx(ctx context.Context, fn func(*Store) error) error {
 	return nil
 }
 
+// inReadTx runs fn inside a read-only transaction when s is pool-backed, or
+// flattens into the ambient transaction when s is already tx-bound. Used by
+// vector similarity queries that apply transaction-scoped `SET LOCAL` settings
+// (such as `hnsw.iterative_scan`, #691) without leaking state onto pooled
+// connections or acquiring a write transaction ID.
+func (s *Store) inReadTx(ctx context.Context, fn func(*Store) error) error {
+	if s.pool == nil {
+		return fn(s)
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return fmt.Errorf("storage: begin read tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // rollback after commit is a no-op
+	if err := fn(&Store{db: tx, access: s.access}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("storage: commit read tx: %w", err)
+	}
+	return nil
+}
+
 // ErrCommitOutcomeUnknown marks a transaction whose COMMIT was sent but whose
 // result never came back (the context expired or the connection dropped while
 // it was in flight). The server may have committed or not; the caller cannot

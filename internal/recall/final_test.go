@@ -343,11 +343,7 @@ func TestFinal_PreemptsStaleSpeculation(t *testing.T) {
 	waitStarted(t, emb, "the final's embed (P1 must have been cancelled, not waited for)")
 
 	close(emb.release)
-	// Two wakes of our own: the serial speculator takes the first only after every
-	// earlier pass (P1's, and the one P2's wake triggered) has finished, and the
-	// second send returns only once it has.
-	r.signal <- struct{}{}
-	r.signal <- struct{}{}
+	r.specWG.Wait()
 	r.Recall(recallCtx(sess), uuid.NewString(), "I walk to the bar and ask the keeper.")
 
 	if emb.callCount() != 2 {

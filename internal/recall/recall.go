@@ -111,6 +111,14 @@ const (
 	warmRetry = 15 * time.Second
 	// cacheTTL bounds how long a speculated entry is served.
 	cacheTTL = 2 * time.Minute
+	// budgetWarnFraction is the share of the recall budget above which a
+	// completed recall logs a WARN so operators see approaching-budget latency
+	// before recalls start timing out and degrading to no-memory (#691).
+	budgetWarnFraction = 0.75
+	// maxPartialSpeculations bounds concurrent partial-transcript speculations
+	// across all live sessions in the process (#691) so concurrent tables do not
+	// starve each other while keeping load on the embeddings provider bounded.
+	maxPartialSpeculations = 4
 	// maxFinalSpeculations bounds concurrent final embeds across all sessions in
 	// the process; past it a final is simply not speculated.
 	maxFinalSpeculations = 4
@@ -145,32 +153,24 @@ type Recaller struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	unsubscribe func()
-	signal      chan struct{} // 1-slot wake for the speculator
-	specDone    chan struct{} // closed when the speculator goroutine exits
-	speculated  chan struct{} // 1-slot test notify: a speculation pass completed
+	speculated  chan struct{} // buffered test notify: a speculation pass completed
 
-	mailMu     sync.Mutex
-	pending    string
-	pendingSID string // session id of the latest pending partial (#487)
-	hasPending bool
-	// mailSeq orders partials against finals (#700): every arrival takes the next
-	// number, so a partial already taken by the speculator can be told apart from
-	// one that arrived after its session's latest final.
+	mailMu       sync.Mutex
+	started      bool
+	closed       bool
 	mailSeq      uint64
-	pendingSeq   uint64
-	lastFinalSID string
-	lastFinalSeq uint64
+	sessionSpecs map[string]*sessionSpec // per-session partial mailboxes (#691)
 
-	// lastEmbed* gate the speculator; touched only by the speculator goroutine.
-	lastEmbedNorm string
-	lastEmbedAt   time.Time
+	partialSlots chan struct{}  // bounds concurrent partial speculations (#691)
+	specWG       sync.WaitGroup // active per-session speculator goroutines, awaited by Close
 
 	cacheMu sync.Mutex
 	cache   map[uuid.UUID]specCache // per campaign
 	flights map[uuid.UUID]*flight   // per campaign: the latest final's speculation, joined by Recall
-	// spec is the partials' embed currently in flight on the speculator goroutine
-	// (at most one), nil otherwise. A final joins or cancels it (#700).
-	spec *flight
+	// specs tracks each campaign's in-flight partial speculation (at most one
+	// per campaign), so concurrent sessions never overwrite each other and a
+	// final joins or cancels only its own campaign's partial (#691, #700).
+	specs map[uuid.UUID]*flight
 
 	finalSlots chan struct{}  // bounds concurrent final speculations
 	finals     sync.WaitGroup // their goroutines, awaited by Close
@@ -201,33 +201,36 @@ func newRecaller(embedder embeddings.Provider, retriever Retriever, sessions Ses
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Recaller{
-		embedder:   embedder,
-		retriever:  retriever,
-		sessions:   sessions,
-		metrics:    metrics,
-		log:        log,
-		budget:     cfg.Budget,
-		k:          cfg.K,
-		now:        time.Now,
-		sleep:      sleepCtx,
-		ctx:        ctx,
-		cancel:     cancel,
-		signal:     make(chan struct{}, 1),
-		specDone:   make(chan struct{}),
-		speculated: make(chan struct{}, 1),
-		cache:      make(map[uuid.UUID]specCache),
-		flights:    make(map[uuid.UUID]*flight),
-		finalSlots: make(chan struct{}, maxFinalSpeculations),
+		embedder:     embedder,
+		retriever:    retriever,
+		sessions:     sessions,
+		metrics:      metrics,
+		log:          log,
+		budget:       cfg.Budget,
+		k:            cfg.K,
+		now:          time.Now,
+		sleep:        sleepCtx,
+		ctx:          ctx,
+		cancel:       cancel,
+		speculated:   make(chan struct{}, 16),
+		sessionSpecs: make(map[string]*sessionSpec),
+		partialSlots: make(chan struct{}, maxPartialSpeculations),
+		cache:        make(map[uuid.UUID]specCache),
+		flights:      make(map[uuid.UUID]*flight),
+		specs:        make(map[uuid.UUID]*flight),
+		finalSlots:   make(chan struct{}, maxFinalSpeculations),
 	}
 }
 
-// start subscribes to the bus and launches the speculator goroutine. Called once
-// by [New] (production) or a white-box test after seams are set.
+// start subscribes to the bus and enables per-session speculator goroutines.
+// Called once by [New] (production) or a white-box test after seams are set.
 func (r *Recaller) start(bus *voiceevent.Bus) {
+	r.mailMu.Lock()
+	r.started = true
+	r.mailMu.Unlock()
 	offPartial := voiceevent.On(bus, r.onPartial)
 	offFinal := voiceevent.On(bus, r.onFinal)
 	r.unsubscribe = func() { offPartial(); offFinal() }
-	go r.speculateLoop()
 }
 
 // Warm loads the embeddings model before the first turn needs it. A cold local
@@ -263,14 +266,18 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Close unsubscribes from the bus and stops the speculator goroutine. Idempotent:
-// unsubscribe and cancel are each no-ops on a second call, and the closed done
-// channel returns immediately — but wire it once, on process shutdown. Tests defer
-// it.
+// Close unsubscribes from the bus and waits for all active per-session partial
+// and final speculation goroutines to exit. Idempotent: unsubscribe and cancel
+// are each no-ops on a second call.
 func (r *Recaller) Close() {
-	r.unsubscribe()
+	if r.unsubscribe != nil {
+		r.unsubscribe()
+	}
+	r.mailMu.Lock()
+	r.closed = true
+	r.mailMu.Unlock()
 	r.cancel()
-	<-r.specDone
+	r.specWG.Wait()
 	r.finals.Wait()
 }
 
@@ -308,12 +315,12 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 	if err := ctx.Err(); err != nil {
 		// The turn ctx was already cancelled (a barge before recall even started):
 		// yield nothing and count nothing.
-		return r.degrade(ctx, time.Since(start), err)
+		return r.degrade(ctx, campaignID, time.Since(start), err)
 	}
 
 	q, err := r.queryVector(ctx, campaignID, utterance)
 	if err != nil {
-		return r.degrade(ctx, time.Since(start), err)
+		return r.degrade(ctx, campaignID, time.Since(start), err)
 	}
 
 	var world []storage.ChunkMatch
@@ -327,14 +334,14 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 		// so a hit never silently returns empty world.
 		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, q.vec, r.k)
 		if err != nil {
-			return r.degrade(ctx, time.Since(start), fmt.Errorf("search world chunks (hit, prefetch had failed): %w", err))
+			return r.degrade(ctx, campaignID, time.Since(start), fmt.Errorf("search world chunks (hit, prefetch had failed): %w", err))
 		}
 		world = w
 	default:
 		// Miss: the utterance was embedded inline; run BOTH modes under the budget.
 		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, q.vec, r.k)
 		if err != nil {
-			return r.degrade(ctx, time.Since(start), fmt.Errorf("search world chunks: %w", err))
+			return r.degrade(ctx, campaignID, time.Since(start), fmt.Errorf("search world chunks: %w", err))
 		}
 		world = w
 	}
@@ -343,7 +350,7 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 	// during speech, so a hit still owes this one indexed, sub-ms query.
 	personal, err := r.retriever.SearchChunksByAgent(ctx, campaignID, aid, q.vec, r.k)
 	if err != nil {
-		return r.degrade(ctx, time.Since(start), fmt.Errorf("search agent chunks: %w", err))
+		return r.degrade(ctx, campaignID, time.Since(start), fmt.Errorf("search agent chunks: %w", err))
 	}
 
 	// A chunk the NPC participated in can also land in the campaign-wide top-k;
@@ -351,7 +358,7 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 	// as possibly-not-witnessed (ADR-0011). Personal wins.
 	world = excludeByID(world, chunkIDSet(personal))
 
-	r.metrics.MemoryRecall(q.outcome(), time.Since(start))
+	r.recordCompleted(q.outcome(), campaignID, time.Since(start))
 	return agent.Memory{
 		Personal: chunkContents(personal),
 		World:    chunkContents(world),
@@ -454,34 +461,60 @@ func (s speakerRecaller) Recall(ctx context.Context, _, utterance string) agent.
 	ctx, cancel := context.WithTimeout(ctx, r.budget)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return r.degrade(ctx, time.Since(start), err)
+		return r.degrade(ctx, id.CampaignID, time.Since(start), err)
 	}
 
 	q, err := r.queryVector(ctx, id.CampaignID, utterance)
 	if err != nil {
-		return r.degrade(ctx, time.Since(start), err)
+		return r.degrade(ctx, id.CampaignID, time.Since(start), err)
 	}
 	personal, err := r.retriever.SearchChunksBySpeaker(ctx, id.CampaignID, s.discordUserID, q.vec, r.k)
 	if err != nil {
-		return r.degrade(ctx, time.Since(start), fmt.Errorf("search speaker chunks: %w", err))
+		return r.degrade(ctx, id.CampaignID, time.Since(start), fmt.Errorf("search speaker chunks: %w", err))
 	}
 
-	r.metrics.MemoryRecall(q.outcome(), time.Since(start))
+	r.recordCompleted(q.outcome(), id.CampaignID, time.Since(start))
 	return agent.Memory{Personal: chunkContents(personal)}
+}
+
+// recordCompleted records a finished recall's metric and emits a structured
+// WARN when elapsed reaches budgetWarnFraction (75%) of the recall budget so
+// approaching-budget latency is visible before turns start timing out (#691).
+func (r *Recaller) recordCompleted(outcome observe.RecallOutcome, campaignID uuid.UUID, elapsed time.Duration) {
+	r.metrics.MemoryRecall(outcome, elapsed)
+	if threshold := time.Duration(float64(r.budget) * budgetWarnFraction); threshold > 0 && elapsed >= threshold {
+		r.log.Warn("memory recall approached budget",
+			"campaign_id", campaignID,
+			"outcome", outcome,
+			"elapsed", elapsed.Round(time.Millisecond),
+			"budget", r.budget)
+	}
 }
 
 // degrade yields a zero Memory. A cancelled ctx is a barge (ADR-0042): silent,
 // NOT counted — the turn is gone, nothing was wasted. Any other failure (budget
-// elapsed, provider/DB error) logs and counts a skip.
+// elapsed, provider/DB error) logs a structured WARN and counts a skip (#691).
 //
 // elapsed is passed in rather than measured here: a skip's duration is meant to
 // answer "did this burn the whole budget, or fail instantly?", and measuring after
-// the Warn above would fold the log write into that answer.
-func (r *Recaller) degrade(ctx context.Context, elapsed time.Duration, cause error) agent.Memory {
+// the Warn would fold the log write into that answer.
+func (r *Recaller) degrade(ctx context.Context, campaignID uuid.UUID, elapsed time.Duration, cause error) agent.Memory {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return agent.Memory{}
 	}
-	r.log.Warn("memory recall degraded to no-memory", "err", cause)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cause, context.DeadlineExceeded) {
+		r.log.Warn("memory recall skipped: budget exceeded",
+			"campaign_id", campaignID,
+			"elapsed", elapsed.Round(time.Millisecond),
+			"budget", r.budget,
+			"err", cause)
+	} else {
+		r.log.Warn("memory recall degraded to no-memory",
+			"campaign_id", campaignID,
+			"elapsed", elapsed.Round(time.Millisecond),
+			"budget", r.budget,
+			"err", cause)
+	}
 	r.metrics.MemoryRecall(observe.RecallSkip, elapsed)
 	return agent.Memory{}
 }

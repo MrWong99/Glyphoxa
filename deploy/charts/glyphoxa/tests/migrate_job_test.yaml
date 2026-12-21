@@ -99,7 +99,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.initContainers[0].image
-          value: pgvector/pgvector:pg17
+          value: pgvector/pgvector:0.8.7-pg17
       - matchRegex:
           path: spec.template.spec.initContainers[0].command[-1]
           pattern: pg_isready.*RELEASE-NAME-glyphoxa-postgres
