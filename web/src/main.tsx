@@ -6,6 +6,7 @@ import { Providers } from "@/app/Providers";
 import { router } from "@/app/router";
 import { detectLang, loadCatalog } from "@/i18n";
 import { initReduceMotion } from "@/lib/reducedMotion";
+import { initThemeMode } from "@/lib/theme";
 import { transport } from "@/lib/transport";
 import { makeQueryClient } from "@/lib/queryClient";
 
@@ -15,6 +16,7 @@ import "@/styles/base.css";
 import "@/styles/components.css";
 
 initReduceMotion();
+initThemeMode();
 
 const queryClient = makeQueryClient();
 

@@ -17,7 +17,7 @@
 
 .gx-workspace-notice__title {
   margin: 0 0 var(--spacing-sm);
-  font-size: var(--heading-md, 1.25rem);
+  font-size: var(--display-xs);
 }
 
 .gx-workspace-notice__body {

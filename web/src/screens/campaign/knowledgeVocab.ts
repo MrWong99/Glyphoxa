@@ -27,15 +27,15 @@ import type { MessageKey, TFunc } from "@/i18n";
 
 type TypeMeta = { labelKey: MessageKey; color: string; Icon: LucideIcon };
 
-/** Per-type label key, design colour and icon (approved #129 design). */
+/** Per-type label key, semantic colour token and icon (ADR-0076 / #129 design). */
 export const TYPE_META: Record<number, TypeMeta> = {
-  [NodeType.CHARACTER]: { labelKey: "knowledge.typeCharacter", color: "#4fa9ff", Icon: User },
-  [NodeType.NPC]: { labelKey: "knowledge.typeNpc", color: "#9059ff", Icon: VenetianMask },
-  [NodeType.LOCATION]: { labelKey: "knowledge.typeLocation", color: "#35c48d", Icon: MapPin },
-  [NodeType.FACTION]: { labelKey: "knowledge.typeFaction", color: "#ffbd4f", Icon: Flag },
-  [NodeType.ITEM]: { labelKey: "knowledge.typeItem", color: "#ff7139", Icon: Gem },
-  [NodeType.PLOT_THREAD]: { labelKey: "knowledge.typePlotThread", color: "#ff4f5e", Icon: GitBranch },
-  [NodeType.NOTE]: { labelKey: "knowledge.typeNote", color: "#8b93a7", Icon: StickyNote },
+  [NodeType.CHARACTER]: { labelKey: "knowledge.typeCharacter", color: "var(--node-character)", Icon: User },
+  [NodeType.NPC]: { labelKey: "knowledge.typeNpc", color: "var(--node-npc)", Icon: VenetianMask },
+  [NodeType.LOCATION]: { labelKey: "knowledge.typeLocation", color: "var(--node-location)", Icon: MapPin },
+  [NodeType.FACTION]: { labelKey: "knowledge.typeFaction", color: "var(--node-faction)", Icon: Flag },
+  [NodeType.ITEM]: { labelKey: "knowledge.typeItem", color: "var(--node-item)", Icon: Gem },
+  [NodeType.PLOT_THREAD]: { labelKey: "knowledge.typePlotThread", color: "var(--node-plot-thread)", Icon: GitBranch },
+  [NodeType.NOTE]: { labelKey: "knowledge.typeNote", color: "var(--node-note)", Icon: StickyNote },
 };
 
 /** The authorable types in enum order; UNSPECIFIED (0) is never offered. */
@@ -56,7 +56,7 @@ export function metaOf(t: NodeType): TypeMeta {
 
 /** alphaBg tints a type colour to the design's 14%-alpha tile background. */
 export function alphaBg(color: string): string {
-  return `${color}24`;
+  return `color-mix(in srgb, ${color} 14%, transparent)`;
 }
 
 /**

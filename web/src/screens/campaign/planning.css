@@ -318,7 +318,7 @@
   border-radius: var(--radius-pill);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: var(--mono-sm, var(--body-xs));
+  font-size: var(--mono-sm);
 }
 
 .gx-planning__chip[data-error="true"] {

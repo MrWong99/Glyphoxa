@@ -516,7 +516,7 @@
 }
 
 .gx-lightbox::backdrop {
-  background: rgba(0, 0, 0, 0.8);
+  background: var(--surface-scrim-strong);
 }
 
 .gx-lightbox__frame {

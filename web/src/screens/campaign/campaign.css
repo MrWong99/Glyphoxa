@@ -38,7 +38,7 @@
   justify-content: center;
   width: 38px;
   height: 38px;
-  border-radius: var(--radius-md, 10px);
+  border-radius: var(--radius-md);
 }
 
 .gx-kg-card__meta {
@@ -79,7 +79,7 @@
   width: 28px;
   height: 28px;
   border: none;
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-subtle);
   cursor: pointer;
@@ -480,7 +480,7 @@
   gap: var(--spacing-xs);
   padding: var(--spacing-sm);
   border: 1px dashed var(--border-default);
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-sm);
 }
 
 .gx-kg-relations__addgrid {
@@ -522,7 +522,7 @@
   flex-wrap: wrap;
   gap: var(--spacing-xs);
   padding: var(--spacing-xs);
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-sm);
 }
 
 .gx-kg-edge:hover {
@@ -884,7 +884,7 @@
   gap: 4px;
   padding: 2px var(--spacing-xs);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
   font-size: var(--body-sm);
@@ -922,13 +922,13 @@
      editor rail off-screen. */
   height: clamp(320px, 60vh, 720px);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   background: var(--surface-inset);
   touch-action: none;
 }
 
 .gx-kg-graph__edge {
-  stroke: var(--text-muted, #8b93a7);
+  stroke: var(--text-muted);
   stroke-opacity: 0.35;
   stroke-width: 1;
 }
@@ -961,7 +961,7 @@
   gap: var(--spacing-sm);
   padding: var(--spacing-md);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   background: var(--surface-card);
 }
 
@@ -1011,7 +1011,7 @@
 }
 
 .gx-kg-graph__slash {
-  stroke: var(--text-muted, #8b93a7);
+  stroke: var(--text-muted);
   stroke-width: 1.5;
 }
 
@@ -1026,7 +1026,7 @@
 
 .gx-kg-graph__node[data-lens="ghost"] .gx-kg-graph__label {
   text-decoration: line-through;
-  fill: var(--text-muted, #8b93a7);
+  fill: var(--text-muted);
 }
 
 .gx-kg-graph__node[data-lens="dropped"] .gx-kg-graph__label {
@@ -1056,7 +1056,7 @@
   font-size: var(--mono-sm);
   background: var(--surface-inset);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
 }
 
 /* ── World health panel (#536) ───────────────────────────────────────────── */
@@ -1179,7 +1179,7 @@
   gap: 3px;
   padding: 1px var(--spacing-xs);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
   background: none;
   font-size: var(--body-sm);
   color: var(--status-warning);
@@ -1253,7 +1253,7 @@
   position: relative;
   overflow: auto;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   background: var(--surface-inset);
   max-height: clamp(320px, 65vh, 820px);
 }
@@ -1282,14 +1282,14 @@
   padding: 0 24px;
   text-align: center;
   font-size: 13px;
-  color: var(--text-muted, #8b93a7);
+  color: var(--text-muted);
   background:
     repeating-linear-gradient(
       45deg,
       transparent,
       transparent 10px,
-      var(--surface-raised, #1a1e27) 10px,
-      var(--surface-raised, #1a1e27) 20px
+      var(--surface-raised) 10px,
+      var(--surface-raised) 20px
     );
 }
 
@@ -1385,7 +1385,7 @@
   gap: var(--spacing-sm);
   padding: var(--spacing-md);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   background: var(--surface-card);
   width: 100%;
 }
@@ -1393,22 +1393,22 @@
 /* Disposition colours the relation (#546). A graph of bare `knows` lines says
    nothing about how the world feels about itself; these do. */
 .gx-kg-graph__edge[data-disposition="-2"] {
-  stroke: var(--color-red-50);
+  stroke: var(--status-danger);
   stroke-opacity: 0.65;
 }
 
 .gx-kg-graph__edge[data-disposition="-1"] {
-  stroke: var(--color-orange-50);
+  stroke: var(--ember);
   stroke-opacity: 0.5;
 }
 
 .gx-kg-graph__edge[data-disposition="1"] {
-  stroke: var(--color-green-50);
+  stroke: var(--status-success);
   stroke-opacity: 0.5;
 }
 
 .gx-kg-graph__edge[data-disposition="2"] {
-  stroke: var(--color-blue-30);
+  stroke: var(--status-info);
   stroke-opacity: 0.65;
 }
 
@@ -1522,7 +1522,7 @@
   gap: var(--spacing-sm);
   padding: var(--spacing-md);
   border: 1px solid var(--gold);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   background: var(--surface-card);
 }
 
@@ -1644,7 +1644,7 @@
    the GM to assume it is one. */
 .gx-maps__draft {
   border: 2px dashed var(--gold);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   padding: var(--spacing-xs);
   background: var(--surface-inset);
 }
@@ -1653,7 +1653,7 @@
   display: block;
   width: 100%;
   height: auto;
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
 }
 
 .gx-maps__tray-head {
@@ -1695,7 +1695,7 @@
   text-align: left;
   padding: 4px 6px;
   border: 0;
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-default);
   font: inherit;
@@ -1784,7 +1784,7 @@
   display: block;
   width: 140px;
   max-width: 100%;
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
 }
 
@@ -1796,14 +1796,14 @@
   gap: var(--spacing-xs);
   padding: var(--spacing-xs);
   border: 2px dashed var(--gold);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   max-width: 220px;
 }
 
 .gx-portrait__draft-img {
   display: block;
   max-width: 100%;
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
 }
 
 .gx-portrait__actions {

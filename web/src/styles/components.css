@@ -76,7 +76,7 @@
 .gx-btn--secondary:hover {
   border-color: var(--arcane);
   color: var(--text-strong);
-  background: rgba(144, 89, 255, 0.1);
+  background: color-mix(in srgb, var(--arcane) 10%, transparent);
 }
 .gx-btn--ghost {
   background: transparent;
@@ -84,13 +84,13 @@
   color: var(--text-muted);
 }
 .gx-btn--ghost:hover {
-  background: rgba(144, 89, 255, 0.12);
+  background: color-mix(in srgb, var(--arcane) 12%, transparent);
   color: var(--text-strong);
 }
 .gx-btn--gold {
   background: var(--gold);
   border-color: var(--gold);
-  color: #241541;
+  color: var(--text-on-gold);
 }
 .gx-btn--gold:hover {
   box-shadow: var(--glow-gold);
@@ -102,7 +102,7 @@
 }
 .gx-btn--danger:hover {
   background: var(--status-danger);
-  color: #2a0509;
+  color: var(--text-on-danger);
 }
 .gx-btn__icon {
   display: inline-flex;
@@ -227,7 +227,7 @@
   transform: translateY(-2px);
 }
 .gx-card--live {
-  border-color: rgba(63, 225, 176, 0.34);
+  border-color: color-mix(in srgb, var(--status-live) 34%, transparent);
 }
 .gx-card--live:hover {
   box-shadow: var(--shadow-md), var(--glow-live);
@@ -297,42 +297,42 @@
   }
 }
 .gx-badge--arcane {
-  background: rgba(144, 89, 255, 0.16);
-  color: var(--color-violet-20);
-  border-color: rgba(144, 89, 255, 0.3);
+  background: color-mix(in srgb, var(--arcane) 16%, transparent);
+  color: var(--arcane-text);
+  border-color: color-mix(in srgb, var(--arcane) 30%, transparent);
 }
 .gx-badge--live {
   background: var(--status-live-bg);
   color: var(--status-live);
-  border-color: rgba(63, 225, 176, 0.32);
+  border-color: color-mix(in srgb, var(--status-live) 32%, transparent);
 }
 .gx-badge--success {
   background: var(--status-live-bg);
   color: var(--status-success);
-  border-color: rgba(63, 225, 176, 0.32);
+  border-color: color-mix(in srgb, var(--status-success) 32%, transparent);
 }
 .gx-badge--warning {
   background: var(--status-warning-bg);
   color: var(--status-warning);
-  border-color: rgba(255, 189, 79, 0.32);
+  border-color: color-mix(in srgb, var(--status-warning) 32%, transparent);
 }
 .gx-badge--danger {
   background: var(--status-danger-bg);
   color: var(--status-danger);
-  border-color: rgba(255, 79, 94, 0.32);
+  border-color: color-mix(in srgb, var(--status-danger) 32%, transparent);
 }
 .gx-badge--info {
   background: var(--status-info-bg);
-  color: var(--color-blue-20);
-  border-color: rgba(0, 144, 237, 0.32);
+  color: var(--rune);
+  border-color: color-mix(in srgb, var(--status-info) 32%, transparent);
 }
 .gx-badge--gold {
-  background: rgba(255, 189, 79, 0.14);
+  background: color-mix(in srgb, var(--gold) 14%, transparent);
   color: var(--gold);
-  border-color: rgba(255, 189, 79, 0.34);
+  border-color: color-mix(in srgb, var(--gold) 34%, transparent);
 }
 .gx-badge--neutral {
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--text-strong) 6%, transparent);
   color: var(--text-muted);
   border-color: var(--border-default);
 }
@@ -353,9 +353,9 @@
   overflow: hidden;
   font-family: var(--font-display);
   font-weight: 600;
-  color: #fff;
+  color: var(--text-on-accent);
   background: var(--gradient-arcane-diag);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid color-mix(in srgb, var(--text-strong) 14%, transparent);
   user-select: none;
 }
 .gx-avatar--rounded {
@@ -399,10 +399,14 @@
 @keyframes gx-avatar-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 1px rgba(0, 221, 255, 0.5), 0 0 12px rgba(0, 221, 255, 0.35);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--rune) 50%, transparent),
+      0 0 12px color-mix(in srgb, var(--rune) 35%, transparent);
   }
   50% {
-    box-shadow: 0 0 0 2px rgba(0, 221, 255, 0.7), 0 0 22px rgba(0, 221, 255, 0.6);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--rune) 70%, transparent),
+      0 0 22px color-mix(in srgb, var(--rune) 60%, transparent);
   }
 }
 .gx-avatar__status {
@@ -491,7 +495,7 @@
   border-color: var(--status-danger);
 }
 .gx-input--invalid:focus {
-  box-shadow: 0 0 0 3px rgba(255, 79, 94, 0.22);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-danger) 22%, transparent);
 }
 .gx-input:disabled {
   opacity: 0.5;
@@ -633,7 +637,7 @@ button.gx-select__item:focus-visible {
   outline-offset: calc(-1 * var(--focus-outline-width));
 }
 .gx-select__item[data-highlighted] {
-  background: rgba(144, 89, 255, 0.18);
+  background: color-mix(in srgb, var(--arcane) 18%, transparent);
   color: var(--text-strong);
 }
 /* An option that cannot be picked (Select's `disabled` option): still
@@ -745,7 +749,7 @@ button.gx-select__item:focus-visible {
   gap: var(--spacing-sm);
 }
 .gx-combobox__item[data-selected="true"] {
-  background: rgba(144, 89, 255, 0.18);
+  background: color-mix(in srgb, var(--arcane) 18%, transparent);
   color: var(--text-strong);
 }
 .gx-combobox__empty {
@@ -799,7 +803,7 @@ button.gx-select__item:focus-visible {
 }
 .gx-switch__track[data-state="checked"] .gx-switch__thumb {
   transform: translateX(16px);
-  background: #fff;
+  background: var(--text-on-arcane);
 }
 .gx-switch__track:disabled,
 .gx-switch__track[data-disabled] {
@@ -866,7 +870,7 @@ button.gx-select__item:focus-visible {
   justify-content: center;
   background: var(--gradient-arcane-diag);
   box-shadow: var(--glow-arcane-soft);
-  color: #fff;
+  color: var(--text-on-accent);
 }
 .gx-sidebar__wordmark {
   font-family: var(--font-display);
@@ -906,13 +910,13 @@ button.gx-select__item:focus-visible {
     color var(--duration-base) var(--ease-standard);
 }
 .gx-nav__item:hover {
-  background: rgba(144, 89, 255, 0.07);
+  background: color-mix(in srgb, var(--arcane) 7%, transparent);
   color: var(--text-default);
   text-decoration: none;
 }
 .gx-nav__item[data-active="true"] {
-  background: rgba(144, 89, 255, 0.14);
-  color: var(--color-violet-10);
+  background: color-mix(in srgb, var(--arcane) 14%, transparent);
+  color: var(--arcane-text);
 }
 .gx-nav__item[data-active="true"]::before {
   content: "";
@@ -962,13 +966,13 @@ button.gx-select__item:focus-visible {
   text-decoration: none;
 }
 .gx-nav__subitem:hover {
-  background: rgba(144, 89, 255, 0.07);
+  background: color-mix(in srgb, var(--arcane) 7%, transparent);
   color: var(--text-default);
   text-decoration: none;
 }
 .gx-nav__subitem[data-active="true"] {
-  background: rgba(144, 89, 255, 0.14);
-  color: var(--color-violet-10);
+  background: color-mix(in srgb, var(--arcane) 14%, transparent);
+  color: var(--arcane-text);
 }
 /* The sidebar footer: the signed-in user, and the trigger of the account menu
  * (components/SidebarUser.tsx). The whole row is the button. */
@@ -1284,7 +1288,7 @@ button.gx-select__item:focus-visible {
     position: fixed;
     inset: 0;
     z-index: var(--z-scrim);
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--surface-scrim);
     cursor: pointer;
     opacity: 1;
     transition:
@@ -1361,7 +1365,7 @@ button.gx-select__item:focus-visible {
   position: fixed;
   inset: 0;
   z-index: var(--z-overlay);
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--surface-scrim);
 }
 /* The modal surface, shared by ConfirmDialog and Dialog (ui/Dialog.tsx):
  * fixed, above the overlay, on the overlay surface with the large shadow. */
@@ -2382,12 +2386,11 @@ button.gx-select__item:focus-visible {
 }
 
 /* ===================== Toasts (sonner) ===================================
- * The one <Toaster> lives in AppShell with theme="dark" richColors, which is
- * sonner's own black and saturated palette. sonner reads its colours from
- * custom properties it sets on the toaster element; setting the same
- * properties on each toast re-points them at the app's surface and status
- * tokens, whatever order the two stylesheets load in (a value set on the
- * element itself always beats an inherited one).
+ * The one <Toaster> lives in AppShell with theme={themeMode} richColors.
+ * sonner reads its colours from custom properties it sets on the toaster
+ * element; setting the same properties on each toast re-points them at the
+ * app's surface and status tokens, whatever order the two stylesheets load
+ * in (a value set on the element itself always beats an inherited one).
  */
 [data-sonner-toast] {
   --normal-bg: var(--surface-overlay);
@@ -2406,7 +2409,7 @@ button.gx-select__item:focus-visible {
   --warning-text: var(--status-warning);
   --error-bg: color-mix(in srgb, var(--status-danger) 14%, var(--surface-overlay));
   --error-border: color-mix(in srgb, var(--status-danger) 44%, var(--surface-overlay));
-  --error-text: var(--color-red-20);
+  --error-text: var(--status-danger-text);
   --border-radius: var(--radius-md);
   font-family: var(--font-base);
   /* A modal dialog switches pointer events off for everything outside it

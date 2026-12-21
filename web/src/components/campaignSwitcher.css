@@ -30,7 +30,7 @@
 .gx-campaign-switcher__trigger[data-firstrun] {
   border-style: dashed;
   border-color: var(--arcane);
-  color: var(--color-violet-10);
+  color: var(--arcane-text);
 }
 /* A Voice Session is live in this campaign. */
 .gx-campaign-switcher__trigger[data-live] {
@@ -208,7 +208,7 @@ a.gx-campaign-switcher__item {
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--color-violet-10);
+  color: var(--arcane-text);
   font-family: var(--font-base);
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);

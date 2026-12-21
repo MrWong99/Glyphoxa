@@ -94,7 +94,7 @@
 
 /* Large monospace count-up, HH:MM:SS. */
 .gx-session__timer {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--font-mono);
   font-size: var(--body-xl);
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -831,7 +831,7 @@
 }
 
 .gx-line__ts {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--font-mono);
   font-size: var(--body-xs);
   color: var(--text-subtle);
   font-variant-numeric: tabular-nums;
@@ -897,7 +897,7 @@
 }
 
 .gx-typing__label {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--font-mono);
   font-size: var(--mono-sm);
   color: var(--text-subtle);
 }
@@ -1187,7 +1187,7 @@
   flex: 0 0 auto;
   min-width: 1.5em;
   padding-top: 6px;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--font-mono);
   font-size: var(--body-xs);
   color: var(--text-subtle);
   text-align: right;
@@ -1442,7 +1442,7 @@
 }
 
 .gx-highlight__clock {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--font-mono);
   font-size: var(--mono-sm);
   color: var(--text-subtle);
 }
@@ -1474,7 +1474,7 @@
 
 .gx-highlight__image {
   max-width: 100%;
-  border-radius: var(--radius-sm, 6px);
+  border-radius: var(--radius-sm);
 }
 
 .gx-highlight__actions {
@@ -1497,8 +1497,8 @@
   flex-direction: column;
   gap: var(--spacing-sm);
   padding: var(--spacing-sm);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   background: var(--surface-inset);
   width: 100%;
 }
@@ -1524,8 +1524,8 @@
   flex-direction: column;
   gap: var(--spacing-sm);
   padding: var(--spacing-sm);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
-  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   background: var(--surface-inset);
   width: 100%;
 }
@@ -1551,7 +1551,7 @@
 .gx-highlight-share__download {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-xs, 4px);
+  gap: var(--spacing-xs);
   color: var(--text-subtle);
   font-size: var(--body-sm);
   text-decoration: none;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { EdgeType, NodeType } from "@gen/glyphoxa/management/v1/management_pb";
-import { EDGE_TYPES, FACT_SUGGESTIONS, TYPE_ORDER, isEdgeLegal, legalEdgeTypes } from "./knowledgeVocab";
+import { EDGE_TYPES, FACT_SUGGESTIONS, TYPE_ORDER, alphaBg, isEdgeLegal, legalEdgeTypes, metaOf } from "./knowledgeVocab";
 
 // isEdgeLegal is a MIRROR of internal/storage/kg_edge.go ValidateEdge. The
 // table below is that function's four rules written out, so a change on either
@@ -69,5 +69,15 @@ describe("FACT_SUGGESTIONS", () => {
 
   it("covers every authorable type", () => {
     for (const type of TYPE_ORDER) expect(FACT_SUGGESTIONS[type]).toBeDefined();
+  });
+});
+
+describe("node type colour tokens", () => {
+  it("maps every authorable type to a semantic --node-* custom property and tints via color-mix()", () => {
+    for (const type of TYPE_ORDER) {
+      const meta = metaOf(type);
+      expect(meta.color).toMatch(/^var\(--node-[a-z-]+\)$/);
+      expect(alphaBg(meta.color)).toBe(`color-mix(in srgb, ${meta.color} 14%, transparent)`);
+    }
   });
 });

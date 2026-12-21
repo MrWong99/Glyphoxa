@@ -32,6 +32,7 @@ import { useI18n } from "@/i18n";
 import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { isNotFound } from "@/lib/connectError";
 import { useAtMost } from "@/lib/useAtMost";
+import { useThemeMode } from "@/lib/theme";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
 import { isCampaignView } from "@/screens/campaign/views";
@@ -119,6 +120,7 @@ export function AppShell(props: { scope: ShellScope; user: CurrentUser }) {
 
 function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   const { t } = useI18n();
+  const themeMode = useThemeMode();
   // Derived by hand rather than via Link activeProps so the mocked-router unit
   // test can observe it, and because the topbar needs the values anyway.
   const { screen, view } = useParams({ strict: false }) as { screen?: string; view?: string };
@@ -578,7 +580,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
           composer, a Save bar), and there is no hover to pause them, so the
           GM needs a way to put one away. */}
       <Toaster
-        theme="dark"
+        theme={themeMode}
         richColors
         position={drawer ? "top-center" : "bottom-right"}
         closeButton={drawer}
