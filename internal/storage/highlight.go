@@ -363,6 +363,45 @@ func (s *Store) TakeSessionCandidates(ctx context.Context, voiceSessionID uuid.U
 	return blobKeys, rows, nil
 }
 
+// TakeSpeakerCandidates deletes every still-unpromoted ('candidate') Highlight
+// in campaignID whose speaker_ids contains speakerID and returns the blob keys
+// those rows owned plus the deleted row count (#694, ADR-0051 amendment).
+// Promoted Highlights are untouched. Rows-first atomic DELETE mirrors
+// [Store.TakeSessionCandidates]: a candidate cannot be promoted after its clip
+// is removed, and any blob whose delete later fails is reclaimed by the boot
+// orphan sweep. Idempotent: a repeat call returns no keys and 0 rows.
+func (s *Store) TakeSpeakerCandidates(ctx context.Context, campaignID uuid.UUID, speakerID string) (blobKeys []string, rows int, err error) {
+	if speakerID == "" {
+		return nil, 0, nil
+	}
+	res, err := s.db.Query(ctx,
+		`DELETE FROM highlight
+		  WHERE campaign_id = $1
+		    AND status = 'candidate'
+		    AND $2 = ANY(speaker_ids)
+		RETURNING clip_key, image_key, sound_key`, campaignID, speakerID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("storage: take speaker candidates: %w", err)
+	}
+	defer res.Close()
+	for res.Next() {
+		var keys [3]string
+		if err := res.Scan(&keys[0], &keys[1], &keys[2]); err != nil {
+			return nil, 0, fmt.Errorf("storage: scan taken speaker candidate: %w", err)
+		}
+		rows++
+		for _, k := range keys {
+			if k != "" {
+				blobKeys = append(blobKeys, k)
+			}
+		}
+	}
+	if err := res.Err(); err != nil {
+		return nil, 0, fmt.Errorf("storage: take speaker candidates: %w", err)
+	}
+	return blobKeys, rows, nil
+}
+
 // SessionPurgeCandidate is an ended Voice Session the boot backstop must schedule a
 // candidate purge for: its id plus the ended_at the 7-day horizon anchors to
 // (ADR-0051), so a session that ended long ago is purged immediately rather than
@@ -524,6 +563,44 @@ func (s *Store) ReleaseHighlightEnrichClaim(ctx context.Context, id uuid.UUID) e
 		return fmt.Errorf("storage: release highlight enrich claim %s: %w", id, err)
 	}
 	return nil
+}
+
+// ResetHighlightImageEnrichmentForRetry is the GM's manual image retry (#694):
+// ONE conditional UPDATE flips a settled imageless Highlight back to 'pending'
+// and clears both image_enriched_at and any stale enrichment claim, returning
+// the updated row.
+//
+// The WHERE clause is the whole safety argument. It only matches a PROMOTED
+// row in the tenant that still has no image AND whose enrichment has settled
+// ('failed' or 'skipped'). A row that is still 'pending' — the post-promotion
+// job may be running and holding image_enrich_claimed_at — never matches, so a
+// retry can never wipe a live worker's claim and start a second concurrent paid
+// generation (#406's single-generation invariant). Because the check and the
+// write are one statement, two concurrent retries (a double-click, two tabs)
+// race on the row lock and exactly one wins; the loser matches nothing.
+//
+// Zero matching rows is ErrNotFound: the caller distinguishes "not yours /
+// gone" from "not retryable right now" by its own prior read.
+func (s *Store) ResetHighlightImageEnrichmentForRetry(ctx context.Context, tenantID, id uuid.UUID) (Highlight, error) {
+	row := s.db.QueryRow(ctx,
+		`UPDATE highlight
+		    SET image_enrichment_status = 'pending',
+		        image_enriched_at = NULL,
+		        image_enrich_claimed_at = NULL
+		  WHERE id = $1
+		    AND tenant_id = $2
+		    AND status = 'promoted'
+		    AND image_key = ''
+		    AND image_enrichment_status IN ('failed', 'skipped')
+		 RETURNING `+highlightColumns, id, tenantID)
+	h, err := scanHighlight(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Highlight{}, ErrNotFound
+	}
+	if err != nil {
+		return Highlight{}, fmt.Errorf("storage: reset highlight image enrichment for retry %s: %w", id, err)
+	}
+	return h, nil
 }
 
 // SetHighlightSoundKind records the GM's "Add sound" choice on a PROMOTED

@@ -97,6 +97,7 @@ const WHAT: Record<ActionId, MessageKey> = {
   direct: "actions.whatDirect",
   where: "actions.whatWhere",
   scene: "actions.whatScene",
+  clip: "actions.whatClip",
   standin: "actions.whatStandin",
   use: "actions.whatUse",
   start: "actions.whatStart",
@@ -117,6 +118,8 @@ const REASONS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   ["not_guild_member", "actions.errNotGuildMember"],
   ["discord_post_failed", "actions.errPostFailed"],
   ["discord_post_partial", "actions.errPostPartial"],
+  ["tape_disabled", "actions.errTapeDisabled"],
+  ["no_consented_audio", "actions.errNoConsentedAudio"],
 ]);
 
 /** The actions whose call names one NPC or Character that may be gone by now. */

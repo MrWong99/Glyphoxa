@@ -6,6 +6,7 @@ import {
   MapPin,
   MessageSquareQuote,
   Play,
+  Scissors,
   ScrollText,
   Search,
   Square,
@@ -28,6 +29,10 @@ import type { ActionDef, ActionId } from "./types";
 export const TEXT_MAX = 1000;
 /** A GM Directive lasts at most this many replies; 0 = until cleared. */
 export const TURNS_MAX = 25;
+/** Manual Highlight clip duration bounds in seconds (#694). */
+export const CLIP_MIN_SECONDS = 15;
+export const CLIP_MAX_SECONDS = 120;
+export const CLIP_DEFAULT_SECONDS = 45;
 /** The Dice Tool's bounds (ADR-0028). */
 export const DICE_MAX_COUNT = 100;
 export const DICE_MIN_SIDES = 2;
@@ -110,6 +115,17 @@ export const ACTIONS: readonly ActionDef[] = [
     description: "actions.sceneDesc",
     usage: "actions.sceneUsage",
     args: [{ name: "scene", kind: "scene", required: true, positional: true, keywords: ["none"] }],
+    needs: "live",
+    capability: "manage",
+  },
+  {
+    id: "clip",
+    names: ["clip"],
+    icon: Scissors,
+    title: "actions.clipTitle",
+    description: "actions.clipDesc",
+    usage: "actions.clipUsage",
+    args: [{ name: "seconds", kind: "clipSeconds", required: false, positional: true }],
     needs: "live",
     capability: "manage",
   },

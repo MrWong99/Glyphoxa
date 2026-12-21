@@ -16,6 +16,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/imagegen"
+	"github.com/MrWong99/Glyphoxa/internal/jobs"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -169,7 +170,24 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 				"highlight", p.HighlightID, "tenant", p.TenantID)
 			return nil
 		}
+		// markFailedIfFinal records EnrichmentFailed when this attempt is the job's
+		// final retry (#694): attempts 1..MaxAttempts-1 leave status 'pending' so
+		// automatic retries can re-claim and succeed, while a dead-lettering final
+		// attempt settles durably to 'failed' so the UI stops polling and surfaces
+		// the GM's manual Retry button.
+		markFailedIfFinal := func() {
+			if !jobs.IsFinalAttempt(ctx) {
+				return
+			}
+			mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if merr := store.MarkHighlightImageEnrichment(mctx, p.HighlightID, storage.EnrichmentFailed); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
+				log.Error("highlight enrich: mark failed on final attempt", "err", merr, "highlight", p.HighlightID)
+			}
+		}
+
 		if err != nil {
+			markFailedIfFinal()
 			return fmt.Errorf("highlight enrich: open metered call: %w", err)
 		}
 		// Closed on every exit (#685), the clean no-ops included: an open call
@@ -236,6 +254,7 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 			return nil
 		}
 		if err != nil {
+			markFailedIfFinal()
 			release()
 			return fmt.Errorf("highlight enrich: build generator: %w", err)
 		}
@@ -284,6 +303,7 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 			// "HTTP 429" buried in a dead-letter payload look alike and share nothing:
 			// one needs a new key from a human, the other needs a bill paid — or just
 			// the next attempt.
+			markFailedIfFinal()
 			release()
 			switch {
 			case imagegen.IsAuthFailure(err):
@@ -317,6 +337,7 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 
 		key, err := blob.Key(p.TenantID, highlightOwnerKind, p.HighlightID, imageBlobName)
 		if err != nil {
+			markFailedIfFinal()
 			release()
 			return fmt.Errorf("highlight enrich: build image key: %w", err)
 		}
@@ -339,6 +360,7 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 					"err", err, "highlight", p.HighlightID, "tenant", p.TenantID)
 				return nil
 			}
+			markFailedIfFinal()
 			release()
 			return fmt.Errorf("highlight enrich: store image: %w", err)
 		}
@@ -352,6 +374,7 @@ func EnrichImageHandler(store EnrichStore, blobs blob.Store, factory GeneratorFa
 				}
 				return nil
 			}
+			markFailedIfFinal()
 			release()
 			return fmt.Errorf("highlight enrich: record image on highlight: %w", err)
 		}

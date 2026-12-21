@@ -679,6 +679,9 @@ type engineConfig struct {
 	// replyMark is [WithReplyCompleteMark]: the Engine's loops declare and
 	// honor the reply_complete mark (#687). Off by default.
 	replyMark bool
+	// onToolExecuted, when non-nil, is invoked after a Tool succeeds (#694)
+	// with the tool name and result content.
+	onToolExecuted func(name, content string)
 }
 
 // WithMetrics injects the A3 per-round instrumentation: rec receives one
@@ -725,6 +728,14 @@ func WithLanguage(lang string) EngineOption {
 // it. Ignored by [NewToolProvider], which builds no Loop.
 func WithReplyCompleteMark() EngineOption {
 	return func(c *engineConfig) { c.replyMark = true }
+}
+
+// WithOnToolExecuted registers a non-blocking callback invoked whenever a
+// granted Tool succeeds inside the Engine's tool loop (#694). Used by wirenpc
+// to publish notable tool results (such as dice rolls) onto the session event
+// bus for Session Highlights context.
+func WithOnToolExecuted(fn func(name, content string)) EngineOption {
+	return func(c *engineConfig) { c.onToolExecuted = fn }
 }
 
 // NewToolProvider exposes the battle-tested [llm.Provider] → [tool.Provider]
@@ -804,6 +815,9 @@ func NewEngine(provider llm.Provider, grants *tool.GrantSet, agentID, model stri
 		l.OnToolResult = func(ctx context.Context, name, content string, isErr bool) {
 			if !isErr {
 				markToolResult(ctx, name, content)
+				if cfg.onToolExecuted != nil {
+					cfg.onToolExecuted(name, content)
+				}
 			}
 		}
 		return l

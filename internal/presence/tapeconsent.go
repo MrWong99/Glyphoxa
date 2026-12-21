@@ -17,30 +17,36 @@ import (
 // presence) answers the same buttons identically.
 type ConsentButtons struct {
 	store wirenpc.TapeConsentStore
+	blobs wirenpc.BlobDeleter
 	pub   wirenpc.TapeConsentPublisher
 	log   *slog.Logger
 }
 
-// NewConsentButtons builds the handler over the consent store and the
-// session-routing publisher (#487): pub is the *session.Registry, which routes the
-// consent event onto the bus of whichever live session runs the button's Campaign
-// (and, via Forward, onto the process bus stamped). A nil logger discards logs.
-func NewConsentButtons(store wirenpc.TapeConsentStore, pub wirenpc.TapeConsentPublisher, log *slog.Logger) *ConsentButtons {
+// NewConsentButtons builds the handler over the consent store, optional blob
+// deleter (for removing unpromoted Highlight Candidate blobs on revoke, #694),
+// and the session-routing publisher (#487): pub is the *session.Registry, which
+// routes the consent event onto the bus of whichever live session runs the
+// button's Campaign (and, via Forward, onto the process bus stamped). A nil
+// logger discards logs.
+func NewConsentButtons(store wirenpc.TapeConsentStore, blobs wirenpc.BlobDeleter, pub wirenpc.TapeConsentPublisher, log *slog.Logger) *ConsentButtons {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &ConsentButtons{store: store, pub: pub, log: log}
+	return &ConsentButtons{store: store, blobs: blobs, pub: pub, log: log}
 }
 
 // HandleComponent is the disgo component-interaction listener. It applies the
 // consent change and, for a tape-consent button, replies ephemerally. A non-tape
 // button is ignored (another component handler owns it), never answered here.
 func (c *ConsentButtons) HandleComponent(e *events.ComponentInteractionCreate) {
-	reply, ok := wirenpc.ApplyTapeConsentPress(c.store, c.pub, c.log, e.Data.CustomID(), e.User().ID.String())
+	reply, cleanup, ok := wirenpc.ApplyTapeConsentPressWithCleanup(c.store, c.blobs, c.pub, c.log, e.Data.CustomID(), e.User().ID.String())
 	if !ok {
 		return // not a tape-consent button — leave it for whoever owns it
 	}
 	if err := e.CreateMessage(ephemeralMessage(reply, true)); err != nil {
 		c.log.Warn("presence: reply to tape consent button", "err", err)
+	}
+	if cleanup != nil {
+		cleanup()
 	}
 }

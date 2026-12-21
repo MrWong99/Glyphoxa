@@ -145,3 +145,92 @@ func TestApplyTapeConsentPress_BoundsTheWrite(t *testing.T) {
 		t.Errorf("deadline %s away (timeout %s), want under Discord's 3s interaction window", left, TapeConsentTimeout)
 	}
 }
+
+type revokingConsentStore struct {
+	*fakeConsentStore
+	revokedCampaign uuid.UUID
+	revokedSpeaker  string
+	keysToReturn    []string
+	deletedCount    int
+	revokeErr       error
+}
+
+func (r *revokingConsentStore) TakeSpeakerCandidates(_ context.Context, campaignID uuid.UUID, speakerID string) ([]string, int, error) {
+	r.revokedCampaign = campaignID
+	r.revokedSpeaker = speakerID
+	if r.revokeErr != nil {
+		return nil, 0, r.revokeErr
+	}
+	return r.keysToReturn, r.deletedCount, nil
+}
+
+type recordingBlobDeleter struct {
+	deleted []string
+	failKey string
+}
+
+func (d *recordingBlobDeleter) Delete(_ context.Context, key string) error {
+	if key == d.failKey {
+		return errors.New("s3 transient error")
+	}
+	d.deleted = append(d.deleted, key)
+	return nil
+}
+
+// TestApplyTapeConsentWithBlobs_RevokeDeletesCandidatesAndBlobs (#694, ADR-0051
+// amendment): revoking consent removes unpromoted candidates containing that
+// speaker and drops their blobs, while keeping the revocation reply successful
+// even if one blob drop fails (boot orphan sweep reclaims stragglers).
+func TestApplyTapeConsentWithBlobs_RevokeDeletesCandidatesAndBlobs(t *testing.T) {
+	cid := uuid.New()
+	base := newFakeConsentStore()
+	base.set(cid, "player-7")
+	store := &revokingConsentStore{
+		fakeConsentStore: base,
+		keysToReturn:     []string{"clip/a.wav", "img/a.png", "clip/b.wav"},
+		deletedCount:     2,
+	}
+	blobs := &recordingBlobDeleter{failKey: "img/a.png"}
+	bus := voiceevent.NewBus()
+	events := captureConsent(bus)
+
+	var logbuf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logbuf, &slog.HandlerOptions{Level: slog.LevelError}))
+
+	reply, ok := ApplyTapeConsentWithBlobs(context.Background(), store, blobs, BusPublisher{Bus: bus}, time.Now, log, tapeRevokeCustomID(cid), "player-7")
+	if !ok || reply != tapeConsentRevokedReply {
+		t.Fatalf("apply = (%q, %v), want revoked reply and ok", reply, ok)
+	}
+	if store.revokedCampaign != cid || store.revokedSpeaker != "player-7" {
+		t.Fatalf("TakeSpeakerCandidates called with (%s, %q), want (%s, player-7)", store.revokedCampaign, store.revokedSpeaker, cid)
+	}
+	if len(blobs.deleted) != 2 || blobs.deleted[0] != "clip/a.wav" || blobs.deleted[1] != "clip/b.wav" {
+		t.Fatalf("deleted blobs = %v, want [clip/a.wav clip/b.wav]", blobs.deleted)
+	}
+	if len(*events) != 1 || (*events)[0].Granted {
+		t.Fatalf("events = %+v, want one revoke event", *events)
+	}
+	if !strings.Contains(logbuf.String(), "orphan sweep") {
+		t.Fatalf("expected failed blob drop to be logged for orphan sweep, got %q", logbuf.String())
+	}
+}
+
+// TestApplyTapeConsentWithBlobs_GrantDoesNotRevokeCandidates pins that granting
+// consent never invokes candidate deletion.
+func TestApplyTapeConsentWithBlobs_GrantDoesNotRevokeCandidates(t *testing.T) {
+	cid := uuid.New()
+	store := &revokingConsentStore{
+		fakeConsentStore: newFakeConsentStore(),
+		keysToReturn:     []string{"clip/a.wav"},
+		deletedCount:     1,
+	}
+	blobs := &recordingBlobDeleter{}
+
+	reply, ok := ApplyTapeConsentWithBlobs(context.Background(), store, blobs, nil, time.Now, discardLog(), tapeGrantCustomID(cid), "player-7")
+	if !ok || reply != tapeConsentGrantedReply {
+		t.Fatalf("apply = (%q, %v), want granted reply and ok", reply, ok)
+	}
+	if store.revokedSpeaker != "" || len(blobs.deleted) != 0 {
+		t.Fatalf("grant unexpectedly revoked candidates or deleted blobs: speaker=%q deleted=%v", store.revokedSpeaker, blobs.deleted)
+	}
+}

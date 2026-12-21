@@ -3552,6 +3552,20 @@ service SessionService {
   // re-encode). A missing/foreign/cross-campaign id is CodeNotFound. State-changing:
   // CSRF + auth guard it.
   rpc ShareHighlight(ShareHighlightRequest) returns (ShareHighlightResponse);
+  // ClipHighlight cuts the last 15-120 seconds (default 45s) of consented audio
+  // from the live Rollover Tape as a Highlight Candidate (#694): the web form of
+  // `/clip [seconds]`. No live session is CodeFailedPrecondition
+  // (no_active_session); an unarmed Rollover Tape is CodeFailedPrecondition
+  // (tape_disabled); no consented audio in the window is CodeFailedPrecondition
+  // (no_consented_audio); an unconfirmed split-mode relay is CodeUnavailable
+  // (control_pending). State-changing: CSRF + auth + GM-only guard it.
+  rpc ClipHighlight(ClipHighlightRequest) returns (ClipHighlightResponse);
+  // RetryHighlightImage resets image_enrichment_status to "pending" and
+  // re-enqueues AI scene image enrichment for a promoted imageless Highlight
+  // (#694, #683). Prechecks provider configuration and plan allowance up front
+  // (mirroring SetHighlightSound). State-changing (spends provider money):
+  // CSRF + auth + GM-only guard it.
+  rpc RetryHighlightImage(RetryHighlightImageRequest) returns (RetryHighlightImageResponse);
 }
 
 // Highlight is the wire view of a Session Highlight row (#308, Epic 8): a
@@ -3611,6 +3625,12 @@ message Highlight {
   // when sound_kind is "". The web tier bounds its await-media polling on it
   // (the promoted_at/image pattern).
   google.protobuf.Timestamp sound_requested_at = 20;
+  // image_enrichment_status tracks the durable lifecycle of AI scene image
+  // enrichment (#827, #694): "pending" (initial / retry queued), "done"
+  // (image landed), "failed" (exhausted retries — eligible for manual retry),
+  // or "skipped" (unconfigured provider, exhausted allowance, safety refusal,
+  // or blob cap — eligible for manual retry once resolved).
+  string image_enrichment_status = 21;
 }
 
 // ListHighlightsRequest names the Voice Session whose Highlights to list.
@@ -3687,6 +3707,38 @@ message SetHighlightSoundRequest {
 // with the sound triad cleared (the generation lands asynchronously; poll
 // ListHighlights for sound_content_type to fill).
 message SetHighlightSoundResponse {
+  // highlight is the updated row.
+  Highlight highlight = 1;
+}
+
+// ClipHighlightRequest asks the live Voice Session to cut a manual Highlight
+// Candidate from the Rollover Tape (#694).
+message ClipHighlightRequest {
+  // seconds of recent audio to clip (clamped to 15-120; <=0 defaults to 45).
+  int32 seconds = 1;
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// ClipHighlightResponse reports the clamped duration captured from the tape.
+message ClipHighlightResponse {
+  // seconds is the clamped duration (15-120) that was clipped.
+  int32 seconds = 1;
+}
+
+// RetryHighlightImageRequest names the promoted imageless Highlight to re-enrich (#694).
+message RetryHighlightImageRequest {
+  // id is the promoted imageless Highlight to retry image enrichment on.
+  string id = 1 [(limit) = {max_len: 64}];
+
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// RetryHighlightImageResponse carries the Highlight with image_enrichment_status
+// reset to "pending" while the enrichment job runs asynchronously.
+message RetryHighlightImageResponse {
   // highlight is the updated row.
   Highlight highlight = 1;
 }

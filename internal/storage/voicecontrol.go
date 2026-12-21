@@ -61,6 +61,11 @@ const (
 	// ResultIDs the resulting off-scene Agent ids. The hosting worker loads the
 	// Scene itself. The kind column is free text, so no migration.
 	VoiceControlScene VoiceSessionControlKind = "scene"
+	// VoiceControlClip cuts the last N seconds from the live session's Rollover
+	// Tape into a Highlight Candidate (Manager.ClipHighlight, #694): DirectTurns
+	// carries the requested duration in seconds (0 = default 45s, clamped
+	// 15..120), and ResultIDs returns [clampedSeconds]. Free-text kind, no migration.
+	VoiceControlClip VoiceSessionControlKind = "clip"
 )
 
 // VoiceSessionControlStatus is a control row's lifecycle state.

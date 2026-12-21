@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createClient } from "@connectrpc/connect";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Copy, Download, Mic, Play, ScrollText, Square, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Copy, Download, Mic, Play, Scissors, ScrollText, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { SessionService, CampaignService, ProviderService } from "@gen/glyphoxa/management/v1/management_pb";
@@ -27,7 +27,7 @@ import { actionById } from "@/actions/registry";
 import { toastReporter } from "@/actions/reporters";
 import type { Invocation } from "@/actions/types";
 import { useScreenNav, type ScreenSearch } from "@/app/screenNav";
-import { errorMessage, isNotFound } from "@/lib/connectError";
+import { errorMessage, errorReason, isNotFound } from "@/lib/connectError";
 import { downloadBlob } from "@/lib/download";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { dedupeById, useMorePages } from "@/lib/useMorePages";
@@ -323,6 +323,25 @@ export function Session() {
   // A stale highlight must not carry across a session switch — the same id in
   // the newly-viewed session is a different line.
   useEffect(() => setHighlightedLineId(null), [renderedSessionId]);
+
+  // Manual GM highlight clip (#694): cuts the last 45s of consented Rollover
+  // Tape audio as a Highlight Candidate and refreshes the Highlights strip.
+  const clipHighlight = useMutation(SessionService.method.clipHighlight, {
+    onSuccess: (res) => {
+      toast.success(t("session.clippedToast", { seconds: res.seconds }));
+      void invalidateMethodQueries(queryClient, SessionService.method.listHighlights);
+    },
+    onError: (err: Error) => {
+      const reason = errorReason(err);
+      if (reason === "tape_disabled") {
+        toast.error(t("actions.errTapeDisabled"));
+      } else if (reason === "no_consented_audio") {
+        toast.error(t("actions.errNoConsentedAudio"));
+      } else {
+        toast.error(t("session.couldntClip", { message: errorMessage(err) }));
+      }
+    },
+  });
 
   // A jump to a line of a session that is not on screen yet waits here until
   // that session's snapshot has loaded (#270 AC4).
@@ -767,15 +786,26 @@ export function Session() {
 
             <div className="gx-session__actions">
               {active ? (
-                <Button
-                  ref={primaryRef}
-                  variant="danger"
-                  iconStart={<Square size={15} />}
-                  onClick={requestStop}
-                  loading={stop.isPending}
-                >
-                  {stop.isPending ? t("session.stopping") : t("session.stopSession")}
-                </Button>
+                <>
+                  <Button
+                    variant="secondary"
+                    iconStart={<Scissors size={15} />}
+                    onClick={() => clipHighlight.mutate({ seconds: 45 })}
+                    loading={clipHighlight.isPending}
+                    data-testid="clip-highlight-button"
+                  >
+                    {t("session.clipButton")}
+                  </Button>
+                  <Button
+                    ref={primaryRef}
+                    variant="danger"
+                    iconStart={<Square size={15} />}
+                    onClick={requestStop}
+                    loading={stop.isPending}
+                  >
+                    {stop.isPending ? t("session.stopping") : t("session.stopSession")}
+                  </Button>
+                </>
               ) : (
                 <>
                   {channels.length > 0 && (

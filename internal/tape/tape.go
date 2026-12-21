@@ -83,6 +83,31 @@ type Snapshot struct {
 	Lanes    []LaneSnapshot
 }
 
+// HasAudio reports whether the snapshot contains at least one Opus frame in any
+// lane (consented Speaker or agent).
+func (s Snapshot) HasAudio() bool {
+	for _, l := range s.Lanes {
+		if len(l.Frames) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// SpeakerIDs returns the sorted Discord snowflake IDs of all non-agent lanes
+// that contributed at least one frame to the snapshot.
+func (s Snapshot) SpeakerIDs() []string {
+	var ids []string
+	for _, l := range s.Lanes {
+		if l.LaneID == AgentLaneID || len(l.Frames) == 0 {
+			continue
+		}
+		ids = append(ids, l.LaneID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // Tape is the running rollover tape. Construct it with [New]; feed it with
 // [Tape.AppendInbound]/[Tape.AppendAgent]; cut clips with [Tape.Snapshot]; and
 // discard it with [Tape.Close] at session end.

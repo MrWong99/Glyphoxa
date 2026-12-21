@@ -547,7 +547,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	slashLimiter, slashLimits := newRateLimiter(ctx, log, metrics)
 	reg.SetLimiter(slashLimiter, slashLimits.Slash)
 	reg.Register(presence.RollCommand(tool.NewDice()))
-	reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
+	reg.RegisterComponentHandler(presence.NewConsentButtons(store, blobStore, sessions, log).HandleComponent)
 	clients := presence.NewClients(store, cipher, reg, cfg.Token, log)
 	clients.SetGatewayBudget(cfg.GatewayBudget)
 	clients.SetVoiceMetrics(cfg.Metrics) // #633: keepalive counters on the standing clients
@@ -1301,7 +1301,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		// session Registry (#487): NewConsentButtons' publisher is the Registry, so a
 		// press reaches the session running the button's Campaign (and, via Forward,
 		// the process bus stamped) rather than broadcasting on the process bus.
-		reg.RegisterComponentHandler(presence.NewConsentButtons(store, sessions, log).HandleComponent)
+		reg.RegisterComponentHandler(presence.NewConsentButtons(store, blobStore, sessions, log).HandleComponent)
 		clients = presence.NewClients(store, cipher, reg, cfg.Token, log)
 		// Instrument EVERY standing client the registry builds — one per distinct Bot
 		// token, plus any rebuild — for the IDENTIFY-budget metrics (#486). Set before
@@ -1664,6 +1664,7 @@ func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentContr
 		presence.WhereCommand(mgr, store),
 		presence.StandInCommand(mgr, store, intentControl),
 		presence.SceneCommand(mgr, store, intentControl),
+		presence.ClipCommand(mgr, intentControl),
 	}
 }
 
@@ -1717,6 +1718,7 @@ func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *re
 		// "none". GM-only and ephemeral, like /where. The nil pool: this process
 		// hosts every session.
 		presence.SceneCommand(mgr, store, nil),
+		presence.ClipCommand(mgr, nil),
 	}
 }
 
@@ -2007,6 +2009,8 @@ type sessionControl interface {
 	// switch and the scene layer GetSession reports.
 	SetScene(ctx context.Context, tenantID uuid.UUID, sceneID string) (session.SceneState, error)
 	Scene(tenantID uuid.UUID) (session.SceneState, bool)
+	// ClipHighlight is rpc.ClipControl (#694): manual GM `/clip [seconds]`.
+	ClipHighlight(ctx context.Context, tenantID uuid.UUID, seconds int) (session.ClipResult, error)
 	// ActiveVoiceChannelID reports the channel the Tenant's LIVE session joined
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.
@@ -2286,6 +2290,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// Sound enrichment RPC seam (#312): SetHighlightSound prechecks the factory
 	// so an unconfigured tenant gets an actionable error at click time.
 	sessionSrv.SetSoundEnrichment(newSoundFactory(store, cipher, keyEnt))
+	// Image enrichment retry RPC seam (#694): RetryHighlightImage prechecks the
+	// Gemini factory before re-enqueuing image generation.
+	sessionSrv.SetImageEnrichment(newImageFactory(store, cipher, keyEnt))
 	// SetHighlightSound refuses up front what the sound job would only skip
 	// (an exhausted plan allowance, #658).
 	sessionSrv.SetOffSessionMetering(offSession)

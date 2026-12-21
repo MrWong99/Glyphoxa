@@ -43,6 +43,7 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.VoiceServicePreviewVoiceProcedure:            {Class: limits.ClassPaid},
 	managementv1connect.SessionServiceGenerateRecapProcedure:         {Class: limits.ClassPaid},
 	managementv1connect.SessionServiceSetHighlightSoundProcedure:     {Class: limits.ClassPaid},
+	managementv1connect.SessionServiceRetryHighlightImageProcedure:   {Class: limits.ClassPaid},
 	managementv1connect.SessionServicePromoteHighlightProcedure:      {Class: limits.ClassPaid},
 	managementv1connect.ChatServicePlanningExchangeProcedure:         {Class: limits.ClassPaid, Quota: []limits.Resource{limits.MaxTextBytes}},
 	// A Planning Call (ADR-0074) spends from the moment it starts, and every
@@ -154,6 +155,7 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.SessionServiceDirectProcedure:                       {Class: limits.ClassWrite},
 	managementv1connect.SessionServiceSetPartyMarkerProcedure:               {Class: limits.ClassWrite},
 	managementv1connect.SessionServiceSetSceneProcedure:                     {Class: limits.ClassWrite},
+	managementv1connect.SessionServiceClipHighlightProcedure:                {Class: limits.ClassWrite},
 	managementv1connect.SessionServiceDeleteHighlightProcedure:              {Class: limits.ClassWrite},
 	managementv1connect.ChatServiceCreatePlanningThreadProcedure:            {Class: limits.ClassWrite, Quota: []limits.Resource{limits.MaxPlanningThreads}},
 	managementv1connect.ChatServiceRenamePlanningThreadProcedure:            {Class: limits.ClassWrite},

@@ -144,6 +144,10 @@ type SessionServer struct {
 	// wired via SetSoundEnrichment. Nil (unwired) makes SetHighlightSound
 	// report CodeUnimplemented rather than enqueue jobs that can never run.
 	soundFactory highlight.SoundGeneratorFactory
+	// imageFactory backs RetryHighlightImage's is-it-configured precheck (#694);
+	// wired via SetImageEnrichment. Nil (unwired) makes RetryHighlightImage
+	// report CodeUnimplemented rather than enqueue jobs that can never run.
+	imageFactory highlight.GeneratorFactory
 	// metering backs SetHighlightSound's plan-allowance precheck (#658); wired
 	// via SetOffSessionMetering. Nil skips the precheck (the job gates itself).
 	metering *billing.OffSession
@@ -173,6 +177,7 @@ type SessionServer struct {
 	dice         *tool.Dice       // RollDice (SetDice)
 	puppets      PuppetControl    // Say, Direct, SpeakRecap (SetPuppetry)
 	scenes       SceneControl     // SetScene and GetSession's scene layer (SetScenes, ADR-0072)
+	clips        ClipControl      // ClipHighlight (SetClips, #694)
 	puppetRoster PuppetRoster     // Say's target check (SetPuppetry)
 	partyMarkers PartyMarkerStore // SetPartyMarker, GetSession (SetPartyMarkers)
 	recapPoster  RecapPoster      // PostRecap (SetRecapPoster)

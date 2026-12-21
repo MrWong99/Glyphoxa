@@ -23,6 +23,20 @@ type TapeConsentStore interface {
 	DeleteTapeConsent(ctx context.Context, campaignID uuid.UUID, discordUserID string) error
 }
 
+// CandidateRevoker is an optional extension of [TapeConsentStore] (#694,
+// ADR-0051 amendment): when a Speaker revokes Rollover Tape consent, still-
+// unpromoted Highlight Candidates containing that Speaker's audio are removed
+// immediately. Promoted Highlights are untouched. *storage.Store satisfies it.
+type CandidateRevoker interface {
+	TakeSpeakerCandidates(ctx context.Context, campaignID uuid.UUID, speakerID string) (keys []string, deleted int, err error)
+}
+
+// BlobDeleter deletes blob objects for revoked Highlight Candidates (#694).
+// blob.Store satisfies it.
+type BlobDeleter interface {
+	Delete(ctx context.Context, key string) error
+}
+
 // Tape consent button custom-id scheme (#306, ADR-0051). The disclosure message
 // wirenpc posts carries a Consent and a Revoke button; each button's custom id
 // encodes the action and the Campaign it applies to, so the presence layer's
@@ -89,7 +103,7 @@ const tapeDisclosureContent = "**Session Highlights are enabled.** With your con
 // handler and the voice-mode listener reply identically.
 const (
 	tapeConsentGrantedReply = "You're now included in Session Highlights for this campaign. You can press **Revoke** any time to opt out."
-	tapeConsentRevokedReply = "You've opted out of Session Highlights. Your audio won't be recorded, and anything already buffered is discarded."
+	tapeConsentRevokedReply = "You've opted out of Session Highlights. Your audio won't be recorded, anything already buffered is discarded, and any unpromoted clips including your voice have been removed."
 	tapeConsentFailedReply  = "Sorry — could not update your choice. Please try again."
 )
 
@@ -126,6 +140,10 @@ func (b BusPublisher) PublishToCampaign(_ uuid.UUID, e voiceevent.Event) bool {
 	return true
 }
 
+// revokedCandidateBlobDropTimeout bounds blob drops that follow deleting
+// unpromoted Highlight Candidates on consent revocation (#694).
+const revokedCandidateBlobDropTimeout = 10 * time.Second
+
 // ApplyTapeConsent is the transport-agnostic core behind a consent button press
 // (#306, ADR-0051), shared by the all-mode presence handler and the voice-mode
 // client listener so both topologies behave identically. It parses the custom id,
@@ -136,15 +154,36 @@ func (b BusPublisher) PublishToCampaign(_ uuid.UUID, e voiceevent.Event) bool {
 // the event to the session running the button's Campaign (#487); a nil pub, or no
 // live session for the campaign, publishes nothing (the durable row still changed).
 //
+// On revocation, if store also implements [CandidateRevoker], still-unpromoted
+// Highlight Candidates containing userID are deleted immediately (ADR-0051
+// amendment, #694). Use [ApplyTapeConsentWithBlobs] (or [ApplyTapeConsentPress]
+// + [DropRevokedCandidateBlobs]) when a [BlobDeleter] is wired so their backing
+// blobs are removed promptly rather than waiting for the boot orphan sweep.
+//
 // ok is false for a custom id that is not a tape-consent button (the caller ignores
 // it). A storage failure returns ok=true (the button WAS ours) with an apologetic
 // reply and publishes nothing — the durable state did not change, so neither must
 // the live tape — and is LOGGED here (the presser only sees "try again"; the
 // operator needs the cause). A nil logger discards.
 func ApplyTapeConsent(ctx context.Context, store TapeConsentStore, pub TapeConsentPublisher, now func() time.Time, log *slog.Logger, customID, userID string) (reply string, ok bool) {
+	reply, _, _, ok = applyTapeConsent(ctx, store, pub, now, log, customID, userID)
+	return reply, ok
+}
+
+// ApplyTapeConsentWithBlobs runs [ApplyTapeConsent] and, on revocation, drops
+// the backing blobs of any deleted unpromoted Highlight Candidates (#694).
+func ApplyTapeConsentWithBlobs(ctx context.Context, store TapeConsentStore, blobs BlobDeleter, pub TapeConsentPublisher, now func() time.Time, log *slog.Logger, customID, userID string) (reply string, ok bool) {
+	reply, keys, campaignID, ok := applyTapeConsent(ctx, store, pub, now, log, customID, userID)
+	if ok && len(keys) > 0 {
+		DropRevokedCandidateBlobs(ctx, blobs, keys, campaignID, userID, log)
+	}
+	return reply, ok
+}
+
+func applyTapeConsent(ctx context.Context, store TapeConsentStore, pub TapeConsentPublisher, now func() time.Time, log *slog.Logger, customID, userID string) (reply string, blobKeys []string, campaignID uuid.UUID, ok bool) {
 	campaignID, granted, ok := ParseTapeConsentCustomID(customID)
 	if !ok {
-		return "", false
+		return "", nil, uuid.Nil, false
 	}
 	if now == nil {
 		now = time.Now
@@ -156,12 +195,12 @@ func ApplyTapeConsent(ctx context.Context, store TapeConsentStore, pub TapeConse
 	if granted {
 		if err := store.UpsertTapeConsent(ctx, campaignID, userID); err != nil {
 			log.Error("tape: upsert consent", "campaign", campaignID, "speaker", userID, "err", err)
-			return tapeConsentFailedReply, true
+			return tapeConsentFailedReply, nil, campaignID, true
 		}
 	} else {
 		if err := store.DeleteTapeConsent(ctx, campaignID, userID); err != nil {
 			log.Error("tape: delete consent", "campaign", campaignID, "speaker", userID, "err", err)
-			return tapeConsentFailedReply, true
+			return tapeConsentFailedReply, nil, campaignID, true
 		}
 	}
 
@@ -174,9 +213,48 @@ func ApplyTapeConsent(ctx context.Context, store TapeConsentStore, pub TapeConse
 		})
 	}
 	if granted {
-		return tapeConsentGrantedReply, true
+		return tapeConsentGrantedReply, nil, campaignID, true
 	}
-	return tapeConsentRevokedReply, true
+
+	// ADR-0051 amendment (#694): remove still-unpromoted Highlight Candidates
+	// containing the revoking Speaker immediately. Promoted Highlights remain
+	// untouched. Failure here is logged but does not undo the revocation: live
+	// tape capture is already stopped and cleared.
+	if revoker, hasRevoker := store.(CandidateRevoker); hasRevoker {
+		keys, n, err := revoker.TakeSpeakerCandidates(ctx, campaignID, userID)
+		if err != nil {
+			log.Error("tape: revoke speaker highlight candidates", "campaign", campaignID, "speaker", userID, "err", err)
+		} else if n > 0 {
+			log.Info("tape: deleted unpromoted highlight candidates on consent revoke",
+				"campaign", campaignID, "speaker", userID, "count", n)
+			blobKeys = keys
+		}
+	}
+	return tapeConsentRevokedReply, blobKeys, campaignID, true
+}
+
+// DropRevokedCandidateBlobs removes blob keys returned when revoking a
+// Speaker's unpromoted Highlight Candidates (#694). Runs under a cancel-immune
+// bounded timeout so a shutdown or interaction deadline does not strand blobs;
+// any failed delete is logged and reclaimed by the boot orphan sweep.
+func DropRevokedCandidateBlobs(ctx context.Context, blobs BlobDeleter, keys []string, campaignID uuid.UUID, userID string, log *slog.Logger) {
+	if blobs == nil || len(keys) == 0 {
+		return
+	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokedCandidateBlobDropTimeout)
+	defer cancel()
+	for _, k := range keys {
+		if err := blobs.Delete(dropCtx, k); err != nil {
+			log.Error("tape: delete revoked candidate blob failed; row is gone, boot orphan sweep will reclaim it",
+				"campaign", campaignID, "speaker", userID, "key", k, "err", err)
+		}
+	}
 }
 
 // ApplyTapeConsentPress is [ApplyTapeConsent] for a live button press: the
@@ -190,25 +268,45 @@ func ApplyTapeConsentPress(store TapeConsentStore, pub TapeConsentPublisher, log
 	return ApplyTapeConsent(ctx, store, pub, time.Now, log, customID, userID)
 }
 
+// ApplyTapeConsentPressWithCleanup runs the live consent button write under
+// [TapeConsentTimeout] and returns a post-reply cleanup callback that deletes
+// any revoked candidate blobs AFTER the caller replies to Discord — keeping
+// blob storage latency off Discord's 3-second interaction deadline (#694).
+func ApplyTapeConsentPressWithCleanup(store TapeConsentStore, blobs BlobDeleter, pub TapeConsentPublisher, log *slog.Logger, customID, userID string) (reply string, cleanup func(), ok bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), TapeConsentTimeout)
+	defer cancel()
+	reply, keys, campaignID, ok := applyTapeConsent(ctx, store, pub, time.Now, log, customID, userID)
+	if !ok {
+		return "", nil, false
+	}
+	cleanup = func() {
+		DropRevokedCandidateBlobs(context.Background(), blobs, keys, campaignID, userID, log)
+	}
+	return reply, cleanup, true
+}
+
 // tapeConsentListener builds the component-interaction listener the STANDALONE
 // voice-mode client carries (#306, finding 5): with no boot-owned presence in that
 // topology, the per-cycle client itself must answer the disclosure's buttons, or
 // every press fails "interaction failed". It applies the consent change (write +
 // publish on the same per-cycle bus the tape subscribes to) and replies ephemerally.
 // A non-tape component is ignored. A nil store disables it (returns nil).
-func tapeConsentListener(store TapeConsentStore, bus *voiceevent.Bus, log *slog.Logger) func(*events.ComponentInteractionCreate) {
+func tapeConsentListener(store TapeConsentStore, blobs BlobDeleter, bus *voiceevent.Bus, log *slog.Logger) func(*events.ComponentInteractionCreate) {
 	if store == nil {
 		return nil
 	}
 	return func(e *events.ComponentInteractionCreate) {
 		defer safego.Recover(safego.WithLogger(context.Background(), log), safego.ComponentWireNPC)
-		reply, ok := ApplyTapeConsentPress(store, BusPublisher{Bus: bus}, log, e.Data.CustomID(), e.User().ID.String())
+		reply, cleanup, ok := ApplyTapeConsentPressWithCleanup(store, blobs, BusPublisher{Bus: bus}, log, e.Data.CustomID(), e.User().ID.String())
 		if !ok {
 			return
 		}
 		msg := discord.MessageCreate{Content: reply, Flags: discord.MessageFlagEphemeral, AllowedMentions: NoMentions()}
 		if err := e.CreateMessage(msg); err != nil && log != nil {
 			log.Warn("wirenpc: reply to tape consent button", "err", err)
+		}
+		if cleanup != nil {
+			cleanup()
 		}
 	}
 }

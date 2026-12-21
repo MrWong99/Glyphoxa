@@ -380,3 +380,41 @@ func TestSilentLanesExpireAndFreeTheirSlot(t *testing.T) {
 		t.Fatalf("lanes = %+v, want only the newcomer %q (expired lanes must free their slot)", s.Lanes, newcomer)
 	}
 }
+
+func TestSnapshot_HasAudioAndSpeakerIDs(t *testing.T) {
+	empty := Snapshot{}
+	if empty.HasAudio() {
+		t.Fatal("empty snapshot HasAudio = true, want false")
+	}
+	if ids := empty.SpeakerIDs(); len(ids) != 0 {
+		t.Fatalf("empty SpeakerIDs = %v, want empty", ids)
+	}
+
+	agentOnly := Snapshot{
+		Lanes: []LaneSnapshot{
+			{LaneID: AgentLaneID, Frames: []Frame{{Opus: []byte{1}, At: base}}},
+			{LaneID: "200", Frames: nil},
+		},
+	}
+	if !agentOnly.HasAudio() {
+		t.Fatal("agent-only snapshot HasAudio = false, want true")
+	}
+	if ids := agentOnly.SpeakerIDs(); len(ids) != 0 {
+		t.Fatalf("agent-only SpeakerIDs = %v, want empty", ids)
+	}
+
+	mixed := Snapshot{
+		Lanes: []LaneSnapshot{
+			{LaneID: "300", Frames: []Frame{{Opus: []byte{1}, At: base}}},
+			{LaneID: AgentLaneID, Frames: []Frame{{Opus: []byte{2}, At: base}}},
+			{LaneID: "100", Frames: []Frame{{Opus: []byte{3}, At: base}}},
+		},
+	}
+	if !mixed.HasAudio() {
+		t.Fatal("mixed snapshot HasAudio = false, want true")
+	}
+	ids := mixed.SpeakerIDs()
+	if len(ids) != 2 || ids[0] != "100" || ids[1] != "300" {
+		t.Fatalf("mixed SpeakerIDs = %v, want [100 300]", ids)
+	}
+}

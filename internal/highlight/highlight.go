@@ -52,6 +52,11 @@ type Trigger struct {
 	From, To time.Time
 	// Score is the classifier's 0–10 rating of the confirming window.
 	Score float64
+	// Title is a short punchy label for the moment (optional, #694).
+	Title string
+	// Category is the TTRPG highlight category (e.g. "comedy", "dramatic_reveal",
+	// "clutch_roll", "iconic_npc_line", "emotional_beat", "manual"; #694).
+	Category string
 	// SpeakerIDs are the distinct Speaker Lanes (ADR-0050) heard in the window.
 	SpeakerIDs []string
 	// Excerpt is caption-worthy transcript text for the moment.
@@ -97,14 +102,22 @@ type Config struct {
 	// (ADR-0032/0046 spend attribution). wirenpc sets it from the Agent's provider
 	// id; the empty value defaults to Groq at metering time.
 	ProviderLabel observe.Provider
+	// SpeakerName resolves a Discord SpeakerID to a human-readable display name
+	// (character/player name, #694) so prompts never leak raw snowflakes when a
+	// resolver is wired. nil falls back to "Speaker <id>".
+	SpeakerName func(speakerID string) string
+	// State, when non-nil, shares session-scoped auto-candidate limits, cooldown,
+	// spend-gate disarm latch, and recent resolved lines across Voice Session
+	// reconnect cycles (#694). nil creates detector-local state.
+	State *SessionState
 }
 
-// #305 defaults.
+// #694 TTRPG-calibrated defaults (explicit Campaign overrides still win).
 const (
 	defaultClassifyEvery  = 6
 	defaultCooldown       = 120 * time.Second
-	defaultBar            = 8.0
-	defaultConfirmWindows = 2
+	defaultBar            = 7.0
+	defaultConfirmWindows = 1
 	defaultMaxCandidates  = 10
 	defaultLead           = 15 * time.Second
 	defaultTail           = 5 * time.Second

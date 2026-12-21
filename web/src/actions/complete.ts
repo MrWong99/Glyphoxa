@@ -177,6 +177,10 @@ function readyLabel(inv: Invocation, lookup: Lookup, t: TFunc): string {
         : t("actions.runWhereAt", { map: inv.mapName, pin: inv.pinLabel });
     case "scene":
       return inv.sceneId === "" ? t("actions.runSceneNone") : t("actions.runScene", { name: inv.name });
+    case "clip":
+      return inv.seconds > 0
+        ? t("actions.runClipSeconds", { seconds: inv.seconds })
+        : t("actions.runClip");
     case "standin":
       return t(inv.active ? "actions.runStandinOn" : "actions.runStandinOff", { name: inv.name });
     case "use":

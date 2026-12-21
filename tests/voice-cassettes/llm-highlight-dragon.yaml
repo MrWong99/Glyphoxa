@@ -1,11 +1,11 @@
 exchanges:
-    - prompt_hash: 2f23785acf34abcd1b197772e7fab1ae74d1ec9bc5a2e4fdfdbb6e9ead467557
+    - prompt_hash: 7ee80665dbf17ca608c3a83dce9e0d70c7129ea21b2997fbc0b94c1688d56794
       text: '{"score": 2.0, "excerpt": "the party explores the corridor", "reason": "routine exploration"}'
       stop_reason: end_turn
-    - prompt_hash: 6f8e4b4b8a7892d06b6d366ec0af26c06a793355a4a16b5737eae4ff29eff276
+    - prompt_hash: 1f16ccc53435acb1a708467892a83fe343901c15eb5361be0346a237345d74d5
       text: '{"score": 9.5, "excerpt": "I rolled a natural twenty! A critical hit on the dragon!", "reason": "a critical hit felling the dragon"}'
       stop_reason: end_turn
-    - prompt_hash: 9cb391db079b7ef21ae9d9b4611e75816362f0ef206de46faa6014932d58fe7f
+    - prompt_hash: 9ec5924b90526d0b1179c2b994b13056e9bfca513d1e793f6582928a46da3bcc
       text: '{"score": 9.5, "excerpt": "I rolled a natural twenty! A critical hit on the dragon!", "reason": "a critical hit felling the dragon"}'
       stop_reason: end_turn
 notes: 'Hand-authored highlight classifier fixture (#307): mundane corridor + one natural-twenty dragon kill. Not a live recording; responses are the fixture''s scoring rule.'

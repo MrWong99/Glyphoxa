@@ -155,6 +155,7 @@ function Host({ children }: { children: ReactNode }) {
   const setPartyMarker = useMutation(SessionService.method.setPartyMarker);
   const speakRecap = useMutation(SessionService.method.speakRecap);
   const postRecap = useMutation(SessionService.method.postRecap);
+  const clipHighlight = useMutation(SessionService.method.clipHighlight);
 
   // ---- what the availability of every action is judged against --------------
   //
@@ -585,6 +586,11 @@ function Host({ children }: { children: ReactNode }) {
           return await runWhere(inv);
         case "scene":
           return await runScene(inv);
+        case "clip": {
+          const res = await clipHighlight.mutateAsync({ seconds: inv.seconds });
+          void invalidateMethodQueries(queryClient, SessionService.method.listHighlights);
+          return done(t("actions.clipped", { seconds: res.seconds }));
+        }
         case "standin":
           return await runStandIn(inv);
         case "use":

@@ -75,6 +75,9 @@ var controlFailCodes = []struct {
 	{"standin_notice_failed", ErrStandInNoticeFailed},
 	// The Scene switch (ADR-0072).
 	{"scene_not_found", ErrSceneNotFound},
+	// Manual Highlight clipping (#694).
+	{"tape_disabled", ErrTapeDisabled},
+	{"no_consented_audio", ErrNoConsentedAudio},
 }
 
 // EncodeControlFailure renders a Manager live-control refusal for

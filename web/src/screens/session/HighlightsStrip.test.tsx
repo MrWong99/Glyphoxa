@@ -17,9 +17,11 @@ import {
   ListHighlightsResponseSchema,
   PromoteHighlightResponseSchema,
   DeleteHighlightResponseSchema,
+  RetryHighlightImageResponseSchema,
   type Highlight,
   type PromoteHighlightRequest,
   type DeleteHighlightRequest,
+  type RetryHighlightImageRequest,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
@@ -68,6 +70,7 @@ function mockTransport(
   let listCalls = 0;
   const promoteCalls: PromoteHighlightRequest[] = [];
   const deleteCalls: DeleteHighlightRequest[] = [];
+  const retryCalls: RetryHighlightImageRequest[] = [];
 
   const transport = createRouterTransport(({ service }) => {
     service(SessionService, {
@@ -95,9 +98,18 @@ function mockTransport(
         highlights = highlights.filter((h) => h.id !== req.id);
         return create(DeleteHighlightResponseSchema, {});
       },
+      retryHighlightImage: (req) => {
+        retryCalls.push(req);
+        highlights = highlights.map((h) =>
+          h.id === req.id ? create(HighlightSchema, { ...h, imageEnrichmentStatus: "pending" }) : h,
+        );
+        return create(RetryHighlightImageResponseSchema, {
+          highlight: highlights.find((h) => h.id === req.id),
+        });
+      },
     });
   });
-  return { transport, promoteCalls, deleteCalls, listCallCount: () => listCalls };
+  return { transport, promoteCalls, deleteCalls, retryCalls, listCallCount: () => listCalls };
 }
 
 function renderStrip(
@@ -356,5 +368,16 @@ describe("HighlightsStrip (#309)", () => {
     renderStrip([promoted()], { focusHighlightId: "h-missing", onFocusHandled: notHandled });
     expect(await screen.findByText(/the dragon spoke my true name/i)).toBeInTheDocument();
     expect(notHandled).not.toHaveBeenCalled();
+  });
+
+  it("shows status note and Retry image button for failed/skipped promoted highlights (#694)", async () => {
+    const failedRow = promoted({ id: "h-fail", imageContentType: "", imageEnrichmentStatus: "failed" });
+    const ctx = renderStrip([failedRow]);
+    expect(await screen.findByTestId("image-failed")).toBeInTheDocument();
+    const retryBtn = screen.getByTestId("retry-highlight-image");
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(ctx.retryCalls).toHaveLength(1));
+    expect(ctx.retryCalls[0].id).toBe("h-fail");
+    await waitFor(() => expect(screen.queryByTestId("image-failed")).not.toBeInTheDocument());
   });
 });
