@@ -665,6 +665,13 @@ service CampaignService {
   rpc ExportThemePackage(ExportThemePackageRequest) returns (ExportThemePackageResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  // GenerateTheme generates a transient declarative Theme draft from a
+  // natural-language prompt (ADR-0076 §8, #876). Palette and optional SVG
+  // wallpapers use the Tenant's Planning Chat Model; optional raster wallpapers
+  // use the Tenant's image provider (returning a degradation hint when none is
+  // configured). Writes NOTHING to Postgres or blob storage: the GM previews
+  // the draft and explicitly saves or applies it. GM-only; paid Rate Limit Class.
+  rpc GenerateTheme(GenerateThemeRequest) returns (GenerateThemeResponse);
 }
 
 // ToolGrant is one built-in Tool's availability and grant state for a single
@@ -2523,6 +2530,70 @@ message ExportThemePackageResponse {
   string content_type = 2;
   // data is the exported Theme Package bytes.
   bytes data = 3;
+}
+
+// ThemeDraftAsset is one transient preview wallpaper produced by GenerateTheme
+// or the Butler's propose_theme planning tool (ADR-0076 §8, #876). Never
+// persisted to Postgres or blob storage until the GM explicitly saves it.
+message ThemeDraftAsset {
+  // surface is one of "app", "session", or "planning".
+  string surface = 1;
+  // filename is the canonical asset filename (e.g. "app.svg", "app.png").
+  string filename = 2;
+  // content_type is the validated MIME type (image/svg+xml, image/png, etc.).
+  string content_type = 3;
+  // data is the sanitized SVG or validated raster preview bytes.
+  bytes data = 4;
+  // sha256 is the lowercase hex SHA-256 digest of data.
+  string sha256 = 5;
+}
+
+// ThemeDraft is the transient draft returned by GenerateTheme and emitted on a
+// PlanningExchange stream by the Butler's GM-only propose_theme tool
+// (ADR-0076 §8, #876).
+message ThemeDraft {
+  // manifest_json is the canonical validated schema-v1 Theme manifest JSON.
+  string manifest_json = 1;
+  // assets holds preview wallpaper files matching manifest.wallpapers.
+  repeated ThemeDraftAsset assets = 2;
+  // warnings lists non-fatal automated repairs or notices (e.g. WCAG contrast
+  // auto-repair).
+  repeated string warnings = 3;
+  // degradation_hint is non-empty when raster wallpapers were requested but no
+  // image provider is configured, offering SVG or color-only alternatives.
+  string degradation_hint = 4;
+  // model is the LLM model that generated the theme palette and optional SVGs.
+  string model = 5;
+  // image_model is the image model used for raster wallpapers, if any.
+  string image_model = 6;
+}
+
+// GenerateThemeRequest asks the shared AI Theme generator for a transient
+// Theme draft (ADR-0076 §8, #876).
+message GenerateThemeRequest {
+  // prompt is the GM's natural-language description (required, <= 2000 runes).
+  string prompt = 1 [(limit) = {max_len: 2000}];
+  // base_manifest_json optionally seeds iterative refinement from an existing
+  // schema-v1 Theme manifest (<= 64 KiB).
+  string base_manifest_json = 2 [(limit) = {max_len: 65536}];
+  // mode is "auto" (default), "dark", or "light".
+  string mode = 3 [(limit) = {max_len: 16}];
+  // wallpaper_mode is "none" (default), "svg", or "raster".
+  string wallpaper_mode = 4 [(limit) = {max_len: 16}];
+  // surfaces optionally selects target wallpaper surfaces ("app", "session",
+  // "planning"; defaults to ["app"] when wallpaper_mode != "none").
+  repeated string surfaces = 5 [(limit) = {
+    max_items: 3
+    max_len: 32
+  }];
+  // campaign_id optionally seeds generation with the Campaign's name and
+  // System/genre (validated against the caller's Tenant).
+  string campaign_id = 6 [(limit) = {max_len: 64}];
+}
+
+// GenerateThemeResponse carries the transient ThemeDraft (nothing persisted).
+message GenerateThemeResponse {
+  ThemeDraft draft = 1;
 }
 
 // InvitationKind says what a `/join/<token>` link grants (ADR-0065).
@@ -5177,6 +5248,10 @@ message PlanningExchangeResponse {
     PlanningToolActivity tool = 2;
     // done closes a successful exchange.
     PlanningExchangeDone done = 3;
+    // theme_draft carries a transient Theme Draft Card emitted by the GM-only
+    // propose_theme planning tool (ADR-0076 §8, #876). Never persisted in
+    // planning_messages; lives only in the live browser chat session.
+    ThemeDraft theme_draft = 4;
   }
 }
 

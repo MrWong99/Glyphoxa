@@ -18,6 +18,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/planchat"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/themegen"
 )
 
 // ChatServer implements the Connect ChatService (#592, ADR-0062): the Butler
@@ -374,6 +375,17 @@ func (s streamEvents) Tool(name string, isErr bool) {
 	})
 }
 
+// ThemeDraft implements [planchat.ThemeDraftSink], streaming a transient Theme
+// Draft Card frame from the GM-only propose_theme tool (ADR-0076 §8). Drafts
+// live only in the live browser chat session and are never persisted.
+func (s streamEvents) ThemeDraft(draft themegen.Draft) {
+	_ = s.stream.Send(&managementv1.PlanningExchangeResponse{
+		Frame: &managementv1.PlanningExchangeResponse_ThemeDraft{
+			ThemeDraft: toProtoThemeDraft(draft),
+		},
+	})
+}
+
 // PlanningExchange runs one chat exchange, streaming deltas and tool activity,
 // closing with one done frame on success. See chatExchangeErr for the error
 // vocabulary.
@@ -426,10 +438,11 @@ func (s *ChatServer) PlanningExchange(
 	if auth.GuestLacks(ctx, auth.RightTranscriptsRead) {
 		ctx = planchat.WithoutTranscripts(ctx)
 	}
-	// Scenes are GM-only (ADR-0072, the guest gate), and prepare_scene writes
-	// without a review queue: no guest exchange carries the Scene tools.
+	// Scenes and AI Theme drafts are GM-only (ADR-0072, ADR-0076 §8, the guest
+	// gate): no guest exchange carries the Scene tools or propose_theme.
 	if _, guest := auth.Guest(ctx); guest {
 		ctx = planchat.WithoutScenes(ctx)
+		ctx = planchat.WithoutThemeDrafts(ctx)
 	}
 
 	// The only guest-reachable paid procedure (guest_gate.go): a guest's

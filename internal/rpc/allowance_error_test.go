@@ -267,6 +267,15 @@ var paidSites = []struct {
 			connect.NewRequest(&managementv1.GenerateRecapRequest{SessionIds: []string{vs.ID.String()}}))
 		return err
 	}},
+	{"GenerateTheme", func(t *testing.T, err error) error {
+		tenantID := uuid.New()
+		client := newThemeGenTestClient(t, &stubThemeGenerator{err: err}, nil, func(ctx context.Context) context.Context {
+			return auth.WithTenant(auth.WithUser(ctx, storage.User{ID: uuid.New(), Name: "GM"}), tenantID)
+		})
+		_, err = client.GenerateTheme(context.Background(),
+			connect.NewRequest(&managementv1.GenerateThemeRequest{Prompt: "Obsidian fortress"}))
+		return err
+	}},
 }
 
 // Every paid RPC answers the Platform Spend Ceiling and a busy Tenant with

@@ -179,8 +179,9 @@ describe("AppearanceDialog", () => {
       </Providers>,
     );
 
-    // Saved theme loads into both personal choices and library.
+    // Saved theme loads into both personal choices and library, and GM sees Theme Studio.
     expect(await screen.findByText("1 saved")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Theme Studio" })).toBeInTheDocument();
 
     // 1. Personal default theme -> Arcane Light
     fireEvent.click(screen.getByRole("button", { name: /Arcane Light/i }));
@@ -272,8 +273,9 @@ describe("AppearanceDialog", () => {
     expect(screen.getByRole("switch", { name: "Force my personal theme" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Strong contrast veil" })).toBeInTheDocument();
 
-    // Library section is absent and ListThemes was never called.
+    // Library section and Theme Studio are absent and ListThemes was never called.
     expect(screen.queryByText("Theme library")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Theme Studio" })).toBeNull();
     expect(b.state.listCalls).toBe(0);
 
     // Guest can still save a built-in personal theme.

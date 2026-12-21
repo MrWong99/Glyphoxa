@@ -33,6 +33,7 @@ import {
   type PlanningExchangeRequest,
   type StartPlanningCallRequest,
   type StopPlanningCallRequest,
+  type ThemeDraft,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
@@ -117,6 +118,7 @@ export type CallOptions = {
 export type Script = {
   deltas?: string[];
   tools?: { name: string; isError?: boolean }[];
+  themeDrafts?: ThemeDraft[];
   hold?: boolean;
   refuse?: ConnectError;
   fail?: ConnectError;
@@ -217,6 +219,11 @@ export function mockChat(
         for (const tool of script.tools ?? []) {
           yield create(PlanningExchangeResponseSchema, {
             frame: { case: "tool", value: create(PlanningToolActivitySchema, { toolName: tool.name, isError: tool.isError ?? false }) },
+          });
+        }
+        for (const draft of script.themeDrafts ?? []) {
+          yield create(PlanningExchangeResponseSchema, {
+            frame: { case: "themeDraft", value: draft },
           });
         }
         let streamed = "";

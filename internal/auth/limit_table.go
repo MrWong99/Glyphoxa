@@ -43,6 +43,7 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.CampaignServiceSuggestMapPinsProcedure:       {Class: limits.ClassPaid},
 	managementv1connect.CampaignServiceGenerateMapImageProcedure:     {Class: limits.ClassPaid, Quota: []limits.Resource{limits.MaxBlobBytes}},
 	managementv1connect.CampaignServiceGenerateNodePortraitProcedure: {Class: limits.ClassPaid, Quota: []limits.Resource{limits.MaxBlobBytes}},
+	managementv1connect.CampaignServiceGenerateThemeProcedure:        {Class: limits.ClassPaid},
 	managementv1connect.VoiceServicePreviewVoiceProcedure:            {Class: limits.ClassPaid},
 	managementv1connect.SessionServiceGenerateRecapProcedure:         {Class: limits.ClassPaid},
 	managementv1connect.SessionServiceSetHighlightSoundProcedure:     {Class: limits.ClassPaid},

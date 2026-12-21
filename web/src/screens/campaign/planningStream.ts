@@ -3,7 +3,7 @@ import { Code, ConnectError, createClient, type Transport } from "@connectrpc/co
 import { createQueryOptions } from "@connectrpc/connect-query";
 import type { QueryClient } from "@tanstack/react-query";
 
-import { CampaignService, ChatService, type PlanningMessage } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignService, ChatService, type PlanningMessage, type ThemeDraft } from "@gen/glyphoxa/management/v1/management_pb";
 import { errorMessage, isAllowanceExhausted, isPaidCallsBusy, isPlatformBudgetExhausted } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 
@@ -57,6 +57,8 @@ export type Exchange = {
   userMessage: string;
   reply: string;
   tools: ToolChip[];
+  /** Transient AI Theme Drafts proposed by the Butler during this exchange (never persisted to DB). */
+  themeDrafts: ThemeDraft[];
   status: ExchangeStatus;
   /** The server's own sentence and its kind, when status is "failed". */
   error: { kind: ExchangeErrorKind; message: string } | null;
@@ -91,11 +93,13 @@ type State = {
   exchanges: Readonly<Record<string, Exchange>>;
   /** Tool chips of finished replies, by assistant message id — kept for the page session. */
   toolsByMessage: Readonly<Record<string, ToolChip[]>>;
+  /** Transient Butler theme drafts of finished replies, by assistant message id — kept for the page session only. */
+  themeDraftsByMessage: Readonly<Record<string, ThemeDraft[]>>;
   /** Persisted replies the GM stopped part-way, for the page session. */
   stoppedMessages: Readonly<Record<string, true>>;
 };
 
-const EMPTY: State = { exchanges: {}, toolsByMessage: {}, stoppedMessages: {} };
+const EMPTY: State = { exchanges: {}, toolsByMessage: {}, themeDraftsByMessage: {}, stoppedMessages: {} };
 
 let state: State = EMPTY;
 const listeners = new Set<() => void>();
@@ -320,6 +324,7 @@ export function startExchange({ transport, queryClient, campaignId, threadId, me
     userMessage: text,
     reply: "",
     tools: [],
+    themeDrafts: [],
     status: "streaming",
     error: null,
     ...baseOf(persisted, text),
@@ -371,6 +376,8 @@ async function run(
         patch(key, { reply: cur.reply + frame.value.delta });
       } else if (frame.case === "tool") {
         patch(key, { tools: [...cur.tools, { toolName: frame.value.toolName, isError: frame.value.isError }] });
+      } else if (frame.case === "themeDraft") {
+        patch(key, { themeDrafts: [...cur.themeDrafts, frame.value] });
       } else if (frame.case === "done") {
         doneId = frame.value.assistantMessage?.id ?? "";
       }
@@ -382,9 +389,14 @@ async function run(
       const cur = state.exchanges[key];
       const toolsByMessage =
         cur && cur.tools.length > 0 && doneId !== "" ? { ...state.toolsByMessage, [doneId]: cur.tools } : state.toolsByMessage;
+      const themeDraftsByMessage =
+        cur && cur.themeDrafts.length > 0 && doneId !== ""
+          ? { ...state.themeDraftsByMessage, [doneId]: cur.themeDrafts }
+          : state.themeDraftsByMessage;
       emit({
         ...state,
         toolsByMessage,
+        themeDraftsByMessage,
         exchanges: cur
           ? { ...state.exchanges, [key]: { ...cur, status: "done", assistantMessageId: doneId || null, awaitingRead: true } }
           : state.exchanges,
@@ -542,12 +554,14 @@ export function exchangeView(ex: Exchange, persisted: readonly PlanningMessage[]
  * session: its tool chips and its "stopped" mark.
  */
 function carryOver(ex: Exchange | undefined, persisted: readonly PlanningMessage[]): Omit<State, "exchanges"> {
-  const { toolsByMessage, stoppedMessages } = state;
-  if (!ex || ex.status === "streaming") return { toolsByMessage, stoppedMessages };
+  const { toolsByMessage, themeDraftsByMessage, stoppedMessages } = state;
+  if (!ex || ex.status === "streaming") return { toolsByMessage, themeDraftsByMessage, stoppedMessages };
   const replyId = exchangeView(ex, persisted).persistedReplyId;
-  if (!replyId) return { toolsByMessage, stoppedMessages };
+  if (!replyId) return { toolsByMessage, themeDraftsByMessage, stoppedMessages };
   return {
     toolsByMessage: ex.tools.length > 0 ? { ...toolsByMessage, [replyId]: ex.tools } : toolsByMessage,
+    themeDraftsByMessage:
+      ex.themeDrafts.length > 0 ? { ...themeDraftsByMessage, [replyId]: ex.themeDrafts } : themeDraftsByMessage,
     stoppedMessages: ex.status === "stopped" ? { ...stoppedMessages, [replyId]: true } : stoppedMessages,
   };
 }

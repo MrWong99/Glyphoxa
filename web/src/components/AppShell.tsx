@@ -472,7 +472,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
           </div>
         </nav>
 
-        <SidebarUser user={user} />
+        <SidebarUser user={user} campaignId={scope.kind === "campaign" ? scope.campaignId : undefined} />
       </aside>
 
       {/* inert while the drawer is open: it is covered by the scrim, so it
