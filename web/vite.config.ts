@@ -5,7 +5,7 @@ import { readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
-import { shareTags, withLargeCard } from "./src/lib/shareMeta";
+import { shareTags, withLargeCard } from "./src/lib/shareMeta.ts";
 
 // pruneStaleAssets removes the hashed files of EARLIER builds from
 // <outDir>/assets. With emptyOutDir off (see below) every `npm run build` only
@@ -93,6 +93,32 @@ export default defineConfig({
   build: {
     outDir: "../internal/spa/dist",
     emptyOutDir: false,
+    rolldownOptions: {
+      output: {
+        // Isolate stable runtime dependencies into long-lived cacheable vendor
+        // chunks (#832) while leaving optional UI/feature libraries (Radix,
+        // sonner, cmdk, d3-force) in their lazy route/panel chunks.
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 40,
+            },
+            {
+              name: "vendor-tanstack",
+              test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-rpc",
+              test: /[\\/]node_modules[\\/](@bufbuild|@connectrpc)[\\/]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
   },
   server: {
     // Dev: the SPA dials Connect at /api; proxy it to the Go web tier.

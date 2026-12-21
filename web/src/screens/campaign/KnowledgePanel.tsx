@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createClient } from "@connectrpc/connect";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
@@ -52,8 +52,6 @@ import { EntryEditor } from "./EntryEditor";
 import type { EditorFields } from "./EntryEditor";
 import { relativeTime, stampMs, updatedAt } from "./entryFormat";
 import { EntryView } from "./EntryView";
-import { KnowledgeGraph } from "./graph/KnowledgeGraph";
-import { WorldHealthPanel } from "./graph/WorldHealthPanel";
 import { invalidateKnowledgeReads, writeNodeToList } from "./knowledgeCache";
 import { EMPTY_DRAFT, KnowledgeDraftCard } from "./KnowledgeDraftCard";
 import type { DraftState } from "./KnowledgeDraftCard";
@@ -61,6 +59,15 @@ import { TYPE_META, TYPE_ORDER, alphaBg, metaOf } from "./knowledgeVocab";
 import { portraitURL } from "./NodePortrait";
 import { PrepBoards } from "./PrepBoards";
 import { TagManager } from "./TagManager";
+
+// Graph (d3-force) and Checkup are loaded only when switched to (#832),
+// keeping the wiki list view free of graph physics dependencies.
+const KnowledgeGraph = lazy(() =>
+  import("./graph/KnowledgeGraph").then((m) => ({ default: m.KnowledgeGraph })),
+);
+const WorldHealthPanel = lazy(() =>
+  import("./graph/WorldHealthPanel").then((m) => ({ default: m.WorldHealthPanel })),
+);
 
 import "./wiki.css";
 
@@ -842,31 +849,33 @@ export function KnowledgePanel({
         skeleton={<Skeleton.Block height={360} />}
         errorTitle={t("knowledge.loadMapTitle")}
       >
-        {() =>
-          mode === "health" ? (
-            <WorldHealthPanel
-              nodes={mergedGraphNodes}
-              edges={mergedGraphEdges}
-              onOpenNode={(id) => openEntry(id)}
-              onOpenCast={onOpenCast ?? openAgent}
-              duplicateScan={duplicateScan}
-            />
-          ) : (
-            <KnowledgeGraph
-              nodes={graphNodes}
-              edges={mergedGraphEdges}
-              selectedID={creating === null ? selectedId : null}
-              types={types}
-              matchIDs={searchFailed ? null : matchIDs}
-              onSelectNode={(id) => openEntry(id)}
-              onGraphChanged={invalidate}
-              hasMore={graphPager.hasMore}
-              loadingMore={graphPager.loadingMore}
-              loadMoreError={graphPager.loadMoreError ? errorMessage(graphPager.loadMoreError) : null}
-              onLoadMore={() => void graphPager.loadMore()}
-            />
-          )
-        }
+        {() => (
+          <Suspense fallback={<Skeleton.Block height={360} />}>
+            {mode === "health" ? (
+              <WorldHealthPanel
+                nodes={mergedGraphNodes}
+                edges={mergedGraphEdges}
+                onOpenNode={(id) => openEntry(id)}
+                onOpenCast={onOpenCast ?? openAgent}
+                duplicateScan={duplicateScan}
+              />
+            ) : (
+              <KnowledgeGraph
+                nodes={graphNodes}
+                edges={mergedGraphEdges}
+                selectedID={creating === null ? selectedId : null}
+                types={types}
+                matchIDs={searchFailed ? null : matchIDs}
+                onSelectNode={(id) => openEntry(id)}
+                onGraphChanged={invalidate}
+                hasMore={graphPager.hasMore}
+                loadingMore={graphPager.loadingMore}
+                loadMoreError={graphPager.loadMoreError ? errorMessage(graphPager.loadMoreError) : null}
+                onLoadMore={() => void graphPager.loadMore()}
+              />
+            )}
+          </Suspense>
+        )}
       </QueryBoundary>
     );
 

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { createRootRoute, createRoute, createRouter, redirect, Outlet } from "@tanstack/react-router";
 
-import { AppShell } from "@/components/AppShell";
 import { AuthGate } from "@/app/AuthGate";
 import { CampaignScope } from "@/app/CampaignScope";
 import { useCurrentUser, type CurrentUser } from "@/app/currentUser";
@@ -14,18 +13,20 @@ import { RouterScreenNav } from "@/app/RouterScreenNav";
 import type { ScreenSearch as NavSearch } from "@/app/screenNav";
 import { DEFAULT_CAMPAIGN_VIEW, isCampaignView, type CampaignView } from "@/screens/campaign/views";
 import { useI18n } from "@/i18n";
-import { Login } from "@/screens/login/Login";
-import { CreateTenant } from "@/screens/onboarding/CreateTenant";
-import { Join } from "@/screens/join/Join";
 import { Placeholder } from "@/screens/Placeholder";
-import { RootEntry } from "@/screens/landing/RootEntry";
 import { NavigationGuard, RouteError, RouteNotFound, RoutePending } from "@/app/RouteFallbacks";
 
-// Route-level code splitting: the app screens and the legal documents
-// are separate chunks, fetched when first visited. The entry bundle keeps what
-// every visit needs before it knows where it is going — the router, the public
-// landing/login pages and the shell. Each import() is named once here so the
-// shell can also warm the chunks in the background (preloadScreens).
+// Route-level code splitting (#832): the authenticated shell, the public entry
+// pages, the app screens, and the legal documents are all separate chunks so a
+// visitor on /, /login, /join, or /privacy downloads only the router + that
+// page, never AppShell, ActionHost, sonner, or screen code.
+const AppShell = lazy(() => import("@/components/AppShell").then((m) => ({ default: m.AppShell })));
+const Login = lazy(() => import("@/screens/login/Login").then((m) => ({ default: m.Login })));
+const CreateTenant = lazy(() =>
+  import("@/screens/onboarding/CreateTenant").then((m) => ({ default: m.CreateTenant })),
+);
+const Join = lazy(() => import("@/screens/join/Join").then((m) => ({ default: m.Join })));
+const RootEntry = lazy(() => import("@/screens/landing/RootEntry").then((m) => ({ default: m.RootEntry })));
 const screenChunks = {
   configuration: () => import("@/screens/configuration/Configuration"),
   campaign: () => import("@/screens/campaign/Campaign"),
@@ -94,13 +95,13 @@ const loginRoute = createRoute({
   }),
   component: function LoginScreen() {
     const { error } = loginRoute.useSearch();
-    return (
+    return loaded(
       <Login
         notAuthorized={error === "not_authorized"}
         aupRequired={error === "aup_required"}
         signupsPaused={error === "signups_paused"}
         guestLimit={error === "guest_limit"}
-      />
+      />,
     );
   },
 });
@@ -114,7 +115,7 @@ const loginRoute = createRoute({
 const onboardingRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/onboarding/create-tenant",
-  component: CreateTenant,
+  component: () => loaded(<CreateTenant />),
 });
 
 // /join/$token — the public face of an invitation link (ADR-0065), for both
@@ -137,7 +138,7 @@ const joinRoute = createRoute({
   component: function JoinScreen() {
     const { token } = joinRoute.useParams();
     const { error } = joinRoute.useSearch();
-    return <Join token={token} refused={error === "invalid"} aupRequired={error === "aup_required"} />;
+    return loaded(<Join token={token} refused={error === "invalid"} aupRequired={error === "aup_required"} />);
   },
 });
 
@@ -174,7 +175,7 @@ const nutzungsbedingungenRoute = createRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: RootEntry,
+  component: () => loaded(<RootEntry />),
 });
 
 // The shell's layout, shared by both trees: the navigation seam (ADR-0063
@@ -217,7 +218,7 @@ const campaignRoute = createRoute({
           <WorkspaceGate wanted={wantedWorkspace(user, campaignId)} user={user}>
             {(shown) => (
               <CampaignScope campaignId={campaignId}>
-                <AppShell scope={scope} user={shown} />
+                {loaded(<AppShell scope={scope} user={shown} />)}
               </CampaignScope>
             )}
           </WorkspaceGate>
@@ -270,7 +271,7 @@ const tenantRoute = createRoute({
           <WorkspaceGate wanted={null} user={user}>
             {(shown) => (
               <EntryGate tenantSlug={tenantSlug} user={shown}>
-                <AppShell scope={ENTRY_SCOPE} user={shown} />
+                {loaded(<AppShell scope={ENTRY_SCOPE} user={shown} />)}
               </EntryGate>
             )}
           </WorkspaceGate>

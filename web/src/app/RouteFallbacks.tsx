@@ -1,14 +1,18 @@
+import { lazy, Suspense } from "react";
 import { Link, useBlocker, useRouter } from "@tanstack/react-router";
 import type { ErrorComponentProps } from "@tanstack/react-router";
 
 import { Button } from "@/components/ui/Button";
 import { Card, CardBody } from "@/components/ui/Card";
-import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Page } from "@/components/ui/Page";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
 import { guardedSearchChanged, hasUnsavedEdits } from "@/lib/navigationGuard";
+
+const ConfirmDialog = lazy(() =>
+  import("@/components/ui/ConfirmDialog").then((m) => ({ default: m.ConfirmDialog })),
+);
 
 // The router-level fallbacks (ADR-0018): what renders when a route throws,
 // when no route matches, while a lazily loaded screen is on its way, and the
@@ -114,15 +118,17 @@ export function NavigationGuard() {
   });
   if (blocker.status !== "blocked") return null;
   return (
-    <ConfirmDialog
-      open
-      onOpenChange={(open) => {
-        if (!open) blocker.reset();
-      }}
-      title={t("common.discardChangesTitle")}
-      description={t("common.discardChangesDesc")}
-      confirmLabel={t("common.discardChangesConfirm")}
-      onConfirm={() => blocker.proceed()}
-    />
+    <Suspense fallback={null}>
+      <ConfirmDialog
+        open
+        onOpenChange={(open) => {
+          if (!open) blocker.reset();
+        }}
+        title={t("common.discardChangesTitle")}
+        description={t("common.discardChangesDesc")}
+        confirmLabel={t("common.discardChangesConfirm")}
+        onConfirm={() => blocker.proceed()}
+      />
+    </Suspense>
   );
 }

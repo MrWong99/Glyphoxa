@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { createQueryOptions, useMutation, useQuery, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
@@ -42,7 +42,13 @@ import {
   rollSentence,
   whereSentence,
 } from "./executors";
-import { RecapPostDialog, type PostChannel } from "./forms/RecapPostDialog";
+import type { PostChannel } from "./forms/RecapPostDialog";
+
+// Lazy-loaded when a GM actually posts a recap (#832) so @radix-ui/react-select
+// stays out of the initial authenticated shell bundle.
+const RecapPostDialog = lazy(() =>
+  import("./forms/RecapPostDialog").then((m) => ({ default: m.RecapPostDialog })),
+);
 import { actionById, TEXT_MAX, TURNS_MAX } from "./registry";
 import { toastReporter } from "./reporters";
 import type {
@@ -741,14 +747,18 @@ function Host({ children }: { children: ReactNode }) {
         onConfirm={() => answerStop(true)}
       />
 
-      <RecapPostDialog
-        open={postAsk !== null}
-        stamp={postAsk?.stamp ?? ""}
-        typedChannelId={postAsk?.channelId ?? ""}
-        cached={postAsk?.cached ?? true}
-        onCancel={() => answerPost(null)}
-        onConfirm={(channel) => answerPost(channel)}
-      />
+      {postAsk !== null && (
+        <Suspense fallback={null}>
+          <RecapPostDialog
+            open
+            stamp={postAsk.stamp}
+            typedChannelId={postAsk.channelId}
+            cached={postAsk.cached}
+            onCancel={() => answerPost(null)}
+            onConfirm={(channel) => answerPost(channel)}
+          />
+        </Suspense>
+      )}
 
       {campaignSwitch.dialog}
     </ActionHostContext.Provider>

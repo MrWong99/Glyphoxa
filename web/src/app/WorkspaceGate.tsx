@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { createConnectQueryKey, useMutation } from "@connectrpc/connect-query";
 import { useQueryClient, type Query } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -6,9 +6,15 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { AuthService } from "@gen/glyphoxa/management/v1/management_pb";
 import { hasNoWorkspace, type CurrentUser } from "@/app/currentUser";
 import { OWN_WORKSPACE_SLUG } from "@/app/workspace";
-import { WorkspaceExits, WorkspaceNotice } from "@/app/WorkspaceNotice";
 import { useI18n } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
+
+const WorkspaceNotice = lazy(() =>
+  import("@/app/WorkspaceNotice").then((m) => ({ default: m.WorkspaceNotice })),
+);
+const WorkspaceExits = lazy(() =>
+  import("@/app/WorkspaceNotice").then((m) => ({ default: m.WorkspaceExits })),
+);
 
 // WorkspaceGate keeps three things in step (ADR-0065): the Workspace the URL
 // names (`wanted`: the guest Campaign a /c/:campaignId URL opens, or null for
@@ -173,7 +179,7 @@ export function WorkspaceGate({
     };
   }, [plan, verified, key, queryClient]);
 
-  const exits = (
+  const renderExits = () => (
     <WorkspaceExits
       user={user}
       except={key}
@@ -187,9 +193,11 @@ export function WorkspaceGate({
 
   if (plan === "nowhere") {
     return (
-      <WorkspaceNotice title={t("access.nowhereTitle")} body={t("access.nowhereBody")}>
-        {exits}
-      </WorkspaceNotice>
+      <Suspense fallback={<Boot />}>
+        <WorkspaceNotice title={t("access.nowhereTitle")} body={t("access.nowhereBody")}>
+          {renderExits()}
+        </WorkspaceNotice>
+      </Suspense>
     );
   }
 
@@ -197,32 +205,36 @@ export function WorkspaceGate({
     if (verified !== key) return <Boot />;
     const was = lastShown.current?.key === key ? lastShown.current.campaign : undefined;
     return (
-      <WorkspaceNotice
-        title={was ? t("access.goneTitleNamed", { campaign: was }) : t("access.goneTitle")}
-        body={t("access.goneBody")}
-      >
-        {exits}
-      </WorkspaceNotice>
+      <Suspense fallback={<Boot />}>
+        <WorkspaceNotice
+          title={was ? t("access.goneTitleNamed", { campaign: was }) : t("access.goneTitle")}
+          body={t("access.goneBody")}
+        >
+          {renderExits()}
+        </WorkspaceNotice>
+      </Suspense>
     );
   }
 
   if (plan === "switch" && outcome?.attempt === attempt.current) {
     return (
-      <WorkspaceNotice
-        title={t("access.switchFailedTitle")}
-        body={
-          outcome.error !== undefined
-            ? t("access.switchFailedBody", { message: errorMessage(outcome.error) })
-            : t("access.switchNoEffectBody")
-        }
-        onRetry={() => {
-          startedFor.current = null;
-          setOutcome(null);
-          setRetries((n) => n + 1);
-        }}
-      >
-        {exits}
-      </WorkspaceNotice>
+      <Suspense fallback={<Boot />}>
+        <WorkspaceNotice
+          title={t("access.switchFailedTitle")}
+          body={
+            outcome.error !== undefined
+              ? t("access.switchFailedBody", { message: errorMessage(outcome.error) })
+              : t("access.switchNoEffectBody")
+          }
+          onRetry={() => {
+            startedFor.current = null;
+            setOutcome(null);
+            setRetries((n) => n + 1);
+          }}
+        >
+          {renderExits()}
+        </WorkspaceNotice>
+      </Suspense>
     );
   }
 
