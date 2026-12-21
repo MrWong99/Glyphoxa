@@ -331,6 +331,42 @@ func (s *Store) ListEdges(ctx context.Context, campaignID uuid.UUID) ([]KGEdge, 
 	return out, nil
 }
 
+// ListEdgesForNodes returns every Edge in campaignID incident to at least one
+// Node in nodeIDs, ordered by (created_at, id). When includePrivate is false,
+// edges touching any gm_private endpoint are omitted in SQL so paginated graph
+// reads never leak private endpoints across page boundaries.
+func (s *Store) ListEdgesForNodes(ctx context.Context, campaignID uuid.UUID, nodeIDs []uuid.UUID, includePrivate bool) ([]KGEdge, error) {
+	if len(nodeIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT e.id, e.campaign_id, e.from_node_id, e.to_node_id, e.edge_type, e.note, e.disposition, e.created_at
+		   FROM kg_edge e
+		   JOIN kg_node nf ON nf.id = e.from_node_id AND nf.campaign_id = e.campaign_id
+		   JOIN kg_node nt ON nt.id = e.to_node_id AND nt.campaign_id = e.campaign_id
+		  WHERE e.campaign_id = $1
+		    AND (e.from_node_id = ANY($2::uuid[]) OR e.to_node_id = ANY($2::uuid[]))
+		    AND ($3::boolean OR (NOT nf.gm_private AND NOT nt.gm_private))
+		  ORDER BY e.created_at, e.id`, campaignID, nodeIDs, includePrivate)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list kg edges for nodes in campaign %s: %w", campaignID, err)
+	}
+	defer rows.Close()
+
+	var out []KGEdge
+	for rows.Next() {
+		e, err := scanKGEdge(rows)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan kg edge: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list kg edges for nodes in campaign %s: %w", campaignID, err)
+	}
+	return out, nil
+}
+
 // DeleteEdge removes a typed Edge by id, scoped to its owning Campaign (#342): the
 // DELETE matches (id, campaign_id), so an Edge in another Campaign is not deleted
 // and yields ErrNotFound — a cross-campaign delete is refused server-side. A

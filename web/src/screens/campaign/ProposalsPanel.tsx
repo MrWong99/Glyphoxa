@@ -24,6 +24,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { toastUndo } from "@/components/ui/toast";
 import { useI18n, type TFunc } from "@/i18n";
 import { apiErrorMessage, errorMessage, failedPreconditionMessage } from "@/lib/connectError";
+import { dedupeById, useMorePages } from "@/lib/useMorePages";
 import { registerPendingWrites } from "@/lib/pendingWrites";
 import { rosterRetry, useCampaignScreen } from "./campaignContext";
 import { resolveProposals, type ResolvedProposal } from "./graph/proposalGhosts";
@@ -99,10 +100,24 @@ export function ProposalsPanel({
   undoWindowMs?: number;
 }) {
   const { t } = useI18n();
+  const transport = useTransport();
+  const client = useMemo(() => createClient(CampaignService, transport), [transport]);
   const proposalsQ = useQuery(
     CampaignService.method.listKnowledgeProposals,
     {},
     { retry: retryUnlessNotFound },
+  );
+  const pager = useMorePages({
+    firstToken: proposalsQ.data?.nextPageToken,
+    resetKey: proposalsQ.dataUpdatedAt,
+    fetchPage: async (pageToken) => {
+      const res = await client.listKnowledgeProposals({ pageToken });
+      return { page: res.proposals, nextPageToken: res.nextPageToken };
+    },
+  });
+  const proposals = useMemo(
+    () => dedupeById([...(proposalsQ.data?.proposals ?? []), ...pager.extraPages.flat()]),
+    [proposalsQ.data, pager.extraPages],
   );
 
   return (
@@ -114,7 +129,16 @@ export function ProposalsPanel({
       // SAME one whether the GM just cleared the list or the refetch then
       // confirms it: a swap here would drop the keyboard focus it holds.
     >
-      {(data) => <Inbox proposals={data.proposals} undoWindowMs={undoWindowMs} />}
+      {() => (
+        <Inbox
+          proposals={proposals}
+          undoWindowMs={undoWindowMs}
+          hasMore={pager.hasMore}
+          loadingMore={pager.loadingMore}
+          loadMoreError={pager.loadMoreError ? errorMessage(pager.loadMoreError) : null}
+          onLoadMore={() => void pager.loadMore()}
+        />
+      )}
     </QueryBoundary>
   );
 }
@@ -145,7 +169,21 @@ function InboxEmpty({ takeFocus }: { takeFocus?: MutableRefObject<boolean> }) {
   );
 }
 
-function Inbox({ proposals, undoWindowMs }: { proposals: KnowledgeProposal[]; undoWindowMs: number }) {
+function Inbox({
+  proposals,
+  undoWindowMs,
+  hasMore,
+  loadingMore,
+  loadMoreError,
+  onLoadMore,
+}: {
+  proposals: KnowledgeProposal[];
+  undoWindowMs: number;
+  hasMore: boolean;
+  loadingMore: boolean;
+  loadMoreError: string | null;
+  onLoadMore: () => void;
+}) {
   const { t } = useI18n();
   const { openNode, openView } = useCampaignScreen();
   const queryClient = useQueryClient();
@@ -728,6 +766,16 @@ function Inbox({ proposals, undoWindowMs }: { proposals: KnowledgeProposal[]; un
               </ul>
             </div>
           ))}
+          {loadMoreError && (
+            <p role="alert">{t("common.loadMoreError", { message: loadMoreError })}</p>
+          )}
+          {hasMore && (
+            <div className="gx-inbox__more">
+              <Button type="button" variant="secondary" size="sm" loading={loadingMore} onClick={onLoadMore}>
+                {t("common.loadMoreProposals")}
+              </Button>
+            </div>
+          )}
         </div>
       )}
 

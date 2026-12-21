@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -843,9 +844,50 @@ func (f *fakeKGNodeStore) CreateNode(_ context.Context, n storage.NewKGNode) (st
 	return created, nil
 }
 
-func (f *fakeKGNodeStore) ListNodes(_ context.Context, campaignID uuid.UUID) ([]storage.KGNode, error) {
+var fakeNodeTypeOrder = map[storage.KGNodeType]int{
+	storage.KGNodeCharacter:  1,
+	storage.KGNodeNPC:        2,
+	storage.KGNodeLocation:   3,
+	storage.KGNodeFaction:    4,
+	storage.KGNodeItem:       5,
+	storage.KGNodePlotThread: 6,
+	storage.KGNodeNote:       7,
+}
+
+func nodeKeyAfter(t storage.KGNodeType, name string, id uuid.UUID, p storage.KGNodePage) bool {
+	if p.AfterType == "" {
+		return true
+	}
+	to, po := fakeNodeTypeOrder[t], fakeNodeTypeOrder[p.AfterType]
+	if to != po {
+		return to > po
+	}
+	ln, pn := strings.ToLower(name), strings.ToLower(p.AfterName)
+	if ln != pn {
+		return ln > pn
+	}
+	return id.String() > p.AfterID.String()
+}
+
+func (f *fakeKGNodeStore) ListNodesPage(_ context.Context, campaignID uuid.UUID, p storage.KGNodePage) ([]storage.KGNode, error) {
 	f.listNodesCampaign = campaignID
-	return f.nodes, f.nodeListErr
+	if f.nodeListErr != nil {
+		return nil, f.nodeListErr
+	}
+	var out []storage.KGNode
+	for _, n := range f.nodes {
+		if !p.IncludePrivate && n.GMPrivate {
+			continue
+		}
+		if !nodeKeyAfter(n.Type, n.Name, n.ID, p) {
+			continue
+		}
+		out = append(out, n)
+		if p.Limit > 0 && len(out) >= p.Limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeKGNodeStore) UpdateNode(_ context.Context, u storage.KGNodeUpdate) (storage.KGNode, error) {
@@ -1036,9 +1078,26 @@ func newFakeProposalStore() *fakeProposalStore {
 	return &fakeProposalStore{fakeActive: newFakeActive()}
 }
 
-func (f *fakeProposalStore) ListPendingKnowledgeProposals(_ context.Context, campaignID uuid.UUID) ([]storage.KnowledgeProposal, error) {
+func (f *fakeProposalStore) ListPendingKnowledgeProposalsPage(_ context.Context, campaignID uuid.UUID, p storage.KnowledgeProposalPage) ([]storage.KnowledgeProposal, error) {
 	f.listProposalsCampaign = campaignID
-	return f.pendingProposals, f.listProposalsErr
+	if f.listProposalsErr != nil {
+		return nil, f.listProposalsErr
+	}
+	var out []storage.KnowledgeProposal
+	for _, prop := range f.pendingProposals {
+		if !p.AfterCreatedAt.IsZero() {
+			ct := prop.CreatedAt.UTC()
+			at := p.AfterCreatedAt.UTC()
+			if ct.Before(at) || (ct.Equal(at) && prop.ID.String() <= p.AfterID.String()) {
+				continue
+			}
+		}
+		out = append(out, prop)
+		if p.Limit > 0 && len(out) >= p.Limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeProposalStore) GetPendingKnowledgeProposal(_ context.Context, campaignID, _ uuid.UUID) (storage.KnowledgeProposal, error) {
@@ -1250,16 +1309,65 @@ func newFakeKGGraphStore() *fakeKGGraphStore {
 	return &fakeKGGraphStore{fakeActive: newFakeActive()}
 }
 
-func (f *fakeKGGraphStore) ListGraphNodes(_ context.Context, campaignID uuid.UUID) ([]storage.KGGraphNode, error) {
+func (f *fakeKGGraphStore) ListGraphNodesPage(_ context.Context, campaignID uuid.UUID, p storage.KGNodePage) ([]storage.KGGraphNode, error) {
 	f.graphNodeCalls++
 	f.graphCampaign = campaignID
-	return f.graphNodes, f.graphNodeErr
+	if f.graphNodeErr != nil {
+		return nil, f.graphNodeErr
+	}
+	var out []storage.KGGraphNode
+	for _, n := range f.graphNodes {
+		if !p.IncludePrivate && n.GMPrivate {
+			continue
+		}
+		if !nodeKeyAfter(n.Type, n.Name, n.ID, p) {
+			continue
+		}
+		out = append(out, n)
+		if p.Limit > 0 && len(out) >= p.Limit {
+			break
+		}
+	}
+	return out, nil
 }
 
-func (f *fakeKGGraphStore) ListEdges(_ context.Context, campaignID uuid.UUID) ([]storage.KGEdge, error) {
+func (f *fakeKGGraphStore) ListEdgesForNodes(_ context.Context, campaignID uuid.UUID, nodeIDs []uuid.UUID, includePrivate bool) ([]storage.KGEdge, error) {
 	f.edgeCalls++
 	f.edgeCampaign = campaignID
-	return f.edges, f.edgeErr
+	if f.edgeErr != nil {
+		return nil, f.edgeErr
+	}
+	if len(nodeIDs) == 0 {
+		return nil, nil
+	}
+	inPage := make(map[uuid.UUID]struct{}, len(nodeIDs))
+	for _, id := range nodeIDs {
+		inPage[id] = struct{}{}
+	}
+	privateNodes := make(map[uuid.UUID]struct{})
+	if !includePrivate {
+		for _, n := range f.graphNodes {
+			if n.GMPrivate {
+				privateNodes[n.ID] = struct{}{}
+			}
+		}
+	}
+	var out []storage.KGEdge
+	for _, e := range f.edges {
+		_, fromIn := inPage[e.FromNodeID]
+		_, toIn := inPage[e.ToNodeID]
+		if !fromIn && !toIn {
+			continue
+		}
+		if _, p := privateNodes[e.FromNodeID]; p {
+			continue
+		}
+		if _, p := privateNodes[e.ToNodeID]; p {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // fakeKGPreviewStore fakes the agent-knowledge lens slice (#535): agents backs the

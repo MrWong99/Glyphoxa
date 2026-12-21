@@ -358,6 +358,67 @@ func (s *Store) ListNodes(ctx context.Context, campaignID uuid.UUID) ([]KGNode, 
 	return out, nil
 }
 
+// MaxKGNodePageLimit is the defensive upper bound on rows returned by
+// [Store.ListNodesPage] (covers RPC max page_size 500 + 1 lookahead).
+const MaxKGNodePageLimit = 501
+
+// KGNodePage narrows [Store.ListNodesPage] and [Store.ListGraphNodesPage] with
+// a keyset cursor in (node_type, lower(name), id) order. IncludePrivate=false
+// filters out gm_private rows in SQL so guest pages never shrink or expose
+// hidden-row counts.
+type KGNodePage struct {
+	IncludePrivate bool
+	AfterType      KGNodeType
+	AfterName      string
+	AfterID        uuid.UUID
+	Limit          int
+}
+
+// ListNodesPage returns one keyset page of Knowledge Graph Nodes in display
+// order (node_type, lower(name), id).
+func (s *Store) ListNodesPage(ctx context.Context, campaignID uuid.UUID, p KGNodePage) ([]KGNode, error) {
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > MaxKGNodePageLimit {
+		limit = MaxKGNodePageLimit
+	}
+	var afterType *string
+	var afterID *uuid.UUID
+	if p.AfterType != "" {
+		t := string(p.AfterType)
+		afterType = &t
+		id := p.AfterID
+		afterID = &id
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT `+kgNodeColumnsAspects(false)+`
+		   FROM kg_node
+		  WHERE campaign_id = $1
+		    AND ($2::boolean OR NOT gm_private)
+		    AND ($3::kg_node_type IS NULL OR (node_type, lower(name), id) > ($3::kg_node_type, lower($4::text), $5::uuid))
+		  ORDER BY node_type, lower(name), id
+		  LIMIT $6`, campaignID, p.IncludePrivate, afterType, p.AfterName, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list kg nodes page for campaign %s: %w", campaignID, err)
+	}
+	defer rows.Close()
+
+	var out []KGNode
+	for rows.Next() {
+		n, err := scanKGNodeAspects(rows)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan kg node: %w", err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list kg nodes page for campaign %s: %w", campaignID, err)
+	}
+	return out, nil
+}
+
 // MaxAgentFactNodes is [kgFactsCap], exported so the GM-facing preview (#535) can
 // tell the GM that the SQL read itself clipped their NPC's neighbourhood. Without
 // it, a hub NPC with more than this many neighbours would show the extras as

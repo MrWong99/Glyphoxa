@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -315,6 +316,57 @@ func (s *Store) ListPlanningMessages(ctx context.Context, campaignID, threadID u
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("storage: list planning messages for %s: %w", threadID, err)
 	}
+	return out, nil
+}
+
+// MaxPlanningMessagePageLimit is the defensive upper bound on rows returned by
+// [Store.ListPlanningMessagesPage] (covers RPC max page_size 500 + 1 lookahead).
+const MaxPlanningMessagePageLimit = 501
+
+// PlanningMessagePage narrows [Store.ListPlanningMessagesPage]: when BeforeSeq
+// is <= 0 it loads the latest Limit messages; when BeforeSeq > 0 it loads up
+// to Limit messages strictly older than BeforeSeq. Results are always returned
+// in chronological seq ASC order.
+type PlanningMessagePage struct {
+	BeforeSeq int64
+	Limit     int
+}
+
+// ListPlanningMessagesPage returns one keyset window of a thread's messages in
+// seq ASC order. Page 1 (BeforeSeq <= 0) returns the latest messages; setting
+// BeforeSeq to the earliest seen seq walks backwards through older history.
+func (s *Store) ListPlanningMessagesPage(ctx context.Context, campaignID, threadID uuid.UUID, p PlanningMessagePage) ([]PlanningMessage, error) {
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > MaxPlanningMessagePageLimit {
+		limit = MaxPlanningMessagePageLimit
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT `+planningMessageColumns+`
+		   FROM planning_message
+		  WHERE thread_id = $1 AND campaign_id = $2
+		    AND ($3 <= 0 OR seq < $3)
+		  ORDER BY seq DESC
+		  LIMIT $4`, threadID, campaignID, p.BeforeSeq, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list planning messages page for %s: %w", threadID, err)
+	}
+	defer rows.Close()
+
+	var out []PlanningMessage
+	for rows.Next() {
+		m, err := scanPlanningMessage(rows)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan planning message: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list planning messages page for %s: %w", threadID, err)
+	}
+	slices.Reverse(out)
 	return out, nil
 }
 

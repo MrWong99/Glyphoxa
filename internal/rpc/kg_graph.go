@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -24,8 +25,8 @@ type kgGraph struct {
 // there is deliberately no write here, because the graph edits through the
 // EXISTING node/edge RPCs rather than introducing a second write path.
 type kgGraphStore interface {
-	ListGraphNodes(ctx context.Context, campaignID uuid.UUID) ([]storage.KGGraphNode, error)
-	ListEdges(ctx context.Context, campaignID uuid.UUID) ([]storage.KGEdge, error)
+	ListGraphNodesPage(ctx context.Context, campaignID uuid.UUID, p storage.KGNodePage) ([]storage.KGGraphNode, error)
+	ListEdgesForNodes(ctx context.Context, campaignID uuid.UUID, nodeIDs []uuid.UUID, includePrivate bool) ([]storage.KGEdge, error)
 	// SimilarNodePairs backs the GM-initiated probable-duplicate check (#536);
 	// CountUnembeddedNodesInCampaign says how much of the wiki that check could not
 	// see yet.
@@ -49,28 +50,50 @@ type kgGraphStore interface {
 // No campaign is CodeNotFound; a storage failure is CodeInternal.
 func (s *kgGraph) GetKnowledgeGraph(
 	ctx context.Context,
-	_ *connect.Request[managementv1.GetKnowledgeGraphRequest],
+	req *connect.Request[managementv1.GetKnowledgeGraphRequest],
 ) (*connect.Response[managementv1.GetKnowledgeGraphResponse], error) {
+	pageSize, err := clampPageSize(req.Msg.GetPageSize(), defaultGraphPageSize, maxGraphPageSize)
+	if err != nil {
+		return nil, err
+	}
+	secrets := seesSecrets(ctx)
+	page := storage.KGNodePage{
+		IncludePrivate: secrets,
+		Limit:          pageSize + 1,
+	}
+	if tok := strings.TrimSpace(req.Msg.GetPageToken()); tok != "" {
+		nt, name, id, derr := decodeNodeCursor(tok)
+		if derr != nil {
+			return nil, derr
+		}
+		page.AfterType = nt
+		page.AfterName = name
+		page.AfterID = id
+	}
+
 	c, err := s.active.campaignFor(ctx, "GetKnowledgeGraph")
 	if err != nil {
 		return nil, err
 	}
 
-	nodes, err := s.store.ListGraphNodes(ctx, c.ID)
+	nodes, err := s.store.ListGraphNodesPage(ctx, c.ID, page)
 	if err != nil {
 		return nil, internalErr(s.active.logger(), "GetKnowledgeGraph: list nodes failed", err, "campaign_id", c.ID)
 	}
-	edges, err := s.store.ListEdges(ctx, c.ID)
-	if err != nil {
-		return nil, internalErr(s.active.logger(), "GetKnowledgeGraph: list edges failed", err, "campaign_id", c.ID)
+
+	var nextToken string
+	if len(nodes) > pageSize {
+		nodes = nodes[:pageSize]
+		last := nodes[len(nodes)-1]
+		nextToken = encodeNodeCursor(last.Type, last.Name, last.ID)
 	}
 
-	out := &managementv1.GetKnowledgeGraphResponse{
-		Nodes: make([]*managementv1.GraphNode, 0, len(nodes)),
-		Edges: make([]*managementv1.GraphEdge, 0, len(edges)),
-	}
-	secrets := seesSecrets(ctx)
+	nodeIDs := make([]uuid.UUID, 0, len(nodes))
 	withheld := make(map[uuid.UUID]struct{})
+	out := &managementv1.GetKnowledgeGraphResponse{
+		Nodes:         make([]*managementv1.GraphNode, 0, len(nodes)),
+		NextPageToken: nextToken,
+	}
 	for _, n := range nodes {
 		if !secrets {
 			if n.GMPrivate {
@@ -79,6 +102,7 @@ func (s *kgGraph) GetKnowledgeGraph(
 			}
 			n.AspectCount = n.PublicAspectCount
 		}
+		nodeIDs = append(nodeIDs, n.ID)
 		gn := &managementv1.GraphNode{
 			Id:                n.ID.String(),
 			NodeType:          toProtoNodeType(n.Type),
@@ -93,6 +117,12 @@ func (s *kgGraph) GetKnowledgeGraph(
 		}
 		out.Nodes = append(out.Nodes, gn)
 	}
+
+	edges, err := s.store.ListEdgesForNodes(ctx, c.ID, nodeIDs, secrets)
+	if err != nil {
+		return nil, internalErr(s.active.logger(), "GetKnowledgeGraph: list edges failed", err, "campaign_id", c.ID)
+	}
+	out.Edges = make([]*managementv1.GraphEdge, 0, len(edges))
 	for _, e := range edges {
 		if isWithheld(withheld, e.FromNodeID) || isWithheld(withheld, e.ToNodeID) {
 			continue

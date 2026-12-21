@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createClient } from "@connectrpc/connect";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { timestampDate } from "@bufbuild/protobuf/wkt";
@@ -35,6 +36,7 @@ import type { PlanningMessage, PlanningThread } from "@gen/glyphoxa/management/v
 import { useCan } from "@/app/capabilities";
 import { useScreenNav } from "@/app/screenNav";
 import { invalidateMethodQueries } from "@/lib/queryClient";
+import { dedupeById, useMorePages } from "@/lib/useMorePages";
 import { apiErrorMessage, errorMessage, isNotFound } from "@/lib/connectError";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { Badge } from "@/components/ui/Badge";
@@ -281,6 +283,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     planning.call.threadId === selectedId;
   const pausedHintId = useId();
 
+  const chatClient = useMemo(() => createClient(ChatService, transport), [transport]);
   const threadQuery = useQuery(
     ChatService.method.getPlanningThread,
     { campaignId, threadId: selectedId ?? "" },
@@ -293,10 +296,28 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
       refetchInterval: callHere ? CALL_THREAD_REFETCH_MS : false,
     },
   );
-  const messages: PlanningMessage[] = useMemo(
-    () => (selectedId !== null && threadQuery.data ? threadQuery.data.messages : []),
-    [selectedId, threadQuery.data],
-  );
+  // Keyed on campaignId + selectedId (not dataUpdatedAt) so periodic live-call
+  // refetches of page 1 never collapse older messages the GM already loaded.
+  const messagesPager = useMorePages({
+    firstToken: threadQuery.data?.nextPageToken,
+    resetKey: `${campaignId}:${selectedId ?? ""}`,
+    fetchPage: async (pageToken) => {
+      const res = await chatClient.getPlanningThread({
+        campaignId,
+        threadId: selectedId ?? "",
+        pageToken,
+      });
+      return { page: res.messages, nextPageToken: res.nextPageToken };
+    },
+  });
+  const messages: PlanningMessage[] = useMemo(() => {
+    if (selectedId === null || !threadQuery.data) return [];
+    if (messagesPager.extraPages.length === 0) return threadQuery.data.messages;
+    // extraPages holds progressively older chronological slices; reverse page
+    // order so oldest messages precede newer ones, then dedupe against page 1.
+    const older = [...messagesPager.extraPages].reverse().flat();
+    return dedupeById([...older, ...threadQuery.data.messages]);
+  }, [selectedId, threadQuery.data, messagesPager.extraPages]);
 
   // A call that was open to everyone has written to the open conversation
   // (ADR-0074). The mark is permanent, so whichever read saw it is right: the
@@ -706,6 +727,25 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
             {showStarters && (
               <li className="gx-planning__notice-item">
                 <Starters disabled={busy || creating || callHere} guest={can.guest} onPick={pickStarter} />
+              </li>
+            )}
+
+            {selectedId !== null && messagesPager.hasMore && (
+              <li className="gx-planning__notice-item">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={messagesPager.loadingMore}
+                  onClick={() => void messagesPager.loadMore()}
+                >
+                  {t("common.loadOlderMessages")}
+                </Button>
+                {messagesPager.loadMoreError !== null && (
+                  <p role="alert">
+                    {t("common.loadMoreError", { message: errorMessage(messagesPager.loadMoreError) })}
+                  </p>
+                )}
               </li>
             )}
 

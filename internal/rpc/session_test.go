@@ -363,14 +363,28 @@ func (f *fakeSessionStore) SearchTranscriptLines(_ context.Context, campaignID u
 	return f.searchLines, nil
 }
 
-func (f *fakeSessionStore) ListVoiceSessions(_ context.Context, campaignID uuid.UUID, limit int) ([]storage.VoiceSession, error) {
+func (f *fakeSessionStore) ListVoiceSessionsPage(_ context.Context, campaignID uuid.UUID, p storage.VoiceSessionPage) ([]storage.VoiceSession, error) {
 	f.listSessionCall++
 	f.listCampaign = campaignID
-	f.listLimit = limit
+	f.listLimit = p.Limit
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return f.listSessions, nil
+	var out []storage.VoiceSession
+	for _, s := range f.listSessions {
+		if !p.BeforeStartedAt.IsZero() {
+			st := s.StartedAt.UTC()
+			bt := p.BeforeStartedAt.UTC()
+			if st.After(bt) || (st.Equal(bt) && s.ID.String() >= p.BeforeID.String()) {
+				continue
+			}
+		}
+		out = append(out, s)
+		if p.Limit > 0 && len(out) >= p.Limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeSessionStore) GetVoiceSession(_ context.Context, id uuid.UUID) (storage.VoiceSession, error) {
@@ -760,8 +774,8 @@ func TestListSessions_ScopesToActiveCampaignAndMaps(t *testing.T) {
 	if store.listCampaign != campaignID {
 		t.Errorf("listed campaign = %s, want the Active Campaign %s (server-resolved, not client)", store.listCampaign, campaignID)
 	}
-	if store.listLimit != 50 {
-		t.Errorf("list limit = %d, want the fixed server policy 50", store.listLimit)
+	if store.listLimit != 51 {
+		t.Errorf("list limit = %d, want default page_size 50 + 1 lookahead (51)", store.listLimit)
 	}
 	got := resp.Msg.GetSessions()
 	if len(got) != 2 {

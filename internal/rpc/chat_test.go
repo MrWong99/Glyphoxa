@@ -94,12 +94,23 @@ func (f *fakeChatStore) GetPlanningThread(_ context.Context, campaignID, id uuid
 	return t, nil
 }
 
-func (f *fakeChatStore) ListPlanningMessages(_ context.Context, campaignID, threadID uuid.UUID) ([]storage.PlanningMessage, error) {
+func (f *fakeChatStore) ListPlanningMessagesPage(_ context.Context, campaignID, threadID uuid.UUID, p storage.PlanningMessagePage) ([]storage.PlanningMessage, error) {
 	t, ok := f.threads[threadID]
 	if !ok || t.CampaignID != campaignID {
 		return nil, nil
 	}
-	return f.messages[threadID], nil
+	all := f.messages[threadID]
+	var filtered []storage.PlanningMessage
+	for _, m := range all {
+		if p.BeforeSeq > 0 && m.Seq >= p.BeforeSeq {
+			continue
+		}
+		filtered = append(filtered, m)
+	}
+	if p.Limit > 0 && len(filtered) > p.Limit {
+		filtered = filtered[len(filtered)-p.Limit:]
+	}
+	return filtered, nil
 }
 
 func (f *fakeChatStore) CreatePlanningThread(_ context.Context, campaignID uuid.UUID, title string) (storage.PlanningThread, error) {

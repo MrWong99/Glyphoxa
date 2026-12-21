@@ -46,7 +46,7 @@ type knowledgeProposals struct {
 // single-proposal read the similarity hint keys off, the atomic approve/reject
 // writes, and the two similarity searches the hint runs.
 type knowledgeProposalStore interface {
-	ListPendingKnowledgeProposals(ctx context.Context, campaignID uuid.UUID) ([]storage.KnowledgeProposal, error)
+	ListPendingKnowledgeProposalsPage(ctx context.Context, campaignID uuid.UUID, p storage.KnowledgeProposalPage) ([]storage.KnowledgeProposal, error)
 	GetPendingKnowledgeProposal(ctx context.Context, campaignID, id uuid.UUID) (storage.KnowledgeProposal, error)
 	ApproveKnowledgeProposal(ctx context.Context, campaignID, id uuid.UUID) error
 	RejectKnowledgeProposal(ctx context.Context, campaignID, id uuid.UUID) error
@@ -77,20 +77,44 @@ const similarNodesLimit = 5
 // reject it. No campaign is CodeNotFound; a storage failure is CodeInternal.
 func (s *knowledgeProposals) ListKnowledgeProposals(
 	ctx context.Context,
-	_ *connect.Request[managementv1.ListKnowledgeProposalsRequest],
+	req *connect.Request[managementv1.ListKnowledgeProposalsRequest],
 ) (*connect.Response[managementv1.ListKnowledgeProposalsResponse], error) {
+	pageSize, err := clampPageSize(req.Msg.GetPageSize(), defaultProposalsPageSize, maxProposalsPageSize)
+	if err != nil {
+		return nil, err
+	}
+	page := storage.KnowledgeProposalPage{Limit: pageSize + 1}
+	if tok := strings.TrimSpace(req.Msg.GetPageToken()); tok != "" {
+		afterAt, afterID, derr := decodeTimeIDCursor(tok)
+		if derr != nil {
+			return nil, derr
+		}
+		page.AfterCreatedAt = afterAt
+		page.AfterID = afterID
+	}
+
 	c, err := s.active.campaignFor(ctx, "ListKnowledgeProposals")
 	if err != nil {
 		return nil, err
 	}
 
-	proposals, err := s.store.ListPendingKnowledgeProposals(ctx, c.ID)
+	proposals, err := s.store.ListPendingKnowledgeProposalsPage(ctx, c.ID, page)
 	if err != nil {
 		return nil, internalErr(s.active.logger(), "ListKnowledgeProposals: store list failed", err, "campaign_id", c.ID)
 	}
 
+	var nextToken string
+	if len(proposals) > pageSize {
+		proposals = proposals[:pageSize]
+		last := proposals[len(proposals)-1]
+		nextToken = encodeTimeIDCursor(last.CreatedAt, last.ID)
+	}
+
 	out := mapSlice(proposals, toProtoKnowledgeProposal)
-	return connect.NewResponse(&managementv1.ListKnowledgeProposalsResponse{Proposals: out}), nil
+	return connect.NewResponse(&managementv1.ListKnowledgeProposalsResponse{
+		Proposals:     out,
+		NextPageToken: nextToken,
+	}), nil
 }
 
 // ApproveKnowledgeProposal lands a pending proposal's write on the KG and marks it

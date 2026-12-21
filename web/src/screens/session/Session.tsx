@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useQuery, useMutation } from "@connectrpc/connect-query";
+import { createClient } from "@connectrpc/connect";
+import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Copy, Download, Mic, Play, ScrollText, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -29,6 +30,7 @@ import { useScreenNav, type ScreenSearch } from "@/app/screenNav";
 import { errorMessage, isNotFound } from "@/lib/connectError";
 import { downloadBlob } from "@/lib/download";
 import { invalidateMethodQueries } from "@/lib/queryClient";
+import { dedupeById, useMorePages } from "@/lib/useMorePages";
 import { formatElapsed, useElapsedSeconds } from "@/lib/useLiveSession";
 import { useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { ActionBar } from "./ActionBar";
@@ -161,11 +163,24 @@ export function Session() {
 
   // ---- which session is on screen ------------------------------------------
   //
-  // ListSessions returns the campaign's sessions newest-first (server-scoped,
-  // never a client id). retry:false keeps the history a soft feature — a server
-  // without the RPC just shows none.
+  // ListSessions returns a keyset-paginated slice of the campaign's sessions
+  // newest-first (server-scoped, never a client id). retry:false keeps the
+  // history a soft feature — a server without the RPC just shows none.
+  const sessionTransport = useTransport();
+  const sessionClient = useMemo(() => createClient(SessionService, sessionTransport), [sessionTransport]);
   const sessionsQ = useQuery(SessionService.method.listSessions, {}, { retry: false });
-  const pastSessions = useMemo(() => sessionsQ.data?.sessions ?? [], [sessionsQ.data]);
+  const sessionsPager = useMorePages({
+    firstToken: sessionsQ.data?.nextPageToken,
+    resetKey: sessionsQ.dataUpdatedAt,
+    fetchPage: async (pageToken) => {
+      const res = await sessionClient.listSessions({ pageToken });
+      return { page: res.sessions, nextPageToken: res.nextPageToken };
+    },
+  });
+  const pastSessions = useMemo(
+    () => dedupeById([...(sessionsQ.data?.sessions ?? []), ...sessionsPager.extraPages.flat()]),
+    [sessionsQ.data, sessionsPager.extraPages],
+  );
 
   // ?session= is the session being VIEWED; absent means the current one — the
   // live feed stays the default (#270 AC5). Until getSession has settled there
@@ -700,7 +715,15 @@ export function Session() {
         title={t("session.title")}
         actions={
           pastSessions.length > 0 && (
-            <SessionHistory sessions={pastSessions} viewedSessionId={renderedSessionId} onPick={viewSession} />
+            <SessionHistory
+              sessions={pastSessions}
+              viewedSessionId={renderedSessionId}
+              onPick={viewSession}
+              hasMore={sessionsPager.hasMore}
+              loadingMore={sessionsPager.loadingMore}
+              loadMoreError={sessionsPager.loadMoreError ? errorMessage(sessionsPager.loadMoreError) : null}
+              onLoadMore={() => void sessionsPager.loadMore()}
+            />
           )
         }
       />

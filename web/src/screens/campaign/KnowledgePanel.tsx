@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { createClient } from "@connectrpc/connect";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -28,6 +29,7 @@ import type { Node } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 import { useGuardedSearchKeys, useScreenNav } from "@/app/screenNav";
 import { apiErrorMessage, errorMessage } from "@/lib/connectError";
+import { dedupeById, useMorePages } from "@/lib/useMorePages";
 import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { useI18n } from "@/i18n";
 import { Badge } from "@/components/ui/Badge";
@@ -122,8 +124,22 @@ export function KnowledgePanel({
   useGuardedSearchKeys("node");
   const stacked = useStacked();
 
+  const campaignTransport = useTransport();
+  const campaignClient = useMemo(() => createClient(CampaignService, campaignTransport), [campaignTransport]);
   const listQuery = useQuery(CampaignService.method.listNodes, {});
-  const allNodes = listQuery.data?.nodes ?? NO_NODES;
+  const nodesPager = useMorePages({
+    firstToken: listQuery.data?.nextPageToken,
+    resetKey: listQuery.dataUpdatedAt,
+    fetchPage: async (pageToken) => {
+      const res = await campaignClient.listNodes({ pageToken });
+      return { page: res.nodes, nextPageToken: res.nextPageToken };
+    },
+  });
+  const allNodes = useMemo(() => {
+    const first = listQuery.data?.nodes ?? NO_NODES;
+    if (nodesPager.extraPages.length === 0) return first;
+    return dedupeById([...first, ...nodesPager.extraPages.flat()]);
+  }, [listQuery.data, nodesPager.extraPages]);
 
   // ── What is open ──────────────────────────────────────────────────────────
   // The open entry is the URL's, resolved against the live list on every
@@ -210,12 +226,28 @@ export function KnowledgePanel({
   // and nothing the GM does to the view may silently discard it.
   const [draftState, setDraftState] = useState<DraftState>(EMPTY_DRAFT);
 
-  // The whole-graph payload (#534), read only by the map and the checkup: a GM
-  // who never opens either pays nothing for it.
+  // The whole-graph payload (#534, paginated #831), read only by the map and
+  // the checkup: a GM who never opens either pays nothing for it.
   const graphQuery = useQuery(
     CampaignService.method.getKnowledgeGraph,
     {},
     { enabled: mode === "graph" || mode === "health" },
+  );
+  const graphPager = useMorePages({
+    firstToken: graphQuery.data?.nextPageToken,
+    resetKey: graphQuery.dataUpdatedAt,
+    fetchPage: async (pageToken) => {
+      const res = await campaignClient.getKnowledgeGraph({ pageToken });
+      return { page: { nodes: res.nodes, edges: res.edges }, nextPageToken: res.nextPageToken };
+    },
+  });
+  const mergedGraphNodes = useMemo(
+    () => dedupeById([...(graphQuery.data?.nodes ?? []), ...graphPager.extraPages.flatMap((p) => p.nodes)]),
+    [graphQuery.data, graphPager.extraPages],
+  );
+  const mergedGraphEdges = useMemo(
+    () => dedupeById([...(graphQuery.data?.edges ?? []), ...graphPager.extraPages.flatMap((p) => p.edges)]),
+    [graphQuery.data, graphPager.extraPages],
   );
   // The duplicate scan is an exact pairwise comparison the GM waits for, and
   // its result is worked through by opening entries one by one. It is held here
@@ -752,31 +784,51 @@ export function KnowledgePanel({
         {visible.map((n) => cardFor(n, false))}
       </ul>
     ) : (
-      groups.map((g) => {
-        const label = t(metaOf(g.type).labelKey);
-        const open = !collapsed.includes(g.type);
-        return (
-          <section key={g.type} className="gx-wiki-typegroup" aria-label={label}>
-            <h3 className="gx-wiki-typegroup__head">
-              <button
-                type="button"
-                className="gx-wiki-typegroup__toggle"
-                aria-expanded={open}
-                onClick={() => toggleGroup(g.type)}
-              >
-                {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-                {label} <span className="gx-wiki-typegroup__count">{g.items.length}</span>
-              </button>
-            </h3>
-            {open && <ul className="gx-wiki-cards">{g.items.map((n) => cardFor(n, true))}</ul>}
-          </section>
-        );
-      })
+      <>
+        {groups.map((g) => {
+          const label = t(metaOf(g.type).labelKey);
+          const open = !collapsed.includes(g.type);
+          return (
+            <section key={g.type} className="gx-wiki-typegroup" aria-label={label}>
+              <h3 className="gx-wiki-typegroup__head">
+                <button
+                  type="button"
+                  className="gx-wiki-typegroup__toggle"
+                  aria-expanded={open}
+                  onClick={() => toggleGroup(g.type)}
+                >
+                  {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+                  {label} <span className="gx-wiki-typegroup__count">{g.items.length}</span>
+                </button>
+              </h3>
+              {open && <ul className="gx-wiki-cards">{g.items.map((n) => cardFor(n, true))}</ul>}
+            </section>
+          );
+        })}
+        {nodesPager.loadMoreError !== null && (
+          <p className="gx-wiki-list__more-error" role="alert">
+            {t("common.loadMoreError", { message: errorMessage(nodesPager.loadMoreError) })}
+          </p>
+        )}
+        {nodesPager.hasMore && (
+          <div className="gx-wiki-list__more">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={nodesPager.loadingMore}
+              onClick={() => void nodesPager.loadMore()}
+            >
+              {t("common.loadMoreEntries")}
+            </Button>
+          </div>
+        )}
+      </>
     );
 
   const graphNodes = useMemo(
-    () => (graphQuery.data?.nodes ?? []).filter((n) => matchesTags(n.id)),
-    [graphQuery.data, matchesTags],
+    () => mergedGraphNodes.filter((n) => matchesTags(n.id)),
+    [mergedGraphNodes, matchesTags],
   );
 
   const modeContent =
@@ -790,11 +842,11 @@ export function KnowledgePanel({
         skeleton={<Skeleton.Block height={360} />}
         errorTitle={t("knowledge.loadMapTitle")}
       >
-        {(graph) =>
+        {() =>
           mode === "health" ? (
             <WorldHealthPanel
-              nodes={graph.nodes}
-              edges={graph.edges}
+              nodes={mergedGraphNodes}
+              edges={mergedGraphEdges}
               onOpenNode={(id) => openEntry(id)}
               onOpenCast={onOpenCast ?? openAgent}
               duplicateScan={duplicateScan}
@@ -802,12 +854,16 @@ export function KnowledgePanel({
           ) : (
             <KnowledgeGraph
               nodes={graphNodes}
-              edges={graph.edges}
+              edges={mergedGraphEdges}
               selectedID={creating === null ? selectedId : null}
               types={types}
               matchIDs={searchFailed ? null : matchIDs}
               onSelectNode={(id) => openEntry(id)}
               onGraphChanged={invalidate}
+              hasMore={graphPager.hasMore}
+              loadingMore={graphPager.loadingMore}
+              loadMoreError={graphPager.loadMoreError ? errorMessage(graphPager.loadMoreError) : null}
+              onLoadMore={() => void graphPager.loadMore()}
             />
           )
         }
