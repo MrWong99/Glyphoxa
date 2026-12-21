@@ -59,21 +59,28 @@ type MetricsRecorder interface {
 	// rebuilds the voice connection.
 	// (glyphoxa_voice_media_stall_rebuilds_total)
 	MediaStallRebuild(guild string)
+	// InboundRTPSeqGap reports an inbound RTP sequence discontinuity observed
+	// on one speaker's SSRC stream (#688). When reorder is false, n is the
+	// count of missing sequence numbers jumped over (diff - 1 > 0); when
+	// reorder is true, n is 1 for an out-of-order or duplicate packet.
+	// (glyphoxa_voice_inbound_rtp_seq_gaps_total{kind="gap"|"reorder"})
+	InboundRTPSeqGap(guild string, reorder bool, n int)
 }
 
 // DiscardMetrics is the no-op MetricsRecorder used when none is configured.
 type DiscardMetrics struct{}
 
-func (DiscardMetrics) InboundFramesDropped(string, int) {}
-func (DiscardMetrics) InboundUndecodableFrame(string)   {}
-func (DiscardMetrics) SessionOpened(string)             {}
-func (DiscardMetrics) SessionClosed(string)             {}
-func (DiscardMetrics) PlaybackStarted(string)           {}
-func (DiscardMetrics) PlaybackFinished(string, bool)    {}
-func (DiscardMetrics) BargeCancelled(string)            {}
-func (DiscardMetrics) UDPKeepaliveSent()                {}
-func (DiscardMetrics) UDPKeepaliveSendError()           {}
-func (DiscardMetrics) MediaStallRebuild(string)         {}
+func (DiscardMetrics) InboundFramesDropped(string, int)   {}
+func (DiscardMetrics) InboundUndecodableFrame(string)     {}
+func (DiscardMetrics) SessionOpened(string)               {}
+func (DiscardMetrics) SessionClosed(string)               {}
+func (DiscardMetrics) PlaybackStarted(string)             {}
+func (DiscardMetrics) PlaybackFinished(string, bool)      {}
+func (DiscardMetrics) BargeCancelled(string)              {}
+func (DiscardMetrics) UDPKeepaliveSent()                  {}
+func (DiscardMetrics) UDPKeepaliveSendError()             {}
+func (DiscardMetrics) MediaStallRebuild(string)           {}
+func (DiscardMetrics) InboundRTPSeqGap(string, bool, int) {}
 
 // discardLogger returns a logger that drops everything, used when no logger is
 // configured so call sites never nil-check.

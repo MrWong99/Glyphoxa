@@ -162,11 +162,11 @@ func TestMediaWatchdogMovingPacketsResetTheWindow(t *testing.T) {
 	packets := uint64(0)
 	for i := range 20 { // 200s of healthy flow with steady speaking
 		packets += 50
-		h.set(gxvoice.MediaLiveness{Packets: packets, LastSpeaking: watchBase.Add(time.Duration(i) * 10 * time.Second)}, true)
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: packets, LastSpeaking: watchBase.Add(time.Duration(i) * 10 * time.Second)}, true)
 		h.advance(10 * time.Second)
 	}
 	if h.w.fired {
-		t.Fatal("fired while packets kept flowing")
+		t.Fatal("fired while packets kept flowing and decrypting")
 	}
 }
 
@@ -634,5 +634,285 @@ func TestResolveStallCause(t *testing.T) {
 	other := errors.New("gateway exploded")
 	if err := resolveStallCause(fired, other); !errors.Is(err, other) {
 		t.Fatalf("independent error rewritten to %v", err)
+	}
+}
+
+func TestMediaWatchdogUndecryptedRTPFiresAfterWindow(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	// Start healthy: packets arrive and decrypt.
+	h.set(gxvoice.MediaLiveness{Packets: 50, Delivered: 50, Echoes: 5, Keepalives: 10}, true)
+	h.advance(10 * time.Second)
+
+	// Persistent DAVE desync (#688): RTP keeps arriving (echoes also keep moving,
+	// so neither tier 1 nor tier 2 sees a stall), while Delivered stays flat at 50.
+	// Tick 1 stamps undecryptedSince; ticks 2..5 reach 40s elapsed (< 45s window).
+	packets := uint64(50)
+	echoes := uint64(5)
+	for i := range 5 {
+		packets += 50
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, Echoes: echoes, Keepalives: echoes}, true)
+		h.advance(10 * time.Second)
+		if h.w.fired {
+			t.Fatalf("fired too early at tick %d", i+1)
+		}
+	}
+
+	// Tick 6 reaches 50s since undecryptedSince (>= 45s stall window): verdict.
+	// Plaintext silence frames arriving alongside undecrypted RTP must NOT mask it.
+	packets += 55
+	echoes += 2
+	h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, SilenceDelivered: 5, Echoes: echoes, Keepalives: echoes}, true)
+	h.advance(10 * time.Second)
+	if !h.w.fired {
+		t.Fatal("did not fire on persistent undecrypted RTP")
+	}
+	if cause := context.Cause(h.ctx); !errors.Is(cause, errMediaStall) {
+		t.Fatalf("cycle cause = %v, want errMediaStall", cause)
+	}
+	if h.suspectCount() != 1 || h.metrics.count() != 1 {
+		t.Fatalf("suspect/metric = %d/%d, want 1/1", h.suspectCount(), h.metrics.count())
+	}
+	if !bytes.Contains(h.logs.Bytes(), []byte("evidence=undecrypted_rtp")) {
+		t.Fatalf("verdict not labelled undecrypted_rtp: %s", h.logs)
+	}
+}
+
+func TestMediaWatchdogPlaintextSilenceOnlyNeverTripsUndecryptedRTP(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	packets := uint64(50)
+	silence := uint64(0)
+	echoes := uint64(5)
+	h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, Echoes: echoes}, true)
+	h.advance(10 * time.Second)
+
+	// SFU-synthesized plaintext silence bursts on a quiet table (Packets delta
+	// equals SilenceDelivered delta) must never trip undecrypted_rtp.
+	for range 10 {
+		packets += 5
+		silence += 5
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, SilenceDelivered: silence, Echoes: echoes}, true)
+		h.advance(10 * time.Second)
+	}
+	if h.w.fired {
+		t.Fatalf("plaintext silence frames falsely tripped undecrypted_rtp: %s", h.logs)
+	}
+}
+
+func TestMediaWatchdogSingleUndecryptedTickFollowedBySilenceNeverFires(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	h.set(gxvoice.MediaLiveness{Packets: 50, Delivered: 50, Echoes: 5}, true)
+	h.advance(10 * time.Second)
+
+	// A brief DAVE key-roll hiccup straddling a tick boundary (two adjacent
+	// ticks of undecrypted RTP), followed by a genuinely quiet room with
+	// healthy keepalive echoes, must never convict undecrypted_rtp.
+	echoes := uint64(5)
+	h.set(gxvoice.MediaLiveness{Packets: 51, Delivered: 50, Echoes: echoes}, true)
+	h.advance(10 * time.Second)
+	echoes += 2
+	h.set(gxvoice.MediaLiveness{Packets: 52, Delivered: 50, Echoes: echoes}, true)
+	h.advance(10 * time.Second)
+	for range 12 { // 2 minutes of silence
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{Packets: 52, Delivered: 50, Echoes: echoes}, true)
+		h.advance(10 * time.Second)
+	}
+	if h.w.fired {
+		t.Fatalf("transient undecrypted hiccup straddling a tick boundary followed by silence falsely fired: %s", h.logs)
+	}
+}
+
+func TestMediaWatchdogDeliveredFrameResetsUndecryptedClock(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	packets := uint64(50)
+	delivered := uint64(50)
+	echoes := uint64(5)
+	h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: delivered, Echoes: echoes}, true)
+	h.advance(10 * time.Second)
+
+	// 30s of undecrypted RTP (under window).
+	for range 3 {
+		packets += 50
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: delivered, Echoes: echoes}, true)
+		h.advance(10 * time.Second)
+	}
+	// Recovery: a decrypted frame arrives, resetting undecryptedSince.
+	packets += 50
+	delivered += 1
+	echoes += 2
+	h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: delivered, Echoes: echoes}, true)
+	h.advance(10 * time.Second)
+
+	// Another 30s of undecrypted RTP: still under the fresh 45s window.
+	for range 3 {
+		packets += 50
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: delivered, Echoes: echoes}, true)
+		h.advance(10 * time.Second)
+	}
+	if h.w.fired {
+		t.Fatalf("delivered frame did not reset undecrypted_rtp clock: %s", h.logs)
+	}
+}
+
+func TestMediaWatchdogUndecryptedRTPResetOnDaveNotReadyAndSocketReset(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	packets := uint64(50)
+	echoes := uint64(5)
+	h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, Echoes: echoes}, true)
+	h.advance(10 * time.Second)
+
+	// 30s of undecrypted RTP, then a short DAVE re-handshake (DaveReady=false).
+	for range 3 {
+		packets += 50
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, Echoes: echoes}, true)
+		h.advance(10 * time.Second)
+	}
+	h.setRaw(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, Echoes: echoes, DaveReady: false, DavePeers: 1}, true)
+	h.advance(10 * time.Second)
+
+	// Ready again: 30s of undecrypted RTP must still be under a fresh 45s window.
+	for range 3 {
+		packets += 50
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, Echoes: echoes}, true)
+		h.advance(10 * time.Second)
+	}
+	if h.w.fired {
+		t.Fatalf("DAVE-not-ready spell did not reset undecrypted_rtp clock: %s", h.logs)
+	}
+
+	// Socket re-open resets Packets to 0: restarts clock again.
+	packets = 0
+	h.set(gxvoice.MediaLiveness{Packets: 0, Delivered: 50, Echoes: 0}, true)
+	h.advance(10 * time.Second)
+	for range 3 {
+		packets += 50
+		h.set(gxvoice.MediaLiveness{Packets: packets, Delivered: 50, Echoes: 0}, true)
+		h.advance(10 * time.Second)
+	}
+	if h.w.fired {
+		t.Fatalf("socket reset did not clear undecrypted_rtp clock: %s", h.logs)
+	}
+}
+
+func TestMediaWatchdogServerDeafSkipsSpeakingTierAndLogs(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	h.set(gxvoice.MediaLiveness{Packets: 100, Delivered: 100, Echoes: 5}, true)
+	h.advance(10 * time.Second)
+
+	// Bot is server-deafened: remote speakers keep announcing speech while no
+	// RTP arrives (echoes keep proving the UDP socket itself is alive).
+	echoes := uint64(5)
+	for i := range 12 { // 2 minutes while server-deafened
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{
+			Packets:      100,
+			Delivered:    100,
+			Echoes:       echoes,
+			Keepalives:   echoes,
+			LastSpeaking: watchBase.Add(time.Duration(i+2) * 10 * time.Second),
+			ServerDeaf:   true,
+		}, true)
+		h.advance(10 * time.Second)
+	}
+	if h.w.fired {
+		t.Fatalf("speaking_without_audio fired while Bot was server-deafened: %s", h.logs)
+	}
+	logs := h.logs.Bytes()
+	if got := bytes.Count(logs, []byte("voice bot is server-deafened")); got != 1 {
+		t.Fatalf("server-deaf WARN logged %d times, want 1 (once per transition): %s", got, logs)
+	}
+	if !bytes.Contains(logs, []byte("server_deaf=true")) {
+		t.Fatalf("liveness log missing server_deaf=true: %s", logs)
+	}
+}
+
+func TestMediaWatchdogServerDeafEchoCessationStillFires(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	h.set(gxvoice.MediaLiveness{Packets: 100, Delivered: 100, Echoes: 5, ServerDeaf: true}, true)
+	h.advance(10 * time.Second)
+	// Echoes cease completely on an echo-armed socket: UDP socket itself is dead
+	// even though the Bot is server-deafened.
+	h.advance(50 * time.Second)
+	if !h.w.fired {
+		t.Fatal("echo_cessation did not fire while server-deafened")
+	}
+	if !bytes.Contains(h.logs.Bytes(), []byte("evidence=echo_cessation")) {
+		t.Fatalf("verdict not labelled echo_cessation: %s", h.logs)
+	}
+}
+
+func TestMediaWatchdogUnDeafenGrantsFreshGraceWindow(t *testing.T) {
+	t.Parallel()
+	h := newWatchHarness(t, 45*time.Second)
+	h.set(gxvoice.MediaLiveness{Packets: 100, Delivered: 100, Echoes: 5}, true)
+	h.advance(10 * time.Second) // base+10s
+
+	// Server-deafened for 2 minutes while people speak.
+	echoes := uint64(5)
+	for i := range 12 {
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{
+			Packets:      100,
+			Delivered:    100,
+			Echoes:       echoes,
+			LastSpeaking: watchBase.Add(time.Duration(i+2) * 10 * time.Second),
+			ServerDeaf:   true,
+		}, true)
+		h.advance(10 * time.Second)
+	}
+	if h.w.fired {
+		t.Fatal("fired while server-deafened")
+	}
+
+	// Admin un-deafens the Bot at base+140s. Time spent deafened must NOT be
+	// charged to speaking_without_audio: a full 45s window starts from here.
+	// Echoes keep moving so echo_cessation does not preempt speaking_without_audio.
+	for _, step := range []time.Duration{10 * time.Second, 30 * time.Second} {
+		echoes += 2
+		h.set(gxvoice.MediaLiveness{
+			Packets:      100,
+			Delivered:    100,
+			Echoes:       echoes,
+			LastSpeaking: watchBase.Add(155 * time.Second),
+			ServerDeaf:   false,
+		}, true)
+		h.advance(step)
+	}
+	if h.w.fired {
+		t.Fatalf("time spent server-deafened was charged after un-deafening: %s", h.logs)
+	}
+	if !bytes.Contains(h.logs.Bytes(), []byte("voice bot is no longer server-deafened")) {
+		t.Fatalf("un-deafen INFO log missing: %s", h.logs)
+	}
+
+	// Past the full 45s window after un-deafening with speech still arriving and
+	// no RTP (echoes still alive): speaking_without_audio must fire.
+	echoes += 2
+	h.set(gxvoice.MediaLiveness{
+		Packets:      100,
+		Delivered:    100,
+		Echoes:       echoes,
+		LastSpeaking: watchBase.Add(155 * time.Second),
+		ServerDeaf:   false,
+	}, true)
+	h.advance(20 * time.Second) // base+190s: 50s since un-deafen (>= 45s)
+	if !h.w.fired {
+		t.Fatal("speaking_without_audio did not fire after full post-un-deafen window")
+	}
+	if !bytes.Contains(h.logs.Bytes(), []byte("evidence=speaking_without_audio")) {
+		t.Fatalf("verdict not labelled speaking_without_audio: %s", h.logs)
 	}
 }

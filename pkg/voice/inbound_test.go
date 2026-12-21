@@ -10,11 +10,13 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 )
 
-// countingMetrics records dropped-frame counts for assertions.
+// countingMetrics records dropped-frame and RTP sequence-gap counts for assertions.
 type countingMetrics struct {
-	dropped  atomic.Int64
-	started  atomic.Int64
-	finished atomic.Int64
+	dropped    atomic.Int64
+	started    atomic.Int64
+	finished   atomic.Int64
+	seqGaps    atomic.Int64
+	seqReorder atomic.Int64
 }
 
 func (m *countingMetrics) InboundFramesDropped(_ string, n int) { m.dropped.Add(int64(n)) }
@@ -27,6 +29,13 @@ func (m *countingMetrics) BargeCancelled(string)                {}
 func (m *countingMetrics) UDPKeepaliveSent()                    {}
 func (m *countingMetrics) UDPKeepaliveSendError()               {}
 func (m *countingMetrics) MediaStallRebuild(string)             {}
+func (m *countingMetrics) InboundRTPSeqGap(_ string, reorder bool, n int) {
+	if reorder {
+		m.seqReorder.Add(int64(n))
+	} else {
+		m.seqGaps.Add(int64(n))
+	}
+}
 
 func pkt(seq uint16, ts uint32, ssrc uint32, opus []byte) *voice.Packet {
 	return &voice.Packet{Sequence: seq, Timestamp: ts, SSRC: ssrc, Opus: opus}
@@ -137,10 +146,81 @@ func TestInboundDispatcher(t *testing.T) {
 	})
 
 	t.Run("receive after Close is a safe no-op", func(t *testing.T) {
-		d := newTestInboundDispatcher("g", 4, DiscardMetrics{})
+		m := &countingMetrics{}
+		d := newTestInboundDispatcher("g", 4, m)
+		_ = d.ReceiveOpusFrame(1, pkt(1, 0, 1, []byte{0x01}))
 		d.Close()
-		if err := d.ReceiveOpusFrame(1, pkt(1, 0, 1, []byte{0x01})); err != nil {
+		if err := d.ReceiveOpusFrame(1, pkt(10, 0, 1, []byte{0x01})); err != nil {
 			t.Fatalf("post-close receive err: %v", err)
+		}
+		if got := d.deliveredCount(); got != 1 {
+			t.Fatalf("deliveredCount after post-close receive = %d, want 1", got)
+		}
+		if m.seqGaps.Load() != 0 {
+			t.Fatalf("post-close receive recorded seqGaps = %d, want 0", m.seqGaps.Load())
+		}
+	})
+
+	t.Run("deliveredCount counts non-nil non-silence decrypted frames separately from silence", func(t *testing.T) {
+		d := newTestInboundDispatcher("g", 1, DiscardMetrics{})
+		_ = d.ReceiveOpusFrame(1, nil)
+		_ = d.ReceiveOpusFrame(1, pkt(1, 0, 1, []byte{0x01}))
+		_ = d.ReceiveOpusFrame(1, pkt(2, 960, 1, []byte{0x02}))
+		_ = d.ReceiveOpusFrame(1, pkt(3, 1920, 1, voice.SilenceAudioFrame))
+		if got := d.deliveredCount(); got != 2 {
+			t.Fatalf("deliveredCount = %d, want 2 (excluding plaintext silence)", got)
+		}
+		if got := d.silenceCount(); got != 1 {
+			t.Fatalf("silenceCount = %d, want 1", got)
+		}
+	})
+
+	t.Run("RTP sequence gap and reorder tracking per SSRC", func(t *testing.T) {
+		m := &countingMetrics{}
+		d := newTestInboundDispatcher("g", 32, m)
+		alice, bob := snowflake.ID(101), snowflake.ID(202)
+
+		// Consecutive across uint16 wraparound: 0 gaps, 0 reorders.
+		for _, seq := range []uint16{65534, 65535, 0, 1} {
+			_ = d.ReceiveOpusFrame(alice, pkt(seq, 0, 1001, []byte{0x01}))
+		}
+		if m.seqGaps.Load() != 0 || m.seqReorder.Load() != 0 {
+			t.Fatalf("wraparound consecutive: gaps=%d reorders=%d, want 0/0", m.seqGaps.Load(), m.seqReorder.Load())
+		}
+
+		// Forward jump 1 -> 4 skips 2 and 3 (gap = 2).
+		_ = d.ReceiveOpusFrame(alice, pkt(4, 0, 1001, []byte{0x01}))
+		if m.seqGaps.Load() != 2 || m.seqReorder.Load() != 0 {
+			t.Fatalf("after 1->4 jump: gaps=%d reorders=%d, want 2/0", m.seqGaps.Load(), m.seqReorder.Load())
+		}
+
+		// Out-of-order late arrival (seq 3) and duplicate (seq 4): 2 reorders,
+		// and highest seq stays 4 so seq 5 does not emit a phantom gap.
+		_ = d.ReceiveOpusFrame(alice, pkt(3, 0, 1001, []byte{0x01}))
+		_ = d.ReceiveOpusFrame(alice, pkt(4, 0, 1001, []byte{0x01}))
+		_ = d.ReceiveOpusFrame(alice, pkt(5, 0, 1001, []byte{0x01}))
+		if m.seqGaps.Load() != 2 || m.seqReorder.Load() != 2 {
+			t.Fatalf("after reorder+dup+next: gaps=%d reorders=%d, want 2/2", m.seqGaps.Load(), m.seqReorder.Load())
+		}
+
+		// Wraparound jump 65535 -> 2 on Bob's SSRC skips 0 and 1 (gap = 2).
+		_ = d.ReceiveOpusFrame(bob, pkt(65535, 0, 2002, []byte{0x02}))
+		_ = d.ReceiveOpusFrame(bob, pkt(2, 0, 2002, []byte{0x02}))
+		if m.seqGaps.Load() != 4 || m.seqReorder.Load() != 2 {
+			t.Fatalf("after bob wraparound jump: gaps=%d reorders=%d, want 4/2", m.seqGaps.Load(), m.seqReorder.Load())
+		}
+
+		// Alice reconnects with a brand-new SSRC and random sequence: 0 new gaps.
+		_ = d.ReceiveOpusFrame(alice, pkt(41234, 0, 1999, []byte{0x01}))
+		if m.seqGaps.Load() != 4 || m.seqReorder.Load() != 2 {
+			t.Fatalf("new SSRC reported phantom gap: gaps=%d reorders=%d, want 4/2", m.seqGaps.Load(), m.seqReorder.Load())
+		}
+
+		// CleanupUser clears Alice's SSRCs so a returning stream starts fresh.
+		d.CleanupUser(alice)
+		_ = d.ReceiveOpusFrame(alice, pkt(500, 0, 1001, []byte{0x01}))
+		if m.seqGaps.Load() != 4 || m.seqReorder.Load() != 2 {
+			t.Fatalf("post-cleanup restart reported phantom gap: gaps=%d reorders=%d, want 4/2", m.seqGaps.Load(), m.seqReorder.Load())
 		}
 	})
 }

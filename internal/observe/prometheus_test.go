@@ -49,6 +49,10 @@ func TestPrometheusScrapeExposesSeries(t *testing.T) {
 	rec.UDPKeepaliveSent()
 	rec.UDPKeepaliveSendError()
 	rec.MediaStallRebuild("guild-123")
+	rec.InboundRTPSeqGap("guild-123", false, 4)
+	rec.InboundRTPSeqGap("guild-123", true, 2)
+	rec.InboundRTPSeqGap("guild-123", false, 0) // non-positive ignored
+	rec.InboundRTPSeqGap("guild-123", true, -1) // non-positive ignored
 
 	rec.ResponseLatency(RoleCharacter, 900*time.Millisecond)
 	rec.VADHangover(480 * time.Millisecond)
@@ -92,6 +96,9 @@ func TestPrometheusScrapeExposesSeries(t *testing.T) {
 		`glyphoxa_voice_udp_keepalives_total 3`,
 		`glyphoxa_voice_udp_keepalive_send_errors_total 1`,
 		`glyphoxa_voice_media_stall_rebuilds_total 1`,
+		// #688: inbound RTP sequence gaps and reorders; bounded kind label only.
+		`glyphoxa_voice_inbound_rtp_seq_gaps_total{kind="gap"} 4`,
+		`glyphoxa_voice_inbound_rtp_seq_gaps_total{kind="reorder"} 2`,
 		`glyphoxa_voice_sessions 1`,
 		`glyphoxa_voice_playback_total{interrupted="true"} 1`,
 		`glyphoxa_voice_barge_cancels_total 1`,

@@ -68,6 +68,18 @@ type MediaLiveness struct {
 	// stamped before decryption — an undecryptable packet still proves the
 	// media path is alive. Reset to zero when the connection re-opens.
 	Packets uint64
+	// Delivered counts non-silence decrypted inbound Opus frames delivered to
+	// the Session's inboundDispatcher (packets that cleared both transport and
+	// DAVE decryption; excludes 0xF8FFFE silence frames which DAVE passes
+	// through in plaintext). Monotonic over one Session; comparing it against
+	// Packets surfaces persistent DAVE desync where RTP arrives on the socket
+	// while nothing decrypts (#688).
+	Delivered uint64
+	// SilenceDelivered counts inbound Opus silence frames (0xF8FFFE) delivered
+	// to the inboundDispatcher. Tracked separately from Delivered so SFU-
+	// synthesized plaintext silence frames neither mask persistent DAVE desync
+	// nor falsely arm undecrypted_rtp on a quiet table (#688).
+	SilenceDelivered uint64
 	// Echoes counts keepalive echoes on the current socket (reset on re-open):
 	// the voice server reflects our 8-byte keepalives back, so on a healthy
 	// socket this moves ~every 5s whether or not anyone speaks. Their
@@ -100,6 +112,11 @@ type MediaLiveness struct {
 	// an in-place gateway reconnect that swallowed a disconnect; a rebuilt
 	// connection starts from a fresh count.
 	DavePeers int
+	// ServerDeaf is true when Discord's latest VOICE_STATE_UPDATE for the Bot
+	// in this guild marked it server-deafened (GuildDeaf). While true, Discord
+	// withholds remote inbound RTP, so the media watchdog skips the
+	// speaking_without_audio tier rather than churning reconnects (#688).
+	ServerDeaf bool
 }
 
 // MediaLiveness reports transport-level liveness for this Session's voice
@@ -127,13 +144,30 @@ func (s *Session) MediaLiveness() (MediaLiveness, bool) {
 	if pc, ok := ku.daveSession.(davePeerCounter); ok {
 		peers = pc.peerCount()
 	}
+	// Load Packets BEFORE Delivered/SilenceDelivered: udpconn increments
+	// packets before inboundDispatcher increments delivered/silence, so reading
+	// in the same order prevents a mid-flight packet from looking like
+	// packetsDelta=1, deliveredDelta=0 (#688).
+	packets := ku.packets.Load()
+	var delivered, silence uint64
+	if s.dispatcher != nil {
+		delivered = s.dispatcher.deliveredCount()
+		silence = s.dispatcher.silenceCount()
+	}
+	deaf := false
+	if sd, ok := s.conn.(interface{ serverDeaf() bool }); ok {
+		deaf = sd.serverDeaf()
+	}
 	return MediaLiveness{
-		Packets:      ku.packets.Load(),
-		Echoes:       ku.echoes.Load(),
-		Keepalives:   ku.keepalives.Load(),
-		LastSpeaking: speakingEvents.last(tc.Gateway()),
-		DaveReady:    ku.daveSession.Ready(),
-		DavePeers:    peers,
+		Packets:          packets,
+		Delivered:        delivered,
+		SilenceDelivered: silence,
+		Echoes:           ku.echoes.Load(),
+		Keepalives:       ku.keepalives.Load(),
+		LastSpeaking:     speakingEvents.last(tc.Gateway()),
+		DaveReady:        ku.daveSession.Ready(),
+		DavePeers:        peers,
+		ServerDeaf:       deaf,
 	}, true
 }
 
