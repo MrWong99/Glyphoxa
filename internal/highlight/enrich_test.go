@@ -95,8 +95,29 @@ func (f *fakeEnrichStore) SetHighlightImage(_ context.Context, id uuid.UUID, key
 		return storage.ErrNotFound
 	}
 	h.ImageKey, h.ImageContentType, h.ImageSizeBytes = key, ct, sz
+	h.ImageEnrichmentStatus = storage.EnrichmentDone
+	now := time.Now()
+	h.ImageEnrichedAt = &now
 	f.rows[id] = h
 	f.lastImgKey, f.lastImgCT, f.lastImgSz = key, ct, sz
+	return nil
+}
+
+func (f *fakeEnrichStore) MarkHighlightImageEnrichment(_ context.Context, id uuid.UUID, status string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h, ok := f.rows[id]
+	if !ok || h.ImageKey != "" {
+		return storage.ErrNotFound
+	}
+	h.ImageEnrichmentStatus = status
+	if status == storage.EnrichmentPending {
+		h.ImageEnrichedAt = nil
+	} else {
+		now := time.Now()
+		h.ImageEnrichedAt = &now
+	}
+	f.rows[id] = h
 	return nil
 }
 
@@ -107,8 +128,10 @@ func (f *fakeEnrichStore) TryClaimHighlightEnrich(_ context.Context, id uuid.UUI
 	if f.claimErr != nil {
 		return false, f.claimErr
 	}
-	if h, ok := f.rows[id]; ok && h.ImageKey != "" {
-		return false, nil // already enriched: nothing to claim
+	if h, ok := f.rows[id]; ok {
+		if h.ImageKey != "" || (h.ImageEnrichmentStatus != "" && h.ImageEnrichmentStatus != storage.EnrichmentPending) {
+			return false, nil // already enriched or settled (skipped/failed): unclaimable
+		}
 	}
 	if prev, ok := f.claimed[id]; ok && time.Since(prev) < ttl {
 		return false, nil // a fresh claim is held by a concurrent worker
@@ -761,5 +784,51 @@ func TestSweepEnrichmentReconciliation_SparesInFlightSave(t *testing.T) {
 	}
 	if blobs.has(old) {
 		t.Fatal("an old row-less clip was not swept")
+	}
+}
+
+// TestEnrichImageHandler_MarksDurableSkippedAndShortCircuitsReruns pins #827:
+// every clean-skip exit (unconfigured, no image, too large) records
+// ImageEnrichmentStatus='skipped' on the Highlight row so boot sweeps never
+// depend on job.status='done', and a duplicate job re-run short-circuits before
+// claiming or calling the generator.
+func TestEnrichImageHandler_MarksDurableSkippedAndShortCircuitsReruns(t *testing.T) {
+	cases := []struct {
+		name    string
+		factory GeneratorFactory
+	}{
+		{"unconfigured", factoryReturning(nil, "", ErrImageNotConfigured)},
+		{"no_image", factoryReturning(&fakeGen{err: imagegen.ErrNoImage}, "m", nil)},
+		{"too_large", factoryReturning(&fakeGen{err: imagegen.ErrImageTooLarge}, "m", nil)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenantID := uuid.New()
+			store := newFakeEnrichStore()
+			h := seedRow(store, tenantID)
+			payload, _ := MarshalEnrichImage(h.ID, tenantID)
+
+			handler := EnrichImageHandler(store, newFakeBlobs(), tc.factory, billingtest.Ungated(), nil, testLog())
+			if err := handler(context.Background(), payload); err != nil {
+				t.Fatalf("first run: %v", err)
+			}
+			got, _ := store.GetHighlight(context.Background(), tenantID, h.ID)
+			if got.ImageEnrichmentStatus != storage.EnrichmentSkipped || got.ImageEnrichedAt == nil {
+				t.Fatalf("row after skip = (status=%q, enrichedAt=%v), want (skipped, non-nil)",
+					got.ImageEnrichmentStatus, got.ImageEnrichedAt)
+			}
+
+			// Re-run on the already-skipped row must not claim or call the generator.
+			gen := &fakeGen{res: imagegen.Result{Data: []byte("PNG"), ContentType: "image/png"}}
+			claimsBefore := store.claimCalls
+			rerun := EnrichImageHandler(store, newFakeBlobs(), factoryReturning(gen, "m", nil), billingtest.Ungated(), nil, testLog())
+			if err := rerun(context.Background(), payload); err != nil {
+				t.Fatalf("rerun on skipped highlight: %v", err)
+			}
+			if gen.calls != 0 || store.claimCalls != claimsBefore {
+				t.Errorf("rerun on skipped row did work: genCalls=%d claimDelta=%d, want 0/0",
+					gen.calls, store.claimCalls-claimsBefore)
+			}
+		})
 	}
 }

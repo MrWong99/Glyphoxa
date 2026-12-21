@@ -481,3 +481,61 @@ func TestCountJobBacklog(t *testing.T) {
 		t.Errorf("backlog included unrequested kind test.other: %v", counts)
 	}
 }
+
+// TestPruneTerminalJobsBefore pins #827 terminal job retention: old 'done' and
+// 'dead' rows (updated_at < cutoff) are removed, while recent terminal rows
+// and active ('pending'/'running') rows of ANY age are untouched.
+func TestPruneTerminalJobsBefore(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	now := time.Now().UTC()
+	oldTime := now.Add(-45 * 24 * time.Hour)
+	recentTime := now.Add(-5 * 24 * time.Hour)
+	cutoff := now.Add(-30 * 24 * time.Hour)
+
+	insert := func(status string, updatedAt time.Time) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO job (kind, payload, status, created_at, updated_at)
+			 VALUES ('test.prune', '{}', $1, $2, $3) RETURNING id`,
+			status, updatedAt, updatedAt).Scan(&id); err != nil {
+			t.Fatalf("insert %s job: %v", status, err)
+		}
+		return id
+	}
+
+	oldDone := insert("done", oldTime)
+	oldDead := insert("dead", oldTime)
+	recentDone := insert("done", recentTime)
+	recentDead := insert("dead", recentTime)
+	oldPending := insert("pending", oldTime)
+	oldRunning := insert("running", oldTime)
+
+	pruned, err := st.PruneTerminalJobsBefore(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("PruneTerminalJobsBefore: %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("PruneTerminalJobsBefore = %d, want 2 (oldDone + oldDead)", pruned)
+	}
+
+	// Idempotent second pass removes nothing.
+	if again, err := st.PruneTerminalJobsBefore(ctx, cutoff); err != nil || again != 0 {
+		t.Fatalf("second PruneTerminalJobsBefore = (%d, %v), want (0, nil)", again, err)
+	}
+
+	for _, gone := range []uuid.UUID{oldDone, oldDead} {
+		if _, err := st.GetJob(ctx, gone); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("old terminal job %s still present: err = %v, want ErrNotFound", gone, err)
+		}
+	}
+	for _, kept := range []uuid.UUID{recentDone, recentDead, oldPending, oldRunning} {
+		if _, err := st.GetJob(ctx, kept); err != nil {
+			t.Errorf("job %s should have been kept, got err = %v", kept, err)
+		}
+	}
+}

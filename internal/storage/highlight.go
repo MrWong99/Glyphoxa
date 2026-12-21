@@ -41,6 +41,24 @@ const (
 	SoundKindMusic = "music"
 )
 
+// Highlight enrichment lifecycle statuses (CHECK-constrained in the schema,
+// #827). Decouples durable enrichment completion/skip/failure state from
+// job.status='done' so old terminal job rows can be pruned safely, and gives
+// retry flows (#694) explicit state to inspect and reset.
+const (
+	// EnrichmentPending: enrichment has not yet settled (initial state, or
+	// reset for retry).
+	EnrichmentPending = "pending"
+	// EnrichmentDone: the enriched media asset landed on the row.
+	EnrichmentDone = "done"
+	// EnrichmentFailed: enrichment failed terminally (available for manual retry).
+	EnrichmentFailed = "failed"
+	// EnrichmentSkipped: enrichment intentionally skipped without media
+	// (unconfigured provider, exhausted plan allowance, provider refusal, or
+	// blob-size/plan cap) — not re-swept automatically on boot.
+	EnrichmentSkipped = "skipped"
+)
+
 // Highlight is one persisted Session Highlight row (#308).
 type Highlight struct {
 	ID              uuid.UUID
@@ -63,9 +81,11 @@ type Highlight struct {
 	// image yet (unenriched, unconfigured, or a failed generation — the row stays
 	// intact without media). ImageKey is NEVER exposed on the wire (clip_key
 	// posture): the image is served through GET /highlights/{id}/image.
-	ImageKey         string
-	ImageContentType string
-	ImageSizeBytes   int64
+	ImageKey              string
+	ImageContentType      string
+	ImageSizeBytes        int64
+	ImageEnrichmentStatus string
+	ImageEnrichedAt       *time.Time
 	// SoundKind / SoundRequestedAt / SoundKey / SoundContentType /
 	// SoundSizeBytes carry the GM's opt-in sound enrichment (#312, Epic 8,
 	// ADR-0004 amendment): SoundKind is the standing choice ("sting" or
@@ -75,13 +95,15 @@ type Highlight struct {
 	// but not landed (generating, unconfigured, or failed — the row stays
 	// intact without media). SoundKey is NEVER exposed on the wire (clip_key
 	// posture): the audio is served through GET /highlights/{id}/sound.
-	SoundKind        string
-	SoundRequestedAt *time.Time
-	SoundKey         string
-	SoundContentType string
-	SoundSizeBytes   int64
-	CreatedAt        time.Time
-	PromotedAt       *time.Time
+	SoundKind             string
+	SoundRequestedAt      *time.Time
+	SoundKey              string
+	SoundContentType      string
+	SoundSizeBytes        int64
+	SoundEnrichmentStatus string
+	SoundEnrichedAt       *time.Time
+	CreatedAt             time.Time
+	PromotedAt            *time.Time
 }
 
 const highlightColumns = `
@@ -89,13 +111,17 @@ const highlightColumns = `
 	starts_at, ends_at, score, excerpt, reason, speaker_ids,
 	clip_key, clip_content_type, clip_size_bytes,
 	image_key, image_content_type, image_size_bytes,
+	image_enrichment_status, image_enriched_at,
 	sound_kind, sound_requested_at, sound_key, sound_content_type, sound_size_bytes,
+	sound_enrichment_status, sound_enriched_at,
 	created_at, promoted_at`
 
 func scanHighlight(row pgx.Row) (Highlight, error) {
 	var (
 		h  Highlight
+		ie *time.Time
 		sr *time.Time
+		se *time.Time
 		pr *time.Time
 	)
 	err := row.Scan(
@@ -103,10 +129,14 @@ func scanHighlight(row pgx.Row) (Highlight, error) {
 		&h.StartsAt, &h.EndsAt, &h.Score, &h.Excerpt, &h.Reason, &h.SpeakerIDs,
 		&h.ClipKey, &h.ClipContentType, &h.ClipSizeBytes,
 		&h.ImageKey, &h.ImageContentType, &h.ImageSizeBytes,
+		&h.ImageEnrichmentStatus, &ie,
 		&h.SoundKind, &sr, &h.SoundKey, &h.SoundContentType, &h.SoundSizeBytes,
+		&h.SoundEnrichmentStatus, &se,
 		&h.CreatedAt, &pr,
 	)
+	h.ImageEnrichedAt = ie
 	h.SoundRequestedAt = sr
+	h.SoundEnrichedAt = se
 	h.PromotedAt = pr
 	return h, err
 }
@@ -238,11 +268,37 @@ func (s *Store) DeleteHighlight(ctx context.Context, tenantID, id uuid.UUID) (st
 func (s *Store) SetHighlightImage(ctx context.Context, id uuid.UUID, imageKey, contentType string, sizeBytes int64) error {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE highlight
-		    SET image_key = $2, image_content_type = $3, image_size_bytes = $4
+		    SET image_key = $2,
+		        image_content_type = $3,
+		        image_size_bytes = $4,
+		        image_enrichment_status = 'done',
+		        image_enriched_at = now()
 		  WHERE id = $1`,
 		id, imageKey, contentType, sizeBytes)
 	if err != nil {
 		return fmt.Errorf("storage: set highlight image %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// MarkHighlightImageEnrichment records a non-image enrichment status (such as
+// EnrichmentSkipped, EnrichmentFailed, or EnrichmentPending for a retry) on an
+// imageless Highlight (#827). Guarded by image_key = ” so a late or duplicate
+// write can never downgrade an already-landed image. Returns ErrNotFound when
+// the row is gone or already carries an image.
+func (s *Store) MarkHighlightImageEnrichment(ctx context.Context, id uuid.UUID, status string) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE highlight
+		    SET image_enrichment_status = $2,
+		        image_enriched_at = CASE WHEN $2 = 'pending' THEN NULL ELSE now() END
+		  WHERE id = $1
+		    AND image_key = ''`,
+		id, status)
+	if err != nil {
+		return fmt.Errorf("storage: mark highlight image enrichment %s (%s): %w", id, status, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
@@ -269,10 +325,22 @@ func (s *Store) SetHighlightImage(ctx context.Context, id uuid.UUID, imageKey, c
 // promote: it either sees the row promoted and leaves it (blob untouched) or
 // removes it first, and the promote reports ErrNotFound.
 func (s *Store) TakeSessionCandidates(ctx context.Context, voiceSessionID uuid.UUID) (blobKeys []string, rows int, err error) {
+	// Atomically remove the session's remaining candidate rows AND stamp
+	// voice_sessions.candidates_purged_at in one statement (#827): the durable
+	// purge marker lives on voice_sessions rather than job.status='done', so
+	// old completed purge jobs can be pruned without re-triggering boot sweeps.
 	res, err := s.db.Query(ctx,
-		`DELETE FROM highlight
-		  WHERE voice_session_id = $1 AND status = 'candidate'
-		RETURNING clip_key, image_key, sound_key`, voiceSessionID)
+		`WITH deleted AS (
+		     DELETE FROM highlight
+		      WHERE voice_session_id = $1 AND status = 'candidate'
+		     RETURNING clip_key, image_key, sound_key
+		 ),
+		 marked AS (
+		     UPDATE voice_sessions
+		        SET candidates_purged_at = COALESCE(candidates_purged_at, now())
+		      WHERE id = $1
+		 )
+		 SELECT clip_key, image_key, sound_key FROM deleted`, voiceSessionID)
 	if err != nil {
 		return nil, 0, fmt.Errorf("storage: take session candidates: %w", err)
 	}
@@ -305,15 +373,17 @@ type SessionPurgeCandidate struct {
 }
 
 // ListSessionsNeedingCandidatePurge returns the ENDED Voice Sessions (id + ended_at)
-// that still hold at least one 'candidate' highlight but have NO purge job of the
-// given kind in a live state (pending/running/done) — the sessions whose 7-day purge
-// was never scheduled because a crash landed between the session ending and the
-// Saver's Finalize enqueue (#308, ADR-0051). It is the input to the boot-time
-// backstop sweep. ended_at is returned so the sweep anchors the horizon at session
-// END (ended_at+7d), not boot time. A job is matched on its payload's
-// voice_session_id (the purge payload's only field); 'dead' jobs are treated as
-// absent so a permanently-failed purge is re-scheduled. Session-scoped, carries no
-// tenant (the sweep is process-wide, ADR-0049).
+// that have not yet been marked purged (candidates_purged_at IS NULL), still hold
+// at least one 'candidate' highlight, and have NO in-flight purge job of the given
+// kind (pending/running) — the sessions whose 7-day purge was never scheduled
+// because a crash landed between the session ending and the Saver's Finalize
+// enqueue (#308, #827, ADR-0051). It is the input to the boot-time backstop sweep.
+// ended_at is returned so the sweep anchors the horizon at session END
+// (ended_at+7d), not boot time. Completion is tracked durably on
+// voice_sessions.candidates_purged_at rather than job.status='done', so pruned
+// done jobs never cause re-scheduling; 'dead' jobs are treated as absent so a
+// permanently-failed purge is re-scheduled. Session-scoped, carries no tenant
+// (the sweep is process-wide, ADR-0049).
 func (s *Store) ListSessionsNeedingCandidatePurge(ctx context.Context, purgeKind string) ([]SessionPurgeCandidate, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT DISTINCT h.voice_session_id, vs.ended_at
@@ -321,10 +391,11 @@ func (s *Store) ListSessionsNeedingCandidatePurge(ctx context.Context, purgeKind
 		   JOIN voice_sessions vs ON vs.id = h.voice_session_id
 		  WHERE h.status = 'candidate'
 		    AND vs.ended_at IS NOT NULL
+		    AND vs.candidates_purged_at IS NULL
 		    AND NOT EXISTS (
 		          SELECT 1 FROM job j
 		           WHERE j.kind = $1
-		             AND j.status IN ('pending','running','done')
+		             AND j.status IN ('pending','running')
 		             AND j.payload->>'voice_session_id' = h.voice_session_id::text
 		        )`, purgeKind)
 	if err != nil {
@@ -372,25 +443,28 @@ type HighlightEnrichTarget struct {
 }
 
 // ListPromotedHighlightsNeedingEnrichment returns every PROMOTED Highlight with an
-// empty image_key and NO enrich job of the given kind in a live state
-// (pending/running/done) — the promoted Highlights whose image enrichment was
-// never enqueued (a crash between promote-commit and the enqueue) or whose only
-// enqueue was lost (#406). It is the (a) half of the boot reconciliation sweep,
-// mirroring ListSessionsNeedingCandidatePurge. A 'done' job counts as satisfied so
-// an unconfigured/failed-permanent enrichment (the handler returns nil and leaves
-// the row imageless by design) is NOT re-swept every boot; 'dead' is treated as
-// absent so a genuinely dead-lettered enrichment is re-scheduled. A job is matched
-// on its payload's highlight_id. Process-wide, carries no tenant.
+// empty image_key, image_enrichment_status = 'pending', and NO in-flight enrich
+// job of the given kind (pending/running) — the promoted Highlights whose image
+// enrichment was never enqueued (a crash between promote-commit and the enqueue)
+// or whose previous attempt dead-lettered (#406, #827). It is the (a) half of the
+// boot reconciliation sweep, mirroring ListSessionsNeedingCandidatePurge. Durable
+// completion/skip state lives on highlight.image_enrichment_status ('done',
+// 'skipped', 'failed') rather than job.status='done', so old terminal jobs can be
+// pruned without re-sweeping intentionally skipped highlights every boot; 'dead'
+// jobs leave image_enrichment_status='pending' so a genuinely dead-lettered
+// enrichment is re-scheduled. A job is matched on its payload's highlight_id.
+// Process-wide, carries no tenant.
 func (s *Store) ListPromotedHighlightsNeedingEnrichment(ctx context.Context, enrichKind string) ([]HighlightEnrichTarget, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT h.id, h.tenant_id
 		   FROM highlight h
 		  WHERE h.status = 'promoted'
 		    AND h.image_key = ''
+		    AND h.image_enrichment_status = 'pending'
 		    AND NOT EXISTS (
 		          SELECT 1 FROM job j
 		           WHERE j.kind = $1
-		             AND j.status IN ('pending','running','done')
+		             AND j.status IN ('pending','running')
 		             AND j.payload->>'highlight_id' = h.id::text
 		        )`, enrichKind)
 	if err != nil {
@@ -431,6 +505,7 @@ func (s *Store) TryClaimHighlightEnrich(ctx context.Context, id uuid.UUID, ttl t
 		    SET image_enrich_claimed_at = now()
 		  WHERE id = $1
 		    AND image_key = ''
+		    AND image_enrichment_status = 'pending'
 		    AND (image_enrich_claimed_at IS NULL
 		         OR image_enrich_claimed_at < now() - make_interval(secs => $2))`,
 		id, ttl.Seconds())
@@ -466,7 +541,9 @@ func (s *Store) SetHighlightSoundKind(ctx context.Context, tenantID, id uuid.UUI
 		`UPDATE highlight
 		    SET sound_kind = $3,
 		        sound_requested_at = CASE WHEN $3 = '' THEN NULL ELSE now() END,
-		        sound_key = '', sound_content_type = '', sound_size_bytes = 0
+		        sound_key = '', sound_content_type = '', sound_size_bytes = 0,
+		        sound_enrichment_status = 'pending',
+		        sound_enriched_at = NULL
 		  WHERE id = $1 AND tenant_id = $2 AND status = 'promoted'
 		 RETURNING `+highlightColumns, id, tenantID, kind)
 	h, err := scanHighlight(row)
@@ -492,11 +569,40 @@ func (s *Store) SetHighlightSoundKind(ctx context.Context, tenantID, id uuid.UUI
 func (s *Store) SetHighlightSound(ctx context.Context, id uuid.UUID, kind, soundKey, contentType string, sizeBytes int64) error {
 	tag, err := s.db.Exec(ctx,
 		`UPDATE highlight
-		    SET sound_key = $3, sound_content_type = $4, sound_size_bytes = $5
+		    SET sound_key = $3,
+		        sound_content_type = $4,
+		        sound_size_bytes = $5,
+		        sound_enrichment_status = 'done',
+		        sound_enriched_at = now()
 		  WHERE id = $1 AND sound_kind = $2`,
 		id, kind, soundKey, contentType, sizeBytes)
 	if err != nil {
 		return fmt.Errorf("storage: set highlight sound %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// MarkHighlightSoundEnrichment records a non-sound enrichment status (such as
+// EnrichmentSkipped or EnrichmentFailed) for one specific sound request (#827).
+// Guarded by sound_kind = $2, sound_key = ”, and sound_requested_at matching
+// requestedAt so a stale job for a superseded kind or an earlier same-kind
+// request can never overwrite a newer request or an already-landed sound.
+// Returns ErrNotFound when the row is gone, already landed, or superseded.
+func (s *Store) MarkHighlightSoundEnrichment(ctx context.Context, id uuid.UUID, kind string, requestedAt *time.Time, status string) error {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE highlight
+		    SET sound_enrichment_status = $4,
+		        sound_enriched_at = CASE WHEN $4 = 'pending' THEN NULL ELSE now() END
+		  WHERE id = $1
+		    AND sound_kind = $2
+		    AND sound_key = ''
+		    AND (sound_requested_at IS NOT DISTINCT FROM $3)`,
+		id, kind, requestedAt, status)
+	if err != nil {
+		return fmt.Errorf("storage: mark highlight sound enrichment %s (%s): %w", id, status, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
@@ -517,6 +623,7 @@ func (s *Store) TryClaimHighlightSoundEnrich(ctx context.Context, id uuid.UUID, 
 		  WHERE id = $1
 		    AND sound_kind <> ''
 		    AND sound_key = ''
+		    AND sound_enrichment_status = 'pending'
 		    AND (sound_enrich_claimed_at IS NULL
 		         OR sound_enrich_claimed_at < now() - make_interval(secs => $2))`,
 		id, ttl.Seconds())
@@ -549,16 +656,16 @@ type HighlightSoundEnrichTarget struct {
 
 // ListPromotedHighlightsNeedingSoundEnrichment returns every PROMOTED
 // Highlight with a requested-but-unlanded sound (sound_kind set, sound_key
-// empty) and NO enrich job of the given kind in a live state matching BOTH the
-// highlight AND the requested sound kind (#312). Matching the payload's kind
-// too is what lets a choice CHANGE re-sweep: a 'done' sting job must not
-// satisfy a later music request. 'done' counts as satisfied only for the
-// request it was enqueued for (created_at >= sound_requested_at — both are DB
-// now() stamps, and the job is always enqueued after the kind write commits), so
-// an unconfigured no-op is not re-swept every boot while a same-kind
-// regenerate or an A->B->A re-request whose enqueue was lost IS re-driven;
-// 'dead' is treated as absent so a dead-lettered generation is re-scheduled
-// once the key is fixed. Process-wide, carries no tenant.
+// empty, sound_enrichment_status = 'pending') and NO in-flight enrich job of
+// the given kind (pending/running) matching BOTH the highlight AND the
+// requested sound kind (#312, #827). Matching the payload's kind lets a choice
+// change re-sweep cleanly, while durable completion/skip state lives on
+// highlight.sound_enrichment_status (reset to 'pending' by
+// SetHighlightSoundKind on every new or same-kind regenerate request) rather
+// than job.status='done' — so old terminal jobs can be pruned without
+// re-sweeping intentionally skipped requests. 'dead' jobs leave
+// sound_enrichment_status='pending' so a dead-lettered generation is
+// re-scheduled once the key is fixed. Process-wide, carries no tenant.
 func (s *Store) ListPromotedHighlightsNeedingSoundEnrichment(ctx context.Context, enrichKind string) ([]HighlightSoundEnrichTarget, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT h.id, h.tenant_id, h.sound_kind
@@ -566,11 +673,11 @@ func (s *Store) ListPromotedHighlightsNeedingSoundEnrichment(ctx context.Context
 		  WHERE h.status = 'promoted'
 		    AND h.sound_kind <> ''
 		    AND h.sound_key = ''
+		    AND h.sound_enrichment_status = 'pending'
 		    AND NOT EXISTS (
 		          SELECT 1 FROM job j
 		           WHERE j.kind = $1
-		             AND (j.status IN ('pending','running')
-		                  OR (j.status = 'done' AND j.created_at >= h.sound_requested_at))
+		             AND j.status IN ('pending','running')
 		             AND j.payload->>'highlight_id' = h.id::text
 		             AND j.payload->>'kind' = h.sound_kind
 		        )`, enrichKind)

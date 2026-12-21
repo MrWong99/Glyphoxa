@@ -280,3 +280,20 @@ func (s *Store) CountJobBacklog(ctx context.Context, kinds []string) (map[string
 	}
 	return out, nil
 }
+
+// PruneTerminalJobsBefore deletes every terminal ('done' or 'dead') job row
+// whose updated_at is strictly before cutoff and returns how many rows were
+// removed (#827). Pending and running rows are never touched. Safe because
+// durable completion markers for highlight purge and enrichment live on
+// voice_sessions / highlight (migration 00077), not on job.status='done'.
+func (s *Store) PruneTerminalJobsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := s.db.Exec(ctx,
+		`DELETE FROM job
+		  WHERE status IN ('done', 'dead')
+		    AND updated_at < $1`,
+		cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("storage: prune terminal jobs: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

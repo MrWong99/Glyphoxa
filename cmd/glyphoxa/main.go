@@ -1510,6 +1510,13 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		log.Warn("highlight enrichment reconciliation sweep failed at boot", "err", err)
 	}
 
+	// Terminal job housekeeping (#827): prune done and dead job rows older than
+	// retention (default 30d, overridable via GLYPHOXA_JOB_RETENTION) now and
+	// then daily. Started after the boot reconciliation sweeps; safe across
+	// replicas (the DELETE is idempotent) and rides the process signal ctx.
+	jobRetention := envDuration(os.Getenv, "GLYPHOXA_JOB_RETENTION", defaultJobRetention)
+	go pruneTerminalJobs(ctx, store, jobRetention, sessionPurgeInterval, log)
+
 	if withVoice {
 		// The GM admin/session commands (#108, ADR-0010): /glyphoxa use sets the
 		// durable Active Campaign; start/end drive the SAME in-process Manager the

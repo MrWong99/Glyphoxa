@@ -4,6 +4,7 @@ package storage_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -53,7 +54,8 @@ func TestListPromotedHighlightsNeedingEnrichment_SelectsOnlyImagelessPromotedWit
 		t.Fatalf("enqueue enrich job: %v", err)
 	}
 
-	// promoted but already enriched → excluded.
+	// promoted but already enriched → excluded (and SetHighlightImage sets 'done',
+	// which MarkHighlightImageEnrichment cannot downgrade).
 	enrichedID, _ := seedHighlight(t, st, tenantID, vs.ID, campaignID, storage.HighlightCandidate)
 	if _, err := st.PromoteHighlight(ctx, tenantID, enrichedID); err != nil {
 		t.Fatalf("promote enriched: %v", err)
@@ -61,6 +63,27 @@ func TestListPromotedHighlightsNeedingEnrichment_SelectsOnlyImagelessPromotedWit
 	imgKey := "t/" + tenantID.String() + "/highlight/" + enrichedID.String() + "/image"
 	if err := st.SetHighlightImage(ctx, enrichedID, imgKey, "image/png", 10); err != nil {
 		t.Fatalf("set image: %v", err)
+	}
+	if err := st.MarkHighlightImageEnrichment(ctx, enrichedID, storage.EnrichmentSkipped); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("MarkHighlightImageEnrichment on already-imaged row = %v, want ErrNotFound", err)
+	}
+
+	// promoted, imageless, durably marked 'skipped' (with NO job row at all) → excluded (#827).
+	skippedID, _ := seedHighlight(t, st, tenantID, vs.ID, campaignID, storage.HighlightCandidate)
+	if _, err := st.PromoteHighlight(ctx, tenantID, skippedID); err != nil {
+		t.Fatalf("promote skipped: %v", err)
+	}
+	if err := st.MarkHighlightImageEnrichment(ctx, skippedID, storage.EnrichmentSkipped); err != nil {
+		t.Fatalf("mark skipped: %v", err)
+	}
+
+	// promoted, imageless, durably marked 'failed' → excluded from automatic boot sweep (#827/#694).
+	failedID, _ := seedHighlight(t, st, tenantID, vs.ID, campaignID, storage.HighlightCandidate)
+	if _, err := st.PromoteHighlight(ctx, tenantID, failedID); err != nil {
+		t.Fatalf("promote failed: %v", err)
+	}
+	if err := st.MarkHighlightImageEnrichment(ctx, failedID, storage.EnrichmentFailed); err != nil {
+		t.Fatalf("mark failed: %v", err)
 	}
 
 	// candidate (never promoted) → excluded.
@@ -112,6 +135,27 @@ func TestTryClaimHighlightEnrich_ConditionalTransition(t *testing.T) {
 	won, err = st.TryClaimHighlightEnrich(ctx, id, time.Nanosecond)
 	if err != nil || !won {
 		t.Fatalf("stale-claim reclaim: won=%v err=%v; want won", won, err)
+	}
+
+	// Once marked 'skipped' (or 'failed') and released, the row is unclaimable
+	// so a racing duplicate job cannot double-spend (#827). Resetting back to
+	// 'pending' re-opens it.
+	if err := st.MarkHighlightImageEnrichment(ctx, id, storage.EnrichmentSkipped); err != nil {
+		t.Fatalf("mark skipped: %v", err)
+	}
+	if err := st.ReleaseHighlightEnrichClaim(ctx, id); err != nil {
+		t.Fatalf("release after skip: %v", err)
+	}
+	won, err = st.TryClaimHighlightEnrich(ctx, id, time.Hour)
+	if err != nil || won {
+		t.Fatalf("claim on skipped row: won=%v err=%v; want lost", won, err)
+	}
+	if err := st.MarkHighlightImageEnrichment(ctx, id, storage.EnrichmentPending); err != nil {
+		t.Fatalf("reset pending: %v", err)
+	}
+	won, err = st.TryClaimHighlightEnrich(ctx, id, time.Hour)
+	if err != nil || !won {
+		t.Fatalf("claim after reset to pending: won=%v err=%v; want won", won, err)
 	}
 
 	// Once enriched (image_key set), the row is unclaimable — no double spend.

@@ -324,6 +324,20 @@ func TestHighlight_ListSessionsNeedingCandidatePurge(t *testing.T) {
 		t.Fatalf("end promotedOnly: %v", err)
 	}
 
+	// Already purged via TakeSessionCandidates: voice_sessions.candidates_purged_at
+	// is stamped durably (#827) so even with zero 'done' job rows it is NOT listed.
+	purgedVS, _ := st.CreateVoiceSession(ctx, campaignID)
+	seedHighlight(t, st, tenantID, purgedVS.ID, campaignID, storage.HighlightCandidate)
+	if _, err := st.CloseVoiceSession(ctx, purgedVS.ID, storage.VoiceSessionEnded, 0, nil); err != nil {
+		t.Fatalf("end purgedVS: %v", err)
+	}
+	if _, rows, err := st.TakeSessionCandidates(ctx, purgedVS.ID); err != nil || rows != 1 {
+		t.Fatalf("TakeSessionCandidates(purgedVS) = (%d, %v), want (1, nil)", rows, err)
+	}
+	if vsRow, err := st.GetVoiceSession(ctx, purgedVS.ID); err != nil || vsRow.CandidatesPurgedAt == nil {
+		t.Fatalf("purgedVS.CandidatesPurgedAt = %v (err=%v), want stamped", vsRow.CandidatesPurgedAt, err)
+	}
+
 	got, err := st.ListSessionsNeedingCandidatePurge(ctx, purgeKind)
 	if err != nil {
 		t.Fatalf("list sessions needing purge: %v", err)

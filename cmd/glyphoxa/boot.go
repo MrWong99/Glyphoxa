@@ -1359,6 +1359,40 @@ func purgeAuditEvents(ctx context.Context, store auditPurger, retention, interva
 	}
 }
 
+// terminalJobPruner is the housekeeping write [pruneTerminalJobs] needs (#827).
+// *storage.Store satisfies it.
+type terminalJobPruner interface {
+	PruneTerminalJobsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
+// defaultJobRetention is how long terminal ('done' and 'dead') background job
+// rows are kept before periodic housekeeping prunes them (#827): 30 days, long
+// enough for dead-letter inspection without letting the job table grow forever.
+// GLYPHOXA_JOB_RETENTION (a Go duration, e.g. 720h) overrides it.
+const defaultJobRetention = 30 * 24 * time.Hour
+
+// pruneTerminalJobs deletes terminal ('done' and 'dead') job rows older than
+// retention now and then once per interval until ctx is cancelled (#827). Like
+// the session and audit purgers it never fails boot and is idempotent across
+// replicas.
+func pruneTerminalJobs(ctx context.Context, store terminalJobPruner, retention, interval time.Duration, log *slog.Logger) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		switch pruned, err := store.PruneTerminalJobsBefore(ctx, time.Now().Add(-retention)); {
+		case err != nil && ctx.Err() == nil:
+			log.Warn("prune of terminal jobs failed; retrying on the next pass", "err", err)
+		case err == nil && pruned > 0:
+			log.Info("pruned terminal jobs past retention", "count", pruned, "retention", retention.String())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
 // mixedModeGuardStore is the read surface the -mode all mixed-deployment guard
 // needs (#483 M3). *storage.Store satisfies it.
 type mixedModeGuardStore interface {
