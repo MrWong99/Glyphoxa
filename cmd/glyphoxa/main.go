@@ -69,6 +69,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/address"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/embeddings"
 	llmgemini "github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -86,6 +87,9 @@ func main() {
 	// (observability.md §1 — "nothing is actually lost"), and #623 counts disgo's
 	// rate-limited audio-send failures as glyphoxa_voice_audio_send_errors_total.
 	metrics := observe.NewPrometheusRecorder()
+	// Route recovered voice-goroutine panics without an explicit scope counter
+	// into glyphoxa_voice_panics_total (#828).
+	safego.SetDefaultRecorder(metrics.VoicePanic)
 
 	// ADR-0032: mode-selected handler (JSON prod / text dev) replacing the old
 	// hardcoded TextHandler/Info, with the disgo DAVE-decrypt noise filtered (A1).

@@ -8,6 +8,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/audio"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -291,10 +292,13 @@ func (s *Segmenter) Bind(ctx context.Context, bus *voiceevent.Bus) (cancel func(
 	// One serial worker drains the queue, so transcriptions stay in speech order.
 	s.worker.Go(func() {
 		for job := range jobs {
-			if err := s.transcribe(job); err != nil && s.onError != nil {
-				s.onError(err)
-			}
-			s.inflight.Done()
+			func() {
+				defer s.inflight.Done()
+				defer safego.Recover(ctx, safego.ComponentOrchestrator)
+				if err := s.transcribe(job); err != nil && s.onError != nil {
+					s.onError(err)
+				}
+			}()
 		}
 	})
 
@@ -572,6 +576,7 @@ func (s *Segmenter) laneFor(sp string) (*lane, error) {
 func (s *Segmenter) newLaneVAD() (v *VAD, closeVAD func(), err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			safego.RecordPanicOnly(s.ctx, safego.ComponentOrchestrator, r)
 			v, closeVAD, err = nil, nil, fmt.Errorf("orchestrator.Segmenter: lane VAD factory panicked: %v", r)
 		}
 	}()
@@ -1056,6 +1061,12 @@ func (r *Replier) handleRouted(ctx context.Context, bus *voiceevent.Bus, e voice
 			return
 		}
 		go func() {
+			defer func() {
+				if val := recover(); val != nil {
+					safego.HandlePanic(turnCtx, safego.ComponentOrchestrator, val)
+					publishOwnTerminal(bus, e.TurnID, turnCtx, release, voiceevent.TurnEndProviderError)
+				}
+			}()
 			reason := r.dispatchAll(turnCtx, e)
 			publishOwnTerminal(bus, e.TurnID, turnCtx, release, reason)
 		}()

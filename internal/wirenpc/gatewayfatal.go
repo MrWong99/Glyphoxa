@@ -31,6 +31,9 @@ const (
 	// non-authentication reason it will not accept on retry. Gateway close 4010
 	// (invalid shard) / 4011 (sharding required) / 4012 (invalid API version).
 	ReasonGatewayRejected = "gateway_rejected"
+	// ReasonPanic: a per-session/per-turn voice goroutine panicked and was
+	// isolated to tear down only this session (#828).
+	ReasonPanic = "panic"
 )
 
 // FatalError marks a Voice Session connection failure that is TERMINAL, not
@@ -80,6 +83,11 @@ func ClassifyFatal(err error) *FatalError { return classifyFatal(err) }
 func classifyFatal(err error) *FatalError {
 	if err == nil {
 		return nil
+	}
+
+	var fe *FatalError
+	if errors.As(err, &fe) {
+		return fe
 	}
 
 	var closeErr *websocket.CloseError

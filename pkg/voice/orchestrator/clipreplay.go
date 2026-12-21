@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -112,6 +113,12 @@ func (r *ClipReplay) Bind(ctx context.Context, bus *voiceevent.Bus) (cancel func
 			return
 		}
 		go func() {
+			defer func() {
+				if val := recover(); val != nil {
+					safego.HandlePanic(floorCtx, safego.ComponentOrchestrator, val)
+					publishOwnTerminal(bus, e.TurnID, floorCtx, release, voiceevent.TurnEndProviderError)
+				}
+			}()
 			// One terminal per replay (W1), exactly like the Replier: completed,
 			// provider_error for an unloadable clip, cancelled on a teardown — or
 			// none of ours when a barge/supersede cut it (the cutter publishes).

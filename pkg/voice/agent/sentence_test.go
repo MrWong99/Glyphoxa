@@ -1,11 +1,16 @@
 package agent
 
 import (
+	"context"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // feed pushes each delta through the splitter and returns every sentence emitted
@@ -288,7 +293,7 @@ func TestSentenceFeed_SettlesASentenceTheStreamPausesOn(t *testing.T) {
 	var mu sync.Mutex
 	var got []string
 	first := make(chan struct{})
-	feed := newSentenceFeed(func(s string) error {
+	feed := newSentenceFeed(context.Background(), func(s string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, s)
@@ -327,7 +332,7 @@ func TestSentenceFeed_SettlesASentenceTheStreamPausesOn(t *testing.T) {
 func TestSentenceFeed_StaleIdleCallbackDoesNotSettle(t *testing.T) {
 	var mu sync.Mutex
 	var got []string
-	feed := newSentenceFeed(func(s string) error {
+	feed := newSentenceFeed(context.Background(), func(s string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, s)
@@ -357,7 +362,7 @@ func TestSentenceFeed_IdleFlushOffIsClockFree(t *testing.T) {
 	for _, interval := range []time.Duration{0, -1} {
 		var mu sync.Mutex
 		var got []string
-		feed := newSentenceFeed(func(s string) error {
+		feed := newSentenceFeed(context.Background(), func(s string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			got = append(got, s)
@@ -377,5 +382,32 @@ func TestSentenceFeed_IdleFlushOffIsClockFree(t *testing.T) {
 			t.Errorf("interval %v: pushed %q, want %q", interval, got, want)
 		}
 		mu.Unlock()
+	}
+}
+
+func TestSentenceFeed_OnIdleRecoversPanicWithScope(t *testing.T) {
+	var count atomic.Int64
+	onPanicDone := make(chan struct{})
+	ctx := safego.WithScope(context.Background(), safego.Scope{
+		Logger:     slog.New(slog.DiscardHandler),
+		CountPanic: func(safego.Component) { count.Add(1) },
+		OnPanic:    func(safego.Component, any, []byte) { close(onPanicDone) },
+	})
+
+	feed := newSentenceFeed(ctx, func(string) error {
+		panic("idle push exploded")
+	}, testIdleFlush)
+	defer func() { _ = feed.Close(false) }()
+
+	if err := feed.Write("Pause here."); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-onPanicDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onIdle panic did not propagate to feed ctx safego.Scope")
+	}
+	if count.Load() != 1 {
+		t.Fatalf("panic count = %d, want 1", count.Load())
 	}
 }

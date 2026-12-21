@@ -10,6 +10,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/tape"
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire"
 )
@@ -139,7 +140,7 @@ func wireTapeConsent(ctx context.Context, bus *voiceevent.Bus, t *tape.Tape, cam
 	reconcile() // authoritative reseed at cycle start (catches changes during a reconnect gap)
 	// Cross-pod poller (#492): reconcile every interval until the cycle ctx is done.
 	// A reconcile error is logged inside reconcile and the ticker keeps going.
-	go func() {
+	safego.Go(safego.WithLogger(ctx, log), safego.ComponentWireNPC, func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -150,6 +151,6 @@ func wireTapeConsent(ctx context.Context, bus *voiceevent.Bus, t *tape.Tape, cam
 				reconcile()
 			}
 		}
-	}()
+	})
 	return unsub
 }

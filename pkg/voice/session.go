@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/disgoorg/snowflake/v2"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // ErrSenderClosed is returned by [Session.Play] once disgo's audio sender has
@@ -141,11 +143,10 @@ func (s *Session) Play(ctx context.Context, src Source) (*Playback, error) {
 	// Single accounting point: every playback records exactly one Finished when
 	// its Done closes, whether by clean EOF, Stop, or interruption.
 	go func() {
+		defer cancel()
+		defer stopWatch()
+		defer safego.Recover(safego.WithLogger(playCtx, s.logger), safego.ComponentTransport)
 		<-pb.Done()
-		// Release the watcher and the child ctx on every completion path — a
-		// clean EOF never cancelled playCtx before, leaking the AfterFunc.
-		stopWatch()
-		cancel()
 		s.metrics.PlaybackFinished(s.guild.String(), pb.Err() != nil)
 	}()
 

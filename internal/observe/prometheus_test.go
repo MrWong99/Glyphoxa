@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // scrape drives the adapter's /metrics handler through an httptest server and
@@ -634,5 +636,34 @@ func TestPlanningCallIntentMetric(t *testing.T) {
 	}
 	if strings.Contains(out, "tenant:1234") {
 		t.Error("an unknown outcome reached the label set")
+	}
+}
+
+// TestVoicePanicsMetric pins glyphoxa_voice_panics_total{component} (#828):
+// every bounded component from safego.KnownComponents exports its own series,
+// and any unknown value is clamped to "other" (ADR-0032 §2.1).
+func TestVoicePanicsMetric(t *testing.T) {
+	rec := NewPrometheusRecorder()
+	for _, c := range safego.KnownComponents() {
+		rec.VoicePanic(c)
+	}
+	rec.VoicePanic(safego.ComponentOrchestrator)
+	rec.VoicePanic(safego.Component("tenant:secret-123"))
+
+	out := scrape(t, rec)
+	for _, c := range safego.KnownComponents() {
+		n := "1"
+		if c == safego.ComponentOrchestrator {
+			n = "2"
+		}
+		if want := `glyphoxa_voice_panics_total{component="` + string(c) + `"} ` + n; !strings.Contains(out, want) {
+			t.Errorf("scrape missing %q", want)
+		}
+	}
+	if want := `glyphoxa_voice_panics_total{component="other"} 1`; !strings.Contains(out, want) {
+		t.Errorf("scrape missing %q", want)
+	}
+	if strings.Contains(out, "tenant:secret-123") {
+		t.Error("an unknown component reached the label set")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/MrWong99/Glyphoxa/internal/limits"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // namespace/subsystem give every series the glyphoxa_voice_ prefix (ADR-0032 §2.2).
@@ -230,6 +231,10 @@ type PrometheusRecorder struct {
 	// #749 (ADR-0068): Audit Trail events dropped because the bounded write
 	// queue was full or closed during shutdown. Label-free (ADR-0032).
 	auditEventsDropped prometheus.Counter
+
+	// #828: recovered panics in per-session, per-call, per-lane, and per-turn
+	// voice goroutines, split by bounded component label (ADR-0032).
+	voicePanics *prometheus.CounterVec // component
 }
 
 // jobDurationBuckets size the background-job handler-duration histogram (#286):
@@ -659,6 +664,13 @@ func NewPrometheusRecorder() *PrometheusRecorder {
 		Help:      "Audit Trail events dropped from the table because the bounded write queue was full or closed during shutdown; the structured audit log line remains (ADR-0068, #749).",
 	})
 	reg.MustRegister(r.auditEventsDropped)
+
+	// #828: recovered panics in voice goroutines, by bounded component enum
+	// (ADR-0032 §2.1: tenant/guild/session IDs are never labels).
+	r.voicePanics = counterVec("panics_total",
+		"Recovered panics in per-session, per-call, per-lane, and per-turn voice goroutines, by bounded component (#828, ADR-0032).",
+		"component")
+	reg.MustRegister(r.voicePanics)
 	return r
 }
 
@@ -1107,3 +1119,26 @@ func (r *PrometheusRecorder) PlatformCeilingRefused() {
 func (r *PrometheusRecorder) AuditEventDropped() {
 	r.auditEventsDropped.Inc()
 }
+
+// --- #828 voice goroutine panic isolation (safego.Recorder) ---
+
+// voicePanicComponents is the closed component label set of
+// glyphoxa_voice_panics_total, built from safego.KnownComponents so it cannot
+// drift from pkg/voice/safego; anything else is clamped to "other" (ADR-0032).
+var voicePanicComponents = func() map[safego.Component]bool {
+	m := make(map[safego.Component]bool, len(safego.KnownComponents()))
+	for _, c := range safego.KnownComponents() {
+		m[c] = true
+	}
+	return m
+}()
+
+// VoicePanic counts one recovered panic in a voice goroutine (#828).
+func (r *PrometheusRecorder) VoicePanic(component safego.Component) {
+	if !voicePanicComponents[component] {
+		component = "other"
+	}
+	r.voicePanics.WithLabelValues(string(component)).Inc()
+}
+
+var _ safego.Recorder = (*PrometheusRecorder)(nil)

@@ -14,6 +14,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/audio"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -239,10 +240,19 @@ func (d *Detector) take() (voiceevent.STTFinal, bool) {
 	return e, true
 }
 
+func (d *Detector) panicCtx() context.Context {
+	return safego.WithScope(d.ctx, safego.Scope{
+		Logger:     d.log,
+		CountPanic: safego.CounterFrom(d.metrics),
+	})
+}
+
 // worker is the single owner of all detector state. It folds PCM features and
 // handles finals until Close (ctx cancel). The done channel is closed on exit.
 func (d *Detector) worker() {
+	pctx := d.panicCtx()
 	defer close(d.done)
+	defer safego.Recover(pctx, safego.ComponentWireNPC)
 	w := &workerState{feat: featureState{}}
 	for {
 		select {
@@ -252,7 +262,9 @@ func (d *Detector) worker() {
 			w.feat.fold(ff)
 		case <-d.signal:
 			if e, ok := d.take(); ok {
-				d.handleFinal(w, e)
+				safego.Call(pctx, safego.ComponentWireNPC, func() {
+					d.handleFinal(w, e)
+				})
 			}
 		}
 	}
@@ -408,9 +420,11 @@ func (d *Detector) emit(w *workerState, anchor time.Time, cls classification, no
 // fires the cut at once (best-effort) so a session-end highlight is not lost, and
 // waits on the WaitGroup so the goroutine never leaks.
 func (d *Detector) scheduleCut(from, to time.Time, trig Trigger) {
+	pctx := d.panicCtx()
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
+		defer safego.Recover(pctx, safego.ComponentWireNPC)
 		timer := time.NewTimer(d.cfg.Tail)
 		defer timer.Stop()
 		select {

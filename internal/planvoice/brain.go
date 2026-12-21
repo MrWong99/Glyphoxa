@@ -47,6 +47,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 const (
@@ -700,6 +701,7 @@ func (b *Brain) cueWhenSilent(ctx context.Context, out *speech) (stop func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer safego.Recover(ctx, safego.ComponentPlanningCall)
 		select {
 		case <-b.after(b.thinkingCue):
 			if ctx.Err() == nil {

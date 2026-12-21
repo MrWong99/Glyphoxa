@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/disgoorg/disgo/voice"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // trackedAudioSender is the [voice.AudioSender] [guardedConnCreate] installs
@@ -81,6 +83,7 @@ func (s *trackedAudioSender) open() {
 	defer s.closeProvider()
 	defer s.logger.Debug("closing audio sender")
 	defer s.cancel()
+	defer safego.Recover(safego.WithLogger(s.ctx, s.logger), safego.ComponentTransport)
 
 	lastFrameSent := time.Now().UnixMilli()
 	var timer *time.Timer

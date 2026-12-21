@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -228,6 +229,7 @@ func (p *planningRun) startOpening(ctx context.Context, bus *voiceevent.Bus, log
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer safego.Recover(safego.WithLogger(ctx, log), safego.ComponentWireNPC)
 		p.runOpening(ctx, bus, log, target, probe, watch)
 	}()
 	return func() {

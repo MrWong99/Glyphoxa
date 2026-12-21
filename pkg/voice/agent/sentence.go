@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // sentenceSplitter segments a streamed reply into speakable sentences as text
@@ -350,6 +353,7 @@ const DefaultSentenceIdleFlush = 300 * time.Millisecond
 // interval — settles a sentence the stream pauses on. The timer is why it
 // carries a lock; the splitter itself is single-goroutine.
 type sentenceFeed struct {
+	ctx      context.Context
 	push     func(sentence string) error
 	interval time.Duration // idle flush interval; <= 0 disables it (no timer at all)
 
@@ -365,8 +369,8 @@ type sentenceFeed struct {
 // with the feed's lock held, from the writer's goroutine or the idle timer's,
 // never concurrently, and must not block. interval <= 0 turns the idle flush
 // off: the feed is then a pure function of its deltas, with no wall clock in it.
-func newSentenceFeed(push func(sentence string) error, interval time.Duration) *sentenceFeed {
-	f := &sentenceFeed{push: push, interval: interval}
+func newSentenceFeed(ctx context.Context, push func(sentence string) error, interval time.Duration) *sentenceFeed {
+	f := &sentenceFeed{ctx: ctx, push: push, interval: interval}
 	if interval > 0 {
 		f.idle = time.AfterFunc(interval, f.onIdle)
 		f.idle.Stop()
@@ -403,6 +407,7 @@ func (f *sentenceFeed) Write(delta string) error {
 // the remainder instead — otherwise a delta gap of about one interval would
 // split "3." from "5 Gold" after all.
 func (f *sentenceFeed) onIdle() {
+	defer safego.Recover(f.ctx, safego.ComponentAgent)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed || f.err != nil {

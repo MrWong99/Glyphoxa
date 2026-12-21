@@ -16,6 +16,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire"
@@ -189,6 +190,18 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// context.Canceled.
 	cycleCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	cycleCtx = safego.WithFallbackOnPanic(
+		cycleCtx,
+		log,
+		safego.CounterFrom(cfg.Metrics),
+		func(comp safego.Component, val any, _ []byte) {
+			cancel(&FatalError{
+				Reason: ReasonPanic,
+				Err:    fmt.Errorf("panic (%s): %v", comp, val),
+			})
+		},
+		slog.String("guild", guild.String()),
+	)
 
 	// The orchestrator bus is created here (not deeper) so the connection-state
 	// transitions ride the SAME bus as the pipeline's events (#123). The web tier
@@ -252,7 +265,9 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	if stallWindow == 0 {
 		stallWindow = defaultMediaStallWindow
 	}
-	go newMediaWatchdog(sess.MediaLiveness, cancel, cfg.MediaSuspect, cfg.Metrics, log, guild.String(), stallWindow).run(cycleCtx)
+	safego.Go(cycleCtx, safego.ComponentWireNPC, func() {
+		newMediaWatchdog(sess.MediaLiveness, cancel, cfg.MediaSuspect, cfg.Metrics, log, guild.String(), stallWindow).run(cycleCtx)
+	})
 	defer countBargeCancels(bus, cfg.Metrics, guild.String())()
 
 	// One Codec instance serves both directions: DecodeInbound (called from the
@@ -292,6 +307,7 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// lane counters against cfg.StageMetrics, the same recorder codec.WithMetrics
 	// above stamps its per-frame costs on; a no-op recorder adds no option.
 	pumpOpts := append(tapePumpOptions(cfg.Tape), pumpRecorderOptions(cfg.StageMetrics)...)
+	pumpOpts = append(pumpOpts, wire.WithPumpContext(cycleCtx))
 	pump := wire.NewPlaybackPump(sess, cdc, log, bus, pumpOpts...)
 	defer pump.Close()
 
@@ -458,8 +474,15 @@ func buildCycle(bus *voiceevent.Bus, log *slog.Logger, cfg Config, synth tts.Syn
 // rewritten: a cycle that died of an independent error in the same watchdog
 // tick keeps that error — rewriting it could hide a fatal classification.
 func resolveStallCause(cycleCtx context.Context, err error) error {
-	if errors.Is(err, context.Canceled) && errors.Is(context.Cause(cycleCtx), errMediaStall) {
-		return errMediaStall
+	if errors.Is(err, context.Canceled) {
+		cause := context.Cause(cycleCtx)
+		if errors.Is(cause, errMediaStall) {
+			return errMediaStall
+		}
+		var fe *FatalError
+		if errors.As(cause, &fe) {
+			return fe
+		}
 	}
 	return err
 }

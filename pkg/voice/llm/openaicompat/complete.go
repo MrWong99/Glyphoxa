@@ -14,6 +14,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // maxStreamBytes caps the raw bytes of one completion's response body. The cap
@@ -301,6 +302,7 @@ func toTools(defs []llm.ToolDef) []openai.ChatCompletionToolUnionParam {
 func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[openai.ChatCompletionChunk], ch chan<- llm.StreamEvent) {
 	defer close(ch)
 	defer stream.Close()
+	defer safego.Recover(ctx, safego.ComponentProvider)
 
 	type pendingTool struct {
 		id   string

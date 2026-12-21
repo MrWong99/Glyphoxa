@@ -12,6 +12,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 const (
@@ -389,6 +390,7 @@ func readErrorResponse(resp *http.Response, op string) error {
 func streamEvents(ctx context.Context, r io.ReadCloser, ch chan<- llm.StreamEvent, thoughts *thinkingStore) {
 	defer close(ch)
 	defer r.Close()
+	defer safego.Recover(ctx, safego.ComponentProvider)
 
 	// Pending tool-use blocks keyed by their stream index, accumulating their
 	// JSON arguments across input_json_delta lines until content_block_stop.

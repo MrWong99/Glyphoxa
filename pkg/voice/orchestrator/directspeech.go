@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -139,6 +140,12 @@ func (d *DirectSpeech) Bind(ctx context.Context, bus *voiceevent.Bus) (cancel fu
 			return
 		}
 		go func() {
+			defer func() {
+				if val := recover(); val != nil {
+					safego.HandlePanic(floorCtx, safego.ComponentOrchestrator, val)
+					publishOwnTerminal(bus, e.TurnID, floorCtx, release, voiceevent.TurnEndTTSError)
+				}
+			}()
 			// Exactly one terminal per turn (W1), decided atomically with the release
 			// exactly like the Replier's floor branch: a barge/supersede cutting the
 			// /say publishes its own TurnEnded, so it is not double-counted here.

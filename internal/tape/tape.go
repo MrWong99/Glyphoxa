@@ -20,11 +20,14 @@
 package tape
 
 import (
+	"context"
 	"log/slog"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // AgentLaneID is the lane id of the outbound TTS (agent) audio. Agent speech is
@@ -350,6 +353,7 @@ func (t *Tape) Close() {
 // every lane, the frames older than the window and forgets lanes left empty.
 func (t *Tape) run() {
 	defer close(t.done)
+	defer safego.Recover(safego.WithLogger(context.Background(), t.log), safego.ComponentWireNPC)
 	rings := make(map[string]*ring)
 	t.warnedLanes = make(map[string]struct{})
 	sweep := time.NewTicker(t.sweepEvery)

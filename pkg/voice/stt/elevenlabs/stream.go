@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/audio"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/stt"
 )
 
@@ -178,6 +179,7 @@ func (c *Client) openStream(ctx context.Context, cfg stt.StreamConfig, timings s
 	}
 
 	s := &stream{
+		ctx:       ctx,
 		conn:      conn,
 		cfg:       cfg,
 		client:    c,
@@ -272,6 +274,7 @@ func (w wsWrite) marshal(sampleRate int) ([]byte, error) {
 // stream is a live realtime session. One write pump owns every websocket write
 // (gorilla's single-writer rule); one read pump routes server frames.
 type stream struct {
+	ctx  context.Context
 	conn *websocket.Conn
 	cfg  stt.StreamConfig
 	// client is the adapter that dialled this session and keyterms how many
@@ -429,6 +432,7 @@ func (s *stream) shutdown(cause *stt.StreamError) {
 // the callback off the caller's own goroutine (Send can trigger a shutdown).
 func (s *stream) ctxWatch(ctx context.Context) {
 	defer s.wg.Done()
+	defer safego.Recover(ctx, safego.ComponentProvider)
 	select {
 	case <-ctx.Done():
 		s.shutdown(&stt.StreamError{Code: stt.CodeTransport, Fatal: true, Err: ctx.Err()})
@@ -447,6 +451,12 @@ func (s *stream) ctxWatch(ctx context.Context) {
 // (wsWrite{}: no audio, commit false), which the provider counts as activity.
 func (s *stream) writePump(timings streamTimings) {
 	defer s.wg.Done()
+	defer func() {
+		if val := recover(); val != nil {
+			safego.HandlePanic(s.ctx, safego.ComponentProvider, val)
+			s.shutdown(transportErr(fmt.Errorf("stt writePump panicked: %v", val)))
+		}
+	}()
 	ping := time.NewTicker(timings.ping)
 	defer ping.Stop()
 	idle := time.NewTimer(timings.idleKeepalive)
@@ -493,6 +503,12 @@ func (s *stream) writePump(timings streamTimings) {
 func (s *stream) readPump() {
 	defer s.wg.Done()
 	defer s.drainPending()
+	defer func() {
+		if val := recover(); val != nil {
+			safego.HandlePanic(s.ctx, safego.ComponentProvider, val)
+			s.shutdown(transportErr(fmt.Errorf("stt readPump panicked: %v", val)))
+		}
+	}()
 
 	_ = s.conn.SetReadDeadline(time.Now().Add(pongWait))
 	s.conn.SetPongHandler(func(string) error {

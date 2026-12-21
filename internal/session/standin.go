@@ -13,6 +13,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -496,6 +497,7 @@ func (m *Manager) startStandInWatch(ctx context.Context, as *activeSession) (sto
 	unsubscribe := voiceevent.On(as.bus, func(e voiceevent.STTFinal) { m.standInHeard(as, e) })
 	go func() {
 		defer unsubscribe()
+		defer safego.Recover(ctx, safego.ComponentSession)
 		t := time.NewTicker(m.standInReconcileEvery)
 		defer t.Stop()
 		for {
@@ -520,7 +522,9 @@ func (m *Manager) standInHeard(as *activeSession, e voiceevent.STTFinal) {
 		if err != nil {
 			continue // unreachable: only parsed ids enter the set
 		}
-		go m.deactivateStandIn(as, parsed, voiceevent.StandInReasonPlayerSpoke, heard)
+		safego.Go(as.ctx, safego.ComponentSession, func() {
+			m.deactivateStandIn(as, parsed, voiceevent.StandInReasonPlayerSpoke, heard)
+		})
 	}
 }
 

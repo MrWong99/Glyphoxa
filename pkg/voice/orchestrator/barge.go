@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -64,6 +65,9 @@ type BargeIn struct {
 	audibleOnly bool
 
 	mu sync.Mutex
+	// ctx is the bound conversation context, captured in Bind so confirm-window
+	// timer goroutines inherit the session's safego.Scope (#828).
+	ctx context.Context
 	// pending maps SpeakerID → the channel closed to cancel that speaker's armed
 	// confirm timer. A key is present only while that speaker's window is armed.
 	pending map[string]chan struct{}
@@ -167,10 +171,13 @@ func NewBargeIn(floor *Floor, confirmWindow time.Duration, opts ...BargeInOption
 // during its pre-audio LLM phase. This is what stops the addressing user's own
 // continued speech (single shared VAD session, no speaker identity) from
 // self-cancelling the turn it just triggered, before the Agent has made a sound.
-func (b *BargeIn) Bind(_ context.Context, bus *voiceevent.Bus) (cancel func()) {
+func (b *BargeIn) Bind(ctx context.Context, bus *voiceevent.Bus) (cancel func()) {
 	if bus == nil {
 		panic("orchestrator.BargeIn.Bind: bus must not be nil")
 	}
+	b.mu.Lock()
+	b.ctx = ctx
+	b.mu.Unlock()
 
 	unsubSpeaking := voiceevent.On(bus, func(e voiceevent.FirstOpus) {
 		// The holder is now audible on the wire: arm the barge for this turn.
@@ -320,8 +327,10 @@ func (b *BargeIn) armLocked(bus *voiceevent.Bus, sp, turnID string, d time.Durat
 		close(prev) // supersede this speaker's still-armed window
 	}
 	b.pending[sp] = done
+	ctx := b.ctx
 
 	go func() {
+		defer safego.Recover(ctx, safego.ComponentOrchestrator)
 		t := time.NewTimer(d)
 		defer t.Stop()
 		select {
