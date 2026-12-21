@@ -82,6 +82,16 @@ What this release stands up (ADR-0034):
   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "glyphoxa.cloudflared.fullname" . }}
 {{- end }}
 
+{{- if (.Values.monitoring | default dict).enabled }}
+  - A VictoriaMetrics Single-Node StatefulSet + ClusterIP Service (#625)
+    scraping annotated pods in {{ .Release.Namespace }} (retention
+    {{ .Values.monitoring.retentionPeriod }}). Strictly cluster-internal —
+    reach vmui via port-forward (starter PromQL queries in
+    docs/deploy/saas-operations.md):
+
+      kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "glyphoxa.monitoring.fullname" . }} {{ .Values.monitoring.port }}:{{ .Values.monitoring.port }}
+      # then open http://127.0.0.1:{{ .Values.monitoring.port }}/vmui
+{{- end }}
 {{- if .Values.backup.enabled }}
   - A nightly Postgres backup CronJob ({{ .Values.backup.schedule }}) writing
     encrypted pg_dump archives to its own PVC, kept {{ .Values.backup.retentionDays }} days

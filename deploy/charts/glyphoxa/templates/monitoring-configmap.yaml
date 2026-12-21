@@ -1,0 +1,82 @@
+{{- if (.Values.monitoring | default dict).enabled }}
+{{/*
+VictoriaMetrics promscrape configuration (#625, ADR-0032): annotation-based
+Kubernetes pod discovery scoped to this release's namespace (matching the
+namespace-scoped read-only Role in monitoring-rbac.yaml), plus self-scraping of
+VictoriaMetrics on loopback. No ServiceMonitor CRDs required.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "glyphoxa.monitoring.fullname" . }}
+  labels:
+    {{- include "glyphoxa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: monitoring
+data:
+  scrape.yml: |
+    global:
+      scrape_interval: {{ .Values.monitoring.scrapeInterval }}
+      scrape_timeout: {{ .Values.monitoring.scrapeTimeout }}
+    scrape_configs:
+      - job_name: victoriametrics
+        static_configs:
+          - targets: ["127.0.0.1:{{ int .Values.monitoring.port }}"]
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - {{ .Release.Namespace | quote }}
+        relabel_configs:
+          # Skip non-running pods (completed migrate/seed hook Jobs, pending pods)
+          # and init containers.
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: drop
+            regex: Pending|Succeeded|Failed|Unknown
+          - source_labels: [__meta_kubernetes_pod_container_init]
+            action: drop
+            regex: "true"
+          # Opt-in annotation-based scraping (ADR-0032): covers Glyphoxa web,
+          # voice, and cloudflared pods without ServiceMonitor CRDs.
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          # Keep only the declared container port matching prometheus.io/port so
+          # multi-port pods (e.g. web exposes http:8080 and metrics:9090) do not
+          # produce duplicate scrape targets. Native VictoriaMetrics action.
+          - source_labels: [__meta_kubernetes_pod_container_port_number, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: keep_if_equal
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scheme]
+            action: replace
+            regex: (https?)
+            target_label: __scheme__
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            regex: (.+)
+            target_label: __metrics_path__
+          # Rewrite target port to prometheus.io/port (IPv4 and IPv6).
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: '([^:]+)(?::\d+)?;(\d+)'
+            replacement: '$1:$2'
+            target_label: __address__
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: '\[([^\]]+)\](?::\d+)?;(\d+)'
+            replacement: '[$1]:$2'
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            action: replace
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            action: replace
+            target_label: pod
+          # Use pod_component (not component) so the target label never collides
+          # with metric-level component labels like glyphoxa_voice_panics_total{component}.
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+            action: replace
+            target_label: pod_component
+      {{- with .Values.monitoring.extraScrapeConfigs }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+{{- end }}

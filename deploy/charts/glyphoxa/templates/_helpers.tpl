@@ -84,6 +84,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-backup" (include "glyphoxa.fullname" .) | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
+{{- define "glyphoxa.monitoring.fullname" -}}
+{{- printf "%s-monitoring" (include "glyphoxa.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "glyphoxa.monitoring.serviceAccountName" -}}
+{{- if .Values.monitoring.serviceAccount.create }}
+{{- default (include "glyphoxa.monitoring.fullname" .) .Values.monitoring.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.monitoring.serviceAccount.name }}
+{{- end }}
+{{- end }}
+
 {{/*
 The backup CronJob's dump container (#520), factored out because it runs in a
 different slot depending on the off-site flag: as an initContainer when a push
@@ -709,4 +721,34 @@ into "0" (which disables protective Signup Throttle bounds). Blank/unset renders
 {{- else -}}
 {{- fail (printf "%s must be a non-negative integer, got %q" .name $v) -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+Go runtime profiling & goroutine-leak sampling env (#625, #586), shared by the
+web and voice pods so enabling profiling is declarative in Helm instead of
+out-of-band `kubectl set env` patches. Emits nothing under defaults (all off).
+*/}}
+{{- define "glyphoxa.pprofEnv" -}}
+{{- with .Values.pprof }}
+{{- $block := include "glyphoxa.nonNegInt" (dict "name" "pprof.blockRate" "v" .blockRate) | trim | trimAll "\"" -}}
+{{- $mutex := include "glyphoxa.nonNegInt" (dict "name" "pprof.mutexFraction" "v" .mutexFraction) | trim | trimAll "\"" -}}
+{{- if .enabled }}
+- name: GLYPHOXA_PPROF
+  value: "1"
+{{- if and (ne $block "") (gt (int64 $block) 0) }}
+- name: GLYPHOXA_PPROF_BLOCK_RATE
+  value: {{ $block | quote }}
+{{- end }}
+{{- if and (ne $mutex "") (gt (int64 $mutex) 0) }}
+- name: GLYPHOXA_PPROF_MUTEX_FRACTION
+  value: {{ $mutex | quote }}
+{{- end }}
+{{- end }}
+{{- $leakInterval := "" -}}
+{{- if not (kindIs "invalid" .goroutineLeakSampleInterval) }}{{- $leakInterval = toString .goroutineLeakSampleInterval | trim -}}{{- end -}}
+{{- if ne $leakInterval "" }}
+- name: GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL
+  value: {{ $leakInterval | quote }}
+{{- end }}
+{{- end }}
 {{- end }}

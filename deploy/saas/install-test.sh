@@ -92,7 +92,9 @@ if command -v helm >/dev/null 2>&1; then
     || fail "the chart does not render with the generated values"
   grep -q 'kind: Deployment' "$workdir/render.yaml" || fail "render has no Deployment"
   grep -q 'kind: Ingress' "$workdir/render.yaml" || fail "render has no Ingress (ingress.enabled expected)"
-  pass "generated values render against the local chart (allowlist mode)"
+  grep -q 'name: gx-selftest-glyphoxa-monitoring' "$workdir/render.yaml" || fail "render lacks VictoriaMetrics monitoring stack (monitoring.enabled expected)"
+  grep -q 'kind: Role' "$workdir/render.yaml" || fail "render lacks namespace-scoped monitoring Role"
+  pass "generated values render against the local chart (allowlist mode + monitoring)"
 
   # open-admission variant: plans catalog + signup slug must render too
   d2="$workdir/open"; mkdir -p "$d2"

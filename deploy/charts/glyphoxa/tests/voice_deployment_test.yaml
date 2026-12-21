@@ -1007,3 +1007,45 @@ tests:
           content:
             name: GLYPHOXA_ADMISSION_MODE
           any: true
+
+  - it: omits pprof env vars by default on voice Deployment (#625)
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL
+          any: true
+
+  - it: renders GLYPHOXA_PPROF, block/mutex knobs, and leak interval on voice Deployment (#625)
+    set:
+      pprof:
+        enabled: true
+        blockRate: 10000000
+        mutexFraction: 5
+        goroutineLeakSampleInterval: "5m"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF
+            value: "1"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_BLOCK_RATE
+            value: "10000000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_MUTEX_FRACTION
+            value: "5"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL
+            value: "5m"

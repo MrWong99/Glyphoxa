@@ -1,0 +1,46 @@
+{{- if (.Values.monitoring | default dict).enabled }}
+{{/*
+Read-only, namespace-scoped RBAC for VictoriaMetrics pod discovery (#625,
+ADR-0032). Scoped strictly to this release's namespace and read-only on pods —
+never ClusterRole and never secrets/configmaps.
+*/}}
+{{- if .Values.monitoring.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "glyphoxa.monitoring.serviceAccountName" . }}
+  labels:
+    {{- include "glyphoxa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: monitoring
+{{- end }}
+{{- if .Values.monitoring.rbac.create }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "glyphoxa.monitoring.fullname" . }}
+  labels:
+    {{- include "glyphoxa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: monitoring
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "glyphoxa.monitoring.fullname" . }}
+  labels:
+    {{- include "glyphoxa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "glyphoxa.monitoring.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "glyphoxa.monitoring.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

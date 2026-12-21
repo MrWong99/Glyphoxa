@@ -990,6 +990,113 @@ ingress:
     enabled: false
     clusterIssuer: ""
 
+# Go runtime profiling & goroutine-leak sampling (#625, #586) — shared by the
+# web and voice pods so profiling is managed declaratively through Helm instead
+# of drifting via out-of-band `kubectl set env` patches.
+#
+# OFF by default: /debug/pprof exposes goroutine stacks (argument values
+# included) and on-demand CPU profiling burns CPU; block/mutex sampling adds
+# overhead on the realtime voice path. Always served strictly on the internal
+# metrics port, never on the public API port (ADR-0032).
+pprof:
+  # Mount /debug/pprof/ (including Go 1.27's /debug/pprof/goroutineleak) on the
+  # internal metrics listener (GLYPHOXA_PPROF=1).
+  enabled: false
+  # Nanoseconds of goroutine blocking per sampled event
+  # (GLYPHOXA_PPROF_BLOCK_RATE), e.g. 10000000 (~1 sample per 10ms blocked).
+  # 0 = off. Emitted only when pprof.enabled is true.
+  blockRate: 0
+  # Sample 1/n mutex contention events (GLYPHOXA_PPROF_MUTEX_FRACTION), e.g. 5.
+  # 0 = off. Emitted only when pprof.enabled is true.
+  mutexFraction: 0
+  # Go duration arming the glyphoxa_goroutine_leaks gauge on /metrics
+  # (GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL), e.g. "5m". Empty = off.
+  # Independent of pprof.enabled (a count exposes no stacks).
+  goroutineLeakSampleInterval: ""
+
+# Lightweight in-cluster metrics scraper & TSDB (VictoriaMetrics Single-Node,
+# #625, ADR-0032). OFF by default in the chart; enabled by deploy/saas/install.sh
+# for production home-VM deployments.
+#
+# - Annotation-based pod discovery within this release's namespace
+#   (`prometheus.io/scrape: "true"`, `prometheus.io/port`, `prometheus.io/path`)
+#   with a namespace-scoped read-only Role on pods — no ServiceMonitor CRDs or
+#   cluster-wide RBAC required.
+# - Scrapes Glyphoxa web/voice pods, cloudflared (`--metrics`), and
+#   VictoriaMetrics itself. Postgres and Ollama do not expose native Prometheus
+#   /metrics endpoints (Glyphoxa already exports `glyphoxa_db_query_seconds` and
+#   `glyphoxa_voice_memory_recall_seconds`).
+# - Strictly ClusterIP / internal-only: never exposed via Ingress or Cloudflare
+#   Tunnel. Reach vmui via `kubectl port-forward`.
+monitoring:
+  enabled: false
+
+  image:
+    repository: victoriametrics/victoria-metrics
+    # Pinned VictoriaMetrics single-node release tag (verified active).
+    tag: v1.158.0
+    pullPolicy: IfNotPresent
+
+  # ClusterIP Service and container HTTP port (vmui + PromQL API + /health).
+  port: 8428
+
+  # Retention period for stored time series (#608 needs >= 1 week; 30d leaves
+  # comfortable margin for SLO history and release comparisons).
+  retentionPeriod: "30d"
+
+  # Global scrape cadence and per-target timeout for promscrape.
+  scrapeInterval: "30s"
+  scrapeTimeout: "10s"
+
+  # Persistent storage for VictoriaMetrics TSDB data (/victoria-metrics-data).
+  # Set enabled=false for an ephemeral emptyDir (e.g. throwaway smoke clusters).
+  persistence:
+    enabled: true
+    storageClassName: ""
+    size: 4Gi
+
+  # Sized for a single-node home VM (~150-256 MiB RAM limit); -memory.allowedPercent=60
+  # keeps VictoriaMetrics' internal caches comfortably under limits.memory.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+  # Pod-level securityContext for the StatefulSet. fsGroup=65534 ensures the
+  # RWO PVC mounted at /victoria-metrics-data is writable by UID 65534.
+  podSecurityContext:
+    fsGroup: 65534
+
+  # Hardened non-root container securityContext (official image is FROM scratch).
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+    seccompProfile:
+      type: RuntimeDefault
+
+  # Namespace-scoped read-only RBAC for Kubernetes pod discovery.
+  rbac:
+    create: true
+
+  serviceAccount:
+    create: true
+    name: ""
+
+  # Extra CLI flags appended to VictoriaMetrics container args.
+  extraArgs: []
+
+  # Optional extra scrape_configs entries appended verbatim to scrape.yml.
+  extraScrapeConfigs: []
+
 # Pod-level knobs shared by the workloads this chart renders.
 podSecurityContext: {}
 nodeSelector: {}
