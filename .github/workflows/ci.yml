@@ -862,15 +862,34 @@ jobs:
       - name: Import image into k3d
         run: k3d image import glyphoxa:e2e -c glyphoxa-e2e
 
-      # helm install (ordered hook chain: Postgres → migrate → seed → voice
-      # Available) + the /readyz assertion, then release teardown. No live Discord
-      # creds: the resilience fix (#44) keeps the pod serving the DB-backed
-      # /readyz so the Deployment reaches Available with a placeholder token.
-      - name: Deploy smoke test
+      # Scenario 1 (split mode): voice + web + seed helm install, /readyz + web
+      # HTTP assertions, then release teardown. No live Discord creds: the
+      # resilience fix (#44) keeps pods serving the DB-backed /readyz so the
+      # Deployments reach Available with a placeholder token.
+      - name: Deploy smoke test (split mode)
+        timeout-minutes: 8
         run: ./scripts/e2e-deploy-smoke.sh
         env:
+          SCENARIO: split
           RELEASE: glyphoxa-e2e
           NAMESPACE: glyphoxa-e2e
+          IMAGE_REPO: glyphoxa
+          IMAGE_TAG: e2e
+          TIMEOUT: 300s
+
+      # Scenario 2 (production all-mode + helm upgrade, #825): generates values
+      # via deploy/saas/install.sh --dry-run (web.mode=all, voice.enabled=false,
+      # seed.enabled=false, plans.enabled=true, admissionMode=open), verifies
+      # fresh install, then runs helm upgrade and asserts Postgres was NOT
+      # recreated (#824), web rolled cleanly to a new pod, and /readyz + HTTP
+      # checks pass after upgrade.
+      - name: Deploy smoke test (all-mode + helm upgrade)
+        timeout-minutes: 8
+        run: ./scripts/e2e-deploy-smoke.sh
+        env:
+          SCENARIO: all-upgrade
+          RELEASE: glyphoxa-e2e-all
+          NAMESPACE: glyphoxa-e2e-all
           IMAGE_REPO: glyphoxa
           IMAGE_TAG: e2e
           TIMEOUT: 300s
