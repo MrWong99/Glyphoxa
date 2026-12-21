@@ -5,8 +5,10 @@
 package ci
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,6 +19,7 @@ import (
 // and timeouts.
 type workflow struct {
 	Jobs map[string]struct {
+		Uses           string `yaml:"uses"`
 		TimeoutMinutes int    `yaml:"timeout-minutes"`
 		Steps          []step `yaml:"steps"`
 	} `yaml:"jobs"`
@@ -132,6 +135,192 @@ func TestK3dTeardownStepsAreBounded(t *testing.T) {
 	}
 }
 
+var (
+	// fullCommitSHAPattern matches a pinned external GitHub Action reference
+	// (`owner/repo@<40-hex>` or `owner/repo/subpath@<40-hex>`).
+	fullCommitSHAPattern = regexp.MustCompile(`^[^/\s]+/[^@\s]+@[0-9a-f]{40}$`)
+	// pinnedActionLinePattern verifies a raw `uses:` line for an external action
+	// carries a trailing `# v...` version comment so Dependabot can keep
+	// updating the SHA pin cleanly (#826).
+	pinnedActionLinePattern = regexp.MustCompile(`uses:\s+[^/\s]+/[^@\s]+@[0-9a-f]{40}\s+#\s+\S+`)
+)
+
+// TestEveryActionPinnedToCommitSHA enforces that every third-party GitHub Action
+// (and external reusable workflow) across .github/workflows/*.yml is pinned to
+// a full 40-char commit SHA with a trailing version comment (#826). Mutable
+// major tags like @v7 can be silently retargeted upstream.
+func TestEveryActionPinnedToCommitSHA(t *testing.T) {
+	files := workflowFiles(t)
+	checked := 0
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf workflow
+		if err := yaml.Unmarshal(raw, &wf); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		base := filepath.Base(file)
+
+		checkUses := func(where, uses string) {
+			uses = strings.TrimSpace(uses)
+			if uses == "" || strings.HasPrefix(uses, "./") || strings.HasPrefix(uses, "docker://") {
+				return
+			}
+			checked++
+			if !fullCommitSHAPattern.MatchString(uses) {
+				t.Errorf("%s: %s uses unpinned action %q — pin to a full 40-char commit SHA with a trailing `# vX.Y.Z` comment (#826)",
+					base, where, uses)
+			}
+		}
+
+		for jobName, job := range wf.Jobs {
+			checkUses("job "+jobName, job.Uses)
+			for i, s := range job.Steps {
+				checkUses(fmt.Sprintf("job %q step %d (%s)", jobName, i, s.Name), s.Uses)
+			}
+		}
+
+		// Also check raw lines so every external `uses:` carries a trailing
+		// version comment for Dependabot (#826).
+		for lineNum, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			idx := strings.Index(trimmed, "uses:")
+			if idx < 0 {
+				continue
+			}
+			// Only match YAML key `uses:` (either `- uses:` or `uses:`).
+			prefix := strings.TrimSpace(trimmed[:idx])
+			if prefix != "" && prefix != "-" {
+				continue
+			}
+			rest := strings.TrimSpace(trimmed[idx+len("uses:"):])
+			if rest == "" || strings.HasPrefix(rest, "./") || strings.HasPrefix(rest, "docker://") {
+				continue
+			}
+			if !pinnedActionLinePattern.MatchString(trimmed) {
+				t.Errorf("%s:%d: %q must pin to a 40-char commit SHA with a trailing version comment (`@<sha> # vX.Y.Z`, #826)",
+					base, lineNum+1, trimmed)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("checked 0 GitHub Action references — workflow discovery broken?")
+	}
+}
+
+// TestReleaseImageEmitsSBOMAndProvenance pins #826's attestation requirement:
+// every pushing docker/build-push-action step in release-image.yml must set
+// `sbom: true` and `provenance: mode=max`.
+func TestReleaseImageEmitsSBOMAndProvenance(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "release-image.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf workflow
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	pushes := 0
+	for jobName, job := range wf.Jobs {
+		for i, s := range job.Steps {
+			if !strings.HasPrefix(s.Uses, "docker/build-push-action") || s.With["push"] != true {
+				continue
+			}
+			pushes++
+			if s.With["sbom"] != true {
+				t.Errorf("release-image.yml job %q step %d (%s): pushing docker/build-push-action must set `sbom: true` (#826)",
+					jobName, i, s.Name)
+			}
+			if prov, _ := s.With["provenance"].(string); prov != "mode=max" {
+				t.Errorf("release-image.yml job %q step %d (%s): pushing docker/build-push-action has provenance=%q, want `mode=max` (#826)",
+					jobName, i, s.Name, prov)
+			}
+		}
+	}
+	if pushes == 0 {
+		t.Fatal("release-image.yml has no pushing docker/build-push-action step")
+	}
+}
+
+// TestChartImageTagsArePinned guards deploy/charts/glyphoxa/values.yaml against
+// `:latest` (or other floating) container image tags regressing (#826).
+func TestChartImageTagsArePinned(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot, "deploy", "charts", "glyphoxa", "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatalf("parse values.yaml: %v", err)
+	}
+
+	floating := map[string]bool{
+		"latest":  true,
+		"main":    true,
+		"master":  true,
+		"edge":    true,
+		"nightly": true,
+		"pg17":    true,
+	}
+
+	foundTags := map[string]string{}
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		switch typed := node.(type) {
+		case []any:
+			for i, item := range typed {
+				walk(fmt.Sprintf("%s[%d]", path, i), item)
+			}
+			return
+		case map[string]any:
+			if repo, hasRepo := typed["repository"]; hasRepo {
+				if tagVal, hasTag := typed["tag"]; hasTag {
+					repoStr := strings.TrimSpace(fmt.Sprint(repo))
+					tagStr := strings.TrimSpace(fmt.Sprint(tagVal))
+					if tagVal == nil {
+						tagStr = ""
+					}
+					foundTags[path] = tagStr
+					if floating[strings.ToLower(tagStr)] {
+						t.Errorf("values.yaml %s (%s): tag %q is a mutable floating tag — pin to an explicit immutable release tag (#826)",
+							path, repoStr, tagStr)
+					}
+				}
+			}
+			for k, v := range typed {
+				next := k
+				if path != "" {
+					next = path + "." + k
+				}
+				walk(next, v)
+			}
+		}
+	}
+	walk("", values)
+
+	for _, required := range []string{
+		"ollama.image",
+		"backup.offsite.image",
+		"cloudflared.image",
+		"postgres.image",
+		"monitoring.image",
+	} {
+		tag, ok := foundTags[required]
+		if !ok {
+			t.Errorf("values.yaml missing expected image block %q", required)
+			continue
+		}
+		if tag == "" {
+			t.Errorf("values.yaml %s.tag must be pinned to an explicit non-empty release tag (#826)", required)
+		}
+	}
+}
+
 // eachDockerBuildJob parses every workflow file and invokes fn for each job that
 // runs a docker/build-push-action step, passing that step's index so callers can
 // assert on the steps that precede it.
@@ -148,9 +337,7 @@ func eachDockerBuildJob(t *testing.T, fn func(t *testing.T, file, jobName string
 	})
 }
 
-// eachWorkflow parses every workflow file and invokes fn with its base name and
-// parsed contents.
-func eachWorkflow(t *testing.T, fn func(file string, wf workflow)) {
+func workflowFiles(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "..", ".github", "workflows", "*.yml"))
 	if err != nil {
@@ -164,8 +351,14 @@ func eachWorkflow(t *testing.T, fn func(file string, wf workflow)) {
 	if len(files) == 0 {
 		t.Fatal("no workflow files found — glob path wrong?")
 	}
+	return files
+}
 
-	for _, file := range files {
+// eachWorkflow parses every workflow file and invokes fn with its base name and
+// parsed contents.
+func eachWorkflow(t *testing.T, fn func(file string, wf workflow)) {
+	t.Helper()
+	for _, file := range workflowFiles(t) {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
