@@ -168,7 +168,7 @@ func acquireClientWithLatch(ctx context.Context, cfg Config, bus *voiceevent.Bus
 	}
 	if err := c.OpenGateway(ctx); err != nil {
 		latch.Close()
-		c.Close(context.Background())
+		gxvoice.CloseClient(context.Background(), c)
 		return nil, false, nil, fmt.Errorf("wirenpc: open gateway: %w", err)
 	}
 	return c, true, latch, nil
@@ -213,7 +213,7 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	if owned {
 		defer func() {
 			latch.Close()
-			client.Close(context.Background())
+			gxvoice.CloseClient(context.Background(), client)
 		}()
 	}
 

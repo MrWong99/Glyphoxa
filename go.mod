@@ -6,7 +6,7 @@ require (
 	connectrpc.com/connect v1.21.1
 	filippo.io/age v1.4.0
 	github.com/antzucaro/matchr v0.0.0-20221106193745-7bed6ef61ef9
-	github.com/disgoorg/disgo v0.20.0 // pinned: pkg/voice depends on the voice.Conn/OpusFrame* API and on the exact lifecycle of disgo's voice conn. pkg/voice/udpconn.go REIMPLEMENTS voice/udp_conn.go (keepalive transport, ADR-0064/#633) and pkg/voice/connguard.go hooks the conn's state-update and remove funcs (in-place recovery, ADR-0064 amendment/#659): on every bump re-diff voice/udp_conn.go AND re-read voice/conn.go handleGatewayClose/Close and voice/audio_sender.go Close — the guard assumes removeConnFunc is called only from conn.Close. Bump deliberately, soak live.
+	github.com/disgoorg/disgo v0.20.0 // pinned: pkg/voice depends on the voice.Conn/OpusFrame* API and on the exact lifecycle of disgo's voice conn. pkg/voice/udpconn.go REIMPLEMENTS voice/udp_conn.go (keepalive transport, ADR-0064/#633), pkg/voice/connguard.go hooks the conn's state-update and remove funcs (in-place recovery, ADR-0064 amendment/#659), and pkg/voice/clientlock.go mirrors bot/client.go Close to bypass voice/manager.go Close's unlocked m.conns iteration/reassignment (#799): on every bump re-diff voice/udp_conn.go, bot/client.go Close, and voice/manager.go Close, AND re-read voice/conn.go handleGatewayClose/Close and voice/audio_sender.go Close — the guard assumes removeConnFunc is called only from conn.Close. Bump deliberately, soak live.
 	github.com/disgoorg/godave v0.3.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/golang/snappy v0.0.4 // Foundry import (ADR-0067): internal/foundry/fvtt decodes LevelDB table blocks itself to bound them before goleveldb opens the database
