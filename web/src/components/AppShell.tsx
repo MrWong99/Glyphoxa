@@ -18,6 +18,7 @@ import { PaletteShortcut, isApplePlatform, paletteShortcut } from "./paletteShor
 // @radix-ui/react-select stay out of the initial authenticated shell bundle.
 const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
 import { ConnectionBanner } from "./ConnectionBanner";
+import { WallpaperLayer } from "./WallpaperLayer";
 import type { CurrentUser } from "@/app/currentUser";
 import { ScreenLink, type ShellScope } from "@/app/shellPaths";
 import { ActionHost } from "@/actions/ActionHost";
@@ -32,7 +33,7 @@ import { useI18n } from "@/i18n";
 import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { isNotFound } from "@/lib/connectError";
 import { useAtMost } from "@/lib/useAtMost";
-import { useThemeMode } from "@/lib/theme";
+import { useAuthenticatedThemeScope, useThemeMode, type WallpaperSurface } from "@/lib/theme";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
 import { isCampaignView } from "@/screens/campaign/views";
@@ -136,6 +137,9 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
       ? view
       : undefined;
   const activeScreen = screenDestination(screen, user);
+  const activeWallpaperSurface: WallpaperSurface =
+    screen === "session" ? "session" : activeView === "planning" ? "planning" : "app";
+  useAuthenticatedThemeScope(scope.kind === "campaign", activeWallpaperSurface);
 
   // The Active Campaign names the sidebar section, the breadcrumb and the
   // browser tab. retry:false like every other observer of this shared cache
@@ -322,6 +326,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
       data-collapsed={collapsed ? "true" : undefined}
       data-drawer-open={drawerOpen ? "true" : undefined}
     >
+      <WallpaperLayer />
       <button
         type="button"
         className="gx-shell__scrim"

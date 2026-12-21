@@ -461,5 +461,14 @@ describe("tokens in use", () => {
       /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.gx-skeleton[\s\S]*animation:\s*none;/,
     );
     expect(componentsCss).toMatch(/:root\[data-reduce-motion="true"\]\s+\.gx-skeleton[\s\S]*animation:\s*none;/);
+    expect(componentsCss).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.gx-wallpaper\[data-animated="true"\][\s\S]*display:\s*none;/,
+    );
+    expect(componentsCss).toMatch(
+      /:root\[data-reduce-motion="true"\]\s+\.gx-wallpaper\[data-animated="true"\][\s\S]*display:\s*none;/,
+    );
+    expect(componentsCss).toMatch(
+      /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.gx-wallpaper\s*\{\s*display:\s*none;\s*\}/,
+    );
   });
 });

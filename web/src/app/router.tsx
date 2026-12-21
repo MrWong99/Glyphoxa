@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
-import { createRootRoute, createRoute, createRouter, redirect, Outlet } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, redirect, Outlet, useRouterState } from "@tanstack/react-router";
 
 import { AuthGate } from "@/app/AuthGate";
 import { CampaignScope } from "@/app/CampaignScope";
@@ -13,6 +13,7 @@ import { RouterScreenNav } from "@/app/RouterScreenNav";
 import type { ScreenSearch as NavSearch } from "@/app/screenNav";
 import { DEFAULT_CAMPAIGN_VIEW, isCampaignView, type CampaignView } from "@/screens/campaign/views";
 import { useI18n } from "@/i18n";
+import { useTheme } from "@/lib/theme";
 import { Placeholder } from "@/screens/Placeholder";
 import { NavigationGuard, RouteError, RouteNotFound, RoutePending } from "@/app/RouteFallbacks";
 
@@ -74,8 +75,17 @@ function loaded(screen: ReactNode) {
 // AuthGate makes the server-side session follow it (ADR-0065), and the server
 // checks the campaign every request names.
 
+function RootLayout() {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { setRoutePathname } = useTheme();
+  useEffect(() => {
+    setRoutePathname(pathname);
+  }, [pathname, setRoutePathname]);
+  return <Outlet />;
+}
+
 const rootRoute = createRootRoute({
-  component: () => <Outlet />,
+  component: RootLayout,
 });
 
 // /login — the Discord-only OAuth entry (ADR-0016). It lives OUTSIDE the tenant
