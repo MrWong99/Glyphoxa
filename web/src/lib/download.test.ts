@@ -219,6 +219,8 @@ describe("importCampaignBundle", () => {
       droppedParticipantRefs: 0,
       standInConsentsReset: 0,
       droppedJournalEntries: 0,
+      themeAssets: 0,
+      themeWallpapersOmitted: 0,
     });
     vi.unstubAllGlobals();
   });
@@ -279,6 +281,81 @@ describe("importCampaignBundle", () => {
     expect(summary.droppedParticipantRefs).toBe(0);
     expect(summary.standInConsentsReset).toBe(0);
     expect(summary.droppedJournalEntries).toBe(0);
+    expect(summary.themeId).toBeUndefined();
+    expect(summary.themeBuiltinId).toBeUndefined();
+    expect(summary.themeName).toBeUndefined();
+    expect(summary.themeAssets).toBe(0);
+    expect(summary.themeWallpapersOmitted).toBe(0);
+    vi.unstubAllGlobals();
+  });
+
+  it("maps v8 custom theme summary fields and omitted wallpaper count", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            campaign_id: "camp-9",
+            name: "The Prancing Pony",
+            agents: 1,
+            nodes: 0,
+            edges: 0,
+            characters: 0,
+            sessions: 0,
+            lines: 0,
+            chunks: 0,
+            theme_id: "theme-uuid-1",
+            theme_name: "Twilight Tavern (2)",
+            theme_assets: 2,
+            theme_wallpapers_omitted: 1,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    const summary = await importCampaignBundle(bundleFile());
+
+    expect(summary.themeId).toBe("theme-uuid-1");
+    expect(summary.themeBuiltinId).toBeUndefined();
+    expect(summary.themeName).toBe("Twilight Tavern (2)");
+    expect(summary.themeAssets).toBe(2);
+    expect(summary.themeWallpapersOmitted).toBe(1);
+    vi.unstubAllGlobals();
+  });
+
+  it("maps v8 built-in theme reference without a custom theme_id", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            campaign_id: "camp-9",
+            name: "The Prancing Pony",
+            agents: 1,
+            nodes: 0,
+            edges: 0,
+            characters: 0,
+            sessions: 0,
+            lines: 0,
+            chunks: 0,
+            theme_builtin_id: "arcane-light",
+            theme_name: "Arcane Light",
+            theme_assets: 0,
+            theme_wallpapers_omitted: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    const summary = await importCampaignBundle(bundleFile());
+
+    expect(summary.themeId).toBeUndefined();
+    expect(summary.themeBuiltinId).toBe("arcane-light");
+    expect(summary.themeName).toBe("Arcane Light");
+    expect(summary.themeAssets).toBe(0);
+    expect(summary.themeWallpapersOmitted).toBe(0);
     vi.unstubAllGlobals();
   });
 
@@ -432,6 +509,8 @@ describe("importFoundryExport", () => {
       droppedParticipantRefs: 0,
       standInConsentsReset: 0,
       droppedJournalEntries: 0,
+      themeAssets: 0,
+      themeWallpapersOmitted: 0,
       maps: 3,
       pins: 5,
       notices: [{ code: "foundry_pages_skipped", count: 4 }, { code: "foundry_pins_approximate" }],

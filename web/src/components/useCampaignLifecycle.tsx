@@ -415,6 +415,9 @@ export function useCampaignLifecycle({
         }
       });
       copyId = imported.campaignId;
+      if (imported.themeId) {
+        void invalidateMethodQueries(queryClient, CampaignService.method.listThemes);
+      }
       // The importer keeps the bundle's name; two campaigns called the same
       // would be indistinguishable in every list.
       const copyName = t("campaigns.copyName", { name: campaign.name });

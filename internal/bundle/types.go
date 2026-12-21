@@ -56,8 +56,39 @@ type Campaign struct {
 	PlanningThreads []PlanningThread `json:"planning_threads,omitempty"`
 	// Scenes are the GM's prepared places with their line-ups (ADR-0072, v5).
 	// Unconditional, like Boards: prep content, not a record of play.
-	Scenes  []Scene  `json:"scenes,omitempty"`
+	Scenes []Scene `json:"scenes,omitempty"`
+	// Theme is the Campaign's optional bound declarative UI Theme (ADR-0076 §7,
+	// v8). Built-in Themes serialize by reference (BuiltinID); custom Tenant
+	// Themes carry their validated manifest, with wallpaper asset bytes gated
+	// behind ExportOptions.IncludeImages (matching Maps).
+	Theme   *Theme   `json:"theme,omitempty"`
 	History *History `json:"history,omitempty"`
+}
+
+// Theme is the Campaign's optional bound declarative UI Theme (ADR-0076 §7, v8).
+//
+// Either BuiltinID is set ("arcane-dark" or "arcane-light", by reference with
+// no manifest or assets), OR Manifest is set (a custom Tenant Theme's validated
+// schema-v1 theme.json). Source Theme UUIDs, Tenant IDs, and blob keys never
+// travel in a bundle (ADR-0053 §2/§4).
+//
+// Assets carries wallpaper bytes for surfaces declared in Manifest.Wallpapers
+// ONLY when the export asked for images (include_images=true). When omitted,
+// the importer strips the unbacked wallpaper entries from the manifest so the
+// Theme's color palette still imports cleanly.
+type Theme struct {
+	BuiltinID string          `json:"builtin_id,omitempty"`
+	Manifest  json.RawMessage `json:"manifest,omitempty"`
+	Assets    []ThemeAsset    `json:"assets,omitempty"`
+}
+
+// ThemeAsset is one embedded wallpaper file for a bundled custom Theme, gated
+// behind ExportOptions.IncludeImages (ADR-0076 §7).
+type ThemeAsset struct {
+	Surface     string `json:"surface"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitempty"`
+	DataBase64  string `json:"data_base64"`
 }
 
 // Scene is a prepared place of the Campaign (ADR-0072): a name, a GM note and

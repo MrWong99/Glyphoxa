@@ -64,6 +64,18 @@ type ImportResult struct {
 	StandInConsentsReset  int
 	JournalEntries        int
 	DroppedJournalEntries int
+	// The v8 Theme section (ADR-0076 §7, #875). ThemeID is the freshly minted
+	// Tenant Theme UUID (uuid.Nil when no custom Theme was imported).
+	// ThemeBuiltinID is set when the bundle carried a built-in Theme reference
+	// ("arcane-dark" / "arcane-light"). ThemeName is the resolved (possibly
+	// collision-disambiguated) Theme name. ThemeAssets counts imported
+	// wallpaper assets; ThemeWallpapersOmitted counts wallpaper surfaces whose
+	// bytes were omitted from the export and stripped cleanly on import.
+	ThemeID                uuid.UUID
+	ThemeBuiltinID         string
+	ThemeName              string
+	ThemeAssets            int
+	ThemeWallpapersOmitted int
 }
 
 // Import ingests a [Bundle] into a fresh Campaign under tenantID, in ONE
@@ -121,11 +133,12 @@ func Import(ctx context.Context, st TxRunner, tenantID uuid.UUID, b *Bundle) (Im
 		AgentIDs: make(map[string]uuid.UUID),
 	}
 
-	// Map image bytes ride the blob seam, which is OUTSIDE the import transaction —
-	// blob.NewPostgres runs on its own pool, so a Put is not rolled back when the
-	// transaction is. Every key this import writes is tracked, and a failure drops
-	// them by hand. Without this a failed import would leave orphaned bytes with no
-	// row that names them and no sweep that would ever find them.
+	// Map image and Theme wallpaper bytes ride the blob seam, which is OUTSIDE
+	// the import transaction — blob.NewPostgres runs on its own pool, so a Put
+	// is not rolled back when the transaction is. Every key this import writes
+	// is tracked, and a failure drops them by hand. Without this a failed import
+	// would leave orphaned bytes with no row that names them and no sweep that
+	// would ever find them.
 	var written []string
 	imgs, _ := st.(MapImageWriter)
 	if bs, ok := imgs.(interface{ hasBlobStore() bool }); ok && !bs.hasBlobStore() {
@@ -135,8 +148,15 @@ func Import(ctx context.Context, st TxRunner, tenantID uuid.UUID, b *Bundle) (Im
 		imgs = nil
 	}
 
-	err := st.InTx(ctx, func(tx ImportStore) error {
-		return importInTx(ctx, tx, tenantID, b, imgs, &written, &res)
+	// Validate any bundled Theme (manifest, WCAG contrast, SVG sanitizer,
+	// raster MIME sniffing) BEFORE opening the transaction or writing any blobs.
+	preparedTheme, err := prepareTheme(b.Campaign.Theme, imgs != nil)
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	err = st.InTx(ctx, func(tx ImportStore) error {
+		return importInTx(ctx, tx, tenantID, b, preparedTheme, imgs, &written, &res)
 	})
 	if err != nil {
 		err = classifyContentError(err)
@@ -149,7 +169,7 @@ func Import(ctx context.Context, st TxRunner, tenantID uuid.UUID, b *Bundle) (Im
 		sweepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), blobSweepTimeout)
 		for _, key := range written {
 			if derr := imgs.DeleteMapImage(sweepCtx, key); derr != nil {
-				observe.CtxLogger(ctx).Warn("bundle: could not drop an orphaned map image after a failed import",
+				observe.CtxLogger(ctx).Warn("bundle: could not drop an orphaned blob after a failed import",
 					"key", key, "err", derr)
 			}
 		}
@@ -240,6 +260,7 @@ func importInTx(
 	tx ImportStore,
 	tenantID uuid.UUID,
 	b *Bundle,
+	pt *preparedTheme,
 	imgs MapImageWriter,
 	written *[]string,
 	res *ImportResult,
@@ -255,6 +276,10 @@ func importInTx(
 		return fmt.Errorf("bundle: import: create campaign: %w", err)
 	}
 	res.CampaignID = campaignID
+
+	if err := importTheme(ctx, tx, campaignID, tenantID, pt, imgs, written, res); err != nil {
+		return err
+	}
 
 	butlerSeen := false
 	for i := range b.Campaign.Agents {

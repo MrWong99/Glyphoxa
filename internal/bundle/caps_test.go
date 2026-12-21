@@ -114,6 +114,24 @@ func TestValidateCaps_EveryCappedField(t *testing.T) {
 		{"history.sessions[0].journal[0].character_discord_user_id", func(c *Campaign) {
 			c.History.Sessions[0].Journal[0].CharacterDiscordUserID = long(65)
 		}},
+		{"theme.builtin_id", func(c *Campaign) {
+			c.Theme = &Theme{BuiltinID: long(65)}
+		}},
+		{"theme.manifest", func(c *Campaign) {
+			c.Theme = &Theme{Manifest: json.RawMessage(`"` + strings.Repeat("m", 65537) + `"`)}
+		}},
+		{"theme.assets", func(c *Campaign) {
+			c.Theme = &Theme{Assets: make([]ThemeAsset, 4)}
+		}},
+		{"theme.assets[0].surface", func(c *Campaign) {
+			c.Theme = &Theme{Assets: []ThemeAsset{{Surface: long(33)}}}
+		}},
+		{"theme.assets[0].filename", func(c *Campaign) {
+			c.Theme = &Theme{Assets: []ThemeAsset{{Filename: long(129)}}}
+		}},
+		{"theme.assets[0].content_type", func(c *Campaign) {
+			c.Theme = &Theme{Assets: []ThemeAsset{{ContentType: long(65)}}}
+		}},
 	}
 	for _, tc := range cases {
 		b := capsBundle()

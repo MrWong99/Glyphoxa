@@ -28,6 +28,14 @@ export type ImportSummary = {
   // Journal Entry whose player has no Character in the bundle is dropped.
   standInConsentsReset: number;
   droppedJournalEntries: number;
+  // v8 Campaign Theme summary (ADR-0076 §7, #875). Optional string fields are
+  // omitted when the bundle carried no Theme (or a pre-v8 server answered);
+  // numeric counts default to 0 (zero absent-safe).
+  themeId?: string;
+  themeBuiltinId?: string;
+  themeName?: string;
+  themeAssets: number;
+  themeWallpapersOmitted: number;
 };
 
 // BundleRequestError is what both bundle endpoints throw on a non-OK answer: the
@@ -71,7 +79,7 @@ export function isBundleTooLarge(err: unknown): boolean {
 export type ExportOptions = {
   /** Voice Sessions with their Transcript Lines, Chunks and Appearances. */
   includeHistory?: boolean;
-  /** The image bytes of every map (they can be megabytes each). */
+  /** The image bytes of every map and any theme wallpapers (they can be megabytes each). */
   includeImages?: boolean;
 };
 
@@ -194,6 +202,12 @@ type ImportResponseBody = {
   // Optional: a pre-ADR-0066 server omits both.
   standin_consents_reset?: number;
   dropped_journal_entries?: number;
+  // Optional: a pre-v8 server (or a bundle without a Theme) omits these.
+  theme_id?: string;
+  theme_builtin_id?: string;
+  theme_name?: string;
+  theme_assets?: number;
+  theme_wallpapers_omitted?: number;
   notices?: unknown;
 };
 
@@ -218,7 +232,7 @@ async function importFailure(res: Response): Promise<BundleRequestError> {
 }
 
 function importSummary(body: ImportResponseBody): ImportSummary {
-  return {
+  const out: ImportSummary = {
     campaignId: body.campaign_id,
     name: body.name,
     agents: body.agents,
@@ -231,7 +245,13 @@ function importSummary(body: ImportResponseBody): ImportSummary {
     droppedParticipantRefs: body.dropped_participant_refs ?? 0,
     standInConsentsReset: body.standin_consents_reset ?? 0,
     droppedJournalEntries: body.dropped_journal_entries ?? 0,
+    themeAssets: body.theme_assets ?? 0,
+    themeWallpapersOmitted: body.theme_wallpapers_omitted ?? 0,
   };
+  if (typeof body.theme_id === "string" && body.theme_id) out.themeId = body.theme_id;
+  if (typeof body.theme_builtin_id === "string" && body.theme_builtin_id) out.themeBuiltinId = body.theme_builtin_id;
+  if (typeof body.theme_name === "string" && body.theme_name) out.themeName = body.theme_name;
+  return out;
 }
 
 // ── Foundry VTT import (#289) ────────────────────────────────────────────────

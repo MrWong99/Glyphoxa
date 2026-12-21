@@ -183,6 +183,10 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 	if err != nil {
 		return nil, err
 	}
+	bTheme, err := exportTheme(ctx, st, campaign, opts.IncludeImages)
+	if err != nil {
+		return nil, err
+	}
 
 	var history *History
 	if opts.IncludeHistory {
@@ -208,6 +212,7 @@ func Export(ctx context.Context, st ExportStore, campaignID uuid.UUID, opts Expo
 			Boards:          bBoards,
 			PlanningThreads: bThreads,
 			Scenes:          bScenes,
+			Theme:           bTheme,
 			History:         history,
 		},
 	}, nil

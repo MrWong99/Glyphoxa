@@ -38,10 +38,20 @@
   font-size: var(--body-sm);
 }
 
-/* The success dialog stacks the switch prompt above an optional dropped-refs
- * caveat. The note is a WARNING, not an error — the import still succeeded. */
+/* The success dialog stacks the switch prompt above an optional theme summary
+ * note and any caveats. Caveats use warning styling — the import still succeeded. */
 .gx-import-campaign__success {
   display: block;
+}
+.gx-import-campaign__note {
+  display: block;
+  margin-top: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: var(--body-sm);
 }
 .gx-import-campaign__warning {
   display: block;

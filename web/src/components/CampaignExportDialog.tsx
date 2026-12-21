@@ -13,11 +13,11 @@ import { downloadBlob, fetchCampaignExport, isBundleBusy } from "@/lib/download"
 
 import "./campaignRowActions.css";
 
-// CampaignExportDialog — exporting a Campaign Bundle (ADR-0053), with the two
-// things the server leaves out unless asked on the table: the session history
-// and the map images. Export used to be one menu click that sent neither
-// parameter, so the file a GM kept "as the campaign" had no transcripts and no
-// map pictures in it — and nothing said so.
+// CampaignExportDialog — exporting a Campaign Bundle (ADR-0053, ADR-0076 §7),
+// with the two opt-ins the server leaves out unless asked on the table: the
+// session history and the binary images (map images + bound theme wallpapers).
+// The campaign's bound theme metadata always travels in the v8 bundle; its
+// wallpaper assets ride the includeImages toggle alongside map images.
 //
 // Both are ON by default: someone exporting to keep a copy wants all of it.
 // They can be switched off for a lighter bundle to hand to another GM. The

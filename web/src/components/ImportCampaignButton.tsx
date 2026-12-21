@@ -48,6 +48,35 @@ function standInNotes(t: TFunc, summary: ImportSummary): string[] {
   return notes;
 }
 
+// themeImportedNote summarizes the v8 Theme section (ADR-0076 §7, #875) when a
+// bundle carried a custom Tenant Theme or referenced a built-in Theme.
+function themeImportedNote(t: TFunc, summary: ImportSummary): string | null {
+  if (summary.themeId) {
+    const name = summary.themeName || summary.themeId;
+    if (summary.themeAssets === 1) {
+      return t("components.importThemeCustomWithAssetsOne", { name });
+    }
+    if (summary.themeAssets > 1) {
+      return t("components.importThemeCustomWithAssetsMany", { name, n: summary.themeAssets });
+    }
+    return t("components.importThemeCustom", { name });
+  }
+  if (summary.themeBuiltinId) {
+    const name = summary.themeName || summary.themeBuiltinId;
+    return t("components.importThemeBuiltin", { name });
+  }
+  return null;
+}
+
+// themeWallpapersOmittedNote phrases the omitted-wallpapers caveat when a v8
+// bundle was exported without images (include_images=false): the custom theme's
+// color palette was imported cleanly, without its wallpaper images.
+function themeWallpapersOmittedNote(t: TFunc, n: number): string {
+  return n === 1
+    ? t("components.importThemeWallpapersOmittedOne")
+    : t("components.importThemeWallpapersOmittedMany", { n });
+}
+
 // ImportCampaignButton — "Import" on the Campaigns page: a menu of the two
 // things a campaign can be imported from.
 //
@@ -129,6 +158,10 @@ export function ImportCampaignButton({
       // The new campaign must appear in the lists whether or not the GM switches
       // to it — listCampaigns is sweep-invariant, so invalidate it now.
       void invalidateMethodQueries(queryClient, CampaignService.method.listCampaigns);
+      if (result.themeId) {
+        // A custom theme from the bundle was created in the Tenant's library.
+        void invalidateMethodQueries(queryClient, CampaignService.method.listThemes);
+      }
       setSummary(result);
       toast.success(t("components.importedTitle", { name: result.name }));
       // The dropped-refs caveat rides its OWN warning toast, not only the success
@@ -136,6 +169,9 @@ export function ImportCampaignButton({
       // the import still succeeded.
       if (result.droppedParticipantRefs > 0) {
         toast.warning(droppedRefsNote(t, result.droppedParticipantRefs));
+      }
+      if (result.themeWallpapersOmitted > 0) {
+        toast.warning(themeWallpapersOmittedNote(t, result.themeWallpapersOmitted));
       }
       for (const note of standInNotes(t, result)) toast.warning(note);
     } catch (err) {
@@ -256,6 +292,19 @@ export function ImportCampaignButton({
           summary ? (
             <span className="gx-import-campaign__success">
               {t("components.importedSwitchPrompt", { name: summary.name })}
+              {(() => {
+                const themeNote = themeImportedNote(t, summary);
+                return themeNote ? (
+                  <span className="gx-import-campaign__note" role="status">
+                    {themeNote}
+                  </span>
+                ) : null;
+              })()}
+              {summary.themeWallpapersOmitted > 0 && (
+                <span className="gx-import-campaign__warning" role="status">
+                  {themeWallpapersOmittedNote(t, summary.themeWallpapersOmitted)}
+                </span>
+              )}
               {summary.droppedParticipantRefs > 0 && (
                 // Import SUCCEEDED — some chunk participant refs mapped to no
                 // imported agent/character and were dropped (#381/#388). A caveat,
