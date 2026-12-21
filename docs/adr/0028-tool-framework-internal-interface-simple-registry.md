@@ -43,3 +43,37 @@ A model that speaks its answer and files a Knowledge Proposal in the same round 
 - **The untrusted-content taint.** Once a Tool has returned content from outside the platform (a web result), the run is tainted: a `ProposalMediated` Tool is refused for the rest of the run, and a pseudo tool call recovered from the model's text is no longer promoted to a real call. Web text can therefore not cause a write or a Tool call in the same turn.
 
 The registry stays one catalog for every mode, but it is now **role-filtered** where it is shown or hydrated: a Butler-only Tool (`tool.IsButlerOnly`) is listed for and granted to the Butler alone (ADR-0029 amendment of the same date).
+
+## Amendment: Glyphoxa MCP server over Streamable HTTP (2026-12-21, #731)
+
+In addition to built-in Tools executed inside Glyphoxa's own voice and planning loops, Glyphoxa now exposes a stateless **Model Context Protocol (MCP) server** so external AI assistants and VTT-side tools can query a Campaign's Knowledge Graph, transcripts, recaps, and maps without a bespoke integration per platform.
+
+### Transport & endpoint
+
+- **Streamable HTTP at `/mcp`:** `POST /mcp` speaks JSON-RPC 2.0 (`initialize`, `notifications/initialized` → `202 Accepted`, `ping`, `tools/list`, `tools/call`) with protocol version negotiation (`2025-06-18`, `2025-03-26`, `2024-11-05`). Because the server is stateless and emits no server-initiated SSE streams, `GET /mcp` and `DELETE /mcp` return `405 Method Not Allowed` (`Allow: POST, OPTIONS`).
+- **Cookie-free CORS boundary:** `/mcp` is mounted outside `MustGuardMounts` alongside `/api/bridge/v1/...`, with non-credentialed CORS (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: POST, OPTIONS`, `Access-Control-Allow-Headers: Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id`). `Access-Control-Allow-Credentials` is **never** emitted, and cookie-authenticated Connect RPC / `/api/v1/...` routes keep their strict same-origin posture.
+
+### Authentication & scope mapping
+
+- **Machine tokens only (reusing #729 / ADR-0016 amendment):** Every request to `/mcp` must present `Authorization: Bearer glx_<random>`, validated against `machine_tokens` via `bridge.AuthenticateRequest`. Browser session cookies (`glyphoxa_session`) are **never** inspected or accepted.
+- **Explicit scopes:** `tools/list` advertises only the tools permitted by the token's scopes, and `tools/call` independently enforces the required scope on every invocation (refusing unscoped calls with an `insufficient_scope` tool error and an audited `permission_denied` row):
+  - `kg_query` — `kg:read`
+  - `list_maps` — `kg:read`
+  - `get_map_pins` — `kg:read`
+  - `transcript_search` — `kg:read` or `recap:read`
+  - `recap` — `recap:read` (off-session metered via `billing.OffSession` and bounded by the daily bridge budget)
+  - `remember_knowledge` — `kg:write` (always files a pending `knowledge_proposal` under `surface = 'chat'` per ADR-0052; **never** writes canon directly or bypasses GM review)
+  - `set_party_marker` — `map:write` (updates or clears the Campaign's live Voice Session Party Marker by UUID or VTT `external_id`)
+
+### Visibility enforcement
+
+MCP reads and writes honor the exact same `gm` vs `player` privacy boundary as the web app (ADR-0008, ADR-0056, ADR-0066):
+
+- A `player`-visibility token **never** receives `gm_private` KG Nodes, `gm_private` Aspects, Character Player Profiles, `gm_private` Maps, hidden Pins, or Pins anchored to `gm_private` Nodes — enforced in SQL (`SearchPublicNodes` over `fts_public`, `ListPlayerMaps`, `ListPlayerPins`) with defense-in-depth checks in the handler.
+- A `player`-visibility token targeting a `gm_private` Map or hidden Pin in `get_map_pins` or `set_party_marker` receives the same `"not found"` error as a non-existent ID.
+- Only `gm`-visibility tokens may read `gm_private` entries, aspects, maps, or pins.
+
+### Rate limits & audit trail
+
+- **ADR-0069 rate limiting:** Outer per-IP `GuardIP` wraps `/mcp` (with `mcp.WithCORS` outside `GuardIP` so 429s stay CORS-readable), plus per-token (`ScopeBridgeToken`), per-tenant (`ScopeBridgeTenant`), and daily budget (`ScopeBridgeDaily`) caps on mutations and paid `recap` calls.
+- **ADR-0068 audit trail:** Every mutating tool call (`remember_knowledge`, `set_party_marker`) and every scope denial (`permission_denied`, throttled by `ScopeDenial`) writes an `audit_event` row with `source = 'mcp'`, `actor_name = 'mcp:' || token.name`, and identifier-only `targets` (`token_id`, `session_id`, `map_id`, `pin_id`, `proposal_kind`) — never token secrets or prose payloads.
