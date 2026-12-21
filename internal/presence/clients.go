@@ -929,14 +929,14 @@ func defaultClientBuilder(reg *Registry, log *slog.Logger, onDead func(dead *bot
 			// close handler drops this client from the registry when its gateway
 			// dies unexpectedly (#489) — disgo calls it only on a non-reconnectable
 			// close or an exhausted reconnect, not on our own Close.
+			bot.WithGatewayCloseHandler(func(_ gateway.Gateway, cerr error) {
+				defer safego.Recover(safego.WithLogger(context.Background(), log), safego.ComponentPresence)
+				onDead(client, cerr)
+			}),
 			bot.WithGatewayConfigOpts(
 				gateway.WithIntents(
-					gateway.IntentGuilds|gateway.IntentGuildVoiceStates,
+					gateway.IntentGuilds | gateway.IntentGuildVoiceStates,
 				),
-				gateway.WithCloseHandler(func(_ gateway.Gateway, cerr error, _ bool) {
-					defer safego.Recover(safego.WithLogger(context.Background(), log), safego.ComponentPresence)
-					onDead(client, cerr)
-				}),
 			),
 			// Keep the voice states the intent above delivers: without the cache
 			// flag disgo drops them, and both readers of this client's voice-state

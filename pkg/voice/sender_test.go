@@ -90,7 +90,8 @@ func (g *teardownGateway) Send(context.Context, voice.Opcode, voice.GatewayMessa
 	}
 	return nil
 }
-func (g *teardownGateway) Latency() time.Duration { return 0 }
+func (g *teardownGateway) Latency() time.Duration   { return 0 }
+func (g *teardownGateway) DaveProtocolVersion() int { return 0 }
 
 var _ voice.Gateway = (*teardownGateway)(nil)
 
@@ -243,7 +244,7 @@ func TestTrackedAudioSender_DiscardSuppressesErrorAndStops(t *testing.T) {
 	g.discarded.Store(true)
 	s := newTrackedAudioSender(slog.New(logs), provider, fakeConn, g)
 	s.Open()
-	defer s.Close()
+	defer s.closeAndWait()
 
 	if !eventually(func() bool { return provider.closed.Load() }) {
 		t.Fatal("discarded sender did not self-stop and close provider")
@@ -410,6 +411,11 @@ func TestTrackedAudioSender_CloseUnblocksBlockedProvideOpusFrame(t *testing.T) {
 	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close() stalled while ProvideOpusFrame() was blocked")
+	}
+	select {
+	case <-s.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sender goroutine did not exit after Close() unblocked ProvideOpusFrame")
 	}
 	if !provider.closed.Load() {
 		t.Fatal("Close() did not close opusProvider")
