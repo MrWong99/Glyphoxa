@@ -292,6 +292,7 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.SessionServiceDirectProcedure:         {},
 	managementv1connect.SessionServiceSetPartyMarkerProcedure: {},
 	managementv1connect.SessionServiceSetSceneProcedure:       {},
+	managementv1connect.SessionServiceClipHighlightProcedure:  {},
 	managementv1connect.SessionServiceSpeakRecapProcedure:     {},
 	managementv1connect.SessionServicePostRecapProcedure:      {},
 
@@ -305,11 +306,12 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.ChatServiceStopPlanningCallProcedure:  {},
 
 	// Curating and sharing Highlights.
-	managementv1connect.SessionServicePromoteHighlightProcedure:  {},
-	managementv1connect.SessionServiceDeleteHighlightProcedure:   {},
-	managementv1connect.SessionServiceSetHighlightSoundProcedure: {},
-	managementv1connect.SessionServiceListShareChannelsProcedure: {},
-	managementv1connect.SessionServiceShareHighlightProcedure:    {},
+	managementv1connect.SessionServicePromoteHighlightProcedure:    {},
+	managementv1connect.SessionServiceDeleteHighlightProcedure:     {},
+	managementv1connect.SessionServiceSetHighlightSoundProcedure:   {},
+	managementv1connect.SessionServiceRetryHighlightImageProcedure: {},
+	managementv1connect.SessionServiceListShareChannelsProcedure:   {},
+	managementv1connect.SessionServiceShareHighlightProcedure:      {},
 }
 
 // GuestProcedurePosture returns what a Connect procedure requires of a

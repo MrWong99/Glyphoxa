@@ -774,6 +774,22 @@ type ConnectionStateChanged struct {
 // EventName implements [Event].
 func (ConnectionStateChanged) EventName() string { return "connection.state" }
 
+// ToolExecuted marks a notable Agent tool execution (such as a dice roll) during
+// a live Voice Session (#694). Side-consumers like the Session Highlights
+// detector subscribe to it so clutch rolls and notable tool results enter their
+// rolling dialog window without blocking the Agent turn. Summary is a short,
+// human-readable description (never secrets or raw JSON dumps).
+type ToolExecuted struct {
+	At        time.Time
+	AgentName string
+	Tool      string
+	Summary   string
+	SessionID string
+}
+
+// EventName implements [Event].
+func (ToolExecuted) EventName() string { return "tool.executed" }
+
 // Bus is an in-process pub/sub channel. Subscribers register a callback;
 // Publish invokes every callback synchronously in the calling goroutine.
 //

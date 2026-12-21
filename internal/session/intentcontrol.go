@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/highlight"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -482,6 +484,26 @@ func (c *IntentControl) SetStandIn(ctx context.Context, tenantID uuid.UUID, char
 	return c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
 		Kind: storage.VoiceControlStandIn, AgentID: characterID, Muted: active,
 	})
+}
+
+// ClipHighlight relays a manual GM `/clip [seconds]` request to the hosting
+// voice worker (#694): DirectTurns carries the clamped duration in seconds and
+// result_ids[0] carries back the actual clipped duration.
+func (c *IntentControl) ClipHighlight(ctx context.Context, tenantID uuid.UUID, seconds int) (ClipResult, error) {
+	sec := highlight.ClampClipSeconds(seconds)
+	resIDs, err := c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
+		Kind:        storage.VoiceControlClip,
+		DirectTurns: sec,
+	})
+	if err != nil {
+		return ClipResult{}, err
+	}
+	if len(resIDs) > 0 {
+		if n, perr := strconv.Atoi(resIDs[0]); perr == nil && n > 0 {
+			sec = n
+		}
+	}
+	return ClipResult{Seconds: sec}, nil
 }
 
 // SetScene relays a Scene switch to the hosting worker (ADR-0072): the row

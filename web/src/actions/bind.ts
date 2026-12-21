@@ -1,6 +1,14 @@
 import type { MessageKey, TFunc } from "@/i18n";
 import { fold } from "@/lib/fold";
-import { DICE_MAX_COUNT, DICE_MAX_SIDES, DICE_MIN_SIDES, TEXT_MAX, TURNS_MAX } from "./registry";
+import {
+  CLIP_MAX_SECONDS,
+  CLIP_MIN_SECONDS,
+  DICE_MAX_COUNT,
+  DICE_MAX_SIDES,
+  DICE_MIN_SIDES,
+  TEXT_MAX,
+  TURNS_MAX,
+} from "./registry";
 import type {
   ActionDef,
   ArgKind,
@@ -373,6 +381,18 @@ export function analyze(
     i++;
   }
 
+  function takeClipSeconds(arg: ArgSpec, tok: Token, viaKey: boolean): void {
+    const word = viaKey ? tok.value : plain(tok);
+    const n = /^\d+$/.test(word) ? Number(word) : Number.NaN;
+    if (!Number.isInteger(n) || n < CLIP_MIN_SECONDS || n > CLIP_MAX_SECONDS) {
+      problem = t("actions.clipSecondsRange", { min: CLIP_MIN_SECONDS, max: CLIP_MAX_SECONDS });
+    } else {
+      values[arg.name] = { kind: "number", n };
+    }
+    spans.push({ arg, start: tok.start, end: tok.end });
+    i++;
+  }
+
   function takeDelivery(arg: ArgSpec, tok: Token, viaKey: boolean): void {
     const word = viaKey ? tok.value : plain(tok);
     const delivery = deliveryOf(word);
@@ -420,6 +440,7 @@ export function analyze(
     if (arg.kind === "rest") takeRest(arg, true);
     else if (arg.kind === "dice") takeDice(arg, tok, true);
     else if (arg.kind === "turns") takeTurns(arg, tok);
+    else if (arg.kind === "clipSeconds") takeClipSeconds(arg, tok, true);
     else if (arg.kind === "delivery") takeDelivery(arg, tok, true);
     else if (isEntityKind(arg.kind)) takeEntity(arg, i);
     else i++;
@@ -440,6 +461,7 @@ export function analyze(
     const tok = toks[i];
     if (arg.kind === "rest") takeRest(arg, false);
     else if (arg.kind === "dice") takeDice(arg, tok, false);
+    else if (arg.kind === "clipSeconds") takeClipSeconds(arg, tok, false);
     else if (arg.kind === "flag") takeFlag(arg, tok);
     else if (arg.kind === "delivery") takeDelivery(arg, tok, false);
     else if (isEntityKind(arg.kind)) takeEntity(arg, i);
@@ -548,6 +570,10 @@ function build(def: ActionDef, values: Record<string, Value>, t: TFunc): Invocat
       if (keyword("scene") === "none") return { action: "scene", sceneId: "", name: "" };
       const scene = entity("scene")!;
       return { action: "scene", sceneId: scene.id, name: scene.label };
+    }
+    case "clip": {
+      const sec = values.seconds;
+      return { action: "clip", seconds: sec?.kind === "number" ? sec.n : 0 };
     }
     case "standin": {
       const character = entity("character")!;

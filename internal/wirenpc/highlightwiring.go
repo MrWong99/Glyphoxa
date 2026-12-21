@@ -4,20 +4,22 @@ import (
 	"log/slog"
 
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire"
 )
 
-// buildHighlightDetector constructs the Session Highlights moment detector (#307)
-// for this Voice Session cycle, or returns nil when highlights are off. It is armed
-// ONLY when both the rollover tape (the clip source) and a trigger sink are wired —
-// a detector with nothing to cut clips from, or nowhere to hand triggers, is inert
-// by construction. It reuses the recap/wirenpc BYOK chain (llmbuild.New keyed off
-// cfg.llmProviderID + cfg.keys.llm) for the classifier provider, snapshots via the
-// tape, gates on the session spend gate, and meters on the shared StageRecorder the
-// Manager already tees into the spend meter (ADR-0046). A provider-build failure is
-// logged and degrades to no detector — a Highlight is best-effort and must never
-// fail the session.
+// buildHighlightDetector constructs the Session Highlights moment detector
+// (#307, #694) for this Voice Session cycle, or returns nil when highlights are
+// off. It is armed ONLY when both the rollover tape (the clip source) and a
+// trigger sink are wired — a detector with nothing to cut clips from, or
+// nowhere to hand triggers, is inert by construction.
+//
+// Model selection (#694): the auto-detector ALWAYS runs on the provider's fast,
+// low-cost default voice model ([llmbuild.DefaultVoiceModel]), NEVER on the
+// session's primary NPC model (which may be a flagship model like Opus/Sonnet/
+// Pro). It reuses the Tenant's resolved BYOK provider key, snapshots via the
+// tape, gates on the session spend gate, and meters on the shared StageRecorder.
 func buildHighlightDetector(cfg Config, bus *voiceevent.Bus, log *slog.Logger) *highlight.Detector {
 	if cfg.Tape == nil || cfg.Highlights == nil {
 		return nil
@@ -27,10 +29,7 @@ func buildHighlightDetector(cfg Config, bus *voiceevent.Bus, log *slog.Logger) *
 		log.Warn("highlight detector: build classifier provider; highlights disabled this session", "err", err)
 		return nil
 	}
-	model := ""
-	if len(cfg.npcs) > 0 {
-		model = cfg.npcs[0].model
-	}
+	model := llmbuild.DefaultVoiceModel(cfg.llmProviderID)
 	return highlight.NewDetector(
 		bus,
 		provider,
@@ -42,8 +41,10 @@ func buildHighlightDetector(cfg Config, bus *voiceevent.Bus, log *slog.Logger) *
 		log,
 		highlight.Config{
 			ProviderLabel: llmProviderLabel(cfg.llmProviderID),
+			SpeakerName:   cfg.SpeakerName,
+			State:         cfg.HighlightState,
 			// The campaign's tuning knobs (#632 follow-up): zero = withDefaults'
-			// engine defaults (8.0 / 2), so an untouched campaign is unchanged.
+			// TTRPG-calibrated engine defaults (7.0 / 1).
 			Bar:            cfg.highlightBar,
 			ConfirmWindows: cfg.highlightConfirmWindows,
 		},

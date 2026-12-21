@@ -469,6 +469,10 @@ type Config struct {
 	// consent-button listener (all mode's presence owns its own). Set by RunFromDB
 	// alongside Tape; nil when the campaign is not armed.
 	TapeConsent TapeConsentStore
+	// TapeConsentBlobs, when non-nil, deletes blob objects for still-unpromoted
+	// Highlight Candidates removed when a Speaker revokes Rollover Tape consent
+	// (#694, ADR-0051 amendment) in standalone voice mode.
+	TapeConsentBlobs BlobDeleter
 	// TapeConsentReconcileInterval is how often the per-cycle consent poller re-reads
 	// the durable tape_consent rows (#492): a consent button is dispatched by the
 	// elected presence OWNER, which publishes TapeConsentChanged on ITS OWN process
@@ -488,6 +492,16 @@ type Config struct {
 	// is byte-identical. The detector is per Voice Session cycle; connectAndServe
 	// owns its Close.
 	Highlights highlight.Sink
+	// HighlightState shares session-scoped auto-detector limits (candidate count,
+	// cooldown, spend-gate disarm latch) and a bounded ring of recent resolved
+	// lines across reconnect cycles (#694). RunFromDB allocates it alongside
+	// Tape when the Campaign is tape-armed.
+	HighlightState *highlight.SessionState
+	// BindTape, when non-nil, is called by RunFromDB once the session's Rollover
+	// Tape and HighlightState are constructed (and with (nil, nil) on session
+	// exit) so the session Manager can cut manual GM `/clip [seconds]` snapshots
+	// from the live tape (#694).
+	BindTape func(t *tape.Tape, state *highlight.SessionState)
 
 	// ClipReplayLoader, when non-nil, loads a promoted Session Highlight's clip by
 	// its blob key and decodes it into playable chunks for the voice-replay path

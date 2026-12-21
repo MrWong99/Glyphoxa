@@ -272,7 +272,7 @@ func planningConfig(cfg Config, call PlanningCall, roster planningRoster) Config
 	cfg.players = roster.players
 	cfg.language = roster.language
 
-	cfg.Tape, cfg.TapeConsent, cfg.Highlights, cfg.ClipReplayLoader = nil, nil, nil, nil
+	cfg.Tape, cfg.TapeConsent, cfg.TapeConsentBlobs, cfg.Highlights, cfg.HighlightState, cfg.BindTape, cfg.ClipReplayLoader = nil, nil, nil, nil, nil, nil, nil
 	cfg.StandIns, cfg.StandInMemory, cfg.StandInFacts = nil, nil, nil
 	cfg.Mutes, cfg.Directives, cfg.Location = nil, nil, nil
 	cfg.TableTalk, cfg.tableTalk = false, nil

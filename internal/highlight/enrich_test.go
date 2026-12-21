@@ -14,6 +14,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/billing/billingtest"
 	"github.com/MrWong99/Glyphoxa/internal/imagegen"
+	"github.com/MrWong99/Glyphoxa/internal/jobs"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -830,5 +831,39 @@ func TestEnrichImageHandler_MarksDurableSkippedAndShortCircuitsReruns(t *testing
 					gen.calls, store.claimCalls-claimsBefore)
 			}
 		})
+	}
+}
+
+// TestEnrichImageHandler_MarksFailedOnFinalAttempt (#694): intermediate
+// attempts leave image_enrichment_status='pending' so automatic retries can
+// claim and succeed, while a final dead-lettering attempt transitions the row
+// durably to 'failed' so the UI stops polling and surfaces Retry.
+func TestEnrichImageHandler_MarksFailedOnFinalAttempt(t *testing.T) {
+	tenantID := uuid.New()
+	store := newFakeEnrichStore()
+	h := seedRow(store, tenantID)
+	_ = store.MarkHighlightImageEnrichment(context.Background(), h.ID, storage.EnrichmentPending)
+	payload, _ := MarshalEnrichImage(h.ID, tenantID)
+
+	gen := &fakeGen{err: errors.New("upstream 503")}
+	handler := EnrichImageHandler(store, newFakeBlobs(), factoryReturning(gen, "m", nil), billingtest.Ungated(), nil, testLog())
+
+	// Non-final attempt: returns error, status stays 'pending'.
+	if err := handler(context.Background(), payload); err == nil {
+		t.Fatal("expected provider error on attempt 1")
+	}
+	got, _ := store.GetHighlight(context.Background(), tenantID, h.ID)
+	if got.ImageEnrichmentStatus != storage.EnrichmentPending {
+		t.Fatalf("status after non-final failure = %q, want %q", got.ImageEnrichmentStatus, storage.EnrichmentPending)
+	}
+
+	// Final attempt: returns error AND marks durable 'failed'.
+	if err := handler(jobs.WithFinalAttempt(context.Background()), payload); err == nil {
+		t.Fatal("expected provider error on final attempt")
+	}
+	got, _ = store.GetHighlight(context.Background(), tenantID, h.ID)
+	if got.ImageEnrichmentStatus != storage.EnrichmentFailed || got.ImageEnrichedAt == nil {
+		t.Fatalf("row after final failure = (status=%q, enrichedAt=%v), want (failed, non-nil)",
+			got.ImageEnrichmentStatus, got.ImageEnrichedAt)
 	}
 }

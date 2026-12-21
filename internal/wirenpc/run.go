@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the database/sql "pgx" driver for the goose-backed schema check
 
+	"github.com/MrWong99/Glyphoxa/internal/highlight"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/tape"
@@ -128,9 +129,15 @@ func RunFromDB(ctx context.Context, cfg Config, pool *pgxpool.Pool, cipher *cryp
 		}
 		tp := tape.New(tape.Window, consented, log)
 		defer tp.Close()
+		hlState := highlight.NewSessionState()
 		cfg.Tape = tp
+		cfg.HighlightState = hlState
 		cfg.TapeConsent = st
 		cfg.TapeConsentReconcileInterval = tapeConsentReconcileInterval(os.Getenv)
+		if cfg.BindTape != nil {
+			cfg.BindTape(tp, hlState)
+			defer cfg.BindTape(nil, nil)
+		}
 		log.Info("rollover tape armed", "campaign", cfg.CampaignID, "consented_speakers", len(consented))
 	}
 

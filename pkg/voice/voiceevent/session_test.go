@@ -37,6 +37,7 @@ func taxonomy() []Event {
 		ConnectionStateChanged{},
 		StandInChanged{},
 		SceneChanged{},
+		ToolExecuted{},
 	}
 }
 

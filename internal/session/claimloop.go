@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -584,6 +585,13 @@ func (l *ClaimLoop) executeControl(ctx context.Context, tenantID uuid.UUID, c st
 		// Scene itself and returns the off-scene ids (ADR-0072).
 		st, err := l.mgr.SetScene(execCtx, tenantID, c.AgentID)
 		return st.OffAgentIDs, err
+	case storage.VoiceControlClip:
+		// DirectTurns carries the requested clip duration in seconds (#694).
+		res, err := l.mgr.ClipHighlight(execCtx, tenantID, c.DirectTurns)
+		if err != nil {
+			return nil, err
+		}
+		return []string{strconv.Itoa(res.Seconds)}, nil
 	default:
 		// A future verb this binary does not know: fail it honestly rather than
 		// leave it pending forever (the requester surfaces the message verbatim).

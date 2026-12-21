@@ -29,6 +29,7 @@ type fakeHighlightStore struct {
 	mu       sync.Mutex
 	tenantID uuid.UUID
 	rows     map[uuid.UUID]storage.Highlight
+	resets   int
 }
 
 func newFakeHighlightStore(tenantID uuid.UUID) *fakeHighlightStore {
@@ -106,6 +107,34 @@ func (f *fakeHighlightStore) SetHighlightSoundKind(_ context.Context, tenantID, 
 		h.SoundRequestedAt = &now
 	}
 	f.rows[id] = h
+	return h, nil
+}
+
+// setImageEnrichment is a test-only seam to seed a row's enrichment status.
+func (f *fakeHighlightStore) setImageEnrichment(id uuid.UUID, status string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h := f.rows[id]
+	h.ImageEnrichmentStatus = status
+	f.rows[id] = h
+}
+
+// ResetHighlightImageEnrichmentForRetry mirrors the storage method's single
+// conditional UPDATE: it matches only a promoted, imageless row in the tenant
+// whose enrichment settled as 'failed' or 'skipped', else ErrNotFound. resets
+// counts successful resets so tests can prove a refusal had no side effects.
+func (f *fakeHighlightStore) ResetHighlightImageEnrichmentForRetry(_ context.Context, tenantID, id uuid.UUID) (storage.Highlight, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h, ok := f.rows[id]
+	if !ok || h.TenantID != tenantID || h.Status != storage.HighlightPromoted || h.ImageKey != "" ||
+		(h.ImageEnrichmentStatus != storage.EnrichmentFailed && h.ImageEnrichmentStatus != storage.EnrichmentSkipped) {
+		return storage.Highlight{}, storage.ErrNotFound
+	}
+	h.ImageEnrichmentStatus = storage.EnrichmentPending
+	h.ImageEnrichedAt = nil
+	f.rows[id] = h
+	f.resets++
 	return h, nil
 }
 

@@ -387,7 +387,7 @@ func buildConversation(d conversationDeps) (*orchestrator.Conversation, *Roster,
 			return nil, nil, nil, fmt.Errorf("wirenpc: build LLM provider: %w", err)
 		}
 		reg := tool.BuiltinRegistry(d.toolDeps)
-		engineFor := cycleEngineFactory(d, provider, reg, stageMetrics, retryPolicy)
+		engineFor := cycleEngineFactory(d, bus, provider, reg, stageMetrics, retryPolicy)
 		deps = rosterDepsForLive(d, engineFor, newTTS(d.keys.tts), 16)
 	}
 
@@ -540,16 +540,39 @@ func engineFactory(provider llm.Provider, reg *tool.Registry, language string, s
 }
 
 // cycleEngineFactory is [engineFactory] as one live cycle configures it from its
-// conversation deps: the Campaign Language, the session's provider label, and the
+// conversation deps: the Campaign Language, the session's provider label, the
 // reply_complete mark (#687, ADR-0028 amendment 2026-12-03) when
-// d.replyCompleteMark is on — a proposal round that spoke the whole answer then
-// ends the Turn instead of generating a second one.
-func cycleEngineFactory(d conversationDeps, provider llm.Provider, reg *tool.Registry, stageMetrics observe.StageRecorder, retryPolicy retry.Policy) func(npcSpec) agent.Engine {
+// d.replyCompleteMark is on, and notable tool-result publishing onto bus (#694).
+func cycleEngineFactory(d conversationDeps, bus *voiceevent.Bus, provider llm.Provider, reg *tool.Registry, stageMetrics observe.StageRecorder, retryPolicy retry.Policy) func(npcSpec) agent.Engine {
 	var extra []agenttool.EngineOption
 	if d.replyCompleteMark {
 		extra = append(extra, agenttool.WithReplyCompleteMark())
 	}
-	return engineFactory(provider, reg, d.language, stageMetrics, llmProviderLabel(d.llmProviderID), retryPolicy, extra...)
+	base := engineFactory(provider, reg, d.language, stageMetrics, llmProviderLabel(d.llmProviderID), retryPolicy, extra...)
+	if bus == nil {
+		return base
+	}
+	return func(spec npcSpec) agent.Engine {
+		onTool := agenttool.WithOnToolExecuted(func(name, content string) {
+			if name != "dice" {
+				return
+			}
+			summary := content
+			if runes := []rune(summary); len(runes) > 160 {
+				summary = string(runes[:160])
+			}
+			bus.Publish(voiceevent.ToolExecuted{
+				At:        time.Now(),
+				AgentName: spec.name,
+				Tool:      name,
+				Summary:   summary,
+			})
+		})
+		opts := make([]agenttool.EngineOption, 0, len(extra)+1)
+		opts = append(opts, extra...)
+		opts = append(opts, onTool)
+		return engineFactory(provider, reg, d.language, stageMetrics, llmProviderLabel(d.llmProviderID), retryPolicy, opts...)(spec)
+	}
 }
 
 // buildStreamManager returns the streaming-STT manager when streaming is enabled

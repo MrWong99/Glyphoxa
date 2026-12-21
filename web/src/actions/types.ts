@@ -15,6 +15,7 @@ export type ActionId =
   | "direct"
   | "where"
   | "scene"
+  | "clip"
   | "standin"
   | "use"
   | "start"
@@ -28,6 +29,7 @@ export type ArgKind =
   | "dice"
   | "rest"
   | "turns"
+  | "clipSeconds"
   | "flag"
   | "puppet"
   | "muteTarget"
@@ -152,6 +154,8 @@ export type Invocation =
   | { action: "where"; mapId: string; mapName: string; pinId: string; pinLabel: string }
   /** sceneId "" = no Scene: every NPC is present again (ADR-0072). */
   | { action: "scene"; sceneId: string; name: string }
+  /** seconds 0 = server default (45s); otherwise 15..120 (#694). */
+  | { action: "clip"; seconds: number }
   | { action: "standin"; characterId: string; name: string; active: boolean }
   | { action: "use"; campaignId: string; name: string }
   /** channelId "" = the Session screen's precedence. */

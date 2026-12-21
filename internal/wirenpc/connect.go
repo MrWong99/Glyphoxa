@@ -156,7 +156,7 @@ func acquireClientWithLatch(ctx context.Context, cfg Config, bus *voiceevent.Bus
 	// with async events — see internal/presence). So enable async event delivery
 	// alongside the listener, mirroring defaultClientBuilder. Gated on the listener
 	// so a nil-Tape cycle keeps today's synchronous, listener-free client unchanged.
-	if l := tapeConsentListener(cfg.TapeConsent, bus, log); l != nil {
+	if l := tapeConsentListener(cfg.TapeConsent, cfg.TapeConsentBlobs, bus, log); l != nil {
 		opts = append(opts,
 			bot.WithEventListenerFunc(l),
 			bot.WithEventManagerConfigOpts(bot.WithAsyncEventsEnabled()),

@@ -38,17 +38,24 @@ export function highlightsRefetchInterval(
   live: boolean,
   highlights: Highlight[],
   now: number = Date.now(),
+  retriedAt?: ReadonlyMap<string, number>,
 ): number | false {
   if (live) return HIGHLIGHTS_LIVE_MS;
   if (highlights.length === 0) return false;
   const awaitingMedia = highlights.some((h) => {
     if (h.status !== "promoted") return false;
-    // Image (#311): only a RECENTLY-promoted image-less Highlight is worth
-    // waiting on; an unset promotedAt (shouldn't happen for a promoted row) is
-    // treated as not waiting rather than waiting forever.
+    // Image (#311, #694): terminal "failed" or "skipped" stops polling
+    // immediately so the strip settles and shows the manual Retry button.
+    // Otherwise poll within the 10-minute wait window keyed on promotedAt (or
+    // on the latest manual Retry timestamp if the GM retried an older row).
     if (h.imageContentType === "") {
-      const promotedMs = h.promotedAt ? Number(timestampMs(h.promotedAt)) : null;
-      if (promotedMs != null && now - promotedMs < IMAGE_WAIT_MAX_MS) return true;
+      const status = h.imageEnrichmentStatus;
+      if (status !== "failed" && status !== "skipped") {
+        const retriedMs = retriedAt?.get(h.id) ?? null;
+        if (retriedMs != null && now - retriedMs < IMAGE_WAIT_MAX_MS) return true;
+        const promotedMs = h.promotedAt ? Number(timestampMs(h.promotedAt)) : null;
+        if (promotedMs != null && now - promotedMs < IMAGE_WAIT_MAX_MS) return true;
+      }
     }
     // Sound (#312): a requested-but-unlanded sound waits the same window,
     // keyed on the request stamp (re-running Add sound re-opens it).
@@ -66,7 +73,11 @@ export function highlightsRefetchInterval(
 // useState list. Disabled until a session id is known; the refetch cadence is the
 // pure policy above. `live` reflects whether the rendered session is the running
 // one (promotions stream in) versus a settled ended session.
-export function useHighlights(sessionId: string | undefined, live: boolean) {
+export function useHighlights(
+  sessionId: string | undefined,
+  live: boolean,
+  retriedAt?: ReadonlyMap<string, number>,
+) {
   return useQuery(
     SessionService.method.listHighlights,
     { voiceSessionId: sessionId ?? "" },
@@ -77,7 +88,7 @@ export function useHighlights(sessionId: string | undefined, live: boolean) {
       // and while live the refetch interval re-fires the read on its own.
       retry: false,
       refetchInterval: (query) =>
-        highlightsRefetchInterval(live, query.state.data?.highlights ?? []),
+        highlightsRefetchInterval(live, query.state.data?.highlights ?? [], Date.now(), retriedAt),
     },
   );
 }

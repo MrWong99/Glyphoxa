@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/tape"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
@@ -219,5 +220,67 @@ func TestBuildHighlightDetectorGating(t *testing.T) {
 				t.Fatal("detector.Close did not return (goroutine leak)")
 			}
 		})
+	}
+}
+
+type modelCapturingLLM struct {
+	mu    sync.Mutex
+	model string
+}
+
+func (m *modelCapturingLLM) Complete(_ context.Context, req llm.Request) (<-chan llm.StreamEvent, error) {
+	m.mu.Lock()
+	m.model = req.Model
+	m.mu.Unlock()
+	ch := make(chan llm.StreamEvent, 2)
+	ch <- llm.StreamEvent{Type: llm.EventText, Text: `{"score": 1.0, "excerpt": "x", "reason": "y"}`}
+	ch <- llm.StreamEvent{Type: llm.EventDone, StopReason: "end_turn"}
+	close(ch)
+	return ch, nil
+}
+
+func (m *modelCapturingLLM) seenModel() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.model
+}
+
+// TestBuildHighlightDetectorUsesCheapModel (#694): the auto-detector MUST use
+// llmbuild.DefaultVoiceModel(cfg.llmProviderID), NEVER the session's primary
+// NPC model (which can be an expensive flagship model like claude-opus).
+func TestBuildHighlightDetectorUsesCheapModel(t *testing.T) {
+	orig := newLLM
+	capLLM := &modelCapturingLLM{}
+	newLLM = func(_, _ string) (llm.Provider, error) { return capLLM, nil }
+	defer func() { newLLM = orig }()
+
+	bus := voiceevent.NewBus()
+	tp := tape.New(tape.Window, nil, nil)
+	defer tp.Close()
+	spy := &labelSpy{}
+	cfg := Config{
+		Tape:          tp,
+		Highlights:    &fakeHighlightSink{},
+		StageMetrics:  spy,
+		llmProviderID: "anthropic",
+		npcs:          []npcSpec{{name: "ExpensiveBoss", model: "claude-opus-4-6"}},
+	}
+	d := buildHighlightDetector(cfg, bus, slog.New(slog.DiscardHandler))
+	if d == nil {
+		t.Fatal("detector = nil, want non-nil")
+	}
+	defer d.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for i := 0; spy.classifies() < 1 && time.Now().Before(deadline); i++ {
+		bus.Publish(voiceevent.STTFinal{Text: fmt.Sprintf("line %d of the scene", i), At: time.Now()})
+		time.Sleep(8 * time.Millisecond)
+	}
+	if spy.classifies() < 1 {
+		t.Fatal("no classify completed within deadline")
+	}
+	want := llmbuild.DefaultVoiceModel("anthropic")
+	if got := capLLM.seenModel(); got != want {
+		t.Fatalf("classifier model = %q, want cheap default %q (must never inherit NPC model claude-opus-4-6)", got, want)
 	}
 }

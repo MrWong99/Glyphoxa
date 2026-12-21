@@ -242,6 +242,23 @@ func (r *Runner) refreshBacklog(ctx context.Context) {
 // That detached context is built only once the handler has returned: its
 // timeout is the write's budget, and a handler may legitimately run far longer
 // than outcomeWriteTimeout (up to the Lease).
+type finalAttemptKey struct{}
+
+// WithFinalAttempt marks ctx as the job's final attempt (attempts >= max_attempts).
+// Used by [Runner] and handler unit tests (#694).
+func WithFinalAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, finalAttemptKey{}, true)
+}
+
+// IsFinalAttempt reports whether ctx belongs to a job's final allowed attempt
+// (attempts >= max_attempts). Handlers use it to record durable terminal
+// failure state (e.g. highlight.image_enrichment_status = 'failed') only once
+// retries are exhausted (#694).
+func IsFinalAttempt(ctx context.Context) bool {
+	v, _ := ctx.Value(finalAttemptKey{}).(bool)
+	return v
+}
+
 func (r *Runner) runOne(ctx context.Context, job storage.Job) {
 	handler, ok := r.handlers[job.Kind]
 	if !ok {
@@ -256,6 +273,9 @@ func (r *Runner) runOne(ctx context.Context, job storage.Job) {
 
 	handlerCtx, cancel := context.WithDeadline(ctx, time.Now().Add(r.cfg.Lease))
 	defer cancel()
+	if job.Attempts >= job.MaxAttempts {
+		handlerCtx = WithFinalAttempt(handlerCtx)
+	}
 
 	start := time.Now()
 	err := invoke(handlerCtx, handler, job.Payload)

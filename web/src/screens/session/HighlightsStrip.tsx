@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useMutation } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
-import { Settings, Sparkles, Trash2 } from "lucide-react";
+import { RefreshCw, Settings, Sparkles, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
@@ -84,7 +84,8 @@ export function HighlightsStrip({
   // Promoting, deleting, sound and sharing are the GM's (ADR-0065): a Campaign
   // Guest with highlights.read is shown the promoted highlights and no actions.
   const { manage } = useCan();
-  const query = useHighlights(sessionId, live);
+  const [retriedAt, setRetriedAt] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const query = useHighlights(sessionId, live, retriedAt);
   const highlights = query.data?.highlights ?? [];
 
   useEffect(() => {
@@ -120,6 +121,22 @@ export function HighlightsStrip({
   const remove = useMutation(SessionService.method.deleteHighlight, {
     onSuccess: () => invalidate(),
     onError: (err: Error) => toast.error(t("session.couldntDelete", { message: errorMessage(err) })),
+  });
+
+  const retryImage = useMutation(SessionService.method.retryHighlightImage, {
+    onSuccess: (_res, vars) => {
+      if (vars.id) {
+        const id = vars.id;
+        setRetriedAt((prev) => {
+          const next = new Map(prev);
+          next.set(id, Date.now());
+          return next;
+        });
+      }
+      toast.success(t("session.retryImageRequested"));
+      invalidate();
+    },
+    onError: (err: Error) => toast.error(t("session.couldntRetryImage", { message: errorMessage(err) })),
   });
 
   // No rendered session (fresh install, never started) — there is nothing to list,
@@ -251,6 +268,16 @@ export function HighlightsStrip({
                 loading="lazy"
               />
             )}
+            {!isCandidate && h.imageContentType === "" && h.imageEnrichmentStatus === "failed" && (
+              <p className="gx-highlight__sound-pending" data-testid="image-failed">
+                {t("session.imageFailed")}
+              </p>
+            )}
+            {!isCandidate && h.imageContentType === "" && h.imageEnrichmentStatus === "skipped" && (
+              <p className="gx-highlight__sound-pending" data-testid="image-skipped">
+                {t("session.imageSkipped")}
+              </p>
+            )}
             {/* Generated sound (#312): a separate audio next to the clip — the
                 attach-as-blob decision, layered/offered client-side, zero DSP.
                 A requested-but-unlanded sound shows a pending note instead
@@ -294,6 +321,20 @@ export function HighlightsStrip({
                 </Button>
                 {/* Sound is opt-in AFTER promotion (#312), so the action renders
                     on promoted rows only — everywhere the strip renders them. */}
+                {!isCandidate &&
+                  h.imageContentType === "" &&
+                  (h.imageEnrichmentStatus === "failed" || h.imageEnrichmentStatus === "skipped") && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconStart={<RefreshCw size={14} />}
+                      data-testid="retry-highlight-image"
+                      onClick={() => retryImage.mutate({ id: h.id })}
+                      disabled={retryImage.isPending}
+                    >
+                      {t("session.retryImage")}
+                    </Button>
+                  )}
                 {!isCandidate && <HighlightSoundMenu highlight={h} />}
                 {renderActions?.(h)}
               </div>

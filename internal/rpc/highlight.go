@@ -16,6 +16,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
+	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -64,7 +65,23 @@ type HighlightStore interface {
 	// SetHighlightSoundKind records the GM's Add-sound choice on a PROMOTED
 	// row (#312); a candidate (or missing/foreign) id is ErrNotFound.
 	SetHighlightSoundKind(ctx context.Context, tenantID, id uuid.UUID, kind string) (storage.Highlight, error)
+	// ResetHighlightImageEnrichmentForRetry atomically flips a promoted,
+	// imageless Highlight whose enrichment settled as 'failed' or 'skipped' back
+	// to 'pending' and clears any stale claim (#694). A row that is still
+	// 'pending' (a live job may hold the claim) does not match: ErrNotFound.
+	ResetHighlightImageEnrichmentForRetry(ctx context.Context, tenantID, id uuid.UUID) (storage.Highlight, error)
 }
+
+// ClipControl is the live manual-clip seam (#694): *session.Manager and
+// *session.IntentControl both satisfy it.
+type ClipControl interface {
+	ClipHighlight(ctx context.Context, tenantID uuid.UUID, seconds int) (session.ClipResult, error)
+}
+
+var (
+	_ ClipControl = (*session.Manager)(nil)
+	_ ClipControl = (*session.IntentControl)(nil)
+)
 
 // highlightBlobs is the blob-seam surface the Highlight RPCs need (ADR-0048):
 // DeleteHighlight drops the clip (and image, #311) before the row; ShareHighlight
@@ -103,6 +120,18 @@ func (s *SessionServer) SetHighlights(store HighlightStore, blobs highlightBlobs
 // makes SetHighlightSound report CodeUnimplemented.
 func (s *SessionServer) SetSoundEnrichment(factory highlight.SoundGeneratorFactory) {
 	s.soundFactory = factory
+}
+
+// SetImageEnrichment wires the image-generation factory RetryHighlightImage
+// prechecks (#694): probing once per call turns an unconfigured Gemini provider
+// into an actionable CodeFailedPrecondition at click time.
+func (s *SessionServer) SetImageEnrichment(factory highlight.GeneratorFactory) {
+	s.imageFactory = factory
+}
+
+// SetClips wires the live manual-clip control behind ClipHighlight (#694).
+func (s *SessionServer) SetClips(ctl ClipControl) {
+	s.clips = ctl
 }
 
 // SetOffSessionMetering wires the off-session metering seam (#658) so
@@ -476,6 +505,156 @@ func (s *SessionServer) SetHighlightSound(
 	return connect.NewResponse(&managementv1.SetHighlightSoundResponse{Highlight: toProtoHighlight(h)}), nil
 }
 
+const (
+	reasonTapeDisabled     = "tape_disabled"
+	reasonNoConsentedAudio = "no_consented_audio"
+)
+
+// ClipHighlight cuts the last 15–120 seconds (default 45s) of consented audio
+// from the live Rollover Tape as a Highlight Candidate (#694): the web form of
+// `/clip [seconds]`.
+func (s *SessionServer) ClipHighlight(
+	ctx context.Context,
+	req *connect.Request[managementv1.ClipHighlightRequest],
+) (*connect.Response[managementv1.ClipHighlightResponse], error) {
+	tenantID, err := s.tenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.clips == nil {
+		return nil, errActionUnwired("clip")
+	}
+	if err := s.requireSessionInScope(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	res, err := s.clips.ClipHighlight(ctx, tenantID, int(req.Msg.GetSeconds()))
+	switch {
+	case errors.Is(err, session.ErrTapeDisabled):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonTapeDisabled,
+			"Session Highlights rollover tape is disabled for this campaign")
+	case errors.Is(err, session.ErrNoConsentedAudio):
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonNoConsentedAudio,
+			"no consented audio is buffered in that clip window yet")
+	case err != nil:
+		return nil, s.controlErr("ClipHighlight", err)
+	}
+	return connect.NewResponse(&managementv1.ClipHighlightResponse{
+		Seconds: int32(res.Seconds),
+	}), nil
+}
+
+// RetryHighlightImage re-enqueues AI scene image enrichment for a promoted,
+// imageless Highlight whose previous enrichment settled as "failed" or
+// "skipped" (#694, #683). It refuses — with no side effects — while enrichment
+// is still "pending" (a job may be running and holding the claim) or once an
+// image has landed, so a retry can never start a second concurrent paid
+// generation (#406). Prechecks Gemini configuration and plan allowance up
+// front (mirroring SetHighlightSound), then resets the row with ONE atomic
+// conditional UPDATE so concurrent retries (a double-click, two tabs) enqueue
+// at most one job.
+func (s *SessionServer) RetryHighlightImage(
+	ctx context.Context,
+	req *connect.Request[managementv1.RetryHighlightImageRequest],
+) (*connect.Response[managementv1.RetryHighlightImageResponse], error) {
+	if err := s.highlightsEnabled(); err != nil {
+		return nil, err
+	}
+	if s.imageFactory == nil || s.enqueue == nil {
+		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("image enrichment retry is not enabled on this server"))
+	}
+	tenantID, err := s.tenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	id, perr := uuid.Parse(req.Msg.GetId())
+	if perr != nil {
+		return nil, errNoSuchHighlight()
+	}
+	campaignID, err := s.activeCampaignForHighlight(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	existing, gerr := s.highlights.GetHighlight(ctx, tenantID, id)
+	if errors.Is(gerr, storage.ErrNotFound) {
+		return nil, errNoSuchHighlight()
+	}
+	if gerr != nil {
+		return nil, internalErr(s.log, "RetryHighlightImage: load row failed", gerr)
+	}
+	if existing.CampaignID != campaignID {
+		return nil, errNoSuchHighlight()
+	}
+	if existing.Status != storage.HighlightPromoted {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("promote the highlight before retrying image generation"))
+	}
+	if existing.ImageKey != "" {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("highlight already has a generated image"))
+	}
+	// Only a SETTLED failure is retryable. "pending" means the post-promotion
+	// job (or a previous retry) may still be running and holding the claim;
+	// refusing here — before any provider probe or allowance read — keeps the
+	// refusal free of side effects. The atomic reset below re-checks this.
+	if !retryableImageStatus(existing.ImageEnrichmentStatus) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("image generation is already in progress"))
+	}
+
+	// Configured precheck (#694): probe the factory up front so a missing Gemini
+	// configuration surfaces an actionable error at click time instead of
+	// silently skipping again.
+	if _, _, ferr := s.imageFactory(ctx, tenantID); ferr != nil {
+		if errors.Is(ferr, highlight.ErrImageNotConfigured) {
+			return nil, connect.NewError(connect.CodeFailedPrecondition,
+				errors.New("image generation requires a Gemini provider configuration"))
+		}
+		return nil, internalErr(s.log, "RetryHighlightImage: probe image factory failed", ferr)
+	}
+	// Allowance precheck (#658/#694): refuse up front if plan allowance or
+	// platform ceiling is exhausted.
+	if s.metering != nil {
+		if aerr := s.metering.Check(ctx, tenantID); aerr != nil {
+			if ce, ok := paidRefusal(aerr); ok {
+				return nil, ce
+			}
+			return nil, internalErr(s.log, "RetryHighlightImage: allowance check failed", aerr)
+		}
+	}
+
+	// One atomic conditional UPDATE: it re-checks promoted + imageless +
+	// settled-status under the row lock and clears the stale claim in the same
+	// statement. Zero rows means the state moved since the read above (another
+	// retry won the race, or an image landed): refuse rather than enqueue a
+	// duplicate job.
+	h, rerr := s.highlights.ResetHighlightImageEnrichmentForRetry(ctx, tenantID, id)
+	if errors.Is(rerr, storage.ErrNotFound) {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("image generation is already in progress"))
+	}
+	if rerr != nil {
+		return nil, internalErr(s.log, "RetryHighlightImage: reset enrichment status failed", rerr)
+	}
+
+	payload, merr := highlight.MarshalEnrichImage(id, tenantID)
+	if merr != nil {
+		return nil, internalErr(s.log, "RetryHighlightImage: marshal enrich payload failed", merr)
+	}
+	if eerr := s.enqueue.Enqueue(ctx, highlight.JobKindEnrichImage, json.RawMessage(payload), time.Now()); eerr != nil {
+		// The row now reads 'pending' with no job behind it; the boot
+		// reconciliation sweep (ListPromotedHighlightsNeedingEnrichment) re-enqueues
+		// exactly that shape, so the retry is not lost — but report the failure.
+		return nil, internalErr(s.log, "RetryHighlightImage: enqueue image enrichment failed", eerr)
+	}
+
+	return connect.NewResponse(&managementv1.RetryHighlightImageResponse{
+		Highlight: toProtoHighlight(h),
+	}), nil
+}
+
+// retryableImageStatus reports whether a Highlight's image enrichment has
+// settled into a state the GM may manually retry (#694).
+func retryableImageStatus(status string) bool {
+	return status == storage.EnrichmentFailed || status == storage.EnrichmentSkipped
+}
+
 // toProtoHighlight maps a storage.Highlight onto its wire view (#308). clip_key
 // is deliberately omitted (an internal blob-seam detail); promoted_at is set only
 // once the row is promoted.
@@ -516,8 +695,9 @@ func toProtoHighlight(h storage.Highlight) *managementv1.Highlight {
 		// Image fields (#311): content type + size are exposed so the UI knows an
 		// image exists and its type; image_key is deliberately omitted (an internal
 		// blob-seam detail, the clip_key posture). Empty when no image yet.
-		ImageContentType: h.ImageContentType,
-		ImageSizeBytes:   h.ImageSizeBytes,
+		ImageContentType:      h.ImageContentType,
+		ImageSizeBytes:        h.ImageSizeBytes,
+		ImageEnrichmentStatus: h.ImageEnrichmentStatus,
 		// Sound fields (#312): kind + content type + size + requested-at, so the
 		// UI can render the choice, the pending state, and the player; sound_key
 		// is deliberately omitted (the clip_key posture).

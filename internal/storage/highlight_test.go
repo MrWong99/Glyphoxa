@@ -374,3 +374,147 @@ func TestHighlight_CampaignClipKeySweep(t *testing.T) {
 		t.Fatalf("campaign clip keys mismatch: %v", keys)
 	}
 }
+
+// TestHighlight_TakeSpeakerCandidates pins ADR-0051 amendment (#694):
+// revoking a Speaker's Rollover Tape consent deletes ONLY still-unpromoted
+// candidates containing that Speaker in that Campaign, returns all their
+// non-empty blob keys, and leaves promoted Highlights and other Speakers'
+// candidates untouched.
+func TestHighlight_TakeSpeakerCandidates(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, campaignID := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	vs, err := st.CreateVoiceSession(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	mk := func(status string, speakers []string) (uuid.UUID, string) {
+		id := uuid.New()
+		clipKey := "t/" + tenantID.String() + "/highlight/" + id.String() + "/clip.wav"
+		if err := st.CreateHighlight(ctx, storage.Highlight{
+			ID:              id,
+			TenantID:        tenantID,
+			VoiceSessionID:  vs.ID,
+			CampaignID:      campaignID,
+			Status:          status,
+			StartsAt:        now.Add(-10 * time.Second),
+			EndsAt:          now,
+			Score:           8.5,
+			Excerpt:         "test",
+			Reason:          "test",
+			SpeakerIDs:      speakers,
+			ClipKey:         clipKey,
+			ClipContentType: "audio/wav",
+			ClipSizeBytes:   128,
+		}); err != nil {
+			t.Fatalf("CreateHighlight: %v", err)
+		}
+		return id, clipKey
+	}
+
+	candAlice, keyCandAlice := mk(storage.HighlightCandidate, []string{"alice", "bob"})
+	candBobOnly, _ := mk(storage.HighlightCandidate, []string{"bob"})
+	promotedAlice, _ := mk(storage.HighlightPromoted, []string{"alice"})
+
+	keys, deleted, err := st.TakeSpeakerCandidates(ctx, campaignID, "alice")
+	if err != nil {
+		t.Fatalf("TakeSpeakerCandidates: %v", err)
+	}
+	if deleted != 1 || len(keys) != 1 || keys[0] != keyCandAlice {
+		t.Fatalf("TakeSpeakerCandidates = (deleted=%d, keys=%v), want (1, [%s])", deleted, keys, keyCandAlice)
+	}
+
+	// candAlice is gone; candBobOnly and promotedAlice both survive.
+	if _, err := st.GetHighlight(ctx, tenantID, candAlice); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("candAlice should be deleted, got err=%v", err)
+	}
+	if _, err := st.GetHighlight(ctx, tenantID, candBobOnly); err != nil {
+		t.Errorf("candBobOnly should survive, got err=%v", err)
+	}
+	if _, err := st.GetHighlight(ctx, tenantID, promotedAlice); err != nil {
+		t.Errorf("promotedAlice should survive, got err=%v", err)
+	}
+}
+
+// TestHighlight_ResetImageEnrichmentForRetry pins review blocker #1 (#694,
+// #406) against real Postgres: the single conditional UPDATE resets ONLY a
+// promoted, imageless row whose enrichment settled as 'failed'/'skipped' and
+// clears its stale claim. A 'pending' row (a live job may hold the claim) is
+// untouched — its claim survives — and a second reset on the now-'pending' row
+// matches nothing (double-click safety).
+func TestHighlight_ResetImageEnrichmentForRetry(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, campaignID := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	vs, err := st.CreateVoiceSession(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession: %v", err)
+	}
+	failedID, _ := seedHighlight(t, st, tenantID, vs.ID, campaignID, storage.HighlightPromoted)
+	pendingID, _ := seedHighlight(t, st, tenantID, vs.ID, campaignID, storage.HighlightPromoted)
+	candID, _ := seedHighlight(t, st, tenantID, vs.ID, campaignID, storage.HighlightCandidate)
+
+	if err := st.MarkHighlightImageEnrichment(ctx, failedID, storage.EnrichmentFailed); err != nil {
+		t.Fatalf("mark failed: %v", err)
+	}
+	if err := st.MarkHighlightImageEnrichment(ctx, candID, storage.EnrichmentFailed); err != nil {
+		t.Fatalf("mark cand failed: %v", err)
+	}
+	// Both promoted rows carry a claim. The 'pending' one is a live worker's
+	// claim, taken through the real claim path. The 'failed' one is a STALE claim
+	// left by a worker that crashed before releasing — TryClaimHighlightEnrich
+	// (correctly, #827) refuses to claim a non-pending row, so that crash state
+	// is seeded directly.
+	if ok, err := st.TryClaimHighlightEnrich(ctx, pendingID, time.Hour); err != nil || !ok {
+		t.Fatalf("seed live claim on pending row = (%v, %v), want (true, nil)", ok, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE highlight SET image_enrich_claimed_at = now() WHERE id = $1`, failedID); err != nil {
+		t.Fatalf("seed stale claim on failed row: %v", err)
+	}
+	claimed := func(id uuid.UUID) bool {
+		var at *time.Time
+		if err := pool.QueryRow(ctx, `SELECT image_enrich_claimed_at FROM highlight WHERE id = $1`, id).Scan(&at); err != nil {
+			t.Fatalf("read claim: %v", err)
+		}
+		return at != nil
+	}
+
+	// Settled failure: reset succeeds, status pending, claim cleared.
+	h, err := st.ResetHighlightImageEnrichmentForRetry(ctx, tenantID, failedID)
+	if err != nil {
+		t.Fatalf("reset failed row: %v", err)
+	}
+	if h.ImageEnrichmentStatus != storage.EnrichmentPending || h.ImageEnrichedAt != nil {
+		t.Fatalf("reset row = (status=%q, enrichedAt=%v), want (pending, nil)", h.ImageEnrichmentStatus, h.ImageEnrichedAt)
+	}
+	if claimed(failedID) {
+		t.Fatal("reset did not clear the stale claim")
+	}
+
+	// Double click: the row is now 'pending', so a second reset matches nothing.
+	if _, err := st.ResetHighlightImageEnrichmentForRetry(ctx, tenantID, failedID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("second reset err = %v, want ErrNotFound", err)
+	}
+
+	// In-flight 'pending' row: refused AND its live claim survives.
+	if _, err := st.ResetHighlightImageEnrichmentForRetry(ctx, tenantID, pendingID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("reset pending row err = %v, want ErrNotFound", err)
+	}
+	if !claimed(pendingID) {
+		t.Fatal("a refused reset wiped a live worker's claim")
+	}
+
+	// A candidate (not promoted) and a foreign tenant never match.
+	if _, err := st.ResetHighlightImageEnrichmentForRetry(ctx, tenantID, candID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("reset candidate err = %v, want ErrNotFound", err)
+	}
+	if _, err := st.ResetHighlightImageEnrichmentForRetry(ctx, uuid.New(), failedID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("reset foreign tenant err = %v, want ErrNotFound", err)
+	}
+}

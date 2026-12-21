@@ -28,6 +28,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
+	"github.com/MrWong99/Glyphoxa/internal/tape"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
@@ -101,6 +102,12 @@ var (
 	// ErrSceneNotFound is returned by SetScene when the scene id is not a Scene
 	// of the live session's Campaign (ADR-0072). Mapped to CodeNotFound.
 	ErrSceneNotFound = errors.New("session: no such Scene in the session's Campaign")
+	// ErrTapeDisabled is returned by ClipHighlight when the Campaign's Rollover
+	// Tape (or Highlights pipeline) is not armed for the running session (#694).
+	ErrTapeDisabled = errors.New("session: rollover tape is disabled for this campaign")
+	// ErrNoConsentedAudio is returned by ClipHighlight when the requested
+	// Rollover Tape window contains no consented Speaker or agent audio (#694).
+	ErrNoConsentedAudio = errors.New("session: no consented audio in the requested clip window")
 
 	// ErrIntentPending is returned by IntentControl.Start when the claim plane wrote
 	// the intent but no -mode voice worker claimed and drove it live within the Start
@@ -355,6 +362,13 @@ type activeSession struct {
 	// puppeteering ops mark it at their request seams, and the watchdog closes the
 	// session through [Manager.policyEnd] once it breaches. runLoop releases it.
 	idle *idleclose.Session
+	// tape, highlightState, and highlightSink back manual GM `/clip [seconds]`
+	// snapshots (#694). tape and highlightState are bound by wirenpc.RunFromDB via
+	// cfg.BindTape when the Campaign's Rollover Tape is armed, and unbound on exit.
+	// Guarded by Manager.mu.
+	tape           *tape.Tape
+	highlightState *highlight.SessionState
+	highlightSink  highlight.Sink
 	// endReasonOverride records a deliberate policy end_reason for a session that
 	// ended cleanly (status 'ended') rather than by a fault — set by the hard-cap
 	// trip before it cancels the run ctx (#130). runLoop reads it under Manager.mu
@@ -1094,7 +1108,9 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	// this session by id and schedules the purge. A nil Highlighter (highlights off /
 	// web-only) leaves cfg.Highlights nil (no detector wiring).
 	if m.highlights != nil {
-		cfg.Highlights = m.highlights.Begin(vs.ID, campaignID, tenantID)
+		sink := m.highlights.Begin(vs.ID, campaignID, tenantID)
+		cfg.Highlights = sink
+		as.highlightSink = sink
 	}
 
 	// COMMIT (#488 review item 3): re-take mu only now, after all the store I/O, to
@@ -1146,6 +1162,12 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	cfg.OnRosterLoaded = func(names []string) {
 		m.mu.Lock()
 		as.rosterNames = slices.Clone(names)
+		m.mu.Unlock()
+	}
+	cfg.BindTape = func(t *tape.Tape, state *highlight.SessionState) {
+		m.mu.Lock()
+		as.tape = t
+		as.highlightState = state
 		m.mu.Unlock()
 	}
 	go m.runLoop(runCtx, as, cfg)

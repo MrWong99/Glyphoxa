@@ -29,14 +29,14 @@ const kinds = (rows: ActionRow[]) => rows.map((r) => r.kind);
 const accept = (text: string, row: CompletionRow) => text.slice(0, row.start) + row.insert + text.slice(row.end);
 
 describe("name completion", () => {
-  it("lists all thirteen for a bare slash", () => {
+  it("lists all fourteen for a bare slash", () => {
     const rows = rowsFor("/");
-    expect(rows).toHaveLength(13);
+    expect(rows).toHaveLength(14);
     expect(kinds(rows).every((k) => k === "action")).toBe(true);
   });
 
   it("lists them for an empty line too (the Action bar opens its list on ArrowDown)", () => {
-    expect(rowsFor("")).toHaveLength(13);
+    expect(rowsFor("")).toHaveLength(14);
   });
 
   it("puts the usable ones first and keeps the others, with their reason", () => {
@@ -51,6 +51,7 @@ describe("name completion", () => {
       "direct",
       "where",
       "scene",
+      "clip",
       "standin",
       "end",
       "mute",
@@ -88,8 +89,27 @@ describe("name completion", () => {
     expect(actionNames(rowsFor("/glyph")).sort()).toEqual(
       ["use", "start", "end", "mute", "muteall", "recap", "search"].sort(),
     );
-    expect(rowsFor("/glyphoxa ")).toHaveLength(13);
+    expect(rowsFor("/glyphoxa ")).toHaveLength(14);
     expect(actionNames(rowsFor("/glyphoxa re"))).toEqual(["recap"]);
+  });
+
+  it("binds /clip with default or explicit 15-120 seconds (#694)", () => {
+    const defRun = runOf(rowsFor("/clip "));
+    expect(defRun?.bound).toEqual({ state: "ready", invocation: { action: "clip", seconds: 0 } });
+    expect(defRun?.label).toBe("Clip the last 45 seconds");
+
+    const explicit = runOf(rowsFor("/clip 60"));
+    expect(explicit?.bound).toEqual({ state: "ready", invocation: { action: "clip", seconds: 60 } });
+    expect(explicit?.label).toBe("Clip the last 60 seconds");
+
+    const keyed = runOf(rowsFor("/clip seconds:90"));
+    expect(keyed?.bound).toEqual({ state: "ready", invocation: { action: "clip", seconds: 90 } });
+
+    const tooShort = runOf(rowsFor("/clip 5"));
+    expect(tooShort?.bound.state).toBe("problem");
+
+    const tooLong = runOf(rowsFor("/clip 200"));
+    expect(tooLong?.bound.state).toBe("problem");
   });
 
   it("says so when nothing is called that", () => {
