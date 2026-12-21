@@ -224,3 +224,135 @@ func TestPinsNear_OrdersByDistanceAndHidesSecrets(t *testing.T) {
 		t.Fatalf("radius not applied: %+v", tight)
 	}
 }
+
+// TestResolveMapByName exercises ResolveMapByName directly against Postgres:
+// case/whitespace-insensitive matching, campaign scoping, 0 -> ErrNotFound,
+// and ambiguous duplicate names -> ErrConflict (#645).
+func TestResolveMapByName(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, campaignA := seedCampaign(t, dsn)
+	_, _, campaignB := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	saltmarsh := mkMap(t, st, campaignA, "Saltmarsh")
+	mkMap(t, st, campaignA, "The Docks")
+	mkMap(t, st, campaignA, "the docks")
+
+	got, err := st.ResolveMapByName(ctx, campaignA, "  sAlTmArSh  ")
+	if err != nil {
+		t.Fatalf("ResolveMapByName(Saltmarsh): %v", err)
+	}
+	if got.ID != saltmarsh.ID {
+		t.Errorf("ResolveMapByName = %s, want %s", got.ID, saltmarsh.ID)
+	}
+
+	// Unknown name -> ErrNotFound.
+	if _, err := st.ResolveMapByName(ctx, campaignA, "Nowhere"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("ResolveMapByName(unknown) = %v, want ErrNotFound", err)
+	}
+
+	// Foreign campaign -> ErrNotFound.
+	if _, err := st.ResolveMapByName(ctx, campaignB, "Saltmarsh"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("ResolveMapByName(foreign campaign) = %v, want ErrNotFound", err)
+	}
+
+	// Two maps with the same case-insensitive name -> ErrConflict.
+	if _, err := st.ResolveMapByName(ctx, campaignA, "THE DOCKS"); !errors.Is(err, storage.ErrConflict) {
+		t.Errorf("ResolveMapByName(ambiguous) = %v, want ErrConflict", err)
+	}
+}
+
+// TestResolvePinByLabel exercises ResolvePinByLabel directly against Postgres:
+// case/whitespace-insensitive matching, label override taking precedence over
+// node name, 0 -> ErrNotFound, pin on another map -> ErrNotFound, and two
+// pins sharing a displayed label -> ErrConflict (#645).
+func TestResolvePinByLabel(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, campaignA := seedCampaign(t, dsn)
+	_, _, campaignB := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	city := mkMap(t, st, campaignA, "Saltmarsh")
+	tavern := mkMap(t, st, campaignA, "The Rusty Anchor")
+
+	docksNode := mkNode(t, st, campaignA, storage.KGNodeLocation, "The Docks")
+	towerNode := mkNode(t, st, campaignA, storage.KGNodeLocation, "Old Tower")
+	cellarNode := mkNode(t, st, campaignA, storage.KGNodeLocation, "Cellar")
+	gateA := mkNode(t, st, campaignA, storage.KGNodeLocation, "North Gate")
+	gateB := mkNode(t, st, campaignA, storage.KGNodeLocation, "South Gate")
+
+	docksPin, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: city.ID, CampaignID: campaignA, NodeID: docksNode.ID, X: 0.1, Y: 0.1,
+	})
+	if err != nil {
+		t.Fatalf("CreatePin docks: %v", err)
+	}
+	towerPin, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: city.ID, CampaignID: campaignA, NodeID: towerNode.ID, X: 0.2, Y: 0.2,
+		LabelOverride: "Harbor Watch",
+	})
+	if err != nil {
+		t.Fatalf("CreatePin tower: %v", err)
+	}
+	if _, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: tavern.ID, CampaignID: campaignA, NodeID: cellarNode.ID, X: 0.5, Y: 0.5,
+	}); err != nil {
+		t.Fatalf("CreatePin cellar on tavern: %v", err)
+	}
+	// Two distinct nodes sharing the same displayed label on city (via override).
+	if _, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: city.ID, CampaignID: campaignA, NodeID: gateA.ID, X: 0.3, Y: 0.3,
+		LabelOverride: "Town Gate",
+	}); err != nil {
+		t.Fatalf("CreatePin gateA: %v", err)
+	}
+	if _, err := st.CreatePin(ctx, storage.NewMapPin{
+		MapID: city.ID, CampaignID: campaignA, NodeID: gateB.ID, X: 0.4, Y: 0.4,
+		LabelOverride: "town gate",
+	}); err != nil {
+		t.Fatalf("CreatePin gateB: %v", err)
+	}
+
+	// Node-name match (case & whitespace insensitive).
+	got, err := st.ResolvePinByLabel(ctx, campaignA, city.ID, "  tHe dOcKs ")
+	if err != nil {
+		t.Fatalf("ResolvePinByLabel(The Docks): %v", err)
+	}
+	if got.ID != docksPin.ID {
+		t.Errorf("ResolvePinByLabel(The Docks) = %s, want %s", got.ID, docksPin.ID)
+	}
+
+	// Label override matches and replaces the underlying node name.
+	got, err = st.ResolvePinByLabel(ctx, campaignA, city.ID, "  HARBOR watch  ")
+	if err != nil {
+		t.Fatalf("ResolvePinByLabel(Harbor Watch): %v", err)
+	}
+	if got.ID != towerPin.ID {
+		t.Errorf("ResolvePinByLabel(Harbor Watch) = %s, want %s", got.ID, towerPin.ID)
+	}
+	if _, err := st.ResolvePinByLabel(ctx, campaignA, city.ID, "Old Tower"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("ResolvePinByLabel(overridden node name) = %v, want ErrNotFound", err)
+	}
+
+	// Unknown label -> ErrNotFound.
+	if _, err := st.ResolvePinByLabel(ctx, campaignA, city.ID, "Missing"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("ResolvePinByLabel(missing) = %v, want ErrNotFound", err)
+	}
+
+	// Pin on another map -> ErrNotFound.
+	if _, err := st.ResolvePinByLabel(ctx, campaignA, city.ID, "Cellar"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("ResolvePinByLabel(other map) = %v, want ErrNotFound", err)
+	}
+
+	// Foreign campaign -> ErrNotFound.
+	if _, err := st.ResolvePinByLabel(ctx, campaignB, city.ID, "The Docks"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("ResolvePinByLabel(foreign campaign) = %v, want ErrNotFound", err)
+	}
+
+	// Two pins with equal displayed labels -> ErrConflict.
+	if _, err := st.ResolvePinByLabel(ctx, campaignA, city.ID, "  Town Gate "); !errors.Is(err, storage.ErrConflict) {
+		t.Errorf("ResolvePinByLabel(duplicate) = %v, want ErrConflict", err)
+	}
+}
