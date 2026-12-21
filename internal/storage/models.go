@@ -110,8 +110,13 @@ type ProviderConfig struct {
 	Model                 string
 	CredentialsCiphertext []byte
 	CredentialsLast4      string
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	// IsActive marks the Tenant's explicitly chosen active voice-LLM row
+	// (component = 'llm', #712). Enforced unique per (tenant_id, component)
+	// WHERE is_active = true (migration 00074). Always false on non-LLM
+	// components.
+	IsActive  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // KeylessLast4 is the credentials_last4 of a Provider Config that stores NO key

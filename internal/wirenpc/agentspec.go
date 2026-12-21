@@ -128,6 +128,7 @@ func SeedNPC(ctx context.Context, pool *pgxpool.Pool, cipher *crypto.Cipher, log
 			Model:                 llmModel,
 			CredentialsCiphertext: placeholder,
 			CredentialsLast4:      credPlaceholderLast4,
+			IsActive:              true,
 		}); err != nil {
 			return err
 		}

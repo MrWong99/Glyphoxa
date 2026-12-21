@@ -54,6 +54,9 @@ type providerStore interface {
 	ListProviderConfigs(ctx context.Context, tenantID uuid.UUID) ([]storage.ProviderConfig, error)
 	GetProviderConfigByComponent(ctx context.Context, tenantID uuid.UUID, component storage.Component) (storage.ProviderConfig, error)
 	UpsertProviderConfigs(ctx context.Context, configs []storage.NewProviderConfig) ([]storage.ProviderConfig, error)
+	// UpdateProviderConfigSelection updates model and/or is_active on existing
+	// rows without touching sealed credentials (#712).
+	UpdateProviderConfigSelection(ctx context.Context, tenantID uuid.UUID, components []storage.Component, provider, model string, setModel, activate bool) ([]storage.ProviderConfig, error)
 	// SaveChatLLMChoice / DeleteChatLLMConfig write the Tenant's single
 	// Planning chat model choice (ADR-0062 amendment 2026-11-22).
 	SaveChatLLMChoice(ctx context.Context, c storage.ChatLLMChoice) (storage.ProviderConfig, error)
@@ -364,9 +367,10 @@ func (s *ProviderServer) ListProviderConfigs(
 	// Index by Component: each slot is represented by its FIRST component's row
 	// (ElevenLabs' stt/tts rows share one key, so either represents the slot).
 	byComponent := latestByComponent(configs)
-	// The LLM in effect (#702): the Tenant's most recently saved LLM row — the
-	// same row a Voice Session start reads — else the deployment default.
-	effective := effectiveLLM(s.llmDefault, byComponent)
+	// The LLM in effect (#702, #712): the Tenant's explicitly active LLM row
+	// (is_active = true) — the same row a Voice Session start reads — else the
+	// deployment default.
+	effective := effectiveLLM(s.llmDefault, configs)
 
 	dep, err := s.store.GetDeploymentConfig(ctx, tenantID)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
@@ -443,15 +447,30 @@ func slotRow(slot byokSlot, configs []storage.ProviderConfig, byComponent map[st
 	return storage.ProviderConfig{}
 }
 
+// activeLLMConfig returns the Tenant's explicitly active voice-LLM row
+// (component = 'llm' and is_active = true), or nil when none is active (meaning
+// the Tenant runs the deployment default, #712). Mirrors
+// storage.Store.GetProviderConfigByComponent(ComponentLLM).
+func activeLLMConfig(configs []storage.ProviderConfig) *storage.ProviderConfig {
+	var best *storage.ProviderConfig
+	for i := range configs {
+		c := &configs[i]
+		if c.Component != storage.ComponentLLM || !c.IsActive {
+			continue
+		}
+		if best == nil || c.UpdatedAt.After(best.UpdatedAt) {
+			best = c
+		}
+	}
+	return best
+}
+
 // effectiveLLM resolves the voice LLM in effect for a Tenant through the one
 // resolution every engine uses ([llmbuild.DeploymentDefault.Select]): its
-// newest LLM row, else the deployment default. The model is the concrete one a
-// voice Agent would run, never empty.
-func effectiveLLM(d llmbuild.DeploymentDefault, byComponent map[storage.Component]storage.ProviderConfig) *managementv1.EffectiveLlm {
-	var cfg *storage.ProviderConfig
-	if row, ok := byComponent[storage.ComponentLLM]; ok {
-		cfg = &row
-	}
+// active LLM row (is_active = true), else the deployment default. The model is
+// the concrete one a voice Agent would run, never empty.
+func effectiveLLM(d llmbuild.DeploymentDefault, configs []storage.ProviderConfig) *managementv1.EffectiveLlm {
+	cfg := activeLLMConfig(configs)
 	provider, model := d.Select(cfg)
 	return &managementv1.EffectiveLlm{
 		Provider:        provider,
@@ -551,6 +570,14 @@ func (s *ProviderServer) SaveProviderConfig(
 	}
 
 	model := req.Msg.GetModel()
+	// Saving or replacing a key on a non-active voice-LLM slot does NOT
+	// silently switch the active voice LLM (#712). It activates only when the
+	// caller explicitly asks (activate=true), OR when no LLM row is active yet
+	// (platform default) and the saved key is for the slot ALREADY in effect
+	// (the deployment default provider) so BYOK and platform tenants saving a
+	// key for their active provider use it immediately without switching away.
+	explicitActivate := slot.isLLM() && req.Msg.GetActivate()
+	activateIfNone := slot.isLLM() && !explicitActivate && slot.provider == s.llmDefault.Provider()
 	batch := make([]storage.NewProviderConfig, 0, len(slot.components))
 	for _, comp := range slot.components {
 		batch = append(batch, storage.NewProviderConfig{
@@ -560,6 +587,8 @@ func (s *ProviderServer) SaveProviderConfig(
 			Model:                 model,
 			CredentialsCiphertext: sealed,
 			CredentialsLast4:      last4,
+			IsActive:              explicitActivate,
+			ActivateIfNone:        activateIfNone,
 		})
 	}
 	saved, err := s.store.UpsertProviderConfigs(ctx, batch)
@@ -628,35 +657,26 @@ func (s *ProviderServer) saveModelOnly(
 			return nil, err
 		}
 	}
-	if model == "" {
-		// Activating (#702) keeps the stored model: the re-upsert below then
-		// only advances updated_at, which is what makes this row the Tenant's
-		// newest LLM row and so its LLM in effect.
-		model = existing[0].Model
+	saved, err := s.store.UpdateProviderConfigSelection(
+		ctx, tenantID, slot.components, slot.provider, model, model != "", activate,
+	)
+	if errors.Is(err, storage.ErrNotFound) {
+		if activate {
+			return s.activatePlatformSlot(ctx, tenantID, slot, model)
+		}
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("secret is required"))
 	}
-
-	batch := make([]storage.NewProviderConfig, 0, len(existing))
-	for _, cfg := range existing {
-		batch = append(batch, storage.NewProviderConfig{
-			TenantID:              tenantID,
-			Component:             cfg.Component,
-			Provider:              slot.provider,
-			Model:                 model,
-			CredentialsCiphertext: cfg.CredentialsCiphertext,
-			CredentialsLast4:      cfg.CredentialsLast4,
-		})
-	}
-	saved, err := s.store.UpsertProviderConfigs(ctx, batch)
 	if err != nil {
-		return nil, internalErr(s.log, "SaveProviderConfig: model-only upsert failed", err)
+		return nil, internalErr(s.log, "SaveProviderConfig: model-only update failed", err)
 	}
-	// A write to an LLM slot that was NOT the Tenant's newest LLM row makes it
-	// so, and with it changes which provider the LLM health entry is about: the
-	// cached verdict — the other provider's — must not outlive that (#702). A
-	// model save on the slot already in effect changes neither key nor provider
-	// and keeps the verdict.
-	if slot.isLLM() && latestByComponent(configs)[storage.ComponentLLM].Provider != slot.provider && s.invalidateHealth != nil {
-		s.invalidateHealth(tenantID)
+	// Bust the health cache only when activation switches the active voice-LLM
+	// provider (#702, #712). A model-only save on the active or inactive slot
+	// changes neither key nor active provider and keeps the cached verdict.
+	if slot.isLLM() && activate && s.invalidateHealth != nil {
+		prev := activeLLMConfig(configs)
+		if prev == nil || prev.Provider != slot.provider {
+			s.invalidateHealth(tenantID)
+		}
 	}
 
 	return connect.NewResponse(&managementv1.SaveProviderConfigResponse{
@@ -1209,6 +1229,7 @@ func providerCredential(component, provider string, c storage.ProviderConfig) *m
 		EverSaved:  saved,
 		ShowMasked: saved,
 		Model:      c.Model,
+		InEffect:   component == string(storage.ComponentLLM) && c.IsActive,
 	}
 	if saved {
 		cred.Last4 = c.CredentialsLast4
@@ -1244,6 +1265,7 @@ func (s *ProviderServer) activatePlatformSlot(ctx context.Context, tenantID uuid
 		Component: slot.components[0],
 		Provider:  slot.provider,
 		Model:     model,
+		IsActive:  true,
 	})
 	if err != nil {
 		return nil, internalErr(s.log, "SaveProviderConfig: activate platform slot failed", err)

@@ -67,15 +67,22 @@ func (f *fakeProviderStore) ListProviderConfigs(_ context.Context, _ uuid.UUID) 
 	return out, nil
 }
 
-// GetProviderConfigByComponent mirrors the real query: the Component's most
-// recently updated row (two LLM slots share a Component, #702).
+// GetProviderConfigByComponent mirrors the real query: for ComponentLLM, only
+// the explicitly active row (is_active = true, #712); for every other
+// Component, the most recently updated row.
 func (f *fakeProviderStore) GetProviderConfigByComponent(_ context.Context, _ uuid.UUID, component storage.Component) (storage.ProviderConfig, error) {
 	var (
 		latest storage.ProviderConfig
 		found  bool
 	)
 	for _, c := range f.configs {
-		if c.Component == component && (!found || c.UpdatedAt.After(latest.UpdatedAt)) {
+		if c.Component != component {
+			continue
+		}
+		if component == storage.ComponentLLM && !c.IsActive {
+			continue
+		}
+		if !found || (c.IsActive && !latest.IsActive) || (c.IsActive == latest.IsActive && c.UpdatedAt.After(latest.UpdatedAt)) {
 			latest, found = c, true
 		}
 	}
@@ -85,9 +92,31 @@ func (f *fakeProviderStore) GetProviderConfigByComponent(_ context.Context, _ uu
 	return storage.ProviderConfig{}, storage.ErrNotFound
 }
 
+func (f *fakeProviderStore) clearActive(component storage.Component, exceptProvider string) {
+	for k, c := range f.configs {
+		if c.Component == component && c.IsActive && c.Provider != exceptProvider {
+			c.IsActive = false
+			f.configs[k] = c
+		}
+	}
+}
+
+func (f *fakeProviderStore) hasActive(component storage.Component) bool {
+	for _, c := range f.configs {
+		if c.Component == component && c.IsActive {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fakeProviderStore) UpsertProviderConfigs(_ context.Context, configs []storage.NewProviderConfig) ([]storage.ProviderConfig, error) {
 	out := make([]storage.ProviderConfig, 0, len(configs))
 	for _, n := range configs {
+		activate := n.IsActive || (n.ActivateIfNone && !f.hasActive(n.Component))
+		if activate {
+			f.clearActive(n.Component, n.Provider)
+		}
 		key := string(n.Component) + "|" + n.Provider
 		row, ok := f.configs[key]
 		if !ok {
@@ -96,6 +125,35 @@ func (f *fakeProviderStore) UpsertProviderConfigs(_ context.Context, configs []s
 		row.Model = n.Model
 		row.CredentialsCiphertext = n.CredentialsCiphertext
 		row.CredentialsLast4 = n.CredentialsLast4
+		if activate {
+			row.IsActive = true
+		}
+		row.UpdatedAt = f.now()
+		f.configs[key] = row
+		out = append(out, row)
+	}
+	return out, nil
+}
+
+func (f *fakeProviderStore) UpdateProviderConfigSelection(_ context.Context, _ uuid.UUID, components []storage.Component, provider, model string, setModel, activate bool) ([]storage.ProviderConfig, error) {
+	for _, comp := range components {
+		if _, ok := f.configs[string(comp)+"|"+provider]; !ok {
+			return nil, storage.ErrNotFound
+		}
+	}
+	out := make([]storage.ProviderConfig, 0, len(components))
+	for _, comp := range components {
+		if activate {
+			f.clearActive(comp, provider)
+		}
+		key := string(comp) + "|" + provider
+		row := f.configs[key]
+		if setModel {
+			row.Model = model
+		}
+		if activate {
+			row.IsActive = true
+		}
 		row.UpdatedAt = f.now()
 		f.configs[key] = row
 		out = append(out, row)
@@ -266,37 +324,72 @@ func (f *fakeProviderStore) SaveDiscordGuildName(_ context.Context, _ uuid.UUID,
 }
 
 // InsertKeylessProviderConfig mirrors the insert-only write (#712 item 3): a
-// row that exists is returned untouched. beforeInsert, when set, runs first,
-// standing in for a save that lands between the handler's read and this write.
+// row that exists keeps its credentials and model untouched (activating only if
+// c.IsActive is true). beforeInsert, when set, runs first, standing in for a
+// save that lands between the handler's read and this write.
 func (f *fakeProviderStore) InsertKeylessProviderConfig(_ context.Context, c storage.NewProviderConfig) (storage.ProviderConfig, bool, error) {
 	if f.beforeInsert != nil {
 		f.beforeInsert()
 	}
+	if c.IsActive {
+		f.clearActive(c.Component, c.Provider)
+	}
 	key := string(c.Component) + "|" + c.Provider
 	if row, ok := f.configs[key]; ok {
+		if c.IsActive {
+			row.IsActive = true
+			f.configs[key] = row
+		}
 		return row, false, nil
 	}
 	row := storage.ProviderConfig{
 		ID: uuid.New(), TenantID: c.TenantID, Component: c.Component, Provider: c.Provider, Model: c.Model,
-		CredentialsCiphertext: []byte{}, CredentialsLast4: storage.KeylessLast4, CreatedAt: f.now(),
+		CredentialsCiphertext: []byte{}, CredentialsLast4: storage.KeylessLast4, IsActive: c.IsActive, CreatedAt: f.now(),
 	}
 	row.UpdatedAt = f.now()
 	f.configs[key] = row
 	return row, true, nil
 }
 
-// DeleteTenantLLMConfigs mirrors the storage delete of llm rows by provider.
+// DeleteTenantLLMConfigs mirrors the storage delete of llm rows by provider:
+// if an active row is deleted and another llm row remains, the newest remaining
+// row is promoted to is_active = true (#712).
 func (f *fakeProviderStore) DeleteTenantLLMConfigs(_ context.Context, _ uuid.UUID, providers []string) (int64, error) {
-	var n int64
+	var (
+		n         int64
+		wasActive bool
+	)
 	for k, cfg := range f.configs {
 		if cfg.Component != storage.ComponentLLM {
 			continue
 		}
 		for _, p := range providers {
 			if cfg.Provider == p {
+				if cfg.IsActive {
+					wasActive = true
+				}
 				delete(f.configs, k)
 				n++
 			}
+		}
+	}
+	if wasActive {
+		var (
+			bestKey string
+			best    storage.ProviderConfig
+			found   bool
+		)
+		for k, cfg := range f.configs {
+			if cfg.Component != storage.ComponentLLM {
+				continue
+			}
+			if !found || cfg.UpdatedAt.After(best.UpdatedAt) {
+				bestKey, best, found = k, cfg, true
+			}
+		}
+		if found {
+			best.IsActive = true
+			f.configs[bestKey] = best
 		}
 	}
 	return n, nil
@@ -1057,7 +1150,7 @@ func TestProviderSave_ModelOnlyKeepsSecret(t *testing.T) {
 	store := newFakeProviderStore()
 	seedClient, _ := newProviderClient(t, store, testCipher(t))
 	if _, err := seedClient.SaveProviderConfig(context.Background(), connect.NewRequest(&managementv1.SaveProviderConfigRequest{
-		Provider: "groq", Secret: "sk-groq-secret-abcd", Model: "old-model",
+		Provider: "groq", Secret: "sk-groq-secret-abcd", Model: "old-model", Activate: true,
 	})); err != nil {
 		t.Fatalf("seed save: %v", err)
 	}
@@ -1112,7 +1205,7 @@ func TestProviderSave_ModelOnlyEmptyModelIsNoOp(t *testing.T) {
 	store := newFakeProviderStore()
 	client, _ := newProviderClient(t, store, testCipher(t))
 	if _, err := client.SaveProviderConfig(context.Background(), connect.NewRequest(&managementv1.SaveProviderConfigRequest{
-		Provider: "groq", Secret: "sk-groq-secret-abcd", Model: "old-model",
+		Provider: "groq", Secret: "sk-groq-secret-abcd", Model: "old-model", Activate: true,
 	})); err != nil {
 		t.Fatalf("seed save: %v", err)
 	}

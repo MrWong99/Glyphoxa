@@ -42,14 +42,18 @@ func TestMigration00060_UnbindsAgentLLMConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCampaign: %v", err)
 	}
+	// Raw SQL against the 00059 schema: current Store methods reference columns
+	// added by later migrations (e.g. provider_config.is_active in 00074).
 	cfg := func(component storage.Component, provider string) uuid.UUID {
 		t.Helper()
-		id, err := st.CreateProviderConfig(ctx, storage.NewProviderConfig{
-			TenantID: tenantID, Component: component, Provider: provider,
-			CredentialsCiphertext: []byte{}, CredentialsLast4: "env",
-		})
-		if err != nil {
-			t.Fatalf("CreateProviderConfig(%s): %v", component, err)
+		var id uuid.UUID
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO provider_config
+			   (tenant_id, component, provider, credentials_ciphertext, credentials_last4)
+			 VALUES ($1, $2, $3, ''::bytea, 'env')
+			 RETURNING id`,
+			tenantID, component, provider).Scan(&id); err != nil {
+			t.Fatalf("insert provider_config(%s): %v", component, err)
 		}
 		return id
 	}

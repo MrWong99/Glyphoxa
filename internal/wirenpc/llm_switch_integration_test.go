@@ -38,16 +38,33 @@ func TestSeededCampaign_TenantLLMChoiceMovesTheWholeSession(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateAgent: %v", err)
 	}
-	// "Use for voice" on the Anthropic slot: a keyless row, newer than groq's.
+	// Saving a non-active Anthropic row (is_active = false) must NOT move the
+	// seeded campaign off its active Groq row (#712).
 	const model = "claude-haiku-4-5"
 	if _, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
 		TenantID: tenant.ID, Component: storage.ComponentLLM, Provider: "anthropic", Model: model,
 		CredentialsCiphertext: []byte{}, CredentialsLast4: llmbuild.EnvPlaceholderLast4,
 	}}); err != nil {
-		t.Fatalf("UpsertProviderConfigs: %v", err)
+		t.Fatalf("UpsertProviderConfigs (inactive): %v", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE provider_config SET updated_at = now() + interval '1 minute' WHERE provider = 'anthropic'`); err != nil {
 		t.Fatalf("age rows: %v", err)
+	}
+	_, primaryBefore, _, err := loadSeededNPCs(ctx, st)
+	if err != nil {
+		t.Fatalf("loadSeededNPCs before activate: %v", err)
+	}
+	_, llmBefore, err := resolveSessionKeys(ctx, st, tenant.ID, primaryBefore, testCipher(t), nil)
+	if err != nil {
+		t.Fatalf("resolveSessionKeys before activate: %v", err)
+	}
+	if llmBefore == nil || llmBefore.Provider != llmProvider {
+		t.Fatalf("inactive anthropic row took over session LLM: got %+v, want seeded %s", llmBefore, llmProvider)
+	}
+
+	// Explicit activation ("Use for voice" on the Anthropic slot) moves the whole session.
+	if _, err := st.UpdateProviderConfigSelection(ctx, tenant.ID, []storage.Component{storage.ComponentLLM}, "anthropic", model, true, true); err != nil {
+		t.Fatalf("UpdateProviderConfigSelection(activate anthropic): %v", err)
 	}
 
 	specs, primary, _, err := loadSeededNPCs(ctx, st)

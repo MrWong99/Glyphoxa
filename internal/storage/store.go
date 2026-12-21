@@ -323,13 +323,13 @@ func (s *Store) ListAgents(ctx context.Context, campaignID uuid.UUID) ([]Agent, 
 
 const providerConfigColumns = `
 	id, tenant_id, component, provider, model,
-	credentials_ciphertext, credentials_last4, created_at, updated_at`
+	credentials_ciphertext, credentials_last4, is_active, created_at, updated_at`
 
 func scanProviderConfig(row pgx.Row) (ProviderConfig, error) {
 	var p ProviderConfig
 	err := row.Scan(
 		&p.ID, &p.TenantID, &p.Component, &p.Provider, &p.Model,
-		&p.CredentialsCiphertext, &p.CredentialsLast4, &p.CreatedAt, &p.UpdatedAt,
+		&p.CredentialsCiphertext, &p.CredentialsLast4, &p.IsActive, &p.CreatedAt, &p.UpdatedAt,
 	)
 	return p, err
 }
@@ -376,17 +376,34 @@ func (s *Store) ListProviderConfigs(ctx context.Context, tenantID uuid.UUID) ([]
 	return out, nil
 }
 
-// GetProviderConfigByComponent returns the Tenant's most-recently-updated
-// Provider Config for a Component, or ErrNotFound when none is bound. A Component
-// can have more than one Provider in the matrix (ADR-0004); this resolves the one
-// the operator last saved.
+// GetProviderConfigByComponent returns the Tenant's active Provider Config for
+// a Component, or ErrNotFound when none applies.
+//
+// For voice LLM (ComponentLLM), multiple provider rows can coexist per Tenant
+// and only the row explicitly marked is_active = true is in effect (#712): when
+// no llm row is active, ErrNotFound is returned so callers fall back cleanly to
+// the deployment default and an inactive saved key never silently takes over
+// voice sessions.
+//
+// For every other Component (tts, stt, image, embeddings, chat_llm,
+// planning_voice_llm), is_active is not used and the query falls back cleanly
+// to the most recently updated row (is_active DESC, updated_at DESC, id DESC).
 func (s *Store) GetProviderConfigByComponent(ctx context.Context, tenantID uuid.UUID, component Component) (ProviderConfig, error) {
-	row := s.db.QueryRow(ctx,
-		`SELECT `+providerConfigColumns+`
-		   FROM provider_config
-		  WHERE tenant_id = $1 AND component = $2
-		  ORDER BY updated_at DESC, id DESC
-		  LIMIT 1`, tenantID, component)
+	var query string
+	if component == ComponentLLM {
+		query = `SELECT ` + providerConfigColumns + `
+		           FROM provider_config
+		          WHERE tenant_id = $1 AND component = $2 AND is_active = true
+		          ORDER BY updated_at DESC, id DESC
+		          LIMIT 1`
+	} else {
+		query = `SELECT ` + providerConfigColumns + `
+		           FROM provider_config
+		          WHERE tenant_id = $1 AND component = $2
+		          ORDER BY is_active DESC, updated_at DESC, id DESC
+		          LIMIT 1`
+	}
+	row := s.db.QueryRow(ctx, query, tenantID, component)
 	p, err := scanProviderConfig(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProviderConfig{}, ErrNotFound

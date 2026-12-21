@@ -99,16 +99,17 @@ func TestProviderList_EffectiveLLM_DeploymentDefault(t *testing.T) {
 	}
 }
 
-// Saving an Anthropic key stores it write-only in its own slot and puts the
-// Tenant on it; the Groq slot is untouched.
+// Saving an Anthropic key stores it write-only in its own slot WITHOUT silently
+// switching the active voice LLM (#712); explicitly activating switches to it
+// while leaving the Groq slot untouched.
 func TestProviderSave_AnthropicSlot(t *testing.T) {
 	t.Parallel()
 	store := newFakeProviderStore()
 	client := llmServer(t, store, llmbuild.DeploymentDefault{}, nil, nil)
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111", Model: "openai/gpt-oss-20b"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111", Model: "openai/gpt-oss-20b", Activate: true})
 	cred := save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-9999", Model: "claude-haiku-5-5"})
-	if cred.GetProvider() != "anthropic" || cred.GetComponent() != "llm" || cred.GetLast4() != "9999" || !cred.GetEverSaved() {
-		t.Errorf("saved credential = %+v", cred)
+	if cred.GetProvider() != "anthropic" || cred.GetComponent() != "llm" || cred.GetLast4() != "9999" || !cred.GetEverSaved() || cred.GetInEffect() {
+		t.Errorf("saved credential = %+v, want anthropic/llm/9999 saved and NOT in_effect", cred)
 	}
 	row, ok := store.configs["llm|anthropic"]
 	if !ok {
@@ -117,35 +118,97 @@ func TestProviderSave_AnthropicSlot(t *testing.T) {
 	if string(row.CredentialsCiphertext) == "test-anthropic-secret-9999" || len(row.CredentialsCiphertext) == 0 {
 		t.Error("the anthropic key must be sealed at rest")
 	}
+	if row.IsActive {
+		t.Error("saving a key on a non-active LLM slot must leave is_active=false")
+	}
 
+	// Active voice LLM stays on Groq until explicitly activated.
 	eff, slots := listLLM(t, client)
+	if eff.GetProvider() != "groq" || eff.GetModel() != "openai/gpt-oss-20b" || eff.GetPlatformDefault() {
+		t.Errorf("effective_llm after saving non-active anthropic key = %+v, want groq / openai/gpt-oss-20b", eff)
+	}
+	if !slots["groq"].GetInEffect() || slots["anthropic"].GetInEffect() {
+		t.Errorf("in_effect after non-active save: groq=%v anthropic=%v, want groq only",
+			slots["groq"].GetInEffect(), slots["anthropic"].GetInEffect())
+	}
+
+	// Replacing the key on the inactive Anthropic slot still does NOT switch.
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-8888", Model: "claude-haiku-5-5"})
+	if eff, _ := listLLM(t, client); eff.GetProvider() != "groq" {
+		t.Errorf("effective_llm after replacing inactive anthropic key = %+v, want groq", eff)
+	}
+
+	// Explicit activation switches the active voice LLM to Anthropic.
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Activate: true})
+	eff, slots = listLLM(t, client)
 	if eff.GetProvider() != "anthropic" || eff.GetModel() != "claude-haiku-5-5" || eff.GetPlatformDefault() {
-		t.Errorf("effective_llm = %+v, want the Tenant's anthropic / claude-haiku-5-5", eff)
+		t.Errorf("effective_llm after activate = %+v, want the Tenant's anthropic / claude-haiku-5-5", eff)
 	}
 	if slots["groq"].GetLast4() != "1111" || slots["groq"].GetModel() != "openai/gpt-oss-20b" || slots["groq"].GetInEffect() {
 		t.Errorf("groq slot = %+v, want its own key and model, not in effect", slots["groq"])
 	}
-	if slots["anthropic"].GetLast4() != "9999" || !slots["anthropic"].GetInEffect() {
-		t.Errorf("anthropic slot = %+v, want last4 9999, in effect", slots["anthropic"])
+	if slots["anthropic"].GetLast4() != "8888" || !slots["anthropic"].GetInEffect() {
+		t.Errorf("anthropic slot = %+v, want last4 8888, in effect", slots["anthropic"])
 	}
 }
 
-// A model-only save reaches the slot it names even when another LLM slot was
-// saved more recently, and an Anthropic row with no model shows the Haiku
-// voice default, not the adapter's flagship.
+// Saving a key on a non-active slot while the Tenant is on the platform default
+// (no active LLM row) does NOT silently switch away from the platform default
+// (#712); saving a key on the deployment-default slot itself uses that key
+// without switching providers.
+func TestProviderSave_NonActiveKeyDoesNotLeavePlatformDefault(t *testing.T) {
+	t.Parallel()
+	store := newFakeProviderStore()
+	client := llmServer(t, store, llmbuild.DeploymentDefault{}, map[string]string{"GEMINI_API_KEY": "gem"}, &fakeKeyGate{allowed: true})
+
+	// Saving Anthropic while on platform-default Gemini leaves Gemini in effect.
+	save(t, client, &managementv1.SaveProviderConfigRequest{
+		Slot: "voice_llm", Provider: "anthropic", Secret: "test-anthropic-secret-9999", Model: "claude-haiku-4-5",
+	})
+	eff, slots := listLLM(t, client)
+	if eff.GetProvider() != "gemini" || !eff.GetPlatformDefault() {
+		t.Errorf("effective_llm = %+v, want gemini platform default", eff)
+	}
+	if !slots["gemini"].GetInEffect() || slots["anthropic"].GetInEffect() || slots["anthropic"].GetLast4() != "9999" {
+		t.Errorf("slots: gemini.in_effect=%v anthropic=%+v", slots["gemini"].GetInEffect(), slots["anthropic"])
+	}
+	if _, err := store.GetProviderConfigByComponent(context.Background(), uuid.Nil, storage.ComponentLLM); err == nil {
+		t.Error("GetProviderConfigByComponent(llm) returned an inactive row; want ErrNotFound")
+	}
+
+	// Saving a key for the deployment-default slot (Gemini) activates it so the
+	// tenant's own key is immediately used for the already-active provider.
+	save(t, client, &managementv1.SaveProviderConfigRequest{
+		Slot: "voice_llm", Provider: "gemini", Secret: "test-gemini-secret-2222",
+	})
+	eff, slots = listLLM(t, client)
+	if eff.GetProvider() != "gemini" || eff.GetPlatformDefault() {
+		t.Errorf("effective_llm after saving default provider key = %+v, want tenant's gemini", eff)
+	}
+	if !slots["gemini"].GetInEffect() || slots["gemini"].GetLast4() != "2222" {
+		t.Errorf("gemini slot = %+v, want in_effect and last4=2222", slots["gemini"])
+	}
+}
+
+// A model-only save reaches the slot it names without changing which slot is
+// active (#712), and an Anthropic row with no model shows the Haiku voice
+// default, not the adapter's flagship.
 func TestProviderSave_ModelOnlyTargetsItsOwnSlot(t *testing.T) {
 	t.Parallel()
 	store := newFakeProviderStore()
 	client := llmServer(t, store, llmbuild.DeploymentDefault{}, nil, nil)
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-9999"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-9999", Activate: true})
 	if eff, _ := listLLM(t, client); eff.GetModel() != "claude-haiku-5-5" {
 		t.Errorf("model-less anthropic row: effective model = %q, want claude-haiku-5-5", eff.GetModel())
 	}
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111", Activate: true})
 
 	cred := save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Model: "claude-haiku-4-5"})
-	if cred.GetModel() != "claude-haiku-4-5" || cred.GetLast4() != "9999" {
-		t.Errorf("model-only save on anthropic = %+v, want model claude-haiku-4-5 on the kept key", cred)
+	if cred.GetModel() != "claude-haiku-4-5" || cred.GetLast4() != "9999" || cred.GetInEffect() {
+		t.Errorf("model-only save on inactive anthropic = %+v, want model claude-haiku-4-5 on kept key, still inactive", cred)
+	}
+	if eff, _ := listLLM(t, client); eff.GetProvider() != "groq" {
+		t.Errorf("model-only save on inactive slot switched active LLM to %q, want groq", eff.GetProvider())
 	}
 	if got := store.configs["llm|groq"].Model; got != "" {
 		t.Errorf("groq row model = %q, want it untouched", got)
@@ -157,8 +220,8 @@ func TestProviderSave_ActivateSwitchesLLMInEffect(t *testing.T) {
 	t.Parallel()
 	store := newFakeProviderStore()
 	client := llmServer(t, store, llmbuild.DeploymentDefault{}, nil, nil)
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111", Model: "openai/gpt-oss-20b"})
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-9999", Model: "claude-haiku-4-5"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111", Model: "openai/gpt-oss-20b", Activate: true})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-9999", Model: "claude-haiku-4-5", Activate: true})
 	sealedBefore := string(store.configs["llm|groq"].CredentialsCiphertext)
 
 	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Activate: true})
@@ -250,17 +313,18 @@ func TestProviderSave_ActivateBustsHealthCache(t *testing.T) {
 	busted := 0
 	srv.SetHealthInvalidator(func(uuid.UUID) { busted++ })
 	client, _ := clientForServer(t, srv)
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111"})
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-9999"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-secret-1111", Activate: true})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Secret: "test-anthropic-secret-9999", Activate: true})
 	before := busted
 
 	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Activate: true})
 	if busted != before+1 {
 		t.Errorf("health cache busted %d times on activate, want 1", busted-before)
 	}
-	// A plain model-only save on the slot already in effect keeps the verdict:
-	// neither the key nor the provider changed.
+	// A plain model-only save on the active or inactive slot keeps the verdict:
+	// neither the key nor the active provider changed.
 	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Model: "openai/gpt-oss-20b"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "anthropic", Model: "claude-haiku-4-5"})
 	if busted != before+1 {
 		t.Errorf("a model-only save busted the health cache (%d extra)", busted-before-1)
 	}
@@ -407,15 +471,25 @@ func TestProviderGemini_VoiceLLMSlotIsolatedFromImageSlot(t *testing.T) {
 		t.Fatalf("voice_llm save clobbered image|gemini: %+v", got)
 	}
 
-	// 3. Switch to Groq, then re-activate Gemini via slot="voice_llm".
+	// 3. Saving Groq without activate keeps Gemini active; activating Groq
+	//    switches to Groq, then re-activating Gemini via slot="voice_llm" switches back.
 	save(t, client, &managementv1.SaveProviderConfigRequest{
 		Slot:     "voice_llm",
 		Provider: "groq",
 		Secret:   "test-groq-voice-key-3333",
 	})
 	eff, _ := listLLM(t, client)
+	if eff.GetProvider() != "gemini" {
+		t.Fatalf("effective_llm after non-active groq save = %+v, want gemini", eff)
+	}
+	save(t, client, &managementv1.SaveProviderConfigRequest{
+		Slot:     "voice_llm",
+		Provider: "groq",
+		Activate: true,
+	})
+	eff, _ = listLLM(t, client)
 	if eff.GetProvider() != "groq" {
-		t.Fatalf("effective_llm after groq save = %+v, want groq", eff)
+		t.Fatalf("effective_llm after groq activate = %+v, want groq", eff)
 	}
 	save(t, client, &managementv1.SaveProviderConfigRequest{
 		Slot:     "voice_llm",

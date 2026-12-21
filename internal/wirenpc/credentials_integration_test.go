@@ -62,6 +62,7 @@ func seedRealKeyNPC(t *testing.T, ctx context.Context, st *storage.Store, cipher
 			Model:                 model,
 			CredentialsCiphertext: ct,
 			CredentialsLast4:      crypto.Last4(key),
+			IsActive:              component == storage.ComponentLLM,
 		})
 		if err != nil {
 			t.Fatalf("CreateProviderConfig %s: %v", component, err)
@@ -201,6 +202,7 @@ func TestResolveSessionKeys_WebCreatedAgentUsesTenantKeys(t *testing.T) {
 			Model:                 model,
 			CredentialsCiphertext: ct,
 			CredentialsLast4:      crypto.Last4(key),
+			IsActive:              component == storage.ComponentLLM,
 		}); err != nil {
 			t.Fatalf("CreateProviderConfig %s: %v", component, err)
 		}

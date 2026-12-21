@@ -110,7 +110,7 @@ func TestSavePlanningVoiceLLMChoice_SwitchingProviderLeavesOneRow(t *testing.T) 
 	}
 	if _, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
 		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "groq",
-		CredentialsCiphertext: []byte{0x01}, CredentialsLast4: "voic",
+		CredentialsCiphertext: []byte{0x01}, CredentialsLast4: "voic", IsActive: true,
 	}}); err != nil {
 		t.Fatalf("seed llm row: %v", err)
 	}

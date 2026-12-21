@@ -150,6 +150,7 @@ export function SecretRow({
       () => onSave(value, models ? (model ?? (credential?.model || "")) : undefined),
       () => {
         setValue("");
+        setModel(undefined);
         setEditing(false);
       },
     );
@@ -302,10 +303,11 @@ export function SecretRow({
             )}
           </div>
         )}
-        {/* A key saved into the voice-LLM slot NOT in use makes it the newest
-            LLM row, i.e. the voice model: say so before the save (#702). */}
+        {/* Saving a key into an inactive voice-LLM slot stores the key without
+            switching the active voice model (#712): tell the GM upfront so they
+            know to click "Use for voice" when ready. */}
         {voiceLlm && !voiceLlm.inEffect && !masked && !included && (
-          <span className="gx-secret__hint">{t("config.keySwitchesVoice", { name })}</span>
+          <span className="gx-secret__hint">{t("config.keyKeepsVoice")}</span>
         )}
         {saveError && (
           <span className="gx-secret__error" role="alert">

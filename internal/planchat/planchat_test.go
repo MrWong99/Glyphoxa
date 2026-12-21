@@ -107,6 +107,9 @@ func (f *fakeStore) ListProviderConfigs(_ context.Context, _ uuid.UUID) ([]stora
 	out := make([]storage.ProviderConfig, 0, len(f.tenant)+len(f.rows))
 	for component, cfg := range f.tenant {
 		cfg.Component = component
+		if component == storage.ComponentLLM {
+			cfg.IsActive = true
+		}
 		out = append(out, cfg)
 	}
 	return append(out, f.rows...), nil

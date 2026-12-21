@@ -139,6 +139,7 @@ func TestDeleteTenantLLMConfigs(t *testing.T) {
 		if _, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
 			TenantID: tenant, Component: comp, Provider: provider,
 			CredentialsCiphertext: []byte("sealed"), CredentialsLast4: "wxyz",
+			IsActive: comp == storage.ComponentLLM,
 		}}); err != nil {
 			t.Fatalf("save %s/%s: %v", comp, provider, err)
 		}

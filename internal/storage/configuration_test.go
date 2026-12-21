@@ -3,8 +3,10 @@
 package storage_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -231,5 +233,170 @@ func TestDeploymentConfigCascade(t *testing.T) {
 	}
 	if _, err := st.GetDeploymentConfig(ctx, tenantID); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("deployment_config survived tenant delete: %v", err)
+	}
+}
+
+// TestProviderConfig_ExplicitIsActive exercises the #712 storage contract
+// against real Postgres: inactive LLM rows never satisfy
+// GetProviderConfigByComponent(ComponentLLM), replacing a key preserves
+// is_active, UpdateProviderConfigSelection switches is_active without touching
+// credentials, InsertKeylessProviderConfig activates on conflict without
+// overwriting a saved key, DeleteTenantLLMConfigs promotes only when an active
+// row is deleted, and concurrent activations serialize cleanly.
+func TestProviderConfig_ExplicitIsActive(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, _ := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	// 1. Saving an inactive LLM row does not make it active.
+	saved, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
+		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "anthropic",
+		Model: "claude-haiku-4-5", CredentialsCiphertext: []byte{0xAA}, CredentialsLast4: "1111",
+	}})
+	if err != nil {
+		t.Fatalf("upsert inactive anthropic: %v", err)
+	}
+	if saved[0].IsActive {
+		t.Fatal("new non-active upsert returned IsActive=true")
+	}
+	if _, err := st.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentLLM); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("GetProviderConfigByComponent with only inactive row = %v, want ErrNotFound", err)
+	}
+
+	// 2. ActivateIfNone activates when no llm row is active yet.
+	gem, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
+		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "gemini",
+		Model: "gemini-3.5-flash-lite", CredentialsCiphertext: []byte{0xBB}, CredentialsLast4: "2222",
+		ActivateIfNone: true,
+	}})
+	if err != nil {
+		t.Fatalf("upsert gemini ActivateIfNone: %v", err)
+	}
+	if !gem[0].IsActive {
+		t.Fatal("ActivateIfNone with no active row did not activate gemini")
+	}
+	active, err := st.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentLLM)
+	if err != nil || active.Provider != "gemini" || !active.IsActive {
+		t.Fatalf("active llm = (%+v, %v), want gemini", active, err)
+	}
+
+	// 3. Replacing a key on inactive anthropic (even with ActivateIfNone=true)
+	//    never steals is_active from gemini; replacing gemini keeps it active.
+	anth2, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
+		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "anthropic",
+		Model: "claude-haiku-5-5", CredentialsCiphertext: []byte{0xCC}, CredentialsLast4: "3333",
+		ActivateIfNone: true,
+	}})
+	if err != nil {
+		t.Fatalf("replace inactive anthropic: %v", err)
+	}
+	if anth2[0].IsActive {
+		t.Fatal("replacing inactive anthropic with ActivateIfNone stole is_active")
+	}
+	gem2, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
+		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "gemini",
+		Model: "gemini-3.5-flash-lite", CredentialsCiphertext: []byte{0xDD}, CredentialsLast4: "4444",
+	}})
+	if err != nil {
+		t.Fatalf("replace active gemini: %v", err)
+	}
+	if !gem2[0].IsActive {
+		t.Fatal("replacing active gemini cleared is_active")
+	}
+
+	// 4. UpdateProviderConfigSelection updates model on inactive without activating,
+	//    then explicitly activates anthropic without touching its sealed ciphertext.
+	sel, err := st.UpdateProviderConfigSelection(ctx, tenantID, []storage.Component{storage.ComponentLLM}, "anthropic", "claude-opus-5-5", true, false)
+	if err != nil {
+		t.Fatalf("model-only update on inactive: %v", err)
+	}
+	if sel[0].IsActive || sel[0].Model != "claude-opus-5-5" || !bytes.Equal(sel[0].CredentialsCiphertext, []byte{0xCC}) {
+		t.Fatalf("model-only update = %+v, want inactive with updated model and kept ciphertext", sel[0])
+	}
+	sel, err = st.UpdateProviderConfigSelection(ctx, tenantID, []storage.Component{storage.ComponentLLM}, "anthropic", "", false, true)
+	if err != nil {
+		t.Fatalf("explicit activate anthropic: %v", err)
+	}
+	if !sel[0].IsActive || sel[0].Model != "claude-opus-5-5" || !bytes.Equal(sel[0].CredentialsCiphertext, []byte{0xCC}) {
+		t.Fatalf("explicit activate = %+v, want active with kept model and ciphertext", sel[0])
+	}
+	active, err = st.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentLLM)
+	if err != nil || active.Provider != "anthropic" {
+		t.Fatalf("active llm after switch = (%+v, %v), want anthropic", active, err)
+	}
+
+	// 5. InsertKeylessProviderConfig with IsActive=true activates a new slot,
+	//    and on conflict activates an existing keyed slot without clobbering its key.
+	groq, inserted, err := st.InsertKeylessProviderConfig(ctx, storage.NewProviderConfig{
+		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "groq",
+		Model: "openai/gpt-oss-120b", IsActive: true,
+	})
+	if err != nil || !inserted || !groq.IsActive || groq.CredentialsLast4 != storage.KeylessLast4 {
+		t.Fatalf("insert keyless groq = (%+v, inserted=%v, err=%v)", groq, inserted, err)
+	}
+	gemConflict, inserted, err := st.InsertKeylessProviderConfig(ctx, storage.NewProviderConfig{
+		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "gemini",
+		Model: "should-not-overwrite", IsActive: true,
+	})
+	if err != nil || inserted || !gemConflict.IsActive || gemConflict.CredentialsLast4 != "4444" || !bytes.Equal(gemConflict.CredentialsCiphertext, []byte{0xDD}) {
+		t.Fatalf("keyless conflict on keyed gemini = (%+v, inserted=%v, err=%v), want activated with key untouched", gemConflict, inserted, err)
+	}
+
+	// 6. Deleting an inactive row (groq) keeps gemini active; deleting the active
+	//    row (gemini) promotes the remaining row (anthropic) to active.
+	if n, err := st.DeleteTenantLLMConfigs(ctx, tenantID, []string{"groq"}); err != nil || n != 1 {
+		t.Fatalf("delete inactive groq = (%d, %v)", n, err)
+	}
+	if active, err := st.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentLLM); err != nil || active.Provider != "gemini" {
+		t.Fatalf("after deleting inactive groq, active = (%+v, %v), want gemini", active, err)
+	}
+	if n, err := st.DeleteTenantLLMConfigs(ctx, tenantID, []string{"gemini"}); err != nil || n != 1 {
+		t.Fatalf("delete active gemini = (%d, %v)", n, err)
+	}
+	if active, err := st.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentLLM); err != nil || active.Provider != "anthropic" || !active.IsActive {
+		t.Fatalf("after deleting active gemini, active = (%+v, %v), want anthropic promoted", active, err)
+	}
+
+	// 7. Concurrent activations serialize cleanly without partial-unique-index violations.
+	if _, err := st.UpsertProviderConfigs(ctx, []storage.NewProviderConfig{{
+		TenantID: tenantID, Component: storage.ComponentLLM, Provider: "groq",
+		CredentialsCiphertext: []byte{0xEE}, CredentialsLast4: "5555",
+	}}); err != nil {
+		t.Fatalf("re-add groq: %v", err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := range 12 {
+		wg.Add(1)
+		prov := "groq"
+		if i%2 == 0 {
+			prov = "anthropic"
+		}
+		go func(p string) {
+			defer wg.Done()
+			_, err := st.UpdateProviderConfigSelection(ctx, tenantID, []storage.Component{storage.ComponentLLM}, p, "", false, true)
+			if err != nil {
+				errs <- err
+			}
+		}(prov)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent activation failed: %v", err)
+	}
+	all, err := st.ListProviderConfigs(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("list after concurrent activations: %v", err)
+	}
+	activeCount := 0
+	for _, c := range all {
+		if c.Component == storage.ComponentLLM && c.IsActive {
+			activeCount++
+		}
+	}
+	if activeCount != 1 {
+		t.Fatalf("active llm rows after concurrent activations = %d, want 1", activeCount)
 	}
 }

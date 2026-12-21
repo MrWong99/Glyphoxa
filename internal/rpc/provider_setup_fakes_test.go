@@ -17,6 +17,10 @@ func (f *fakeInviteStore) SaveDiscordGuildName(context.Context, uuid.UUID, strin
 	return false, nil
 }
 
+func (f *fakeInviteStore) UpdateProviderConfigSelection(context.Context, uuid.UUID, []storage.Component, string, string, bool, bool) ([]storage.ProviderConfig, error) {
+	return nil, storage.ErrNotFound
+}
+
 func (f *fakeInviteStore) InsertKeylessProviderConfig(context.Context, storage.NewProviderConfig) (storage.ProviderConfig, bool, error) {
 	return storage.ProviderConfig{}, false, nil
 }
@@ -27,6 +31,10 @@ func (f *fakeInviteStore) DeleteTenantLLMConfigs(context.Context, uuid.UUID, []s
 
 func (stubProviderStore) SaveDiscordGuildName(context.Context, uuid.UUID, string, string) (bool, error) {
 	return false, nil
+}
+
+func (stubProviderStore) UpdateProviderConfigSelection(context.Context, uuid.UUID, []storage.Component, string, string, bool, bool) ([]storage.ProviderConfig, error) {
+	return nil, storage.ErrNotFound
 }
 
 func (stubProviderStore) InsertKeylessProviderConfig(context.Context, storage.NewProviderConfig) (storage.ProviderConfig, bool, error) {

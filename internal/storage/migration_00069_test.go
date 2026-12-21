@@ -32,36 +32,58 @@ func TestMigration00069_PlanningVoiceLLM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTenant: %v", err)
 	}
-	if _, err := st.SaveChatLLMChoice(ctx, storage.ChatLLMChoice{TenantID: tenantID, Provider: "anthropic"}); err != nil {
+	// Raw SQL against the 00068/00069 schema: current Store methods reference
+	// columns added by later migrations (e.g. provider_config.is_active in 00074).
+	insertRow := func(component, prov, model string) error {
+		_, err := pool.Exec(ctx,
+			`INSERT INTO provider_config
+			   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4)
+			 VALUES ($1, $2, $3, $4, ''::bytea, 'env')`,
+			tenantID, component, prov, model)
+		return err
+	}
+	if err := insertRow("chat_llm", "anthropic", ""); err != nil {
 		t.Fatalf("seed chat row: %v", err)
 	}
 	// Before 00069 the Component does not exist: this is the migration's job.
-	if _, err := st.SavePlanningVoiceLLMChoice(ctx, tenantID, "groq", ""); err == nil {
-		t.Fatal("SavePlanningVoiceLLMChoice succeeded on a schema without 00069")
+	if err := insertRow("planning_voice_llm", "groq", ""); err == nil {
+		t.Fatal("inserting planning_voice_llm succeeded on a schema without 00069")
 	}
 
 	if _, err := provider.UpTo(ctx, 69); err != nil {
 		t.Fatalf("apply 00069: %v", err)
 	}
-	if _, err := st.SavePlanningVoiceLLMChoice(ctx, tenantID, "groq", ""); err != nil {
-		t.Fatalf("SavePlanningVoiceLLMChoice after 00069: %v", err)
+	if err := insertRow("planning_voice_llm", "groq", ""); err != nil {
+		t.Fatalf("insert planning_voice_llm after 00069: %v", err)
 	}
 
 	if _, err := provider.DownTo(ctx, 68); err != nil {
 		t.Fatalf("roll 00069 back: %v", err)
 	}
-	rows, err := st.ListProviderConfigs(ctx, tenantID)
+	rows, err := pool.Query(ctx, `SELECT component FROM provider_config WHERE tenant_id = $1`, tenantID)
 	if err != nil {
-		t.Fatalf("ListProviderConfigs after down: %v", err)
+		t.Fatalf("query provider_config after down: %v", err)
 	}
-	if len(rows) != 1 || rows[0].Component != storage.ComponentChatLLM {
-		t.Errorf("rows after down = %+v, want only the chat_llm row", rows)
+	defer rows.Close()
+	var comps []storage.Component
+	for rows.Next() {
+		var c storage.Component
+		if err := rows.Scan(&c); err != nil {
+			t.Fatalf("scan component: %v", err)
+		}
+		comps = append(comps, c)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate components: %v", err)
+	}
+	if len(comps) != 1 || comps[0] != storage.ComponentChatLLM {
+		t.Errorf("components after down = %+v, want only [chat_llm]", comps)
 	}
 
 	if _, err := provider.UpTo(ctx, 69); err != nil {
 		t.Fatalf("re-apply 00069 over the leftover enum value: %v", err)
 	}
-	if _, err := st.SavePlanningVoiceLLMChoice(ctx, tenantID, "anthropic", "claude-haiku-5-5"); err != nil {
-		t.Fatalf("SavePlanningVoiceLLMChoice after the second up: %v", err)
+	if err := insertRow("planning_voice_llm", "anthropic", "claude-haiku-5-5"); err != nil {
+		t.Fatalf("insert planning_voice_llm after the second up: %v", err)
 	}
 }
