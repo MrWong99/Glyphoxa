@@ -77,48 +77,56 @@ expect_fail() {
 # mutation blind spot where a break trips several properties at once and any one
 # of the overlapping assertions could be deleted unnoticed.
 
-echo "e2e-deploy-smoke-test: [1/11] gate passes on a fully correct web tier"
+echo "e2e-deploy-smoke-test: [1/12] gate passes on a fully correct web tier"
 start_fixture ""
 expect_pass "correct console + OAuth handlers accepted"
 
-echo "e2e-deploy-smoke-test: [2/11] real-vs-placeholder: served root is the placeholder"
+echo "e2e-deploy-smoke-test: [2/12] real-vs-placeholder: served root is the placeholder"
 start_fixture "placeholder"
 expect_fail "placeholder console rejected (hashed /assets ref required)"
 
-echo "e2e-deploy-smoke-test: [3/11] login redirect: answers 200 instead of a 302"
+echo "e2e-deploy-smoke-test: [3/12] login redirect: answers 200 instead of a 302"
 start_fixture "login_status"
 expect_fail "login must be a 302 redirect"
 
-echo "e2e-deploy-smoke-test: [4/11] login redirect: target host is not Discord authorize"
+echo "e2e-deploy-smoke-test: [4/12] login redirect: target host is not Discord authorize"
 start_fixture "login_wrong_host"
 expect_fail "login must 302 to the Discord authorize URL"
 
-echo "e2e-deploy-smoke-test: [5/11] login redirect: wrong client_id"
+echo "e2e-deploy-smoke-test: [5/12] login redirect: wrong client_id"
 start_fixture "login_wrong_client_id"
 expect_fail "login redirect must carry the configured client_id"
 
-echo "e2e-deploy-smoke-test: [6/11] login redirect: wrong redirect_uri"
+echo "e2e-deploy-smoke-test: [6/12] login redirect: wrong redirect_uri"
 start_fixture "login_wrong_redirect_uri"
 expect_fail "login redirect must carry the configured redirect_uri"
 
-echo "e2e-deploy-smoke-test: [7/11] login redirect: no state cookie"
+echo "e2e-deploy-smoke-test: [7/12] login redirect: no state cookie"
 start_fixture "login_cookie"
 expect_fail "login must set the anti-forgery state cookie"
 
-echo "e2e-deploy-smoke-test: [8/11] callback: accepts a forged (mismatched) state"
+echo "e2e-deploy-smoke-test: [8/12] callback: accepts a forged (mismatched) state"
 start_fixture "callback_accepts_forged"
 expect_fail "callback must refuse a forged OAuth state"
 
-echo "e2e-deploy-smoke-test: [9/11] callback: accepts a missing state"
+echo "e2e-deploy-smoke-test: [9/12] callback: accepts a missing state"
 start_fixture "callback_accepts_missing"
 expect_fail "callback must refuse a missing OAuth state"
 
-echo "e2e-deploy-smoke-test: [10/11] auth gate: unauthenticated GetCurrentUser is 200"
+echo "e2e-deploy-smoke-test: [10/12] auth gate: unauthenticated GetCurrentUser is 200"
 start_fixture "getcurrentuser_open"
 expect_fail "unauthenticated GetCurrentUser must be 401"
 
-echo "e2e-deploy-smoke-test: [11/11] auth gate: a protected RPC answers without a session cookie"
+echo "e2e-deploy-smoke-test: [11/12] auth gate: a protected RPC answers without a session cookie"
 start_fixture "protected_rpc_open"
 expect_fail "a protected RPC without a session cookie must be refused (401)"
+
+echo "e2e-deploy-smoke-test: [12/12] all-mode install.sh --dry-run values + install/upgrade chart renders"
+if SMOKE_ONLY=all-values ./scripts/e2e-deploy-smoke.sh >/dev/null 2>&1; then
+  echo "e2e-deploy-smoke-test: PASS — all-mode values and install/upgrade renders valid"
+else
+  echo "e2e-deploy-smoke-test: FAIL — all-mode install.sh --dry-run values check failed" >&2
+  exit 1
+fi
 
 echo "e2e-deploy-smoke-test: OK"
