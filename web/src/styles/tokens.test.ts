@@ -248,4 +248,22 @@ describe("tokens in use", () => {
       }
     }
   });
+
+  // Reduced motion (ADR-0017 / #833): both the OS media query and the
+  // explicit `data-reduce-motion="true"` root attribute collapse motion
+  // duration tokens, disable animations/transitions, and stop smooth scrolling.
+  it("honors both prefers-reduced-motion: reduce and data-reduce-motion=true across core stylesheets", () => {
+    expect(tokensCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*--duration-fast:\s*0\.001ms;/);
+    expect(tokensCss).toMatch(/:root\[data-reduce-motion="true"\]\s*\{[\s\S]*--duration-fast:\s*0\.001ms;/);
+    expect(tokensCss).toMatch(/:root\[data-reduce-motion="true"\]\s*\{[\s\S]*--duration-base:\s*0\.001ms;/);
+    expect(tokensCss).toMatch(/:root\[data-reduce-motion="true"\]\s*\{[\s\S]*--duration-slow:\s*0\.001ms;/);
+
+    expect(baseCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*scroll-behavior:\s*auto\s*!important;/);
+    expect(baseCss).toMatch(
+      /:root\[data-reduce-motion="true"\][\s\S]*animation-duration:\s*0\.001ms\s*!important;[\s\S]*transition-duration:\s*0\.001ms\s*!important;[\s\S]*scroll-behavior:\s*auto\s*!important;/,
+    );
+
+    expect(componentsCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*\.gx-skeleton[\s\S]*animation:\s*none;/);
+    expect(componentsCss).toMatch(/:root\[data-reduce-motion="true"\]\s+\.gx-skeleton[\s\S]*animation:\s*none;/);
+  });
 });

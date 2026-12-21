@@ -14,6 +14,7 @@ import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "./ui/Menu";
 import { LANGS, LANG_NAMES, useI18n, type Lang, type MessageKey, type TFunc } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
+import { useReduceMotion } from "@/lib/reducedMotion";
 import { useCan } from "@/app/capabilities";
 import { useLiveSession } from "@/lib/useLiveSession";
 
@@ -57,6 +58,7 @@ const LEGAL_LINKS: { href: string; label: MessageKey }[] = [
 
 export function SidebarUser({ user }: { user: User }) {
   const { t, lang, setLang } = useI18n();
+  const { reduced, setReduced } = useReduceMotion();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   // Tenant-wide (#692): a session live in another campaign than this tab's
@@ -128,6 +130,23 @@ export function SidebarUser({ user }: { user: User }) {
             </RMenu.RadioItem>
           ))}
         </RMenu.RadioGroup>
+
+        <MenuSeparator />
+        {/* Explicit reduced-motion override (ADR-0017 / #833): persists in
+            localStorage and sets `data-reduce-motion="true"` on <html>, beside
+            the automatic OS `prefers-reduced-motion: reduce` media query. */}
+        <RMenu.CheckboxItem
+          checked={reduced}
+          onCheckedChange={(checked) => setReduced(checked === true)}
+          className="gx-menu__item"
+        >
+          <span className="gx-menu__icon" aria-hidden="true">
+            <RMenu.ItemIndicator>
+              <Check />
+            </RMenu.ItemIndicator>
+          </span>
+          <span className="gx-menu__text">{t("common.reduceMotion")}</span>
+        </RMenu.CheckboxItem>
 
         <MenuSeparator />
         <MenuLabel>{t("components.legalNavLabel")}</MenuLabel>

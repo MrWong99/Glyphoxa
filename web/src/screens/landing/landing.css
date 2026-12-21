@@ -563,36 +563,36 @@
 /* ── Hover and depth — only where there is a pointer, and only for visitors
       who have not asked for less motion ──────────────────────────────────── */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .gx-landing__shot-button,
-  .gx-landing__step,
-  .gx-landing__plan {
+  :root:not([data-reduce-motion="true"]) .gx-landing__shot-button,
+  :root:not([data-reduce-motion="true"]) .gx-landing__step,
+  :root:not([data-reduce-motion="true"]) .gx-landing__plan {
     transition:
       transform var(--duration-slow) var(--ease-out),
       box-shadow var(--duration-slow) var(--ease-out),
       border-color var(--duration-slow) var(--ease-out);
   }
-  .gx-landing__shot-button:hover {
+  :root:not([data-reduce-motion="true"]) .gx-landing__shot-button:hover {
     transform: translateY(-3px);
     border-color: var(--border-strong);
     box-shadow: var(--shadow-lg), var(--glow-arcane-soft);
   }
-  .gx-landing__step:hover,
-  .gx-landing__plan:hover {
+  :root:not([data-reduce-motion="true"]) .gx-landing__step:hover,
+  :root:not([data-reduce-motion="true"]) .gx-landing__plan:hover {
     transform: translateY(-2px);
     border-color: var(--border-strong);
     box-shadow: var(--shadow-md);
   }
-  .gx-landing__cta-how svg {
+  :root:not([data-reduce-motion="true"]) .gx-landing__cta-how svg {
     transition: transform var(--duration-base) var(--ease-out);
   }
-  .gx-landing__cta-how:hover svg {
+  :root:not([data-reduce-motion="true"]) .gx-landing__cta-how:hover svg {
     transform: translateX(3px);
   }
 }
 
 /* In-page links glide, unless the visitor asked for less motion. */
 @media (prefers-reduced-motion: no-preference) {
-  :root:has(.gx-landing) {
+  :root:not([data-reduce-motion="true"]):has(.gx-landing) {
     scroll-behavior: smooth;
   }
 }

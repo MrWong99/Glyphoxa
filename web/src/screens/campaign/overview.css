@@ -473,3 +473,8 @@
     transition: none;
   }
 }
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__tile,
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__step,
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__session {
+  transition: none;
+}

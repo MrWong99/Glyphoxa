@@ -512,6 +512,14 @@
     transition: none;
   }
 }
+:root[data-reduce-motion="true"] .gx-shell .gx-live-dot::after {
+  animation: none;
+}
+:root[data-reduce-motion="true"] .gx-shell .gx-nav__subitem,
+:root[data-reduce-motion="true"] .gx-shell .gx-live-pill,
+:root[data-reduce-motion="true"] .gx-shell .gx-topbar__search {
+  transition: none;
+}
 
 /* Whose guest the user is, under the campaign's name in the sidebar (ADR-0065). */
 .gx-shell .gx-nav__section-guest {

@@ -341,6 +341,11 @@
     animation: none;
   }
 }
+:root[data-reduce-motion="true"] .gx-roll__die,
+:root[data-reduce-motion="true"] .gx-roll__sum,
+:root[data-reduce-motion="true"] .gx-roll__visual > .gx-badge {
+  animation: none;
+}
 
 @keyframes gx-action-status-in {
   from {

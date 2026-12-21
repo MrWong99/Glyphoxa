@@ -103,7 +103,6 @@ export const en = {
   "players.createCharacter": "Create character",
   "players.createCharacterFor": "Create character for {name}",
   "players.newPlayerFor": "A character for {name}",
-  "players.badgeLinkedTip": "This player has signed in to Glyphoxa with their Discord account.",
   "players.badgeDiscordIdTip":
     "Known only by their Discord user ID. Their Discord name shows here while they are in the voice channel.",
   "players.memberTaken": "plays {name}",
@@ -277,7 +276,6 @@ export const de: Record<keyof typeof en, string> = {
   "players.createCharacter": "Charakter erstellen",
   "players.createCharacterFor": "Charakter erstellen für {name}",
   "players.newPlayerFor": "Ein Charakter für {name}",
-  "players.badgeLinkedTip": "Dieser Spieler hat sich mit seinem Discord-Konto bei Glyphoxa angemeldet.",
   "players.badgeDiscordIdTip":
     "Nur über die Discord-Nutzer-ID bekannt. Der Discord-Name erscheint hier, solange der Spieler im Sprachkanal ist.",
   "players.memberTaken": "spielt {name}",

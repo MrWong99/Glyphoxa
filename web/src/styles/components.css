@@ -1323,7 +1323,8 @@ button.gx-select__item:focus-visible {
     grid-template-columns: 1fr;
   }
 }
-/* The drawer and its scrim appear and go without the slide and the fade. */
+/* The drawer and its scrim appear and go without the slide and the fade, and
+ * decorative infinite pulses/shimmers stop under reduced motion (ADR-0017). */
 @media (prefers-reduced-motion: reduce) {
   .gx-shell > .gx-sidebar,
   .gx-shell[data-collapsed="true"] > .gx-sidebar,
@@ -1332,6 +1333,23 @@ button.gx-select__item:focus-visible {
   .gx-sidebar__account {
     transition: none;
   }
+  .gx-badge__dot--pulse::after,
+  .gx-avatar__status--live::after,
+  .gx-skeleton {
+    animation: none;
+  }
+}
+:root[data-reduce-motion="true"] .gx-shell > .gx-sidebar,
+:root[data-reduce-motion="true"] .gx-shell[data-collapsed="true"] > .gx-sidebar,
+:root[data-reduce-motion="true"] .gx-shell > .gx-shell__scrim,
+:root[data-reduce-motion="true"] .gx-shell[data-collapsed="true"] > .gx-shell__scrim,
+:root[data-reduce-motion="true"] .gx-sidebar__account {
+  transition: none;
+}
+:root[data-reduce-motion="true"] .gx-badge__dot--pulse::after,
+:root[data-reduce-motion="true"] .gx-avatar__status--live::after,
+:root[data-reduce-motion="true"] .gx-skeleton {
+  animation: none;
 }
 
 /* ===================== Confirm dialog (#209) ===========================
@@ -2524,6 +2542,9 @@ button.gx-select__item:focus-visible {
   .gx-static {
     animation-timing-function: step-end;
   }
+}
+:root[data-reduce-motion="true"] .gx-static {
+  animation-timing-function: step-end;
 }
 .gx-static h1 {
   margin: 0 0 var(--spacing-md);

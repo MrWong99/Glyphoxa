@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { useI18n, type MessageKey } from "@/i18n";
 import { isReady, SETUP_ANCHORS, type SetupOptionalKey, type SetupStep } from "@/lib/readiness";
+import { scrollBehavior } from "@/lib/reducedMotion";
 
 // SetupChecklist opens Setup (#695): the four things a first Voice Session
 // needs, in order, each ticked from the reads the page already makes
@@ -30,7 +31,7 @@ export function jumpTo(anchor: string, e?: MouseEvent) {
   // after it failed: land on its stand-in (the skeleton, or the error with Retry).
   const target = document.getElementById(anchor) ?? document.getElementById(SETUP_ANCHORS.configStatus);
   if (!target) return;
-  target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  target.scrollIntoView?.({ behavior: scrollBehavior(), block: "start" });
   target.focus({ preventScroll: true });
 }
 

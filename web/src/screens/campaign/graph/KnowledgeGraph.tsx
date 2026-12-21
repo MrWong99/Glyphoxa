@@ -7,6 +7,7 @@ import { CampaignService, EdgeType, NodeType } from "@gen/glyphoxa/management/v1
 import type { GraphEdge, GraphNode } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 import { useI18n, type TFunc } from "@/i18n";
+import { scrollBehavior } from "@/lib/reducedMotion";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
 import {
@@ -734,7 +735,7 @@ function ProposalReview({
   // reads as "clicking did nothing". Found by using it, not by a test.
   const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    card.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    card.current?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
   }, [resolved.id]);
 
   // An endpoint the client could not resolve will be REFUSED at approval. Saying
