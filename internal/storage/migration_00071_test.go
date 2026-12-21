@@ -288,14 +288,21 @@ func TestMigration00071_PlanningCallIntents(t *testing.T) {
 // Down takes the table, and is deleted by it, or runs after and fails on the
 // missing column.
 func TestMigration00071_DownLeavesNoPlanningRow(t *testing.T) {
-	dsn := startPostgres(t)
-	pool, _, _ := seedCampaign(t, dsn)
+	// Pin schema version 00071 before launching concurrent writers so DownTo(70)
+	// rolls back ONLY migration 00071 instead of also rolling back later
+	// migrations (e.g. 00075 dropping FK tables referencing tenant/campaign,
+	// which deadlocks against concurrent voice_session_intents INSERTs).
+	dsn := startEmptyPostgres(t)
+	pool := openPool(t, dsn)
 	ctx := context.Background()
-	tenantID, campaignID, threadID := planningSeed(t, pool)
 	provider, err := storage.NewMigrationProvider(openSQL(t, dsn))
 	if err != nil {
 		t.Fatalf("NewMigrationProvider: %v", err)
 	}
+	if _, err := provider.UpTo(ctx, 71); err != nil {
+		t.Fatalf("migrate up to 00071: %v", err)
+	}
+	tenantID, campaignID, threadID := planningSeed(t, pool)
 
 	// Writers of settled planning rows: no unique index limits them, so they
 	// can write without pause on both sides of the Down.
