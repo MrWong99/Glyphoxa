@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,18 +15,26 @@ import (
 // fakeVoiceGateway is the minimal disgo voice.Gateway the speaking-event tests
 // need: a stable identity for the speakingEvents map plus our own SSRC.
 type fakeVoiceGateway struct {
-	ssrc uint32
+	ssrc         uint32
+	status       atomic.Int32
+	daveProtoVer atomic.Int32
 }
 
 func (g *fakeVoiceGateway) SSRC() uint32                            { return g.ssrc }
 func (g *fakeVoiceGateway) Open(context.Context, voice.State) error { return nil }
 func (g *fakeVoiceGateway) Close()                                  {}
 func (g *fakeVoiceGateway) CloseWithCode(int, string)               {}
-func (g *fakeVoiceGateway) Status() voice.Status                    { return voice.StatusReady }
+func (g *fakeVoiceGateway) Status() voice.Status {
+	if s := g.status.Load(); s != 0 {
+		return voice.Status(s)
+	}
+	return voice.StatusReady
+}
 func (g *fakeVoiceGateway) Send(context.Context, voice.Opcode, voice.GatewayMessageData) error {
 	return nil
 }
-func (g *fakeVoiceGateway) Latency() time.Duration { return 0 }
+func (g *fakeVoiceGateway) Latency() time.Duration   { return 0 }
+func (g *fakeVoiceGateway) DaveProtocolVersion() int { return int(g.daveProtoVer.Load()) }
 
 var _ voice.Gateway = (*fakeVoiceGateway)(nil)
 

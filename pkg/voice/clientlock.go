@@ -15,8 +15,8 @@ import (
 // voice-manager connection map mutations (CreateConn, RemoveConn, conn.Close)
 // against [CloseClient] (#799).
 //
-// disgo v0.20.0's voice.Manager.Close snapshots m.conns under connsMu, drops
-// the lock, iterates that same map while each conn.Close calls RemoveConn
+// disgo v0.21.0's voice.Manager.Close still snapshots m.conns under connsMu,
+// drops the lock, iterates that same map while each conn.Close calls RemoveConn
 // (deleting from m.conns), and finally reassigns m.conns without holding
 // connsMu. That races both our own CreateConn/RemoveConn calls and disgo's
 // internal handleGatewayClose / HandleVoiceStateUpdate / HandleVoiceServerUpdate
@@ -49,7 +49,7 @@ func deleteClientLock(wp weak.Pointer[bot.Client]) {
 }
 
 // closeVoiceManager tears down every live voice connection on vm while holding
-// client's per-client mutex, bypassing disgo v0.20.0's buggy VoiceManager.Close
+// client's per-client mutex, bypassing disgo v0.21.0's buggy VoiceManager.Close
 // (#799). Snapshotting via vm.Conns() holds disgo's connsMu, and closing each
 // conn removes it via removeConnFunc -> RemoveConn under connsMu — so every
 // access to m.conns (including disgo-internal handleGatewayClose and gateway
@@ -68,11 +68,11 @@ func closeVoiceManager(ctx context.Context, client *bot.Client, vm voice.Manager
 	}
 }
 
-// CloseClient closes client safely without invoking disgo v0.20.0's racy
+// CloseClient closes client safely without invoking disgo v0.21.0's racy
 // VoiceManager.Close (#799). Voice connections are snapshotted and closed under
 // client's per-client mutex (serializing against [Manager] and [Session] voice
 // operations), then the mutex is released BEFORE closing Gateway, Rest,
-// ShardManager, and HTTPServer (mirroring disgo@v0.20.0/bot/client.go Close)
+// ShardManager, and HTTPServer (mirroring disgo@v0.21.0/bot/client.go Close)
 // so a Gateway.Close stalled on the IDENTIFY pacer (S9) cannot wedge borrowed
 // voice sessions' teardown.
 //

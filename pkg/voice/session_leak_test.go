@@ -82,6 +82,7 @@ func (u *reapUDPConn) Write(p []byte) (int, error) {
 // Ready() guard does not park it before the poke frame reaches the transport.
 type reapDisgoConn struct {
 	tr   *reapTransport
+	gw   *fakeVoiceGateway
 	udp  *reapUDPConn
 	dave godave.Session
 }
@@ -92,12 +93,13 @@ func newReapDisgoConn() *reapDisgoConn {
 	tr := &reapTransport{quiet: make(chan struct{})}
 	return &reapDisgoConn{
 		tr:   tr,
+		gw:   &fakeVoiceGateway{ssrc: 42},
 		udp:  &reapUDPConn{tr: tr},
 		dave: godave.NewNoopSession(discardLogger(), "", nil),
 	}
 }
 
-func (c *reapDisgoConn) Gateway() voice.Gateway           { return nil }
+func (c *reapDisgoConn) Gateway() voice.Gateway           { return c.gw }
 func (c *reapDisgoConn) UDP() voice.UDPConn               { return c.udp }
 func (c *reapDisgoConn) DAVE() godave.Session             { return c.dave }
 func (c *reapDisgoConn) ChannelID() *snowflake.ID         { return nil }
@@ -144,7 +146,14 @@ func (c *reapConn) SetOpusFrameProvider(provider voice.OpusFrameProvider) {
 }
 
 func (c *reapConn) SetOpusFrameReceiver(voice.OpusFrameReceiver) {}
-func (c *reapConn) Close(context.Context)                        { c.inner.tr.dead.Store(true) }
+func (c *reapConn) Close(context.Context) {
+	// Mirror disgo v0.21.0's connImpl.Close, which stops the audio sender via
+	// closeAudioLocked before closing the transport.
+	if c.sender != nil {
+		c.sender.Close()
+	}
+	c.inner.tr.dead.Store(true)
+}
 
 // TestSessionCloseReapsDisgoAudioSender is issue #579: Session.Close must end
 // the disgo AudioSender goroutine even though disgo's conn.Close does not. The

@@ -142,6 +142,11 @@ type keepaliveUDPConn struct {
 	// dropped rather than sealed with the previous session's key.
 	encrypter voice.Encrypter
 	ssrc      uint32
+	// canSend mirrors disgo v0.21.0's unexported udpConnConfig.canSendFunc:
+	// when non-nil and returning false, Write drops the frame instead of
+	// leaking unencrypted audio before SessionDescription or during an E2EE
+	// handshake. Guarded by connMu.
+	canSend func() bool
 
 	// sequence and timestamp are the outbound RTP counters, touched only by the
 	// single writer.
@@ -451,13 +456,25 @@ func (u *keepaliveUDPConn) keepaliveLoop(conn net.Conn, stop <-chan struct{}) {
 //     DROPPED and reported as written. The RTP counters still advance, so the
 //     receiving side sees ordinary packet loss. Returning an error here would
 //     end the sender for the rest of the connection's life.
+//
+// setCanSend installs the pre-write E2EE gate (mirroring disgo v0.21.0's
+// unexported withUDPConnCanSendFunc). Called once by [guardedConnCreate].
+func (u *keepaliveUDPConn) setCanSend(fn func() bool) {
+	u.connMu.Lock()
+	u.canSend = fn
+	u.connMu.Unlock()
+}
+
 func (u *keepaliveUDPConn) Write(p []byte) (int, error) {
 	u.connMu.Lock()
-	conn, encrypter, ssrc, terminated := u.conn, u.encrypter, u.ssrc, u.terminated
+	conn, encrypter, ssrc, terminated, canSend := u.conn, u.encrypter, u.ssrc, u.terminated, u.canSend
 	u.connMu.Unlock()
 
 	if terminated {
 		return 0, fmt.Errorf("failed to write packet: %w", net.ErrClosed)
+	}
+	if canSend != nil && !canSend() {
+		return len(p), nil
 	}
 
 	var header [voice.RTPHeaderSize]byte
@@ -473,10 +490,8 @@ func (u *keepaliveUDPConn) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 
-	// Sized by LENGTH, not capacity — a deliberate divergence from the pinned
-	// disgo udp_conn.go, which only grows cap: every godave.Session bounds its
-	// output by len(out), so a len-512 buffer silently truncated any frame over
-	// 512 bytes. Keep this on the next upstream re-diff.
+	// Sized by LENGTH, not capacity: every godave.Session bounds its output by
+	// len(out) (disgo v0.21.0 also slices to [:bufferCap]).
 	u.encryptBuffer = sizedBuffer(u.encryptBuffer, u.daveSession.MaxEncryptedFrameSize(len(p)))
 
 	n, err := u.daveSession.Encrypt(ssrc, p, u.encryptBuffer)

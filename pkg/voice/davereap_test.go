@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	botgateway "github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/godave"
 	"github.com/disgoorg/snowflake/v2"
@@ -108,42 +107,6 @@ func TestReapableDaveSessionReadyWithoutFrameHolder(t *testing.T) {
 	}
 }
 
-// fakeDisgoConn implements disgo's voice.Conn for the quiescence regression:
-// it hands disgo's real audio goroutines the wrapped DAVE session and a UDP
-// conn that behaves closed after teardown. daveCalls counts every DAVE()
-// accessor hit — one per audio-goroutine loop iteration — which is the test's
-// tick-activity signal.
-type fakeDisgoConn struct {
-	dave      godave.Session
-	udp       *fakeUDPConn
-	torndown  atomic.Bool
-	daveCalls atomic.Int64
-}
-
-func (c *fakeDisgoConn) Gateway() voice.Gateway { return nil }
-func (c *fakeDisgoConn) UDP() voice.UDPConn     { return c.udp }
-func (c *fakeDisgoConn) DAVE() godave.Session {
-	c.daveCalls.Add(1)
-	return c.dave
-}
-func (c *fakeDisgoConn) ChannelID() *snowflake.ID                     { return nil }
-func (c *fakeDisgoConn) GuildID() snowflake.ID                        { return 0 }
-func (c *fakeDisgoConn) UserIDBySSRC(uint32) snowflake.ID             { return 0 }
-func (c *fakeDisgoConn) SetOpusFrameProvider(voice.OpusFrameProvider) {}
-func (c *fakeDisgoConn) SetOpusFrameReceiver(voice.OpusFrameReceiver) {}
-func (c *fakeDisgoConn) Open(context.Context, snowflake.ID, bool, bool) error {
-	return nil
-}
-func (c *fakeDisgoConn) Close(context.Context)                                     {}
-func (c *fakeDisgoConn) HandleVoiceStateUpdate(botgateway.EventVoiceStateUpdate)   {}
-func (c *fakeDisgoConn) HandleVoiceServerUpdate(botgateway.EventVoiceServerUpdate) {}
-func (c *fakeDisgoConn) SetSpeaking(context.Context, voice.SpeakingFlags) error {
-	if c.torndown.Load() {
-		return voice.ErrGatewayNotConnected
-	}
-	return nil
-}
-
 // fakeUDPConn implements disgo's voice.UDPConn: reads block until Close, then
 // every read/write reports net.ErrClosed — the shape of a torn-down transport.
 type fakeUDPConn struct {
@@ -202,64 +165,80 @@ func (r *closeSignal) Close() {
 }
 
 // The #586 regression: a Voice Session that ends while its DAVE session never
-// became ready must not leave disgo's audio goroutines behind. The receiver's
-// loop is a non-blocking for/select that polls conn.DAVE().Ready() and returns
-// — a full-core busy-wait — and its ONLY exit (ReadPacket → net.ErrClosed) sits
-// behind that gate, as does the sender's (the #581 silence poke via
-// ProvideOpusFrame). This drives disgo's REAL audio receiver + sender against
-// the wrapped DAVE session through the exact teardown order Session.Close uses,
-// then asserts the tick activity (DAVE() polls) returns to zero — i.e. the
-// goroutines exited — not merely that the session state looks closed.
+// became ready must not leave disgo's audio goroutines behind. This drives
+// disgo's REAL connImpl (with its real audio receiver + sender) against the
+// wrapped DAVE session and an E2EE voice gateway (DaveProtocolVersion == 1),
+// verifies the goroutines hold while DAVE is unready, and then asserts that
+// conn.Close cleanly closes the sink, stops both goroutines, and returns DAVE
+// poll activity to zero.
 func TestAudioGoroutinesQuiesceAfterUnreadyTeardown(t *testing.T) {
 	t.Parallel()
 
 	inner := &holdingDaveSession{}
 	inner.hold.Store(true) // mid-handshake for the whole (short) session: never ready
-	dave := wrap(t, inner)
-
-	udp := newFakeUDPConn()
-	conn := &fakeDisgoConn{dave: dave, udp: udp}
-	logger := slog.New(slog.DiscardHandler)
-
-	sink := &closeSignal{closed: make(chan struct{})}
-	receiver := voice.NewAudioReceiver(logger, sink, conn)
-	receiver.Open()
-
-	provider := &switchingProvider{}
-	sender := voice.NewAudioSender(logger, provider, conn)
-	sender.Open()
-
-	// Both goroutines are live and polling the DAVE gate (the receiver at spin
-	// speed). Without this pre-check a broken Open would make the quiescence
-	// assertion below pass vacuously.
-	waitFor(t, "audio goroutines to start polling DAVE()", func() bool {
-		return conn.daveCalls.Load() > 10
+	var daveCalls atomic.Int64
+	wrappedCreate := WrapDaveSessionCreate(func(*slog.Logger, godave.UserID, godave.Callbacks) godave.Session {
+		return &countingDaveSession{Session: inner, calls: &daveCalls}
 	})
 
-	// Session end, in Session.Close's order: transport down first, then the
-	// DAVE session (disgo's conn.Close does gateway → udp → dave), then the
-	// provider flips into its #581 sender-poke state.
-	conn.torndown.Store(true)
-	_ = udp.Close()
-	_ = dave.Close()
+	gw := &fakeVoiceGateway{ssrc: 42}
+	gw.daveProtoVer.Store(1) // E2EE channel: gates audio on DAVE().Ready()
+	udp := newFakeUDPConn()
+
+	conn := voice.NewConn(1, 2,
+		func(context.Context, snowflake.ID, *snowflake.ID, bool, bool) error { return nil },
+		func() {},
+		voice.WithConnLogger(slog.New(slog.DiscardHandler)),
+		voice.WithConnGatewayCreateFunc(func(godave.Session, voice.EventHandlerFunc, voice.CloseHandlerFunc, ...voice.GatewayConfigOpt) voice.Gateway {
+			return gw
+		}),
+		voice.WithUDPConnCreateFunc(func(godave.Session, voice.SsrcLookupFunc, ...voice.UDPConnConfigOpt) voice.UDPConn {
+			return udp
+		}),
+		voice.WithConnDaveSessionCreateFunc(wrappedCreate),
+	)
+
+	sink := &closeSignal{closed: make(chan struct{})}
+	conn.SetOpusFrameReceiver(sink)
+
+	provider := &switchingProvider{}
+	conn.SetOpusFrameProvider(provider)
+
+	// Both goroutines are live and polling the DAVE gate. Without this
+	// pre-check a broken Open would make the quiescence assertion pass vacuously.
+	waitFor(t, "audio goroutines to start polling DAVE.Ready()", func() bool {
+		return daveCalls.Load() > 5
+	})
+
+	// Session end, in Session.Close's order: conn.Close (which closes audio
+	// sender/receiver, gateway, udp, dave, and removeConnFunc) then provider.Close.
+	conn.Close(context.Background())
 	provider.Close()
 
-	// The receiver must reap itself: next poll sees Ready()=true → ReadPacket
-	// → net.ErrClosed → Close, which closes our sink.
+	// The receiver must exit and close our sink.
 	select {
 	case <-sink.closed:
 	case <-time.After(5 * time.Second):
-		t.Fatal("audio receiver goroutine did not exit after teardown; it is busy-spinning behind the DAVE gate")
+		t.Fatal("audio receiver goroutine did not exit after teardown; it is stuck behind the DAVE gate")
 	}
 
 	// And the whole loop activity must return to baseline: once both goroutines
-	// are gone, DAVE() is never polled again. A surviving receiver polls it
-	// thousands of times per second; a surviving sender ~50/s.
+	// are gone, DAVE.Ready() is never polled again.
 	waitFor(t, "audio goroutine tick activity to stop", func() bool {
-		before := conn.daveCalls.Load()
+		before := daveCalls.Load()
 		time.Sleep(150 * time.Millisecond)
-		return conn.daveCalls.Load() == before
+		return daveCalls.Load() == before
 	})
+}
+
+type countingDaveSession struct {
+	godave.Session
+	calls *atomic.Int64
+}
+
+func (c *countingDaveSession) Ready() bool {
+	c.calls.Add(1)
+	return c.Session.Ready()
 }
 
 // waitFor polls cond until true or a 5s deadline, failing the test with what it

@@ -6,25 +6,25 @@ require (
 	connectrpc.com/connect v1.21.1
 	filippo.io/age v1.4.0
 	github.com/antzucaro/matchr v0.0.0-20221106193745-7bed6ef61ef9
-	github.com/disgoorg/disgo v0.20.0 // pinned: pkg/voice depends on the voice.Conn/OpusFrame* API and on the exact lifecycle of disgo's voice conn. pkg/voice/udpconn.go REIMPLEMENTS voice/udp_conn.go (keepalive transport, ADR-0064/#633), pkg/voice/connguard.go hooks the conn's state-update and remove funcs (in-place recovery, ADR-0064 amendment/#659), and pkg/voice/clientlock.go mirrors bot/client.go Close to bypass voice/manager.go Close's unlocked m.conns iteration/reassignment (#799): on every bump re-diff voice/udp_conn.go, bot/client.go Close, and voice/manager.go Close, AND re-read voice/conn.go handleGatewayClose/Close and voice/audio_sender.go Close — the guard assumes removeConnFunc is called only from conn.Close. Bump deliberately, soak live.
+	github.com/disgoorg/disgo v0.21.0 // voice contracts pinned in pkg/voice/disgo_contract_test.go; voice/manager.go Close race (#799) still bypassed in pkg/voice/clientlock.go
 	github.com/disgoorg/godave v0.3.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
-	github.com/golang/snappy v0.0.4 // Foundry import (ADR-0067): internal/foundry/fvtt decodes LevelDB table blocks itself to bound them before goleveldb opens the database
+	github.com/golang/snappy v1.0.0 // Foundry import (ADR-0067): internal/foundry/fvtt decodes LevelDB table blocks itself to bound them before goleveldb opens the database
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/hraban/opus v0.0.0-20260708213942-bde8e4304501 // libopus outbound encoder (CGO, -tags opus); pair with -tags nolibopusfile
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/openai/openai-go/v3 v3.105.0
-	github.com/pion/opus v0.1.1-0.20260714154015-8399d676d1e2 // pinned past v0.1.0: the public Encoder only exists on main; bump deliberately
-	github.com/pressly/goose/v3 v3.30.1
+	github.com/openai/openai-go/v3 v3.111.0
+	github.com/pion/opus v0.2.0
+	github.com/pressly/goose/v3 v3.30.2
 	github.com/prometheus/client_golang v1.25.0
 	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d // Foundry import (ADR-0067): Foundry v11+ worlds are LevelDB; pure Go, read-only over an in-memory store
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
-	github.com/thomas-vilte/dave-go v0.5.1 // DAVE/MLS pure Go, used only under -tags dave
+	github.com/thomas-vilte/dave-go v0.6.0 // DAVE/MLS pure Go, used only under -tags dave
 	go.uber.org/goleak v1.3.0
-	golang.org/x/net v0.62.0 // Foundry import (ADR-0067): html tokenizer and tree builder for internal/foundry/htmlmd, the secrecy boundary
-	golang.org/x/time v0.14.0
+	golang.org/x/net v0.65.0 // Foundry import (ADR-0067): html tokenizer and tree builder for internal/foundry/htmlmd, the secrecy boundary
+	golang.org/x/time v0.16.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/Regis24GmbH/go-phonetics.v3 v3.0.2
 	gopkg.in/yaml.v3 v3.0.1
@@ -80,12 +80,11 @@ require (
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/sasha-s/go-csync v0.0.0-20240107134140-fcbab37b09ad // indirect
-	github.com/sethvargo/go-retry v0.5.0 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.10 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
-	github.com/thomas-vilte/mls-go v1.6.0 // indirect
-	github.com/tidwall/gjson v1.20.5 // indirect
+	github.com/thomas-vilte/mls-go v1.8.0 // indirect
+	github.com/tidwall/gjson v1.20.6 // indirect
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.0 // indirect
 	github.com/tidwall/sjson v1.2.11 // indirect
@@ -100,9 +99,9 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	gopkg.in/Regis24GmbH/go-diacritics.v2 v2.0.3 // indirect
 )
