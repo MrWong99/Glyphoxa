@@ -257,16 +257,14 @@ func (s *SessionServer) GetSession(
 		return connect.NewResponse(idle), nil
 	}
 	if err != nil {
-		s.log.Error("GetSession: get active campaign failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "GetSession: get active campaign failed", err)
 	}
 	latest, err := s.store.GetLatestVoiceSession(ctx, campaign.ID)
 	if errors.Is(err, storage.ErrNotFound) {
 		return connect.NewResponse(idle), nil
 	}
 	if err != nil {
-		s.log.Error("GetSession: get latest voice session failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "GetSession: get latest voice session failed", err)
 	}
 	idle.Session = toProtoVoiceSession(latest)
 	return connect.NewResponse(idle), nil
@@ -310,8 +308,7 @@ func (s *SessionServer) StartSession(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no active campaign to start a session for"))
 	}
 	if err != nil {
-		s.log.Error("StartSession: resolve active campaign failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "StartSession: resolve active campaign failed", err)
 	}
 
 	vs, err := s.mgr.Start(ctx, tenantID, campaign.ID, voiceChannelID)
@@ -414,8 +411,7 @@ func voiceStartError(log *slog.Logger, op string, err error) error {
 		// it — a distinct cancelled outcome, not a fault and not still-pending.
 		return reasonErr(connect.CodeAborted, reasonStartCancelled, "the voice session start was cancelled before it began")
 	default:
-		log.Error(op+": manager start failed", "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return internalErr(log, op+": manager start failed", err)
 	}
 }
 
@@ -436,8 +432,7 @@ func (s *SessionServer) requireSessionInScope(ctx context.Context, tenantID uuid
 	}
 	bound, has, err := s.mgr.BoundCampaign(ctx, tenantID)
 	if err != nil {
-		s.log.Error("session control: read bound campaign failed", "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return internalErr(s.log, "session control: read bound campaign failed", err)
 	}
 	if !has {
 		return nil
@@ -472,8 +467,7 @@ func (s *SessionServer) StopSession(
 		return nil, reasonErr(connect.CodeUnavailable, reasonStopPending, "the voice worker has not confirmed the stop yet; try again shortly")
 	}
 	if err != nil {
-		s.log.Error("StopSession: manager stop failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "StopSession: manager stop failed", err)
 	}
 	return connect.NewResponse(&managementv1.StopSessionResponse{
 		Session: toProtoVoiceSession(vs),
@@ -516,8 +510,7 @@ func (s *SessionServer) SetAgentMute(
 	case errors.Is(err, session.ErrAgentNotInCampaign):
 		return nil, notFound
 	case err != nil:
-		s.log.Error("SetAgentMute: manager mute failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SetAgentMute: manager mute failed", err)
 	}
 	return connect.NewResponse(&managementv1.SetAgentMuteResponse{MutedAgentIds: ids}), nil
 }
@@ -588,8 +581,7 @@ func (s *SessionServer) SetStandIn(
 		return nil, reasonErr(connect.CodeFailedPrecondition, reasonStandInNoticeFailed,
 			"the stand-in notice could not be posted to the voice channel, so the stand-in was not started")
 	default:
-		s.log.Error("SetStandIn: manager stand-in failed", "character_id", characterID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SetStandIn: manager stand-in failed", err, "character_id", characterID)
 	}
 	return connect.NewResponse(&managementv1.SetStandInResponse{StandinCharacterIds: ids}), nil
 }
@@ -621,8 +613,7 @@ func (s *SessionServer) SetAllMute(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no active voice session"))
 	}
 	if err != nil {
-		s.log.Error("SetAllMute: manager mute failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SetAllMute: manager mute failed", err)
 	}
 	return connect.NewResponse(&managementv1.SetAllMuteResponse{MutedAgentIds: ids}), nil
 }
@@ -650,8 +641,7 @@ func (s *SessionServer) SearchTranscriptLines(
 
 	campaignID, ok, err := s.searchCampaign(ctx)
 	if err != nil {
-		s.log.Error("SearchTranscriptLines: resolve active campaign failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SearchTranscriptLines: resolve active campaign failed", err)
 	}
 	if !ok || auth.GuestLacks(ctx, auth.RightTranscriptsRead) {
 		// No Active Campaign: nothing to search yet (never-run state), not an
@@ -663,8 +653,7 @@ func (s *SessionServer) SearchTranscriptLines(
 
 	lines, err := s.store.SearchTranscriptLines(ctx, campaignID, req.Msg.GetQuery(), searchTranscriptLimit)
 	if err != nil {
-		s.log.Error("SearchTranscriptLines: store search failed", "campaign_id", campaignID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SearchTranscriptLines: store search failed", err, "campaign_id", campaignID)
 	}
 
 	out := mapSlice(lines, toProtoTranscriptLineMatch)
@@ -686,8 +675,7 @@ func (s *SessionServer) ListSessions(
 ) (*connect.Response[managementv1.ListSessionsResponse], error) {
 	campaignID, ok, err := s.searchCampaign(ctx)
 	if err != nil {
-		s.log.Error("ListSessions: resolve active campaign failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ListSessions: resolve active campaign failed", err)
 	}
 	if !ok {
 		// No Active Campaign: nothing to list yet (never-run state), not an error.
@@ -696,8 +684,7 @@ func (s *SessionServer) ListSessions(
 
 	sessions, err := s.store.ListVoiceSessions(ctx, campaignID, listSessionsLimit)
 	if err != nil {
-		s.log.Error("ListSessions: store list failed", "campaign_id", campaignID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ListSessions: store list failed", err, "campaign_id", campaignID)
 	}
 
 	out := mapSlice(sessions, toProtoVoiceSession)
@@ -751,8 +738,7 @@ func (s *SessionServer) GenerateRecap(
 
 	campaignID, ok, err := s.searchCampaign(ctx)
 	if err != nil {
-		s.log.Error("GenerateRecap: resolve active campaign failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "GenerateRecap: resolve active campaign failed", err)
 	}
 	if !ok {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no active campaign"))
@@ -769,8 +755,7 @@ func (s *SessionServer) GenerateRecap(
 			return nil, notFound
 		}
 		if gerr != nil {
-			s.log.Error("GenerateRecap: load voice session failed", "err", gerr)
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.log, "GenerateRecap: load voice session failed", gerr)
 		}
 		if vs.CampaignID != campaignID {
 			return nil, notFound // cross-campaign id: never leak that it exists
@@ -792,8 +777,7 @@ func (s *SessionServer) GenerateRecap(
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("transcript too long to recap"))
 	}
 	if err != nil {
-		s.log.Error("GenerateRecap: recap engine failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "GenerateRecap: recap engine failed", err)
 	}
 
 	outIDs := make([]string, len(res.SessionIDs))

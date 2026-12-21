@@ -139,8 +139,7 @@ func (s *ChatServer) chatCampaign(ctx context.Context, rawCampaignID string) (st
 		return storage.Campaign{}, connect.NewError(connect.CodeNotFound, errors.New("campaign not found"))
 	}
 	if err != nil {
-		s.log.Error("chat: load campaign failed", "campaign_id", id, "err", err)
-		return storage.Campaign{}, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return storage.Campaign{}, internalErr(s.log, "chat: load campaign failed", err, "campaign_id", id)
 	}
 	return c, nil
 }
@@ -172,8 +171,7 @@ func (s *ChatServer) ListPlanningThreads(
 		threads, err = s.store.ListPlanningThreads(ctx, c.ID)
 	}
 	if err != nil {
-		s.log.Error("ListPlanningThreads: store list failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ListPlanningThreads: store list failed", err, "campaign_id", c.ID)
 	}
 	out := mapSlice(threads, toProtoPlanningThread)
 	return connect.NewResponse(&managementv1.ListPlanningThreadsResponse{Threads: out}), nil
@@ -197,13 +195,11 @@ func (s *ChatServer) GetPlanningThread(
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("thread not found"))
 	}
 	if err != nil {
-		s.log.Error("GetPlanningThread: store get failed", "thread_id", threadID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "GetPlanningThread: store get failed", err, "thread_id", threadID)
 	}
 	messages, err := s.store.ListPlanningMessages(ctx, c.ID, threadID)
 	if err != nil {
-		s.log.Error("GetPlanningThread: list messages failed", "thread_id", threadID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "GetPlanningThread: list messages failed", err, "thread_id", threadID)
 	}
 	out := mapSlice(messages, toProtoPlanningMessage)
 	return connect.NewResponse(&managementv1.GetPlanningThreadResponse{
@@ -246,8 +242,7 @@ func (s *ChatServer) CreatePlanningThread(
 		thread, err = s.store.CreatePlanningThread(ctx, c.ID, title)
 	}
 	if err != nil {
-		s.log.Error("CreatePlanningThread: store create failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "CreatePlanningThread: store create failed", err, "campaign_id", c.ID)
 	}
 	return connect.NewResponse(&managementv1.CreatePlanningThreadResponse{Thread: toProtoPlanningThread(thread)}), nil
 }
@@ -283,8 +278,7 @@ func (s *ChatServer) RenamePlanningThread(
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("thread not found"))
 	}
 	if err != nil {
-		s.log.Error("RenamePlanningThread: store rename failed", "thread_id", threadID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "RenamePlanningThread: store rename failed", err, "thread_id", threadID)
 	}
 	return connect.NewResponse(&managementv1.RenamePlanningThreadResponse{Thread: toProtoPlanningThread(thread)}), nil
 }
@@ -317,8 +311,7 @@ func (s *ChatServer) DeletePlanningThread(
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("thread not found"))
 	}
 	if err != nil {
-		s.log.Error("DeletePlanningThread: store delete failed", "thread_id", threadID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "DeletePlanningThread: store delete failed", err, "thread_id", threadID)
 	}
 	return connect.NewResponse(&managementv1.DeletePlanningThreadResponse{}), nil
 }
@@ -393,8 +386,7 @@ func (s *ChatServer) PlanningExchange(
 			if errors.Is(err, storage.ErrNotFound) {
 				return connect.NewError(connect.CodeNotFound, errors.New("thread not found"))
 			}
-			s.log.Error("PlanningExchange: load thread failed", "thread_id", threadID, "err", err)
-			return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return internalErr(s.log, "PlanningExchange: load thread failed", err, "thread_id", threadID)
 		}
 	}
 	// A typed exchange and a Planning Call's spoken ones would interleave their

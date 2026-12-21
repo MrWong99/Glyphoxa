@@ -1043,8 +1043,7 @@ func (s *ProviderServer) ResolveGuildInvite(
 			// A transport failure wraps *url.Error, whose text embeds the request
 			// URL — and thus the invite code, a join capability (ADR-0047). Scrub
 			// the code before logging; the op + status text still diagnose.
-			s.log.Error("ResolveGuildInvite: resolve failed", "err", redactInviteCode(err, code))
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.log, "ResolveGuildInvite: resolve failed", errors.New(redactInviteCode(err, code)))
 		}
 	}
 

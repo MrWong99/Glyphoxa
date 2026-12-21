@@ -46,8 +46,7 @@ func errNoSuchHighlight() *connect.Error {
 func (s *SessionServer) activeCampaignForHighlight(ctx context.Context) (uuid.UUID, error) {
 	campaignID, ok, err := s.searchCampaign(ctx)
 	if err != nil {
-		s.log.Error("Highlights: resolve active campaign failed", "err", err)
-		return uuid.Nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return uuid.Nil, internalErr(s.log, "Highlights: resolve active campaign failed", err)
 	}
 	if !ok {
 		return uuid.Nil, errNoSuchHighlight()
@@ -157,8 +156,7 @@ func (s *SessionServer) ListHighlights(
 		return nil, errNoSuchHighlight()
 	}
 	if gerr != nil {
-		s.log.Error("ListHighlights: load voice session failed", "err", gerr)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ListHighlights: load voice session failed", gerr)
 	}
 	if vs.CampaignID != campaignID {
 		return nil, errNoSuchHighlight()
@@ -166,8 +164,7 @@ func (s *SessionServer) ListHighlights(
 
 	rows, err := s.highlights.ListHighlights(ctx, tenantID, sessionID)
 	if err != nil {
-		s.log.Error("ListHighlights: store list failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ListHighlights: store list failed", err)
 	}
 	out := make([]*managementv1.Highlight, 0, len(rows))
 	for _, h := range rows {
@@ -206,8 +203,7 @@ func (s *SessionServer) GetHighlight(
 		return nil, errNoSuchHighlight()
 	}
 	if err != nil {
-		s.log.Error("GetHighlight: store get failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "GetHighlight: store get failed", err)
 	}
 	if h.CampaignID != campaignID {
 		return nil, errNoSuchHighlight() // cross-campaign: never leak that it exists
@@ -251,8 +247,7 @@ func (s *SessionServer) PromoteHighlight(
 		return nil, errNoSuchHighlight()
 	}
 	if gerr != nil {
-		s.log.Error("PromoteHighlight: load row failed", "err", gerr)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "PromoteHighlight: load row failed", gerr)
 	}
 	if existing.CampaignID != campaignID {
 		return nil, errNoSuchHighlight()
@@ -263,8 +258,7 @@ func (s *SessionServer) PromoteHighlight(
 		return nil, errNoSuchHighlight()
 	}
 	if err != nil {
-		s.log.Error("PromoteHighlight: store promote failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "PromoteHighlight: store promote failed", err)
 	}
 
 	// Enqueue AI image enrichment (#311, ADR-0049): a promoted Highlight with no
@@ -319,8 +313,7 @@ func (s *SessionServer) DeleteHighlight(
 		return nil, errNoSuchHighlight()
 	}
 	if err != nil {
-		s.log.Error("DeleteHighlight: load row failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "DeleteHighlight: load row failed", err)
 	}
 	if h.CampaignID != campaignID {
 		return nil, errNoSuchHighlight() // cross-campaign: never delete, never leak existence
@@ -347,19 +340,16 @@ func (s *SessionServer) DeleteHighlight(
 	// empty ones are skipped.
 	if s.blobs != nil {
 		if err := s.blobs.Delete(ctx, h.ClipKey); err != nil {
-			s.log.Error("DeleteHighlight: delete clip failed", "err", err, "highlight", id)
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.log, "DeleteHighlight: delete clip failed", err, "highlight", id)
 		}
 		if h.ImageKey != "" {
 			if err := s.blobs.Delete(ctx, h.ImageKey); err != nil {
-				s.log.Error("DeleteHighlight: delete image failed", "err", err, "highlight", id)
-				return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+				return nil, internalErr(s.log, "DeleteHighlight: delete image failed", err, "highlight", id)
 			}
 		}
 		if h.SoundKey != "" {
 			if err := s.blobs.Delete(ctx, h.SoundKey); err != nil {
-				s.log.Error("DeleteHighlight: delete sound failed", "err", err, "highlight", id)
-				return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+				return nil, internalErr(s.log, "DeleteHighlight: delete sound failed", err, "highlight", id)
 			}
 		}
 	}
@@ -367,8 +357,7 @@ func (s *SessionServer) DeleteHighlight(
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, errNoSuchHighlight()
 		}
-		s.log.Error("DeleteHighlight: delete row failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "DeleteHighlight: delete row failed", err)
 	}
 	return connect.NewResponse(&managementv1.DeleteHighlightResponse{}), nil
 }
@@ -420,8 +409,7 @@ func (s *SessionServer) SetHighlightSound(
 		return nil, errNoSuchHighlight()
 	}
 	if gerr != nil {
-		s.log.Error("SetHighlightSound: load row failed", "err", gerr)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SetHighlightSound: load row failed", gerr)
 	}
 	if existing.CampaignID != campaignID {
 		return nil, errNoSuchHighlight()
@@ -441,8 +429,7 @@ func (s *SessionServer) SetHighlightSound(
 				return nil, connect.NewError(connect.CodeFailedPrecondition,
 					errors.New("sound generation requires an ElevenLabs tts provider configuration"))
 			}
-			s.log.Error("SetHighlightSound: probe sound factory failed", "err", ferr)
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.log, "SetHighlightSound: probe sound factory failed", ferr)
 		}
 		// Allowance precheck (#658): this request schedules a paid generation it
 		// does not run. Skipped for "" — removing a sound spends nothing.
@@ -451,8 +438,7 @@ func (s *SessionServer) SetHighlightSound(
 				if ce, ok := paidRefusal(aerr); ok {
 					return nil, ce
 				}
-				s.log.Error("SetHighlightSound: allowance check failed", "err", aerr)
-				return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+				return nil, internalErr(s.log, "SetHighlightSound: allowance check failed", aerr)
 			}
 		}
 	}
@@ -463,8 +449,7 @@ func (s *SessionServer) SetHighlightSound(
 	// absent blob must not block the update.
 	if s.blobs != nil && existing.SoundKey != "" {
 		if derr := s.blobs.Delete(ctx, existing.SoundKey); derr != nil {
-			s.log.Error("SetHighlightSound: delete previous sound failed", "err", derr, "highlight", id)
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.log, "SetHighlightSound: delete previous sound failed", derr, "highlight", id)
 		}
 	}
 
@@ -473,8 +458,7 @@ func (s *SessionServer) SetHighlightSound(
 		return nil, errNoSuchHighlight() // deleted (or demoted) between the read and the write
 	}
 	if err != nil {
-		s.log.Error("SetHighlightSound: store update failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SetHighlightSound: store update failed", err)
 	}
 
 	// Enqueue the generation (ADR-0049). An enqueue failure is logged only — the

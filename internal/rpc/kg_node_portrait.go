@@ -135,8 +135,7 @@ func (s *nodePortraits) SetNodePortrait(
 
 	key, err := blob.Key(tenantID, "node", uuid.New(), "portrait")
 	if err != nil {
-		s.active.logger().Error("SetNodePortrait: blob key", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "SetNodePortrait: blob key", err)
 	}
 	if err := s.putPortrait(ctx, key, m.GetContentType(), m.GetImageBytes()); err != nil {
 		return nil, err
@@ -154,8 +153,7 @@ func (s *nodePortraits) SetNodePortrait(
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("node not found"))
 		}
-		s.active.logger().Error("SetNodePortrait: store update failed", "node_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "SetNodePortrait: store update failed", err, "node_id", id)
 	}
 	// The row now points at the new bytes, so the old ones are unreachable. An
 	// entry that had NO portrait supersedes nothing, and deleting "" is
@@ -187,8 +185,7 @@ func (s *nodePortraits) ClearNodePortrait(
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("node not found"))
 		}
-		s.active.logger().Error("ClearNodePortrait: store update failed", "node_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ClearNodePortrait: store update failed", err, "node_id", id)
 	}
 	// A failed blob delete leaves reclaimable bytes, not a broken entry — a
 	// warning, not a failed request the GM would retry against an already-clear
@@ -219,8 +216,7 @@ func (s *nodePortraits) putPortrait(ctx context.Context, key, contentType string
 	case errors.Is(err, limits.ErrLimitReached):
 		return limitReachedErr(err)
 	case err != nil:
-		s.active.logger().Error("node portrait: blob put failed", "key", key, "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return internalErr(s.active.logger(), "node portrait: blob put failed", err, "key", key)
 	}
 	return nil
 }

@@ -189,8 +189,7 @@ func (s *SessionServer) ShareHighlight(
 		return nil, errNoSuchHighlight()
 	}
 	if gerr != nil {
-		s.log.Error("ShareHighlight: load row failed", "err", gerr)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ShareHighlight: load row failed", gerr)
 	}
 	if h.CampaignID != campaignID {
 		return nil, errNoSuchHighlight() // cross-campaign: never leak that it exists
@@ -231,8 +230,7 @@ func (s *SessionServer) shareToChannel(
 
 	rc, _, berr := s.blobs.Get(ctx, h.ClipKey)
 	if berr != nil {
-		s.log.Error("ShareHighlight: fetch clip failed", "err", berr, "highlight", h.ID)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ShareHighlight: fetch clip failed", berr, "highlight", h.ID)
 	}
 	// The size pre-check trusted the row's clip_size_bytes; the blob is authoritative,
 	// so cap the read too — a STALE small row must not stream a huge blob into memory
@@ -241,8 +239,7 @@ func (s *SessionServer) shareToChannel(
 	data, rerr := io.ReadAll(io.LimitReader(rc, discordshare.MaxUploadBytes+1))
 	_ = rc.Close()
 	if rerr != nil {
-		s.log.Error("ShareHighlight: read clip failed", "err", rerr, "highlight", h.ID)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ShareHighlight: read clip failed", rerr, "highlight", h.ID)
 	}
 	if int64(len(data)) > discordshare.MaxUploadBytes {
 		s.log.Warn("ShareHighlight: clip blob exceeds upload limit (stale row size)", "highlight", h.ID, "rowBytes", h.ClipSizeBytes)
@@ -296,8 +293,7 @@ func (s *SessionServer) replayToVoice(
 		if errors.Is(err, session.ErrNoActiveSession) {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("no live Voice Session to replay into"))
 		}
-		s.log.Error("ShareHighlight: replay failed", "err", err, "highlight", h.ID)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "ShareHighlight: replay failed", err, "highlight", h.ID)
 	}
 	return connect.NewResponse(&managementv1.ShareHighlightResponse{}), nil
 }

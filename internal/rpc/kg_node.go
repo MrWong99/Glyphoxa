@@ -148,8 +148,7 @@ func (s *kgNodes) CreateNode(
 		GMPrivate:  m.GetGmPrivate(),
 	}, aspects)
 	if err != nil {
-		s.active.logger().Error("CreateNode: store create failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "CreateNode: store create failed", err)
 	}
 	return connect.NewResponse(&managementv1.CreateNodeResponse{Node: toProtoNode(created)}), nil
 }
@@ -169,8 +168,7 @@ func (s *kgNodes) ListNodes(
 
 	nodes, err := s.store.ListNodes(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("ListNodes: store list failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListNodes: store list failed", err, "campaign_id", c.ID)
 	}
 
 	out := mapSlice(redactNodes(ctx, nodes), toProtoNode)
@@ -240,8 +238,7 @@ func (s *kgNodes) UpdateNode(
 				"this entry now has more than %d facts — a suggestion was approved while you were editing; remove one and save again",
 				kgvocab.MaxAspectsPerNode))
 		}
-		s.active.logger().Error("UpdateNode: store update failed", "node_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "UpdateNode: store update failed", err, "node_id", id)
 	}
 	return connect.NewResponse(&managementv1.UpdateNodeResponse{Node: toProtoNode(updated)}), nil
 }
@@ -285,8 +282,7 @@ func (s *kgNodes) DeleteNode(
 	case errors.Is(err, storage.ErrNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("node not found"))
 	case err != nil:
-		s.active.logger().Error("DeleteNode: store delete failed", "node_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "DeleteNode: store delete failed", err, "node_id", id)
 	}
 	// A failed blob delete leaves reclaimable bytes, not a broken entry — a
 	// warning, not a failed request the GM would retry against an already-gone
@@ -329,8 +325,7 @@ func (s *kgNodes) SearchNodes(
 	}
 	nodes, err := search(ctx, c.ID, req.Msg.GetQuery(), searchNodesLimit)
 	if err != nil {
-		s.active.logger().Error("SearchNodes: store search failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "SearchNodes: store search failed", err, "campaign_id", c.ID)
 	}
 
 	// redactNodes is belt and braces over SearchPublicNodes: whatever the store

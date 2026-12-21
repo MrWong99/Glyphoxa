@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"errors"
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
@@ -59,13 +58,11 @@ func (s *kgGraph) GetKnowledgeGraph(
 
 	nodes, err := s.store.ListGraphNodes(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("GetKnowledgeGraph: list nodes failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetKnowledgeGraph: list nodes failed", err, "campaign_id", c.ID)
 	}
 	edges, err := s.store.ListEdges(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("GetKnowledgeGraph: list edges failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetKnowledgeGraph: list edges failed", err, "campaign_id", c.ID)
 	}
 
 	out := &managementv1.GetKnowledgeGraphResponse{
@@ -145,8 +142,7 @@ func (s *kgGraph) FindDuplicateEntries(
 
 	pairs, err := s.store.SimilarNodePairs(ctx, c.ID, duplicateSimilarityFloor, duplicatePairLimit)
 	if err != nil {
-		s.active.logger().Error("FindDuplicateEntries: pair scan failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "FindDuplicateEntries: pair scan failed", err, "campaign_id", c.ID)
 	}
 
 	// Nodes still awaiting an embedding are invisible to the scan. Reporting the
@@ -154,8 +150,7 @@ func (s *kgGraph) FindDuplicateEntries(
 	// check could not actually give.
 	unembedded, err := s.store.CountUnembeddedNodesInCampaign(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("FindDuplicateEntries: unembedded count failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "FindDuplicateEntries: unembedded count failed", err, "campaign_id", c.ID)
 	}
 
 	out := &managementv1.FindDuplicateEntriesResponse{

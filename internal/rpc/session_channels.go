@@ -93,8 +93,7 @@ func discordCallError(log *slog.Logger, op string, err error) *connect.Error {
 	if errors.Is(err, discordshare.ErrNoAccess) {
 		return connect.NewError(connect.CodeUnavailable, errors.New("the Bot cannot access that Discord guild"))
 	}
-	log.Error(op+": Discord call failed", "err", err)
-	return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+	return internalErr(log, op+": Discord call failed", err)
 }
 
 // ListSessionVoiceChannels lists the linked guild's voice channels for the
