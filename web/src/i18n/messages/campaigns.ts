@@ -68,7 +68,7 @@ export const en = {
   "campaigns.sectionData": "Data",
   "campaigns.dataExportTitle": "Campaign Bundle",
   "campaigns.dataExportDesc":
-    "One file with this campaign's NPCs, world wiki, maps, players and planning chats — and, if you want, its session history and map images. Keep it as a copy, or import it at another table.",
+    "One file with this campaign's NPCs, world wiki, maps, players, theme and planning chats — and, if you want, its session history, map images and theme wallpapers. Keep it as a copy, or import it at another table.",
   "campaigns.sectionBridge": "VTT & API access",
   "campaigns.bridgeLede":
     "Connect Foundry VTT or external tools to this campaign with scoped machine tokens. Tokens never use your browser session and can be revoked at any time.",
@@ -139,16 +139,16 @@ export const en = {
   // ── Export ───────────────────────────────────────────────────────────────
   "campaigns.exportTitle": "Export “{name}”",
   "campaigns.exportDesc":
-    "Downloads a Campaign Bundle: one file with the campaign's NPCs, world wiki, maps, players and planning chats. API keys are never part of it.",
+    "Downloads a Campaign Bundle: one file with the campaign's NPCs, world wiki, maps, players, theme and planning chats. API keys are never part of it.",
   "campaigns.exportHistory": "Session history",
   "campaigns.exportHistoryHint": "Every voice session with its transcript, and where each NPC appeared.",
   "campaigns.exportHistoryOpenCallHint":
     "Planning chats that hold speech from a voice call open to everyone are exported only together with the session history.",
-  "campaigns.exportImages": "Map images",
+  "campaigns.exportImages": "Map images & theme wallpapers",
   "campaigns.exportImagesHint":
-    "The picture behind every map. Without them the maps keep their pins but arrive without an image.",
+    "The picture behind every map and any wallpapers on the campaign's theme. Without them, maps keep their pins and the theme keeps its color palette, but both arrive without images.",
   "campaigns.exportSizeNote":
-    "With map images and a long history a bundle can reach many megabytes, and packing it takes a moment.",
+    "With map images, theme wallpapers and a long history a bundle can reach many megabytes, and packing it takes a moment.",
   "campaigns.exportDownload": "Download bundle",
   "campaigns.exportPacking": "Packing…",
   "campaigns.exported": "Bundle of {name} downloaded",
@@ -253,7 +253,7 @@ export const de: Record<keyof typeof en, string> = {
   "campaigns.sectionData": "Daten",
   "campaigns.dataExportTitle": "Kampagnen-Bundle",
   "campaigns.dataExportDesc":
-    "Eine Datei mit den NPCs, dem Welt-Wiki, den Karten, Spielern und Planungs-Chats dieser Kampagne — und, wenn du willst, mit dem Session-Verlauf und den Kartenbildern. Behalte sie als Kopie oder importiere sie an einem anderen Tisch.",
+    "Eine Datei mit den NPCs, dem Welt-Wiki, den Karten, Spielern, dem Theme und den Planungs-Chats dieser Kampagne — und, wenn du willst, mit dem Session-Verlauf, den Kartenbildern und den Theme-Hintergründen. Behalte sie als Kopie oder importiere sie an einem anderen Tisch.",
   "campaigns.sectionBridge": "VTT- & API-Zugriff",
   "campaigns.bridgeLede":
     "Verbinde Foundry VTT oder externe Werkzeuge mit dieser Kampagne über eingeschränkte Maschinen-Tokens. Tokens nutzen nie deine Browser-Sitzung und lassen sich jederzeit widerrufen.",
@@ -324,17 +324,17 @@ export const de: Record<keyof typeof en, string> = {
 
   "campaigns.exportTitle": "„{name}“ exportieren",
   "campaigns.exportDesc":
-    "Lädt ein Kampagnen-Bundle herunter: eine Datei mit den NPCs, dem Welt-Wiki, den Karten, Spielern und Planungs-Chats der Kampagne. API-Schlüssel sind nie enthalten.",
+    "Lädt ein Kampagnen-Bundle herunter: eine Datei mit den NPCs, dem Welt-Wiki, den Karten, Spielern, dem Theme und den Planungs-Chats der Kampagne. API-Schlüssel sind nie enthalten.",
   "campaigns.exportHistory": "Session-Verlauf",
   "campaigns.exportHistoryHint":
     "Jede Session mit ihrer Mitschrift und den Auftritten der einzelnen NPCs.",
   "campaigns.exportHistoryOpenCallHint":
     "Planungs-Chats mit Gesprochenem aus einem für alle offenen Sprachanruf werden nur zusammen mit dem Session-Verlauf exportiert.",
-  "campaigns.exportImages": "Kartenbilder",
+  "campaigns.exportImages": "Kartenbilder & Theme-Hintergründe",
   "campaigns.exportImagesHint":
-    "Das Bild hinter jeder Karte. Ohne sie behalten die Karten ihre Pins, kommen aber ohne Bild an.",
+    "Das Bild hinter jeder Karte sowie eventuelle Hintergründe des Kampagnen-Themes. Ohne sie behalten Karten ihre Pins und das Theme seine Farbpalette, kommen aber ohne Bilder an.",
   "campaigns.exportSizeNote":
-    "Mit Kartenbildern und langem Verlauf kann ein Bundle viele Megabyte groß werden, und das Packen dauert einen Moment.",
+    "Mit Kartenbildern, Theme-Hintergründen und langem Verlauf kann ein Bundle viele Megabyte groß werden, und das Packen dauert einen Moment.",
   "campaigns.exportDownload": "Bundle herunterladen",
   "campaigns.exportPacking": "Wird gepackt…",
   "campaigns.exported": "Bundle von {name} heruntergeladen",

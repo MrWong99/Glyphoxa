@@ -72,9 +72,14 @@ type fakeStore struct {
 	journal []storage.CharacterJournalEntry
 	// The Scenes ADR-0072 added.
 	scenes []storage.Scene
+	// The Themes ADR-0076 added.
+	themes []storage.Theme
 	// deletedImages records the rollback path's cleanup so a test can prove a
 	// failed import does not strand bytes.
 	deletedImages []string
+	// deleteImageFn, when set, runs inside DeleteMapImage so a test can observe
+	// the sweep context (e.g. asserting it is detached from a canceled caller).
+	deleteImageFn func(ctx context.Context, key string) error
 }
 
 // Compile-time proofs the fake satisfies the whole seam — the second adapter
@@ -419,11 +424,108 @@ func (f *fakeStore) WriteMapImage(_ context.Context, key, contentType string, da
 	return nil
 }
 
-func (f *fakeStore) DeleteMapImage(_ context.Context, key string) error {
+func (f *fakeStore) DeleteMapImage(ctx context.Context, key string) error {
+	if f.deleteImageFn != nil {
+		if err := f.deleteImageFn(ctx, key); err != nil {
+			return err
+		}
+	}
 	delete(f.images, key)
 	delete(f.imageTypes, key)
 	f.deletedImages = append(f.deletedImages, key)
 	return nil
+}
+
+// ── #875: Themes (ADR-0076 §7) ──────────────────────────────────────────────
+
+func (f *fakeStore) ListThemes(_ context.Context, tenantID uuid.UUID) ([]storage.Theme, error) {
+	var out []storage.Theme
+	for _, th := range f.themes {
+		if th.TenantID == tenantID {
+			out = append(out, th)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if li, lj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name); li != lj {
+			return li < lj
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	return out, nil
+}
+
+func (f *fakeStore) GetTheme(_ context.Context, tenantID, themeID uuid.UUID) (storage.Theme, error) {
+	for _, th := range f.themes {
+		if th.ID == themeID && th.TenantID == tenantID {
+			return th, nil
+		}
+	}
+	return storage.Theme{}, storage.ErrNotFound
+}
+
+func (f *fakeStore) CreateTheme(_ context.Context, in storage.NewTheme) (storage.Theme, error) {
+	for _, existing := range f.themes {
+		if existing.TenantID == in.TenantID && strings.EqualFold(existing.Name, in.Name) {
+			return storage.Theme{}, storage.ErrConflict
+		}
+	}
+	id := in.ID
+	if id == uuid.Nil {
+		id = uuid.New()
+	}
+	now := time.Now().UTC()
+	assets := make([]storage.ThemeAsset, 0, len(in.Assets))
+	for _, a := range in.Assets {
+		assets = append(assets, storage.ThemeAsset{
+			ThemeID:     id,
+			Surface:     a.Surface,
+			BlobKey:     a.BlobKey,
+			ContentType: a.ContentType,
+			ByteSize:    a.ByteSize,
+			SHA256:      a.SHA256,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+	}
+	created := storage.Theme{
+		ID:           id,
+		TenantID:     in.TenantID,
+		Name:         in.Name,
+		Description:  in.Description,
+		Mode:         in.Mode,
+		ManifestJSON: append(json.RawMessage(nil), in.ManifestJSON...),
+		CreatedAt:    now,
+		UpdatedAt:    now,
+		Assets:       assets,
+	}
+	f.themes = append(f.themes, created)
+	return created, nil
+}
+
+func (f *fakeStore) SetCampaignTheme(_ context.Context, tenantID, campaignID uuid.UUID, themeID *uuid.UUID) (storage.Campaign, error) {
+	if themeID != nil {
+		found := false
+		for _, th := range f.themes {
+			if th.ID == *themeID && th.TenantID == tenantID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return storage.Campaign{}, storage.ErrNotFound
+		}
+	}
+	for i := range f.campaigns {
+		if f.campaigns[i].ID == campaignID && f.campaigns[i].TenantID == tenantID {
+			if themeID != nil {
+				f.campaigns[i].ThemeID = uuid.NullUUID{UUID: *themeID, Valid: true}
+			} else {
+				f.campaigns[i].ThemeID = uuid.NullUUID{}
+			}
+			return f.campaigns[i], nil
+		}
+	}
+	return storage.Campaign{}, storage.ErrNotFound
 }
 
 func (f *fakeStore) nodeInCampaign(id, campaignID uuid.UUID) bool {

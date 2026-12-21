@@ -42,7 +42,13 @@ import (
 // v7 added a campaign's optional free-text recap_style guidance. Omitempty
 // again, so a v1 to v6 bundle is a valid v7 bundle with the default Butler
 // recap style.
-const FormatVersion = 7
+//
+// v8 (#875, ADR-0076 §7) added the optional campaign theme section (theme):
+// built-in Theme IDs serialize by reference, and custom Tenant Themes carry
+// their validated declarative manifest with wallpaper asset bytes gated behind
+// include_images (matching Maps so default setup exports stay kilobytes).
+// Omitempty again, so a v1 to v7 bundle is a valid v8 bundle with no Theme.
+const FormatVersion = 8
 
 // MinSupportedVersion is the oldest format this build can import.
 const MinSupportedVersion = 1

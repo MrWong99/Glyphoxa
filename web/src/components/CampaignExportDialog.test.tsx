@@ -50,12 +50,13 @@ function renderDialog(onClose = vi.fn()) {
 const requestedUrl = () => String(fetchMock.mock.calls[0][0]);
 
 describe("CampaignExportDialog", () => {
-  it("asks for the complete bundle by default: history and map images", async () => {
+  it("asks for the complete bundle by default: history and map/theme images", async () => {
     fetchMock.mockResolvedValue(ok());
     const { dialog, onClose } = renderDialog();
 
     expect(within(dialog).getByRole("switch", { name: "Session history" })).toBeChecked();
-    expect(within(dialog).getByRole("switch", { name: "Map images" })).toBeChecked();
+    expect(within(dialog).getByRole("switch", { name: "Map images & theme wallpapers" })).toBeChecked();
+    expect(dialog).toHaveTextContent(/theme/i);
     fireEvent.click(within(dialog).getByRole("button", { name: "Download bundle" }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
@@ -80,16 +81,18 @@ describe("CampaignExportDialog", () => {
     expect(history).toHaveTextContent(
       "Every voice session with its transcript, and where each NPC appeared. Planning chats that hold speech from a voice call open to everyone are exported only together with the session history.",
     );
-    const images = within(dialog).getByRole("switch", { name: "Map images" }).closest(".gx-field");
+    const images = within(dialog).getByRole("switch", { name: "Map images & theme wallpapers" }).closest(".gx-field");
     expect(images).not.toHaveTextContent("Planning chats");
+    expect(images).toHaveTextContent(/wallpapers/i);
+    expect(images).toHaveTextContent(/color palette/i);
   });
 
   it("drops the parameter of a switch that is turned off", async () => {
     fetchMock.mockResolvedValue(ok());
     const { dialog } = renderDialog();
 
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Map images" }));
-    expect(within(dialog).getByRole("switch", { name: "Map images" })).not.toBeChecked();
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Map images & theme wallpapers" }));
+    expect(within(dialog).getByRole("switch", { name: "Map images & theme wallpapers" })).not.toBeChecked();
     fireEvent.click(within(dialog).getByRole("button", { name: "Download bundle" }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
@@ -101,7 +104,7 @@ describe("CampaignExportDialog", () => {
     const { dialog } = renderDialog();
 
     fireEvent.click(within(dialog).getByRole("switch", { name: "Session history" }));
-    fireEvent.click(within(dialog).getByRole("switch", { name: "Map images" }));
+    fireEvent.click(within(dialog).getByRole("switch", { name: "Map images & theme wallpapers" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Download bundle" }));
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());

@@ -100,6 +100,18 @@ export const en = {
     "1 participant reference could not be mapped and was dropped.",
   "components.importDroppedRefMany":
     "{n} participant references could not be mapped and were dropped.",
+  "components.importThemeCustom":
+    "Imported custom theme “{name}” into your theme library.",
+  "components.importThemeCustomWithAssetsOne":
+    "Imported custom theme “{name}” with 1 wallpaper into your theme library.",
+  "components.importThemeCustomWithAssetsMany":
+    "Imported custom theme “{name}” with {n} wallpapers into your theme library.",
+  "components.importThemeBuiltin":
+    "Bundle referenced built-in theme “{name}”.",
+  "components.importThemeWallpapersOmittedOne":
+    "1 theme wallpaper was not included in this bundle; the theme's color palette was imported without it.",
+  "components.importThemeWallpapersOmittedMany":
+    "{n} theme wallpapers were not included in this bundle; the theme's color palette was imported without them.",
 
   // — Import menu + FoundryImportDialog (Foundry VTT import, #289) —
   // The header action is a menu: a Campaign Bundle, or a Foundry VTT export.
@@ -363,6 +375,18 @@ export const de: Record<keyof typeof en, string> = {
     "1 Teilnehmer-Verknüpfung konnte nicht zugeordnet werden und wurde entfernt.",
   "components.importDroppedRefMany":
     "{n} Teilnehmer-Verknüpfungen konnten nicht zugeordnet werden und wurden entfernt.",
+  "components.importThemeCustom":
+    "Eigenes Theme „{name}“ wurde in deine Theme-Bibliothek importiert.",
+  "components.importThemeCustomWithAssetsOne":
+    "Eigenes Theme „{name}“ mit 1 Hintergrundbild wurde in deine Theme-Bibliothek importiert.",
+  "components.importThemeCustomWithAssetsMany":
+    "Eigenes Theme „{name}“ mit {n} Hintergrundbildern wurde in deine Theme-Bibliothek importiert.",
+  "components.importThemeBuiltin":
+    "Das Bundle verwies auf das eingebaute Theme „{name}“.",
+  "components.importThemeWallpapersOmittedOne":
+    "1 Theme-Hintergrundbild war in diesem Bundle nicht enthalten; die Farbpalette des Themes wurde ohne Bild importiert.",
+  "components.importThemeWallpapersOmittedMany":
+    "{n} Theme-Hintergrundbilder waren in diesem Bundle nicht enthalten; die Farbpalette des Themes wurde ohne Bilder importiert.",
 
   // — Import-Menü + FoundryImportDialog (#289) —
   // gm_private heißt wie überall „nur für GM“ (knowledge.gmOnlyBadge), ohne Artikel.

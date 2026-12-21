@@ -72,10 +72,13 @@ type ExportStore interface {
 	ListCampaignJournal(ctx context.Context, campaignID uuid.UUID) ([]storage.CharacterJournalEntry, error)
 	// The Scenes (ADR-0072), in name order.
 	ListScenes(ctx context.Context, campaignID uuid.UUID) ([]storage.Scene, error)
-	// ReadMapImage fetches a Map's bytes THROUGH THE BLOB SEAM (ADR-0048) — the
-	// one read on this interface that is not SQL. It is here rather than on a
-	// separate seam so the secrets-exclusion property stays visible in one place:
-	// this interface is still the complete list of what an export can reach.
+	// The Campaign's bound Theme (ADR-0076 §7, v8), scoped to the Campaign's Tenant.
+	GetTheme(ctx context.Context, tenantID, themeID uuid.UUID) (storage.Theme, error)
+	// ReadMapImage fetches a Map's image or Theme wallpaper asset bytes THROUGH
+	// THE BLOB SEAM (ADR-0048) — the one read on this interface that is not SQL.
+	// It is here rather than on a separate seam so the secrets-exclusion property
+	// stays visible in one place: this interface is still the complete list of
+	// what an export can reach.
 	ReadMapImage(ctx context.Context, blobKey string) (data []byte, contentType string, err error)
 }
 
@@ -159,11 +162,18 @@ type ImportStore interface {
 	// Character NPC of the Campaign (storage.ErrSceneAgentInvalid) and flattens
 	// into the ambient import transaction.
 	CreateScene(ctx context.Context, campaignID uuid.UUID, in storage.SceneInput) (storage.Scene, error)
+	// The Campaign Theme (ADR-0076 §7, v8). ListThemes reads the destination
+	// Tenant's existing Theme names for collision disambiguation; CreateTheme and
+	// SetCampaignTheme flatten into the ambient import transaction.
+	ListThemes(ctx context.Context, tenantID uuid.UUID) ([]storage.Theme, error)
+	CreateTheme(ctx context.Context, in storage.NewTheme) (storage.Theme, error)
+	SetCampaignTheme(ctx context.Context, tenantID, campaignID uuid.UUID, themeID *uuid.UUID) (storage.Campaign, error)
 }
 
-// MapImageWriter is the OPTIONAL blob half of an import (#547, ADR-0048): a
-// [TxRunner] that also implements it can restore map images, one that does not
-// imports every map's metadata and pins without its picture.
+// MapImageWriter is the OPTIONAL blob half of an import (#547, #875, ADR-0048):
+// a [TxRunner] that also implements it can restore Map images and Theme
+// wallpaper assets, while one that does not imports Campaigns without binary
+// media.
 //
 // It is deliberately not folded into [ImportStore]. ImportStore is the tx-bound
 // SQL seam and every method on it rolls back together; these two do NOT — the

@@ -181,6 +181,12 @@ type importResponse struct {
 	StandInConsentsReset  int `json:"standin_consents_reset"`
 	JournalEntries        int `json:"journal_entries"`
 	DroppedJournalEntries int `json:"dropped_journal_entries"`
+	// The v8 Theme summary (ADR-0076 §7, #875).
+	ThemeID                string `json:"theme_id,omitempty"`
+	ThemeBuiltinID         string `json:"theme_builtin_id,omitempty"`
+	ThemeName              string `json:"theme_name,omitempty"`
+	ThemeAssets            int    `json:"theme_assets"`
+	ThemeWallpapersOmitted int    `json:"theme_wallpapers_omitted"`
 }
 
 // ServeImport ingests an uploaded campaign bundle: POST /api/v1/campaigns/import,
@@ -329,6 +335,10 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 		return importResponse{}, false
 	}
 
+	var themeIDStr string
+	if res.ThemeID != uuid.Nil {
+		themeIDStr = res.ThemeID.String()
+	}
 	return importResponse{
 		CampaignID:             res.CampaignID.String(),
 		Name:                   res.Name,
@@ -353,6 +363,11 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request, b *Bundle
 		StandInConsentsReset:   res.StandInConsentsReset,
 		JournalEntries:         res.JournalEntries,
 		DroppedJournalEntries:  res.DroppedJournalEntries,
+		ThemeID:                themeIDStr,
+		ThemeBuiltinID:         res.ThemeBuiltinID,
+		ThemeName:              res.ThemeName,
+		ThemeAssets:            res.ThemeAssets,
+		ThemeWallpapersOmitted: res.ThemeWallpapersOmitted,
 	}, true
 }
 

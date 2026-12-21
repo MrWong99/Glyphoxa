@@ -7,6 +7,7 @@ import { useQuery } from "@connectrpc/connect-query";
 import {
   CampaignService,
   ListCampaignsResponseSchema,
+  ListThemesResponseSchema,
   SetActiveCampaignResponseSchema,
   CampaignSchema,
   GetCampaignRosterResponseSchema,
@@ -45,6 +46,8 @@ const summaryFixture: ImportSummary = {
   droppedParticipantRefs: 0,
   standInConsentsReset: 0,
   droppedJournalEntries: 0,
+  themeAssets: 0,
+  themeWallpapersOmitted: 0,
 };
 
 // A stateful backend: SetActiveCampaign records the switch; ListCampaigns +
@@ -59,6 +62,10 @@ function mockBackend(calls: Record<string, number> = {}) {
       listCampaigns: () => {
         bump("listCampaigns");
         return create(ListCampaignsResponseSchema, { campaigns: [] });
+      },
+      listThemes: () => {
+        bump("listThemes");
+        return create(ListThemesResponseSchema, { themes: [] });
       },
       setActiveCampaign: (req) => {
         bump("setActiveCampaign");
@@ -84,12 +91,18 @@ function RosterProbe() {
   return <div data-testid="roster-probe">{data ? "loaded" : "…"}</div>;
 }
 
+function ThemesProbe() {
+  const { data } = useQuery(CampaignService.method.listThemes, {});
+  return <div data-testid="themes-probe">{data ? "loaded" : "…"}</div>;
+}
+
 function renderButton(calls?: Record<string, number>, onSwitched?: () => void) {
   return render(
     <Providers transport={mockBackend(calls)} queryClient={makeQueryClient()}>
       <ImportCampaignButton onSwitched={onSwitched} />
       <ListProbe />
       <RosterProbe />
+      <ThemesProbe />
     </Providers>,
   );
 }
@@ -380,5 +393,84 @@ describe("ImportCampaignButton", () => {
     await waitFor(() => expect(calls.getCampaignRoster).toBeGreaterThan(rosterBefore));
     // …and told the parent so it can close the switcher panel.
     await waitFor(() => expect(onSwitched).toHaveBeenCalled());
+  });
+
+  // ADR-0076 §7 (#875): v8 Campaign Bundles carry custom Tenant Themes and
+  // built-in Theme references; the success dialog reports what arrived and
+  // refreshes the Tenant Theme Library cache when a custom theme was created.
+  it("reports an imported custom theme with wallpapers and refreshes the theme library", async () => {
+    mockImport.mockResolvedValue({
+      ...summaryFixture,
+      themeId: "theme-42",
+      themeName: "Twilight Tavern (2)",
+      themeAssets: 2,
+      themeWallpapersOmitted: 0,
+    });
+    const calls: Record<string, number> = {};
+    renderButton(calls);
+    await waitFor(() => expect(calls.listThemes).toBeGreaterThanOrEqual(1));
+    const themesBefore = calls.listThemes;
+
+    pickFile();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Import$/ }));
+
+    const success = await screen.findByRole("alertdialog");
+    const note = within(success).getByText(
+      /Imported custom theme “Twilight Tavern \(2\)” with 2 wallpapers into your theme library\./,
+    );
+    expect(note.closest(".gx-import-campaign__note")).not.toBeNull();
+    expect(mockToast.warning).not.toHaveBeenCalled();
+    await waitFor(() => expect(calls.listThemes).toBeGreaterThan(themesBefore));
+  });
+
+  it("warns in both dialog and toast when custom theme wallpapers were omitted from the bundle", async () => {
+    mockImport.mockResolvedValue({
+      ...summaryFixture,
+      themeId: "theme-99",
+      themeName: "Saltmarsh Mist",
+      themeAssets: 0,
+      themeWallpapersOmitted: 1,
+    });
+    renderButton();
+
+    pickFile();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Import$/ }));
+
+    const success = await screen.findByRole("alertdialog");
+    expect(
+      within(success).getByText(/Imported custom theme “Saltmarsh Mist” into your theme library\./),
+    ).toBeInTheDocument();
+    const warn = within(success).getByText(
+      /1 theme wallpaper was not included in this bundle; the theme's color palette was imported without it\./,
+    );
+    expect(warn.closest(".gx-import-campaign__warning")).not.toBeNull();
+    await waitFor(() =>
+      expect(mockToast.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/1 theme wallpaper was not included in this bundle/),
+      ),
+    );
+  });
+
+  it("reports a built-in theme reference without invalidating listThemes", async () => {
+    mockImport.mockResolvedValue({
+      ...summaryFixture,
+      themeBuiltinId: "arcane-light",
+      themeName: "Arcane Light",
+      themeAssets: 0,
+      themeWallpapersOmitted: 0,
+    });
+    const calls: Record<string, number> = {};
+    renderButton(calls);
+    await waitFor(() => expect(calls.listThemes).toBeGreaterThanOrEqual(1));
+    const themesBefore = calls.listThemes;
+
+    pickFile();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /^Import$/ }));
+
+    const success = await screen.findByRole("alertdialog");
+    expect(within(success).getByText(/Bundle referenced built-in theme “Arcane Light”\./)).toBeInTheDocument();
+    expect(mockToast.warning).not.toHaveBeenCalled();
+    // Built-in references do not add a row to the Tenant theme library.
+    expect(calls.listThemes).toBe(themesBefore);
   });
 });

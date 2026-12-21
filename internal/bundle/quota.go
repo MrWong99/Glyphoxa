@@ -40,6 +40,12 @@ func usageOf(b *Bundle) limits.Usage {
 		u.Pins += int64(len(m.Pins))
 		u.BlobBytes += int64(base64.StdEncoding.DecodedLen(len(m.ImageBase64)))
 	}
+	if hasCustomManifest(c.Theme) {
+		u.Themes++
+		for _, a := range c.Theme.Assets {
+			u.BlobBytes += int64(base64.StdEncoding.DecodedLen(len(a.DataBase64)))
+		}
+	}
 	for _, th := range c.PlanningThreads {
 		for _, m := range th.Messages {
 			u.TextBytes += int64(len(m.Content)) + 256
@@ -98,6 +104,8 @@ func addFor(u limits.Usage, r limits.Resource) int64 {
 		return u.PlanningThreads
 	case limits.MaxCharacters:
 		return u.Characters
+	case limits.MaxThemes:
+		return u.Themes
 	case limits.MaxBlobBytes:
 		return u.BlobBytes
 	case limits.MaxTextBytes:

@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"unicode/utf8"
@@ -13,6 +14,7 @@ import (
 	_ "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/internal/theme"
 )
 
 // The import's text caps (ADR-0069 S3). Every field a write RPC also accepts
@@ -80,6 +82,13 @@ var (
 	// Every Discord id in a bundle names a Character's player, so each is held
 	// to the cap the Character's id is written with.
 	capDiscordID = capOf("CreateCharacterRequest.discord_user_id")
+	// Theme caps (ADR-0076 §7, v8), read from the Theme RPC request fields so
+	// bundle import and Theme RPCs share identical caps.
+	capThemeManifest      = capOf("CreateThemeRequest.manifest_json")
+	capThemeAssets        = capOf("CreateThemeRequest.assets")
+	capThemeAssetSurface  = capOf("ThemeAssetUpload.surface")
+	capThemeAssetFilename = capOf("ThemeAssetUpload.filename")
+	capThemeAssetData     = capOf("ThemeAssetUpload.data")
 )
 
 // capCheck collects the first violation.
@@ -203,6 +212,23 @@ func ValidateCaps(b *Bundle) error {
 		c.text(p+".name", sc.Name, capSceneName.runes)
 		c.text(p+".note", sc.Note, capSceneNote.runes)
 		c.list(p+".agent_ids", sc.AgentIDs, textCap{runes: maxKeyRunes, items: capSceneAgentIDs.items})
+	}
+	if cp.Theme != nil {
+		c.text("theme.builtin_id", cp.Theme.BuiltinID, maxKeyRunes)
+		if len(cp.Theme.Manifest) > 0 {
+			// Guard against multi-megabyte whitespace-padded JSON before compacting.
+			c.bytes("theme.manifest", len(cp.Theme.Manifest), 2*theme.MaxManifestBytes)
+			c.bytes("theme.manifest", len(compactJSONText(cp.Theme.Manifest)), capThemeManifest.runes)
+		}
+		c.count("theme.assets", len(cp.Theme.Assets), capThemeAssets.items)
+		maxB64 := base64.StdEncoding.EncodedLen(capThemeAssetData.runes)
+		for i, a := range cp.Theme.Assets {
+			ap := fmt.Sprintf("theme.assets[%d]", i)
+			c.text(ap+".surface", a.Surface, capThemeAssetSurface.runes)
+			c.text(ap+".filename", a.Filename, capThemeAssetFilename.runes)
+			c.text(ap+".content_type", a.ContentType, capMapContentType.runes)
+			c.bytes(ap+".data_base64", len(a.DataBase64), maxB64)
+		}
 	}
 	if cp.History != nil {
 		c.count("history.sessions", len(cp.History.Sessions), maxSessionsPerBundle)

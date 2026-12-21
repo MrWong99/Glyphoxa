@@ -168,13 +168,13 @@ func TestDecodeNewerVersionMessage(t *testing.T) {
 	assertNamesBothVersions(t, err)
 }
 
-// TestCheckVersionAcceptsEveryShippedFormat: v7 is current, and
+// TestCheckVersionAcceptsEveryShippedFormat: v8 is current, and
 // every older format still imports — each bump was omitempty additions only.
 func TestCheckVersionAcceptsEveryShippedFormat(t *testing.T) {
-	if FormatVersion != 7 {
-		t.Fatalf("FormatVersion = %d, want 7", FormatVersion)
+	if FormatVersion != 8 {
+		t.Fatalf("FormatVersion = %d, want 8", FormatVersion)
 	}
-	for v := 1; v <= 7; v++ {
+	for v := 1; v <= 8; v++ {
 		if err := CheckVersion(v); err != nil {
 			t.Errorf("CheckVersion(%d) = %v, want nil", v, err)
 		}

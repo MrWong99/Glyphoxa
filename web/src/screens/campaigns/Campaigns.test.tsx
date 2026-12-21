@@ -853,6 +853,8 @@ describe("Campaigns: the Active Campaign stays put", () => {
       droppedParticipantRefs: 0,
       standInConsentsReset: 0,
       droppedJournalEntries: 0,
+      themeAssets: 0,
+      themeWallpapersOmitted: 0,
     };
   };
 
@@ -951,6 +953,8 @@ describe("Campaigns: Duplicate", () => {
     droppedParticipantRefs: 0,
     standInConsentsReset: 0,
     droppedJournalEntries: 0,
+    themeAssets: 0,
+    themeWallpapersOmitted: 0,
   });
 
   // The importer mints a new campaign under the bundle's name; model that on
@@ -1089,6 +1093,6 @@ describe("Campaigns: Export", () => {
     choose("Export bundle…");
     const dialog = await screen.findByRole("dialog", { name: "Export “Old Campaign”" });
     expect(within(dialog).getByRole("switch", { name: "Session history" })).toBeChecked();
-    expect(within(dialog).getByRole("switch", { name: "Map images" })).toBeChecked();
+    expect(within(dialog).getByRole("switch", { name: "Map images & theme wallpapers" })).toBeChecked();
   });
 });
