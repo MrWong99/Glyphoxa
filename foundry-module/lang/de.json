@@ -1,0 +1,64 @@
+{
+  "GLYPHOXA": {
+    "ModuleTitle": "Glyphoxa Bridge",
+    "Menu": {
+      "Name": "Glyphoxa-Verbindung & Kopplung",
+      "Label": "Konfigurieren & Koppeln",
+      "Hint": "Verbinde diese Foundry-Welt über einen kurzlebigen Kopplungscode mit einer Glyphoxa-Kampagne."
+    },
+    "Settings": {
+      "BaseUrlName": "Glyphoxa-Basis-URL",
+      "BaseUrlHint": "Basis-URL deiner Glyphoxa-Instanz (z. B. https://glyphoxa.example.com). Ohne abschließenden Schrägstrich.",
+      "PartyMarkerSyncName": "Live-Synchronisation der Gruppenmarkierung aktivieren",
+      "PartyMarkerSyncHint": "Opt-in: Wenn aktiviert, aktualisiert ein Szenenwechsel oder das Bewegen des Gruppen-Tokens die Gruppenmarkierung in einer laufenden Glyphoxa-Sprach-Session.",
+      "PartyTokenName": "Name des Gruppen-Tokens",
+      "PartyTokenHint": "Name des Tokens (oder Akteurs), der die Gruppe auf der Karte darstellt (Groß-/Kleinschreibung egal). Leer lassen, um nur aktive Szenen ohne Token-Koordinaten zu synchronisieren.",
+      "PartyTokenActorIdName": "Gruppen-Akteur-ID (optional)",
+      "PartyTokenActorIdHint": "Exakte Foundry-Akteur-ID des Gruppen-Tokens. Hat Vorrang vor dem Namen des Gruppen-Tokens.",
+      "PushModeName": "Modus für „An Glyphoxa senden“",
+      "PushModeHint": "Vorschlag erstellt einen prüfbaren Wissensvorschlag des Butlers (empfohlen). Direkter Wiki-Eintrag schreibt sofort ins Kampagnenwissen (erfordert GM-Token).",
+      "PushModeProposal": "Vorschlag (in Glyphoxa prüfen)",
+      "PushModeNode": "Direkter Wiki-Eintrag (nur GM-Token)",
+      "DebounceMsName": "Verzögerung der Gruppenmarkierung (ms)",
+      "DebounceMsHint": "Verzögerung vor dem Senden von Token-Bewegungen an Glyphoxa (mindestens 250 ms)."
+    },
+    "Dialog": {
+      "Title": "Glyphoxa-Bridge-Verbindung",
+      "StatusConnected": "Verbunden mit Kampagne „{campaign}“ ({visibility}-Token, Rechte: {scopes}).",
+      "StatusDisconnected": "Noch nicht mit einer Glyphoxa-Kampagne gekoppelt.",
+      "StatusInvalid": "Gespeicherter Token konnte nicht geprüft werden: {message}",
+      "BaseUrlLabel": "Glyphoxa-Basis-URL",
+      "BaseUrlPlaceholder": "https://glyphoxa.example.com",
+      "PairingCodeLabel": "Kopplungscode",
+      "PairingCodePlaceholder": "XXXX-XXXX-XXXX",
+      "PairingCodeHint": "Erstelle einen 10 Minuten gültigen Kopplungscode in Glyphoxa unter Kampagne -> Einstellungen -> VTT & API-Zugang.",
+      "PairButton": "Mit Glyphoxa koppeln",
+      "TestButton": "Verbindung prüfen",
+      "DisconnectButton": "Trennen",
+      "CloseButton": "Schließen",
+      "PolicyNote": "Dein Bearer-Token wird privat in deinen GM-Benutzereinstellungen gespeichert und niemals an Spielende übertragen. Es werden nur Dokumente gesendet, die du ausdrücklich auswählst."
+    },
+    "Actions": {
+      "SendToGlyphoxa": "An Glyphoxa senden",
+      "SyncPartyMarkerNow": "Aktive Szene mit Glyphoxa synchronisieren"
+    },
+    "Notifications": {
+      "Paired": "Mit Glyphoxa-Kampagne gekoppelt (Token: {name}).",
+      "Disconnected": "Verbindung zu Glyphoxa getrennt und gespeicherten Token gelöscht.",
+      "ConnectionValid": "Verbunden mit Glyphoxa-Kampagne „{campaign}“.",
+      "NotConfigured": "Glyphoxa Bridge ist noch nicht gekoppelt. Öffne zuerst Modul-Einstellungen -> Glyphoxa-Verbindung & Kopplung.",
+      "GMOnly": "Nur eine Spielleitung kann Inhalte an Glyphoxa senden.",
+      "SentProposal": "„{name}“ als Wissensvorschlag zur Prüfung an Glyphoxa gesendet.",
+      "SentNodeCreated": "„{name}“ im Glyphoxa-Kampagnen-Wiki erstellt.",
+      "SentNodeUpdated": "„{name}“ im Glyphoxa-Kampagnen-Wiki aktualisiert.",
+      "SendFailed": "Senden von „{name}“ an Glyphoxa fehlgeschlagen: {message}",
+      "PairFailed": "Kopplung mit Glyphoxa fehlgeschlagen: {message}",
+      "StatusFailed": "Glyphoxa-Verbindung konnte nicht geprüft werden: {message}",
+      "PartyMarkerSynced": "Glyphoxa-Gruppenmarkierung für „{map}“ aktualisiert.",
+      "PartyMarkerNoSession": "Glyphoxa-Gruppenmarkierung übersprungen: keine laufende Sprach-Session.",
+      "PartyMarkerMapNotFound": "Glyphoxa-Gruppenmarkierung übersprungen: Szene „{scene}“ ist keiner Glyphoxa-Karte zugeordnet.",
+      "PartyMarkerFailed": "Synchronisation der Gruppenmarkierung fehlgeschlagen: {message}",
+      "EmptyDocument": "„{name}“ enthält keinen lesbaren Text zum Senden."
+    }
+  }
+}

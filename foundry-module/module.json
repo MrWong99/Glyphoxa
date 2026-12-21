@@ -1,0 +1,39 @@
+{
+  "id": "glyphoxa-bridge",
+  "title": "Glyphoxa Bridge",
+  "description": "GM-side live link to a Glyphoxa campaign: pairing-code authentication, opt-in Party Marker sync, and selective GM-triggered Journal Entry and Actor push.",
+  "version": "0.1.0",
+  "compatibility": {
+    "minimum": "13",
+    "verified": "14"
+  },
+  "authors": [
+    {
+      "name": "Glyphoxa Contributors",
+      "url": "https://github.com/MrWong99/Glyphoxa"
+    }
+  ],
+  "esmodules": [
+    "scripts/main.mjs"
+  ],
+  "styles": [
+    "styles/glyphoxa.css"
+  ],
+  "languages": [
+    {
+      "lang": "en",
+      "name": "English",
+      "path": "lang/en.json"
+    },
+    {
+      "lang": "de",
+      "name": "Deutsch",
+      "path": "lang/de.json"
+    }
+  ],
+  "url": "https://github.com/MrWong99/Glyphoxa",
+  "manifest": "https://raw.githubusercontent.com/MrWong99/Glyphoxa/main/foundry-module/module.json",
+  "download": "https://github.com/MrWong99/Glyphoxa/releases/latest/download/glyphoxa-bridge.zip",
+  "readme": "https://github.com/MrWong99/Glyphoxa/blob/main/foundry-module/README.md",
+  "bugs": "https://github.com/MrWong99/Glyphoxa/issues"
+}
