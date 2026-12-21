@@ -83,8 +83,8 @@ func TestParseLimits_EveryKeyMapsToAField(t *testing.T) {
 			t.Fatalf("%s did not land in its field: %+v", r, got)
 		}
 	}
-	if n := len(limits.Resources()); n != 13 {
-		t.Fatalf("%d known keys, want 13", n)
+	if n := len(limits.Resources()); n != 14 {
+		t.Fatalf("%d known keys, want 14", n)
 	}
 }
 

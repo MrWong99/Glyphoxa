@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -126,6 +127,55 @@ func (a *auditor) recordDenial(ctx context.Context, source, action string, v Ver
 	e.Outcome = denialOutcome(v.Deny)
 	e.Targets = targets
 	a.sink.Record(ctx, e)
+}
+
+// auditTargetBag holds identifier targets recorded by a handler during an
+// audited call (for example, a newly minted theme_id on CreateTheme or
+// ImportThemePackage that did not exist in the request message).
+type auditTargetBag struct {
+	mu      sync.Mutex
+	targets map[string]string
+}
+
+func withAuditTargets(ctx context.Context) (context.Context, *auditTargetBag) {
+	bag := &auditTargetBag{}
+	return context.WithValue(ctx, auditTargetsKey, bag), bag
+}
+
+// NoteAuditTarget attaches an identifier target (e.g. "theme_id") to the
+// current audited request's Audit Trail row (ADR-0068). Only identifier keys
+// should be passed — never payloads, prompts, manifests, or asset bytes. A
+// no-op when ctx carries no audit bag.
+func NoteAuditTarget(ctx context.Context, key, value string) {
+	bag, ok := ctx.Value(auditTargetsKey).(*auditTargetBag)
+	if !ok || bag == nil || key == "" || value == "" {
+		return
+	}
+	bag.mu.Lock()
+	if bag.targets == nil {
+		bag.targets = make(map[string]string, 2)
+	}
+	bag.targets[key] = clampAudit(value, 80)
+	bag.mu.Unlock()
+}
+
+func mergeAuditTargets(base map[string]string, bag *auditTargetBag) map[string]string {
+	if bag == nil {
+		return base
+	}
+	bag.mu.Lock()
+	defer bag.mu.Unlock()
+	if len(bag.targets) == 0 {
+		return base
+	}
+	out := make(map[string]string, len(base)+len(bag.targets))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range bag.targets {
+		out[k] = v
+	}
+	return out
 }
 
 // recordDone records a state-changing request that reached its handler (or

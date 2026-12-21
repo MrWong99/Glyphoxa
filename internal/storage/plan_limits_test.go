@@ -58,6 +58,7 @@ func seedLimitRows(t *testing.T, pool *pgxpool.Pool, st *storage.Store, tenantID
 	exec("invitation revoked", `INSERT INTO invitation (kind, token_hash, campaign_id, revoked_at) VALUES ('campaign', $1, $2, now())`, uuid.NewString(), campaignID)
 	exec("invitation expired", `INSERT INTO invitation (kind, token_hash, campaign_id, expires_at) VALUES ('campaign', $1, $2, now() - interval '1 hour')`, uuid.NewString(), campaignID)
 	exec("blob", `INSERT INTO blob (key, tenant_id, content_type, size, bytes) VALUES ($1, $2, 'image/png', 1000, '\x00')`, uuid.NewString(), tenantID)
+	exec("theme", `INSERT INTO themes (tenant_id, name, mode, manifest_json) VALUES ($1, 'Quota Theme', 'dark', '{"schema_version":1}')`, tenantID)
 	if err := pool.QueryRow(ctx, `INSERT INTO voice_sessions (campaign_id, status) VALUES ($1, 'ended') RETURNING id`, campaignID).Scan(&vsID); err != nil {
 		t.Fatalf("session: %v", err)
 	}
@@ -92,7 +93,7 @@ func TestTenantResourceUsage_AllCountersTenantScoped(t *testing.T) {
 	want := limits.Usage{
 		Campaigns: before.Campaigns, Agents: before.Agents + 1, Nodes: before.Nodes + 2,
 		Maps: 1, Edges: 1, Pins: 1, Boards: 1, PlanningThreads: 1, Characters: 1,
-		Guests: 1, Invitations: 1, BlobBytes: 1000,
+		Guests: 1, Invitations: 1, Themes: 1, BlobBytes: 1000,
 		TextBytes:    before.TextBytes + int64(len("grim")) + int64(len("hey")) + 256,
 		HistoryBytes: 256 + 4096 + 256 + 2 + 256,
 	}

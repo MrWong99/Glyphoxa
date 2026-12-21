@@ -86,6 +86,14 @@ export {
   type PaintCacheSnapshot,
 } from "./storage";
 export {
+  protoThemeToDefinition,
+  resolveCampaignTheme,
+  resolveUserPersonalTheme,
+  themeAssetURL,
+  themeSwatches,
+  type ThemeAssetURLOptions,
+} from "./proto";
+export {
   ThemeProvider,
   useAuthenticatedThemeScope,
   useTheme,

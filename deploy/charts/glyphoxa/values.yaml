@@ -510,6 +510,7 @@ plans:
           max_planning_threads: 200
           max_characters: 100
           max_guests: 25
+          max_themes: 10
           max_blob_bytes: 268435456    # 256 MiB
           max_text_bytes: 33554432     # 32 MiB of Node bodies, Aspects, planning messages
           max_history_bytes: 67108864  # 64 MiB of imported Transcript Lines + Chunks

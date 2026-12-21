@@ -108,6 +108,7 @@ var wantGuestProcedures = map[string][]auth.GuestRight{
 
 	"/glyphoxa.management.v1.CampaignService/GetActiveCampaign":      nil,
 	"/glyphoxa.management.v1.CampaignService/ListSupportedLanguages": nil,
+	"/glyphoxa.management.v1.CampaignService/SetUserDefaultTheme":    nil,
 
 	// The player's own Character (ADR-0066): no right required.
 	"/glyphoxa.management.v1.CampaignService/GetMyCharacter":       nil,

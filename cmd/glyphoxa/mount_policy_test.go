@@ -36,7 +36,9 @@ func TestPlainMountPolicy(t *testing.T) {
 		// Node portraits (#590) — the third blob owner's byte route, same posture
 		// for the same reason.
 		"GET /api/v1/knowledge/nodes/{id}/portrait": auth.TenantRequired,
-		"GET /api/v1/campaigns/{id}/export":         auth.TenantRequired,
+		// Theme wallpaper assets (ADR-0076, #874) — guarded byte mount.
+		"GET /api/v1/themes/{themeId}/assets/{surface}": auth.TenantRequired,
+		"GET /api/v1/campaigns/{id}/export":             auth.TenantRequired,
 		// TenantRequired since ADR-0065: the import lands in the Tenant the
 		// policy authorized for the request, not in whatever Tenant the user
 		// operates — which a revoked GM still does.
@@ -66,12 +68,13 @@ func TestPlainMountPolicy(t *testing.T) {
 func TestPlainMountGuestPolicy(t *testing.T) {
 	t.Parallel()
 	want := map[string][]auth.GuestRight{
-		"GET /api/v1/sessions/{id}":                 {auth.RightTranscriptsRead},
-		"GET /api/v1/highlights/{id}/clip":          {auth.RightHighlightsRead},
-		"GET /api/v1/highlights/{id}/image":         {auth.RightHighlightsRead},
-		"GET /api/v1/highlights/{id}/sound":         {auth.RightHighlightsRead},
-		"GET /api/v1/maps/{id}/image":               {auth.RightMapsRead},
-		"GET /api/v1/knowledge/nodes/{id}/portrait": {auth.RightWikiRead},
+		"GET /api/v1/sessions/{id}":                     {auth.RightTranscriptsRead},
+		"GET /api/v1/highlights/{id}/clip":              {auth.RightHighlightsRead},
+		"GET /api/v1/highlights/{id}/image":             {auth.RightHighlightsRead},
+		"GET /api/v1/highlights/{id}/sound":             {auth.RightHighlightsRead},
+		"GET /api/v1/maps/{id}/image":                   {auth.RightMapsRead},
+		"GET /api/v1/knowledge/nodes/{id}/portrait":     {auth.RightWikiRead},
+		"GET /api/v1/themes/{themeId}/assets/{surface}": nil,
 	}
 	if len(plainMountGuestPolicy) != len(want) {
 		t.Errorf("plainMountGuestPolicy has %d rows, want %d", len(plainMountGuestPolicy), len(want))
@@ -82,7 +85,8 @@ func TestPlainMountGuestPolicy(t *testing.T) {
 			t.Errorf("%s: want guest-reachable needing %v, but it is GM-only", pattern, rights)
 			continue
 		}
-		// A posture with no rights would be "every guest": no byte mount is that.
+		// nil rights means GuestAny() (every guest, e.g. Theme wallpaper assets
+		// whose handler scopes strictly to ?campaign= and campaign.theme_id).
 		if !slices.Equal(posture.Rights(), rights) {
 			t.Errorf("%s: requires %v, want %v", pattern, posture.Rights(), rights)
 		}
@@ -149,11 +153,12 @@ func TestPlainMountUploadDeadline(t *testing.T) {
 func TestPlainMountCampaignScoped(t *testing.T) {
 	t.Parallel()
 	want := map[string]bool{
-		"GET /api/v1/maps/{id}/image":               true,
-		"GET /api/v1/knowledge/nodes/{id}/portrait": true,
-		"GET /api/v1/highlights/{id}/clip":          true,
-		"GET /api/v1/highlights/{id}/image":         true,
-		"GET /api/v1/highlights/{id}/sound":         true,
+		"GET /api/v1/maps/{id}/image":                   true,
+		"GET /api/v1/knowledge/nodes/{id}/portrait":     true,
+		"GET /api/v1/highlights/{id}/clip":              true,
+		"GET /api/v1/highlights/{id}/image":             true,
+		"GET /api/v1/highlights/{id}/sound":             true,
+		"GET /api/v1/themes/{themeId}/assets/{surface}": true,
 	}
 	if !maps.Equal(plainMountCampaignScoped, want) {
 		t.Fatalf("plainMountCampaignScoped = %v, want %v", plainMountCampaignScoped, want)

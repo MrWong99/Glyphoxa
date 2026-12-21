@@ -42,7 +42,10 @@ func (s *campaignManagement) ListCampaigns(
 		return nil, internalErr(s.active.logger(), "ListCampaigns: store list failed", err)
 	}
 
-	out := mapSlice(campaigns, toProtoCampaign)
+	out := make([]*managementv1.Campaign, 0, len(campaigns))
+	for _, c := range campaigns {
+		out = append(out, s.toProtoCampaignWithTheme(ctx, c))
+	}
 	return connect.NewResponse(&managementv1.ListCampaignsResponse{Campaigns: out}), nil
 }
 
@@ -159,7 +162,7 @@ func (s *campaignManagement) UpdateCampaign(
 		}
 		return nil, internalErr(s.active.logger(), "UpdateCampaign: store update failed", err, "campaign_id", id)
 	}
-	return connect.NewResponse(&managementv1.UpdateCampaignResponse{Campaign: toProtoCampaign(updated)}), nil
+	return connect.NewResponse(&managementv1.UpdateCampaignResponse{Campaign: s.toProtoCampaignWithTheme(ctx, updated)}), nil
 }
 
 // SetActiveCampaign records the operator's durable Active Campaign selection and
@@ -224,5 +227,5 @@ func (s *campaignManagement) SetActiveCampaign(
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&managementv1.SetActiveCampaignResponse{Campaign: toProtoCampaign(resolved)}), nil
+	return connect.NewResponse(&managementv1.SetActiveCampaignResponse{Campaign: s.toProtoCampaignWithTheme(ctx, resolved)}), nil
 }

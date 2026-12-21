@@ -124,6 +124,7 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 		if !audited {
 			return call(v.Context(ctx), req)
 		}
+		callCtx, targetBag := withAuditTargets(v.Context(ctx))
 		start := time.Now()
 		defer func() {
 			outcome := connectOutcome(err)
@@ -131,13 +132,14 @@ func (i policyInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 			if rec != nil {
 				outcome = panicOutcome(rec)
 			}
+			targets := mergeAuditTargets(audit.Targets(req.Any()), targetBag)
 			i.p.audit.recordDone(ctx, storage.AuditSourceWeb, spec.Procedure, outcome, v, scope,
-				req.Header(), req.Peer().Addr, audit.Targets(req.Any()), time.Since(start))
+				req.Header(), req.Peer().Addr, targets, time.Since(start))
 			if rec != nil {
 				panic(rec)
 			}
 		}()
-		resp, err = call(v.Context(ctx), req)
+		resp, err = call(callCtx, req)
 		return resp, err
 	}
 }

@@ -18,7 +18,7 @@ import (
 // Resource names a Plan Limit: its value is the limits-bag key.
 type Resource string
 
-// The thirteen known Plan Limit keys (ADR-0069).
+// The fourteen known Plan Limit keys (ADR-0069, extended by ADR-0076).
 const (
 	MaxCampaigns       Resource = "max_campaigns"
 	MaxAgents          Resource = "max_agents"
@@ -33,6 +33,7 @@ const (
 	MaxBlobBytes       Resource = "max_blob_bytes"
 	MaxTextBytes       Resource = "max_text_bytes"
 	MaxHistoryBytes    Resource = "max_history_bytes"
+	MaxThemes          Resource = "max_themes"
 )
 
 // Resources lists every known key, in table order.
@@ -40,6 +41,7 @@ func Resources() []Resource {
 	return []Resource{
 		MaxCampaigns, MaxAgents, MaxNodes, MaxMaps, MaxEdges, MaxPins, MaxBoards,
 		MaxPlanningThreads, MaxCharacters, MaxGuests, MaxBlobBytes, MaxTextBytes, MaxHistoryBytes,
+		MaxThemes,
 	}
 }
 
@@ -72,6 +74,8 @@ func (r Resource) Noun() string {
 		return "of written text"
 	case MaxHistoryBytes:
 		return "of imported session history"
+	case MaxThemes:
+		return "themes"
 	}
 	return string(r)
 }
@@ -79,7 +83,7 @@ func (r Resource) Noun() string {
 // Limits is one Tenant's Plan Limits. 0 means unlimited.
 type Limits struct {
 	Campaigns, Agents, Nodes, Maps, Edges, Pins, Boards int64
-	PlanningThreads, Characters, Guests                 int64
+	PlanningThreads, Characters, Guests, Themes         int64
 	BlobBytes, TextBytes, HistoryBytes                  int64
 }
 
@@ -119,6 +123,8 @@ func (l *Limits) field(r Resource) *int64 {
 		return &l.TextBytes
 	case MaxHistoryBytes:
 		return &l.HistoryBytes
+	case MaxThemes:
+		return &l.Themes
 	}
 	return nil
 }
@@ -140,6 +146,7 @@ func BetaDefaults() Limits {
 		BlobBytes:       256 << 20,
 		TextBytes:       32 << 20,
 		HistoryBytes:    64 << 20,
+		Themes:          10,
 	}
 }
 
@@ -193,6 +200,7 @@ func Resolve(raw json.RawMessage, hasPlan bool, def, noPlan Limits) (Limits, err
 type Usage struct {
 	Campaigns, Agents, Nodes, Maps, Edges, Pins, Boards int64
 	PlanningThreads, Characters, Guests, Invitations    int64
+	Themes                                              int64
 	BlobBytes, TextBytes, HistoryBytes                  int64
 }
 
@@ -226,6 +234,8 @@ func (u *Usage) Add(r Resource, n int64) {
 		u.TextBytes += n
 	case MaxHistoryBytes:
 		u.HistoryBytes += n
+	case MaxThemes:
+		u.Themes += n
 	}
 }
 
@@ -242,6 +252,7 @@ func (u Usage) pairs() []struct {
 		{MaxMaps, u.Maps}, {MaxEdges, u.Edges}, {MaxPins, u.Pins}, {MaxBoards, u.Boards},
 		{MaxPlanningThreads, u.PlanningThreads}, {MaxCharacters, u.Characters},
 		{MaxGuests, u.Guests}, {MaxGuests, u.Invitations},
+		{MaxThemes, u.Themes},
 		{MaxBlobBytes, u.BlobBytes}, {MaxTextBytes, u.TextBytes}, {MaxHistoryBytes, u.HistoryBytes},
 	}
 }

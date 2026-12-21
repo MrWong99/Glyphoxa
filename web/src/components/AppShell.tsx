@@ -18,6 +18,7 @@ import { PaletteShortcut, isApplePlatform, paletteShortcut } from "./paletteShor
 // @radix-ui/react-select stay out of the initial authenticated shell bundle.
 const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
 import { ConnectionBanner } from "./ConnectionBanner";
+import { ThemePreviewBanner } from "./ThemePreviewBanner";
 import { WallpaperLayer } from "./WallpaperLayer";
 import type { CurrentUser } from "@/app/currentUser";
 import { ScreenLink, type ShellScope } from "@/app/shellPaths";
@@ -33,7 +34,14 @@ import { useI18n } from "@/i18n";
 import { isAtMost, watchBreakpoint } from "@/lib/breakpoints";
 import { isNotFound } from "@/lib/connectError";
 import { useAtMost } from "@/lib/useAtMost";
-import { useAuthenticatedThemeScope, useThemeMode, type WallpaperSurface } from "@/lib/theme";
+import {
+  resolveCampaignTheme,
+  resolveUserPersonalTheme,
+  useAuthenticatedThemeScope,
+  useTheme,
+  useThemeMode,
+  type WallpaperSurface,
+} from "@/lib/theme";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
 import { isCampaignView } from "@/screens/campaign/views";
@@ -140,6 +148,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   const activeWallpaperSurface: WallpaperSurface =
     screen === "session" ? "session" : activeView === "planning" ? "planning" : "app";
   useAuthenticatedThemeScope(scope.kind === "campaign", activeWallpaperSurface);
+  const { setPersonalTheme, setCampaignTheme } = useTheme();
 
   // The Active Campaign names the sidebar section, the breadcrumb and the
   // browser tab. retry:false like every other observer of this shared cache
@@ -155,6 +164,16 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   );
   const campaignName = guest ? guest.campaignName : activeQ.data?.campaign?.name;
   const noCampaign = !guest && !activeQ.data && activeQ.isError && isNotFound(activeQ.error);
+
+  // Hydrate ThemeProvider from live GetCurrentUser + GetActiveCampaign /
+  // GuestWorkspace state (ADR-0076 §5, #874).
+  useEffect(() => {
+    setPersonalTheme(resolveUserPersonalTheme(user));
+  }, [setPersonalTheme, user.defaultThemeId, user.defaultTheme]);
+
+  useEffect(() => {
+    setCampaignTheme(resolveCampaignTheme({ guest, campaign: activeQ.data?.campaign }));
+  }, [setCampaignTheme, guest, activeQ.data?.campaign]);
 
   // Live and attention signals, on every screen. `live` is THIS campaign's
   // (the Session item's marker, the suggestions poll); the topbar pill is the
@@ -549,6 +568,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
         {/* "You are offline" / "Can't reach Glyphoxa" (#695), between the bar
             and the screen so it is seen from everywhere and covers nothing. */}
         <ConnectionBanner />
+        <ThemePreviewBanner />
 
         <main className="gx-content" ref={contentRef}>
           <Outlet />

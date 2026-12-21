@@ -17,8 +17,12 @@ import {
   ListCampaignsResponseSchema,
   GetActiveCampaignResponseSchema,
   GetSessionResponseSchema,
+  GuestRight,
+  GuestWorkspaceSchema,
   KnowledgeProposalSchema,
   ListKnowledgeProposalsResponseSchema,
+  ThemeAssetSchema,
+  ThemeSchema,
   VoiceSessionSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
@@ -1056,5 +1060,67 @@ describe("AppShell pending-suggestions count", () => {
       applyThemeMode("dark");
       toast.dismiss();
     });
+  });
+
+  it("hydrates a Campaign Guest's bound Campaign Theme and passes ?campaign= on wallpaper URLs", async () => {
+    const guestTheme = create(ThemeSchema, {
+      id: "theme-guest-1",
+      tenantId: "host-tenant",
+      name: "Saltmarsh Fog",
+      mode: "dark",
+      manifestJson: JSON.stringify({
+        schema_version: 1,
+        name: "Saltmarsh Fog",
+        mode: "dark",
+        seeds: {
+          background: "#121a21",
+          foreground: "#e8eff4",
+          primary: "#26736a",
+          primaryForeground: "#ffffff",
+          accent: "#e3b341",
+        },
+        wallpapers: {
+          app: { src: "assets/app.png", rendering: "auto", opacity: 0.85, veil: "medium" },
+        },
+      }),
+      assets: [
+        create(ThemeAssetSchema, {
+          surface: "app",
+          contentType: "image/png",
+          byteSize: 1024n,
+          sha256: "1234567890abcdef",
+        }),
+      ],
+    });
+    const guestUser = toCurrentUser(
+      create(GetCurrentUserResponseSchema, {
+        user: create(UserSchema, { name: "Guest Player", role: "operator", avatar: "" }),
+        defaultThemeId: "arcane-light",
+        guest: create(GuestWorkspaceSchema, {
+          campaignId: "c1",
+          campaignName: "The Sunless Citadel",
+          tenantName: "Host Table",
+          rights: [GuestRight.WIKI_READ],
+          themeId: "theme-guest-1",
+          theme: guestTheme,
+        }),
+      }),
+    ) as CurrentUser;
+
+    const h = shellBackend();
+    render(
+      <Providers transport={h.transport} queryClient={makeQueryClient()}>
+        <AppShell scope={SCOPE} user={guestUser} />
+      </Providers>,
+    );
+
+    await waitFor(() => {
+      expect(document.documentElement.style.getPropertyValue("--surface-base")).toBe("#121a21");
+    });
+    const img = screen.getByTestId("wallpaper-layer").querySelector("img");
+    expect(img).toHaveAttribute(
+      "src",
+      "/api/v1/themes/theme-guest-1/assets/app?v=1234567890ab&campaign=c1",
+    );
   });
 });

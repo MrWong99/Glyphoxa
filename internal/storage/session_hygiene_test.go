@@ -212,9 +212,12 @@ func TestMigration00056_PurgesExpiredSessions(t *testing.T) {
 	}
 
 	st := storage.New(pool)
-	u, err := st.UpsertUser(ctx, storage.UpsertUserParams{DiscordUserID: "u-mig", Name: "Op"})
-	if err != nil {
-		t.Fatalf("upsert: %v", err)
+	// Raw SQL, not UpsertUser: the store returns columns later migrations add
+	// (users.default_theme_id, 00080), which do not exist at schema 00055.
+	var userID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO users (discord_user_id, name) VALUES ($1, $2) RETURNING id`,
+		"u-mig", "Op").Scan(&userID); err != nil {
+		t.Fatalf("seed pre-migration user: %v", err)
 	}
 	for token, ttl := range map[string]time.Duration{"live-before": time.Hour, "expired-before": -time.Hour} {
 		// Raw SQL, not CreateSession: the store writes columns later
@@ -222,7 +225,7 @@ func TestMigration00056_PurgesExpiredSessions(t *testing.T) {
 		// exist at schema 00055.
 		sum := sha256.Sum256([]byte(token))
 		if _, err := pool.Exec(ctx, `INSERT INTO sessions (user_id, token, expires_at) VALUES ($1, $2, $3)`,
-			u.ID, base64.RawURLEncoding.EncodeToString(sum[:]), time.Now().Add(ttl)); err != nil {
+			userID, base64.RawURLEncoding.EncodeToString(sum[:]), time.Now().Add(ttl)); err != nil {
 			t.Fatalf("seed pre-migration session %q: %v", token, err)
 		}
 	}
@@ -238,8 +241,12 @@ func TestMigration00056_PurgesExpiredSessions(t *testing.T) {
 	if n != 1 {
 		t.Errorf("sessions after 00056 = %d, want 1 (the expired row deleted, the live one kept)", n)
 	}
-	if got, err := st.AuthenticateSession(ctx, "live-before"); err != nil || got.ID != u.ID {
-		t.Errorf("session live before the migration: AuthenticateSession = (%v, %v), want its owner", got.ID, err)
+	// Raw SQL at schema 00056: AuthenticateSession reads users.default_theme_id
+	// (00080); we verify the full Store.AuthenticateSession path once migrated
+	// to current below.
+	var liveOwner uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT user_id FROM sessions WHERE token = $1 AND expires_at > now()`, tokenDigest("live-before")).Scan(&liveOwner); err != nil || liveOwner != userID {
+		t.Errorf("session live before the migration: lookup at 00056 = (%v, %v), want %v", liveOwner, err, userID)
 	}
 	// Rollback safety: the column an older binary reads is still there, under
 	// the same name, and now documented.
@@ -257,8 +264,14 @@ func TestMigration00056_PurgesExpiredSessions(t *testing.T) {
 		t.Fatalf("migrate down to 00055: %v", err)
 	}
 	var kept uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT user_id FROM sessions WHERE token = $1`, tokenDigest("live-before")).Scan(&kept); err != nil || kept != u.ID {
+	if err := pool.QueryRow(ctx, `SELECT user_id FROM sessions WHERE token = $1`, tokenDigest("live-before")).Scan(&kept); err != nil || kept != userID {
 		t.Errorf("after Down: surviving session lookup = (%v, %v), want its owner", kept, err)
+	}
+	if err := storage.MigrateUp(ctx, db); err != nil {
+		t.Fatalf("migrate to current: %v", err)
+	}
+	if got, err := st.AuthenticateSession(ctx, "live-before"); err != nil || got.ID != userID {
+		t.Errorf("session live before 00056: AuthenticateSession at current schema = (%v, %v), want %v", got.ID, err, userID)
 	}
 }
 

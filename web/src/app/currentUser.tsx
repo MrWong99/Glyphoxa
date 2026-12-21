@@ -3,6 +3,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import type {
   GetCurrentUserResponse,
   GuestWorkspace,
+  Theme as ProtoTheme,
   User,
 } from "@gen/glyphoxa/management/v1/management_pb";
 
@@ -24,6 +25,10 @@ export type CurrentUser = User & {
    * a guest — the HOST's. Empty when the session resolves to no Workspace.
    */
   tenantId: string;
+  /** User's personal default Theme ID (`arcane-dark`, `arcane-light`, UUID, or empty). */
+  defaultThemeId?: string;
+  /** Resolved personal custom Theme when `defaultThemeId` is a custom Tenant Theme UUID. */
+  defaultTheme?: ProtoTheme;
 };
 
 /**
@@ -46,6 +51,8 @@ export function toCurrentUser(res: GetCurrentUserResponse): CurrentUser | undefi
     guest: res.guest,
     guestWorkspaces: res.guestWorkspaces,
     tenantId: res.tenantId,
+    defaultThemeId: res.defaultThemeId,
+    defaultTheme: res.defaultTheme,
   };
 }
 

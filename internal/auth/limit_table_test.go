@@ -108,8 +108,10 @@ var wantByClass = map[limits.Class][]string{
 		"/glyphoxa.management.v1.SessionService/SearchTranscriptLines",
 		"/glyphoxa.management.v1.SessionService/SearchTranscripts",
 	},
-	// Import is for the two import mounts only, never a Connect procedure.
-	limits.ClassImport: nil,
+	// Theme Package import is the Connect procedure in ClassImport (ADR-0076 §6).
+	limits.ClassImport: {
+		"/glyphoxa.management.v1.CampaignService/ImportThemePackage",
+	},
 	// No row is a plain read: a read is NO_SIDE_EFFECTS and LimitFor classes
 	// it read without a row (GetActiveCampaign, #752).
 	limits.ClassRead: nil,
@@ -174,6 +176,9 @@ var wantQuota = map[string][]limits.Resource{
 	"/glyphoxa.management.v1.ChatService/StartPlanningCall":            {limits.MaxTextBytes},
 	"/glyphoxa.management.v1.CampaignService/AddCampaignGuest":         {limits.MaxGuests},
 	"/glyphoxa.management.v1.CampaignService/CreateCampaignInvitation": {limits.MaxGuests},
+	"/glyphoxa.management.v1.CampaignService/CreateTheme":              {limits.MaxThemes, limits.MaxBlobBytes},
+	"/glyphoxa.management.v1.CampaignService/UpdateTheme":              {limits.MaxBlobBytes},
+	"/glyphoxa.management.v1.CampaignService/ImportThemePackage":       {limits.MaxThemes, limits.MaxBlobBytes},
 }
 
 // quotaExempt lists the creating procedures that count against no Plan
@@ -230,5 +235,25 @@ func TestQuotaTable_CountsDraftsAndInvitations(t *testing.T) {
 	inv := table["/glyphoxa.management.v1.CampaignService/CreateCampaignInvitation"].Count(&managementv1.CreateCampaignInvitationRequest{})
 	if inv != (limits.Usage{Invitations: 1}) {
 		t.Errorf("CreateCampaignInvitation counts %+v, want one invitation", inv)
+	}
+	// Theme quota counters request max_blob_bytes headroom ONLY when wallpaper
+	// uploads / zip packages are present, never on color-only writes or removals.
+	if got := table["/glyphoxa.management.v1.CampaignService/CreateTheme"].Count(&managementv1.CreateThemeRequest{}); got != (limits.Usage{Themes: 1}) {
+		t.Errorf("color-only CreateTheme counts %+v, want {Themes:1}", got)
+	}
+	if got := table["/glyphoxa.management.v1.CampaignService/CreateTheme"].Count(&managementv1.CreateThemeRequest{Assets: []*managementv1.ThemeAssetUpload{{}}}); got != (limits.Usage{Themes: 1, BlobBytes: 1}) {
+		t.Errorf("asset CreateTheme counts %+v, want {Themes:1, BlobBytes:1}", got)
+	}
+	if got := table["/glyphoxa.management.v1.CampaignService/UpdateTheme"].Count(&managementv1.UpdateThemeRequest{RemoveSurfaces: []string{"app"}}); got != (limits.Usage{}) {
+		t.Errorf("remove-only UpdateTheme counts %+v, want zero", got)
+	}
+	if got := table["/glyphoxa.management.v1.CampaignService/UpdateTheme"].Count(&managementv1.UpdateThemeRequest{Assets: []*managementv1.ThemeAssetUpload{{}}}); got != (limits.Usage{BlobBytes: 1}) {
+		t.Errorf("asset UpdateTheme counts %+v, want {BlobBytes:1}", got)
+	}
+	if got := table["/glyphoxa.management.v1.CampaignService/ImportThemePackage"].Count(&managementv1.ImportThemePackageRequest{Filename: "t.json", Data: []byte(`{}`)}); got != (limits.Usage{Themes: 1}) {
+		t.Errorf("json ImportThemePackage counts %+v, want {Themes:1}", got)
+	}
+	if got := table["/glyphoxa.management.v1.CampaignService/ImportThemePackage"].Count(&managementv1.ImportThemePackageRequest{Filename: "t.zip", Data: []byte("PK\x03\x04")}); got != (limits.Usage{Themes: 1, BlobBytes: 1}) {
+		t.Errorf("zip ImportThemePackage counts %+v, want {Themes:1, BlobBytes:1}", got)
 	}
 }

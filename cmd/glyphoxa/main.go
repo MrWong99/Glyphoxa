@@ -62,6 +62,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/standin"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
+	"github.com/MrWong99/Glyphoxa/internal/theme"
 	"github.com/MrWong99/Glyphoxa/internal/transcript"
 	"github.com/MrWong99/Glyphoxa/internal/web"
 	"github.com/MrWong99/Glyphoxa/internal/websearch"
@@ -1861,14 +1862,15 @@ func (s campaignBlobSweeper) DeleteBlob(ctx context.Context, key string) error {
 var plainMountPolicy = map[string]auth.TenantMode{
 	// The SSE relay + snapshot and the byte streams (clip/image/export) all
 	// need the caller's Tenant to scope their reads (#439): session AND tenant.
-	"GET /api/v1/sessions/{id}/events":          auth.TenantRequired,
-	"GET /api/v1/sessions/{id}":                 auth.TenantRequired,
-	"GET /api/v1/highlights/{id}/clip":          auth.TenantRequired,
-	"GET /api/v1/highlights/{id}/image":         auth.TenantRequired,
-	"GET /api/v1/highlights/{id}/sound":         auth.TenantRequired,
-	"GET /api/v1/maps/{id}/image":               auth.TenantRequired,
-	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.TenantRequired,
-	exportMountPattern:                          auth.TenantRequired,
+	"GET /api/v1/sessions/{id}/events":              auth.TenantRequired,
+	"GET /api/v1/sessions/{id}":                     auth.TenantRequired,
+	"GET /api/v1/highlights/{id}/clip":              auth.TenantRequired,
+	"GET /api/v1/highlights/{id}/image":             auth.TenantRequired,
+	"GET /api/v1/highlights/{id}/sound":             auth.TenantRequired,
+	"GET /api/v1/maps/{id}/image":                   auth.TenantRequired,
+	"GET /api/v1/knowledge/nodes/{id}/portrait":     auth.TenantRequired,
+	"GET /api/v1/themes/{themeId}/assets/{surface}": auth.TenantRequired,
+	exportMountPattern:                              auth.TenantRequired,
 	// TenantRequired since ADR-0065 (it was TenantNone: ServeImport resolved
 	// the tenant off the session itself, #291). "The Tenant this user operates"
 	// is no longer the same as "the Tenant this session may act in" — on an
@@ -1907,6 +1909,10 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 	"GET /api/v1/maps/{id}/image":       auth.GuestWith(auth.RightMapsRead),
 	// A wiki entry's portrait; the handler 404s a gm_private entry's.
 	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.GuestWith(auth.RightWikiRead),
+	// Theme wallpaper assets (ADR-0076 §6): any Campaign Guest may load assets
+	// of their active Campaign's bound Theme (handler enforces ?campaign= and
+	// campaign.theme_id == {themeId}, answering 404 otherwise).
+	"GET /api/v1/themes/{themeId}/assets/{surface}": auth.GuestAny(),
 }
 
 // plainMountCampaignScoped are the plain mounts whose handler resolves a
@@ -1915,11 +1921,12 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 // imports and the SSE relay never read a Campaign and must not fail on a
 // stray parameter. TestPlainMountCampaignScoped pins the set.
 var plainMountCampaignScoped = map[string]bool{
-	"GET /api/v1/maps/{id}/image":               true,
-	"GET /api/v1/knowledge/nodes/{id}/portrait": true,
-	"GET /api/v1/highlights/{id}/clip":          true,
-	"GET /api/v1/highlights/{id}/image":         true,
-	"GET /api/v1/highlights/{id}/sound":         true,
+	"GET /api/v1/maps/{id}/image":                   true,
+	"GET /api/v1/knowledge/nodes/{id}/portrait":     true,
+	"GET /api/v1/highlights/{id}/clip":              true,
+	"GET /api/v1/highlights/{id}/image":             true,
+	"GET /api/v1/highlights/{id}/sound":             true,
+	"GET /api/v1/themes/{themeId}/assets/{surface}": true,
 }
 
 // importMountPattern is the campaign bundle import route — named because two
@@ -2121,6 +2128,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	authServer.SetInvitations(store)
 	authServer.SetWorkspaces(workspaces, store)
 	authServer.SetTenantEraser(tenantEraser)
+	authServer.SetThemeReader(store)
 
 	// The store satisfies both Authenticator (AuthenticateSession) and
 	// TenantResolver (TenantForUser). ONE policy gates both transports (#446):
@@ -2162,6 +2170,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// Map images ride the blob seam (#538, ADR-0048): wired post-construction, like
 	// the other composition-root seams.
 	campaignSrv.SetBlobs(blobStore)
+	campaignSrv.SetOwnTenantResolver(workspaces.OwnTenant)
 	// A Knowledge Proposal approval counts what its kind writes against the
 	// same Plan Limits and Tenant lock as the Connect edge (ADR-0069 S3).
 	campaignSrv.SetQuota(quota)
@@ -2365,6 +2374,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// Node portraits (#590): the third blob owner's byte route, same guarded
 	// plain-mount posture as the Highlight clip/image and Map image serves.
 	portraits := nodeportrait.NewServer(store, blobStore, sessionSrv.ResolveActiveCampaign, log)
+	// Tenant Theme wallpaper assets (ADR-0076, #874): guarded byte mount with
+	// sandboxed CSP and strict GM vs Campaign Guest ?campaign= isolation.
+	themeAssets := theme.NewAssetServer(store, blobStore, log)
 
 	// The campaign-bundle transport (#290, ADR-0053) is a PLAIN net/http mount
 	// beside the SSE relay, not a Connect service (ADR-0015): a streamed gzip
@@ -2405,6 +2417,8 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		"GET /api/v1/maps/{id}/image": http.HandlerFunc(mapImages.ServeImage),
 		// Node portraits (#590) — the third blob owner's byte route, same posture.
 		"GET /api/v1/knowledge/nodes/{id}/portrait": http.HandlerFunc(portraits.ServePortrait),
+		// Tenant Theme wallpaper assets (ADR-0076, #874) — guarded byte mount.
+		"GET /api/v1/themes/{themeId}/assets/{surface}": http.HandlerFunc(themeAssets.ServeAsset),
 		// Campaign bundle export (#290): streamed gzip download, operator-gated,
 		// session AND tenant (#439) — a foreign-tenant campaign id is 404.
 		exportMountPattern: http.HandlerFunc(bundleHandler.ServeExport),

@@ -12,9 +12,11 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
+	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -35,6 +37,14 @@ type TenantNamer interface {
 // step (ADR-0055). *storage.Store satisfies it via RenameTenant.
 type TenantRenamer interface {
 	RenameTenant(ctx context.Context, id uuid.UUID, name string) (storage.Tenant, error)
+}
+
+// ThemeReader loads Themes for GetCurrentUser bootstrap (ADR-0076): the user's
+// personal custom Theme (scoped to their OWN Tenant) and the active Campaign
+// Guest workspace's bound Campaign Theme. *storage.Store satisfies it.
+type ThemeReader interface {
+	GetTheme(ctx context.Context, tenantID, themeID uuid.UUID) (storage.Theme, error)
+	GetThemeByID(ctx context.Context, themeID uuid.UUID) (storage.Theme, error)
 }
 
 // AuthServer implements the Connect AuthService (ADR-0016 / ADR-0039): it reads
@@ -65,6 +75,10 @@ type AuthServer struct {
 	// eraser backs self-service GDPR Art. 17 Tenant erasure (DeleteTenant, #829).
 	// Unset, DeleteTenant answers CodeUnimplemented.
 	eraser TenantEraser
+	// themes resolves the user's personal custom Theme and active Guest
+	// Campaign Theme on GetCurrentUser (ADR-0076). Optional: unset leaves
+	// resolved Theme messages nil while still reporting default_theme_id.
+	themes ThemeReader
 }
 
 var _ managementv1connect.AuthServiceHandler = (*AuthServer)(nil)
@@ -114,6 +128,9 @@ func (s *AuthServer) SetWorkspaces(ws Workspaces, guests GuestWorkspaceStore) {
 	s.guests = guests
 }
 
+// SetThemeReader wires Theme resolution on GetCurrentUser (ADR-0076).
+func (s *AuthServer) SetThemeReader(r ThemeReader) { s.themes = r }
+
 // GetCurrentUser returns the signed-in operator's identity — display fields,
 // the internal user id, the resolved bound Tenant's id/name (ADR-0055; the
 // tenant interceptor already resolved the id server-side, ADR-0039), whether
@@ -142,12 +159,26 @@ func (s *AuthServer) GetCurrentUser(
 		},
 	}
 	resp.IsPlatformAdmin = s.admins.Is(u)
-	hasOwn, err := s.hasOwnTenant(ctx, u)
+	ownTenantID, hasOwn, err := s.ownTenant(ctx, u)
 	if err != nil {
 		s.log.Error("get current user: resolve own tenant", "user_id", u.ID, "err", err)
 		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
 	}
 	resp.HasOwnTenant = hasOwn
+	resp.DefaultThemeId = u.DefaultThemeID
+	if u.DefaultThemeID != "" && s.themes != nil && hasOwn {
+		if themeID, parseErr := uuid.Parse(u.DefaultThemeID); parseErr == nil {
+			switch th, terr := s.themes.GetTheme(ctx, ownTenantID, themeID); {
+			case terr == nil:
+				resp.DefaultTheme = themeToProto(th)
+			case errors.Is(terr, storage.ErrNotFound):
+				// Deleted or no longer owned by the user's own Tenant; omit
+				// resolved theme so the client falls back cleanly.
+			default:
+				s.log.Warn("get current user: load personal default theme", "user_id", u.ID, "theme_id", themeID, "err", terr)
+			}
+		}
+	}
 	if tid, ok := TenantID(ctx); ok {
 		resp.TenantId = tid.String()
 		switch tn, err := s.tenants.GetTenant(ctx, tid); {
@@ -189,15 +220,29 @@ func (s *AuthServer) fillGuestWorkspaces(ctx context.Context, u storage.User, re
 			Rights:       GuestRightsToProto(GuestRightsFromStrings(w.Rights)),
 			HasCharacter: w.HasCharacter,
 		}
+		if w.ThemeID.Valid {
+			pb.ThemeId = w.ThemeID.UUID.String()
+		}
 		resp.GuestWorkspaces = append(resp.GuestWorkspaces, pb)
 		if acting && w.CampaignID == scope.CampaignID {
-			resp.Guest = &managementv1.GuestWorkspace{
+			activeGuest := &managementv1.GuestWorkspace{
 				CampaignId:   pb.CampaignId,
 				CampaignName: pb.CampaignName,
 				TenantName:   pb.TenantName,
 				Rights:       GuestRightsToProto(scope.Rights.List()),
 				HasCharacter: pb.HasCharacter,
+				ThemeId:      pb.ThemeId,
 			}
+			if w.ThemeID.Valid && s.themes != nil {
+				switch th, terr := s.themes.GetThemeByID(ctx, w.ThemeID.UUID); {
+				case terr == nil:
+					activeGuest.Theme = themeToProto(th)
+				case errors.Is(terr, storage.ErrNotFound):
+				default:
+					s.log.Warn("get current user: load guest campaign theme", "campaign_id", w.CampaignID, "theme_id", w.ThemeID.UUID, "err", terr)
+				}
+			}
+			resp.Guest = activeGuest
 		}
 	}
 	if acting && resp.Guest == nil {
@@ -215,30 +260,58 @@ func (s *AuthServer) fillGuestWorkspaces(ctx context.Context, u storage.User, re
 	return nil
 }
 
-// hasOwnTenant reports whether the user operates a Tenant of their own.
-func (s *AuthServer) hasOwnTenant(ctx context.Context, u storage.User) (bool, error) {
+// ownTenant returns the Tenant the user operates (if any) and whether they
+// operate one.
+func (s *AuthServer) ownTenant(ctx context.Context, u storage.User) (uuid.UUID, bool, error) {
 	if s.workspaces != nil {
-		switch _, err := s.workspaces.OwnTenant(ctx, u); {
+		switch id, err := s.workspaces.OwnTenant(ctx, u); {
 		case err == nil:
-			return true, nil
+			return id, true, nil
 		case errors.Is(err, storage.ErrNotFound):
-			return false, nil
+			return uuid.Nil, false, nil
 		default:
-			return false, err
+			return uuid.Nil, false, err
 		}
 	}
 	if s.ownTenants == nil {
-		_, ok := TenantID(ctx)
-		return ok, nil
+		id, ok := TenantID(ctx)
+		return id, ok, nil
 	}
-	switch _, err := s.ownTenants.TenantForUser(ctx, u.ID); {
+	switch id, err := s.ownTenants.TenantForUser(ctx, u.ID); {
 	case err == nil:
-		return true, nil
+		return id, true, nil
 	case errors.Is(err, storage.ErrNotFound):
-		return false, nil
+		return uuid.Nil, false, nil
 	default:
-		return false, err
+		return uuid.Nil, false, err
 	}
+}
+
+func themeToProto(t storage.Theme) *managementv1.Theme {
+	pb := &managementv1.Theme{
+		Id:           t.ID.String(),
+		TenantId:     t.TenantID.String(),
+		Name:         t.Name,
+		Description:  t.Description,
+		Mode:         t.Mode,
+		ManifestJson: string(t.ManifestJSON),
+		CreatedAt:    timestamppb.New(t.CreatedAt),
+		UpdatedAt:    timestamppb.New(t.UpdatedAt),
+	}
+	if len(t.Assets) > 0 {
+		pb.Assets = make([]*managementv1.ThemeAsset, 0, len(t.Assets))
+		for _, a := range t.Assets {
+			pb.Assets = append(pb.Assets, &managementv1.ThemeAsset{
+				Surface:     a.Surface,
+				ContentType: a.ContentType,
+				ByteSize:    a.ByteSize,
+				Sha256:      a.SHA256,
+				Etag:        blob.ServeETag(a.BlobKey, a.UpdatedAt),
+				UpdatedAt:   timestamppb.New(a.UpdatedAt),
+			})
+		}
+	}
+	return pb
 }
 
 // Logout deletes the server-side session row and clears the session + CSRF

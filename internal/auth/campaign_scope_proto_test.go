@@ -22,6 +22,14 @@ var campaignUnscoped = map[string]bool{
 	"CampaignService.UnarchiveCampaign":       true,
 	"CampaignService.DeleteCampaign":          true,
 	"CampaignService.ListDiscordVoiceMembers": true,
+	"CampaignService.ListThemes":              true,
+	"CampaignService.GetTheme":                true,
+	"CampaignService.CreateTheme":             true,
+	"CampaignService.UpdateTheme":             true,
+	"CampaignService.DeleteTheme":             true,
+	"CampaignService.SetUserDefaultTheme":     true,
+	"CampaignService.ImportThemePackage":      true,
+	"CampaignService.ExportThemePackage":      true,
 	"SessionService.ListSessionVoiceChannels": true,
 }
 

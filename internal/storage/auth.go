@@ -19,7 +19,7 @@ import (
 // random secret minted by the auth tier (internal/auth) — this layer only
 // persists and validates it, never interprets it.
 
-const userColumns = `id, discord_user_id, name, avatar, role, created_at, updated_at, suspended_at, aup_accepted_at`
+const userColumns = `id, discord_user_id, name, avatar, role, created_at, updated_at, suspended_at, aup_accepted_at, COALESCE(default_theme_id, '')`
 
 // DevOperatorDiscordID is the synthetic Discord identity the GLYPHOXA_DEV_MODE
 // boot upserts as the dev operator (ADR-0041). It is deliberately NOT a real
@@ -34,6 +34,7 @@ func scanUser(row pgx.Row) (User, error) {
 	err := row.Scan(
 		&u.ID, &u.DiscordUserID, &u.Name, &u.Avatar, &u.Role,
 		&u.CreatedAt, &u.UpdatedAt, &u.SuspendedAt, &u.AUPAcceptedAt,
+		&u.DefaultThemeID,
 	)
 	return u, err
 }
@@ -166,7 +167,7 @@ func (s *Store) GetActiveCampaignForUserInTenant(ctx context.Context, tenantID u
 	row := s.db.QueryRow(ctx,
 		`SELECT c.id, c.tenant_id, c.gm_member_id, c.name, c.system, c.language,
 		        c.created_at, c.updated_at, c.archived_at, c.tape_armed,
-		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style
+		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style, c.theme_id
 		   FROM users u JOIN campaign c ON c.id = u.active_campaign_id
 		  WHERE u.discord_user_id = $1 AND c.tenant_id = $2 AND c.archived_at IS NULL`,
 		discordUserID, tenantID)
@@ -198,7 +199,7 @@ func (s *Store) GetOperatorActiveCampaign(ctx context.Context) (Campaign, error)
 	row := s.db.QueryRow(ctx,
 		`SELECT c.id, c.tenant_id, c.gm_member_id, c.name, c.system, c.language,
 		        c.created_at, c.updated_at, c.archived_at, c.tape_armed,
-		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style
+		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style, c.theme_id
 		   FROM users u JOIN campaign c ON c.id = u.active_campaign_id
 		  WHERE c.archived_at IS NULL
 		  ORDER BY u.updated_at DESC, u.id
@@ -340,7 +341,8 @@ func (s *Store) AuthenticateSession(ctx context.Context, token string) (User, er
 		        AND s.last_seen_at < now() - make_interval(secs => $2)
 		 )
 		 SELECT u.id, u.discord_user_id, u.name, u.avatar, u.role,
-		        u.created_at, u.updated_at, u.suspended_at, u.aup_accepted_at
+		        u.created_at, u.updated_at, u.suspended_at, u.aup_accepted_at,
+		        COALESCE(u.default_theme_id, '')
 		   FROM users u JOIN s ON s.user_id = u.id
 		  WHERE u.suspended_at IS NULL`,
 		sessionTokenHash(token), SessionSeenGranularity.Seconds())

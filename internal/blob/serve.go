@@ -34,6 +34,9 @@ type ServeOptions struct {
 	// deterministic key in place (a re-requested Highlight sound) ModTime is
 	// what distinguishes the versions.
 	ModTime time.Time
+	// CSP overrides [ServeCSP] when non-empty (e.g. adding "; sandbox" for
+	// Theme SVG/raster wallpapers per ADR-0076 §6).
+	CSP string
 }
 
 // Serve answers one GET/HEAD for the blob at key: the shared tail of every
@@ -64,9 +67,13 @@ type ServeOptions struct {
 func Serve(w http.ResponseWriter, req *http.Request, store Store, key string, opt ServeOptions) error {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", ServeCSP)
+	csp := opt.CSP
+	if csp == "" {
+		csp = ServeCSP
+	}
+	h.Set("Content-Security-Policy", csp)
 	h.Set("Cache-Control", "private, no-cache")
-	etag := serveETag(key, opt.ModTime)
+	etag := ServeETag(key, opt.ModTime)
 	h.Set("ETag", etag)
 	if !opt.ModTime.IsZero() {
 		h.Set("Last-Modified", opt.ModTime.UTC().Format(http.TimeFormat))
@@ -117,10 +124,11 @@ func Serve(w http.ResponseWriter, req *http.Request, store Store, key string, op
 	return nil
 }
 
-// serveETag is the strong validator for one blob version: a digest of the key
+// ServeETag is the strong validator for one blob version: a digest of the key
 // and the owning row's version time. The key is never exposed raw — it embeds
-// the tenant id.
-func serveETag(key string, modTime time.Time) string {
+// the tenant id. Exported so RPC metadata (e.g. ThemeAsset.etag) can publish
+// the exact validator [Serve] emits.
+func ServeETag(key string, modTime time.Time) string {
 	sum := sha256.New()
 	// Bumped with ADR-0073: during that rollout a pod of the old version can
 	// serve a sealed blob's raw bytes, and a browser that cached them must not

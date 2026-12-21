@@ -28,6 +28,7 @@ import * as palette from "./messages/palette";
 import * as scenes from "./messages/scenes";
 import * as session from "./messages/session";
 import * as shell from "./messages/shell";
+import * as theme from "./messages/theme";
 
 // The web tier's display-language layer. Deliberately dependency-free: the
 // catalog is a flat, typed key → string map assembled from the per-area
@@ -55,6 +56,7 @@ export const en = {
   ...audit.en,
   ...actions.en,
   ...scenes.en,
+  ...theme.en,
 } as const;
 
 export type MessageKey = keyof typeof en;

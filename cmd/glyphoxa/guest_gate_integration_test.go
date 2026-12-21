@@ -307,6 +307,10 @@ func TestGuestGate_EndToEnd_DefaultDeny(t *testing.T) {
 			}
 		}
 		for pattern := range plainMountPolicy {
+			posture := plainMountGuestPolicy[pattern]
+			if posture.Reachable() && len(posture.Rights()) == 0 {
+				continue // open to every guest
+			}
 			method, path := mountURL(pattern, w.alpha)
 			if status, _ := w.do("tok-guest", method, path, ""); status != http.StatusForbidden {
 				t.Errorf("%s as a guest with no rights: %d, want 403", pattern, status)

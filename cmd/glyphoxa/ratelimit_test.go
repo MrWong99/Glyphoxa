@@ -111,6 +111,8 @@ func TestManagementMounts_EveryMountIsIPGuarded(t *testing.T) {
 			method, path = http.MethodPost, m.Path
 		}
 		path = strings.ReplaceAll(path, "{id}", "00000000-0000-0000-0000-000000000001")
+		path = strings.ReplaceAll(path, "{themeId}", "00000000-0000-0000-0000-000000000001")
+		path = strings.ReplaceAll(path, "{surface}", "app")
 		if strings.HasSuffix(path, "/") {
 			path += "Anything"
 		}

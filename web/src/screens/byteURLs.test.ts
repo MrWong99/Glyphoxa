@@ -5,6 +5,7 @@ import { HighlightSchema, MapSchema, NodeSchema } from "@gen/glyphoxa/management
 import { mapImageURL } from "@/screens/campaign/mapImage";
 import { portraitURL } from "@/screens/campaign/NodePortrait";
 import { highlightMediaURL } from "@/screens/session/highlightMedia";
+import { themeAssetURL } from "@/lib/theme";
 
 // The byte mounts (an <img>/<audio> cannot speak Connect) take the Campaign
 // Scope as ?campaign= (#692): each URL names the campaign its entity belongs
@@ -37,5 +38,16 @@ describe("byte URLs carry the campaign", () => {
   it("escapes the id it is handed", () => {
     const node = create(NodeSchema, { id: "n1", campaignId: "a&b" });
     expect(portraitURL(node)).toBe("/api/v1/knowledge/nodes/n1/portrait?v=0&campaign=a%26b");
+    expect(themeAssetURL("t1", "app", { campaignId: "a&b" })).toBe("/api/v1/themes/t1/assets/app?campaign=a%26b");
+  });
+
+  it("a theme wallpaper asset carries ?campaign= for Campaign Guests and optional cache-busting ?v=", () => {
+    expect(themeAssetURL("theme-1", "app", { campaignId: "camp-a" })).toBe(
+      "/api/v1/themes/theme-1/assets/app?campaign=camp-a",
+    );
+    expect(themeAssetURL("theme-1", "session", { version: "abc123", campaignId: "camp-a" })).toBe(
+      "/api/v1/themes/theme-1/assets/session?v=abc123&campaign=camp-a",
+    );
+    expect(themeAssetURL("theme-1", "planning")).toBe("/api/v1/themes/theme-1/assets/planning");
   });
 });

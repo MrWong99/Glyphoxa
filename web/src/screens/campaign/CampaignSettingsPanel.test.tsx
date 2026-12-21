@@ -78,6 +78,7 @@ describe("CampaignSettingsPanel", () => {
       "General",
       "Session Recaps",
       "Session Highlights",
+      "Campaign theme",
       "Data",
       "VTT & API access",
       "Danger zone",
