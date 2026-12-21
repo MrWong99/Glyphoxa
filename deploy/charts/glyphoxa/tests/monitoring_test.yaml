@@ -1,0 +1,231 @@
+suite: VictoriaMetrics single-node monitoring stack (#625)
+templates:
+  - templates/monitoring-rbac.yaml
+  - templates/monitoring-configmap.yaml
+  - templates/monitoring-service.yaml
+  - templates/monitoring-statefulset.yaml
+tests:
+  - it: renders nothing when monitoring.enabled is false (default)
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing when monitoring block is null (--reuse-values upgrade safety)
+    set:
+      monitoring: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders the StatefulSet with pinned image, 30d retention, 256Mi limit, hardened securityContext, and PVC
+    template: templates/monitoring-statefulset.yaml
+    set:
+      monitoring:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: StatefulSet
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-glyphoxa-monitoring
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.serviceName
+          value: RELEASE-NAME-glyphoxa-monitoring
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: RELEASE-NAME-glyphoxa-monitoring
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 65534
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: victoriametrics/victoria-metrics:v1.158.0
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 256Mi
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "-retentionPeriod=30d"
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "-storageDataPath=/victoria-metrics-data"
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "-promscrape.config=/etc/victoriametrics/scrape.yml"
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "-memory.allowedPercent=60"
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /health
+      - exists:
+          path: spec.template.metadata.annotations["checksum/config"]
+      - equal:
+          path: spec.volumeClaimTemplates[0].metadata.name
+          value: data
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 4Gi
+
+  - it: switches to emptyDir when monitoring.persistence.enabled is false
+    template: templates/monitoring-statefulset.yaml
+    set:
+      monitoring:
+        enabled: true
+        persistence:
+          enabled: false
+    asserts:
+      - notExists:
+          path: spec.volumeClaimTemplates
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: data
+            emptyDir: {}
+
+  - it: renders storageClassName and extraArgs when configured
+    template: templates/monitoring-statefulset.yaml
+    set:
+      monitoring:
+        enabled: true
+        retentionPeriod: "60d"
+        persistence:
+          storageClassName: local-path
+          size: 10Gi
+        extraArgs:
+          - "-search.maxQueryDuration=30s"
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: local-path
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 10Gi
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "-retentionPeriod=60d"
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "-search.maxQueryDuration=30s"
+
+  - it: exposes vmui strictly as a ClusterIP Service on port 8428
+    template: templates/monitoring-service.yaml
+    set:
+      monitoring:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Service
+      - equal:
+          path: spec.type
+          value: ClusterIP
+      - equal:
+          path: spec.ports[0].port
+          value: 8428
+      - equal:
+          path: spec.ports[0].targetPort
+          value: http
+
+  - it: configures namespace-scoped annotation-based pod discovery in scrape.yml
+    template: templates/monitoring-configmap.yaml
+    release:
+      namespace: glyphoxa-prod
+    set:
+      monitoring:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ConfigMap
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "job_name: victoriametrics"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "role: pod"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "glyphoxa-prod"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "__meta_kubernetes_pod_annotation_prometheus_io_scrape"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "__meta_kubernetes_pod_annotation_prometheus_io_port"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "__meta_kubernetes_pod_annotation_prometheus_io_path"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "__meta_kubernetes_pod_container_init"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "action: keep_if_equal"
+      - matchRegex:
+          path: data["scrape.yml"]
+          pattern: "target_label: pod_component"
+      - notMatchRegex:
+          path: data["scrape.yml"]
+          pattern: "target_label: component\\b"
+
+  - it: creates a ServiceAccount and namespace-scoped read-only pod Role and RoleBinding
+    template: templates/monitoring-rbac.yaml
+    release:
+      namespace: glyphoxa-prod
+    set:
+      monitoring:
+        enabled: true
+    asserts:
+      - hasDocuments:
+          count: 3
+      - isKind:
+          of: ServiceAccount
+        documentIndex: 0
+      - isKind:
+          of: Role
+        documentIndex: 1
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+        documentIndex: 1
+      - isKind:
+          of: RoleBinding
+        documentIndex: 2
+      - equal:
+          path: roleRef.kind
+          value: Role
+        documentIndex: 2
+      - equal:
+          path: subjects[0].namespace
+          value: glyphoxa-prod
+        documentIndex: 2
+
+  - it: omits RBAC resources when monitoring.rbac.create is false
+    template: templates/monitoring-rbac.yaml
+    set:
+      monitoring:
+        enabled: true
+        rbac:
+          create: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ServiceAccount

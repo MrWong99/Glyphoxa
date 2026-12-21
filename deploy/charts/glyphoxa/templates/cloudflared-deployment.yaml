@@ -49,6 +49,11 @@ spec:
         {{- if not .Values.cloudflared.existingSecret.name }}
         checksum/token: {{ .Values.cloudflared.token | sha256sum }}
         {{- end }}
+        # Advertise cloudflared's built-in --metrics listener for annotation-based
+        # Prometheus/VictoriaMetrics scraping (#625, ADR-0032).
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.cloudflared.metricsPort | quote }}
+        prometheus.io/path: /metrics
     spec:
       {{- with .Values.podSecurityContext }}
       securityContext:

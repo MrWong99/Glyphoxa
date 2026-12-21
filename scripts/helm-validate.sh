@@ -197,6 +197,21 @@ validate_path backup-offsite \
   --set backup.offsite.endpoint=https://s3.example.com \
   --set backup.offsite.existingSecret.name=glyphoxa-backup-offsite
 
+# In-cluster monitoring (VictoriaMetrics Single-Node) + declarative pprof
+# profiling (#625): schema-validate both the PVC-backed StatefulSet path (with
+# RBAC, ConfigMap, ClusterIP Service, and all pprof knobs enabled) and the
+# ephemeral emptyDir path.
+validate_path monitoring-and-pprof \
+  --set monitoring.enabled=true \
+  --set pprof.enabled=true \
+  --set pprof.blockRate=10000000 \
+  --set pprof.mutexFraction=5 \
+  --set pprof.goroutineLeakSampleInterval=5m \
+  --set cloudflared.enabled=true
+validate_path monitoring-ephemeral \
+  --set monitoring.enabled=true \
+  --set monitoring.persistence.enabled=false
+
 # Reserved-character credentials (issue #151): the same raw values feed
 # POSTGRES_USER/POSTGRES_PASSWORD, so the assembled DSN must percent-encode
 # them or the migrate hook and the app parse a different credential than the

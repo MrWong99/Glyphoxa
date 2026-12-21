@@ -1028,3 +1028,103 @@ tests:
           content:
             name: GLYPHOXA_PLANNING_CALL_PLANE
           any: true
+
+  - it: omits pprof and goroutine-leak env vars by default (#625)
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_BLOCK_RATE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_MUTEX_FRACTION
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL
+          any: true
+
+  - it: renders without a pprof block at all (--reuse-values upgrade safety, #625)
+    set:
+      pprof: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF
+          any: true
+
+  - it: emits GLYPHOXA_PPROF and block/mutex knobs when pprof.enabled is true (#625)
+    set:
+      pprof:
+        enabled: true
+        blockRate: 10000000
+        mutexFraction: 5
+        goroutineLeakSampleInterval: "5m"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF
+            value: "1"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_BLOCK_RATE
+            value: "10000000"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_MUTEX_FRACTION
+            value: "5"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL
+            value: "5m"
+
+  - it: emits goroutineLeakSampleInterval independently of pprof.enabled while gating block/mutex rates (#625)
+    set:
+      pprof:
+        enabled: false
+        blockRate: 10000000
+        mutexFraction: 5
+        goroutineLeakSampleInterval: "10m"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_BLOCK_RATE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PPROF_MUTEX_FRACTION
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL
+            value: "10m"
+
+  - it: refuses negative pprof.blockRate (#625)
+    set:
+      pprof:
+        enabled: true
+        blockRate: -1
+    asserts:
+      - failedTemplate:
+          errorPattern: "pprof.blockRate must be a non-negative integer"

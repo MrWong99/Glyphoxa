@@ -1,0 +1,24 @@
+{{- if (.Values.monitoring | default dict).enabled }}
+{{/*
+Strictly ClusterIP / internal-only Service for VictoriaMetrics (#625). Never
+exposed through Ingress or Cloudflare Tunnel: reach vmui and the PromQL API
+via `kubectl port-forward`.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "glyphoxa.monitoring.fullname" . }}
+  labels:
+    {{- include "glyphoxa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: monitoring
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.monitoring.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "glyphoxa.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: monitoring
+{{- end }}

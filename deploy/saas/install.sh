@@ -496,6 +496,12 @@ ingress:
   certManager:
     enabled: ${CERTMANAGER_ENABLED}
     clusterIssuer: letsencrypt-prod
+
+# Lightweight in-cluster metrics scraper & TSDB (VictoriaMetrics Single-Node,
+# #625): 30d PVC-backed retention, strictly ClusterIP / internal-only (reach
+# vmui via 'kubectl -n ${GX_NAMESPACE} port-forward svc/${FULLNAME}-monitoring 8428:8428').
+monitoring:
+  enabled: true
 EOF
 fi
 

@@ -980,8 +980,67 @@ catalog with a known `limits` key that is negative, fractional or `null`
 
 ### What to watch
 
-The deployment keeps no metrics history, so read `/metrics` on the web pod's
-metrics port directly:
+#### In-cluster monitoring (VictoriaMetrics Single-Node, #625)
+
+`deploy/saas/install.sh` enables `monitoring.enabled: true`, standing up a
+lightweight single-node VictoriaMetrics StatefulSet (`glyphoxa-monitoring`,
+30-day PVC-backed retention, 256 MiB RAM limit) that discovers pods in the
+release namespace via the ADR-0032 `prometheus.io/*` annotations (no
+ServiceMonitor CRDs or cluster-wide RBAC):
+
+- **Scraped automatically:** Glyphoxa `web` and `voice` pods (internal metrics
+  port `9090`), `cloudflared` (`--metrics` port `2000`), and VictoriaMetrics
+  itself (`127.0.0.1:8428/metrics`).
+- **Not scraped directly:** Postgres and Ollama do not expose native Prometheus
+  `/metrics` endpoints; Glyphoxa already exports `glyphoxa_db_query_seconds`
+  for every OLTP statement family and `glyphoxa_voice_memory_recall_seconds` /
+  `glyphoxa_embedding_backlog` for Ollama embedding latency and backlog.
+- **Strictly cluster-internal:** the VictoriaMetrics Service is `ClusterIP`
+  only and is never routed through Ingress or Cloudflare Tunnel. Reach `vmui`
+  (PromQL explorer and graph view) over `kubectl port-forward` or an SSH tunnel:
+
+```sh
+kubectl -n glyphoxa port-forward svc/glyphoxa-monitoring 8428:8428
+# Open http://127.0.0.1:8428/vmui in your local browser.
+```
+
+VictoriaMetrics exposes a standard PromQL HTTP API (`/api/v1/query`,
+`/api/v1/query_range`), so Grafana or `vmalert` / Alertmanager can layer on
+later without changing scrape targets or retention.
+
+**Starter PromQL queries (paste into `vmui`):**
+
+| Panel / question | PromQL |
+|---|---|
+| **Headline response latency p50 / p95** (SLO: p50 ≤ 1.2 s, p95 ≤ 2.5 s) | `histogram_quantile(0.50, sum by (le, agent_role) (rate(glyphoxa_voice_response_latency_seconds_bucket[5m])))` <br> `histogram_quantile(0.95, sum by (le, agent_role) (rate(glyphoxa_voice_response_latency_seconds_bucket[5m])))` |
+| **Turn outcomes & abandon reasons** | `sum by (outcome, reason) (increase(glyphoxa_voice_turn_total[15m]))` |
+| **Memory recall skip ratio (#691)** | `sum(rate(glyphoxa_voice_memory_recall_total{outcome="skip"}[5m])) / clamp_min(sum(rate(glyphoxa_voice_memory_recall_total[5m])), 1e-9)` |
+| **Memory recall p95 latency by outcome (#691)** | `histogram_quantile(0.95, sum by (le, outcome) (rate(glyphoxa_voice_memory_recall_seconds_bucket[5m])))` |
+| **Provider stage p95s (LLM turn, TTS TTFB, STT)** | `histogram_quantile(0.95, sum by (le, provider) (rate(glyphoxa_voice_llm_turn_seconds_bucket[5m])))` <br> `histogram_quantile(0.95, sum by (le, provider) (rate(glyphoxa_voice_tts_ttfb_seconds_bucket[5m])))` <br> `histogram_quantile(0.95, sum by (le, provider) (rate(glyphoxa_voice_stt_request_seconds_bucket[5m])))` |
+| **Intersentence playback gap p50 / p95 (#606)** | `histogram_quantile(0.50, sum by (le) (rate(glyphoxa_voice_playback_intersentence_gap_seconds_bucket[15m])))` <br> `histogram_quantile(0.95, sum by (le) (rate(glyphoxa_voice_playback_intersentence_gap_seconds_bucket[15m])))` |
+| **DAVE decrypt error rate** | `sum(rate(glyphoxa_voice_dave_decrypt_errors_total[5m]))` |
+| **Go heap & GC baseline (#608 `GOMEMLIMIT` sizing)** | `go_memstats_heap_inuse_bytes{pod_component=~"web\|voice"}` <br> `go_memstats_sys_bytes{pod_component=~"web\|voice"}` <br> `rate(go_gc_duration_seconds_sum{pod_component=~"web\|voice"}[5m])` <br> `go_goroutines{pod_component=~"web\|voice"}` |
+
+**Declarative profiling (`pprof.*`, #625):** enable `/debug/pprof` and
+contention/leak profiling in your values file instead of out-of-band
+`kubectl set env` patches (served strictly on the internal metrics port `9090`):
+
+```yaml
+pprof:
+  enabled: true                       # GLYPHOXA_PPROF=1 (/debug/pprof/, incl. /goroutineleak)
+  blockRate: 10000000                 # GLYPHOXA_PPROF_BLOCK_RATE (1 sample per ~10ms blocked; 0 = off)
+  mutexFraction: 5                    # GLYPHOXA_PPROF_MUTEX_FRACTION (1/5 contention events; 0 = off)
+  goroutineLeakSampleInterval: "5m"   # GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL (independent of pprof.enabled)
+```
+
+Leave `pprof.enabled: false` (default) during normal operation — `/debug/pprof`
+exposes goroutine stacks and block/mutex sampling adds overhead on the realtime
+voice path.
+
+#### Direct `/metrics` scrape (when `monitoring.enabled` is false)
+
+If you run without the in-cluster VictoriaMetrics stack, read `/metrics` on the
+web pod's metrics port directly:
 
 ```sh
 kubectl -n glyphoxa port-forward deploy/glyphoxa-web 9090:9090 &

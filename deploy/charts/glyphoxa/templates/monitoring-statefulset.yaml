@@ -1,0 +1,122 @@
+{{- if (.Values.monitoring | default dict).enabled }}
+{{/*
+VictoriaMetrics Single-Node StatefulSet (#625, ADR-0032): lightweight in-cluster
+metrics scraper and TSDB with PVC-backed retention (default 30d). Runs as a
+single non-root replica with annotation-based pod discovery and strictly
+internal ClusterIP access (monitoring-service.yaml).
+*/}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "glyphoxa.monitoring.fullname" . }}
+  labels:
+    {{- include "glyphoxa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: monitoring
+spec:
+  replicas: 1
+  serviceName: {{ include "glyphoxa.monitoring.fullname" . }}
+  selector:
+    matchLabels:
+      {{- include "glyphoxa.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: monitoring
+  template:
+    metadata:
+      labels:
+        {{- include "glyphoxa.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: monitoring
+      annotations:
+        # Roll the pod when scrape.yml changes so promscrape picks up edits.
+        checksum/config: {{ include (print $.Template.BasePath "/monitoring-configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "glyphoxa.monitoring.serviceAccountName" . }}
+      {{- $podSec := merge (deepCopy (.Values.monitoring.podSecurityContext | default dict)) (deepCopy (.Values.podSecurityContext | default dict)) }}
+      {{- with $podSec }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: victoriametrics
+          image: {{ printf "%s:%s" .Values.monitoring.image.repository .Values.monitoring.image.tag | quote }}
+          imagePullPolicy: {{ .Values.monitoring.image.pullPolicy }}
+          {{- with .Values.monitoring.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - -storageDataPath=/victoria-metrics-data
+            - {{ printf "-httpListenAddr=:%d" (int .Values.monitoring.port) | quote }}
+            - {{ printf "-retentionPeriod=%s" .Values.monitoring.retentionPeriod | quote }}
+            - -promscrape.config=/etc/victoriametrics/scrape.yml
+            - -memory.allowedPercent=60
+            {{- with .Values.monitoring.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.monitoring.port }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /victoria-metrics-data
+            - name: config
+              mountPath: /etc/victoriametrics
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          {{- with .Values.monitoring.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "glyphoxa.monitoring.fullname" . }}
+        - name: tmp
+          emptyDir: {}
+        {{- if not .Values.monitoring.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if .Values.monitoring.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        {{- with .Values.monitoring.persistence.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.monitoring.persistence.size }}
+  {{- end }}
+{{- end }}
