@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -168,6 +169,63 @@ func (s *Store) ListVoiceSessions(ctx context.Context, campaignID uuid.UUID, lim
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("storage: list voice sessions for campaign %s: %w", campaignID, err)
+	}
+	return sessions, nil
+}
+
+// MaxVoiceSessionPageLimit is the defensive upper bound on rows returned by
+// [Store.ListVoiceSessionsPage] (covers RPC max page_size 200 + 1 lookahead).
+const MaxVoiceSessionPageLimit = 201
+
+// VoiceSessionPage narrows [Store.ListVoiceSessionsPage] with a keyset cursor
+// in (started_at DESC, id DESC) order.
+type VoiceSessionPage struct {
+	BeforeStartedAt time.Time
+	BeforeID        uuid.UUID
+	Limit           int
+}
+
+// ListVoiceSessionsPage returns one keyset page of a Campaign's Voice Sessions
+// newest-first (started_at DESC, id DESC). When BeforeStartedAt is zero, starts
+// from the newest session.
+func (s *Store) ListVoiceSessionsPage(ctx context.Context, campaignID uuid.UUID, p VoiceSessionPage) ([]VoiceSession, error) {
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > MaxVoiceSessionPageLimit {
+		limit = MaxVoiceSessionPageLimit
+	}
+	var beforeAt *time.Time
+	var beforeID *uuid.UUID
+	if !p.BeforeStartedAt.IsZero() {
+		t := p.BeforeStartedAt.UTC()
+		beforeAt = &t
+		id := p.BeforeID
+		beforeID = &id
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT `+voiceSessionColumns+`
+		   FROM voice_sessions
+		  WHERE campaign_id = $1
+		    AND ($2::timestamptz IS NULL OR (started_at, id) < ($2::timestamptz, $3::uuid))
+		  ORDER BY started_at DESC, id DESC
+		  LIMIT $4`, campaignID, beforeAt, beforeID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list voice sessions page for campaign %s: %w", campaignID, err)
+	}
+	defer rows.Close()
+
+	sessions := make([]VoiceSession, 0)
+	for rows.Next() {
+		v, err := scanVoiceSession(rows)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan voice session for campaign %s: %w", campaignID, err)
+		}
+		sessions = append(sessions, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list voice sessions page for campaign %s: %w", campaignID, err)
 	}
 	return sessions, nil
 }

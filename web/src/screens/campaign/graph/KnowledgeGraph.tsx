@@ -69,6 +69,10 @@ export function KnowledgeGraph({
   matchIDs = null,
   onSelectNode,
   onGraphChanged,
+  hasMore = false,
+  loadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
 }: {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -87,6 +91,10 @@ export function KnowledgeGraph({
   matchIDs?: ReadonlySet<string> | null;
   onSelectNode: (id: string) => void;
   onGraphChanged: () => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadMoreError?: string | null;
+  onLoadMore?: () => void;
 }) {
   const { t } = useI18n();
   const shownTypes = useMemo<ReadonlySet<NodeType>>(
@@ -343,6 +351,16 @@ export function KnowledgeGraph({
             >
               {t("knowledge.fit")}
             </Button>
+          )}
+          {hasMore && onLoadMore && (
+            <Button variant="secondary" size="sm" loading={loadingMore} onClick={onLoadMore}>
+              {t("common.loadMoreEntries")}
+            </Button>
+          )}
+          {loadMoreError && (
+            <span className="gx-kg-graph__error" role="alert">
+              {t("common.loadMoreError", { message: loadMoreError })}
+            </span>
           )}
           {/* Positions are sticky across edits so a review never reshuffles the
               GM's mental map. This is the deliberate way to ask for a fresh one. */}

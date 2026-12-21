@@ -75,6 +75,60 @@ func (s *Store) ListGraphNodes(ctx context.Context, campaignID uuid.UUID) ([]KGG
 	return out, nil
 }
 
+// MaxKGGraphPageLimit is the defensive upper bound on nodes returned by
+// [Store.ListGraphNodesPage] (covers RPC max page_size 1000 + 1 lookahead).
+const MaxKGGraphPageLimit = 1001
+
+// ListGraphNodesPage returns one keyset page of graph-view Nodes in display
+// order (node_type, lower(name), id). IncludePrivate=false excludes gm_private
+// rows in SQL so guest pagination never shrinks or reveals hidden rows.
+func (s *Store) ListGraphNodesPage(ctx context.Context, campaignID uuid.UUID, p KGNodePage) ([]KGGraphNode, error) {
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > MaxKGGraphPageLimit {
+		limit = MaxKGGraphPageLimit
+	}
+	var afterType *string
+	var afterID *uuid.UUID
+	if p.AfterType != "" {
+		t := string(p.AfterType)
+		afterType = &t
+		id := p.AfterID
+		afterID = &id
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT n.id, n.node_type, n.name, n.gm_private, n.agent_id,
+		        length(n.body),
+		        (SELECT count(*) FROM kg_node_aspect a WHERE a.node_id = n.id),
+		        (SELECT count(*) FROM kg_node_aspect a WHERE a.node_id = n.id AND NOT a.gm_private)
+		   FROM kg_node n
+		  WHERE n.campaign_id = $1
+		    AND ($2::boolean OR NOT n.gm_private)
+		    AND ($3::kg_node_type IS NULL OR (n.node_type, lower(n.name), n.id) > ($3::kg_node_type, lower($4::text), $5::uuid))
+		  ORDER BY n.node_type, lower(n.name), n.id
+		  LIMIT $6`, campaignID, p.IncludePrivate, afterType, p.AfterName, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list graph nodes page for campaign %s: %w", campaignID, err)
+	}
+	defer rows.Close()
+
+	var out []KGGraphNode
+	for rows.Next() {
+		var n KGGraphNode
+		if err := rows.Scan(&n.ID, &n.Type, &n.Name, &n.GMPrivate, &n.AgentID,
+			&n.BodyLen, &n.AspectCount, &n.PublicAspectCount); err != nil {
+			return nil, fmt.Errorf("storage: scan graph node: %w", err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list graph nodes page for campaign %s: %w", campaignID, err)
+	}
+	return out, nil
+}
+
 // KGNodePair is two Nodes in one Campaign whose embeddings are close — a
 // PROBABLE-duplicate hint for the world health panel (#536). Similarity is 1
 // minus pgvector's cosine distance (<=>), so it ranges over [-1, 1]: 1.0 is

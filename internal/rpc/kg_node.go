@@ -35,7 +35,7 @@ type kgNodes struct {
 // campaign's Nodes are never mutable.
 type kgNodeStore interface {
 	CreateNode(ctx context.Context, n storage.NewKGNode) (storage.KGNode, error)
-	ListNodes(ctx context.Context, campaignID uuid.UUID) ([]storage.KGNode, error)
+	ListNodesPage(ctx context.Context, campaignID uuid.UUID, p storage.KGNodePage) ([]storage.KGNode, error)
 	UpdateNode(ctx context.Context, u storage.KGNodeUpdate) (storage.KGNode, error)
 	// DeleteNode returns the deleted Node's portrait blob key ('' when it had
 	// none) so the handler can release the bytes through the seam (#590).
@@ -153,26 +153,55 @@ func (s *kgNodes) CreateNode(
 	return connect.NewResponse(&managementv1.CreateNodeResponse{Node: toProtoNode(created)}), nil
 }
 
-// ListNodes returns the active campaign's Knowledge Graph Nodes in the storage
-// display order (type, then case-insensitive name). No campaign is CodeNotFound;
-// a storage failure is CodeInternal. A Campaign Guest without wiki.secrets gets
-// neither gm_private Nodes nor the private Aspects of the rest (ADR-0065).
+// ListNodes returns a keyset-paginated slice of the active campaign's Knowledge
+// Graph Nodes in display order (node_type, lower(name), id) (#831). No campaign
+// is CodeNotFound; a storage failure is CodeInternal. A Campaign Guest without
+// wiki.secrets gets neither gm_private Nodes (filtered in SQL so page sizes stay
+// accurate) nor the private Aspects of the rest (ADR-0065).
 func (s *kgNodes) ListNodes(
 	ctx context.Context,
-	_ *connect.Request[managementv1.ListNodesRequest],
+	req *connect.Request[managementv1.ListNodesRequest],
 ) (*connect.Response[managementv1.ListNodesResponse], error) {
+	pageSize, err := clampPageSize(req.Msg.GetPageSize(), defaultNodesPageSize, maxNodesPageSize)
+	if err != nil {
+		return nil, err
+	}
+	page := storage.KGNodePage{
+		IncludePrivate: seesSecrets(ctx),
+		Limit:          pageSize + 1,
+	}
+	if tok := strings.TrimSpace(req.Msg.GetPageToken()); tok != "" {
+		nt, name, id, derr := decodeNodeCursor(tok)
+		if derr != nil {
+			return nil, derr
+		}
+		page.AfterType = nt
+		page.AfterName = name
+		page.AfterID = id
+	}
+
 	c, err := s.active.campaignFor(ctx, "ListNodes")
 	if err != nil {
 		return nil, err
 	}
 
-	nodes, err := s.store.ListNodes(ctx, c.ID)
+	nodes, err := s.store.ListNodesPage(ctx, c.ID, page)
 	if err != nil {
 		return nil, internalErr(s.active.logger(), "ListNodes: store list failed", err, "campaign_id", c.ID)
 	}
 
+	var nextToken string
+	if len(nodes) > pageSize {
+		nodes = nodes[:pageSize]
+		last := nodes[len(nodes)-1]
+		nextToken = encodeNodeCursor(last.Type, last.Name, last.ID)
+	}
+
 	out := mapSlice(redactNodes(ctx, nodes), toProtoNode)
-	return connect.NewResponse(&managementv1.ListNodesResponse{Nodes: out}), nil
+	return connect.NewResponse(&managementv1.ListNodesResponse{
+		Nodes:         out,
+		NextPageToken: nextToken,
+	}), nil
 }
 
 // UpdateNode saves a Node's editor fields (name/body/gm_private) and returns the

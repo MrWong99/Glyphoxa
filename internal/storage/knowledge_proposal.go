@@ -171,6 +171,61 @@ func (s *Store) ListPendingKnowledgeProposals(ctx context.Context, campaignID uu
 	return out, nil
 }
 
+// MaxKnowledgeProposalPageLimit is the defensive upper bound on rows returned
+// by [Store.ListPendingKnowledgeProposalsPage] (covers RPC max page_size 500 + 1).
+const MaxKnowledgeProposalPageLimit = 501
+
+// KnowledgeProposalPage narrows [Store.ListPendingKnowledgeProposalsPage] with
+// a keyset cursor in (created_at ASC, id ASC) order.
+type KnowledgeProposalPage struct {
+	AfterCreatedAt time.Time
+	AfterID        uuid.UUID
+	Limit          int
+}
+
+// ListPendingKnowledgeProposalsPage returns one keyset page of a Campaign's
+// pending Knowledge Proposals oldest-first (created_at ASC, id ASC).
+func (s *Store) ListPendingKnowledgeProposalsPage(ctx context.Context, campaignID uuid.UUID, p KnowledgeProposalPage) ([]KnowledgeProposal, error) {
+	limit := p.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > MaxKnowledgeProposalPageLimit {
+		limit = MaxKnowledgeProposalPageLimit
+	}
+	var afterAt *time.Time
+	var afterID *uuid.UUID
+	if !p.AfterCreatedAt.IsZero() {
+		t := p.AfterCreatedAt.UTC()
+		afterAt = &t
+		id := p.AfterID
+		afterID = &id
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT `+knowledgeProposalJoinColumns+knowledgeProposalJoins+`
+		  WHERE p.campaign_id = $1 AND p.status = 'pending'
+		    AND ($2::timestamptz IS NULL OR (p.created_at, p.id) > ($2::timestamptz, $3::uuid))
+		  ORDER BY p.created_at, p.id
+		  LIMIT $4`, campaignID, afterAt, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list pending knowledge proposals page: %w", err)
+	}
+	defer rows.Close()
+
+	var out []KnowledgeProposal
+	for rows.Next() {
+		p, err := scanKnowledgeProposalJoined(rows)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan knowledge proposal: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list pending knowledge proposals page: %w", err)
+	}
+	return out, nil
+}
+
 // GetPendingKnowledgeProposal loads a single PENDING proposal by id, scoped to its
 // Campaign and joined to its authoring Agent's name (#300, ADR-0052). An
 // already-reviewed or missing id — or one in another Campaign — yields ErrNotFound;

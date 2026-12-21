@@ -50,7 +50,7 @@ type chatStore interface {
 	GetCampaignInTenant(ctx context.Context, tenantID, id uuid.UUID) (storage.Campaign, error)
 	ListPlanningThreads(ctx context.Context, campaignID uuid.UUID) ([]storage.PlanningThread, error)
 	GetPlanningThread(ctx context.Context, campaignID, id uuid.UUID) (storage.PlanningThread, error)
-	ListPlanningMessages(ctx context.Context, campaignID, threadID uuid.UUID) ([]storage.PlanningMessage, error)
+	ListPlanningMessagesPage(ctx context.Context, campaignID, threadID uuid.UUID, p storage.PlanningMessagePage) ([]storage.PlanningMessage, error)
 	CreatePlanningThread(ctx context.Context, campaignID uuid.UUID, title string) (storage.PlanningThread, error)
 	RenamePlanningThread(ctx context.Context, campaignID, id uuid.UUID, title string) (storage.PlanningThread, error)
 	DeletePlanningThread(ctx context.Context, campaignID, id uuid.UUID) error
@@ -177,11 +177,27 @@ func (s *ChatServer) ListPlanningThreads(
 	return connect.NewResponse(&managementv1.ListPlanningThreadsResponse{Threads: out}), nil
 }
 
-// GetPlanningThread returns one thread with its messages in order.
+// GetPlanningThread returns one thread with a keyset-paginated window of its
+// messages in seq ascending order (#831). Page 1 (empty page_token) returns
+// the latest page_size messages; next_page_token loads older messages before
+// the earliest returned seq.
 func (s *ChatServer) GetPlanningThread(
 	ctx context.Context,
 	req *connect.Request[managementv1.GetPlanningThreadRequest],
 ) (*connect.Response[managementv1.GetPlanningThreadResponse], error) {
+	pageSize, err := clampPageSize(req.Msg.GetPageSize(), defaultPlanningMessagesPageSize, maxPlanningMessagesPageSize)
+	if err != nil {
+		return nil, err
+	}
+	page := storage.PlanningMessagePage{Limit: pageSize + 1}
+	if tok := strings.TrimSpace(req.Msg.GetPageToken()); tok != "" {
+		beforeSeq, derr := decodeSeqCursor(tok)
+		if derr != nil {
+			return nil, derr
+		}
+		page.BeforeSeq = beforeSeq
+	}
+
 	c, cerr := s.chatCampaign(ctx, req.Msg.GetCampaignId())
 	if cerr != nil {
 		return nil, cerr
@@ -197,14 +213,22 @@ func (s *ChatServer) GetPlanningThread(
 	if err != nil {
 		return nil, internalErr(s.log, "GetPlanningThread: store get failed", err, "thread_id", threadID)
 	}
-	messages, err := s.store.ListPlanningMessages(ctx, c.ID, threadID)
+	messages, err := s.store.ListPlanningMessagesPage(ctx, c.ID, threadID, page)
 	if err != nil {
 		return nil, internalErr(s.log, "GetPlanningThread: list messages failed", err, "thread_id", threadID)
 	}
+	var nextToken string
+	if len(messages) > pageSize {
+		// messages are ordered seq ASC; drop the oldest lookahead row(s) and
+		// emit a cursor strictly before the earliest returned seq.
+		messages = messages[len(messages)-pageSize:]
+		nextToken = encodeSeqCursor(messages[0].Seq)
+	}
 	out := mapSlice(messages, toProtoPlanningMessage)
 	return connect.NewResponse(&managementv1.GetPlanningThreadResponse{
-		Thread:   toProtoPlanningThread(thread),
-		Messages: out,
+		Thread:        toProtoPlanningThread(thread),
+		Messages:      out,
+		NextPageToken: nextToken,
 	}), nil
 }
 

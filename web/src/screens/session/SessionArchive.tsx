@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@connectrpc/connect-query";
+import { createClient } from "@connectrpc/connect";
+import { useQuery, useTransport } from "@connectrpc/connect-query";
 import { ScrollText } from "lucide-react";
 
 import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
@@ -13,6 +14,8 @@ import { Page, PageHeader } from "@/components/ui/Page";
 import { QueryBoundary } from "@/components/ui/QueryBoundary";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { errorMessage } from "@/lib/connectError";
+import { dedupeById, useMorePages } from "@/lib/useMorePages";
 import { useI18n } from "@/i18n";
 import { scrollBehavior } from "@/lib/reducedMotion";
 import { HighlightsStrip } from "./HighlightsStrip";
@@ -53,11 +56,24 @@ export function SessionArchive() {
   const can = useCan();
   const guest = useCurrentUser()?.guest;
 
+  const sessionTransport = useTransport();
+  const sessionClient = useMemo(() => createClient(SessionService, sessionTransport), [sessionTransport]);
   const sessionsQ = useQuery(SessionService.method.listSessions, {}, { retry: false });
+  const sessionsPager = useMorePages({
+    firstToken: sessionsQ.data?.nextPageToken,
+    resetKey: sessionsQ.dataUpdatedAt,
+    fetchPage: async (pageToken) => {
+      const res = await sessionClient.listSessions({ pageToken });
+      return { page: res.sessions, nextPageToken: res.nextPageToken };
+    },
+  });
   // Past sessions only: one that is still running is the GM's live desk.
   const sessions = useMemo(
-    () => (sessionsQ.data?.sessions ?? []).filter((s) => s.status !== "running"),
-    [sessionsQ.data],
+    () =>
+      dedupeById([...(sessionsQ.data?.sessions ?? []), ...sessionsPager.extraPages.flat()]).filter(
+        (s) => s.status !== "running",
+      ),
+    [sessionsQ.data, sessionsPager.extraPages],
   );
 
   // The session on screen is the URL's, else the most recent one.
@@ -146,8 +162,16 @@ export function SessionArchive() {
         title={t("access.archiveTitle")}
         description={t("access.archiveLede")}
         actions={
-          sessions.length > 1 && (
-            <SessionHistory sessions={sessions} viewedSessionId={viewedId} onPick={viewSession} />
+          (sessions.length > 1 || sessionsPager.hasMore) && (
+            <SessionHistory
+              sessions={sessions}
+              viewedSessionId={viewedId}
+              onPick={viewSession}
+              hasMore={sessionsPager.hasMore}
+              loadingMore={sessionsPager.loadingMore}
+              loadMoreError={sessionsPager.loadMoreError ? errorMessage(sessionsPager.loadMoreError) : null}
+              onLoadMore={() => void sessionsPager.loadMore()}
+            />
           )
         }
       />

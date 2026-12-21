@@ -68,6 +68,13 @@ export const en = {
   "common.errPlanLimit.blobBytes": "Your plan's storage for images and audio is full. Delete a map, portrait or highlight to make room.",
   "common.errPlanLimit.textBytes": "Your plan's space for written text is full. Delete entries or planning chats to make room; until then even an edit that makes text shorter is refused.",
   "common.errPlanLimit.historyBytes": "Your plan's space for imported session history is full.",
+  // Cursor pagination controls (#831).
+  "common.loadMore": "Load more",
+  "common.loadOlderSessions": "Load older sessions",
+  "common.loadMoreEntries": "Load more entries",
+  "common.loadOlderMessages": "Load older messages",
+  "common.loadMoreProposals": "Load more suggestions",
+  "common.loadMoreError": "Couldn't load more: {message}",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -117,4 +124,10 @@ export const de: Record<keyof typeof en, string> = {
   "common.errPlanLimit.blobBytes": "Der Speicher deines Plans für Bilder und Audio ist voll. Lösche eine Karte, ein Porträt oder ein Highlight, um Platz zu schaffen.",
   "common.errPlanLimit.textBytes": "Der Platz deines Plans für geschriebenen Text ist voll. Lösche Einträge oder Planungs-Chats, um Platz zu schaffen; bis dahin wird auch eine Bearbeitung abgelehnt, die Text verkürzt.",
   "common.errPlanLimit.historyBytes": "Der Platz deines Plans für importierten Sitzungsverlauf ist voll.",
+  "common.loadMore": "Mehr laden",
+  "common.loadOlderSessions": "Ältere Sitzungen laden",
+  "common.loadMoreEntries": "Weitere Einträge laden",
+  "common.loadOlderMessages": "Ältere Nachrichten laden",
+  "common.loadMoreProposals": "Weitere Vorschläge laden",
+  "common.loadMoreError": "Konnte nicht weiterladen: {message}",
 };

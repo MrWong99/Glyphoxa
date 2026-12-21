@@ -80,7 +80,7 @@ type SessionStore interface {
 	GetActiveCampaignForUserInTenant(ctx context.Context, tenantID uuid.UUID, discordUserID string) (storage.Campaign, error)
 	GetActiveCampaignInTenant(ctx context.Context, tenantID uuid.UUID) (storage.Campaign, error)
 	GetLatestVoiceSession(ctx context.Context, campaignID uuid.UUID) (storage.VoiceSession, error)
-	ListVoiceSessions(ctx context.Context, campaignID uuid.UUID, limit int) ([]storage.VoiceSession, error)
+	ListVoiceSessionsPage(ctx context.Context, campaignID uuid.UUID, p storage.VoiceSessionPage) ([]storage.VoiceSession, error)
 	SearchTranscriptLines(ctx context.Context, campaignID uuid.UUID, query string, limit int) ([]storage.TranscriptLine, error)
 	// GetVoiceSession loads one Voice Session by id for the GenerateRecap ownership
 	// check (#274): the resolved Active Campaign must own every requested id, else
@@ -116,11 +116,6 @@ var errControlPending = errors.New("the voice worker has not confirmed the contr
 // server policy for the single-operator web tier (ADR-0039), mirroring
 // searchNodesLimit; the client sends no limit.
 const searchTranscriptLimit = 50
-
-// listSessionsLimit caps the past-session picker's result set (#270). Like
-// searchTranscriptLimit it is a fixed server policy for the single-operator web
-// tier (ADR-0039); the client sends no limit.
-const listSessionsLimit = 50
 
 // maxRecapSessions caps how many Voice Sessions one GenerateRecap may span (#274).
 // The web recaps a single session; the cap is a spend guardrail (each session is a
@@ -660,19 +655,30 @@ func (s *SessionServer) SearchTranscriptLines(
 	return connect.NewResponse(&managementv1.SearchTranscriptLinesResponse{Lines: out}), nil
 }
 
-// ListSessions returns the operator's past Voice Sessions for the resolved Active
-// Campaign, newest-first, capped at listSessionsLimit (#270). It backs the Session
-// screen's past-session picker. The Campaign is resolved server-side with the SAME
-// searchCampaign policy SearchTranscriptLines uses — the live Voice Session's
-// campaign first (so the picker lists the session on screen and its siblings), else
-// the profile-first startCampaign (durable /glyphoxa use selection → most-recent
-// fallback). NEVER a client-supplied id (AC2), so it can never list another
-// campaign's sessions. No Active Campaign yields an empty list (never-run state,
-// not an error); a storage failure is CodeInternal. A read (NO_SIDE_EFFECTS).
+// ListSessions returns a keyset-paginated slice of Voice Sessions for the
+// resolved Active Campaign, newest-first (started_at DESC, id DESC) (#270, #831).
+// It backs the Session screen's past-session picker. The Campaign is resolved
+// server-side with the SAME searchCampaign policy SearchTranscriptLines uses.
+// No Active Campaign yields an empty list (never-run state, not an error); a
+// storage failure is CodeInternal. A read (NO_SIDE_EFFECTS).
 func (s *SessionServer) ListSessions(
 	ctx context.Context,
-	_ *connect.Request[managementv1.ListSessionsRequest],
+	req *connect.Request[managementv1.ListSessionsRequest],
 ) (*connect.Response[managementv1.ListSessionsResponse], error) {
+	pageSize, err := clampPageSize(req.Msg.GetPageSize(), defaultSessionsPageSize, maxSessionsPageSize)
+	if err != nil {
+		return nil, err
+	}
+	page := storage.VoiceSessionPage{Limit: pageSize + 1}
+	if tok := strings.TrimSpace(req.Msg.GetPageToken()); tok != "" {
+		beforeAt, beforeID, derr := decodeTimeIDCursor(tok)
+		if derr != nil {
+			return nil, derr
+		}
+		page.BeforeStartedAt = beforeAt
+		page.BeforeID = beforeID
+	}
+
 	campaignID, ok, err := s.searchCampaign(ctx)
 	if err != nil {
 		return nil, internalErr(s.log, "ListSessions: resolve active campaign failed", err)
@@ -682,9 +688,16 @@ func (s *SessionServer) ListSessions(
 		return connect.NewResponse(&managementv1.ListSessionsResponse{}), nil
 	}
 
-	sessions, err := s.store.ListVoiceSessions(ctx, campaignID, listSessionsLimit)
+	sessions, err := s.store.ListVoiceSessionsPage(ctx, campaignID, page)
 	if err != nil {
 		return nil, internalErr(s.log, "ListSessions: store list failed", err, "campaign_id", campaignID)
+	}
+
+	var nextToken string
+	if len(sessions) > pageSize {
+		sessions = sessions[:pageSize]
+		last := sessions[len(sessions)-1]
+		nextToken = encodeTimeIDCursor(last.StartedAt, last.ID)
 	}
 
 	out := mapSlice(sessions, toProtoVoiceSession)
@@ -698,7 +711,10 @@ func (s *SessionServer) ListSessions(
 			vs.EndReason = ""
 		}
 	}
-	return connect.NewResponse(&managementv1.ListSessionsResponse{Sessions: out}), nil
+	return connect.NewResponse(&managementv1.ListSessionsResponse{
+		Sessions:      out,
+		NextPageToken: nextToken,
+	}), nil
 }
 
 // GenerateRecap regenerates a Butler-flavoured Recap over the requested Voice

@@ -32,11 +32,19 @@ export function SessionHistory({
   sessions,
   viewedSessionId,
   onPick,
+  hasMore = false,
+  loadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
 }: {
   sessions: readonly VoiceSession[];
   /** The session whose transcript is on screen. */
   viewedSessionId: string | null;
   onPick: (id: string) => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadMoreError?: string | null;
+  onLoadMore?: () => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -100,6 +108,22 @@ export function SessionHistory({
               </ul>
             )}
           </>
+        )}
+        {loadMoreError && (
+          <p className="gx-session-history__reason" role="alert">
+            {t("common.loadMoreError", { message: loadMoreError })}
+          </p>
+        )}
+        {hasMore && onLoadMore && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            loading={loadingMore}
+            onClick={onLoadMore}
+          >
+            {t("common.loadOlderSessions")}
+          </Button>
         )}
       </div>
     </Popover>

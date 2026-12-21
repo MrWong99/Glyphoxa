@@ -872,16 +872,22 @@ message GraphEdge {
 message GetKnowledgeGraphRequest {
   // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
   string campaign_id = 1 [(limit) = {max_len: 64}];
+  // page_size bounds the number of nodes returned in this slice (default 500, max 1000).
+  int32 page_size = 2;
+  // page_token is the opaque keyset cursor returned by a previous page.
+  string page_token = 3 [(limit) = {max_len: 2048}];
 }
 
-// GetKnowledgeGraphResponse carries the campaign's whole Knowledge Graph: every
-// Node and every Edge, in one call. GM-facing — gm_private rows are INCLUDED, and
-// the client decides whether to draw them (#534).
+// GetKnowledgeGraphResponse carries the campaign's Knowledge Graph slice: nodes
+// in display order and every edge touching those nodes. GM-facing — gm_private
+// rows are INCLUDED, and the client decides whether to draw them (#534).
 message GetKnowledgeGraphResponse {
-  // nodes is every Node in the campaign, in the list view's display order.
+  // nodes is this page's Nodes in the list view's display order.
   repeated GraphNode nodes = 1;
-  // edges is every Edge in the campaign.
+  // edges is every visible Edge incident to any returned Node in this page.
   repeated GraphEdge edges = 2;
+  // next_page_token is empty when this page reaches the end of the graph.
+  string next_page_token = 3;
 }
 
 // Map is the wire form of a Campaign Map (#538, ADR-0060). The image is NOT
@@ -1553,12 +1559,18 @@ message CreateNodeResponse {
 message ListNodesRequest {
   // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
   string campaign_id = 1 [(limit) = {max_len: 64}];
+  // page_size bounds the number of nodes returned (default 100, max 500).
+  int32 page_size = 2;
+  // page_token is the opaque keyset cursor returned by a previous page.
+  string page_token = 3 [(limit) = {max_len: 2048}];
 }
 
-// ListNodesResponse carries the campaign's Knowledge Graph Nodes in display order.
+// ListNodesResponse carries a page of the campaign's Knowledge Graph Nodes in display order.
 message ListNodesResponse {
-  // nodes is the campaign's Knowledge Graph Nodes.
+  // nodes is this page's Knowledge Graph Nodes.
   repeated Node nodes = 1;
+  // next_page_token is empty when no further pages remain.
+  string next_page_token = 2;
 }
 
 // UpdateNodeRequest carries a Node's editor fields. node_type is deliberately
@@ -1866,12 +1878,18 @@ message KnowledgeProposal {
 message ListKnowledgeProposalsRequest {
   // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
   string campaign_id = 1 [(limit) = {max_len: 64}];
+  // page_size bounds the number of proposals returned (default 100, max 500).
+  int32 page_size = 2;
+  // page_token is the opaque keyset cursor returned by a previous page.
+  string page_token = 3 [(limit) = {max_len: 128}];
 }
 
-// ListKnowledgeProposalsResponse carries the pending queue oldest-first.
+// ListKnowledgeProposalsResponse carries a page of the pending queue oldest-first.
 message ListKnowledgeProposalsResponse {
-  // proposals are the campaign's pending Knowledge Proposals, oldest-first.
+  // proposals are this page's pending Knowledge Proposals, oldest-first.
   repeated KnowledgeProposal proposals = 1;
+  // next_page_token is empty when no further pages remain.
+  string next_page_token = 2;
 }
 
 // ApproveKnowledgeProposalRequest names the proposal to approve. There is no
@@ -3754,14 +3772,20 @@ message GenerateRecapResponse {
 message ListSessionsRequest {
   // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
   string campaign_id = 1 [(limit) = {max_len: 64}];
+  // page_size bounds the number of sessions returned (default 50, max 200).
+  int32 page_size = 2;
+  // page_token is the opaque keyset cursor returned by a previous page.
+  string page_token = 3 [(limit) = {max_len: 128}];
 }
 
-// ListSessionsResponse carries the campaign's past Voice Sessions newest-first
-// (started_at DESC, id DESC), capped by the server's fixed listSessionsLimit.
+// ListSessionsResponse carries a page of the campaign's Voice Sessions newest-first
+// (started_at DESC, id DESC).
 message ListSessionsResponse {
-  // sessions are the campaign's Voice Sessions, newest-first, including the
+  // sessions are this page's Voice Sessions, newest-first, including the
   // running one when a session is live.
   repeated VoiceSession sessions = 1;
+  // next_page_token is empty when no older sessions remain.
+  string next_page_token = 2;
 }
 
 // TranscriptLineMatch is one transcript-search hit (#120): the rendered Line's
@@ -4801,12 +4825,20 @@ message ListPlanningThreadsResponse {
 message GetPlanningThreadRequest {
   string campaign_id = 1 [(limit) = {max_len: 64}];
   string thread_id = 2 [(limit) = {max_len: 64}];
+  // page_size bounds the number of messages returned (default 100, max 500).
+  int32 page_size = 3;
+  // page_token is the opaque keyset cursor returned by a previous page to load older messages.
+  string page_token = 4 [(limit) = {max_len: 128}];
 }
 
-// GetPlanningThreadResponse carries the thread and its messages in seq order.
+// GetPlanningThreadResponse carries the thread and a page of its messages in
+// seq ascending order. Page 1 returns the latest messages; next_page_token
+// loads older messages preceding the earliest returned seq.
 message GetPlanningThreadResponse {
   PlanningThread thread = 1;
   repeated PlanningMessage messages = 2;
+  // next_page_token is empty when the earliest message in the thread has been reached.
+  string next_page_token = 3;
 }
 
 // CreatePlanningThreadRequest creates a thread in the campaign; title may be
