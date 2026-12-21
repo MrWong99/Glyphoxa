@@ -183,6 +183,38 @@ func TestAudioMarkupPrompt_SuggestedTags_AppendedAsPreference(t *testing.T) {
 	}
 }
 
+func TestAllowedAudioTags(t *testing.T) {
+	c := elevenlabs.New("k")
+
+	t.Run("tag-capable models include vocabulary and suggested tags", func(t *testing.T) {
+		settings := elevenlabs.DefaultSettings()
+		settings.SuggestedAudioTags = []string{"warmly"}
+		raw, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		got := c.AllowedAudioTags(tts.Voice{ProviderID: elevenlabs.ProviderID, VoiceID: "v", Settings: raw})
+		has := map[string]bool{}
+		for _, tag := range got {
+			has[tag] = true
+		}
+		for _, want := range []string{"laughs", "chuckles", "sighs", "whispers", "pause", "warmly"} {
+			if !has[want] {
+				t.Errorf("AllowedAudioTags missing %q; got %v", want, got)
+			}
+		}
+	})
+
+	t.Run("non-tag models return empty non-nil slice", func(t *testing.T) {
+		for _, model := range []string{"eleven_flash_v2_5", "eleven_multilingual_v2", "eleven_turbo_v2_5"} {
+			got := c.AllowedAudioTags(voiceOnModel(t, model))
+			if got == nil || len(got) != 0 {
+				t.Errorf("AllowedAudioTags(%s) = %#v, want empty non-nil slice", model, got)
+			}
+		}
+	})
+}
+
 func TestSynthesize_StreamsPCMChunks_AndClosesOnEOF(t *testing.T) {
 	// Server emits 10 KiB of "PCM" (zeros) in three flushed writes.
 	const totalBytes = 10 * 1024

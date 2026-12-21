@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/soundgen"
@@ -320,6 +321,24 @@ func TestEnrichSoundNotConfigured(t *testing.T) {
 	}
 	if got := store.rows[id]; got.SoundKey != "" {
 		t.Errorf("sound key = %q, want empty (row untouched)", got.SoundKey)
+	}
+}
+
+func TestEnrichSoundNoPlatformKeyEntitlementSkipsCleanly(t *testing.T) {
+	t.Parallel()
+	tenantID, id := uuid.New(), uuid.New()
+	store := newFakeSoundEnrichStore()
+	store.rows[id] = soundRow(tenantID, id, storage.SoundKindSting)
+
+	h := EnrichSoundHandler(store, newFakeBlobs(), soundFactoryOf(nil, llmbuild.ErrNoPlatformKeyEntitlement), billing.NewOffSession(store, nil, nil), nil)
+	if err := h(context.Background(), soundPayload(t, id, tenantID, storage.SoundKindSting)); err != nil {
+		t.Fatalf("handler: %v (unentitled BYOK tenant must skip cleanly, not retry)", err)
+	}
+	if store.releaseCalls != 1 {
+		t.Errorf("release calls = %d, want 1", store.releaseCalls)
+	}
+	if got := store.rows[id]; got.SoundEnrichmentStatus != storage.EnrichmentSkipped {
+		t.Errorf("status = %q, want %q", got.SoundEnrichmentStatus, storage.EnrichmentSkipped)
 	}
 }
 

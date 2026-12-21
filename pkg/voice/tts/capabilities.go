@@ -151,3 +151,23 @@ type DialogueRequest struct {
 type DialogueSynthesizer interface {
 	SynthesizeDialogue(ctx context.Context, req DialogueRequest) (<-chan AudioChunk, error)
 }
+
+// AudioTagVocabulary is optionally implemented by a [Synthesizer] that knows
+// the exact set of inline bracketed audio tags a [Voice] renders (e.g.
+// ElevenLabs v3/v4 audio tags plus any Voice-specific SuggestedAudioTags).
+//
+// The agent delivery path type-asserts this interface to drop out-of-vocabulary
+// bracketed spans (such as "[leans on the bar]" or "[winkt ab]") before
+// synthesis so the TTS engine never reads invented tags or stage directions
+// aloud.
+//
+// Return semantics:
+//   - non-empty slice: those tag names (without brackets, matched
+//     case-insensitively) are allowed; any other [...] span is stripped.
+//   - empty non-nil slice ([]string{}): the Voice supports NO bracketed audio
+//     tags (e.g. ElevenLabs flash / multilingual v2); all [...] spans are
+//     stripped.
+//   - nil slice: the provider does not constrain brackets (pass-through).
+type AudioTagVocabulary interface {
+	AllowedAudioTags(voice Voice) []string
+}

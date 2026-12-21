@@ -15,6 +15,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
+	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
@@ -260,7 +261,7 @@ func EnrichSoundHandler(store SoundEnrichStore, blobs blob.Store, factory SoundG
 		}
 
 		gen, err := factory(ctx, p.TenantID)
-		if errors.Is(err, ErrSoundNotConfigured) {
+		if errors.Is(err, ErrSoundNotConfigured) || errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement) {
 			if merr := store.MarkHighlightSoundEnrichment(ctx, p.HighlightID, p.Kind, h.SoundRequestedAt, storage.EnrichmentSkipped); merr != nil && !errors.Is(merr, storage.ErrNotFound) {
 				release()
 				return fmt.Errorf("highlight sound enrich: mark skipped (unconfigured): %w", merr)

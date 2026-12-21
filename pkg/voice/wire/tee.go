@@ -255,3 +255,13 @@ func (t *TeeSynthesizer) publishFirstAudio(turnID string) {
 func (t *TeeSynthesizer) AudioMarkupPrompt(voice tts.Voice) string {
 	return t.inner.AudioMarkupPrompt(voice)
 }
+
+// AllowedAudioTags implements [tts.AudioTagVocabulary], forwarding to the
+// wrapped Synthesizer when it provides a vocabulary and returning nil
+// (pass-through) otherwise.
+func (t *TeeSynthesizer) AllowedAudioTags(voice tts.Voice) []string {
+	if v, ok := t.inner.(tts.AudioTagVocabulary); ok {
+		return v.AllowedAudioTags(voice)
+	}
+	return nil
+}

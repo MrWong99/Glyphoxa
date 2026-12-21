@@ -82,6 +82,12 @@ func (r *TTSRecorder) AudioMarkupPrompt(voice tts.Voice) string {
 	return r.client.AudioMarkupPrompt(voice)
 }
 
+// AllowedAudioTags implements [tts.AudioTagVocabulary]; delegates to the live
+// client so record mode applies the same bracket filter as production.
+func (r *TTSRecorder) AllowedAudioTags(voice tts.Voice) []string {
+	return r.client.AllowedAudioTags(voice)
+}
+
 // write serialises the captured sentences to tests/voice-cassettes/<name>.yaml,
 // preserving the existing Notes (with an idempotent dated provenance line, see
 // appendProvenance) and re-prepending the hand-authored header comment block

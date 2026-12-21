@@ -17,7 +17,7 @@ func TestScrubSpoken_RemovesMarkdownKeepsContent(t *testing.T) {
 		{"italic", "Das war *wirklich* knapp.", "Das war wirklich knapp."},
 		{"underscore emphasis", "That was _really_ close, __friend__.", "That was really close, friend."},
 		{"bold italic", "***Halt!***", "Halt!"},
-		{"roleplay action", "*lacht leise* Na gut.", "lacht leise Na gut."},
+		{"roleplay action", "*lacht leise* Na gut.", "Na gut."},
 		{"emphasis cut by the sentence boundary, opener", "**Achtung!", "Achtung!"},
 		{"emphasis cut by the sentence boundary, closer", "Gefahr im Verzug.**", "Gefahr im Verzug."},
 		{"heading", "## Die Taverne", "Die Taverne"},
@@ -127,15 +127,113 @@ func TestCommitSpoken_AnchorTrimmedAway_DropsTheLateCommit(t *testing.T) {
 	}
 }
 
-// TestScrubSpoken_KeepsTheWordsOfANarratedAction pins the premise of the
-// prompt's stage-direction rule (#702): under a plain persona prompt both Claude
-// Haiku models opened replies with an asterisk-wrapped action ("*wischt sich
-// die Hände an der Schürze ab*"). The scrub removes the asterisks but keeps the
-// words — it cannot tell an action from an emphasized word — so the voice would
-// read the stage direction aloud. Only the prompt can keep it out (see
-// TestSystemPrompt_StageDirectionRule).
-func TestScrubSpoken_KeepsTheWordsOfANarratedAction(t *testing.T) {
-	if got := scrubSpoken("*wischt sich die Hände ab* Was darf's sein?"); got != "wischt sich die Hände ab Was darf's sein?" {
-		t.Errorf("scrubSpoken = %q; the premise of the prompt rule (the words survive the scrub) no longer holds", got)
+// TestScrubSpoken_DropsStageDirectionsKeepsEmphasis pins that single-asterisk
+// and parenthetical stage directions are removed before TTS, while normal
+// bold/italic emphasis and non-action parentheticals keep their words.
+func TestScrubSpoken_DropsStageDirectionsKeepsEmphasis(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"german asterisk action prefix", "*wischt sich die Hände ab* Was darf's sein?", "Was darf's sein?"},
+		{"third-person asterisk action with period", "*Flo lacht leise und winkt ab.* Na klar, setz dich!", "Na klar, setz dich!"},
+		{"mid-sentence asterisk action", "Na gut, *seufzt tief* dann komm mal rein.", "Na gut, dann komm mal rein."},
+		{"english asterisk action", "*laughs softly and waves* Come on in!", "Come on in!"},
+		{"german paren action", "(lacht leise und winkt ab) Vergiss es.", "Vergiss es."},
+		{"english paren action", "Sure thing (chuckles softly) take a seat.", "Sure thing take a seat."},
+		{"trailing asterisk action before period", "Na gut *lacht leise*.", "Na gut."},
+		{"stage direction only yields empty", "*Flo lacht leise und winkt ab.*", ""},
+		{"bold action keeps words", "**Er lacht laut!**", "Er lacht laut!"},
+		{"emphasized non-action word kept", "Das war *wirklich* knapp.", "Das war wirklich knapp."},
+		{"normal parenthetical kept", "Das war (glaube ich) gestern.", "Das war (glaube ich) gestern."},
+		{"math parens kept", "Das sind 5*(2+1) Münzen.", "Das sind 5*(2+1) Münzen."},
+	} {
+		if got := scrubSpoken(c.in); got != c.want {
+			t.Errorf("%s: scrubSpoken(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+// TestScrubAudioTags_FiltersUnknownAndNonTagModels pins vocabulary-aware
+// bracket filtering: valid ElevenLabs tags pass through case-insensitively,
+// invented tags and bracketed actions are stripped, and an empty vocabulary
+// strips every bracketed span.
+func TestScrubAudioTags_FiltersUnknownAndNonTagModels(t *testing.T) {
+	allowed := map[string]bool{
+		"laughs":     true,
+		"chuckles":   true,
+		"sighs":      true,
+		"cheerfully": true,
+		"long pause": true,
+	}
+	for _, c := range []struct {
+		name    string
+		in      string
+		allowed map[string]bool
+		want    string
+	}{
+		{"valid tags kept", "[laughs] Das glaubst du doch nicht! [long pause] Komm rein.", allowed, "[laughs] Das glaubst du doch nicht! [long pause] Komm rein."},
+		{"valid tag case-insensitive", "[Laughs] Hallo!", allowed, "[Laughs] Hallo!"},
+		{"bracketed gesture dropped", "[leans on the bar] Was darf's sein?", allowed, "Was darf's sein?"},
+		{"german invented tag dropped", "[winkt ab] Na klar, setz dich!", allowed, "Na klar, setz dich!"},
+		{"mixed valid and unknown", "[chuckles] Na ja, [softly] wir sehen weiter.", allowed, "[chuckles] Na ja, wir sehen weiter."},
+		{"closing tag dropped", "[cheerfully] Hallo [/cheerfully]", allowed, "[cheerfully] Hallo"},
+		{"unknown tag before period", "Hallo [winkt ab].", allowed, "Hallo."},
+		{"only unknown tag yields empty", "[leans on the bar]", allowed, ""},
+		{"non-tag voice strips all brackets", "[laughs] Hallo [pause] Freund!", map[string]bool{}, "Hallo Freund!"},
+	} {
+		if got := scrubAudioTags(c.in, c.allowed); got != c.want {
+			t.Errorf("%s: scrubAudioTags(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+type vocabSynth struct {
+	tags []string
+}
+
+func (vocabSynth) Synthesize(context.Context, tts.SynthesizeRequest) (<-chan tts.AudioChunk, error) {
+	ch := make(chan tts.AudioChunk)
+	close(ch)
+	return ch, nil
+}
+func (vocabSynth) AudioMarkupPrompt(tts.Voice) string    { return "tags" }
+func (v vocabSynth) AllowedAudioTags(tts.Voice) []string { return v.tags }
+
+// TestDeliveredText_ScrubsStageDirectionsAndUnknownTagsWithSelfLabels pins the
+// combined delivery-path ordering across scrubSpoken, stripSelfLabels, and
+// scrubAudioTags.
+func TestDeliveredText_ScrubsStageDirectionsAndUnknownTagsWithSelfLabels(t *testing.T) {
+	r := NewReplier(Config{
+		Persona:     Persona{Name: "Flo", Voice: tts.Voice{VoiceID: "v"}},
+		Engine:      nopEngine{},
+		Synthesizer: vocabSynth{tags: []string{"laughs", "chuckles"}},
+	})
+	for _, c := range []struct {
+		name string
+		in   string
+		want string // "" means skipped (nothing dispatched)
+	}{
+		{"valid tag before self label", "[laughs] Flo: Na klar!", "[laughs] Na klar!"},
+		{"unknown tag before self label", "[winkt ab] Flo: Na klar!", "Na klar!"},
+		{"bracketed self label", "[Flo]: Na klar!", "Na klar!"},
+		{"asterisk action and valid tag", "*Flo lacht leise und winkt ab.* [chuckles] Na klar!", "[chuckles] Na klar!"},
+		{"stage direction only is dropped", "*Flo lacht leise und winkt ab.*", ""},
+		{"unknown tag only is dropped", "[leans on the bar]", ""},
+	} {
+		var spoken []string
+		d := r.newDeliveredText(context.Background(), func(rep orchestrator.Reply) error {
+			spoken = append(spoken, rep.Sentence)
+			return nil
+		})
+		if err := d.emit(c.in); err != nil {
+			t.Fatalf("%s: emit(%q): %v", c.name, c.in, err)
+		}
+		if c.want == "" {
+			if len(spoken) != 0 {
+				t.Errorf("%s: emit(%q) dispatched %q, want nothing", c.name, c.in, spoken)
+			}
+			continue
+		}
+		if len(spoken) != 1 || spoken[0] != c.want || d.text() != c.want {
+			t.Errorf("%s: emit(%q) spoke %q and committed %q, want %q", c.name, c.in, spoken, d.text(), c.want)
+		}
 	}
 }

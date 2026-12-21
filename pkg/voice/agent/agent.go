@@ -463,6 +463,13 @@ type Replier struct {
 	// own output ([selfLabelsFor]): its name, plus the Table Talk labels when a
 	// recaller is wired. Fixed at construction.
 	selfLabels []string
+
+	// allowedAudioTags and filterAudioTags are resolved once at construction
+	// when cfg.Synthesizer implements [tts.AudioTagVocabulary]: any [...]
+	// span outside allowedAudioTags is stripped before TTS so invented tags or
+	// bracketed stage directions are never read aloud.
+	allowedAudioTags map[string]bool
+	filterAudioTags  bool
 }
 
 // refusedRoutesCap bounds [Replier.refused]; the oldest id goes first.
@@ -487,7 +494,37 @@ func NewReplier(cfg Config) *Replier {
 	if ring, ok := cfg.TableTalk.(*orchestrator.TableTalk); ok && ring == nil {
 		cfg.TableTalk = nil // a typed-nil ring is "off", exactly like an untyped nil
 	}
-	return &Replier{cfg: cfg, engine: engine, selfLabels: selfLabelsFor(cfg.Persona.Name, cfg.TableTalk != nil)}
+	var allowedTags map[string]bool
+	var filterTags bool
+	if vocab, ok := cfg.Synthesizer.(tts.AudioTagVocabulary); ok {
+		if tags := vocab.AllowedAudioTags(cfg.Persona.Voice); tags != nil {
+			filterTags = true
+			allowedTags = make(map[string]bool, len(tags))
+			for _, tag := range tags {
+				if k := strings.ToLower(strings.TrimSpace(tag)); k != "" {
+					allowedTags[k] = true
+				}
+			}
+		}
+	}
+	return &Replier{
+		cfg:              cfg,
+		engine:           engine,
+		selfLabels:       selfLabelsFor(cfg.Persona.Name, cfg.TableTalk != nil),
+		allowedAudioTags: allowedTags,
+		filterAudioTags:  filterTags,
+	}
+}
+
+func (r *Replier) newDeliveredText(ctx context.Context, dispatch func(orchestrator.Reply) error) *deliveredText {
+	return &deliveredText{
+		dispatch:         dispatch,
+		voice:            r.cfg.Persona.Voice,
+		selfLabels:       r.selfLabels,
+		allowedAudioTags: r.allowedAudioTags,
+		filterAudioTags:  r.filterAudioTags,
+		pipelined:        orchestrator.PipelinedDispatch(ctx),
+	}
 }
 
 // unknownSpeakerLabel is the user-line attribution for a speaker the SpeakerName
@@ -607,6 +644,12 @@ type deliveredText struct {
 	// start, which quoted dialogue ("Greta said: …") never produces.
 	selfLabels []string
 
+	// allowedAudioTags / filterAudioTags carry the Voice's [tts.AudioTagVocabulary]
+	// into [deliveredText.emit] so out-of-vocabulary "[...]" spans are dropped
+	// before TTS, history commit, and Transcript recording.
+	allowedAudioTags map[string]bool
+	filterAudioTags  bool
+
 	// attempted: some dispatch reached the synthesizer — audio MAY exist even
 	// when nothing committed, because [orchestrator.ErrNotDelivered] covers a
 	// #436 mid-stream TTS failure where a fragment already played, not only a
@@ -627,6 +670,9 @@ func (d *deliveredText) emit(sentence string) error {
 	sentence = scrubSpoken(sentence)
 	if len(d.selfLabels) > 0 {
 		sentence = stripSelfLabels(d.selfLabels, sentence)
+	}
+	if d.filterAudioTags {
+		sentence = scrubAudioTags(sentence, d.allowedAudioTags)
 	}
 	if !hasSpeakable(sentence) {
 		// The whole sentence WAS the label ("Mira:") or markup ("```json"). There
@@ -795,8 +841,7 @@ func (r *Replier) streamTurn(ctx, parent context.Context, routeID, speakerID, te
 	// fully synthesized under a live turn ctx. A dispatch rejected because the
 	// turn was cancelled (mute/barge) never reaches the spoken text: the room
 	// never heard it.
-	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfLabels: r.selfLabels,
-		pipelined: orchestrator.PipelinedDispatch(ctx)}
+	d := r.newDeliveredText(ctx, dispatch)
 
 	// Generation: drain the engine into the queue. The queue never blocks the
 	// generator (that would put playback back under the generation deadline); it
@@ -940,8 +985,7 @@ func (r *Replier) fallbackTurn(ctx, parent context.Context, turn uint64, message
 	// nothing and is swallowed (returning it would misclassify the turn as
 	// provider_error; the reactor already recorded tts_error); a cut stops the
 	// turn.
-	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfLabels: r.selfLabels,
-		pipelined: orchestrator.PipelinedDispatch(ctx)}
+	d := r.newDeliveredText(ctx, dispatch)
 	err = d.emit(reply)
 	d.wait()
 	r.commitSpoken(turn, d.text())
@@ -1011,8 +1055,7 @@ func (r *Replier) textModalityTurn(ctx, parent context.Context, turn uint64, utt
 	// Spoken delivery: sentence-split the whole answer and dispatch each through
 	// the shared emitter (ADR-0012, #444), committing only what was delivered.
 	var split sentenceSplitter
-	d := &deliveredText{dispatch: dispatch, voice: r.cfg.Persona.Voice, selfLabels: r.selfLabels,
-		pipelined: orchestrator.PipelinedDispatch(ctx)}
+	d := r.newDeliveredText(ctx, dispatch)
 	for _, sentence := range split.Push(answer) {
 		if err := d.emit(sentence); err != nil {
 			d.wait()

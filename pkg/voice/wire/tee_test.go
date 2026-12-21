@@ -314,6 +314,31 @@ func TestTee_AudioMarkupPromptPassesThrough(t *testing.T) {
 	}
 }
 
+type vocabFakeSynth struct {
+	*fakeSynth
+	tags []string
+}
+
+func (v vocabFakeSynth) AllowedAudioTags(tts.Voice) []string { return v.tags }
+
+func TestTee_AllowedAudioTagsPassesThrough(t *testing.T) {
+	sink := wire.PlaybackSinkFunc(func(context.Context, <-chan tts.AudioChunk) {})
+	v := tts.Voice{ProviderID: "elevenlabs", VoiceID: "george"}
+
+	// Inner without AudioTagVocabulary returns nil (pass-through).
+	plainTee := wire.NewTeeSynthesizer(&fakeSynth{}, sink, nil)
+	if got := plainTee.AllowedAudioTags(v); got != nil {
+		t.Errorf("plain inner AllowedAudioTags = %#v, want nil", got)
+	}
+
+	// Inner implementing AudioTagVocabulary forwards its tags.
+	vocabTee := wire.NewTeeSynthesizer(vocabFakeSynth{fakeSynth: &fakeSynth{}, tags: []string{"laughs", "sighs"}}, sink, nil)
+	got := vocabTee.AllowedAudioTags(v)
+	if len(got) != 2 || got[0] != "laughs" || got[1] != "sighs" {
+		t.Errorf("vocab inner AllowedAudioTags = %#v, want [laughs sighs]", got)
+	}
+}
+
 // TestTee_PublishesFirstAudioOncePerSentence pins A3 hook 1: a sentence with
 // several chunks publishes exactly ONE voiceevent.FirstAudio, carrying the turn
 // id installed on the synthesis context, at the moment the first chunk crosses

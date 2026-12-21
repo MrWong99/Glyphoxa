@@ -165,3 +165,15 @@ The Butler's `web_search` Tool (ADR-0071) adds **no Component and no Provider Co
 Stored clips and images are encrypted with a key derived from `GLYPHOXA_SECRET`
 (HKDF-SHA256), unless `GLYPHOXA_BLOB_KEY` names one. Losing or replacing the app
 secret therefore affects blobs as well as saved provider keys.
+
+## Amendment: Highlight sound enrichment rides Platform Keys when entitled (2026-12-21)
+
+When a Tenant has no saved `tts` Provider Config row (or a keyless `"env"`
+placeholder row), Highlight sound enrichment (`newSoundFactory`) resolves
+through `llmbuild.ResolveKeyGated` onto the deployment's `ELEVENLABS_API_KEY`
+whenever the Tenant holds a platform-key entitlement (ADR-0054/0055/0065) —
+matching live voice TTS, TTS preview, image generation, and Butler web search.
+An explicit non-ElevenLabs `tts` Provider Config still leaves sound enrichment
+unconfigured (`ErrSoundNotConfigured`), and an unentitled BYOK Tenant without a
+saved ElevenLabs key is refused with `ErrNoPlatformKeyEntitlement`
+(`CodeFailedPrecondition` on RPC, clean skip in the background job).

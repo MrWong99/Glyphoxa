@@ -619,8 +619,11 @@ func TestSystemPrompt_StageDirectionRule(t *testing.T) {
 	}
 
 	for _, prompt := range []string{voiced, bare} {
-		if strings.Contains(prompt, "third person") {
-			t.Errorf("the rule forbids the third person, overriding a Persona's speech pattern:\n%s", prompt)
+		if !strings.Contains(prompt, "first-person spoken dialogue") {
+			t.Errorf("the rule does not require direct first-person spoken dialogue:\n%s", prompt)
+		}
+		if !strings.Contains(prompt, "unless your persona explicitly") {
+			t.Errorf("the rule does not preserve a Persona's explicit third-person speech override:\n%s", prompt)
 		}
 	}
 }
