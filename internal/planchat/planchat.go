@@ -410,10 +410,13 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	}
 
 	// The tool ctx: campaign-stamped for the knowledge writer / recapper
-	// (knowledge.WithCampaign — the off-session path), caller-stamped so
+	// (knowledge.WithCampaign — the off-session path), surface-stamped so
+	// Open Planning Calls never receive OwnPending echoes of GM-private chat
+	// proposals (ADR-0052/0062/0074, #646), caller-stamped so
 	// propose_knowledge attributes proposals to the Butler (ADR-0029), and
 	// bounded by the exchange timeout.
 	runCtx := knowledge.WithCampaign(ctx, campaign.ID)
+	runCtx = knowledge.WithProposalSurface(runCtx, mode.proposalSurface())
 	runCtx = tool.WithCaller(runCtx, butler.ID.String())
 	// The recap Tool's own LLM calls are this exchange's spend: hand the shared
 	// recap engine this exchange's recorder so they reach its Usage Ledger and

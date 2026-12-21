@@ -57,6 +57,18 @@ func (m exchangeMode) surface() string {
 	return "chat"
 }
 
+// proposalSurface returns the Knowledge Proposal surface for this exchange
+// (ADR-0052, ADR-0062, ADR-0074, #646): typed planning chat and GM-only
+// Planning Calls are GM-private ('chat'); an Open Planning Call is
+// player-audible ('open_planning_call') so it never receives OwnPending echoes
+// of 'chat' proposals.
+func (m exchangeMode) proposalSurface() storage.ProposalSurface {
+	if m.open {
+		return storage.ProposalSurfaceOpenPlanningCall
+	}
+	return storage.ProposalSurfaceChat
+}
+
 // systemPrompt is the exchange's system message: the stable prefix, followed
 // on a Planning Call by the voice instructions. scenesWithheld is the
 // [ScenesWithheld] mark of this exchange's ctx, read anew for every exchange:

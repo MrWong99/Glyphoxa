@@ -40,7 +40,7 @@ func fileProposal(t *testing.T, st *storage.Store, campaignID, agentID uuid.UUID
 	if err != nil {
 		t.Fatalf("list before: %v", err)
 	}
-	if err := st.CreateKnowledgeProposal(ctx, campaignID, agentID, payload); err != nil {
+	if err := st.CreateKnowledgeProposal(ctx, campaignID, agentID, payload, storage.ProposalSurfaceVoice); err != nil {
 		t.Fatalf("CreateKnowledgeProposal: %v", err)
 	}
 	after, err := st.ListPendingKnowledgeProposals(ctx, campaignID)

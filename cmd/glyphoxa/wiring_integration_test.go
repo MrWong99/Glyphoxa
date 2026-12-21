@@ -199,7 +199,7 @@ func TestManagementMounts_ApproveProposalHonorsQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal proposed write: %v", err)
 	}
-	if err := store.CreateKnowledgeProposal(ctx, campaignID, butler.ID, pw); err != nil {
+	if err := store.CreateKnowledgeProposal(ctx, campaignID, butler.ID, pw, storage.ProposalSurfaceChat); err != nil {
 		t.Fatalf("create knowledge proposal: %v", err)
 	}
 	pending, err := store.ListPendingKnowledgeProposals(ctx, campaignID)

@@ -1137,3 +1137,10 @@ the Voice Session's stop.
 An older build keeps working on the new schema and never sees an offer. Roll
 binaries back before the schema, and never migrate down while a process of
 this release runs.
+
+## Amendment: Open Planning Calls use a separate Knowledge Proposal surface (2026-12-21, #646)
+
+A Planning Call runs through `planchat.Engine.VoiceExchange`, which invokes `propose_knowledge` through `knowledge.Adapter`. Because an Open Planning Call (`open_to_all = true`) is audible to everyone in the voice channel, it must never receive `OwnPending` write-time dedup echoes of pending proposals the Butler filed in GM-private surfaces (typed planning chat or GM-only Planning Calls).
+
+- `planchat.Engine` stamps `knowledge.WithProposalSurface` per exchange from `VoiceOptions.OpenToAll`: GM-only Planning Calls (`open_to_all = false`) share the GM-private `chat` surface with typed planning chat, while Open Planning Calls (`open_to_all = true`) stamp `open_planning_call` on every exchange (including exchanges where only the GM spoke, because everyone in the channel hears the Butler's answer).
+- `knowledge_proposal.surface` (migration 00073, [ADR-0052](0052-kg-write-proposals.md), [ADR-0062](0062-butler-planning-chat.md)) stores the surface with fail-closed default `chat`, and `Adapter.ExistingKnowledge` restricts `OwnPending` echoes to exact same-surface matches. Silent deduplication still runs across all surfaces without an "already noted" oracle.

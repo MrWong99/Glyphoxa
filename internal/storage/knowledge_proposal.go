@@ -23,6 +23,35 @@ import (
 // verbatim as jsonb (the pkg/tool.ProposedWrite union), interpreted only at
 // approval time.
 
+// ProposalSurface names which surface filed a Knowledge Proposal (ADR-0052,
+// ADR-0062, ADR-0074, #646): Adapter.ExistingKnowledge only echoes a caller's
+// own pending proposals from the SAME surface, so GM-private planning proposals
+// never leak into player-audible voice surfaces.
+type ProposalSurface string
+
+const (
+	// ProposalSurfaceVoice marks a proposal filed during a live Voice Session.
+	ProposalSurfaceVoice ProposalSurface = "voice"
+	// ProposalSurfaceChat marks a proposal filed from the GM-only typed
+	// planning chat or a GM-only Planning Call. It is also the fail-closed
+	// default for legacy rows and any unknown/unset surface.
+	ProposalSurfaceChat ProposalSurface = "chat"
+	// ProposalSurfaceOpenPlanningCall marks a proposal filed during an Open
+	// Planning Call (open_to_all = true, ADR-0074): player-audible, so it must
+	// never receive echoes of GM-private chat proposals.
+	ProposalSurfaceOpenPlanningCall ProposalSurface = "open_planning_call"
+)
+
+// Valid reports whether s is one of the known proposal surfaces.
+func (s ProposalSurface) Valid() bool {
+	switch s {
+	case ProposalSurfaceVoice, ProposalSurfaceChat, ProposalSurfaceOpenPlanningCall:
+		return true
+	default:
+		return false
+	}
+}
+
 // KnowledgeProposal is one persisted proposal row. ProposedWrite is the raw
 // jsonb tagged union; ReviewedAt is nil until the GM acts. AuthoringAgentName is
 // the filing Agent's display name, joined from the agents table by the list/get
@@ -34,8 +63,11 @@ type KnowledgeProposal struct {
 	AuthoringAgentName string
 	ProposedWrite      json.RawMessage
 	Status             string
-	CreatedAt          time.Time
-	ReviewedAt         *time.Time
+	// Surface records which surface filed the proposal ('voice', 'chat', or
+	// 'open_planning_call'; ADR-0052/0062/0074, #646).
+	Surface    ProposalSurface
+	CreatedAt  time.Time
+	ReviewedAt *time.Time
 	// JournalCharacterID is set on a proposal the Session Journal job filed about
 	// a Player Character (ADR-0066); the Butler is still its authoring Agent.
 	// Invalid on an Agent's own proposal — and on a journal proposal whose
@@ -55,7 +87,7 @@ type KnowledgeProposal struct {
 // proposals have none, and one whose Character was deleted keeps its row.
 const knowledgeProposalJoinColumns = `
 	p.id, p.campaign_id, p.authoring_agent_id, a.name,
-	p.proposed_write, p.status, p.created_at, p.reviewed_at,
+	p.proposed_write, p.status, p.surface, p.created_at, p.reviewed_at,
 	p.journal_character_id, COALESCE(jc.name, '')`
 
 // knowledgeProposalJoins is the FROM clause [knowledgeProposalJoinColumns]
@@ -69,7 +101,7 @@ func scanKnowledgeProposalJoined(row pgx.Row) (KnowledgeProposal, error) {
 	var p KnowledgeProposal
 	err := row.Scan(
 		&p.ID, &p.CampaignID, &p.AuthoringAgentID, &p.AuthoringAgentName,
-		&p.ProposedWrite, &p.Status, &p.CreatedAt, &p.ReviewedAt,
+		&p.ProposedWrite, &p.Status, &p.Surface, &p.CreatedAt, &p.ReviewedAt,
 		&p.JournalCharacterID, &p.JournalCharacterName,
 	)
 	return p, err
@@ -85,18 +117,27 @@ type ProposalBlockedError struct{ Reason string }
 
 func (e *ProposalBlockedError) Error() string { return e.Reason }
 
-// CreateKnowledgeProposal inserts a pending proposal and returns the persisted
-// row. proposedWrite is the raw jsonb payload (the caller marshals it). This layer
-// does NO dedup by design: exact/normalized write-time dedup lives one layer up in
-// the Tool handler (pkg/tool remember_knowledge, #411), which suppresses a repeat
-// BEFORE calling here; genuine near-duplicates that differ in wording still land
-// side-by-side for the GM to merge or reject (ADR-0052: similarity is a hint, not a
-// semantic judgment — no auto-merge).
-func (s *Store) CreateKnowledgeProposal(ctx context.Context, campaignID, agentID uuid.UUID, proposedWrite []byte) error {
+// CreateKnowledgeProposal inserts a pending proposal stamped with the surface
+// that filed it. proposedWrite is the raw jsonb payload (the caller marshals
+// it). An empty surface fails closed to [ProposalSurfaceChat] so a caller that
+// omits it never exposes the row to player-audible voice surfaces; an
+// unrecognized non-empty surface is rejected. This layer does NO dedup by
+// design: exact/normalized write-time dedup lives one layer up in the Tool
+// handler (pkg/tool remember_knowledge, #411), which suppresses a repeat
+// BEFORE calling here; genuine near-duplicates that differ in wording still
+// land side-by-side for the GM to merge or reject (ADR-0052: similarity is a
+// hint, not a semantic judgment — no auto-merge).
+func (s *Store) CreateKnowledgeProposal(ctx context.Context, campaignID, agentID uuid.UUID, proposedWrite []byte, surface ProposalSurface) error {
+	if surface == "" {
+		surface = ProposalSurfaceChat
+	}
+	if !surface.Valid() {
+		return fmt.Errorf("storage: create knowledge proposal: unknown surface %q", surface)
+	}
 	_, err := s.db.Exec(ctx,
-		`INSERT INTO knowledge_proposal (campaign_id, authoring_agent_id, proposed_write)
-		 VALUES ($1, $2, $3)`,
-		campaignID, agentID, proposedWrite)
+		`INSERT INTO knowledge_proposal (campaign_id, authoring_agent_id, proposed_write, surface)
+		 VALUES ($1, $2, $3, $4)`,
+		campaignID, agentID, proposedWrite, string(surface))
 	if err != nil {
 		return fmt.Errorf("storage: create knowledge proposal: %w", err)
 	}
