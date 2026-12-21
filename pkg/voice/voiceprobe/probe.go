@@ -175,7 +175,7 @@ func Join(ctx context.Context, cfg Config) (*Probe, error) {
 	joinCtx, cancel := context.WithTimeout(ctx, joinTimeout)
 	defer cancel()
 	if err := client.OpenGateway(joinCtx); err != nil {
-		client.Close(context.Background())
+		gxvoice.CloseClient(context.Background(), client)
 		return nil, fmt.Errorf("voiceprobe: open gateway: %w", err)
 	}
 	mgr := gxvoice.NewManager(client, gxvoice.WithLogger(log), gxvoice.WithDave(true),
@@ -183,7 +183,7 @@ func Join(ctx context.Context, cfg Config) (*Probe, error) {
 	sess, err := mgr.Open(joinCtx, cfg.Guild, cfg.Channel)
 	if err != nil {
 		_ = mgr.Close()
-		client.Close(context.Background())
+		gxvoice.CloseClient(context.Background(), client)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("voiceprobe: no voice connection after %s: check the channel ID and that the probe bot is in the guild with Connect and Speak there: %w", joinTimeout, err)
 		}
@@ -323,7 +323,7 @@ func (p *Probe) Close() error {
 	p.closeOnce.Do(func() {
 		p.closeErr = p.sess.Close()
 		_ = p.mgr.Close()
-		p.client.Close(context.Background())
+		gxvoice.CloseClient(context.Background(), p.client)
 	})
 	return p.closeErr
 }

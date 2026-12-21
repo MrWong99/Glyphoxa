@@ -105,9 +105,13 @@ func WithInboundBuffer(n int) ManagerOption {
 
 // NewManager creates a Manager over client's voice manager. DAVE is wired by the
 // caller at client construction (see [DaveOption]); NewManager only borrows the
-// already-built voice manager.
+// already-built voice manager. Voice-manager operations serialize against
+// [CloseClient] via client's per-client guard (#799).
 func NewManager(client *bot.Client, opts ...ManagerOption) *Manager {
-	return newManager(disgoVoiceManager{client.VoiceManager}, opts...)
+	return newManager(disgoVoiceManager{
+		m:  client.VoiceManager,
+		mu: clientLock(client),
+	}, opts...)
 }
 
 // newManager is the internal constructor over the voiceManager seam, so tests
@@ -215,20 +219,48 @@ func (m *Manager) Close() error {
 }
 
 // disgoVoiceManager adapts disgo's voice.Manager to the voiceManager seam,
-// wrapping each created voice.Conn as a voiceConn. It is a pure pass-through;
-// the seam exists only so tests need not stand up a real client.
+// serializing CreateConn, RemoveConn, and returned conn.Close calls against
+// [CloseClient] via the client's per-client mutex (#799).
 type disgoVoiceManager struct {
-	m voice.Manager
+	m  voice.Manager
+	mu *sync.Mutex
 }
 
 func (d disgoVoiceManager) CreateConn(guild snowflake.ID) voiceConn {
-	return d.m.CreateConn(guild)
+	d.mu.Lock()
+	conn := d.m.CreateConn(guild)
+	d.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	return &lockedVoiceConn{Conn: conn, mu: d.mu}
 }
 
 func (d disgoVoiceManager) RemoveConn(guild snowflake.ID) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.m.RemoveConn(guild)
 }
 
-// Compile-time guard that every disgo voice.Conn satisfies our voiceConn
-// subset; if disgo's method signatures drift this fails to build, not at runtime.
-var _ voiceConn = (voice.Conn)(nil)
+// lockedVoiceConn wraps disgo's voice.Conn so Close holds the per-client mutex
+// across conn.Close (which invokes removeConnFunc -> VoiceManager.RemoveConn,
+// mutating the same map disgo's VoiceManager.Close iterates without connsMu,
+// #799). Embedding voice.Conn preserves UDP()/Gateway() for [Session.MediaLiveness].
+type lockedVoiceConn struct {
+	voice.Conn
+	mu *sync.Mutex
+}
+
+func (c *lockedVoiceConn) Close(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Conn.Close(ctx)
+}
+
+// Compile-time guards that disgo's voice.Conn and lockedVoiceConn satisfy our
+// voiceConn subset; if disgo's method signatures drift this fails to build, not
+// at runtime.
+var (
+	_ voiceConn = (voice.Conn)(nil)
+	_ voiceConn = (*lockedVoiceConn)(nil)
+)

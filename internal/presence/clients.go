@@ -307,7 +307,7 @@ func NewClients(store TenantStore, cipher *crypto.Cipher, reg *Registry, envToke
 	}
 	c.open = func(ctx context.Context, client *bot.Client) error { return client.OpenGateway(ctx) }
 	c.register = restRegister
-	c.closeClient = func(client *bot.Client) { client.Close(context.Background()) }
+	c.closeClient = func(client *bot.Client) { gxvoice.CloseClient(context.Background(), client) }
 	c.fetchMember = c.restGetMember
 	return c
 }
@@ -586,6 +586,9 @@ func (c *Clients) buildOpen(ctx context.Context, token string) (*bot.Client, err
 // client's per-client CloseLatch FIRST (#686) so any in-flight IDENTIFY wait
 // or dial unwinds immediately and disgo's background reconnect loop can never
 // dial again even if Close exceeds closeTimeout and finishes in the background.
+// The default closeClient routes through [gxvoice.CloseClient] so live voice
+// connections are snapshotted and closed under the per-client mutex without
+// invoking disgo's racy VoiceManager.Close (#799).
 func (c *Clients) closeBounded(client *bot.Client) {
 	c.mu.Lock()
 	latch := c.latches[client]
