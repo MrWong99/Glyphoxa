@@ -21,7 +21,8 @@ require (
 	github.com/syndtr/goleveldb v1.0.1-0.20220721030215-126854af5e6d // Foundry import (ADR-0067): Foundry v11+ worlds are LevelDB; pure Go, read-only over an in-memory store
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
-	github.com/thomas-vilte/dave-go v0.6.0 // DAVE/MLS pure Go, used only under -tags dave
+	github.com/thomas-vilte/dave-go v0.5.1 // pinned below v0.6.0 due to upstream thomas-vilte/dave-go#67 (Op 25 -> Op 30 Welcome ErrGroupExists regression, pinned by pkg/voice/dave_welcome_test.go)
+	github.com/thomas-vilte/mls-go v1.6.0 // pinned with dave-go v0.5.1 (test-only direct import in pkg/voice/dave_welcome_test.go; v1.7+ triggers dave-go#67)
 	go.uber.org/goleak v1.3.0
 	golang.org/x/net v0.65.0 // Foundry import (ADR-0067): html tokenizer and tree builder for internal/foundry/htmlmd, the secrecy boundary
 	golang.org/x/time v0.16.0
@@ -83,7 +84,6 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.10 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
-	github.com/thomas-vilte/mls-go v1.8.0 // indirect
 	github.com/tidwall/gjson v1.20.6 // indirect
 	github.com/tidwall/match v1.2.0 // indirect
 	github.com/tidwall/pretty v1.3.0 // indirect
