@@ -36,6 +36,7 @@ type Campaign struct {
 	Name       string      `json:"name"`
 	System     string      `json:"system"`
 	Language   string      `json:"language"`
+	RecapStyle string      `json:"recap_style,omitempty"`
 	Agents     []Agent     `json:"agents"`
 	Nodes      []Node      `json:"nodes,omitempty"`
 	Edges      []Edge      `json:"edges,omitempty"`

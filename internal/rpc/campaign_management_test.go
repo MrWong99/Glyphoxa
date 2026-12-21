@@ -334,6 +334,57 @@ func TestUpdateCampaign_HighlightKnobsRange(t *testing.T) {
 
 func ptrFloat(v float64) *float64 { return &v }
 func ptrInt32(v int32) *int32     { return &v }
+func ptrString(v string) *string  { return &v }
+
+// TestUpdateCampaign_RecapStyle pins the optional per-campaign recap_style
+// field: setting persists and trims surrounding whitespace, omitting leaves the
+// stored style unchanged, and an explicit empty/whitespace string clears it.
+func TestUpdateCampaign_RecapStyle(t *testing.T) {
+	t.Parallel()
+	store := newFakeManagementStore()
+	id := uuid.New()
+	tenantID := uuid.New()
+	store.campaignsByID = map[uuid.UUID]storage.Campaign{
+		id: {ID: id, TenantID: tenantID, Name: "Old", Language: "de"},
+	}
+	client := mgmtClient(t, store, storage.User{DiscordUserID: "999"}, tenantID, nil)
+
+	resp, err := client.UpdateCampaign(context.Background(),
+		connect.NewRequest(&managementv1.UpdateCampaignRequest{
+			Id: id.String(), Name: "Old", RecapStyle: ptrString("  Write as rhyming riddles.\nKeep it playful.  "),
+		}))
+	if err != nil {
+		t.Fatalf("UpdateCampaign (set recap_style): %v", err)
+	}
+	const want = "Write as rhyming riddles.\nKeep it playful."
+	if got := resp.Msg.GetCampaign().GetRecapStyle(); got != want {
+		t.Fatalf("RecapStyle after set = %q, want %q", got, want)
+	}
+
+	// Omitting recap_style must not clear it.
+	resp, err = client.UpdateCampaign(context.Background(),
+		connect.NewRequest(&managementv1.UpdateCampaignRequest{
+			Id: id.String(), Name: "Renamed",
+		}))
+	if err != nil {
+		t.Fatalf("UpdateCampaign (omit recap_style): %v", err)
+	}
+	if got := resp.Msg.GetCampaign().GetRecapStyle(); got != want {
+		t.Fatalf("RecapStyle after omit = %q, want %q", got, want)
+	}
+
+	// Explicit whitespace-only clears back to empty.
+	resp, err = client.UpdateCampaign(context.Background(),
+		connect.NewRequest(&managementv1.UpdateCampaignRequest{
+			Id: id.String(), Name: "Renamed", RecapStyle: ptrString("   \n\t "),
+		}))
+	if err != nil {
+		t.Fatalf("UpdateCampaign (clear recap_style): %v", err)
+	}
+	if got := resp.Msg.GetCampaign().GetRecapStyle(); got != "" {
+		t.Fatalf("RecapStyle after clear = %q, want empty", got)
+	}
+}
 
 // TestUpdateCampaign_OpaqueFreeText pins the #264 opacity rule: an arbitrary,
 // non-vocabulary system/language string reaches storage verbatim — no validation

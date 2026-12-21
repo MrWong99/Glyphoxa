@@ -354,6 +354,7 @@ func toProtoCampaign(c storage.Campaign) *managementv1.Campaign {
 		// verbatim so the settings form can distinguish "default" from an override.
 		HighlightBar:            c.HighlightBar,
 		HighlightConfirmWindows: int32(c.HighlightConfirmWindows),
+		RecapStyle:              c.RecapStyle,
 	}
 	// archived_at is left unset (nil) for an active campaign so the wire "unset =
 	// active" contract holds; set only when the campaign is archived (#269).

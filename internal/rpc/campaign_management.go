@@ -127,6 +127,11 @@ func (s *campaignManagement) UpdateCampaign(
 		v := int(*cw)
 		confirmWindows = &v
 	}
+	var recapStyle *string
+	if rs := m.RecapStyle; rs != nil {
+		trimmed := strings.TrimSpace(*rs)
+		recapStyle = &trimmed
+	}
 
 	tenantID, err := requireTenant(ctx)
 	if err != nil {
@@ -145,6 +150,8 @@ func (s *campaignManagement) UpdateCampaign(
 		// The highlight knobs are `optional` the same way: absent = unchanged.
 		HighlightBar:            m.HighlightBar,
 		HighlightConfirmWindows: confirmWindows,
+		// recap_style is `optional` too: absent leaves it unchanged, "" clears it.
+		RecapStyle: recapStyle,
 	})
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {

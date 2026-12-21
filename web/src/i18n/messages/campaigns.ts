@@ -58,6 +58,9 @@ export const en = {
   // ── Settings (dialog and view) ───────────────────────────────────────────
   "campaigns.settingsTitle": "Settings — {name}",
   "campaigns.sectionGeneral": "General",
+  "campaigns.sectionRecap": "Session Recaps",
+  "campaigns.recapLede":
+    "Shape the tone and format of recaps for this campaign. Your Butler stays the narrator, while these instructions guide the style.",
   "campaigns.sectionHighlights": "Session Highlights",
   "campaigns.highlightsLede":
     "Glyphoxa can clip the best moments of a session. Nothing is recorded until you switch recording on, and then only for the players who consent.",
@@ -240,6 +243,9 @@ export const de: Record<keyof typeof en, string> = {
 
   "campaigns.settingsTitle": "Einstellungen — {name}",
   "campaigns.sectionGeneral": "Allgemein",
+  "campaigns.sectionRecap": "Session-Recaps",
+  "campaigns.recapLede":
+    "Bestimme Tonfall und Format der Recaps für diese Kampagne. Dein Butler bleibt der Erzähler, folgt aber vorrangig deinen Stilvorgaben.",
   "campaigns.sectionHighlights": "Session-Highlights",
   "campaigns.highlightsLede":
     "Glyphoxa kann die besten Momente einer Session als Clip festhalten. Aufgenommen wird erst, wenn du die Aufnahme einschaltest — und dann nur, wer zustimmt.",

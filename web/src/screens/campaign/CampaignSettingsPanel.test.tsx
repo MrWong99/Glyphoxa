@@ -76,6 +76,7 @@ describe("CampaignSettingsPanel", () => {
 
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
       "General",
+      "Session Recaps",
       "Session Highlights",
       "Data",
       "VTT & API access",

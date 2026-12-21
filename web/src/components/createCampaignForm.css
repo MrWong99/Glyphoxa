@@ -91,6 +91,61 @@
   color: var(--text-muted);
 }
 
+/* Quick-fill template chips for per-campaign Recap style guidance. */
+.gx-recap-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+.gx-recap-presets__label {
+  font-size: var(--body-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  margin-inline-end: var(--spacing-xs);
+}
+.gx-recap-presets__chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.25rem 0.65rem;
+  font: inherit;
+  font-size: var(--body-xs);
+  font-weight: var(--weight-medium);
+  color: var(--text-default);
+  background: var(--surface-subtle, var(--surface-base));
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill, 999px);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.gx-recap-presets__chip:hover {
+  border-color: var(--border-strong, var(--border-default));
+  color: var(--text-strong);
+}
+.gx-recap-presets__chip[aria-pressed="true"] {
+  background: var(--accent-subtle, color-mix(in srgb, var(--accent) 14%, transparent));
+  border-color: var(--accent);
+  color: var(--text-strong);
+}
+.gx-recap-presets__chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.gx-recap-style__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+}
+.gx-recap-style__count[data-over="true"] {
+  color: var(--status-danger);
+  font-weight: var(--weight-semibold);
+}
+
 /* The save row. position: sticky inside the scroller (the screen's content
  * area, or the dialog's body): it rides the bottom edge while the form is in
  * view and settles under the last section at the form's end. */

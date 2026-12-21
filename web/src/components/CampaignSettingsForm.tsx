@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { CampaignService, type Campaign } from "@gen/glyphoxa/management/v1/management_pb";
 import { Input } from "@/components/ui/Input";
+import { Textarea } from "@/components/ui/Textarea";
 import { Switch } from "@/components/ui/Switch";
 import { Button } from "@/components/ui/Button";
 import { invalidateActiveCampaignScopedQueries } from "@/lib/campaignCache";
@@ -48,6 +49,30 @@ import { errorMessage } from "@/lib/connectError";
 // and a GM looking for "why are there no highlights" has to be able to find the
 // bar that decides it.
 
+/** Matches UpdateCampaignRequest.recap_style Field Cap (max_len: 2000 runes). */
+const MAX_RECAP_STYLE_RUNES = 2000;
+
+type RecapPresetKey = {
+  id: string;
+  labelKey:
+    | "components.recapPresetHumorousLabel"
+    | "components.recapPresetSeriousLabel"
+    | "components.recapPresetRiddleLabel"
+    | "components.recapPresetChronicleLabel";
+  textKey:
+    | "components.recapPresetHumorousText"
+    | "components.recapPresetSeriousText"
+    | "components.recapPresetRiddleText"
+    | "components.recapPresetChronicleText";
+};
+
+const RECAP_PRESETS: readonly RecapPresetKey[] = [
+  { id: "humorous", labelKey: "components.recapPresetHumorousLabel", textKey: "components.recapPresetHumorousText" },
+  { id: "serious", labelKey: "components.recapPresetSeriousLabel", textKey: "components.recapPresetSeriousText" },
+  { id: "riddle", labelKey: "components.recapPresetRiddleLabel", textKey: "components.recapPresetRiddleText" },
+  { id: "chronicle", labelKey: "components.recapPresetChronicleLabel", textKey: "components.recapPresetChronicleText" },
+];
+
 type Values = {
   name: string;
   system: string;
@@ -55,6 +80,7 @@ type Values = {
   tapeArmed: boolean;
   highlightBar: number;
   highlightConfirmWindows: number;
+  recapStyle: string;
 };
 
 function valuesOf(campaign: Campaign): Values {
@@ -65,6 +91,7 @@ function valuesOf(campaign: Campaign): Values {
     tapeArmed: campaign.tapeArmed,
     highlightBar: campaign.highlightBar,
     highlightConfirmWindows: campaign.highlightConfirmWindows,
+    recapStyle: campaign.recapStyle,
   };
 }
 
@@ -95,12 +122,14 @@ export function CampaignSettingsForm({
   // label names the other form's control.
   const uid = useId();
   const formRef = useRef<HTMLFormElement>(null);
+  const recapStyleRef = useRef<HTMLTextAreaElement>(null);
   const [name, setName] = useState(campaign.name);
   const [system, setSystem] = useState(campaign.system);
   const [language, setLanguage] = useState(campaign.language);
   const [tapeArmed, setTapeArmed] = useState(campaign.tapeArmed);
   const [highlightBar, setHighlightBar] = useState(knobText(campaign.highlightBar));
   const [highlightConfirm, setHighlightConfirm] = useState(knobText(campaign.highlightConfirmWindows));
+  const [recapStyle, setRecapStyle] = useState(campaign.recapStyle);
 
   // listCampaigns is campaign-INVARIANT (lib/campaignCache.ts), so the sweep
   // skips it — a name/system edit must invalidate it explicitly or the switcher
@@ -119,6 +148,9 @@ export function CampaignSettingsForm({
   });
 
   const nameMissing = name.trim() === "";
+  const trimmedRecapStyle = recapStyle.trim();
+  const recapStyleRunes = Array.from(trimmedRecapStyle).length;
+  const recapStyleTooLong = recapStyleRunes > MAX_RECAP_STYLE_RUNES;
 
   // What Save would send right now. Derived once per render so the save and the
   // unsaved-edits report below can never disagree about what "changed" means.
@@ -134,7 +166,7 @@ export function CampaignSettingsForm({
   const bar = highlightBar.trim() === "" || !Number.isFinite(barNum) ? 0 : barNum;
   const confirmNum = Math.round(Number(highlightConfirm));
   const confirm = highlightConfirm.trim() === "" || !Number.isFinite(confirmNum) ? 0 : confirmNum;
-  // Name is trimmed (the server rejects empty); System/Language ride opaque.
+  // Name and recapStyle are trimmed; System/Language ride opaque.
   const values: Values = {
     name: name.trim(),
     system,
@@ -142,6 +174,7 @@ export function CampaignSettingsForm({
     tapeArmed,
     highlightBar: bar,
     highlightConfirmWindows: confirm,
+    recapStyle: trimmedRecapStyle,
   };
 
   // Unsaved-edits report for a host that guards leaving (both do). The baseline
@@ -166,7 +199,7 @@ export function CampaignSettingsForm({
     e.preventDefault();
     // Save is busy, not disabled, while a save is in flight (WorkingButton), so
     // Enter in a field can still get here: a second submit is simply not sent.
-    if (nameMissing || update.isPending) return;
+    if (nameMissing || recapStyleTooLong || update.isPending) return;
     const submitted = values;
     update.mutate(
       { id: campaign.id, ...submitted },
@@ -187,6 +220,7 @@ export function CampaignSettingsForm({
     setTapeArmed(saved.tapeArmed);
     setHighlightBar(knobText(saved.highlightBar));
     setHighlightConfirm(knobText(saved.highlightConfirmWindows));
+    setRecapStyle(saved.recapStyle);
     update.reset();
     // The button that was just pressed is disabled again once nothing is
     // unsaved; a disabled button cannot keep focus, so hand it to the first
@@ -198,6 +232,8 @@ export function CampaignSettingsForm({
   // (an h2) in a dialog.
   const Heading = variant === "page" ? "h2" : "h3";
   const generalId = `${uid}-general`;
+  const recapId = `${uid}-recap`;
+  const recapPresetsId = `${uid}-recap-presets`;
   const highlightsId = `${uid}-highlights`;
   const systemListId = `${uid}-systems`;
 
@@ -236,6 +272,68 @@ export function CampaignSettingsForm({
           </datalist>
           <SpokenLanguageSelect value={language} onValueChange={setLanguage} />
         </div>
+      </section>
+
+      <section className="gx-settings-section" aria-labelledby={recapId}>
+        <Heading id={recapId} className="gx-settings-section__title">
+          {t("campaigns.sectionRecap")}
+        </Heading>
+        <p className="gx-settings-section__lede">{t("campaigns.recapLede")}</p>
+        <div className="gx-recap-presets" role="group" aria-labelledby={recapPresetsId}>
+          <span id={recapPresetsId} className="gx-recap-presets__label">
+            {t("components.recapStylePresetsLabel")}
+          </span>
+          {RECAP_PRESETS.map((preset) => {
+            const text = t(preset.textKey);
+            const active = trimmedRecapStyle === text;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className="gx-recap-presets__chip"
+                aria-pressed={active}
+                onClick={() => {
+                  setRecapStyle(text);
+                  recapStyleRef.current?.focus();
+                }}
+              >
+                {t(preset.labelKey)}
+              </button>
+            );
+          })}
+          {trimmedRecapStyle !== "" && (
+            <button
+              type="button"
+              className="gx-recap-presets__chip"
+              onClick={() => {
+                setRecapStyle("");
+                recapStyleRef.current?.focus();
+              }}
+            >
+              {t("components.recapStyleClear")}
+            </button>
+          )}
+        </div>
+        <Textarea
+          ref={recapStyleRef}
+          name="recap_style"
+          label={t("components.recapStyleLabel")}
+          value={recapStyle}
+          onChange={(e) => setRecapStyle(e.target.value)}
+          placeholder={t("components.recapStylePlaceholder")}
+          hint={t("components.recapStyleHint")}
+          error={recapStyleTooLong ? t("components.recapStyleTooLong", { max: MAX_RECAP_STYLE_RUNES }) : null}
+          rows={3}
+          maxRows={10}
+          autoGrow
+        />
+        {recapStyleRunes > 0 && (
+          <div className="gx-recap-style__meta">
+            <span className="gx-recap-style__count" data-over={recapStyleTooLong || undefined}>
+              {t("components.recapStyleCharCount", { count: recapStyleRunes, max: MAX_RECAP_STYLE_RUNES })}
+            </span>
+          </div>
+        )}
       </section>
 
       <section className="gx-settings-section" aria-labelledby={highlightsId}>
@@ -320,7 +418,7 @@ export function CampaignSettingsForm({
               </Button>
             )
           )}
-          <WorkingButton type="submit" variant="primary" disabled={nameMissing} working={update.isPending}>
+          <WorkingButton type="submit" variant="primary" disabled={nameMissing || recapStyleTooLong} working={update.isPending}>
             {update.isPending ? t("common.saving") : t("common.saveChanges")}
           </WorkingButton>
         </div>

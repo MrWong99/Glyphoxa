@@ -50,6 +50,7 @@ export type Camp = {
   tapeArmed?: boolean;
   highlightBar?: number;
   highlightConfirmWindows?: number;
+  recapStyle?: string;
 };
 
 type Row = Required<Omit<Camp, "archived">> & { archivedAt?: string };
@@ -94,6 +95,7 @@ export function campaignBackend(
         tapeArmed: c.tapeArmed ?? false,
         highlightBar: c.highlightBar ?? 0,
         highlightConfirmWindows: c.highlightConfirmWindows ?? 0,
+        recapStyle: c.recapStyle ?? "",
         archivedAt: c.archived ? "2026-07-09T12:00:00Z" : undefined,
       }),
     ),
@@ -117,6 +119,7 @@ export function campaignBackend(
       tapeArmed: c.tapeArmed,
       highlightBar: c.highlightBar,
       highlightConfirmWindows: c.highlightConfirmWindows,
+      recapStyle: c.recapStyle,
     });
 
   const find = (id: string) => {
@@ -193,6 +196,7 @@ export function campaignBackend(
           tapeArmed: false,
           highlightBar: 0,
           highlightConfirmWindows: 0,
+          recapStyle: "",
         };
         state.campaigns.push(c);
         return create(CreateCampaignResponseSchema, { campaign: proto(c) });
@@ -207,6 +211,7 @@ export function campaignBackend(
         if (req.tapeArmed !== undefined) c.tapeArmed = req.tapeArmed;
         if (req.highlightBar !== undefined) c.highlightBar = req.highlightBar;
         if (req.highlightConfirmWindows !== undefined) c.highlightConfirmWindows = req.highlightConfirmWindows;
+        if (req.recapStyle !== undefined) c.recapStyle = req.recapStyle;
         c.updated = "2026-11-22T12:00:00Z";
         return create(UpdateCampaignResponseSchema, { campaign: proto(c) });
       },

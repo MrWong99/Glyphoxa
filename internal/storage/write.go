@@ -28,21 +28,34 @@ func (s *Store) CreateTenant(ctx context.Context, name string) (uuid.UUID, error
 // NewCampaign is the input to CreateCampaign. GMMemberID is left zero (the
 // members table is task #6); the column is nullable.
 type NewCampaign struct {
-	TenantID uuid.UUID
-	Name     string
-	System   string
-	Language string
+	TenantID   uuid.UUID
+	Name       string
+	System     string
+	Language   string
+	RecapStyle string
 }
 
 // CreateCampaign inserts a Campaign and returns its generated ID. The
 // auto-Butler trigger (ADR-0009) inserts the campaign's 'Glyphoxa' Butler as a
 // side effect.
+//
+// When RecapStyle is empty, the INSERT omits the recap_style column so the
+// schema default (”) applies — keeping CreateCampaign compatible with older
+// schema versions exercised by historical migration tests before migration 00079.
 func (s *Store) CreateCampaign(ctx context.Context, c NewCampaign) (uuid.UUID, error) {
 	var id uuid.UUID
-	err := s.db.QueryRow(ctx,
-		`INSERT INTO campaign (tenant_id, name, system, language)
-		 VALUES ($1, $2, $3, $4) RETURNING id`,
-		c.TenantID, c.Name, c.System, c.Language).Scan(&id)
+	var err error
+	if c.RecapStyle == "" {
+		err = s.db.QueryRow(ctx,
+			`INSERT INTO campaign (tenant_id, name, system, language)
+			 VALUES ($1, $2, $3, $4) RETURNING id`,
+			c.TenantID, c.Name, c.System, c.Language).Scan(&id)
+	} else {
+		err = s.db.QueryRow(ctx,
+			`INSERT INTO campaign (tenant_id, name, system, language, recap_style)
+			 VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+			c.TenantID, c.Name, c.System, c.Language, c.RecapStyle).Scan(&id)
+	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("storage: create campaign: %w", err)
 	}
@@ -73,11 +86,15 @@ type CampaignUpdate struct {
 	// default". Range-validated at the RPC layer, stored verbatim here.
 	HighlightBar            *float64
 	HighlightConfirmWindows *int
+	// RecapStyle, when non-nil, sets the per-campaign free-text Recap style
+	// guidance; nil leaves the current value unchanged, and a pointer to ""
+	// clears it back to the default Butler style.
+	RecapStyle *string
 }
 
-// UpdateCampaign writes a campaign's name/system/language (and tape_armed and the
-// highlight knobs, each when set) and bumps updated_at, returning the updated
-// row. It is TENANT-SCOPED (#473): the
+// UpdateCampaign writes a campaign's name/system/language (and tape_armed, the
+// highlight knobs, and recap_style, each when set) and bumps updated_at,
+// returning the updated row. It is TENANT-SCOPED (#473): the
 // UPDATE matches (id, tenant_id), so a foreign-tenant id is invisible and yields
 // ErrNotFound (the RPC layer maps it to Connect CodeNotFound) — a cross-tenant
 // write can never land.
@@ -90,11 +107,12 @@ func (s *Store) UpdateCampaign(ctx context.Context, c CampaignUpdate) (Campaign,
 		    tape_armed = COALESCE($5, tape_armed),
 		    highlight_bar = COALESCE($7, highlight_bar),
 		    highlight_confirm_windows = COALESCE($8, highlight_confirm_windows),
+		    recap_style = COALESCE($9, recap_style),
 		    updated_at = now()
 		  WHERE id = $1 AND tenant_id = $6
 		 RETURNING `+campaignColumns,
 		c.ID, c.Name, c.System, c.Language, c.TapeArmed, c.TenantID,
-		c.HighlightBar, c.HighlightConfirmWindows)
+		c.HighlightBar, c.HighlightConfirmWindows, c.RecapStyle)
 	updated, err := scanCampaign(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Campaign{}, ErrNotFound

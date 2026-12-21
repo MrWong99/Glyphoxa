@@ -97,6 +97,10 @@ type Campaign struct {
 	// so any new column follows them in both places.
 	HighlightBar            float64
 	HighlightConfirmWindows int
+	// RecapStyle is optional GM-written free-text guidance shaping the tone,
+	// framing, and format of this Campaign's session Recaps. Empty means the
+	// default Butler recap style. Appended LAST in campaignColumns/scanCampaign.
+	RecapStyle string
 }
 
 // ProviderConfig is a Tenant-scoped, encrypted BYOK credential record binding a

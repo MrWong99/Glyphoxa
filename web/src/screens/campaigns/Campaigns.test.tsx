@@ -838,6 +838,7 @@ describe("Campaigns: the Active Campaign stays put", () => {
       tapeArmed: false,
       highlightBar: 0,
       highlightConfirmWindows: 0,
+      recapStyle: "",
     });
     return {
       campaignId: "copy-1",
@@ -966,6 +967,7 @@ describe("Campaigns: Duplicate", () => {
         tapeArmed: false,
         highlightBar: 0,
         highlightConfirmWindows: 0,
+        recapStyle: "",
       });
       return summary("copy-1");
     };

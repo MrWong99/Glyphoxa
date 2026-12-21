@@ -19,9 +19,10 @@ func fullBundle() *Bundle {
 		FormatVersion: FormatVersion,
 		ExportedAt:    time.Date(2026, 7, 10, 20, 0, 0, 0, time.UTC),
 		Campaign: Campaign{
-			Name:     "The Prancing Pony",
-			System:   "D&D 5e",
-			Language: "de",
+			Name:       "The Prancing Pony",
+			System:     "D&D 5e",
+			Language:   "de",
+			RecapStyle: "Write in playful rhyming riddles.",
 			Agents: []Agent{
 				{
 					ID:          "a1",
@@ -167,13 +168,13 @@ func TestDecodeNewerVersionMessage(t *testing.T) {
 	assertNamesBothVersions(t, err)
 }
 
-// TestCheckVersionAcceptsEveryShippedFormat: v6 (ADR-0074) is current, and
+// TestCheckVersionAcceptsEveryShippedFormat: v7 is current, and
 // every older format still imports — each bump was omitempty additions only.
 func TestCheckVersionAcceptsEveryShippedFormat(t *testing.T) {
-	if FormatVersion != 6 {
-		t.Fatalf("FormatVersion = %d, want 6", FormatVersion)
+	if FormatVersion != 7 {
+		t.Fatalf("FormatVersion = %d, want 7", FormatVersion)
 	}
-	for v := 1; v <= 6; v++ {
+	for v := 1; v <= 7; v++ {
 		if err := CheckVersion(v); err != nil {
 			t.Errorf("CheckVersion(%d) = %v, want nil", v, err)
 		}
