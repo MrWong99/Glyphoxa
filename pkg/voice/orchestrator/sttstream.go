@@ -16,14 +16,19 @@ import (
 
 // StreamManager is the streaming-STT transport that replaces the serial batch
 // POST worker with a persistent per-Voice-Session websocket (ADR-0042). It owns
-// one [stt.StreamingRecognizer] session at a time, opened eagerly at [bind] and
-// re-established when it drops: at once after a session that had been healthy,
+// one [stt.StreamingRecognizer] session at a time, opened eagerly at [StreamManager.Bind]
+// and re-established when it drops: at once after a session that had been healthy,
 // with bounded backoff after a failed dial or a session that died young. The
 // adapter reports a death the moment it happens ([stt.StreamConfig.OnClosed]), so
-// the redial normally completes before the speaker's next utterance. The local VAD stays the sole
-// endpointing authority: the [Segmenter] drives the manager's per-utterance
-// lifecycle (idle pre-roll → begin → voiced sends → end/commit), so the manual
-// commit fires only from a VAD speech_end (or Flush), never provider-side.
+// the redial normally completes before the speaker's next utterance.
+//
+// The local VAD stays the sole endpointing authority: the [Segmenter] drives each
+// utterance through a typed per-utterance handle — [StreamManager.IdleFrame] while
+// silent, [StreamManager.Begin] at VAD speech-start returning an [*Utterance],
+// [Utterance.Send] for voiced frames, [Utterance.End] synchronously at VAD
+// speech-end (or Flush) returning a [*PendingCommit], and [PendingCommit.Await]
+// asynchronously on the transcription worker. The manual commit fires only from a
+// VAD speech-end (or Flush), never provider-side.
 //
 // It is additive, never authoritative: the Segmenter keeps buffering the same
 // locally-segmented frames, so a stream that is down, dies mid-utterance, or
@@ -88,30 +93,22 @@ type StreamManager struct {
 	// one directly, which reads as "long ago").
 	upSince time.Time
 	// inflight counts, per session, the commits issued and not yet taken by
-	// awaitCommit. A session that dies with one in flight died failing it: the
-	// real adapter resolves a commit with an error only on the session's death,
-	// and the same death fires OnClosed, so sessionClosed and awaitCommit race to
-	// observe it. Whichever wins, such a death is not forgiven (see dropSession).
-	// A count leaves on a resolved commit (awaitCommit), a synchronous Commit
-	// refusal (endUtterance), or the session's drop, which clears it under the
-	// same lock as its verdict; a failed or unanswered commit leaves through the
-	// retire's drop, so there is no window between verdict and decrement.
+	// [PendingCommit.Await]. A session that dies with one in flight died failing it:
+	// the real adapter resolves a commit with an error only on the session's death,
+	// and the same death fires OnClosed, so sessionClosed and Await race to observe
+	// it. Whichever wins, such a death is not forgiven (see dropSession). A count
+	// leaves on a resolved commit (Await), a synchronous Commit refusal
+	// ([Utterance.End]), or the session's drop, which clears it under the same lock
+	// as its verdict; a failed or unanswered commit leaves through the retire's
+	// drop, so there is no window between verdict and decrement.
 	inflight map[stt.Stream]int
 	// redialNow is set when a healthy session is dropped: the maintainer redials it
 	// without sleeping the backoff first. Consumed by the maintainer.
 	redialNow bool
-	// utterWhy is why the open utterance left the stream (set with utterDead); it is
-	// the reason label of its batch_fallback count.
-	utterWhy observe.STTFinalReason
-	// per-utterance streaming state, all set from the audio-loop goroutine:
-	curUtterID  string // minted at beginUtterance; stamped on this utterance's partials
-	utterOpen   bool   // between beginUtterance and endUtterance — partials publish only then
-	utterDead   bool   // stream was down at begin, or a send failed → this utterance is batch
-	lastPartial string // last published partial text, for consecutive-duplicate dedupe
-	// streamedDur accumulates the wall-clock duration of frames actually sent to the
-	// live session this utterance (pre-roll flush + voiced), reset at beginUtterance
-	// and metered at endUtterance (#127, ADR-0045/0042): audio sent is audio billed.
-	streamedDur time.Duration
+	// active is the currently open utterance handle (between [StreamManager.Begin]
+	// and [Utterance.End]); nil when no utterance is active. Partials and session
+	// deaths route only to active.
+	active *Utterance
 
 	// onDemand defers the first dial until the lane first speaks
 	// ([WithStreamDialOnDemand]).
@@ -123,9 +120,9 @@ type StreamManager struct {
 	lastDialCode string
 
 	// ring is the pre-roll buffer of the most recent idle (pre-speech) frames,
-	// streamed as context at beginUtterance. Audio-loop-only (idleFrame/beginUtterance
-	// run on the same goroutine), so it needs no lock. Wire-only: it is never added to
-	// the Segmenter's fallback segment, so batch cassette hashes stay stable.
+	// streamed as context at [StreamManager.Begin]. Guarded by mu. Wire-only: it is
+	// never added to the Segmenter's fallback segment, so batch cassette hashes stay
+	// stable.
 	ring []audio.Frame
 }
 
@@ -212,9 +209,9 @@ func WithStreamLogger(log *slog.Logger) StreamManagerOption {
 	}
 }
 
-// WithStreamDialOnDemand defers the first dial from [bind] to the lane's first
-// speech. That first utterance is transcribed by the batch adapter (there is no
-// mid-utterance catch-up) and every later one streams.
+// WithStreamDialOnDemand defers the first dial from [StreamManager.Bind] to the
+// lane's first speech. That first utterance is transcribed by the batch adapter
+// (there is no mid-utterance catch-up) and every later one streams.
 //
 // It is for a lane that may never speak — the default (unattributed) lane of a
 // pipeline whose inbound frames are speaker-stamped. Dialing such a lane eagerly
@@ -251,7 +248,8 @@ func WithStreamLanguage(code string) StreamManagerOption {
 }
 
 // NewStreamManager wires rec as the streaming recognizer. rec must be non-nil;
-// passing nil panics. The manager does nothing until [bind] starts its maintainer.
+// passing nil panics. The manager does nothing until [StreamManager.Bind] starts
+// its maintainer.
 func NewStreamManager(rec stt.StreamingRecognizer, opts ...StreamManagerOption) *StreamManager {
 	if rec == nil {
 		panic("orchestrator.NewStreamManager: rec must not be nil")
@@ -287,12 +285,12 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// bind starts the maintainer goroutine (which dials eagerly so utterance 1 can
+// Bind starts the maintainer goroutine (which dials eagerly so utterance 1 can
 // stream, or on the first speech under [WithStreamDialOnDemand] — what a lane
 // uses) and captures bus for STTPartial publishing. The returned func stops the
 // maintainer and closes the live session; the [Segmenter] calls it from its own
 // Bind teardown.
-func (m *StreamManager) bind(ctx context.Context, bus *voiceevent.Bus) func() {
+func (m *StreamManager) Bind(ctx context.Context, bus *voiceevent.Bus) func() {
 	m.mu.Lock()
 	m.bus = bus
 	m.mu.Unlock()
@@ -337,7 +335,7 @@ func (m *StreamManager) bind(ctx context.Context, bus *voiceevent.Bus) func() {
 //     flight ([StreamManager.dropSession]).
 func (m *StreamManager) maintain(ctx context.Context) {
 	if m.onDemand {
-		// Nothing to keep alive until the lane speaks: beginUtterance pokes.
+		// Nothing to keep alive until the lane speaks: Begin pokes.
 		select {
 		case <-ctx.Done():
 			return
@@ -440,7 +438,7 @@ func (m *StreamManager) dial(ctx context.Context) *stt.StreamError {
 		SampleRate: streamSampleRate,
 		Language:   m.language,
 		Terms:      m.terms,
-		OnPartial:  m.onPartial,
+		OnPartial:  func(text string) { m.onPartialFrom(h, text) },
 		OnClosed:   func(cause error) { m.sessionClosed(h, cause) },
 	})
 	if err != nil {
@@ -553,9 +551,9 @@ func (m *StreamManager) dropSession(s stt.Stream, cause error, ended bool) bool 
 	// a commit handle nobody awaits (commitDone of a forgotten session is a no-op).
 	delete(m.inflight, s)
 	now := m.redialNow
-	if m.utterOpen && !m.utterDead {
-		m.utterDead = true
-		m.utterWhy = observe.STTFinalStreamDied
+	if u := m.active; u != nil && !u.ended && u.session == s && !u.dead {
+		u.dead = true
+		u.why = observe.STTFinalStreamDied
 	}
 	m.mu.Unlock()
 
@@ -591,13 +589,15 @@ func (m *StreamManager) pokeMaintainer() {
 	}
 }
 
-// idleFrame pushes one pre-speech frame into the bounded pre-roll ring. Idle
+// IdleFrame pushes one pre-speech frame into the bounded pre-roll ring. Idle
 // frames are NEVER streamed to the provider (silence is not billed) — they only
-// become context if speech starts, when [beginUtterance] streams the ring.
-func (m *StreamManager) idleFrame(f audio.Frame) {
+// become context if speech starts, when [StreamManager.Begin] streams the ring.
+func (m *StreamManager) IdleFrame(f audio.Frame) {
 	if m.preRoll <= 0 {
 		return
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(m.ring) < m.preRoll {
 		m.ring = append(m.ring, f)
 		return
@@ -606,103 +606,235 @@ func (m *StreamManager) idleFrame(f audio.Frame) {
 	m.ring[m.preRoll-1] = f
 }
 
-// beginUtterance mints this utterance's id and, if the session is up, streams the
-// pre-roll ring as leading context (voiced frames then follow via [send]). If the
-// session is down at speech_start the utterance is marked pure-batch — there is no
-// mid-utterance catch-up — and the maintainer is nudged to heal in the background.
-// at is the VAD speech_start time (reserved for future speculation anchoring).
-func (m *StreamManager) beginUtterance(at time.Time) string {
+// Utterance is the handle for one active streaming-STT utterance, obtained from
+// [StreamManager.Begin] at local VAD speech-start and closed by [Utterance.End]
+// at local VAD speech-end (or Flush).
+//
+// It enforces the ADR-0042 per-utterance lifecycle ordering by type: voiced
+// frames can only be streamed through an open Utterance ([Utterance.Send]), a
+// manual commit can only be requested by ending it ([Utterance.End]), and a
+// [PendingCommit] can only be awaited after [Utterance.End] returns one.
+//
+// Each Utterance pins the [stt.Stream] session that was live at
+// [StreamManager.Begin], so a mid-utterance session death and redial can never
+// split one utterance across two provider sessions. Calling [Utterance.Send]
+// after [Utterance.End] is a no-op, and [Utterance.End] is idempotent (subsequent
+// calls return nil without double-committing or double-metering). A nil
+// Utterance is safe to call (every method is a no-op).
+type Utterance struct {
+	mgr     *StreamManager
+	id      string
+	session stt.Stream // session pinned at Begin; nil when stream was down at speech-start
+
+	// All mutable fields below are guarded by mgr.mu.
+	ended       bool
+	dead        bool
+	why         observe.STTFinalReason
+	lastPartial string
+	// streamedDur accumulates the wall-clock duration of frames actually accepted
+	// by the live session this utterance (pre-roll flush + voiced), metered once at
+	// End (#127, ADR-0045/0042): audio sent is audio billed.
+	streamedDur time.Duration
+}
+
+// errUtteranceAbandoned is the cause recorded when a session is retired because
+// a previous utterance streamed audio on it and a new utterance began without
+// ending the previous one.
+var errUtteranceAbandoned = errors.New("previous utterance abandoned with uncommitted audio")
+
+// Begin starts one utterance: it mints its utterance id, pins the currently live
+// session (if any), and streams the pre-roll ring as leading context (voiced
+// frames then follow via [Utterance.Send]). If the session is down at
+// speech-start the utterance is marked pure-batch — there is no mid-utterance
+// catch-up — and the maintainer is nudged to heal in the background.
+//
+// If a previous utterance is still open (a caller started a new one without
+// calling [Utterance.End]), the previous handle is superseded so stale Send/End
+// calls cannot interfere with the new utterance; if the abandoned utterance had
+// already streamed audio onto the live session, that session is retired so its
+// uncommitted audio cannot fold into the new utterance.
+//
+// at is the VAD speech-start time (reserved for future speculation anchoring).
+func (m *StreamManager) Begin(at time.Time) *Utterance {
+	_ = at
 	id := voiceevent.NewUtteranceID()
 
+	var orphan stt.Stream
 	m.mu.Lock()
-	m.curUtterID = id
-	m.utterOpen = true
-	m.lastPartial = ""
-	m.streamedDur = 0 // reset the per-utterance billed-audio accumulator (#127)
+	if prev := m.active; prev != nil && !prev.ended {
+		prev.dead = true
+		if prev.why == "" {
+			prev.why = observe.STTFinalStreamDied
+		}
+		if prev.streamedDur > 0 && prev.session != nil && prev.session == m.stream {
+			orphan = prev.session
+		}
+	}
 	s := m.stream
-	m.utterDead = s == nil
-	m.utterWhy = ""
+	if orphan != nil {
+		s = nil
+	}
+	u := &Utterance{
+		mgr:     m,
+		id:      id,
+		session: s,
+	}
 	if s == nil {
-		m.utterWhy = observe.STTFinalStreamDown
+		u.dead = true
+		u.why = observe.STTFinalStreamDown
+	}
+	m.active = u
+	var preRoll []audio.Frame
+	if len(m.ring) > 0 {
+		preRoll = m.ring
+		m.ring = nil
 	}
 	m.mu.Unlock()
 
-	preRoll := m.ring
-	m.ring = m.ring[:0]
-
+	if orphan != nil {
+		m.retireSession(orphan, errUtteranceAbandoned)
+	}
 	if s == nil {
 		m.pokeMaintainer()
-		return id
+		return u
 	}
 	for _, f := range preRoll {
-		if err := s.Send(f); err != nil {
-			m.streamFailed(s, err, observe.STTFinalStreamDied)
+		if !u.sendFrame(f) {
 			break
 		}
-		m.addStreamed(f) // pre-roll frame accepted → bill it (#127)
 	}
-	return id
+	return u
 }
 
-// addStreamed adds one accepted frame's duration to the per-utterance billed-audio
-// accumulator (#127, ADR-0045/0042). Called only after a successful Send, so a frame
-// the provider rejected is never billed.
-func (m *StreamManager) addStreamed(f audio.Frame) {
-	m.mu.Lock()
-	m.streamedDur += frameDuration(f)
-	m.mu.Unlock()
+// ID returns this utterance's unique identifier (stamped on its
+// [voiceevent.STTPartial]s and carried onto its [voiceevent.STTFinal]). Returns
+// "" on a nil receiver.
+func (u *Utterance) ID() string {
+	if u == nil {
+		return ""
+	}
+	return u.id
 }
 
-// send streams one voiced frame to the session. On any send error the utterance is
-// marked dead (it falls back to batch with the Segmenter's locally-buffered frames)
-// and, if the error is fatal — or leaves already-streamed audio uncommitted, see
-// [StreamManager.streamFailed] — the session is dropped and the maintainer nudged.
-// A no-op once the utterance is dead or the session is down.
-func (m *StreamManager) send(f audio.Frame) {
-	m.mu.Lock()
-	dead := m.utterDead
-	s := m.stream
-	m.mu.Unlock()
-	if dead {
+// Send streams one voiced frame to the utterance's pinned session. On any send
+// error the utterance is marked dead (it falls back to batch with the Segmenter's
+// locally-buffered frames) and, if the error is fatal — or leaves already-streamed
+// audio uncommitted, see [Utterance.fail] — the session is dropped and the
+// maintainer nudged. A no-op on a nil receiver, after [Utterance.End], or once
+// the utterance is dead.
+func (u *Utterance) Send(f audio.Frame) {
+	if u == nil {
 		return
 	}
-	if s == nil {
-		m.mu.Lock()
-		m.utterDead = true
-		m.utterWhy = observe.STTFinalStreamDied
+	u.sendFrame(f)
+}
+
+// sendFrame streams one frame (pre-roll or voiced) to u's pinned session,
+// reporting whether the frame was accepted.
+func (u *Utterance) sendFrame(f audio.Frame) bool {
+	m := u.mgr
+	m.mu.Lock()
+	if u.ended || u.dead || u.session == nil {
+		m.mu.Unlock()
+		return false
+	}
+	s := u.session
+	if m.stream != s {
+		u.dead = true
+		if u.why == "" {
+			u.why = observe.STTFinalStreamDied
+		}
 		m.mu.Unlock()
 		m.pokeMaintainer()
-		return
+		return false
 	}
-	if err := s.Send(f); err != nil {
-		m.streamFailed(s, err, observe.STTFinalStreamDied)
-		return
-	}
-	m.addStreamed(f) // voiced frame accepted → bill it (#127)
-}
-
-// streamCommit is one utterance's in-flight manual commit: the channel it resolves
-// on, when it was sent (the stt_request span start), and the session that issued
-// it — so a commit that never resolves can retire exactly that session (#639).
-type streamCommit struct {
-	ch      <-chan stt.CommitResult
-	sentAt  time.Time
-	session stt.Stream
-}
-
-// endUtterance closes the utterance. When it streamed live to a healthy session it
-// requests the manual commit and returns its handle; ok is false when the
-// utterance never streamed (session down at begin, or a send died), meaning the
-// caller transcribes it via the pure batch path — counted here as a
-// batch_fallback with the reason the utterance left the stream (#702).
-func (m *StreamManager) endUtterance() (commit *streamCommit, ok bool) {
-	m.mu.Lock()
-	m.utterOpen = false
-	dead := m.utterDead
-	why := m.utterWhy
-	s := m.stream
-	streamed := m.streamedDur
 	m.mu.Unlock()
+
+	if err := s.Send(f); err != nil {
+		u.fail(s, err, observe.STTFinalStreamDied)
+		return false
+	}
+	m.mu.Lock()
+	u.streamedDur += frameDuration(f) // accepted → bill it (#127)
+	m.mu.Unlock()
+	return true
+}
+
+// PendingCommit is one utterance's in-flight manual commit, returned synchronously
+// by [Utterance.End] on the audio loop and resolved asynchronously by
+// [PendingCommit.Await] on the transcription worker (ADR-0042).
+//
+// It carries the channel the commit resolves on, when it was sent (the
+// stt_request span start), the utterance id, and the session that issued it — so
+// a commit that fails or never resolves retires exactly that session (#639).
+// Calling [PendingCommit.Await] is safe on a nil receiver (returns ok=false) and
+// idempotent (repeat or concurrent calls return the first resolution without
+// double-recording metrics).
+type PendingCommit struct {
+	mgr         *StreamManager
+	utteranceID string
+	ch          <-chan stt.CommitResult
+	sentAt      time.Time
+	session     stt.Stream
+
+	once sync.Once
+	tr   stt.Transcript
+	ok   bool
+}
+
+// UtteranceID returns the id of the utterance this commit belongs to, or "" on a
+// nil receiver.
+func (p *PendingCommit) UtteranceID() string {
+	if p == nil {
+		return ""
+	}
+	return p.utteranceID
+}
+
+// End closes the utterance synchronously on the audio loop. When it streamed live
+// to its pinned healthy session, End requests the manual commit and returns a
+// non-nil [*PendingCommit] for the transcription worker to resolve via
+// [PendingCommit.Await]. It returns nil when the utterance never streamed, died
+// mid-utterance, or had its synchronous Commit refused — meaning the caller
+// transcribes it via the batch path, counted here as a batch_fallback with the
+// reason the utterance left the stream (#702).
+//
+// End is idempotent: calling it on a nil or already-ended Utterance returns nil
+// without re-metering audio, re-counting stt_final, or issuing another Commit.
+func (u *Utterance) End() *PendingCommit {
+	if u == nil {
+		return nil
+	}
+	m := u.mgr
+	m.mu.Lock()
+	if u.ended {
+		m.mu.Unlock()
+		return nil
+	}
+	u.ended = true
+	if m.active == u {
+		m.active = nil
+	}
+	dead := u.dead
+	why := u.why
+	s := u.session
+	if !dead && (s == nil || m.stream != s) {
+		dead = true
+		if why == "" {
+			why = observe.STTFinalStreamDied
+		}
+	}
+	streamed := u.streamedDur
+	if !dead {
+		// In flight from before the Commit call: the death that fails it may be
+		// reported before Commit has even returned.
+		if m.inflight == nil {
+			m.inflight = map[stt.Stream]int{}
+		}
+		m.inflight[s]++
+	}
+	m.mu.Unlock()
+
 	// Meter the streamed audio once per utterance, regardless of the commit outcome
 	// below (#127, ADR-0045/0042): audio sent is audio billed. A pure-batch utterance
 	// streamed nothing (streamed == 0), so nothing is billed here — the batch path
@@ -711,37 +843,36 @@ func (m *StreamManager) endUtterance() (commit *streamCommit, ok bool) {
 	if streamed > 0 {
 		m.metrics.STTAudioSeconds(m.provider, streamed)
 	}
-	if dead || s == nil {
+	if dead {
 		if why == "" {
 			why = observe.STTFinalStreamDied
 		}
 		m.metrics.STTFinal(m.provider, observe.STTTransportBatchFallback, why)
-		return nil, false
+		return nil
 	}
-	// In flight from before the Commit call: the death that fails it may be
-	// reported before Commit has even returned.
-	m.mu.Lock()
-	if m.inflight == nil {
-		m.inflight = map[stt.Stream]int{}
-	}
-	m.inflight[s]++
-	m.mu.Unlock()
+
 	ch, err := s.Commit()
 	if err != nil {
 		m.commitDone(s)
-		m.streamFailed(s, err, observe.STTFinalCommitError)
+		u.fail(s, err, observe.STTFinalCommitError)
 		m.metrics.STTFinal(m.provider, observe.STTTransportBatchFallback, observe.STTFinalCommitError)
-		return nil, false
+		return nil
 	}
-	return &streamCommit{ch: ch, sentAt: m.now(), session: s}, true
+	return &PendingCommit{
+		mgr:         m,
+		utteranceID: u.id,
+		ch:          ch,
+		sentAt:      m.now(),
+		session:     s,
+	}
 }
 
-// awaitCommit waits up to commitTimeout for a streamed commit to resolve. On a
-// committed transcript it records the stt_request span, resets the backoff (a
-// healthy session forgives past failures), and returns ok=true — the authoritative
-// streamed text. On a provider error or a timeout it returns ok=false so the caller
-// falls back to the batch adapter with the same locally-buffered frames. Either
-// way the utterance is counted once on stt_final (#702).
+// Await waits up to the manager's commit timeout for this streamed commit to
+// resolve. On a committed transcript it records the stt_request span, resets the
+// backoff (a healthy session forgives past failures), and returns ok=true — the
+// authoritative streamed text. On a provider error or timeout it returns ok=false
+// so the caller falls back to the batch adapter with the same locally-buffered
+// frames. Either way the utterance is counted once on stt_final (#702).
 //
 // A failed or unanswered commit also retires the session that issued it, by
 // identity. A timeout (#639): the adapter resolves commits strictly FIFO, so an
@@ -750,43 +881,53 @@ func (m *StreamManager) endUtterance() (commit *streamCommit, ok bool) {
 // utterance was not committed, so on a session that lived on it would fold into
 // the next utterance's commit — and the one commit error the provider is known to
 // send, commit_throttled, closes the session anyway.
-func (m *StreamManager) awaitCommit(c *streamCommit) (stt.Transcript, bool) {
-	timer := time.NewTimer(m.commitTimeout)
-	defer timer.Stop()
-	select {
-	case res := <-c.ch:
-		m.metrics.STTRequest(m.provider, m.now().Sub(c.sentAt))
-		if res.Err != nil {
-			// No commitDone here: the retire's drop clears the session's count
-			// under the same lock that decides its verdict, so no death notice
-			// can land between the two and find nothing in flight. If the death
-			// was observed first, that drop already cleared it.
-			// Provider health (#125): a resolved-but-failed commit is a stt-stage error.
-			m.metrics.ProviderCall(observe.StageSTT, m.provider, observe.OutcomeError)
-			m.metrics.ProviderError(observe.StageSTT, m.provider)
-			m.metrics.STTFinal(m.provider, observe.STTTransportBatchFallback, observe.STTFinalCommitError)
-			m.retireSession(c.session, res.Err)
-			m.noteAuthBackoff(res.Err)
-			return stt.Transcript{}, false
-		}
-		m.commitDone(c.session)
-		m.metrics.ProviderCall(observe.StageSTT, m.provider, observe.OutcomeOK)
-		m.metrics.STTFinal(m.provider, observe.STTTransportStream, observe.STTFinalCommitted)
-		m.resetBackoff()
-		return res.Transcript, true
-	case <-timer.C:
-		// No commitDone: the retire clears the count, as above.
-		// Record the span on timeout too: a stalled provider is exactly what this
-		// series exists to surface, and the batch adapter records its call on failure
-		// as well (batch parity). The provider-call counter mirrors it with a
-		// timeout outcome plus the error-only sibling (#125).
-		m.metrics.STTRequest(m.provider, m.now().Sub(c.sentAt))
-		m.metrics.ProviderCall(observe.StageSTT, m.provider, observe.OutcomeTimeout)
-		m.metrics.ProviderError(observe.StageSTT, m.provider)
-		m.metrics.STTFinal(m.provider, observe.STTTransportBatchFallback, observe.STTFinalCommitTimeout)
-		m.retireSession(c.session, errCommitTimeout)
+//
+// Calling Await on a nil receiver returns ok=false. Repeat or concurrent calls on
+// the same PendingCommit return the first resolution without double-accounting.
+func (p *PendingCommit) Await() (stt.Transcript, bool) {
+	if p == nil {
 		return stt.Transcript{}, false
 	}
+	p.once.Do(func() {
+		m := p.mgr
+		timer := time.NewTimer(m.commitTimeout)
+		defer timer.Stop()
+		select {
+		case res := <-p.ch:
+			m.metrics.STTRequest(m.provider, m.now().Sub(p.sentAt))
+			if res.Err != nil {
+				// No commitDone here: the retire's drop clears the session's count
+				// under the same lock that decides its verdict, so no death notice
+				// can land between the two and find nothing in flight. If the death
+				// was observed first, that drop already cleared it.
+				// Provider health (#125): a resolved-but-failed commit is a stt-stage error.
+				m.metrics.ProviderCall(observe.StageSTT, m.provider, observe.OutcomeError)
+				m.metrics.ProviderError(observe.StageSTT, m.provider)
+				m.metrics.STTFinal(m.provider, observe.STTTransportBatchFallback, observe.STTFinalCommitError)
+				m.retireSession(p.session, res.Err)
+				m.noteAuthBackoff(res.Err)
+				return
+			}
+			m.commitDone(p.session)
+			m.metrics.ProviderCall(observe.StageSTT, m.provider, observe.OutcomeOK)
+			m.metrics.STTFinal(m.provider, observe.STTTransportStream, observe.STTFinalCommitted)
+			m.resetBackoff()
+			p.tr = res.Transcript
+			p.ok = true
+		case <-timer.C:
+			// No commitDone: the retire clears the count, as above.
+			// Record the span on timeout too: a stalled provider is exactly what this
+			// series exists to surface, and the batch adapter records its call on failure
+			// as well (batch parity). The provider-call counter mirrors it with a
+			// timeout outcome plus the error-only sibling (#125).
+			m.metrics.STTRequest(m.provider, m.now().Sub(p.sentAt))
+			m.metrics.ProviderCall(observe.StageSTT, m.provider, observe.OutcomeTimeout)
+			m.metrics.ProviderError(observe.StageSTT, m.provider)
+			m.metrics.STTFinal(m.provider, observe.STTTransportBatchFallback, observe.STTFinalCommitTimeout)
+			m.retireSession(p.session, errCommitTimeout)
+		}
+	})
+	return p.tr, p.ok
 }
 
 // commitDone takes one commit of s out of [StreamManager.inflight].
@@ -820,19 +961,21 @@ func (m *StreamManager) retireSession(s stt.Stream, cause error) {
 	safego.Go(safego.WithLogger(bctx, m.log), safego.ComponentOrchestrator, func() { _ = s.Close() })
 }
 
-// onPartial publishes a streamed interim hypothesis as [voiceevent.STTPartial],
-// stamped with the current utterance id. It drops partials that arrive with no open
-// utterance, and dedupes a partial identical to the one just published (the adapter
-// can repeat a stabilized hypothesis). Runs on the adapter's read goroutine, so it
-// may fan out concurrently with the audio loop.
-func (m *StreamManager) onPartial(text string) {
+// onPartialFrom publishes a streamed interim hypothesis from dial h as
+// [voiceevent.STTPartial], stamped with the active utterance's id. It drops
+// partials that arrive with no open live utterance, from a session other than
+// the active utterance's pinned session, or identical to the one just published
+// (the adapter can repeat a stabilized hypothesis). Runs on the adapter's read
+// goroutine, so it may fan out concurrently with the audio loop.
+func (m *StreamManager) onPartialFrom(h *dialHandle, text string) {
 	m.mu.Lock()
-	if !m.utterOpen || text == m.lastPartial {
+	u := m.active
+	if u == nil || u.ended || u.dead || h.stream == nil || u.session != h.stream || text == u.lastPartial {
 		m.mu.Unlock()
 		return
 	}
-	m.lastPartial = text
-	id := m.curUtterID
+	u.lastPartial = text
+	id := u.id
 	bus := m.bus
 	m.mu.Unlock()
 	if bus == nil {
@@ -841,26 +984,27 @@ func (m *StreamManager) onPartial(text string) {
 	bus.Publish(voiceevent.STTPartial{At: m.now(), Text: text, UtteranceID: id, SpeakerID: m.speakerID})
 }
 
-// streamFailed records a send/commit failure against session s: the utterance is
-// marked batch (why is its fallback reason), an auth-class code jumps the backoff
-// to the cap, and a fatal error on the still-current session drops it and nudges
-// the maintainer to re-establish.
+// fail records a send/commit failure against u's pinned session s: the utterance
+// is marked batch (why is its fallback reason), an auth-class code jumps the
+// backoff to the cap, and a fatal error on the still-current session drops it
+// and nudges the maintainer to re-establish.
 //
 // A RECOVERABLE error after this utterance already streamed audio poisons the
 // session too (#639 B): the audio it accepted is never committed (the utterance
 // now goes batch), so the provider would fold it into the NEXT utterance's
 // commit. The session is retired like a fatal one, and closed off the audio loop.
-func (m *StreamManager) streamFailed(s stt.Stream, err error, why observe.STTFinalReason) {
+func (u *Utterance) fail(s stt.Stream, err error, why observe.STTFinalReason) {
+	m := u.mgr
 	var se *stt.StreamError
 	isSE := errors.As(err, &se)
 	fatal := !isSE || se.Fatal
 
 	m.mu.Lock()
-	if !m.utterDead {
-		m.utterDead = true
-		m.utterWhy = why
+	if !u.dead {
+		u.dead = true
+		u.why = why
 	}
-	poisoned := !fatal && m.streamedDur > 0
+	poisoned := !fatal && u.streamedDur > 0
 	m.mu.Unlock()
 
 	switch {

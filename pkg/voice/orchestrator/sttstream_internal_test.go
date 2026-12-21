@@ -73,6 +73,15 @@ func (f *fakeStream) commitCount() int {
 	return f.commits
 }
 
+func (f *fakeStream) emitPartial(text string) {
+	f.mu.Lock()
+	cb := f.onPartial
+	f.mu.Unlock()
+	if cb != nil {
+		cb(text)
+	}
+}
+
 // fakeStreamingRecognizer hands out a scripted [fakeStream] (or a dial error) and
 // counts OpenStream calls; it wires each session's OnPartial back onto the stream
 // so a test can drive partials through the adapter's callback path.
@@ -93,7 +102,9 @@ func (r *fakeStreamingRecognizer) OpenStream(_ context.Context, cfg stt.StreamCo
 		return nil, r.openErr
 	}
 	if r.stream != nil {
+		r.stream.mu.Lock()
 		r.stream.onPartial = cfg.OnPartial
+		r.stream.mu.Unlock()
 	}
 	return r.stream, nil
 }
@@ -198,27 +209,40 @@ func streamFrame(t *testing.T, marker int16) audio.Frame {
 	return f
 }
 
+// bindFakeStream binds m against a recognizer serving fs on bus and waits for
+// the eager dial to install fs.
+func bindFakeStream(t *testing.T, fs *fakeStream, bus *voiceevent.Bus, opts ...StreamManagerOption) *StreamManager {
+	t.Helper()
+	if bus == nil {
+		bus = voiceevent.NewBus()
+	}
+	m := NewStreamManager(&fakeStreamingRecognizer{stream: fs}, opts...)
+	t.Cleanup(m.Bind(t.Context(), bus))
+	if !m.WaitStreamUp(2 * time.Second) {
+		t.Fatal("eager dial never installed the fake stream")
+	}
+	return m
+}
+
 // TestStreamManager_BeginSendsPreRollThenLiveFrames pins the per-utterance wire
 // contract: idle frames only fill the pre-roll ring (silence is not billed);
-// beginUtterance streams the ring first, in order; voiced frames follow via send;
-// and endUtterance requests exactly one manual commit for a live utterance.
+// Begin streams the ring first, in order; voiced frames follow via Send;
+// and End requests exactly one manual commit for a live utterance.
 func TestStreamManager_BeginSendsPreRollThenLiveFrames(t *testing.T) {
 	fs := &fakeStream{result: &stt.CommitResult{Transcript: stt.Transcript{Text: "ok"}}}
-	m := NewStreamManager(&fakeStreamingRecognizer{}, WithPreRoll(3))
-	m.stream = fs
-	m.bus = voiceevent.NewBus()
+	m := bindFakeStream(t, fs, nil, WithPreRoll(3))
 
-	m.idleFrame(streamFrame(t, 1))
-	m.idleFrame(streamFrame(t, 2))
+	m.IdleFrame(streamFrame(t, 1))
+	m.IdleFrame(streamFrame(t, 2))
 	if got := len(fs.sentFrames()); got != 0 {
 		t.Fatalf("idle frames streamed %d frames; want 0 (silence must not be billed)", got)
 	}
 
-	id := m.beginUtterance(time.Now())
-	if id == "" {
-		t.Fatal("beginUtterance returned an empty utterance id")
+	u := m.Begin(time.Now())
+	if u.ID() == "" {
+		t.Fatal("Begin returned an utterance with an empty id")
 	}
-	m.send(streamFrame(t, 9))
+	u.Send(streamFrame(t, 9))
 
 	sent := fs.sentFrames()
 	if len(sent) != 3 {
@@ -232,9 +256,12 @@ func TestStreamManager_BeginSendsPreRollThenLiveFrames(t *testing.T) {
 		}
 	}
 
-	commit, ok := m.endUtterance()
-	if !ok || commit == nil {
-		t.Fatalf("endUtterance = (nil? %v, ok=%v); want a commit handle for a live utterance", commit == nil, ok)
+	commit := u.End()
+	if commit == nil {
+		t.Fatal("End = nil; want a PendingCommit for a live utterance")
+	}
+	if commit.UtteranceID() != u.ID() {
+		t.Errorf("PendingCommit.UtteranceID = %q, want %q", commit.UtteranceID(), u.ID())
 	}
 	if fs.commitCount() != 1 {
 		t.Errorf("Commit called %d times; want exactly 1", fs.commitCount())
@@ -242,25 +269,23 @@ func TestStreamManager_BeginSendsPreRollThenLiveFrames(t *testing.T) {
 }
 
 // TestStreamManager_MetersStreamedAudioSecondsAtEndUtterance is the #127 streaming
-// AC (ADR-0045/0042): endUtterance meters the voiced+pre-roll duration accumulated
+// AC (ADR-0045/0042): End meters the voiced+pre-roll duration accumulated
 // for the utterance — (P pre-roll + M voiced) × 32ms — recorded once per utterance,
 // regardless of the commit outcome (audio sent is audio billed).
 func TestStreamManager_MetersStreamedAudioSecondsAtEndUtterance(t *testing.T) {
 	spy := &spyStage{}
 	fs := &fakeStream{result: &stt.CommitResult{Transcript: stt.Transcript{Text: "ok"}}}
-	m := NewStreamManager(&fakeStreamingRecognizer{},
+	m := bindFakeStream(t, fs, nil,
 		WithPreRoll(2), WithStreamMetrics(spy, observe.ProviderElevenLabs))
-	m.stream = fs
-	m.bus = voiceevent.NewBus()
 
-	m.idleFrame(streamFrame(t, 1))
-	m.idleFrame(streamFrame(t, 2)) // 2 pre-roll frames
-	m.beginUtterance(time.Now())
-	m.send(streamFrame(t, 3))
-	m.send(streamFrame(t, 4))
-	m.send(streamFrame(t, 5)) // 3 voiced frames
-	if _, ok := m.endUtterance(); !ok {
-		t.Fatal("endUtterance ok=false on a healthy utterance")
+	m.IdleFrame(streamFrame(t, 1))
+	m.IdleFrame(streamFrame(t, 2)) // 2 pre-roll frames
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 3))
+	u.Send(streamFrame(t, 4))
+	u.Send(streamFrame(t, 5)) // 3 voiced frames
+	if commit := u.End(); commit == nil {
+		t.Fatal("End returned nil on a healthy utterance")
 	}
 
 	got := spy.audioSeconds()
@@ -273,28 +298,26 @@ func TestStreamManager_MetersStreamedAudioSecondsAtEndUtterance(t *testing.T) {
 // billing on a mid-utterance death (ADR-0045): only the frames the provider actually
 // accepted before the death are billed by the streaming path (the batch fallback then
 // bills its own clip — both calls billed). Here 2 pre-roll frames stream, then a fatal
-// voiced send kills the utterance, so endUtterance meters exactly 2×32ms and returns
-// the batch-fallback signal.
+// voiced send kills the utterance, so End meters exactly 2×32ms and returns nil
+// (the batch-fallback signal).
 func TestStreamManager_MetersOnlyStreamedAudioWhenUtteranceDies(t *testing.T) {
 	spy := &spyStage{}
 	fs := &fakeStream{}
-	m := NewStreamManager(&fakeStreamingRecognizer{},
+	m := bindFakeStream(t, fs, nil,
 		WithPreRoll(2), WithStreamMetrics(spy, observe.ProviderElevenLabs))
-	m.stream = fs
-	m.bus = voiceevent.NewBus()
 
-	m.idleFrame(streamFrame(t, 1))
-	m.idleFrame(streamFrame(t, 2))
-	m.beginUtterance(time.Now()) // 2 pre-roll frames stream OK (sendErr still nil)
+	m.IdleFrame(streamFrame(t, 1))
+	m.IdleFrame(streamFrame(t, 2))
+	u := m.Begin(time.Now()) // 2 pre-roll frames stream OK (sendErr still nil)
 
 	// The websocket dies before the first voiced frame.
 	fs.mu.Lock()
 	fs.sendErr = &stt.StreamError{Code: stt.CodeTransport, Fatal: true, Err: errors.New("ws dead")}
 	fs.mu.Unlock()
-	m.send(streamFrame(t, 3)) // fails → utterance dead
+	u.Send(streamFrame(t, 3)) // fails → utterance dead
 
-	if _, ok := m.endUtterance(); ok {
-		t.Fatal("endUtterance ok=true after a fatal send; want batch fallback (ok=false)")
+	if commit := u.End(); commit != nil {
+		t.Fatal("End returned non-nil after a fatal send; want batch fallback (nil)")
 	}
 	got := spy.audioSeconds()
 	if len(got) != 1 || got[0] != 2*32*time.Millisecond {
@@ -309,13 +332,12 @@ func TestStreamManager_PureBatchUtteranceMetersNoStreamedAudio(t *testing.T) {
 	spy := &spyStage{}
 	m := NewStreamManager(&fakeStreamingRecognizer{},
 		WithPreRoll(2), WithStreamMetrics(spy, observe.ProviderElevenLabs))
-	m.bus = voiceevent.NewBus() // m.stream stays nil: session down at begin
 
-	m.idleFrame(streamFrame(t, 1))
-	m.beginUtterance(time.Now()) // pure batch: nothing streamed
-	m.send(streamFrame(t, 2))    // no-op
-	if _, ok := m.endUtterance(); ok {
-		t.Fatal("endUtterance ok=true with no session; want batch (ok=false)")
+	m.IdleFrame(streamFrame(t, 1))
+	u := m.Begin(time.Now()) // pure batch: nothing streamed
+	u.Send(streamFrame(t, 2))
+	if commit := u.End(); commit != nil {
+		t.Fatal("End returned non-nil with no session; want batch (nil)")
 	}
 	if got := spy.audioSeconds(); len(got) != 0 {
 		t.Errorf("stt_audio_seconds on a pure-batch utterance = %v, want none (batch path bills it)", got)
@@ -326,14 +348,13 @@ func TestStreamManager_PureBatchUtteranceMetersNoStreamedAudio(t *testing.T) {
 // the most recent preRoll frames (a paused speaker leaves unbounded idle silence).
 func TestStreamManager_IdleFrameRingIsBounded(t *testing.T) {
 	fs := &fakeStream{}
-	m := NewStreamManager(&fakeStreamingRecognizer{}, WithPreRoll(2))
-	m.stream = fs
-	m.bus = voiceevent.NewBus()
+	m := bindFakeStream(t, fs, nil, WithPreRoll(2))
 
 	for i := int16(1); i <= 5; i++ {
-		m.idleFrame(streamFrame(t, i))
+		m.IdleFrame(streamFrame(t, i))
 	}
-	m.beginUtterance(time.Now())
+	u := m.Begin(time.Now())
+	defer u.End()
 
 	sent := fs.sentFrames()
 	if len(sent) != 2 {
@@ -347,22 +368,20 @@ func TestStreamManager_IdleFrameRingIsBounded(t *testing.T) {
 
 // TestStreamManager_PublishesPartialsWithDedupe pins the STTPartial contract:
 // interim texts publish with the utterance id, a consecutive duplicate is deduped,
-// and once the utterance is committed no further partial publishes (no open
-// utterance to attribute it to).
+// and once the utterance is ended no further partial publishes (no open utterance
+// to attribute it to).
 func TestStreamManager_PublishesPartialsWithDedupe(t *testing.T) {
 	bus := voiceevent.NewBus()
 	var partials []voiceevent.STTPartial
 	voiceevent.On(bus, func(e voiceevent.STTPartial) { partials = append(partials, e) })
 
 	fs := &fakeStream{result: &stt.CommitResult{Transcript: stt.Transcript{Text: "hello"}}}
-	m := NewStreamManager(&fakeStreamingRecognizer{})
-	m.stream = fs
-	m.bus = bus
+	m := bindFakeStream(t, fs, bus)
 
-	id := m.beginUtterance(time.Now())
-	m.onPartial("he")
-	m.onPartial("he") // consecutive duplicate → deduped
-	m.onPartial("hello")
+	u := m.Begin(time.Now())
+	fs.emitPartial("he")
+	fs.emitPartial("he") // consecutive duplicate → deduped
+	fs.emitPartial("hello")
 
 	if len(partials) != 2 {
 		t.Fatalf("published %d partials; want 2 (consecutive duplicate deduped)", len(partials))
@@ -370,32 +389,30 @@ func TestStreamManager_PublishesPartialsWithDedupe(t *testing.T) {
 	if partials[0].Text != "he" || partials[1].Text != "hello" {
 		t.Errorf("partial texts = [%q %q], want [he hello]", partials[0].Text, partials[1].Text)
 	}
-	if partials[0].UtteranceID != id || partials[1].UtteranceID != id {
-		t.Errorf("partials not stamped with the utterance id %q", id)
+	if partials[0].UtteranceID != u.ID() || partials[1].UtteranceID != u.ID() {
+		t.Errorf("partials not stamped with the utterance id %q", u.ID())
 	}
 
-	m.endUtterance()
-	m.onPartial("late")
+	u.End()
+	fs.emitPartial("late")
 	if len(partials) != 2 {
-		t.Errorf("a partial published after endUtterance (%d total); want dropped (no open utterance)", len(partials))
+		t.Errorf("a partial published after End (%d total); want dropped (no open utterance)", len(partials))
 	}
 }
 
 // TestStreamManager_SendFailureMakesUtteranceBatch pins mid-utterance stream death
 // (AC): a fatal send drops the dead session, nudges the maintainer, and forces the
-// utterance onto the batch path (endUtterance ok=false), so no in-flight utterance
-// is lost.
+// utterance onto the batch path (End returns nil), so no in-flight utterance is lost.
 func TestStreamManager_SendFailureMakesUtteranceBatch(t *testing.T) {
 	fs := &fakeStream{sendErr: &stt.StreamError{Code: stt.CodeTransport, Fatal: true, Err: errors.New("ws dead")}}
 	m := NewStreamManager(&fakeStreamingRecognizer{})
 	m.stream = fs
-	m.bus = voiceevent.NewBus()
 
-	m.beginUtterance(time.Now())
-	m.send(streamFrame(t, 1))
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 1))
 
-	if _, ok := m.endUtterance(); ok {
-		t.Fatal("endUtterance ok=true after a fatal send; want batch fallback (ok=false)")
+	if commit := u.End(); commit != nil {
+		t.Fatal("End returned non-nil after a fatal send; want batch fallback (nil)")
 	}
 	m.mu.Lock()
 	s := m.stream
@@ -415,12 +432,11 @@ func TestStreamManager_SendFailureMakesUtteranceBatch(t *testing.T) {
 // nudged to heal in the background.
 func TestStreamManager_StreamDownAtBeginIsBatch(t *testing.T) {
 	m := NewStreamManager(&fakeStreamingRecognizer{})
-	m.bus = voiceevent.NewBus() // m.stream stays nil: session down
 
-	m.beginUtterance(time.Now())
-	m.send(streamFrame(t, 1)) // no-op: utterance already batch
-	if _, ok := m.endUtterance(); ok {
-		t.Fatal("endUtterance ok=true with no session; want batch (ok=false)")
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 1)) // no-op: utterance already batch
+	if commit := u.End(); commit != nil {
+		t.Fatal("End returned non-nil with no session; want batch (nil)")
 	}
 	select {
 	case <-m.poke:
@@ -434,17 +450,20 @@ func TestStreamManager_StreamDownAtBeginIsBatch(t *testing.T) {
 // resets the backoff (a healthy session forgives past failures).
 func TestStreamManager_AwaitCommitSuccess(t *testing.T) {
 	spy := &spyStage{}
-	m := NewStreamManager(&fakeStreamingRecognizer{},
+	fs := &fakeStream{result: &stt.CommitResult{Transcript: stt.Transcript{Text: "roll a d20"}}}
+	m := bindFakeStream(t, fs, nil,
 		WithStreamMetrics(spy, observe.ProviderElevenLabs),
 		WithStreamBackoff(time.Second, 30*time.Second),
 		WithCommitTimeout(time.Second))
+	m.mu.Lock()
 	m.backoff = 8 * time.Second // grown by prior failures
+	m.mu.Unlock()
 
-	ch := make(chan stt.CommitResult, 1)
-	ch <- stt.CommitResult{Transcript: stt.Transcript{Text: "roll a d20"}}
-	tr, ok := m.awaitCommit(&streamCommit{ch: ch, sentAt: time.Now()})
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 1))
+	tr, ok := u.End().Await()
 	if !ok || tr.Text != "roll a d20" {
-		t.Fatalf("awaitCommit = (%q, %v); want (roll a d20, true)", tr.Text, ok)
+		t.Fatalf("Await = (%q, %v); want (roll a d20, true)", tr.Text, ok)
 	}
 	if spy.requests() != 1 {
 		t.Errorf("stt_request recorded %d times; want exactly 1 per streamed commit", spy.requests())
@@ -473,10 +492,11 @@ func TestStreamManager_AwaitCommitSuccess(t *testing.T) {
 // empty committed transcript with a nil error is a SUCCESS (ok=true, empty text),
 // not a fallback — the batch path publishes an empty STTFinal too.
 func TestStreamManager_AwaitCommitEmptyIsFinal(t *testing.T) {
-	m := NewStreamManager(&fakeStreamingRecognizer{}, WithCommitTimeout(time.Second))
-	ch := make(chan stt.CommitResult, 1)
-	ch <- stt.CommitResult{Transcript: stt.Transcript{Text: ""}}
-	tr, ok := m.awaitCommit(&streamCommit{ch: ch, sentAt: time.Now()})
+	fs := &fakeStream{result: &stt.CommitResult{Transcript: stt.Transcript{Text: ""}}}
+	m := bindFakeStream(t, fs, nil, WithCommitTimeout(time.Second))
+
+	u := m.Begin(time.Now())
+	tr, ok := u.End().Await()
 	if !ok {
 		t.Fatal("empty commit treated as a fallback; want ok=true (empty text is a valid final)")
 	}
@@ -491,17 +511,24 @@ func TestStreamManager_AwaitCommitEmptyIsFinal(t *testing.T) {
 // what the series surfaces (batch parity).
 func TestStreamManager_AwaitCommitTimesOut(t *testing.T) {
 	spy := &spyStage{}
-	m := NewStreamManager(&fakeStreamingRecognizer{},
+	fs := &fakeStream{} // Commit never resolves
+	m := bindFakeStream(t, fs, nil,
 		WithStreamMetrics(spy, observe.ProviderElevenLabs),
 		WithCommitTimeout(20*time.Millisecond))
-	ch := make(chan stt.CommitResult) // never resolves
+
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 1))
+	pc := u.End()
+	if pc == nil {
+		t.Fatal("End returned nil on a live utterance")
+	}
 
 	start := time.Now()
-	if _, ok := m.awaitCommit(&streamCommit{ch: ch, sentAt: time.Now()}); ok {
-		t.Fatal("awaitCommit ok=true on a stalled commit; want false → batch fallback")
+	if _, ok := pc.Await(); ok {
+		t.Fatal("Await ok=true on a stalled commit; want false → batch fallback")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("awaitCommit blocked %v; the commit timeout did not fire", elapsed)
+		t.Fatalf("Await blocked %v; the commit timeout did not fire", elapsed)
 	}
 	if spy.requests() != 1 {
 		t.Errorf("commit timeout recorded %d stt_request spans, want 1 (a stalled provider is a recorded round-trip)", spy.requests())
@@ -527,16 +554,15 @@ func TestStreamManager_AwaitCommitTimeout_RetiresSessionAndRedials(t *testing.T)
 	stale := &fakeStream{} // Commit leaves the commit pending forever
 	m := NewStreamManager(&fakeStreamingRecognizer{}, WithCommitTimeout(20*time.Millisecond))
 	m.stream = stale
-	m.bus = voiceevent.NewBus()
 
-	m.beginUtterance(time.Now())
-	m.send(streamFrame(t, 1))
-	c, ok := m.endUtterance()
-	if !ok {
-		t.Fatal("endUtterance ok=false on a live utterance")
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 1))
+	c := u.End()
+	if c == nil {
+		t.Fatal("End returned nil on a live utterance")
 	}
-	if _, ok := m.awaitCommit(c); ok {
-		t.Fatal("awaitCommit ok=true on a never-answered commit; want the batch fallback")
+	if _, ok := c.Await(); ok {
+		t.Fatal("Await ok=true on a never-answered commit; want the batch fallback")
 	}
 	m.mu.Lock()
 	cur := m.stream
@@ -550,27 +576,34 @@ func TestStreamManager_AwaitCommitTimeout_RetiresSessionAndRedials(t *testing.T)
 		t.Error("the maintainer was not nudged to redial after retiring the session")
 	}
 	deadline := time.Now().Add(time.Second)
-	for {
-		stale.mu.Lock()
-		closed := stale.closed
-		stale.mu.Unlock()
-		if closed {
-			break
-		}
+	for !stale.isClosed() {
 		if time.Now().After(deadline) {
 			t.Fatal("the retired session was never closed")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// A stale timeout for an OLD session must not kill the fresh one.
+	// A stale timeout for an OLD session must not kill a freshly redialed one:
+	// issue a pending commit on oldSess, replace it with fresh, then let the
+	// old PendingCommit time out.
+	oldSess := &fakeStream{}
+	m.mu.Lock()
+	m.stream = oldSess
+	m.mu.Unlock()
+	uOld := m.Begin(time.Now())
+	uOld.Send(streamFrame(t, 2))
+	oldCommit := uOld.End()
+	if oldCommit == nil {
+		t.Fatal("End returned nil on oldSess")
+	}
+
 	fresh := &fakeStream{}
 	m.mu.Lock()
 	m.stream = fresh
 	m.mu.Unlock()
-	old := &streamCommit{ch: make(chan stt.CommitResult), sentAt: time.Now(), session: stale}
-	if _, ok := m.awaitCommit(old); ok {
-		t.Fatal("awaitCommit ok=true on a stalled commit")
+
+	if _, ok := oldCommit.Await(); ok {
+		t.Fatal("Await ok=true on a stalled commit")
 	}
 	m.mu.Lock()
 	cur = m.stream
@@ -591,13 +624,12 @@ func TestStreamManager_RecoverableSendFailureAfterAudio_RetiresSession(t *testin
 	fs := &fakeStream{}
 	m := NewStreamManager(&fakeStreamingRecognizer{})
 	m.stream = fs
-	m.bus = voiceevent.NewBus()
-	m.beginUtterance(time.Now())
-	m.send(streamFrame(t, 1)) // accepted: audio now sits at the provider
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 1)) // accepted: audio now sits at the provider
 	fs.mu.Lock()
 	fs.sendErr = recoverable
 	fs.mu.Unlock()
-	m.send(streamFrame(t, 2))
+	u.Send(streamFrame(t, 2))
 
 	m.mu.Lock()
 	cur := m.stream
@@ -605,17 +637,16 @@ func TestStreamManager_RecoverableSendFailureAfterAudio_RetiresSession(t *testin
 	if cur != nil {
 		t.Fatal("a session holding this utterance's uncommitted audio survived; the next commit would replay it")
 	}
-	if _, ok := m.endUtterance(); ok {
-		t.Fatal("endUtterance ok=true after a failed send; want the batch fallback")
+	if commit := u.End(); commit != nil {
+		t.Fatal("End returned non-nil after a failed send; want the batch fallback")
 	}
 
 	// Nothing streamed yet: the recoverable error leaves the session alone.
 	clean := &fakeStream{sendErr: recoverable}
 	m2 := NewStreamManager(&fakeStreamingRecognizer{}, WithPreRoll(0))
 	m2.stream = clean
-	m2.bus = voiceevent.NewBus()
-	m2.beginUtterance(time.Now())
-	m2.send(streamFrame(t, 1))
+	u2 := m2.Begin(time.Now())
+	u2.Send(streamFrame(t, 1))
 	m2.mu.Lock()
 	cur = m2.stream
 	m2.mu.Unlock()
@@ -644,7 +675,7 @@ func TestStreamManager_AuthDialBacksOffAtCap(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	stop := m.bind(ctx, voiceevent.NewBus())
+	stop := m.Bind(ctx, voiceevent.NewBus())
 	defer stop()
 	defer cancel()
 
@@ -662,14 +693,21 @@ func TestStreamManager_AuthDialBacksOffAtCap(t *testing.T) {
 // falls back to batch (ok=false) and does not reset the backoff.
 func TestStreamManager_AwaitCommitErrorFallsBack(t *testing.T) {
 	spy := &spyStage{}
+	fs := &fakeStream{result: &stt.CommitResult{Err: &stt.StreamError{Code: "commit_throttled", Fatal: false, Err: errors.New("throttled")}}}
 	m := NewStreamManager(&fakeStreamingRecognizer{},
 		WithStreamMetrics(spy, observe.ProviderElevenLabs),
 		WithStreamBackoff(time.Second, 30*time.Second), WithCommitTimeout(time.Second))
+	m.stream = fs
 	m.backoff = 8 * time.Second
-	ch := make(chan stt.CommitResult, 1)
-	ch <- stt.CommitResult{Err: &stt.StreamError{Code: "commit_throttled", Fatal: false, Err: errors.New("throttled")}}
-	if _, ok := m.awaitCommit(&streamCommit{ch: ch, sentAt: time.Now()}); ok {
-		t.Fatal("awaitCommit ok=true on a commit error; want false → batch fallback")
+
+	u := m.Begin(time.Now())
+	u.Send(streamFrame(t, 1))
+	pc := u.End()
+	if pc == nil {
+		t.Fatal("End returned nil on a live utterance")
+	}
+	if _, ok := pc.Await(); ok {
+		t.Fatal("Await ok=true on a commit error; want false → batch fallback")
 	}
 	// #125: a commit error moves provider_calls with outcome=error PLUS one error,
 	// and still records the round-trip span (batch parity).
@@ -688,7 +726,7 @@ func TestStreamManager_AwaitCommitErrorFallsBack(t *testing.T) {
 	b := m.backoff
 	m.mu.Unlock()
 	if b != 8*time.Second {
-		t.Errorf("a commit error with no session to retire changed the backoff to %v; want it unchanged", b)
+		t.Errorf("a commit error changed the backoff to %v; want it unchanged (not forgiven)", b)
 	}
 	if got := spy.finalCounts(); len(got) != 1 || got[0] != (spyFinal{observe.STTTransportBatchFallback, observe.STTFinalCommitError}) {
 		t.Errorf("stt_final = %+v, want one batch_fallback/commit_error", got)
@@ -737,7 +775,7 @@ func TestStreamManager_BoundedBackoff(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	stop := m.bind(ctx, voiceevent.NewBus())
+	stop := m.Bind(ctx, voiceevent.NewBus())
 	defer stop()
 	defer cancel()
 
@@ -770,13 +808,13 @@ func TestStreamManager_PartialsCarryLaneSpeakerID(t *testing.T) {
 	var partials []voiceevent.STTPartial
 	voiceevent.On(bus, func(e voiceevent.STTPartial) { partials = append(partials, e) })
 
-	m := NewStreamManager(&fakeStreamingRecognizer{}, WithStreamSpeakerID("222"))
-	m.stream = &fakeStream{}
-	m.bus = bus
+	fs := &fakeStream{}
+	m := bindFakeStream(t, fs, bus, WithStreamSpeakerID("222"))
 
-	m.beginUtterance(time.Now())
-	m.onPartial("he")
-	m.onPartial("hello")
+	u := m.Begin(time.Now())
+	defer u.End()
+	fs.emitPartial("he")
+	fs.emitPartial("hello")
 
 	if len(partials) != 2 {
 		t.Fatalf("published %d partials, want 2", len(partials))

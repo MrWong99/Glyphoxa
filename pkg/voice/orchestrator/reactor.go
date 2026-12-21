@@ -162,10 +162,14 @@ type lane struct {
 	// speechEndAt is the [voiceevent.VADSpeechEnd.At] of this lane's most recent
 	// speech-end, carried onto the flushed utterance's STTFinal (A3).
 	speechEndAt time.Time
-	// curUtteranceID / pendCommit carry this lane's current utterance's streaming
-	// state from the VAD callbacks to the flush (ADR-0042).
+	// utter / curUtteranceID / pendCommit carry this lane's current utterance's
+	// streaming handle from the VAD callbacks to the flush (ADR-0042). utter is
+	// non-nil between VADSpeechStart and VADSpeechEnd (or Flush/reap);
+	// curUtteranceID outlives utter.End() so a batch-fallback STTFinal still joins
+	// its earlier partials even when pendCommit is nil.
+	utter          *Utterance
 	curUtteranceID string
-	pendCommit     *streamCommit
+	pendCommit     *PendingCommit
 	// stream is this lane's optional streaming-STT transport; nil = pure batch.
 	stream       *StreamManager
 	streamCancel func()
@@ -196,20 +200,20 @@ const laneReapSweepEvery = 1024
 // enqueue so the worker never reads mutable Segmenter/lane state.
 //
 // On the streaming path (ADR-0042) it additionally carries the utterance's manual
-// commit handle (nil = pure batch; it records when the commit was sent and which
-// session issued it), the utterance id (joining the STTFinal to its partials), and
-// the lane's [StreamManager] (whose awaitCommit resolves the commit — carried on the
-// job so a reaped lane's commit still resolves on the shared worker). The worker
-// prefers the committed text and falls back to the batch recognizer — with these
-// SAME locally-buffered seg frames — on any commit failure.
+// commit handle (nil = pure batch; [PendingCommit.Await] resolves it directly on
+// the worker, even if the originating lane was already reaped), the utterance id
+// (joining the STTFinal to its partials), and hasStream (true whenever the lane
+// had a [StreamManager] attached so Segmenter does not double-count stt_final).
+// The worker prefers the committed text and falls back to the batch recognizer —
+// with these SAME locally-buffered seg frames — on any commit failure.
 type transcribeJob struct {
 	ctx         context.Context
 	seg         []audio.Frame
 	speechEndAt time.Time
-	commit      *streamCommit
+	commit      *PendingCommit
 	utteranceID string
 	speakerID   string
-	stream      *StreamManager
+	hasStream   bool
 }
 
 // transcribeQueueDepth is the buffer on the worker's job channel. A flush enqueues
@@ -286,7 +290,7 @@ func (s *Segmenter) Bind(ctx context.Context, bus *voiceevent.Bus) (cancel func(
 	// stream; a nil stream = no-op (byte-for-byte batch path). Non-default lanes bind
 	// their own stream at lane creation (laneFor).
 	if def.stream != nil {
-		def.streamCancel = def.stream.bind(ctx, bus)
+		def.streamCancel = def.stream.Bind(ctx, bus)
 	}
 
 	// One serial worker drains the queue, so transcriptions stay in speech order.
@@ -315,12 +319,14 @@ func (s *Segmenter) Bind(ctx context.Context, bus *voiceevent.Bus) (cancel func(
 		ln.listening = true
 		stream := ln.stream
 		s.mu.Unlock()
-		// Mint this utterance's id and, if the stream is up, flush the pre-roll ring —
-		// voiced frames then follow from Process (see [Segmenter.Process]).
+		// Open this utterance's streaming handle (minting its id and, if the stream
+		// is up, flushing the pre-roll ring) — voiced frames then follow via
+		// Utterance.Send from Process (see [Segmenter.Process]).
 		if stream != nil {
-			id := stream.beginUtterance(start.At)
+			u := stream.Begin(start.At)
 			s.mu.Lock()
-			ln.curUtteranceID = id
+			ln.utter = u
+			ln.curUtteranceID = u.ID()
 			s.mu.Unlock()
 		}
 	})
@@ -335,13 +341,14 @@ func (s *Segmenter) Bind(ctx context.Context, bus *voiceevent.Bus) (cancel func(
 		// Remember this turn's true speech-end so the flushed utterance's STTFinal
 		// can carry it (A3); the next Process call for this lane flushes.
 		ln.speechEndAt = end.At
-		stream := ln.stream
+		utter := ln.utter
+		ln.utter = nil
 		s.mu.Unlock()
 		// Local VAD is the sole endpointing authority (ADR-0042): the manual commit
-		// fires HERE, at the VAD speech-end, never provider-side. The handle is stashed
-		// for the imminent flush to attach to the job.
-		if stream != nil {
-			commit, _ := stream.endUtterance() // nil when the utterance never streamed
+		// fires HERE, at the VAD speech-end, never provider-side. The PendingCommit
+		// is stashed for the imminent flush to attach to the job.
+		if utter != nil {
+			commit := utter.End() // nil when the utterance never streamed or died
 			s.mu.Lock()
 			ln.pendCommit = commit
 			s.mu.Unlock()
@@ -501,13 +508,12 @@ func (s *Segmenter) processLane(ln *lane, f audio.Frame) error {
 	s.mu.Lock()
 	if ln.listening {
 		ln.buf = append(ln.buf, f)
-		stream := ln.stream
+		utter := ln.utter
 		s.mu.Unlock()
-		// Mirror the voiced frame onto the lane's stream (additive; the local buffer
-		// above stays authoritative for the batch fallback). No-op when no stream.
-		if stream != nil {
-			stream.send(f)
-		}
+		// Mirror the voiced frame onto the open utterance handle (additive; the
+		// local buffer above stays authoritative for the batch fallback). No-op when
+		// no stream is attached.
+		utter.Send(f)
 		return nil
 	}
 	seg := ln.buf
@@ -523,9 +529,9 @@ func (s *Segmenter) processLane(ln *lane, f audio.Frame) error {
 	// A non-listening frame is pre-speech silence: fill the pre-roll ring (never
 	// streamed until the next utterance begins, so silence is not billed).
 	if stream != nil {
-		stream.idleFrame(f)
+		stream.IdleFrame(f)
 	}
-	s.dispatchTranscription(ctx, seg, speechEndAt, commit, utteranceID, ln.id, stream)
+	s.dispatchTranscription(ctx, seg, speechEndAt, commit, utteranceID, ln.id, stream != nil)
 	return nil
 }
 
@@ -561,7 +567,7 @@ func (s *Segmenter) laneFor(sp string) (*lane, error) {
 	if s.laneStreamFactory != nil && s.streamLanes < s.maxStreamLanes && s.ctx != nil && s.bus != nil {
 		if sm := s.laneStreamFactory(sp); sm != nil {
 			ln.stream = sm
-			ln.streamCancel = sm.bind(s.ctx, s.bus)
+			ln.streamCancel = sm.Bind(s.ctx, s.bus)
 			s.streamLanes++
 		}
 	}
@@ -606,9 +612,10 @@ func (s *Segmenter) reapIdleLanes() {
 		id           string
 		seg          []audio.Frame
 		speechEndAt  time.Time
-		commit       *streamCommit
+		utter        *Utterance
+		commit       *PendingCommit
 		utteranceID  string
-		stream       *StreamManager
+		hasStream    bool
 		streamCancel func()
 		closeVAD     func()
 	}
@@ -621,13 +628,15 @@ func (s *Segmenter) reapIdleLanes() {
 			id:           ln.id,
 			seg:          ln.buf,
 			speechEndAt:  ln.speechEndAt,
+			utter:        ln.utter,
 			commit:       ln.pendCommit,
 			utteranceID:  ln.curUtteranceID,
-			stream:       ln.stream,
+			hasStream:    ln.stream != nil,
 			streamCancel: ln.streamCancel,
 			closeVAD:     ln.closeVAD,
 		})
 		ln.buf = nil
+		ln.utter = nil
 		ln.pendCommit = nil
 		ln.streamCancel = nil
 		ln.closeVAD = nil
@@ -640,9 +649,21 @@ func (s *Segmenter) reapIdleLanes() {
 	s.mu.Unlock()
 
 	for _, r := range reap {
+		commit := r.commit
+		// If the lane was reaped mid-utterance (before VADSpeechEnd), tear down
+		// its stream first and close the open utterance handle so streamed audio
+		// is metered and the buffered segment falls straight to batch without
+		// issuing a doomed Commit on a closing socket.
+		if r.utter != nil {
+			if r.streamCancel != nil {
+				r.streamCancel()
+				r.streamCancel = nil
+			}
+			commit = r.utter.End()
+		}
 		// Flush a still-buffered utterance so a reaped mid-utterance lane is not lost;
 		// dispatchTranscription is a no-op on an empty buffer.
-		s.dispatchTranscription(ctx, r.seg, r.speechEndAt, r.commit, r.utteranceID, r.id, r.stream)
+		s.dispatchTranscription(ctx, r.seg, r.speechEndAt, commit, r.utteranceID, r.id, r.hasStream)
 		if r.streamCancel != nil {
 			r.streamCancel()
 		}
@@ -672,7 +693,7 @@ func (s *Segmenter) removeLaneOrder(id string) {
 // only if the queue is full (see [transcribeQueueDepth]). A recognizer error is
 // reported by the worker through onError — the side channel that replaces the
 // inline call's return value.
-func (s *Segmenter) dispatchTranscription(ctx context.Context, seg []audio.Frame, speechEndAt time.Time, commit *streamCommit, utteranceID, speakerID string, stream *StreamManager) {
+func (s *Segmenter) dispatchTranscription(ctx context.Context, seg []audio.Frame, speechEndAt time.Time, commit *PendingCommit, utteranceID, speakerID string, hasStream bool) {
 	if len(seg) == 0 {
 		return
 	}
@@ -683,7 +704,7 @@ func (s *Segmenter) dispatchTranscription(ctx context.Context, seg []audio.Frame
 		commit:      commit,
 		utteranceID: utteranceID,
 		speakerID:   speakerID,
-		stream:      stream,
+		hasStream:   hasStream,
 	}
 	// Decide-and-enlist under mu: if teardown has begun (closed) or we were never bound
 	// (jobs nil), transcribe inline; otherwise register as a pending sender BEFORE
@@ -751,28 +772,28 @@ func (s *Segmenter) flushLane(ln *lane) {
 	s.mu.Lock()
 	seg := ln.buf
 	ln.buf = nil
-	wasListening := ln.listening
 	ln.listening = false
 	ctx := s.ctx
+	utter := ln.utter
+	ln.utter = nil
 	commit := ln.pendCommit
 	utteranceID := ln.curUtteranceID
-	stream := ln.stream
+	hasStream := ln.stream != nil
 	ln.pendCommit = nil
 	s.mu.Unlock()
 
 	// If the stream ended while speech was still active there was no VAD speech-end,
 	// so the open utterance never got its manual commit — request it now (ADR-0042),
-	// or fall to batch if the stream is down. A speech-end already emitted a handle
-	// captured above, so this only fires for a truly mid-utterance end-of-stream.
-	if wasListening && stream != nil {
-		if c, ok := stream.endUtterance(); ok {
-			commit = c
-		}
+	// or fall to batch if the stream is down. A speech-end already ended the handle
+	// and stashed pendCommit above, so utter is non-nil only for a truly mid-utterance
+	// end-of-stream.
+	if utter != nil {
+		commit = utter.End()
 	}
 
 	// A Flush has no speech-end transition (end-of-stream), so it carries the
 	// zero time — the STTFinal's SpeechEndAt is unset for a flushed final turn.
-	s.dispatchTranscription(ctx, seg, time.Time{}, commit, utteranceID, ln.id, stream)
+	s.dispatchTranscription(ctx, seg, time.Time{}, commit, utteranceID, ln.id, hasStream)
 }
 
 // transcribe produces one utterance's authoritative STTFinal, carrying the turn's
@@ -799,8 +820,8 @@ func (s *Segmenter) transcribe(job transcribeJob) error {
 	ctx = withUtteranceID(ctx, job.utteranceID)
 	ctx = withSpeakerID(ctx, job.speakerID)
 
-	if job.commit != nil && job.stream != nil {
-		if t, ok := job.stream.awaitCommit(job.commit); ok {
+	if job.commit != nil {
+		if t, ok := job.commit.Await(); ok {
 			// Committed text is authoritative: publish it as this utterance's STTFinal
 			// with the SAME TurnID minting the batch path uses.
 			s.stt.PublishFinal(ctx, t)
@@ -808,7 +829,7 @@ func (s *Segmenter) transcribe(job transcribeJob) error {
 		}
 		// Commit errored or timed out: degrade to the batch adapter below.
 	}
-	if job.stream == nil {
+	if !job.hasStream {
 		// A lane with a stream is counted by its StreamManager, which knows whether
 		// the utterance streamed and why not. A lane without one is counted here
 		// (#702): batch is its only path, and the reason says which knob made it so.
