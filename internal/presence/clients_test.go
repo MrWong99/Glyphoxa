@@ -1204,3 +1204,102 @@ func TestNewClientsAutoWiresIdentifyBudgetStore(t *testing.T) {
 		t.Fatal("SetIdentifyBudgetStore did not install budgetStore")
 	}
 }
+
+// TestEnsureAllPrunesDeletedAndKeepsConcurrentlyAddedTenant (#829): verifies
+// that EnsureAll removes a Tenant whose deployment_config was deleted (closing
+// its orphaned client and leaving no zombie map entry) while NEVER evicting a
+// Tenant added concurrently after EnsureAll snapshotted ListDeploymentConfigs.
+func TestEnsureAllPrunesDeletedAndKeepsConcurrentlyAddedTenant(t *testing.T) {
+	rig := newClientsRig(t, "")
+	kept := uuid.New()
+	deleted := uuid.New()
+	addedMidFlight := uuid.New()
+
+	rig.store.set(kept, rig.savedDep(t, "G-KEPT", "tok-kept"))
+	rig.store.set(deleted, rig.savedDep(t, "G-DEL", "tok-del"))
+	if err := rig.c.EnsureAll(context.Background()); err != nil {
+		t.Fatalf("initial EnsureAll: %v", err)
+	}
+	if rig.c.clientFor(deleted) == nil {
+		t.Fatal("deleted tenant should have a live client before deletion")
+	}
+
+	// Delete the deployment_config row of `deleted`.
+	rig.store.mu.Lock()
+	delete(rig.store.deps, deleted)
+	rig.store.mu.Unlock()
+
+	// While EnsureAll is running (ensuring `kept`), simulate a concurrent
+	// Tenant saving Discord settings + calling EnsureTenant after EnsureAll's
+	// ListDeploymentConfigs snapshot already ran.
+	origOpen := rig.c.open
+	addedOnce := false
+	inEnsureKept := make(chan struct{})
+	releaseKept := make(chan struct{})
+	rig.c.open = func(ctx context.Context, cl *bot.Client) error {
+		return origOpen(ctx, cl)
+	}
+	// Trigger a re-open on kept by changing its guild so reconcileTenant runs
+	// and lets us inject addedMidFlight between EnsureAll's snapshot and prune.
+	rig.store.set(kept, rig.savedDep(t, "G-KEPT-2", "tok-kept"))
+	origReg := rig.c.reg
+	_ = origReg
+	rig.c.register = func(ctx context.Context, client *bot.Client, guildID string, defs []discord.ApplicationCommandCreate) error {
+		if guildID == "G-KEPT-2" && !addedOnce {
+			addedOnce = true
+			close(inEnsureKept)
+			<-releaseKept
+		}
+		return nil
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- rig.c.EnsureAll(context.Background())
+	}()
+
+	<-inEnsureKept
+	// Save and ensure addedMidFlight concurrently (absent from EnsureAll's
+	// initial ListDeploymentConfigs snapshot!). Because EnsureTenant holds
+	// ensureSem while kept is registering, save the config row first, release
+	// kept, and ensure addedMidFlight — or insert into store + c.tenants
+	// directly before releasing so EnsureAll's prune pass DEFINITELY sees
+	// addedMidFlight as a candidate absent from `present`.
+	rig.store.set(addedMidFlight, rig.savedDep(t, "G-ADDED", "tok-added"))
+	rig.c.mu.Lock()
+	rig.c.tenants[addedMidFlight] = &tenantState{guild: "G-ADDED"}
+	rig.c.mu.Unlock()
+	close(releaseKept)
+
+	if err := <-errCh; err != nil {
+		t.Fatalf("second EnsureAll: %v", err)
+	}
+
+	// `deleted` must be completely pruned: no client, no zombie c.tenants entry,
+	// and IntegrationStatus reports waiting.
+	if rig.c.clientFor(deleted) != nil {
+		t.Error("deleted tenant still has a live client after EnsureAll")
+	}
+	rig.c.mu.Lock()
+	_, deletedStillInMap := rig.c.tenants[deleted]
+	rig.c.mu.Unlock()
+	if deletedStillInMap {
+		t.Error("deleted tenant left a zombie entry in c.tenants")
+	}
+	if st := rig.c.IntegrationStatus(deleted); st.State != IntegrationWaiting {
+		t.Errorf("deleted tenant status = %+v, want waiting", st)
+	}
+
+	// `addedMidFlight` was absent from the stale ListDeploymentConfigs snapshot
+	// but exists in the store: EnsureAll's prune check re-verifies via
+	// EnsureTenant and MUST keep (and open) it rather than evicting it.
+	if rig.c.clientFor(addedMidFlight) == nil {
+		t.Error("concurrently added tenant was evicted by EnsureAll's prune pass")
+	}
+	if st := rig.c.IntegrationStatus(addedMidFlight); st.State != IntegrationOK {
+		t.Errorf("concurrently added tenant status = %+v, want ok", st)
+	}
+	if rig.c.clientFor(kept) == nil {
+		t.Error("kept tenant lost its client")
+	}
+}

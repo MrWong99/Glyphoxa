@@ -252,11 +252,17 @@ export const en = {
   "config.renameTable": "Rename table",
   "config.couldntRenameTable": "Couldn't rename the table",
   "config.toastTableRenamed": "Table renamed to {name}",
-  // Split around the link to the operator.
-  "config.tableDeletePre": "To delete your table and everything in it, ",
-  "config.tableDeleteLink": "write to the operator",
-  "config.tableDeletePost": ". It can't be undone.",
-  "config.tableDeleteSubject": "Glyphoxa: delete my table",
+  "config.deleteTableTitle": "Delete your table and account",
+  "config.deleteTableDesc":
+    "Permanently removes your table, all campaigns, transcripts, highlights, uploaded media, provider keys, and active sessions. If you run no other table, your account is deleted too. Activity logs are retained for 180 days. This can't be undone.",
+  "config.deleteTableButton": "Delete table & account",
+  "config.deleteTableDialogTitle": "Delete {name} permanently?",
+  "config.deleteTableDialogDesc":
+    "Any live voice session or planning call will be stopped, every campaign, transcript, highlight, map, portrait, and API key will be permanently erased, and you will be signed out immediately. This can't be undone.",
+  "config.deleteTableConfirmLabel": "Type \"{name}\" to confirm",
+  "config.deleteTableConfirm": "Delete permanently",
+  "config.couldntDeleteTable": "Couldn't delete the table",
+  "config.toastTableDeleted": "Table {name} deleted",
   "config.planChangeSubject": "Glyphoxa: move my table to the bring-your-own-keys plan",
 } as const;
 
@@ -489,9 +495,16 @@ export const de: Record<keyof typeof en, string> = {
   "config.renameTable": "Tisch umbenennen",
   "config.couldntRenameTable": "Der Tisch konnte nicht umbenannt werden",
   "config.toastTableRenamed": "Tisch umbenannt in {name}",
-  "config.tableDeletePre": "Um deinen Tisch mit allem darin zu löschen, ",
-  "config.tableDeleteLink": "schreib dem Betreiber",
-  "config.tableDeletePost": ". Das lässt sich nicht rückgängig machen.",
-  "config.tableDeleteSubject": "Glyphoxa: meinen Tisch löschen",
+  "config.deleteTableTitle": "Tisch und Konto löschen",
+  "config.deleteTableDesc":
+    "Löscht deinen Tisch, alle Kampagnen, Mitschriften, Highlights, hochgeladenen Medien, Anbieter-Schlüssel und aktiven Sitzungen endgültig. Betreibst du keinen weiteren Tisch, wird auch dein Konto gelöscht. Das Aktivitätsprotokoll bleibt 180 Tage erhalten. Das lässt sich nicht rückgängig machen.",
+  "config.deleteTableButton": "Tisch & Konto löschen",
+  "config.deleteTableDialogTitle": "„{name}“ endgültig löschen?",
+  "config.deleteTableDialogDesc":
+    "Laufende Sprach-Sessions oder Planungsanrufe werden beendet, jede Kampagne, Mitschrift, jedes Highlight, jede Karte, jedes Porträt und jeder API-Schlüssel wird endgültig gelöscht, und du wirst sofort abgemeldet. Das lässt sich nicht rückgängig machen.",
+  "config.deleteTableConfirmLabel": "Tippe „{name}“ zur Bestätigung",
+  "config.deleteTableConfirm": "Endgültig löschen",
+  "config.couldntDeleteTable": "Der Tisch konnte nicht gelöscht werden",
+  "config.toastTableDeleted": "Tisch „{name}“ gelöscht",
   "config.planChangeSubject": "Glyphoxa: meinen Tisch auf den Tarif mit eigenen Schlüsseln umstellen",
 };

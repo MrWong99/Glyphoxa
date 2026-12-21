@@ -13,7 +13,7 @@ const currentUserKey = createConnectQueryKey({
   cardinality: "finite",
 });
 
-function isCurrentUserProbe(queryKey: QueryKey): boolean {
+export function isCurrentUserProbe(queryKey: QueryKey): boolean {
   const meta = queryKey[1] as { serviceName?: string; methodName?: string } | undefined;
   return (
     queryKey[0] === "connect-query" &&

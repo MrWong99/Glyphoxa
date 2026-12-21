@@ -2134,6 +2134,14 @@ service AuthService {
   // on every request; a campaign the caller is not a guest of is
   // CodeNotFound. State-changing, so the auth + CSRF interceptors guard it.
   rpc SwitchWorkspace(SwitchWorkspaceRequest) returns (SwitchWorkspaceResponse);
+  // DeleteTenant permanently erases the signed-in GM's own Tenant and all
+  // associated data (GDPR Art. 17, #829): stops any live Voice Session or
+  // Planning Call, deletes all stored blobs through the blob seam, cascades
+  // Campaigns/Nodes/Transcripts/Highlights/Configs, revokes active login
+  // sessions, deletes the user row when no longer bound to any Tenant (while
+  // preserving non-FK audit_event rows per ADR-0068), and clears the session
+  // and CSRF cookies. GM-only: Campaign Guests are refused.
+  rpc DeleteTenant(DeleteTenantRequest) returns (DeleteTenantResponse);
 }
 
 // AdmissionMode mirrors the ADR-0055 deployment admission posture.
@@ -2165,6 +2173,17 @@ message RenameTenantResponse {
   string tenant_id = 1;
   string tenant_name = 2;
 }
+
+// DeleteTenantRequest confirms permanent GDPR Art. 17 erasure of the caller's
+// own Tenant. The Tenant is resolved server-side from the session (ADR-0039);
+// confirm_tenant_name must match the Tenant's current display name.
+message DeleteTenantRequest {
+  string confirm_tenant_name = 1 [(limit) = {max_len: 256}];
+}
+
+// DeleteTenantResponse is empty; the session cookies are cleared on the
+// response headers.
+message DeleteTenantResponse {}
 
 // User is the signed-in operator's identity (ADR-0016). It carries the internal
 // user id (ADR-0055 — the onboarding/self-signup surface needs it) but still
@@ -2359,6 +2378,14 @@ service AdminService {
   rpc ListAuditEvents(ListAuditEventsRequest) returns (ListAuditEventsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  // EraseTenant permanently erases a Tenant and all associated data (GDPR
+  // Art. 17, #829): stops any live Voice Session or Planning Call, removes all
+  // stored blobs through the blob seam, cascades Campaigns/Nodes/Transcripts/
+  // Highlights/Configs, revokes active login sessions, and deletes the
+  // operator's user row when no longer bound to any Tenant (preserving non-FK
+  // audit_event rows per ADR-0068). Platform Admin Tenants cannot be erased
+  // from here (CodeFailedPrecondition).
+  rpc EraseTenant(EraseTenantRequest) returns (EraseTenantResponse);
 }
 
 // AccessStatus is how a person on the Admin screen is admitted.
@@ -2536,6 +2563,16 @@ message ListAuditEventsResponse {
   repeated AuditEvent events = 1;
   string next_page_token = 2;
 }
+
+// EraseTenantRequest permanently erases a Tenant from the Platform Admin
+// console (GDPR Art. 17, #829). confirm_tenant_name must match the Tenant's
+// current display name.
+message EraseTenantRequest {
+  string tenant_id = 1 [(limit) = {max_len: 64}];
+  string confirm_tenant_name = 2 [(limit) = {max_len: 256}];
+}
+
+message EraseTenantResponse {}
 
 // CampaignGuest is one Campaign Guest of the Active Campaign as its GM sees it.
 message CampaignGuest {

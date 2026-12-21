@@ -66,6 +66,13 @@ export const en = {
   "access.toastKeysOn": "{name} may now use the platform's API keys",
   "access.toastKeysOff": "{name} no longer uses the platform's API keys",
   "access.actionFailed": "That didn't work: {message}",
+  "access.eraseTable": "Erase table",
+  "access.eraseTitle": "Erase {tenant}?",
+  "access.eraseDesc":
+    "Stops any live voice session or planning call, permanently deletes this table and every campaign, transcript, highlight, map, portrait, and key in it, signs {name} out everywhere, and deletes their account if they run no other table. The activity log is kept for its retention period. This can't be undone.",
+  "access.eraseConfirmLabel": "Type \"{tenant}\" to confirm",
+  "access.eraseConfirm": "Erase permanently",
+  "access.toastErased": "Table {tenant} permanently erased",
 
   // ── Add a person ─────────────────────────────────────────────────────────
   "access.addTitle": "Add a person",
@@ -387,6 +394,13 @@ export const de: Record<keyof typeof en, string> = {
   "access.toastKeysOn": "{name} darf jetzt die API-Schlüssel der Plattform nutzen",
   "access.toastKeysOff": "{name} nutzt die API-Schlüssel der Plattform nicht mehr",
   "access.actionFailed": "Das hat nicht geklappt: {message}",
+  "access.eraseTable": "Tisch löschen",
+  "access.eraseTitle": "„{tenant}“ endgültig löschen?",
+  "access.eraseDesc":
+    "Beendet laufende Sprach-Sessions oder Planungsanrufe, löscht diesen Tisch mitsamt allen Kampagnen, Mitschriften, Highlights, Karten, Porträts und Schlüsseln endgültig, meldet {name} überall ab und löscht das Konto, sofern kein weiterer Tisch betrieben wird. Das Aktivitätsprotokoll bleibt für die Aufbewahrungsfrist erhalten. Das lässt sich nicht rückgängig machen.",
+  "access.eraseConfirmLabel": "Tippe „{tenant}“ zur Bestätigung",
+  "access.eraseConfirm": "Endgültig löschen",
+  "access.toastErased": "Tisch „{tenant}“ endgültig gelöscht",
 
   "access.addTitle": "Person hinzufügen",
   "access.addLede":

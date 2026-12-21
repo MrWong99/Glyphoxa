@@ -104,6 +104,7 @@ var guestProcedures = map[string]GuestPosture{
 	managementv1connect.AdminServiceSetUserSuspendedProcedure:       GuestAny(),
 	managementv1connect.AdminServiceSetTenantPlatformKeysProcedure:  GuestAny(),
 	managementv1connect.AdminServiceListAuditEventsProcedure:        GuestAny(),
+	managementv1connect.AdminServiceEraseTenantProcedure:            GuestAny(),
 
 	// ── wiki.read ───────────────────────────────────────────────────────────
 	managementv1connect.CampaignServiceListNodesProcedure:         GuestWith(RightWikiRead),
@@ -182,6 +183,7 @@ var guestProcedures = map[string]GuestPosture{
 var gmOnlyProcedures = map[string]struct{}{
 	// Tenant and Campaign lifecycle.
 	managementv1connect.AuthServiceRenameTenantProcedure:                {},
+	managementv1connect.AuthServiceDeleteTenantProcedure:                {},
 	managementv1connect.CampaignServiceListCampaignsProcedure:           {},
 	managementv1connect.CampaignServiceCreateCampaignProcedure:          {},
 	managementv1connect.CampaignServiceUpdateCampaignProcedure:          {},

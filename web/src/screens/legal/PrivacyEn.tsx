@@ -326,8 +326,15 @@ export function PrivacyEn() {
       <Section heading="7. How long data is stored" id="speicherdauer">
         <ul>
           <li>
-            <strong>Account and campaign data:</strong> campaigns until the GM deletes them; you
-            can ask the operator to delete your account at any time (section 8).
+            <strong>Account and campaign data:</strong> campaigns until the GM deletes them.
+            GMs can immediately and permanently erase their entire table (Tenant) — including
+            all campaigns, transcripts, highlights, encrypted media blobs, provider keys,
+            active login sessions, and (when no other table is bound) their user account — at
+            any time under “Setup → Name and removal”; any live voice session or planning
+            call is stopped automatically. Alternatively, you can ask the operator to delete
+            your account at any time (section 8). Activity log entries (section 2) are stored
+            separately without foreign keys and are purged automatically after their retention
+            period; encrypted database backups expire through the normal backup rotation.
           </li>
           <li>
             <strong>Transcripts and embeddings:</strong> until the GM deletes the campaign —
@@ -373,12 +380,15 @@ export function PrivacyEn() {
           in the game with the <strong>Revoke</strong> button or under “My character”.
         </p>
         <p>
-          To do so, contact <OperatorValue value={operator.email} />. What was said in a
-          planning call (section 3a) is stored without attributing it to a person; it is
-          erased by the GM or the operator deleting the conversation concerned and any
-          proposals or entries created from it. Independently of this, you
-          have the right to lodge a complaint with a supervisory authority (Art. 77 GDPR). The
-          competent authority is: <OperatorValue value={operator.supervisoryAuthority} />.
+          GMs can exercise their right to erasure (Art. 17 GDPR) for their table and account
+          directly in the web interface under “Setup → Name and removal”; for all other
+          requests — or if you want the operator to erase a table or account for you — contact{" "}
+          <OperatorValue value={operator.email} />. What was said in a planning call (section
+          3a) is stored without attributing it to a person; it is erased by the GM or the
+          operator deleting the conversation concerned and any proposals or entries created
+          from it. Independently of this, you have the right to lodge a complaint with a
+          supervisory authority (Art. 77 GDPR). The competent authority is:{" "}
+          <OperatorValue value={operator.supervisoryAuthority} />.
         </p>
       </Section>
 

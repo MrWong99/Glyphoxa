@@ -91,6 +91,8 @@ var wantByClass = map[limits.Class][]string{
 		"/glyphoxa.management.v1.VoiceService/PreviewVoice",
 	},
 	limits.ClassHeavy: {
+		"/glyphoxa.management.v1.AdminService/EraseTenant",
+		"/glyphoxa.management.v1.AuthService/DeleteTenant",
 		"/glyphoxa.management.v1.CampaignService/CreateMap",
 		"/glyphoxa.management.v1.CampaignService/ReplaceMapImage",
 		"/glyphoxa.management.v1.CampaignService/SetNodePortrait",

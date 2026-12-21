@@ -354,8 +354,16 @@ function PrivacyDe() {
         <ul>
           <li>
             <strong>Konto- und Kampagnendaten:</strong> Kampagnen bis zu ihrer Löschung
-            durch die Spielleitung; die Löschung Ihres Kontos können Sie jederzeit beim
-            Betreiber verlangen (Ziffer 8).
+            durch die Spielleitung. Spielleitungen können ihren gesamten Tisch (Tenant)
+            samt aller Kampagnen, Transkripte, Highlights, verschlüsselten Medien-Blobs,
+            Anbieter-Schlüssel, aktiven Anmeldesitzungen und — sofern kein weiterer Tisch
+            betrieben wird — ihres Benutzerkontos jederzeit selbst unter „Einrichtung →
+            Name und Löschen“ sofort und unwiderruflich löschen; laufende Sprachsitzungen
+            und Planungsanrufe werden dabei automatisch beendet. Alternativ können Sie die
+            Löschung jederzeit beim Betreiber verlangen (Ziffer 8). Einträge im
+            Aktivitätsprotokoll (Ziffer 2) sind davon getrennt gespeichert und werden nach
+            Ablauf der dort genannten Aufbewahrungsfrist automatisch gelöscht; verschlüsselte
+            Datenbanksicherungen laufen im regulären Sicherungszyklus aus.
           </li>
           <li>
             <strong>Transkripte und Einbettungen:</strong> bis die Spielleitung die
@@ -403,13 +411,15 @@ function PrivacyDe() {
           Schaltfläche <strong> Revoke</strong> bzw. unter „Mein Charakter“.
         </p>
         <p>
-          Wenden Sie sich dafür an <OperatorValue value={OPERATOR.email} />. Was in einem
-          Planungsanruf gesagt wurde (Ziffer 3a), ist keiner Person zugeordnet
-          gespeichert; gelöscht wird es, indem die Spielleitung oder der Betreiber die
-          betreffende Unterhaltung sowie etwaige daraus entstandene Vorschläge oder
-          Einträge löscht. Unabhängig
-          davon steht Ihnen ein Beschwerderecht bei einer Aufsichtsbehörde zu (Art. 77
-          DSGVO), zuständig ist:{" "}
+          Spielleitungen können ihr Recht auf Löschung (Art. 17 DSGVO) für ihren Tisch und
+          ihr Konto unmittelbar in der Web-Oberfläche unter „Einrichtung → Name und Löschen“
+          ausüben; für alle übrigen Anfragen — oder wenn der Betreiber einen Tisch oder ein
+          Konto für Sie löschen soll — wenden Sie sich an{" "}
+          <OperatorValue value={OPERATOR.email} />. Was in einem Planungsanruf gesagt wurde
+          (Ziffer 3a), ist keiner Person zugeordnet gespeichert; gelöscht wird es, indem die
+          Spielleitung oder der Betreiber die betreffende Unterhaltung sowie etwaige daraus
+          entstandene Vorschläge oder Einträge löscht. Unabhängig davon steht Ihnen ein
+          Beschwerderecht bei einer Aufsichtsbehörde zu (Art. 77 DSGVO), zuständig ist:{" "}
           <OperatorValue value={OPERATOR.supervisoryAuthority} />.
         </p>
       </Section>
