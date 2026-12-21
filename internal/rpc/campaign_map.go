@@ -107,8 +107,7 @@ func (s *campaignMaps) guestPinTarget(ctx context.Context, op string, campaignID
 		return connect.NewError(connect.CodeNotFound, notFound)
 	}
 	if err != nil {
-		s.active.logger().Error(op+": load map failed", "map_id", mapID, "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return internalErr(s.active.logger(), op+": load map failed", err, "map_id", mapID)
 	}
 	return nil
 }
@@ -126,8 +125,7 @@ func (s *campaignMaps) guestPin(ctx context.Context, op string, campaignID, pinI
 		return connect.NewError(connect.CodeNotFound, notFound)
 	}
 	if err != nil {
-		s.active.logger().Error(op+": load pin failed", "pin_id", pinID, "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return internalErr(s.active.logger(), op+": load pin failed", err, "pin_id", pinID)
 	}
 	return s.guestPinTarget(ctx, op, campaignID, pin.MapID, pin.NodeID, notFound)
 }
@@ -144,8 +142,7 @@ func (s *campaignMaps) ListMaps(
 	}
 	maps, err := s.store.ListMaps(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("ListMaps: store list failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListMaps: store list failed", err, "campaign_id", c.ID)
 	}
 	if maps, err = s.visibleMaps(ctx, "ListMaps", c.ID, maps); err != nil {
 		return nil, err
@@ -187,8 +184,7 @@ func (s *campaignMaps) GetMapView(
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("map not found"))
 	}
 	if err != nil {
-		s.active.logger().Error("GetMapView: load map failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetMapView: load map failed", err, "map_id", id)
 	}
 
 	secrets := seesSecrets(ctx)
@@ -198,25 +194,21 @@ func (s *campaignMaps) GetMapView(
 
 	pins, err := s.store.ListPins(ctx, c.ID, id)
 	if err != nil {
-		s.active.logger().Error("GetMapView: list pins failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetMapView: list pins failed", err, "map_id", id)
 	}
 	ancestors, err := s.store.MapAncestors(ctx, c.ID, id)
 	if err != nil {
-		s.active.logger().Error("GetMapView: ancestors failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetMapView: ancestors failed", err, "map_id", id)
 	}
 	unpinned, err := s.store.UnpinnedNodes(ctx, c.ID, id)
 	if err != nil {
-		s.active.logger().Error("GetMapView: unpinned failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetMapView: unpinned failed", err, "map_id", id)
 	}
 	// Children come from the campaign's Map list rather than a dedicated query: a
 	// campaign has a handful of Maps, and the list read is already indexed.
 	all, err := s.store.ListMaps(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("GetMapView: list maps failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetMapView: list maps failed", err, "campaign_id", c.ID)
 	}
 
 	// visibleMaps runs over every Map list the view carries, the Map itself
@@ -311,8 +303,7 @@ func (s *campaignMaps) CreateMap(
 	mapID := uuid.New()
 	key, err := blob.Key(tenantID, "map", mapID, "image")
 	if err != nil {
-		s.active.logger().Error("CreateMap: blob key", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "CreateMap: blob key", err)
 	}
 	if err := s.putImage(ctx, key, m.GetContentType(), m.GetImageBytes()); err != nil {
 		return nil, err
@@ -342,8 +333,7 @@ func (s *campaignMaps) CreateMap(
 			return nil, connect.NewError(connect.CodeNotFound,
 				errors.New("parent map or anchor entry not found in this campaign"))
 		}
-		s.active.logger().Error("CreateMap: store create failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "CreateMap: store create failed", err)
 	}
 	return connect.NewResponse(&managementv1.CreateMapResponse{Map: toProtoMap(created)}), nil
 }
@@ -392,8 +382,7 @@ func (s *campaignMaps) UpdateMap(
 	case errors.Is(err, storage.ErrInvalidMapParent):
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("a map cannot contain itself"))
 	case err != nil:
-		s.active.logger().Error("UpdateMap: store update failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "UpdateMap: store update failed", err, "map_id", id)
 	}
 	return connect.NewResponse(&managementv1.UpdateMapResponse{Map: toProtoMap(updated)}), nil
 }
@@ -432,8 +421,7 @@ func (s *campaignMaps) ReplaceMapImage(
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("map not found"))
 	}
 	if err != nil {
-		s.active.logger().Error("ReplaceMapImage: load map failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ReplaceMapImage: load map failed", err, "map_id", id)
 	}
 
 	// A NEW key per upload, not an overwrite: the old bytes stay readable until the
@@ -441,8 +429,7 @@ func (s *campaignMaps) ReplaceMapImage(
 	// and it makes updated_at a sound cache validator.
 	key, err := blob.Key(tenantID, "map", uuid.New(), "image")
 	if err != nil {
-		s.active.logger().Error("ReplaceMapImage: blob key", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ReplaceMapImage: blob key", err)
 	}
 	if err := s.putImage(ctx, key, m.GetContentType(), m.GetImageBytes()); err != nil {
 		return nil, err
@@ -453,8 +440,7 @@ func (s *campaignMaps) ReplaceMapImage(
 		if derr := s.blobs.Delete(ctx, key); derr != nil {
 			s.active.logger().Warn("ReplaceMapImage: could not drop orphaned blob", "key", key, "err", derr)
 		}
-		s.active.logger().Error("ReplaceMapImage: store update failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ReplaceMapImage: store update failed", err, "map_id", id)
 	}
 	// The row now points at the new bytes, so the old ones are unreachable. A map
 	// that had NO key supersedes nothing — an imageless bundle import leaves exactly
@@ -489,8 +475,7 @@ func (s *campaignMaps) DeleteMap(
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("map not found"))
 	}
 	if err != nil {
-		s.active.logger().Error("DeleteMap: store delete failed", "map_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "DeleteMap: store delete failed", err, "map_id", id)
 	}
 	// A failed blob delete leaves reclaimable bytes, not a broken map — so it is a
 	// warning, not a failed request the GM would retry against an already-gone row.
@@ -545,8 +530,7 @@ func (s *campaignMaps) CreatePin(
 	case errors.Is(err, storage.ErrInvalidPin):
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("pin position must be within the map"))
 	case err != nil:
-		s.active.logger().Error("CreatePin: store create failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "CreatePin: store create failed", err)
 	}
 	return connect.NewResponse(&managementv1.CreatePinResponse{Pin: toProtoPin(pin)}), nil
 }
@@ -582,8 +566,7 @@ func (s *campaignMaps) UpdatePin(
 	case errors.Is(err, storage.ErrInvalidPin):
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("pin position must be within the map"))
 	case err != nil:
-		s.active.logger().Error("UpdatePin: store update failed", "pin_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "UpdatePin: store update failed", err, "pin_id", id)
 	}
 	return connect.NewResponse(&managementv1.UpdatePinResponse{Pin: toProtoPin(pin)}), nil
 }
@@ -610,8 +593,7 @@ func (s *campaignMaps) DeletePin(
 	case errors.Is(err, storage.ErrNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("pin not found"))
 	default:
-		s.active.logger().Error("DeletePin: store delete failed", "pin_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "DeletePin: store delete failed", err, "pin_id", id)
 	}
 }
 
@@ -633,8 +615,7 @@ func (s *campaignMaps) putImage(ctx context.Context, key, contentType string, da
 	case errors.Is(err, limits.ErrLimitReached):
 		return limitReachedErr(err)
 	case err != nil:
-		s.active.logger().Error("map image: blob put failed", "key", key, "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return internalErr(s.active.logger(), "map image: blob put failed", err, "key", key)
 	}
 	return nil
 }

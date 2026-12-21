@@ -199,8 +199,7 @@ func (a *activeCampaignSource) campaignFor(ctx context.Context, op string, logAr
 			}
 			return storage.Campaign{}, connect.NewError(connect.CodeNotFound, errors.New("no active campaign"))
 		}
-		a.logger().Error(op+": get active campaign failed", append(logArgs, "err", err)...)
-		return storage.Campaign{}, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return storage.Campaign{}, internalErr(a.logger(), op+": get active campaign failed", err, logArgs...)
 	}
 	return c, nil
 }

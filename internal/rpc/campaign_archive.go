@@ -105,8 +105,7 @@ func (s *campaignArchive) requireOwned(ctx context.Context, tenantID, id uuid.UU
 		if errors.Is(err, storage.ErrNotFound) {
 			return connect.NewError(connect.CodeNotFound, errors.New("campaign not found"))
 		}
-		s.active.logger().Error(op+": tenant-scoped campaign lookup failed", "campaign_id", id, "err", err)
-		return connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return internalErr(s.active.logger(), op+": tenant-scoped campaign lookup failed", err, "campaign_id", id)
 	}
 	return nil
 }

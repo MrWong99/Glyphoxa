@@ -535,8 +535,7 @@ func (s *VoiceServer) PreviewVoice(
 		if ce, ok := paidRefusal(err); ok {
 			return nil, ce
 		}
-		s.log.Error("PreviewVoice: allowance check failed", "tenant_id", tenantID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "PreviewVoice: allowance check failed", err, "tenant_id", tenantID)
 	}
 	// Closed on every path out (#685), a refusal before the provider included:
 	// an open call holds the Tenant's paid slot and reservation. The flush is

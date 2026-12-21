@@ -161,8 +161,7 @@ func (s *campaignMaps) SuggestMapPins(
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("map not found"))
 	}
 	if err != nil {
-		slog.Default().Error("SuggestMapPins: get map failed", "map_id", mapID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(slog.Default(), "SuggestMapPins: get map failed", err, "map_id", mapID)
 	}
 	if !m.AnchorNodeID.Valid {
 		return nil, connect.NewError(connect.CodeFailedPrecondition,
@@ -175,8 +174,7 @@ func (s *campaignMaps) SuggestMapPins(
 	// refuses (ADR-0052).
 	all, err := s.store.UnpinnedNodes(ctx, c.ID, mapID)
 	if err != nil {
-		slog.Default().Error("SuggestMapPins: unpinned nodes failed", "map_id", mapID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(slog.Default(), "SuggestMapPins: unpinned nodes failed", err, "map_id", mapID)
 	}
 	// gm_private entries are dropped BEFORE the prompt is built. The seed prose is
 	// already public-only, and sending the NAMES of the GM's secrets to the

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"connectrpc.com/connect"
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/auth"
@@ -58,8 +57,7 @@ func (a *activeCampaignSource) withheldNodes(ctx context.Context, campaignID uui
 func (a *activeCampaignSource) withheldFor(ctx context.Context, op string, campaignID uuid.UUID) (map[uuid.UUID]struct{}, error) {
 	withheld, err := a.withheldNodes(ctx, campaignID)
 	if err != nil {
-		a.logger().Error(op+": load private entries failed", "campaign_id", campaignID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(a.logger(), op+": load private entries failed", err, "campaign_id", campaignID)
 	}
 	return withheld, nil
 }

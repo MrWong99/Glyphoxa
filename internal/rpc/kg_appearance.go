@@ -70,8 +70,7 @@ func (s *kgAppearances) ListNodeAppearances(
 	}
 	hits, err := s.store.ListNodeAppearances(ctx, c.ID, nodeID, storage.MaxAppearances)
 	if err != nil {
-		s.active.logger().Error("ListNodeAppearances: store read failed", "node_id", nodeID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListNodeAppearances: store read failed", err, "node_id", nodeID)
 	}
 
 	out := &managementv1.ListNodeAppearancesResponse{

@@ -70,8 +70,7 @@ func (s *toolGrants) ListToolGrants(
 
 	grants, err := s.toolGrantsFor(ctx, agent)
 	if err != nil {
-		s.active.logger().Error("ListToolGrants: read grants failed", "agent_id", agentID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListToolGrants: read grants failed", err, "agent_id", agentID)
 	}
 	return connect.NewResponse(&managementv1.ListToolGrantsResponse{Grants: grants}), nil
 }
@@ -137,14 +136,12 @@ func (s *toolGrants) UpdateToolGrant(
 			ToolName: registered.Name(),
 			Config:   config,
 		}); err != nil {
-			s.active.logger().Error("UpdateToolGrant: upsert failed", "agent_id", agentID, "tool", registered.Name(), "err", err)
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.active.logger(), "UpdateToolGrant: upsert failed", err, "agent_id", agentID, "tool", registered.Name())
 		}
 	} else {
 		// Revoke is idempotent: a not-present grant is already in the desired state.
 		if err := s.store.DeleteToolGrant(ctx, agentID, registered.Name()); err != nil && !errors.Is(err, storage.ErrNotFound) {
-			s.active.logger().Error("UpdateToolGrant: delete failed", "agent_id", agentID, "tool", registered.Name(), "err", err)
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.active.logger(), "UpdateToolGrant: delete failed", err, "agent_id", agentID, "tool", registered.Name())
 		}
 	}
 
@@ -161,8 +158,7 @@ func (s *toolGrants) UpdateToolGrant(
 	// Read the state back so the client renders persisted truth (jsonb reformats).
 	grants, err := s.toolGrantsFor(ctx, agent)
 	if err != nil {
-		s.active.logger().Error("UpdateToolGrant: read-back failed", "agent_id", agentID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "UpdateToolGrant: read-back failed", err, "agent_id", agentID)
 	}
 	for _, g := range grants {
 		if g.GetToolName() == registered.Name() {
@@ -171,8 +167,7 @@ func (s *toolGrants) UpdateToolGrant(
 	}
 	// The Tool is registered and not hidden from this Agent, so toolGrantsFor
 	// always emits an entry for it.
-	s.active.logger().Error("UpdateToolGrant: toggled tool missing from catalog", "tool", registered.Name())
-	return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+	return nil, internalErr(s.active.logger(), "UpdateToolGrant: toggled tool missing from catalog", nil, "tool", registered.Name())
 }
 
 // butlerOnlyHidden reports whether a Tool is off-limits to an Agent under the
@@ -195,8 +190,7 @@ func (s *toolGrants) requireAgentInCampaign(ctx context.Context, campaignID, age
 		if errors.Is(err, storage.ErrNotFound) {
 			return storage.Agent{}, connect.NewError(connect.CodeNotFound, errors.New("agent not found"))
 		}
-		s.active.logger().Error("tool grant: agent lookup failed", "agent_id", agentID, "err", err)
-		return storage.Agent{}, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return storage.Agent{}, internalErr(s.active.logger(), "tool grant: agent lookup failed", err, "agent_id", agentID)
 	}
 	if a.CampaignID != campaignID {
 		// The Agent is in another Campaign — invisible to this operator's session.

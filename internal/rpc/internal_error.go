@@ -14,6 +14,12 @@ import (
 // two-line "log, then connect.NewError(CodeInternal, "internal error")"
 // pattern the handlers repeated.
 func internalErr(log *slog.Logger, msg string, err error, kv ...any) *connect.Error {
-	log.Error(msg, append(kv, "err", err)...)
+	if log == nil {
+		log = slog.Default()
+	}
+	if err != nil {
+		kv = append(kv[:len(kv):len(kv)], "err", err)
+	}
+	log.Error(msg, kv...)
 	return connect.NewError(connect.CodeInternal, errors.New("internal error"))
 }

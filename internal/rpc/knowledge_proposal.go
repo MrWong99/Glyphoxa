@@ -86,8 +86,7 @@ func (s *knowledgeProposals) ListKnowledgeProposals(
 
 	proposals, err := s.store.ListPendingKnowledgeProposals(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("ListKnowledgeProposals: store list failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListKnowledgeProposals: store list failed", err, "campaign_id", c.ID)
 	}
 
 	out := mapSlice(proposals, toProtoKnowledgeProposal)
@@ -148,8 +147,7 @@ func (s *knowledgeProposals) ApproveKnowledgeProposal(
 			s.active.logger().Warn("ApproveKnowledgeProposal: quota read failed", "proposal_id", id, "err", err)
 			return nil, connect.NewError(connect.CodeUnavailable, errors.New("plan limit check temporarily unavailable, retry"))
 		}
-		s.active.logger().Error("ApproveKnowledgeProposal: store approve failed", "proposal_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ApproveKnowledgeProposal: store approve failed", err, "proposal_id", id)
 	}
 }
 
@@ -163,8 +161,7 @@ func (s *knowledgeProposals) approvalAdds(ctx context.Context, campaignID, id uu
 	case errors.Is(err, storage.ErrNotFound):
 		return limits.Usage{}, connect.NewError(connect.CodeNotFound, errors.New("proposal already reviewed or gone"))
 	case err != nil:
-		s.active.logger().Error("ApproveKnowledgeProposal: store get failed", "proposal_id", id, "err", err)
-		return limits.Usage{}, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return limits.Usage{}, internalErr(s.active.logger(), "ApproveKnowledgeProposal: store get failed", err, "proposal_id", id)
 	}
 	var w tool.ProposedWrite
 	if json.Unmarshal(p.ProposedWrite, &w) != nil {
@@ -205,8 +202,7 @@ func (s *knowledgeProposals) RejectKnowledgeProposal(
 	case errors.Is(err, storage.ErrNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("proposal already reviewed or gone"))
 	default:
-		s.active.logger().Error("RejectKnowledgeProposal: store reject failed", "proposal_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "RejectKnowledgeProposal: store reject failed", err, "proposal_id", id)
 	}
 }
 
@@ -236,16 +232,14 @@ func (s *knowledgeProposals) ListSimilarKnowledge(
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("proposal already reviewed or gone"))
 		}
-		s.active.logger().Error("ListSimilarKnowledge: get proposal failed", "proposal_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListSimilarKnowledge: get proposal failed", err, "proposal_id", id)
 	}
 
 	queryText := similarityQueryText(p.ProposedWrite)
 
 	nodes, err := s.similarNodes(ctx, c.ID, queryText)
 	if err != nil {
-		s.active.logger().Error("ListSimilarKnowledge: similarity search failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListSimilarKnowledge: similarity search failed", err, "campaign_id", c.ID)
 	}
 
 	out := mapSlice(nodes, toProtoNode)

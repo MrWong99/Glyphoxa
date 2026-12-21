@@ -73,8 +73,7 @@ func (s *kgEdges) UpdateEdgeDetails(
 		return nil, connect.NewError(connect.CodeInvalidArgument,
 			errors.New("disposition must be between -2 and +2"))
 	case err != nil:
-		s.active.logger().Error("UpdateEdgeDetails: store update failed", "edge_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "UpdateEdgeDetails: store update failed", err, "edge_id", id)
 	}
 	return connect.NewResponse(&managementv1.UpdateEdgeDetailsResponse{Edge: toProtoEdge(updated)}), nil
 }
@@ -119,8 +118,7 @@ func (s *kgEdges) CreateEdge(
 	case errors.Is(err, storage.ErrNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("edge endpoint not found"))
 	default:
-		s.active.logger().Error("CreateEdge: store create failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "CreateEdge: store create failed", err)
 	}
 }
 
@@ -147,8 +145,7 @@ func (s *kgEdges) DeleteEdge(
 	case errors.Is(err, storage.ErrNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("edge not found"))
 	default:
-		s.active.logger().Error("DeleteEdge: store delete failed", "edge_id", id, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "DeleteEdge: store delete failed", err, "edge_id", id)
 	}
 }
 
@@ -186,8 +183,7 @@ func (s *kgEdges) ListNodeEdges(
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("node not found"))
 		}
-		s.active.logger().Error("ListNodeEdges: store read failed", "node_id", nodeID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "ListNodeEdges: store read failed", err, "node_id", nodeID)
 	}
 	return connect.NewResponse(&managementv1.ListNodeEdgesResponse{
 		Outgoing: toProtoEdges(visibleEdges(outgoing, withheld)),
@@ -239,8 +235,7 @@ func (s *kgEdges) SetNodeAgent(
 	case errors.Is(err, storage.ErrNotFound):
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("node or agent not found"))
 	default:
-		s.active.logger().Error("SetNodeAgent: store update failed", "node_id", nodeID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "SetNodeAgent: store update failed", err, "node_id", nodeID)
 	}
 }
 

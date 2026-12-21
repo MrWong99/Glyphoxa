@@ -72,8 +72,7 @@ func (s *SessionServer) SearchTranscripts(
 
 	campaignID, ok, err := s.searchCampaign(ctx)
 	if err != nil {
-		s.log.Error("SearchTranscripts: resolve active campaign failed", "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SearchTranscripts: resolve active campaign failed", err)
 	}
 	if !ok {
 		return connect.NewResponse(&managementv1.SearchTranscriptsResponse{}), nil
@@ -81,8 +80,7 @@ func (s *SessionServer) SearchTranscripts(
 
 	res, err := s.search.SearchTranscripts(ctx, campaignID, guestSearchAccess(ctx), req.Msg.GetQuery(), searchPaletteLimit)
 	if err != nil {
-		s.log.Error("SearchTranscripts: engine search failed", "campaign_id", campaignID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SearchTranscripts: engine search failed", err, "campaign_id", campaignID)
 	}
 
 	hits := make([]*managementv1.TranscriptSearchHit, 0, len(res.Hits))
@@ -117,8 +115,7 @@ func (s *SessionServer) SearchHighlights(
 
 	campaignID, ok, rerr := s.searchCampaign(ctx)
 	if rerr != nil {
-		s.log.Error("SearchHighlights: resolve active campaign failed", "err", rerr)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SearchHighlights: resolve active campaign failed", rerr)
 	}
 	if !ok {
 		return connect.NewResponse(&managementv1.SearchHighlightsResponse{}), nil
@@ -132,8 +129,7 @@ func (s *SessionServer) SearchHighlights(
 	}
 	rows, serr := s.search.SearchHighlights(ctx, tenantID, campaignID, access, req.Msg.GetQuery(), searchPaletteLimit)
 	if serr != nil {
-		s.log.Error("SearchHighlights: engine search failed", "campaign_id", campaignID, "err", serr)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.log, "SearchHighlights: engine search failed", serr, "campaign_id", campaignID)
 	}
 
 	hits := make([]*managementv1.HighlightSearchHit, 0, len(rows))

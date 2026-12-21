@@ -77,8 +77,7 @@ func (s *kgPreview) GetAgentFactPreview(
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("agent not found"))
 		}
-		s.active.logger().Error("GetAgentFactPreview: get agent failed", "agent_id", agentID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetAgentFactPreview: get agent failed", err, "agent_id", agentID)
 	}
 	if agent.CampaignID != c.ID {
 		// Indistinguishable from "no such agent" on purpose: another Campaign's roster
@@ -88,8 +87,7 @@ func (s *kgPreview) GetAgentFactPreview(
 
 	linkedNode, linked, err := s.store.AgentLinkedNode(ctx, agentID)
 	if err != nil {
-		s.active.logger().Error("GetAgentFactPreview: linked node lookup failed", "agent_id", agentID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetAgentFactPreview: linked node lookup failed", err, "agent_id", agentID)
 	}
 
 	out := &managementv1.GetAgentFactPreviewResponse{
@@ -107,8 +105,7 @@ func (s *kgPreview) GetAgentFactPreview(
 
 	nodes, err := s.store.AgentNodeFacts(ctx, agentID)
 	if err != nil {
-		s.active.logger().Error("GetAgentFactPreview: agent node facts failed", "agent_id", agentID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetAgentFactPreview: agent node facts failed", err, "agent_id", agentID)
 	}
 
 	// The SQL read has its OWN row cap, applied before the renderer ever sees a
@@ -153,13 +150,11 @@ func (s *kgPreview) GetRosterReadiness(
 
 	agents, err := s.store.ListAgents(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("GetRosterReadiness: list agents failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetRosterReadiness: list agents failed", err, "campaign_id", c.ID)
 	}
 	spoke, err := s.store.LastSpokenByAgent(ctx, c.ID)
 	if err != nil {
-		s.active.logger().Error("GetRosterReadiness: last-spoken read failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(s.active.logger(), "GetRosterReadiness: last-spoken read failed", err, "campaign_id", c.ID)
 	}
 	lastSpoke := make(map[string]time.Time, len(spoke))
 	for _, l := range spoke {
@@ -180,14 +175,12 @@ func (s *kgPreview) GetRosterReadiness(
 		}
 
 		if _, linked, err := s.store.AgentLinkedNode(ctx, a.ID); err != nil {
-			s.active.logger().Error("GetRosterReadiness: linked node lookup failed", "agent_id", a.ID, "err", err)
-			return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+			return nil, internalErr(s.active.logger(), "GetRosterReadiness: linked node lookup failed", err, "agent_id", a.ID)
 		} else if linked {
 			r.Linked = true
 			nodes, err := s.store.AgentNodeFacts(ctx, a.ID)
 			if err != nil {
-				s.active.logger().Error("GetRosterReadiness: agent node facts failed", "agent_id", a.ID, "err", err)
-				return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+				return nil, internalErr(s.active.logger(), "GetRosterReadiness: agent node facts failed", err, "agent_id", a.ID)
 			}
 			p := kgfacts.RenderPreview(nodes)
 			// CONTENT-bearing facts, not rendered ones. A linked NPC's own Node is always

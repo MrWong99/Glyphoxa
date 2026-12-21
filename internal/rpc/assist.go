@@ -130,8 +130,7 @@ func (s *campaignAssist) GeneratePersona(
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("agent not found"))
 		}
-		slog.Default().Error("GeneratePersona: read agent failed", "agent_id", agentID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(slog.Default(), "GeneratePersona: read agent failed", err, "agent_id", agentID)
 	}
 	if agent.CampaignID != c.ID {
 		// The Agent is in another Campaign — invisible to this operator's session.
@@ -265,8 +264,7 @@ func (s *campaignAssist) ApplyGeneratedKnowledge(
 	case errors.Is(err, storage.ErrConflict):
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("the draft contains a duplicate relation — remove it and apply again"))
 	default:
-		slog.Default().Error("ApplyGeneratedKnowledge: store apply failed", "campaign_id", c.ID, "err", err)
-		return nil, connect.NewError(connect.CodeInternal, errors.New("internal error"))
+		return nil, internalErr(slog.Default(), "ApplyGeneratedKnowledge: store apply failed", err, "campaign_id", c.ID)
 	}
 
 	out := make([]*managementv1.Node, len(created))
