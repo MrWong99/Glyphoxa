@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -415,7 +416,7 @@ func (s *StageSubscriber) flushLog(attrs []any) {
 // sweep interval is the TTL itself: reaping at most one TTL late is fine for a
 // liveness guard. Mirrors [MetricsServer.Start].
 func (s *StageSubscriber) Start(ctx context.Context) {
-	go func() {
+	safego.Go(ctx, safego.ComponentWireNPC, func() {
 		ticker := time.NewTicker(s.ttl)
 		defer ticker.Stop()
 		for {
@@ -426,7 +427,7 @@ func (s *StageSubscriber) Start(ctx context.Context) {
 				s.Sweep()
 			}
 		}
-	}()
+	})
 }
 
 // Sweep reaps per-turn state untouched for longer than the TTL, so abandoned

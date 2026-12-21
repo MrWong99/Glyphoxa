@@ -10,9 +10,11 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -357,6 +359,12 @@ func (p *pipelinedTurn) spawn(dctx context.Context, rep Reply, key string) *pipe
 	s := &pipelinedSentence{key: key, done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
+		defer func() {
+			if val := recover(); val != nil {
+				safego.HandlePanic(dctx, safego.ComponentOrchestrator, val)
+				s.err = fmt.Errorf("orchestrator: sentence dispatch panicked: %v", val)
+			}
+		}()
 		s.err = p.t.run(dctx, rep, p.t.ctx)
 	}()
 	return s

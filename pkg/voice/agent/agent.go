@@ -31,6 +31,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/retry"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -810,7 +812,7 @@ func (r *Replier) streamTurn(ctx, parent context.Context, routeID, speakerID, te
 		// Pushing never blocks: at the cap generation is stopped instead of
 		// stalled against playback.
 		queued := 0 // runes pushed so far, guarded by the feed's lock
-		feed := newSentenceFeed(func(sentence string) error {
+		feed := newSentenceFeed(genCtx, func(sentence string) error {
 			queued += utf8.RuneCountInString(sentence) + 1
 			if queued > MaxSpokenRunes {
 				return errReplyTooLong
@@ -822,6 +824,15 @@ func (r *Replier) streamTurn(ctx, parent context.Context, routeID, speakerID, te
 				return errReplyTooLong // unreachable while sentenceQueueCap holds
 			}
 		}, r.cfg.SentenceIdleFlush)
+		// Always retire the idle timer BEFORE queue closes, including on panic,
+		// so onIdle can never send on a closed queue channel (#828).
+		defer func() { _ = feed.Close(false) }()
+		defer func() {
+			if val := recover(); val != nil {
+				safego.HandlePanic(genCtx, safego.ComponentAgent, val)
+				genErr = fmt.Errorf("agent: stream generation panicked: %v", val)
+			}
+		}()
 		onText := func(delta string) error {
 			// A cancelled turn stops an engine that does not watch ctx itself at
 			// its next delta, as the dispatch error used to.
@@ -1287,12 +1298,18 @@ func (r *Replier) gather(ctx context.Context, text string, consume bool) hotInpu
 	}
 	// Each job writes its own field of in; the WaitGroup is the only
 	// synchronization they need. The last one runs on the calling goroutine.
-	var wg sync.WaitGroup
-	for _, job := range jobs[:len(jobs)-1] {
-		wg.Go(job)
-	}
-	jobs[len(jobs)-1]()
-	wg.Wait()
+	// Run inside an inner closure with defer wg.Wait() so:
+	//   - on normal return, wg.Wait() completes BEFORE `return in` copies `in`;
+	//   - on an inline panic in the last job, every spawned recaller goroutine
+	//     is still joined before gather unwinds (#828).
+	func() {
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		for _, job := range jobs[:len(jobs)-1] {
+			safego.GoWait(ctx, &wg, safego.ComponentAgent, job)
+		}
+		jobs[len(jobs)-1]()
+	}()
 	return in
 }
 

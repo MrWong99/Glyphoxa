@@ -9,6 +9,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/audio"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/stt"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -304,6 +305,7 @@ func (m *StreamManager) bind(ctx context.Context, bus *voiceevent.Bus) func() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer safego.Recover(safego.WithLogger(mctx, m.log), safego.ComponentOrchestrator)
 		m.maintain(mctx)
 	}()
 
@@ -812,7 +814,10 @@ func (m *StreamManager) retireSession(s stt.Stream, cause error) {
 		return
 	}
 	m.dropSession(s, cause, false)
-	go func() { _ = s.Close() }()
+	m.mu.Lock()
+	bctx := m.bindCtx
+	m.mu.Unlock()
+	safego.Go(safego.WithLogger(bctx, m.log), safego.ComponentOrchestrator, func() { _ = s.Close() })
 }
 
 // onPartial publishes a streamed interim hypothesis as [voiceevent.STTPartial],

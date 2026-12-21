@@ -32,6 +32,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // Compile-time check that *storage.Store satisfies wirenpc.IdentifyBudgetStore
@@ -599,6 +600,10 @@ func (c *Clients) closeBounded(client *bot.Client) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer safego.Recover(safego.WithScope(context.Background(), safego.Scope{
+			Logger:     c.log,
+			CountPanic: safego.CounterFrom(c.voiceMetrics),
+		}), safego.ComponentPresence)
 		c.closeClient(client)
 	}()
 	t := time.NewTimer(c.closeTimeout)
@@ -889,6 +894,7 @@ func defaultClientBuilder(reg *Registry, log *slog.Logger, onDead func(dead *bot
 					gateway.IntentGuilds|gateway.IntentGuildVoiceStates,
 				),
 				gateway.WithCloseHandler(func(_ gateway.Gateway, cerr error, _ bool) {
+					defer safego.Recover(safego.WithLogger(context.Background(), log), safego.ComponentPresence)
 					onDead(client, cerr)
 				}),
 			),

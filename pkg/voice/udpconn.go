@@ -15,6 +15,8 @@ import (
 
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/godave"
+
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // keepaliveInterval is how often the keepalive datagram is written to the voice
@@ -407,6 +409,10 @@ func (u *keepaliveUDPConn) stopKeepaliveLocked() {
 // point it at the new socket; the re-Open closes this conn, the next write
 // returns net.ErrClosed, and this loop exits while the new one takes over.
 func (u *keepaliveUDPConn) keepaliveLoop(conn net.Conn, stop <-chan struct{}) {
+	defer safego.Recover(safego.WithScope(context.Background(), safego.Scope{
+		Logger:     u.logger,
+		CountPanic: safego.CounterFrom(u.metrics),
+	}), safego.ComponentTransport)
 	ticks, stopTicker := u.newTicker(keepaliveInterval)
 	defer stopTicker()
 	packet := make([]byte, keepalivePacketSize)

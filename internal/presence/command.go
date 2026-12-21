@@ -19,6 +19,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // interactionTimeout bounds an interaction's work until its first response, well
@@ -165,6 +166,7 @@ func (r *Registry) RegisterComponentHandler(h func(*events.ComponentInteractionC
 // fans the event out to every registered component handler, each of which decides
 // by custom id whether the interaction is theirs.
 func (r *Registry) HandleComponent(e *events.ComponentInteractionCreate) {
+	defer safego.Recover(safego.WithLogger(context.Background(), r.log), safego.ComponentPresence)
 	if !r.active.Load() {
 		// Non-owner (#492): drop the duplicate component interaction; the elected owner
 		// runs its handlers.
@@ -174,7 +176,9 @@ func (r *Registry) HandleComponent(e *events.ComponentInteractionCreate) {
 	handlers := r.componentHandlers
 	r.mu.RUnlock()
 	for _, h := range handlers {
-		h(e)
+		safego.Call(safego.WithLogger(context.Background(), r.log), safego.ComponentPresence, func() {
+			h(e)
+		})
 	}
 }
 
@@ -264,6 +268,7 @@ func (r *Registry) recordCommand(ctx context.Context, key string, ic *Interactio
 // an Interaction over the event and dispatches it; every path answers the
 // interaction (a reply or an ephemeral error), never a silent drop.
 func (r *Registry) HandleCommand(e *events.ApplicationCommandInteractionCreate) {
+	defer safego.Recover(safego.WithLogger(context.Background(), r.log), safego.ComponentPresence)
 	data, ok := e.Data.(discord.SlashCommandInteractionData)
 	if !ok {
 		// We register only slash commands, so a non-slash application command is
@@ -332,9 +337,19 @@ func (r *Registry) dispatch(base context.Context, key string, ic *Interaction) {
 	ic.onDefer = func() { watchdog.Stop() }
 	start := time.Now()
 	outcome := storage.AuditOutcomeOK
-	if err := cmd.Handle(ctx, ic); err != nil {
+	panicked := safego.Call(
+		safego.WithLogger(ctx, r.log, slog.String("command", key)),
+		safego.ComponentPresence,
+		func() {
+			if err := cmd.Handle(ctx, ic); err != nil {
+				outcome = "error"
+				r.log.Error("presence: slash command handler failed", "command", key, "err", err)
+				_ = ic.ReplyEphemeral("Something went wrong handling that command.")
+			}
+		},
+	)
+	if panicked {
 		outcome = "error"
-		r.log.Error("presence: slash command handler failed", "command", key, "err", err)
 		_ = ic.ReplyEphemeral("Something went wrong handling that command.")
 	}
 	r.recordCommand(base, key, ic, tenantID, outcome, time.Since(start))
@@ -344,6 +359,7 @@ func (r *Registry) dispatch(base context.Context, key string, ic *Interaction) {
 // always responds with a choice slice (possibly empty), so a focused option
 // never hangs.
 func (r *Registry) HandleAutocomplete(e *events.AutocompleteInteractionCreate) {
+	defer safego.Recover(safego.WithLogger(context.Background(), r.log), safego.ComponentPresence)
 	data := e.Data
 	ac := &Autocomplete{
 		guildID: snowflakePtrString(e.GuildID()),
@@ -359,6 +375,7 @@ func (r *Registry) HandleAutocomplete(e *events.AutocompleteInteractionCreate) {
 // list), because the elected owner answers it; a stray empty result from a non-owner
 // would race the owner's real choices.
 func (r *Registry) handleAutocomplete(base context.Context, key string, ac *Autocomplete, resp autocompleteResponder) {
+	defer safego.Recover(safego.WithLogger(base, r.log, slog.String("command", key)), safego.ComponentPresence)
 	if !r.active.Load() {
 		return
 	}
@@ -388,7 +405,17 @@ func (r *Registry) autocompleteChoices(base context.Context, key string, ac *Aut
 	ac.tenantID = tenantID
 	ctx, cancel := context.WithDeadline(base, deadline)
 	defer cancel()
-	choices, err := cmd.Autocomplete(ctx, ac)
+	var choices []discord.AutocompleteChoice
+	panicked := safego.Call(
+		safego.WithLogger(ctx, r.log, slog.String("command", key)),
+		safego.ComponentPresence,
+		func() {
+			choices, err = cmd.Autocomplete(ctx, ac)
+		},
+	)
+	if panicked {
+		return empty
+	}
 	if err != nil {
 		r.log.Error("presence: autocomplete handler failed", "command", key, "err", err)
 		return empty

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // The -mode voice claim loop (#491, ADR-0057 (b)): a Voice Instance polls the
@@ -408,6 +409,23 @@ func (l *ClaimLoop) release(intent storage.VoiceSessionIntent, cause error) {
 func (l *ClaimLoop) runSession(ctx context.Context, intent storage.VoiceSessionIntent) {
 	defer l.wg.Done()
 	tenant := intent.TenantID
+	defer func() {
+		if val := recover(); val != nil {
+			pctx := safego.WithScope(context.Background(), safego.Scope{
+				Logger:     l.log,
+				CountPanic: safego.CounterFrom(l.planningMetrics),
+				Attrs: []slog.Attr{
+					slog.String("intent", intent.ID.String()),
+					slog.String("tenant", tenant.String()),
+				},
+			})
+			safego.HandlePanic(pctx, safego.ComponentSession, val)
+			if _, serr := l.mgr.Stop(l.detached(), tenant); serr != nil && !errors.Is(serr, ErrNoActiveSession) {
+				l.log.Warn("claim loop: stop session after panic", "intent", intent.ID, "err", serr)
+			}
+			l.finish(intent.ID, storage.VoiceIntentFailed, fmt.Sprintf("panic (session): %v", val))
+		}
+	}()
 	ticker := time.NewTicker(l.cfg.Heartbeat)
 	defer ticker.Stop()
 
@@ -651,6 +669,11 @@ func (l *ClaimLoop) startDrainHeartbeat(intentID uuid.UUID) (stop func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer safego.Recover(safego.WithScope(context.Background(), safego.Scope{
+			Logger:     l.log,
+			CountPanic: safego.CounterFrom(l.planningMetrics),
+			Attrs:      []slog.Attr{slog.String("intent", intentID.String())},
+		}), safego.ComponentSession)
 		ticker := time.NewTicker(l.cfg.Heartbeat)
 		defer ticker.Stop()
 		capTimer := time.NewTimer(l.cfg.DrainBeatCap)

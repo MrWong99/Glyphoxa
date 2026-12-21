@@ -14,6 +14,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/mixdown"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // The Saver is #308's [Sink]: it turns each detector [Trigger] into a stored
@@ -141,7 +142,7 @@ func (s *Saver) Begin(voiceSessionID, campaignID, tenantID uuid.UUID) Sink {
 	if old, ok := s.sessions[voiceSessionID]; ok {
 		close(old.queue)
 		delete(s.sessions, voiceSessionID)
-		go func() { <-old.done }() // reap without blocking Begin
+		safego.Go(safego.WithLogger(context.Background(), s.log), safego.ComponentSession, func() { <-old.done }) // reap without blocking Begin
 	}
 	ss := &saverSession{
 		voiceSessionID: voiceSessionID,
@@ -240,12 +241,25 @@ func (s *Saver) Finalize(ctx context.Context, voiceSessionID uuid.UUID) error {
 }
 
 // worker is the per-session goroutine: it serially saves each queued trigger and
-// exits when the mailbox is closed (Finalize's barrier). A save failure logs and
-// is dropped so one bad trigger never stops the drain.
+// exits when the mailbox is closed (Finalize's barrier). A save failure or panic
+// logs and is dropped so one bad trigger never stops the drain or crashes sibling
+// sessions (#828).
 func (s *Saver) worker(ss *saverSession) {
+	pctx := safego.WithScope(context.Background(), safego.Scope{
+		Logger:     s.log,
+		CountPanic: safego.CounterFrom(s.metrics),
+		Attrs: []slog.Attr{
+			slog.String("voice_session", ss.voiceSessionID.String()),
+			slog.String("tenant", ss.tenantID.String()),
+			slog.String("campaign", ss.campaignID.String()),
+		},
+	})
 	defer close(ss.done)
+	defer safego.Recover(pctx, safego.ComponentSession)
 	for t := range ss.queue {
-		s.save(ss, t)
+		safego.Call(pctx, safego.ComponentSession, func() {
+			s.save(ss, t)
+		})
 	}
 }
 

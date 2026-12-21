@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 )
 
@@ -129,6 +130,7 @@ func (c *Client) Synthesize(ctx context.Context, req tts.SynthesizeRequest) (<-c
 func streamPCM(ctx context.Context, r io.ReadCloser, ch chan<- tts.AudioChunk, sampleRate int) {
 	defer close(ch)
 	defer r.Close()
+	defer safego.Recover(ctx, safego.ComponentProvider)
 
 	buf := make([]byte, streamReadBuffer)
 	carried := false // buf[0] holds the low byte of a sample split across reads

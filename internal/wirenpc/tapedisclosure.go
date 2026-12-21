@@ -10,6 +10,7 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -200,6 +201,7 @@ func tapeConsentListener(store TapeConsentStore, bus *voiceevent.Bus, log *slog.
 		return nil
 	}
 	return func(e *events.ComponentInteractionCreate) {
+		defer safego.Recover(safego.WithLogger(context.Background(), log), safego.ComponentWireNPC)
 		reply, ok := ApplyTapeConsentPress(store, BusPublisher{Bus: bus}, log, e.Data.CustomID(), e.User().ID.String())
 		if !ok {
 			return

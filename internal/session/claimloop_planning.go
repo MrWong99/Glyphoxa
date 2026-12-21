@@ -3,12 +3,15 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 )
 
 // The planning side of the claim loop (ADR-0074, ADR-0057): a Voice Instance
@@ -280,6 +283,23 @@ func (l *ClaimLoop) refusePlanningStart(intent storage.VoiceSessionIntent, cause
 // the drain heartbeat keeps it from being reaped as a dead worker's.
 func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID uuid.UUID, cause error) {
 	defer l.wg.Done()
+	defer func() {
+		if val := recover(); val != nil {
+			pctx := safego.WithScope(context.Background(), safego.Scope{
+				Logger:     l.log,
+				CountPanic: safego.CounterFrom(l.planningMetrics),
+				Attrs: []slog.Attr{
+					slog.String("intent", intent.ID.String()),
+					slog.String("planning_call", callID.String()),
+					slog.String("tenant", intent.TenantID.String()),
+				},
+			})
+			safego.HandlePanic(pctx, safego.ComponentPlanningCall, val)
+			l.stopPlanningCall(intent, callID)
+			l.planningMetrics.PlanningCallIntent(planningOutcomeFailed)
+			l.finish(intent.ID, storage.VoiceIntentFailed, fmt.Sprintf("%s: panic (planning_call): %v", planningFailedCode, val))
+		}
+	}()
 	stopBeat := l.startDrainHeartbeat(intent.ID)
 	if _, err := l.mgr.StopPlanningCallID(l.detached(), intent.TenantID, callID); err != nil && !errors.Is(err, ErrNoPlanningCall) {
 		l.log.Warn("claim loop: stop planning call after failed mark-started", "intent", intent.ID, "err", err)
@@ -312,6 +332,23 @@ func (l *ClaimLoop) abortPlanningStart(intent storage.VoiceSessionIntent, callID
 func (l *ClaimLoop) runPlanningCall(ctx context.Context, intent storage.VoiceSessionIntent, callID uuid.UUID, markSentAt time.Time) {
 	defer l.wg.Done()
 	tenant := intent.TenantID
+	defer func() {
+		if val := recover(); val != nil {
+			pctx := safego.WithScope(context.Background(), safego.Scope{
+				Logger:     l.log,
+				CountPanic: safego.CounterFrom(l.planningMetrics),
+				Attrs: []slog.Attr{
+					slog.String("intent", intent.ID.String()),
+					slog.String("planning_call", callID.String()),
+					slog.String("tenant", tenant.String()),
+				},
+			})
+			safego.HandlePanic(pctx, safego.ComponentPlanningCall, val)
+			l.stopPlanningCall(intent, callID)
+			l.planningMetrics.PlanningCallIntent(planningOutcomeFailed)
+			l.finish(intent.ID, storage.VoiceIntentFailed, fmt.Sprintf("%s: panic (planning_call): %v", planningFailedCode, val))
+		}
+	}()
 	ticker := time.NewTicker(l.planningMirror)
 	defer ticker.Stop()
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
@@ -16,6 +18,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -94,6 +97,12 @@ type planningCall struct {
 	// openTurns holds the TurnIDs of the Butler's turns that have begun and not
 	// ended, as the state watcher sees them on bus.
 	openTurns map[string]struct{}
+
+	// panicReason is set atomically (first-panic-wins) by this call's
+	// safego.Scope.OnPanic callback before cancelling runCtx (#828), so
+	// runPlanningLoop marks the call ended with a 'failed: panic (...)' reason
+	// without taking Manager.mu on the panicking goroutine.
+	panicReason atomic.Pointer[string]
 }
 
 // snapshotLocked renders pc as the status the RPC layer reports. Caller holds
@@ -323,6 +332,30 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 		bus:        callBus,
 		state:      PlanningStateConnecting,
 	}
+
+	// Isolate panics in every goroutine spawned under runCtx to THIS Planning
+	// Call (#828): record the panic reason atomically and cancel runCtx so
+	// runPlanningLoop tears down only this call cleanly as failed, leaving
+	// sibling calls and Voice Sessions untouched.
+	panicCounter := safego.CounterFrom(cfg.Metrics)
+	if panicCounter == nil {
+		panicCounter = safego.CounterFrom(cfg.StageMetrics)
+	}
+	runCtx = safego.WithScope(runCtx, safego.Scope{
+		Logger:     m.log,
+		CountPanic: panicCounter,
+		Attrs: []slog.Attr{
+			slog.String("planning_call", pc.id.String()),
+			slog.String("tenant", tenantID.String()),
+			slog.String("campaign", campaignID.String()),
+			slog.String("thread", opts.ThreadID.String()),
+		},
+		OnPanic: func(comp safego.Component, val any, _ []byte) {
+			reason := fmt.Sprintf("%s: panic (%s): %v", planningFailedCode, comp, val)
+			pc.panicReason.CompareAndSwap(nil, &reason)
+			pc.cancel()
+		},
+	})
 	spec := PlanningSpec{
 		CallID:     pc.id,
 		TenantID:   tenantID,
@@ -567,49 +600,82 @@ func (m *Manager) planningEnd(pc *planningCall, reason string) {
 func (m *Manager) runPlanningLoop(ctx context.Context, pc *planningCall, cfg wirenpc.Config, spec PlanningSpec) {
 	defer close(pc.done)
 	defer pc.idle.Release()
+	// Last-resort panic safety net for teardown/finalizers (#828): guarantees
+	// the Tenant's planning slot is freed even if teardown itself panics.
+	defer func() {
+		if val := recover(); val != nil {
+			safego.RecordPanicOnly(ctx, safego.ComponentPlanningCall, val)
+			m.mu.Lock()
+			if m.planning[pc.tenantID] == pc {
+				delete(m.planning, pc.tenantID)
+			}
+			m.mu.Unlock()
+		}
+	}()
 
 	stopUsageFlush := m.startPlanningUsageFlusher(ctx, pc)
-	runErr := m.planningRun(ctx, cfg, spec)
+	var runErr error
+	safego.Call(ctx, safego.ComponentPlanningCall, func() {
+		runErr = m.planningRun(ctx, cfg, spec)
+	})
 	stopUsageFlush()
 	pc.stopWatch()
 
 	// The loop only returns by itself when something broke: with the run ctx
 	// still live there was no stop and no policy end, so the call failed, whatever
 	// it returned.
-	selfExit := ctx.Err() == nil
+	panicReason := pc.panicReason.Load()
+	selfExit := panicReason == nil && ctx.Err() == nil
 	if selfExit {
 		m.log.Error("planning call loop exited by itself", "err", runErr, "planning_call", pc.id)
 	}
 
-	m.mu.Lock()
-	reason := pc.endOverride
-	switch {
-	case selfExit && runErr != nil:
-		reason = planningFailedCode + ": " + failureReason(runErr)
-	case selfExit:
-		reason = planningFailedCode + ": the voice loop exited by itself"
-	case reason == "":
-		// Cancelled with no reason on record: the Manager is shutting down.
-		reason = PlanningEndStopped
+	// Compute failureReason before locking m.mu so a panicking runErr.Error()
+	// can never unwind while m.mu is held and deadlock the outer recover (#828).
+	var selfExitReason string
+	if selfExit {
+		if runErr != nil {
+			selfExitReason = planningFailedCode + ": " + failureReason(runErr)
+		} else {
+			selfExitReason = planningFailedCode + ": the voice loop exited by itself"
+		}
 	}
-	pc.state = PlanningStateEnded
-	pc.endedAt = time.Now()
-	pc.endReason = reason
-	// An ended call does nothing, and must not keep its brain reachable.
-	pc.thinking = nil
-	pc.openTurns = nil
-	m.mu.Unlock()
+
+	var reason string
+	func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		reason = pc.endOverride
+		switch {
+		case panicReason != nil:
+			reason = *panicReason
+		case selfExit:
+			reason = selfExitReason
+		case reason == "":
+			// Cancelled with no reason on record: the Manager is shutting down.
+			reason = PlanningEndStopped
+		}
+		pc.state = PlanningStateEnded
+		pc.endedAt = time.Now()
+		pc.endReason = reason
+		// An ended call does nothing, and must not keep its brain reachable.
+		pc.thinking = nil
+		pc.openTurns = nil
+	}()
 
 	// The run ctx is cancelled by now, so the flush runs detached and bounded.
 	m.flushPlanningUsage(context.WithoutCancel(ctx), pc, "flush usage ledger at planning call end")
 
-	m.mu.Lock()
-	snap := pc.snapshotLocked()
-	m.lastPlanning[pc.tenantID] = snap
-	if m.planning[pc.tenantID] == pc {
-		delete(m.planning, pc.tenantID)
-	}
-	m.mu.Unlock()
+	var snap PlanningCall
+	func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		snap = pc.snapshotLocked()
+		m.lastPlanning[pc.tenantID] = snap
+		if m.planning[pc.tenantID] == pc {
+			delete(m.planning, pc.tenantID)
+		}
+	}()
 
 	attrs := []any{
 		"planning_call", pc.id, "tenant", pc.tenantID, "campaign", pc.campaignID, "thread", pc.threadID,
@@ -646,6 +712,7 @@ func (m *Manager) startPlanningUsageFlusher(ctx context.Context, pc *planningCal
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer safego.Recover(ctx, safego.ComponentPlanningCall)
 		t := time.NewTicker(m.usageFlushEvery)
 		defer t.Stop()
 		base := context.WithoutCancel(ctx)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -123,6 +124,18 @@ func WithOutboundOpusTap(tap func(opus []byte)) PumpOption {
 // the look-ahead lane counters (#606). Without it the pump records nothing.
 func WithPumpRecorder(rec PumpRecorder) PumpOption {
 	return func(p *PlaybackPump) { p.rec = rec }
+}
+
+// WithPumpContext carries the caller's context values (such as a per-session
+// safego.Scope for panic isolation, #828) onto the pump's worker lifetime
+// context WITHOUT binding cancellation to ctx — the pump's Close() remains the
+// sole lifetime cancel so teardown ordering is preserved.
+func WithPumpContext(ctx context.Context) PumpOption {
+	return func(p *PlaybackPump) {
+		if ctx != nil {
+			p.life, p.cancelLife = context.WithCancel(context.WithoutCancel(ctx))
+		}
+	}
 }
 
 type playJob struct {
@@ -358,6 +371,7 @@ func (p *PlaybackPump) DiscardLookahead(turnID string) {
 // never be orphaned).
 func (p *PlaybackPump) run() {
 	defer close(p.done)
+	defer safego.Recover(safego.WithLogger(p.life, p.logger), safego.ComponentWire)
 	for {
 		select {
 		case job := <-p.queue:
@@ -371,64 +385,7 @@ func (p *PlaybackPump) run() {
 				continue
 			default:
 			}
-			// playSentence blocks until this sentence's playback finishes or is
-			// interrupted; only then do we take the next, so Session.Play never
-			// auto-interrupts a still-playing sentence. A playback error is not
-			// fatal to the loop — one bad sentence must not silence the rest —
-			// but it must not be invisible either: a persistent failure here is
-			// "the NPC went mute", so warn on everything except the expected
-			// barge-in interrupt and ctx cancellation.
-			turn := voiceevent.TurnIDFrom(job.ctx)
-			// audible flips on this sentence's first frame reaching the wire. It is
-			// written on disgo's sender goroutine and read here after the playback's
-			// Done, hence atomic.
-			var audible atomic.Bool
-			// The play ctx ends with the sentence's own ctx OR the pump's lifetime
-			// (#644), keeping the sentence ctx's values (TurnID, look-ahead marks).
-			playCtx, cancel := context.WithCancel(job.ctx)
-			stopWatch := context.AfterFunc(p.life, cancel)
-			err := playSentenceCore(playCtx, p.player, p.codec, job.chunks, p.bus, p.outboundTap,
-				p.firstFrameStamp(turn, &audible), job.ownFirstAudio())
-			stopWatch()
-			cancel()
-			// Report the delivery outcome to TeeSynthesizer (#761) so a sentence
-			// drained on a codec/Play/playback fault — or killed mid-flight by
-			// PlaybackPump.Close / Session.Close under a live job.ctx — surfaces
-			// tts.ErrPlaybackFailed instead of committing as spoken. Only a
-			// deliberate cut where job.ctx itself was cancelled stays nil.
-			switch {
-			case err == nil, job.ctx.Err() != nil:
-				job.finish(nil)
-			case p.life.Err() != nil:
-				job.finish(playbackClosedErr())
-			default:
-				job.finish(fmt.Errorf("%w: %w", tts.ErrPlaybackFailed, err))
-			}
-			// The sentence is off the wire, however it ended: say so before the next
-			// one is taken, so its PlaybackEnded always precedes the next FirstOpus.
-			// Unconditional on purpose — also for a sentence that put no frame on the
-			// wire — because the subscriber only clears a mark with it.
-			p.publishPlaybackEnded(turn)
-			if err != nil && !errors.Is(err, gxvoice.ErrInterrupted) && !errors.Is(err, context.Canceled) {
-				p.logger.Warn("wire: sentence playback failed", "err", err)
-			}
-			// Only a sentence that ended CLEANLY opens a gap span for the next one.
-			// Any error — a barge-in interrupt, a cancellation, a playback fault —
-			// clears the stamp: the silence after a torn-down sentence is the turn
-			// ending, not an inter-sentence gap, and measuring it would fabricate a
-			// giant outlier the GM never experienced as a stutter.
-			if err != nil {
-				p.lastEndAt, p.lastEndTurn = time.Time{}, ""
-				continue
-			}
-			// A sentence that put NOTHING on the wire has no audible end to anchor
-			// the next gap to, so it leaves the previous anchor untouched: the span
-			// then correctly runs from the last sentence the room actually heard to
-			// the next frame it hears, silent sentence included.
-			if !audible.Load() {
-				continue
-			}
-			p.lastEndAt, p.lastEndTurn = time.Now(), turn
+			p.runJob(job)
 		case <-p.stop:
 			// A job can already sit in queue when stop closes (enqueued before
 			// Close, never dequeued because this select picked the stop arm).
@@ -445,6 +402,80 @@ func (p *PlaybackPump) run() {
 			}
 		}
 	}
+}
+
+func (p *PlaybackPump) runJob(job playJob) {
+	// playSentence blocks until this sentence's playback finishes or is
+	// interrupted; only then do we take the next, so Session.Play never
+	// auto-interrupts a still-playing sentence. A playback error is not
+	// fatal to the loop — one bad sentence must not silence the rest —
+	// but it must not be invisible either: a persistent failure here is
+	// "the NPC went mute", so warn on everything except the expected
+	// barge-in interrupt and ctx cancellation.
+	turn := voiceevent.TurnIDFrom(job.ctx)
+	// audible flips on this sentence's first frame reaching the wire. It is
+	// written on disgo's sender goroutine and read here after the playback's
+	// Done, hence atomic.
+	var audible atomic.Bool
+	// The play ctx ends with the sentence's own ctx OR the pump's lifetime
+	// (#644), keeping the sentence ctx's values (TurnID, look-ahead marks).
+	playCtx, cancel := context.WithCancel(job.ctx)
+	stopWatch := context.AfterFunc(p.life, cancel)
+	defer cancel()
+	defer stopWatch()
+	defer func() {
+		if val := recover(); val != nil {
+			panicCtx := playCtx
+			if safego.ScopeFrom(panicCtx) == nil {
+				panicCtx = p.life
+			}
+			safego.HandlePanic(safego.WithLogger(panicCtx, p.logger), safego.ComponentWire, val)
+			job.finish(fmt.Errorf("%w: playback panicked: %v", tts.ErrPlaybackFailed, val))
+			go drain(job.chunks)
+			p.publishPlaybackEnded(turn)
+			p.lastEndAt, p.lastEndTurn = time.Time{}, ""
+		}
+	}()
+	err := playSentenceCore(playCtx, p.player, p.codec, job.chunks, p.bus, p.outboundTap,
+		p.firstFrameStamp(turn, &audible), job.ownFirstAudio())
+	// Report the delivery outcome to TeeSynthesizer (#761) so a sentence
+	// drained on a codec/Play/playback fault — or killed mid-flight by
+	// PlaybackPump.Close / Session.Close under a live job.ctx — surfaces
+	// tts.ErrPlaybackFailed instead of committing as spoken. Only a
+	// deliberate cut where job.ctx itself was cancelled stays nil.
+	switch {
+	case err == nil, job.ctx.Err() != nil:
+		job.finish(nil)
+	case p.life.Err() != nil:
+		job.finish(playbackClosedErr())
+	default:
+		job.finish(fmt.Errorf("%w: %w", tts.ErrPlaybackFailed, err))
+	}
+	// The sentence is off the wire, however it ended: say so before the next
+	// one is taken, so its PlaybackEnded always precedes the next FirstOpus.
+	// Unconditional on purpose — also for a sentence that put no frame on the
+	// wire — because the subscriber only clears a mark with it.
+	p.publishPlaybackEnded(turn)
+	if err != nil && !errors.Is(err, gxvoice.ErrInterrupted) && !errors.Is(err, context.Canceled) {
+		p.logger.Warn("wire: sentence playback failed", "err", err)
+	}
+	// Only a sentence that ended CLEANLY opens a gap span for the next one.
+	// Any error — a barge-in interrupt, a cancellation, a playback fault —
+	// clears the stamp: the silence after a torn-down sentence is the turn
+	// ending, not an inter-sentence gap, and measuring it would fabricate a
+	// giant outlier the GM never experienced as a stutter.
+	if err != nil {
+		p.lastEndAt, p.lastEndTurn = time.Time{}, ""
+		return
+	}
+	// A sentence that put NOTHING on the wire has no audible end to anchor
+	// the next gap to, so it leaves the previous anchor untouched: the span
+	// then correctly runs from the last sentence the room actually heard to
+	// the next frame it hears, silent sentence included.
+	if !audible.Load() {
+		return
+	}
+	p.lastEndAt, p.lastEndTurn = time.Now(), turn
 }
 
 // publishPlaybackEnded announces that a sentence of turn has stopped playing

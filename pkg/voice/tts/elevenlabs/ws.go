@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 )
 
@@ -426,14 +427,17 @@ func (p *wsPool) prewarm(key wsKey) {
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
+		defer func() {
+			p.mu.Lock()
+			if p.dialing[key]--; p.dialing[key] <= 0 {
+				delete(p.dialing, key)
+			}
+			p.mu.Unlock()
+		}()
+		defer safego.Recover(p.ctx, safego.ComponentProvider)
 		ctx, cancel := context.WithTimeout(p.ctx, wsDialTimeout)
 		defer cancel()
 		_, _ = p.dial(ctx, key, false) // advisory: a failed pre-dial just means the sentence dials
-		p.mu.Lock()
-		if p.dialing[key]--; p.dialing[key] <= 0 {
-			delete(p.dialing, key)
-		}
-		p.mu.Unlock()
 	}()
 }
 
@@ -637,6 +641,12 @@ func (c *wsConn) next(ctx context.Context, timeout <-chan time.Time) (wsFrame, e
 
 func (c *wsConn) readLoop() {
 	defer c.pool.wg.Done()
+	defer func() {
+		if val := recover(); val != nil {
+			safego.HandlePanic(c.pool.ctx, safego.ComponentProvider, val)
+			c.shutdown(fmt.Errorf("dialogue socket readLoop panicked: %v", val))
+		}
+	}()
 	for {
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
@@ -691,6 +701,12 @@ func (c *wsConn) readLoop() {
 
 func (c *wsConn) keepLoop() {
 	defer c.pool.wg.Done()
+	defer func() {
+		if val := recover(); val != nil {
+			safego.HandlePanic(c.pool.ctx, safego.ComponentProvider, val)
+			c.shutdown(fmt.Errorf("dialogue socket keepLoop panicked: %v", val))
+		}
+	}()
 	t := time.NewTicker(c.pool.tune.keepAlive)
 	defer t.Stop()
 	for {
@@ -799,6 +815,12 @@ func (c *Client) synthesizeWS(ctx context.Context, sentence string, key wsKey, s
 // dies mid-sentence under a live ctx ends in a terminal Err chunk (#436).
 func (c *wsConn) stream(ctx context.Context, f wsFrame, ch chan<- tts.AudioChunk, sampleRate int) {
 	defer close(ch)
+	defer func() {
+		if val := recover(); val != nil {
+			safego.HandlePanic(ctx, safego.ComponentProvider, val)
+			c.shutdown(fmt.Errorf("dialogue socket stream panicked: %v", val))
+		}
+	}()
 	var carry []byte // low byte of a sample split across two frames
 	for {
 		if f.final {

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	ttseleven "github.com/MrWong99/Glyphoxa/pkg/voice/tts/elevenlabs"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/wire"
@@ -84,6 +85,7 @@ func wireTTSWarmClock(ctx context.Context, bus *voiceevent.Bus, w ttsWarmer, log
 		lastActive.Store(stamp)
 		go func() {
 			defer inFlight.Store(false)
+			defer safego.Recover(safego.WithLogger(ctx, log), safego.ComponentWireNPC)
 			if err := w.Warm(ctx); err != nil {
 				lastActive.CompareAndSwap(stamp, 0)
 				if log != nil && ctx.Err() == nil {

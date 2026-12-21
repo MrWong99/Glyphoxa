@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -151,6 +152,12 @@ func (t *TeeSynthesizer) Synthesize(ctx context.Context, req tts.SynthesizeReque
 		closePlay := func() { closePlayOnce.Do(func() { close(play) }) }
 		defer close(out)
 		defer closePlay() // ADR-0012: close marks the sentence delivered/committable.
+		defer func() {
+			if val := recover(); val != nil {
+				safego.HandlePanic(ctx, safego.ComponentWire, val)
+				go drain(src)
+			}
+		}()
 		first := true
 		sawErr := false
 		for chunk := range src {

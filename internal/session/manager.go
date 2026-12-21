@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
@@ -30,6 +31,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -263,8 +265,14 @@ type activeSession struct {
 	sessionID uuid.UUID
 	session   storage.VoiceSession
 	endErr    error
+	ctx       context.Context
 	cancel    context.CancelFunc
 	done      chan struct{}
+	// panicReason is set atomically (first-panic-wins) by this session's
+	// safego.Scope.OnPanic callback before cancelling runCtx (#828), so runLoop
+	// closes the voice_sessions row as 'failed' with the panic detail without
+	// taking Manager.mu on the panicking goroutine.
+	panicReason atomic.Pointer[string]
 	// bus is this session's OWN voiceevent.Bus (#487): the session-local reactors
 	// (orchestrator, barge, mute/tape wiring, detector, observe StageSubscriber)
 	// subscribe here, and every Manager control publish for this session
@@ -975,6 +983,30 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 		standInDrops: map[string]uint64{},
 	}
 
+	// Isolate panics in every goroutine spawned under runCtx to THIS Voice
+	// Session (#828): record the panic reason atomically and cancel runCtx so
+	// runLoop tears down only this session cleanly as 'failed', leaving sibling
+	// sessions untouched.
+	panicCounter := safego.CounterFrom(cfg.Metrics)
+	if panicCounter == nil {
+		panicCounter = safego.CounterFrom(cfg.StageMetrics)
+	}
+	runCtx = safego.WithScope(runCtx, safego.Scope{
+		Logger:     m.log,
+		CountPanic: panicCounter,
+		Attrs: []slog.Attr{
+			slog.String("voice_session", vs.ID.String()),
+			slog.String("tenant", tenantID.String()),
+			slog.String("campaign", campaignID.String()),
+		},
+		OnPanic: func(comp safego.Component, val any, _ []byte) {
+			reason := fmt.Sprintf("panic (%s): %v", comp, val)
+			as.panicReason.CompareAndSwap(nil, &reason)
+			as.cancel()
+		},
+	})
+	as.ctx = runCtx
+
 	// Idle Close (ADR-0061): enroll this session in the Voice Instance's watchdog
 	// and hand the loop the activity mark. Enroll reports the feature-off path by
 	// returning nil (no Guard wired, or a Policy that arms no check), and cfg.Activity
@@ -1185,7 +1217,7 @@ func (m *Manager) idleCloseTrip(as *activeSession) func(reason string) {
 // session, or during the multi-second finalizer window (#487) — can never clobber
 // an override that already landed or publish onto a detached bus.
 func (m *Manager) policyEnd(as *activeSession, reason string, announce func(*voiceevent.Bus)) {
-	go func() {
+	safego.Go(as.ctx, safego.ComponentSession, func() {
 		m.mu.Lock()
 		if m.active[as.tenantID] != as || as.ended {
 			m.mu.Unlock()
@@ -1200,7 +1232,7 @@ func (m *Manager) policyEnd(as *activeSession, reason string, announce func(*voi
 			announce(bus)
 		}
 		cancel()
-	}()
+	})
 }
 
 // Spend returns a snapshot of tenantID's active session spend meter (#130, #488):
@@ -1227,15 +1259,42 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	// can strand an enrollment, which would leave the Guard sweeping a session that
 	// no longer exists and, worse, holding its close callback alive. Idempotent.
 	defer as.idle.Release()
+	// Last-resort panic safety net for teardown/finalizers (#828): guarantees
+	// the Tenant's active slot is freed and the bus bridge is detached even if
+	// a finalizer panics.
+	defer func() {
+		if val := recover(); val != nil {
+			safego.RecordPanicOnly(ctx, safego.ComponentSession, val)
+			as.stopForward()
+			m.mu.Lock()
+			as.ended = true
+			if m.active[as.tenantID] == as {
+				delete(m.active, as.tenantID)
+			}
+			m.mu.Unlock()
+		}
+	}()
 
 	// Flush the Usage Ledger periodically while the loop runs (#660). The flusher
 	// is stopped and awaited before the end-of-session flush below, so the two
 	// never race over one batch's retry.
 	stopUsageFlush := m.startUsageFlusher(ctx, as)
 
-	loopErr := m.run(ctx, cfg)
+	var loopErr error
+	safego.Call(ctx, safego.ComponentSession, func() {
+		loopErr = m.run(ctx, cfg)
+	})
 	stopUsageFlush()
 	as.stopStandInWatch() // the Stand-in watch ends with the loop (ADR-0066)
+
+	panicReason := as.panicReason.Load()
+	if panicReason != nil {
+		as.bus.Publish(voiceevent.ConnectionStateChanged{
+			At:     time.Now(),
+			State:  voiceevent.ConnectionFailed,
+			Detail: *panicReason,
+		})
+	}
 
 	// End the session's bridge and resolvability IMMEDIATELY — before the
 	// multi-second finalizers (transcript/highlight/chunk flush, CloseVoiceSession)
@@ -1253,9 +1312,11 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	// entry would re-create it — a fresh "status: live" frame after the terminal
 	// idle (#144 regression) and a permanently leaked entry (Close never fires
 	// again). ended is written under m.mu; hardCapTrip reads it there too.
-	m.mu.Lock()
-	as.ended = true
-	m.mu.Unlock()
+	func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		as.ended = true
+	}()
 	as.stopForward()
 
 	// A non-nil loop error while ctx was NOT cancelled is a real failure, not the
@@ -1264,8 +1325,8 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	// classified reason ("invalid_bot_token: …"); any other loop error is recorded as
 	// "loop_error: …". Either way a single terminal write lands, so the row is never
 	// stuck 'running' (#143).
-	failed := loopErr != nil && ctx.Err() == nil
-	if failed {
+	failed := panicReason != nil || (loopErr != nil && ctx.Err() == nil)
+	if panicReason == nil && failed {
 		m.log.Error("voice session loop exited with error", "err", loopErr, "voice_session", as.session.ID)
 	}
 
@@ -1314,9 +1375,12 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	// runs (status 'ended', NOT 'failed' — a policy stop is not a fault, ADR-0046),
 	// but the row still records WHY it stopped. Read under Manager.mu (the trip
 	// writes it there) so the race detector sees the synchronization.
-	m.mu.Lock()
-	override := as.endReasonOverride
-	m.mu.Unlock()
+	var override string
+	func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		override = as.endReasonOverride
+	}()
 
 	// A FRESH deadline for the terminal write, regardless of what Finalize consumed
 	// (#143): the row landing terminal is the invariant that matters, which is also
@@ -1326,7 +1390,11 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	// write preserves #143's end-write atomicity.
 	status := storage.VoiceSessionEnded
 	var endReason *string
-	if failed {
+	if panicReason != nil {
+		status = storage.VoiceSessionFailed
+		reason := *panicReason
+		endReason = &reason
+	} else if failed {
 		status = storage.VoiceSessionFailed
 		reason := failureReason(loopErr)
 		endReason = &reason
@@ -1411,19 +1479,21 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	// (a no-op when they metered nothing).
 	m.flushUsage(base, as, "flush usage ledger after finalizers")
 
-	m.mu.Lock()
-	if err != nil {
-		// The row is still 'running' in the DB. Remember the failure so a waiting
-		// Stop surfaces it (#143 Defect A); the startup reconciliation repairs the
-		// row on the next boot. Still clear the active slot — the loop is gone.
-		as.endErr = fmt.Errorf("session: close voice session %s: %w", as.session.ID, err)
-	} else {
-		as.session = ended
-	}
-	if m.active[as.tenantID] == as {
-		delete(m.active, as.tenantID)
-	}
-	m.mu.Unlock()
+	func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if err != nil {
+			// The row is still 'running' in the DB. Remember the failure so a waiting
+			// Stop surfaces it (#143 Defect A); the startup reconciliation repairs the
+			// row on the next boot. Still clear the active slot — the loop is gone.
+			as.endErr = fmt.Errorf("session: close voice session %s: %w", as.session.ID, err)
+		} else {
+			as.session = ended
+		}
+		if m.active[as.tenantID] == as {
+			delete(m.active, as.tenantID)
+		}
+	}()
 }
 
 // flushUsage drains as's Usage Ledger into the usage_ledger table (ADR-0054) on
@@ -1455,6 +1525,7 @@ func (m *Manager) startUsageFlusher(ctx context.Context, as *activeSession) (sto
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer safego.Recover(ctx, safego.ComponentSession)
 		t := time.NewTicker(m.usageFlushEvery)
 		defer t.Stop()
 		base := context.WithoutCancel(ctx)
