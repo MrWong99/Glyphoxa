@@ -3,6 +3,7 @@ package wirenpc
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"net"
 	"strings"
@@ -11,11 +12,103 @@ import (
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/gateway"
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/gorilla/websocket"
 )
+
+// IdentifyBudgetStore persists the per-application IDENTIFY token bucket so
+// multiple processes in a voice fleet share one budget and pod restarts do not
+// refill the burst (#686). *storage.Store satisfies it.
+type IdentifyBudgetStore interface {
+	// ReserveIdentifyToken atomically refills appID's bucket up to burst at one
+	// token per refill interval, deducts one token, and returns the post-deduction
+	// balance and the store's timestamp. A negative balance means the caller must
+	// wait (-tokens * refill) before sending.
+	ReserveIdentifyToken(ctx context.Context, appID string, burst int, refill time.Duration) (tokens float64, updatedAt time.Time, err error)
+	// RefundIdentifyToken returns one unsent reservation to appID's bucket (capped
+	// at burst) and returns the resulting balance and timestamp.
+	RefundIdentifyToken(ctx context.Context, appID string, burst int, refill time.Duration) (tokens float64, updatedAt time.Time, err error)
+}
+
+// ErrClientClosed is returned by a client's custom gateway dialer and identify
+// rate-limiter once its [CloseLatch] has been tripped (#686).
+var ErrClientClosed = errors.New("wirenpc: discord client closed")
+
+// clientClosedError wraps ErrClientClosed and also matches
+// discord.ErrGatewayAlreadyConnected so disgo v0.20.0's internal
+// doReconnect(context.Background()) loop exits immediately instead of spinning
+// forever on a closed client while keeping the logged message clear.
+type clientClosedError struct{}
+
+func (clientClosedError) Error() string { return ErrClientClosed.Error() }
+func (clientClosedError) Unwrap() error { return ErrClientClosed }
+func (clientClosedError) Is(target error) bool {
+	return target == ErrClientClosed || target == discord.ErrGatewayAlreadyConnected
+}
+
+// CloseLatch is a one-way per-client latch wired into a Discord client's custom
+// WebSocket dialer and identify rate-limiter (#686). Once tripped, any
+// in-flight IDENTIFY wait or network dial unwinds immediately with
+// [ErrClientClosed] and no subsequent dial can succeed — stopping a standing
+// client whose background Close exceeded the 5s cap from reconnecting afterward.
+// A nil *CloseLatch is a no-op.
+type CloseLatch struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// NewCloseLatch builds an open per-client latch.
+func NewCloseLatch() *CloseLatch {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &CloseLatch{ctx: ctx, cancel: cancel}
+}
+
+// Close trips the latch permanently. Safe to call multiple times or on nil.
+func (l *CloseLatch) Close() {
+	if l == nil || l.cancel == nil {
+		return
+	}
+	l.cancel()
+}
+
+// Closed reports whether the latch has been tripped.
+func (l *CloseLatch) Closed() bool {
+	return l != nil && l.ctx != nil && l.ctx.Err() != nil
+}
+
+// Done returns a channel closed when the latch trips, or nil for a nil latch.
+func (l *CloseLatch) Done() <-chan struct{} {
+	if l == nil || l.ctx == nil {
+		return nil
+	}
+	return l.ctx.Done()
+}
+
+// GatewayBudgetOpt configures optional durable backing and per-client lifecycle
+// controls for [GatewayBudgetClientOpts].
+type GatewayBudgetOpt func(*gatewayBudgetConfig)
+
+type gatewayBudgetConfig struct {
+	store IdentifyBudgetStore
+	latch *CloseLatch
+}
+
+// WithIdentifyBudgetStore backs the per-application IDENTIFY token bucket with
+// a durable store (Postgres) shared across processes and restarts, keeping the
+// process-wide in-memory bucket as the fallback when the store is unreachable
+// (#686). A nil store uses the in-memory bucket only.
+func WithIdentifyBudgetStore(store IdentifyBudgetStore) GatewayBudgetOpt {
+	return func(c *gatewayBudgetConfig) { c.store = store }
+}
+
+// WithCloseLatch attaches a per-client closed latch to the gateway's custom
+// WebSocket dialer and identify rate-limiter (#686).
+func WithCloseLatch(latch *CloseLatch) GatewayBudgetOpt {
+	return func(c *gatewayBudgetConfig) { c.latch = latch }
+}
 
 // GatewayBudgetRecorder classifies Discord gateway session establishments so the
 // IDENTIFY budget (#486) is observable. It is satisfied by observe.GatewayBudget;
@@ -48,13 +141,19 @@ type GatewayBudgetRecorder interface {
 // observability and neither depends on b: with a nil b both are still
 // installed, counting into a discard recorder, and only the Resumed listener
 // is left out.
-func GatewayBudgetClientOpts(token string, b GatewayBudgetRecorder) []bot.ConfigOpt {
+func GatewayBudgetClientOpts(token string, b GatewayBudgetRecorder, opts ...GatewayBudgetOpt) []bot.ConfigOpt {
+	var cfg gatewayBudgetConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	appID := applicationIDFromToken(token)
 	if b == nil {
-		return []bot.ConfigOpt{identifyCounterOpt(newIdentifyCounter(appID, discardGatewayBudget{}))}
+		return []bot.ConfigOpt{identifyCounterOpt(newIdentifyCounter(appID, discardGatewayBudget{}, cfg))}
 	}
 	return []bot.ConfigOpt{
-		identifyCounterOpt(newIdentifyCounter(appID, b)),
+		identifyCounterOpt(newIdentifyCounter(appID, b, cfg)),
 		bot.WithEventListeners(resumeListener(b)),
 	}
 }
@@ -108,42 +207,177 @@ func resumeListener(b GatewayBudgetRecorder) bot.EventListener {
 // nor raises a token-reset alarm for IDENTIFYs Discord never saw.
 //
 // One counter serves one gateway.
+const (
+	pendingNone int32 = iota
+	pendingMemory
+	pendingDB
+)
+
+// identifyBudgetDBTimeout bounds a single Postgres reserve/refund call so a
+// stalled database triggers the in-memory fallback promptly instead of eating
+// the gateway open timeout (#686).
+const identifyBudgetDBTimeout = 2 * time.Second
+
 type identifyCounter struct {
-	inner  gateway.IdentifyRateLimiter
-	appID  string
-	budget GatewayBudgetRecorder
-	pacer  *IdentifyPacer
-	// pending is true from a Wait the pacer admitted until that IDENTIFY is
-	// settled: counted (dial succeeded, or Unlock) or refunded (dial failed).
-	pending atomic.Bool
+	inner     gateway.IdentifyRateLimiter
+	appID     string
+	budget    GatewayBudgetRecorder
+	pacer     *IdentifyPacer
+	store     IdentifyBudgetStore // optional durable backing; nil uses pacer only
+	dbTimeout time.Duration       // defaults to identifyBudgetDBTimeout
+	latch     *CloseLatch         // optional per-client closed latch (#686)
+	// pending tracks an admitted IDENTIFY from Wait until it is settled: counted
+	// (dial succeeded, or Unlock) or refunded (dial failed or closed latch). It
+	// records whether the reservation came from Postgres (pendingDB) or the
+	// in-memory fallback (pendingMemory) so refunds credit the same backend.
+	pending atomic.Int32
 }
 
-func newIdentifyCounter(appID string, b GatewayBudgetRecorder) *identifyCounter {
+func newIdentifyCounter(appID string, b GatewayBudgetRecorder, cfg gatewayBudgetConfig) *identifyCounter {
 	return &identifyCounter{
-		inner:  gateway.NewNoopIdentifyRateLimiter(),
-		appID:  appID,
-		budget: b,
-		pacer:  identifyPacerFor(appID),
+		inner:     gateway.NewNoopIdentifyRateLimiter(),
+		appID:     appID,
+		budget:    b,
+		pacer:     identifyPacerFor(appID),
+		store:     cfg.store,
+		dbTimeout: identifyBudgetDBTimeout,
+		latch:     cfg.latch,
 	}
 }
 
-func (c *identifyCounter) Close(ctx context.Context) { c.inner.Close(ctx) }
+func (c *identifyCounter) Close(ctx context.Context) {
+	c.latch.Close()
+	c.inner.Close(ctx)
+}
 
 // Wait charges the pacer for an IDENTIFY the inner limiter admits and leaves
 // it pending. Nothing is counted here: disgo dials after Wait, and only the
 // dial tells whether an IDENTIFY can have gone out. On a context-cancelled
-// Wait no identify is sent, so nothing is charged or counted.
+// Wait or a tripped CloseLatch no identify is sent, so nothing is charged or
+// counted.
 func (c *identifyCounter) Wait(ctx context.Context, shardID int) error {
+	if c.latch.Closed() {
+		return clientClosedError{}
+	}
 	if err := c.inner.Wait(ctx, shardID); err != nil {
 		return err
 	}
 	// The hard cap comes BEFORE the count: an IDENTIFY that is still waiting
 	// for its turn has not been sent.
-	if err := c.pacer.Wait(ctx); err != nil {
+	fromDB, err := c.waitPacer(ctx)
+	if err != nil {
 		return err
 	}
-	c.pending.Store(true)
+	state := pendingMemory
+	if fromDB {
+		state = pendingDB
+	}
+	c.pending.Store(state)
+	if c.latch.Closed() {
+		c.settleUnsent()
+		return clientClosedError{}
+	}
 	return nil
+}
+
+// reservePacer takes one reservation from the durable store when configured and
+// reachable, falling back to the process-wide in-memory pacer when the store is
+// nil, the appID is empty (unparseable token), or the store is unreachable.
+// Caller cancellation and a tripped CloseLatch never fall back.
+func (c *identifyCounter) reservePacer(ctx context.Context) (wait time.Duration, fromDB bool, err error) {
+	if c.latch.Closed() {
+		return 0, false, clientClosedError{}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	if c.store != nil && c.appID != "" {
+		timeout := c.dbTimeout
+		if timeout <= 0 {
+			timeout = identifyBudgetDBTimeout
+		}
+		dbCtx, cancel := context.WithTimeout(ctx, timeout)
+		if c.latch != nil && c.latch.ctx != nil {
+			stop := context.AfterFunc(c.latch.ctx, cancel)
+			defer stop()
+		}
+		tokens, updatedAt, dbErr := c.store.ReserveIdentifyToken(dbCtx, c.appID, identifyBurst, identifyRefill)
+		cancel()
+		if dbErr == nil {
+			c.pacer.syncFromDB(tokens, updatedAt, true)
+			if c.latch.Closed() {
+				c.refundPacer(true)
+				return 0, false, clientClosedError{}
+			}
+			if tokens >= 0 {
+				return 0, true, nil
+			}
+			return time.Duration(-tokens * float64(identifyRefill)), true, nil
+		}
+		if c.latch.Closed() {
+			return 0, false, clientClosedError{}
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		slog.Default().Warn("discord gateway IDENTIFY budget store unreachable; falling back to in-memory pacer",
+			"app_id", c.appID, "err", dbErr)
+	}
+	return c.pacer.Reserve(), false, nil
+}
+
+// waitPacer reserves an IDENTIFY token and blocks until it is due, ctx ends, or
+// the client's CloseLatch trips. An abandoned wait refunds the reservation to
+// the backend that issued it.
+func (c *identifyCounter) waitPacer(ctx context.Context) (bool, error) {
+	d, fromDB, err := c.reservePacer(ctx)
+	if err != nil {
+		return false, err
+	}
+	if d <= 0 {
+		return fromDB, nil
+	}
+	slog.Default().Warn("discord gateway IDENTIFY held back to protect the Bot token's 24h budget; something is reconnecting in a loop",
+		"app_id", c.appID, "wait", d.Round(time.Second))
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-c.latch.Done():
+		c.refundPacer(fromDB)
+		return false, clientClosedError{}
+	case <-ctx.Done():
+		c.refundPacer(fromDB)
+		return false, ctx.Err()
+	case <-t.C:
+		if c.latch.Closed() {
+			c.refundPacer(fromDB)
+			return false, clientClosedError{}
+		}
+		return fromDB, nil
+	}
+}
+
+// refundPacer returns an unsent reservation to the backend that issued it. A
+// durable refund uses a fresh bounded context because the caller's context may
+// already be cancelled; if the store is unreachable it falls back to the
+// in-memory bucket.
+func (c *identifyCounter) refundPacer(fromDB bool) {
+	if fromDB && c.store != nil && c.appID != "" {
+		timeout := c.dbTimeout
+		if timeout <= 0 {
+			timeout = identifyBudgetDBTimeout
+		}
+		dbCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		tokens, updatedAt, err := c.store.RefundIdentifyToken(dbCtx, c.appID, identifyBurst, identifyRefill)
+		cancel()
+		if err == nil {
+			c.pacer.syncFromDB(tokens, updatedAt, false)
+			return
+		}
+		slog.Default().Warn("discord gateway IDENTIFY budget store unreachable on refund; refunding in-memory fallback",
+			"app_id", c.appID, "err", err)
+	}
+	c.pacer.Refund()
 }
 
 // Unlock ends the open. An IDENTIFY still pending here never saw its dial
@@ -156,7 +390,7 @@ func (c *identifyCounter) Unlock(shardID int) {
 
 // settleSent counts the pending IDENTIFY, once; its pacer token stays spent.
 func (c *identifyCounter) settleSent() {
-	if c.pending.CompareAndSwap(true, false) {
+	if c.pending.Swap(pendingNone) != pendingNone {
 		c.budget.RecordIdentify(c.appID)
 	}
 }
@@ -164,23 +398,30 @@ func (c *identifyCounter) settleSent() {
 // settleUnsent gives the pending IDENTIFY's pacer token back, once, and does
 // not count it.
 func (c *identifyCounter) settleUnsent() {
-	if c.pending.CompareAndSwap(true, false) {
-		c.pacer.Refund()
+	if prev := c.pending.Swap(pendingNone); prev != pendingNone {
+		c.refundPacer(prev == pendingDB)
 	}
 }
 
 // dialer is the gateway dialer that settles the pending IDENTIFY on the
-// outcome of the network dial. disgo calls Wait BEFORE it dials and retries a
-// failed open every ten seconds at most, so without the refund every failed
-// dial of a network outage spent 3 minutes of budget on an IDENTIFY that never
-// left the process and the hold grew without end (#686; the same shape #671
-// fixed for cancelled waits). And counted at Wait, those refunded attempts ran
-// the metric up at disgo's retry rate with nothing left to bound it.
+// outcome of the network dial and enforces the per-client [CloseLatch]. disgo
+// calls Wait BEFORE it dials and retries a failed open every ten seconds at
+// most, so without the refund every failed dial of a network outage spent 3
+// minutes of budget on an IDENTIFY that never left the process and the hold
+// grew without end (#686; the same shape #671 fixed for cancelled waits). And
+// counted at Wait, those refunded attempts ran the metric up at disgo's retry
+// rate with nothing left to bound it.
+//
+// Once the client's CloseLatch has been tripped, NetDialContext refuses
+// immediately (and cancels any in-flight dial) with [ErrClientClosed],
+// refunding any pending IDENTIFY token so a standing client whose Close timed
+// out after 5s cannot reconnect in the background (#686).
 //
 // Only the network dial is covered — DNS and TCP, to Discord or to the proxy
-// in front of it: with no socket nothing was sent. Once a socket exists the
-// IDENTIFY is counted and stays charged whatever fails afterwards (proxy
-// CONNECT, TLS, the HTTP upgrade, the handshake), the conservative direction.
+// in front of it: with no socket nothing was sent. Once a socket exists (and
+// the client is still open) the IDENTIFY is counted and stays charged whatever
+// fails afterwards (proxy CONNECT, TLS, the HTTP upgrade, the handshake), the
+// conservative direction.
 //
 // The dial finds its Wait through pending: disgo holds the gateway's conn
 // lock from Wait through the dial, so those two never interleave with another
@@ -195,10 +436,30 @@ func (c *identifyCounter) settleUnsent() {
 func (c *identifyCounter) dialer(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *websocket.Dialer {
 	d := *websocket.DefaultDialer
 	d.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
+		if c.latch.Closed() {
+			c.settleUnsent()
+			return nil, clientClosedError{}
+		}
+		dialCtx := ctx
+		if c.latch != nil && c.latch.ctx != nil {
+			var cancel context.CancelFunc
+			dialCtx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(c.latch.ctx, cancel)
+			defer stop()
+		}
+		conn, err := dial(dialCtx, network, addr)
 		if err != nil {
 			c.settleUnsent()
+			if c.latch.Closed() {
+				return nil, clientClosedError{}
+			}
 			return nil, err
+		}
+		if c.latch.Closed() {
+			_ = conn.Close()
+			c.settleUnsent()
+			return nil, clientClosedError{}
 		}
 		c.settleSent()
 		return conn, nil
@@ -244,11 +505,12 @@ const IdentifyRefill = identifyRefill
 // real bucket; production code reaches it only through
 // [GatewayBudgetClientOpts].
 type IdentifyPacer struct {
-	mu     sync.Mutex
-	tokens float64
-	last   time.Time
-	now    func() time.Time
-	appID  string
+	mu         sync.Mutex
+	tokens     float64
+	last       time.Time
+	lastDBSync time.Time
+	now        func() time.Time
+	appID      string
 }
 
 // NewIdentifyPacer builds a full bucket on the given clock.
@@ -277,6 +539,33 @@ func (p *IdentifyPacer) refillLocked() {
 	now := p.now()
 	p.tokens = min(identifyBurst, p.tokens+float64(now.Sub(p.last))/float64(identifyRefill))
 	p.last = now
+}
+
+// syncFromDB mirrors the durable store's latest token balance into the
+// in-memory fallback bucket so an outage right after spending the burst does
+// not hand out a fresh burst in memory (#686). Comparing updatedAt in the
+// store's clock domain ignores out-of-order responses while resetting p.last on
+// p.now() keeps local refill calculations free of cross-host clock skew.
+func (p *IdentifyPacer) syncFromDB(tokens float64, updatedAt time.Time, isReserve bool) {
+	if p == nil || updatedAt.IsZero() {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if updatedAt.Before(p.lastDBSync) {
+		return
+	}
+	if updatedAt.Equal(p.lastDBSync) {
+		if isReserve && tokens > p.tokens {
+			return
+		}
+		if !isReserve && tokens < p.tokens {
+			return
+		}
+	}
+	p.tokens = min(identifyBurst, tokens)
+	p.last = p.now()
+	p.lastDBSync = updatedAt
 }
 
 // Reserve takes one IDENTIFY from the bucket and reports how long the caller

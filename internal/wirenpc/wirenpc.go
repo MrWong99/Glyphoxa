@@ -211,6 +211,11 @@ type Config struct {
 	// is instrumented by the presence that owns it, so it is not double-counted. nil
 	// disables the observation (env-only bench paths).
 	GatewayBudget GatewayBudgetRecorder
+	// IdentifyBudgetStore persists the per-application IDENTIFY token bucket in
+	// Postgres so multiple processes share one budget and restarts do not refill
+	// the burst (#686). Nil falls back to the process-wide in-memory pacer.
+	// RunFromDB populates this from its pool when left nil.
+	IdentifyBudgetStore IdentifyBudgetStore
 	// Logger receives structured logs; nil discards them.
 	Logger *slog.Logger
 	// Metrics receives the hot-path voice counters/gauges (A2): inbound frame

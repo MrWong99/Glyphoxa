@@ -34,6 +34,10 @@ import (
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
 )
 
+// Compile-time check that *storage.Store satisfies wirenpc.IdentifyBudgetStore
+// so NewClients' automatic wiring never silently drifts (#686).
+var _ wirenpc.IdentifyBudgetStore = (*storage.Store)(nil)
+
 // ErrNoClient is returned by ClientForTenant while a Tenant's client is in its
 // wait-state (no Bot token yet), so a Voice Session cycle that borrows the shared
 // client backs off and retries instead of dialing its own.
@@ -181,6 +185,13 @@ type Clients struct {
 	// open would be a data race.
 	budget wirenpc.GatewayBudgetRecorder
 
+	// budgetStore persists the per-application IDENTIFY token bucket across
+	// processes and pod restarts (#686). Auto-populated from store in NewClients
+	// when store satisfies wirenpc.IdentifyBudgetStore (which *storage.Store
+	// does); may also be set once at boot via SetIdentifyBudgetStore (same
+	// boot-ordering contract as budget).
+	budgetStore wirenpc.IdentifyBudgetStore
+
 	// voiceMetrics feeds the voice UDP transport counters (#633) on EVERY
 	// standing client the registry builds — gxvoice.TransportOption reads it
 	// lazily at build time, exactly like budget above (same set-at-boot,
@@ -210,6 +221,12 @@ type Clients struct {
 	mu           sync.Mutex
 	entries      map[string]*clientEntry
 	tenants      map[uuid.UUID]*tenantState
+	// latches maps each standing client built by this registry to its per-client
+	// closed latch (#686). closeBounded trips and deletes the latch BEFORE
+	// starting client.Close so even if Close exceeds closeTimeout and finishes
+	// in the background, disgo's background reconnect loop cannot dial again.
+	// Guarded by mu.
+	latches map[*bot.Client]*wirenpc.CloseLatch
 	// unopened records, per Tenant, a resolved token whose client could not be
 	// opened yet (and the classified terminal failure, if the open was refused
 	// for good). It is read ONLY by IntegrationStatus (S11): the Tenant holds no
@@ -254,20 +271,40 @@ func NewClients(store TenantStore, cipher *crypto.Cipher, reg *Registry, envToke
 		closeTimeout: closeTimeout,
 		entries:      map[string]*clientEntry{},
 		tenants:      map[uuid.UUID]*tenantState{},
+		latches:      map[*bot.Client]*wirenpc.CloseLatch{},
 		rebuilds:     map[string]*rebuildState{},
 		unopened:     map[uuid.UUID]unopenedState{},
 		now:          time.Now,
 	}
+	if bs, ok := store.(wirenpc.IdentifyBudgetStore); ok {
+		c.budgetStore = bs
+	}
 	// The budget opts are read at build time (each Ensure that builds/rebuilds an
 	// entry's client), so a SetGatewayBudget between NewClients and the first
-	// Ensure still lands on every standing client.
-	c.build = defaultClientBuilder(reg, log, c.invalidate, func(token string) []bot.ConfigOpt {
-		return wirenpc.GatewayBudgetClientOpts(token, c.budget)
-	}, func() bot.ConfigOpt {
-		// #633: read at build time like the budget opts, so a SetVoiceMetrics
-		// between NewClients and the first Ensure still lands on every client.
-		return gxvoice.TransportOption(log, c.voiceMetrics)
-	})
+	// Ensure still lands on every standing client. Each client receives its own
+	// CloseLatch (#686) so closeBounded can permanently stop background dials.
+	c.build = func(token string) (*bot.Client, error) {
+		latch := wirenpc.NewCloseLatch()
+		build := defaultClientBuilder(reg, log, c.invalidate, func(tok string) []bot.ConfigOpt {
+			return wirenpc.GatewayBudgetClientOpts(tok, c.budget,
+				wirenpc.WithIdentifyBudgetStore(c.budgetStore),
+				wirenpc.WithCloseLatch(latch),
+			)
+		}, func() bot.ConfigOpt {
+			// #633: read at build time like the budget opts, so a SetVoiceMetrics
+			// between NewClients and the first Ensure still lands on every client.
+			return gxvoice.TransportOption(log, c.voiceMetrics)
+		})
+		client, err := build(token)
+		if err != nil {
+			latch.Close()
+			return nil, err
+		}
+		c.mu.Lock()
+		c.latches[client] = latch
+		c.mu.Unlock()
+		return client, nil
+	}
 	c.open = func(ctx context.Context, client *bot.Client) error { return client.OpenGateway(ctx) }
 	c.register = restRegister
 	c.closeClient = func(client *bot.Client) { client.Close(context.Background()) }
@@ -282,6 +319,15 @@ func NewClients(store TenantStore, cipher *crypto.Cipher, reg *Registry, envToke
 // mid-life set also takes effect on the next build.
 func (c *Clients) SetGatewayBudget(b wirenpc.GatewayBudgetRecorder) {
 	c.budget = b
+}
+
+// SetIdentifyBudgetStore overrides the durable IDENTIFY token-bucket store
+// (#686) attached to every standing client the default builder constructs.
+// NewClients wires it automatically when store satisfies
+// [wirenpc.IdentifyBudgetStore]; call this once at boot before the first Ensure
+// if the store is wrapped or injected separately.
+func (c *Clients) SetIdentifyBudgetStore(s wirenpc.IdentifyBudgetStore) {
+	c.budgetStore = s
 }
 
 // SetVoiceMetrics installs the recorder the voice UDP transport counters (#633)
@@ -536,9 +582,17 @@ func (c *Clients) buildOpen(ctx context.Context, token string) (*bot.Client, err
 
 // closeBounded closes a standing client, giving up waiting after closeTimeout
 // (S9): disgo's gateway Close blocks on the connection lock an open holds
-// while it waits for the IDENTIFY pacer, which can be minutes. The close keeps
-// running in the background and finishes once that open lets go.
+// while it waits for the IDENTIFY pacer, which can be minutes. It trips the
+// client's per-client CloseLatch FIRST (#686) so any in-flight IDENTIFY wait
+// or dial unwinds immediately and disgo's background reconnect loop can never
+// dial again even if Close exceeds closeTimeout and finishes in the background.
 func (c *Clients) closeBounded(client *bot.Client) {
+	c.mu.Lock()
+	latch := c.latches[client]
+	delete(c.latches, client)
+	c.mu.Unlock()
+	latch.Close()
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

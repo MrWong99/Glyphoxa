@@ -2,15 +2,23 @@ package presence
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
@@ -1045,5 +1053,154 @@ func TestUnopenedTenantBorrowsNothing(t *testing.T) {
 	rig.c.mu.Unlock()
 	if !ref || rig.c.IntegrationStatus(a).State != IntegrationOK {
 		t.Fatalf("after its own ensure tenant A ref=%v status=%+v, want a ref and ok", ref, rig.c.IntegrationStatus(a))
+	}
+}
+
+// TestCloseBoundedTripsClientLatchBeforeCap (#686): when a standing client's
+// Close exceeds closeTimeout (5s cap) and continues in the background,
+// closeBounded must trip its per-client CloseLatch FIRST so the client cannot
+// dial or reconnect afterward.
+func TestCloseBoundedTripsClientLatchBeforeCap(t *testing.T) {
+	rig := newClientsRig(t, "")
+	rig.c.closeTimeout = 20 * time.Millisecond
+	a := uuid.New()
+	rig.store.set(a, rig.savedDep(t, "GA", "tok-A"))
+	mustEnsure(t, rig.c, a)
+
+	cl := rig.c.clientFor(a)
+	latch := wirenpc.NewCloseLatch()
+	rig.c.mu.Lock()
+	rig.c.latches[cl] = latch
+	rig.c.mu.Unlock()
+
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	closeEntered := make(chan struct{})
+	rig.c.closeClient = func(*bot.Client) {
+		close(closeEntered)
+		<-release
+	}
+
+	rig.c.Close()
+	<-closeEntered
+	if !latch.Closed() {
+		t.Fatal("closeBounded did not trip the client's CloseLatch while background Close was blocked past closeTimeout")
+	}
+	rig.c.mu.Lock()
+	_, remaining := rig.c.latches[cl]
+	rig.c.mu.Unlock()
+	if remaining {
+		t.Fatal("closeBounded left the closed client in c.latches")
+	}
+}
+
+// TestCloseBoundedRealClientRefusesDialAfterCap (#686): drives a real disgo
+// client constructed by NewClients' production builder through closeBounded
+// while client.Close is stuck past closeTimeout, then proves that a background
+// OpenGateway(context.Background()) on that discarded client fails immediately
+// with wirenpc.ErrClientClosed and makes ZERO TCP connections.
+func TestCloseBoundedRealClientRefusesDialAfterCap(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var accepted atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	restAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"url":"ws://`+ln.Addr().String()+`"}`)
+	}))
+	t.Cleanup(restAPI.Close)
+
+	store := newFakeTenantStore()
+	c := NewClients(store, nil, NewRegistry(nil, slog.New(slog.DiscardHandler)), "", slog.New(slog.DiscardHandler))
+	c.closeTimeout = 20 * time.Millisecond
+
+	// Build a real standing client via NewClients' default c.build (which
+	// creates and registers its CloseLatch and custom dialer), then swap its
+	// REST client to our local test server.
+	token := base64.RawStdEncoding.EncodeToString([]byte("777666555")) + ".x.y"
+	client, err := c.build(token)
+	if err != nil {
+		t.Fatalf("c.build: %v", err)
+	}
+	t.Cleanup(func() { client.Close(context.Background()) })
+	client.Rest = rest.New(rest.NewClient(token,
+		rest.WithURL(restAPI.URL),
+		rest.WithHTTPClient(restAPI.Client()),
+		rest.WithRateLimiter(rest.NewNoopRateLimiter()),
+	))
+
+	// Block closeClient past closeTimeout to simulate a 5s-capped background Close.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	c.closeClient = func(*bot.Client) { <-release }
+	c.closeBounded(client)
+
+	// Even though Close has not finished, the client's dialer latch is tripped:
+	// a reconnect on context.Background() must exit promptly with ErrClientClosed
+	// and never touch the TCP listener.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- client.OpenGateway(context.Background())
+	}()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, wirenpc.ErrClientClosed) {
+			t.Fatalf("OpenGateway(Background) after closeBounded = %v, want wirenpc.ErrClientClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OpenGateway(Background) hung on a client after closeBounded")
+	}
+	if got := accepted.Load(); got != 0 {
+		t.Fatalf("listener accepted %d TCP connections after closeBounded, want 0", got)
+	}
+}
+
+// fakeIdentifyBudgetTenantStore embeds fakeTenantStore and also implements
+// wirenpc.IdentifyBudgetStore to verify NewClients' automatic store detection.
+type fakeIdentifyBudgetTenantStore struct {
+	*fakeTenantStore
+}
+
+func (*fakeIdentifyBudgetTenantStore) ReserveIdentifyToken(context.Context, string, int, time.Duration) (float64, time.Time, error) {
+	return 3, time.Now(), nil
+}
+
+func (*fakeIdentifyBudgetTenantStore) RefundIdentifyToken(context.Context, string, int, time.Duration) (float64, time.Time, error) {
+	return 4, time.Now(), nil
+}
+
+// TestNewClientsAutoWiresIdentifyBudgetStore proves NewClients automatically
+// wires the durable IDENTIFY budget store when store satisfies
+// wirenpc.IdentifyBudgetStore (as *storage.Store does), and that
+// SetIdentifyBudgetStore overrides it (#686).
+func TestNewClientsAutoWiresIdentifyBudgetStore(t *testing.T) {
+	plain := NewClients(newFakeTenantStore(), nil, NewRegistry(nil, nil), "", nil)
+	if plain.budgetStore != nil {
+		t.Fatal("plain TenantStore unexpectedly populated budgetStore")
+	}
+
+	durableStore := &fakeIdentifyBudgetTenantStore{fakeTenantStore: newFakeTenantStore()}
+	wired := NewClients(durableStore, nil, NewRegistry(nil, nil), "", nil)
+	if wired.budgetStore != durableStore {
+		t.Fatal("NewClients did not auto-wire IdentifyBudgetStore from store")
+	}
+
+	plain.SetIdentifyBudgetStore(durableStore)
+	if plain.budgetStore != durableStore {
+		t.Fatal("SetIdentifyBudgetStore did not install budgetStore")
 	}
 }
