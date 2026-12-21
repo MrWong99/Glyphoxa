@@ -138,8 +138,8 @@ func NewChat(providerID, apiKey string) (llm.Provider, error) {
 //  0. the Butler-bound row, through [DeploymentDefault.Select] as before;
 //  1. the Tenant's chat choice (newest chat_llm row): its provider, its model
 //     or else [DefaultChatModel], and a key from [ChatKeyFor];
-//  2. "same as voice": the Tenant's newest llm row through Select — the model
-//     and key a Voice Session runs;
+//  2. "same as voice": the Tenant's active llm row (is_active = true, #712)
+//     through Select — the model and key a Voice Session runs;
 //  3. the deployment default.
 //
 // A chat choice NEVER falls back to another provider: with no key of its own
@@ -171,7 +171,7 @@ func (d DeploymentDefault) SelectChat(bound *storage.ProviderConfig, tenantConfi
 		return sel
 	}
 
-	if voice := newestConfig(tenantConfigs, storage.ComponentLLM); voice != nil {
+	if voice := activeVoiceLLM(tenantConfigs); voice != nil {
 		provider, model := d.Select(voice)
 		sel := ChatLLM{Provider: provider, Model: model, Source: ChatSourceVoice, KeyConfig: voice, KeyComponent: storage.ComponentLLM}
 		sel.KeySource = ChatKeyPlatform
@@ -257,6 +257,24 @@ func ChatKeyFor(providerID string, tenantConfigs []storage.ProviderConfig) (sour
 // Platform Key".
 func keySaved(last4 string) bool {
 	return last4 != "" && last4 != EnvPlaceholderLast4
+}
+
+// activeVoiceLLM returns the Tenant's explicitly active voice-LLM row
+// (component = 'llm' and IsActive = true), nil when none is active (matching
+// storage.GetProviderConfigByComponent(ComponentLLM) so "same as voice" never
+// picks an inactive saved key, #712).
+func activeVoiceLLM(configs []storage.ProviderConfig) *storage.ProviderConfig {
+	var best *storage.ProviderConfig
+	for i := range configs {
+		c := &configs[i]
+		if c.Component != storage.ComponentLLM || !c.IsActive {
+			continue
+		}
+		if best == nil || newer(c, best) {
+			best = c
+		}
+	}
+	return best
 }
 
 // newestConfig returns the Tenant's newest row of component, nil when it has

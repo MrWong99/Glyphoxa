@@ -116,17 +116,63 @@ type NewProviderConfig struct {
 	Model                 string
 	CredentialsCiphertext []byte
 	CredentialsLast4      string
+	// IsActive explicitly marks this row as the active choice for its
+	// (tenant_id, component), clearing is_active on any sibling row in the same
+	// transaction (#712). Ignored on non-LLM components unless explicitly set.
+	IsActive bool
+	// ActivateIfNone marks this row is_active = true ONLY when the Tenant has
+	// no active row for this Component yet (serialized under the per-tenant
+	// advisory lock). Used when saving a key for the deployment-default voice
+	// LLM provider so a tenant on platform default starts using its own key
+	// without ever stealing is_active from another active provider.
+	ActivateIfNone bool
+}
+
+// lockActiveProviderConfig serializes mutations to provider_config.is_active
+// for one (tenant_id, component) inside the caller's transaction so concurrent
+// activations cannot collide on provider_config_tenant_component_active_key.
+func (s *Store) lockActiveProviderConfig(ctx context.Context, tenantID uuid.UUID, component Component) error {
+	if _, err := s.db.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('provider_config_active:' || $1::text || ':' || $2::text, 0))`,
+		tenantID, string(component)); err != nil {
+		return fmt.Errorf("storage: lock active provider_config (%s): %w", component, err)
+	}
+	return nil
+}
+
+// clearActiveProviderConfig clears is_active on every other provider row for
+// (tenant_id, component). Caller must hold lockActiveProviderConfig in the
+// same transaction.
+func (s *Store) clearActiveProviderConfig(ctx context.Context, tenantID uuid.UUID, component Component, exceptProvider string) error {
+	if _, err := s.db.Exec(ctx,
+		`UPDATE provider_config
+		    SET is_active = false
+		  WHERE tenant_id = $1 AND component = $2 AND is_active = true AND provider <> $3`,
+		tenantID, component, exceptProvider); err != nil {
+		return fmt.Errorf("storage: clear active provider_config (%s): %w", component, err)
+	}
+	return nil
 }
 
 // CreateProviderConfig inserts a Provider Config and returns its generated ID.
 func (s *Store) CreateProviderConfig(ctx context.Context, p NewProviderConfig) (uuid.UUID, error) {
 	var id uuid.UUID
-	err := s.db.QueryRow(ctx,
-		`INSERT INTO provider_config
-		   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4)
-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-		p.TenantID, p.Component, p.Provider, p.Model,
-		p.CredentialsCiphertext, p.CredentialsLast4).Scan(&id)
+	err := s.InTx(ctx, func(tx *Store) error {
+		if p.IsActive {
+			if err := tx.lockActiveProviderConfig(ctx, p.TenantID, p.Component); err != nil {
+				return err
+			}
+			if err := tx.clearActiveProviderConfig(ctx, p.TenantID, p.Component, p.Provider); err != nil {
+				return err
+			}
+		}
+		return tx.db.QueryRow(ctx,
+			`INSERT INTO provider_config
+			   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4, is_active)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+			p.TenantID, p.Component, p.Provider, p.Model,
+			p.CredentialsCiphertext, p.CredentialsLast4, p.IsActive).Scan(&id)
+	})
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("storage: create provider_config: %w", err)
 	}
@@ -157,21 +203,122 @@ func (s *Store) UpsertProviderConfigs(ctx context.Context, configs []NewProvider
 	out := make([]ProviderConfig, 0, len(configs))
 	err := s.InTx(ctx, func(tx *Store) error {
 		for _, c := range configs {
-			row := tx.db.QueryRow(ctx,
-				`INSERT INTO provider_config
-				   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4)
-				 VALUES ($1, $2, $3, $4, $5, $6)
-				 ON CONFLICT (tenant_id, component, provider) DO UPDATE
-				   SET model = EXCLUDED.model,
-				       credentials_ciphertext = EXCLUDED.credentials_ciphertext,
-				       credentials_last4 = EXCLUDED.credentials_last4,
-				       updated_at = now()
-				 RETURNING `+providerConfigColumns,
-				c.TenantID, c.Component, c.Provider, c.Model,
-				c.CredentialsCiphertext, c.CredentialsLast4)
+			activate := c.IsActive
+			if c.IsActive || c.ActivateIfNone {
+				if err := tx.lockActiveProviderConfig(ctx, c.TenantID, c.Component); err != nil {
+					return err
+				}
+			}
+			if !activate && c.ActivateIfNone {
+				var hasActive bool
+				if err := tx.db.QueryRow(ctx,
+					`SELECT EXISTS(
+					   SELECT 1 FROM provider_config
+					    WHERE tenant_id = $1 AND component = $2 AND is_active = true
+					 )`, c.TenantID, c.Component).Scan(&hasActive); err != nil {
+					return fmt.Errorf("storage: check active provider_config (%s/%s): %w", c.Component, c.Provider, err)
+				}
+				activate = !hasActive
+			}
+			var row pgx.Row
+			if activate {
+				if err := tx.clearActiveProviderConfig(ctx, c.TenantID, c.Component, c.Provider); err != nil {
+					return err
+				}
+				row = tx.db.QueryRow(ctx,
+					`INSERT INTO provider_config
+					   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4, is_active)
+					 VALUES ($1, $2, $3, $4, $5, $6, true)
+					 ON CONFLICT (tenant_id, component, provider) DO UPDATE
+					   SET model = EXCLUDED.model,
+					       credentials_ciphertext = EXCLUDED.credentials_ciphertext,
+					       credentials_last4 = EXCLUDED.credentials_last4,
+					       is_active = true,
+					       updated_at = now()
+					 RETURNING `+providerConfigColumns,
+					c.TenantID, c.Component, c.Provider, c.Model,
+					c.CredentialsCiphertext, c.CredentialsLast4)
+			} else {
+				// Preserve existing is_active on conflict so saving or replacing
+				// a key on an inactive slot never activates it, and replacing
+				// the key on the active slot keeps it active (#712).
+				row = tx.db.QueryRow(ctx,
+					`INSERT INTO provider_config
+					   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4, is_active)
+					 VALUES ($1, $2, $3, $4, $5, $6, false)
+					 ON CONFLICT (tenant_id, component, provider) DO UPDATE
+					   SET model = EXCLUDED.model,
+					       credentials_ciphertext = EXCLUDED.credentials_ciphertext,
+					       credentials_last4 = EXCLUDED.credentials_last4,
+					       updated_at = now()
+					 RETURNING `+providerConfigColumns,
+					c.TenantID, c.Component, c.Provider, c.Model,
+					c.CredentialsCiphertext, c.CredentialsLast4)
+			}
 			pc, err := scanProviderConfig(row)
 			if err != nil {
 				return fmt.Errorf("storage: upsert provider_config (%s/%s): %w", c.Component, c.Provider, err)
+			}
+			out = append(out, pc)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateProviderConfigSelection updates model (when setModel is true) and/or
+// explicitly marks the slot active (when activate is true, clearing is_active
+// on sibling rows of the same Component in one transaction) for an existing
+// Provider Config without touching credentials_ciphertext or credentials_last4.
+// Returns ErrNotFound if any listed Component has no row for provider.
+func (s *Store) UpdateProviderConfigSelection(
+	ctx context.Context,
+	tenantID uuid.UUID,
+	components []Component,
+	provider, model string,
+	setModel, activate bool,
+) ([]ProviderConfig, error) {
+	out := make([]ProviderConfig, 0, len(components))
+	err := s.InTx(ctx, func(tx *Store) error {
+		for _, comp := range components {
+			if activate {
+				if err := tx.lockActiveProviderConfig(ctx, tenantID, comp); err != nil {
+					return err
+				}
+				// Verify the target row exists BEFORE clearing sibling is_active
+				// so a concurrent delete cannot leave the tenant with no active row.
+				var exists bool
+				if err := tx.db.QueryRow(ctx,
+					`SELECT EXISTS(
+					   SELECT 1 FROM provider_config
+					    WHERE tenant_id = $1 AND component = $2 AND provider = $3
+					 )`, tenantID, comp, provider).Scan(&exists); err != nil {
+					return fmt.Errorf("storage: check provider_config (%s/%s): %w", comp, provider, err)
+				}
+				if !exists {
+					return ErrNotFound
+				}
+				if err := tx.clearActiveProviderConfig(ctx, tenantID, comp, provider); err != nil {
+					return err
+				}
+			}
+			row := tx.db.QueryRow(ctx,
+				`UPDATE provider_config
+				    SET model = CASE WHEN $4 THEN $5 ELSE model END,
+				        is_active = CASE WHEN $6 THEN true ELSE is_active END,
+				        updated_at = now()
+				  WHERE tenant_id = $1 AND component = $2 AND provider = $3
+				 RETURNING `+providerConfigColumns,
+				tenantID, comp, provider, setModel, model, activate)
+			pc, err := scanProviderConfig(row)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return fmt.Errorf("storage: update provider_config selection (%s/%s): %w", comp, provider, err)
 			}
 			out = append(out, pc)
 		}
@@ -339,22 +486,32 @@ func (s *Store) DeletePlanningVoiceLLMConfig(ctx context.Context, tenantID uuid.
 // Platform Key" choice ([KeylessLast4]) a Tenant makes by activating a slot it
 // never saved a key for (#702) — ONLY when the Tenant has no row for that
 // (component, provider) yet. It never overwrites: a row that appeared after
-// the caller decided to activate (a key saved concurrently, #712 item 3) is
-// returned as it is, with inserted false, instead of being replaced by an
-// empty credential. The model is written only on insert.
+// the caller decided to activate (a key saved concurrently, #712 item 3) keeps
+// its credential and model untouched, with inserted false. When c.IsActive is
+// true, any sibling active row for (tenant_id, component) is cleared and the
+// target row (newly inserted or concurrently saved) is marked is_active = true
+// in the same transaction (#712).
 func (s *Store) InsertKeylessProviderConfig(ctx context.Context, c NewProviderConfig) (ProviderConfig, bool, error) {
 	var (
 		out      ProviderConfig
 		inserted bool
 	)
 	err := s.InTx(ctx, func(tx *Store) error {
+		if c.IsActive {
+			if err := tx.lockActiveProviderConfig(ctx, c.TenantID, c.Component); err != nil {
+				return err
+			}
+			if err := tx.clearActiveProviderConfig(ctx, c.TenantID, c.Component, c.Provider); err != nil {
+				return err
+			}
+		}
 		row := tx.db.QueryRow(ctx,
 			`INSERT INTO provider_config
-			   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4)
-			 VALUES ($1, $2, $3, $4, ''::bytea, $5)
+			   (tenant_id, component, provider, model, credentials_ciphertext, credentials_last4, is_active)
+			 VALUES ($1, $2, $3, $4, ''::bytea, $5, $6)
 			 ON CONFLICT (tenant_id, component, provider) DO NOTHING
 			 RETURNING `+providerConfigColumns,
-			c.TenantID, c.Component, c.Provider, c.Model, KeylessLast4)
+			c.TenantID, c.Component, c.Provider, c.Model, KeylessLast4, c.IsActive)
 		pc, err := scanProviderConfig(row)
 		switch {
 		case err == nil:
@@ -363,11 +520,21 @@ func (s *Store) InsertKeylessProviderConfig(ctx context.Context, c NewProviderCo
 		case !errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("storage: insert keyless provider_config (%s/%s): %w", c.Component, c.Provider, err)
 		}
-		// The row exists: read it back unchanged.
-		pc, err = scanProviderConfig(tx.db.QueryRow(ctx,
-			`SELECT `+providerConfigColumns+` FROM provider_config
-			  WHERE tenant_id = $1 AND component = $2 AND provider = $3`,
-			c.TenantID, c.Component, c.Provider))
+		// The row exists (e.g. a concurrent key save landed in between): keep
+		// its credentials and model untouched, only activating if requested.
+		if c.IsActive {
+			pc, err = scanProviderConfig(tx.db.QueryRow(ctx,
+				`UPDATE provider_config
+				    SET is_active = true
+				  WHERE tenant_id = $1 AND component = $2 AND provider = $3
+				 RETURNING `+providerConfigColumns,
+				c.TenantID, c.Component, c.Provider))
+		} else {
+			pc, err = scanProviderConfig(tx.db.QueryRow(ctx,
+				`SELECT `+providerConfigColumns+` FROM provider_config
+				  WHERE tenant_id = $1 AND component = $2 AND provider = $3`,
+				c.TenantID, c.Component, c.Provider))
+		}
 		if err != nil {
 			return fmt.Errorf("storage: read existing provider_config (%s/%s): %w", c.Component, c.Provider, err)
 		}
@@ -383,19 +550,50 @@ func (s *Store) InsertKeylessProviderConfig(ctx context.Context, c NewProviderCo
 // DeleteTenantLLMConfigs removes the Tenant's voice LLM Provider Configs
 // (component 'llm') for the given providers — a saved key or a keyless
 // platform choice alike — and reports how many rows went (ADR-0004 amendment
-// 2026-11-26). With the Tenant's newest remaining LLM row, or the deployment
-// default when none remains, its sessions then run on what is left. No other
-// Component is touched; an Agent bound to a removed row is unbound by the
-// foreign key (ON DELETE SET NULL). Idempotent: nothing to delete is 0, nil.
+// 2026-11-26). If a deleted row was the active voice LLM (is_active = true) and
+// another voice LLM row remains, the newest remaining row is promoted to
+// is_active = true in the same transaction; deleting an inactive row leaves
+// is_active untouched everywhere (#712). No other Component is touched; an Agent
+// bound to a removed row is unbound by the foreign key (ON DELETE SET NULL).
+// Idempotent: nothing to delete is 0, nil.
 func (s *Store) DeleteTenantLLMConfigs(ctx context.Context, tenantID uuid.UUID, providers []string) (int64, error) {
-	tag, err := s.db.Exec(ctx,
-		`DELETE FROM provider_config
-		  WHERE tenant_id = $1 AND component = $2 AND provider = ANY($3)`,
-		tenantID, ComponentLLM, providers)
+	var deleted int64
+	err := s.InTx(ctx, func(tx *Store) error {
+		if err := tx.lockActiveProviderConfig(ctx, tenantID, ComponentLLM); err != nil {
+			return err
+		}
+		var wasActive bool
+		if err := tx.db.QueryRow(ctx,
+			`WITH deleted AS (
+			     DELETE FROM provider_config
+			      WHERE tenant_id = $1 AND component = $2 AND provider = ANY($3)
+			     RETURNING is_active
+			 )
+			 SELECT count(*), COALESCE(bool_or(is_active), false) FROM deleted`,
+			tenantID, ComponentLLM, providers).Scan(&deleted, &wasActive); err != nil {
+			return fmt.Errorf("storage: delete llm provider_config for tenant %s: %w", tenantID, err)
+		}
+		if wasActive {
+			if _, err := tx.db.Exec(ctx,
+				`UPDATE provider_config
+				    SET is_active = true
+				  WHERE id = (
+				      SELECT id
+				        FROM provider_config
+				       WHERE tenant_id = $1 AND component = $2
+				       ORDER BY updated_at DESC, id DESC
+				       LIMIT 1
+				  )`,
+				tenantID, ComponentLLM); err != nil {
+				return fmt.Errorf("storage: promote remaining llm provider_config for tenant %s: %w", tenantID, err)
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("storage: delete llm provider_config for tenant %s: %w", tenantID, err)
+		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	return deleted, nil
 }
 
 // SaveDiscordGuildName stores the display name of the Tenant's linked Discord

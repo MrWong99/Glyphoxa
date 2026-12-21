@@ -125,7 +125,7 @@ func TestProviderList_EffectiveChat_FollowsVoice(t *testing.T) {
 	t.Parallel()
 	store := newFakeProviderStore()
 	client := llmServer(t, store, haikuDefault(t), bothKeys, &fakeKeyGate{allowed: true})
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-own-key-9876", Model: "qwen/qwen3-32b"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-own-key-9876", Model: "qwen/qwen3-32b", Activate: true})
 
 	eff := effectiveChat(t, client)
 	if eff.GetProvider() != "groq" || eff.GetModel() != "qwen/qwen3-32b" {
@@ -359,7 +359,7 @@ func TestProviderSaveChat_SecretStoresChatOnlyKeyAndLeavesVoiceAlone(t *testing.
 	t.Parallel()
 	store := newFakeProviderStore()
 	client := llmServer(t, store, llmbuild.DeploymentDefault{}, map[string]string{}, &fakeKeyGate{allowed: false})
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-own-key-9876", Model: "qwen/qwen3-32b"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-own-key-9876", Model: "qwen/qwen3-32b", Activate: true})
 	voiceBefore, _ := listLLM(t, client)
 	llmRowBefore := store.configs["llm|groq"]
 
@@ -555,7 +555,7 @@ func TestProviderDeleteChat_BackToSameAsVoice(t *testing.T) {
 	t.Parallel()
 	store := newFakeProviderStore()
 	client := llmServer(t, store, llmbuild.DeploymentDefault{}, bothKeys, &fakeKeyGate{allowed: true})
-	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-own-key-9876", Model: "qwen/qwen3-32b"})
+	save(t, client, &managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "test-groq-own-key-9876", Model: "qwen/qwen3-32b", Activate: true})
 	mustSaveChat(t, client, "anthropic", "claude-opus-5-5", "test-anthropic-chat-only-4321")
 
 	if err := deleteChat(client, "chat"); err != nil {

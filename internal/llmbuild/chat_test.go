@@ -145,7 +145,12 @@ func TestSelectChat(t *testing.T) {
 	var groqDefault DeploymentDefault
 
 	voiceAnthropicKeyed := row(storage.ComponentLLM, "anthropic", "", "1234", time.Hour)
+	voiceAnthropicKeyed.IsActive = true
+	voiceAnthropicInactive := row(storage.ComponentLLM, "anthropic", "claude-opus-5-5", "4321", time.Second)
 	voiceGroqKeyed := row(storage.ComponentLLM, "groq", "", "9999", time.Hour)
+	voiceGroqKeyed.IsActive = true
+	voiceGroqKeyless := row(storage.ComponentLLM, "groq", "qwen/qwen3-32b", "env", time.Hour)
+	voiceGroqKeyless.IsActive = true
 	chatAnthropicKeyless := row(storage.ComponentChatLLM, "anthropic", "", "env", time.Minute)
 	chatAnthropicKeyed := row(storage.ComponentChatLLM, "anthropic", "", "4321", time.Minute)
 	chatAnthropicOpus := row(storage.ComponentChatLLM, "anthropic", "claude-opus-5-5", "env", time.Minute)
@@ -240,8 +245,26 @@ func TestSelectChat(t *testing.T) {
 		{
 			name:    "same as voice on an env-placeholder llm row rides the platform key",
 			d:       groqDefault,
-			configs: []storage.ProviderConfig{row(storage.ComponentLLM, "groq", "qwen/qwen3-32b", "env", time.Hour)},
+			configs: []storage.ProviderConfig{voiceGroqKeyless},
 			want:    want{"groq", "qwen/qwen3-32b", ChatSourceVoice, ChatKeyPlatform, nil, storage.ComponentLLM},
+		},
+		{
+			name:    "inactive llm row is ignored by same-as-voice (#712) — falls back to active row",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{voiceGroqKeyed, voiceAnthropicInactive},
+			want:    want{"groq", groq.DefaultModel, ChatSourceVoice, ChatKeyProvider, &voiceGroqKeyed, storage.ComponentLLM},
+		},
+		{
+			name:    "only inactive llm row falls through to deployment default (#712)",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{voiceAnthropicInactive},
+			want:    want{"gemini", gemini.DefaultModel, ChatSourceDefault, ChatKeyPlatform, nil, storage.ComponentChatLLM},
+		},
+		{
+			name:    "keyless chat choice still borrows a saved key from an inactive llm row (#712)",
+			d:       groqDefault,
+			configs: []storage.ProviderConfig{chatAnthropicKeyless, voiceGroqKeyed, voiceAnthropicInactive},
+			want:    want{"anthropic", "claude-sonnet-5-5", ChatSourceChoice, ChatKeyProvider, &voiceAnthropicInactive, storage.ComponentLLM},
 		},
 		{
 			name: "other components never take part",
@@ -365,7 +388,9 @@ func TestSelectPlanningVoice_Ladder(t *testing.T) {
 	var groqDefault DeploymentDefault
 
 	voiceAnthropicKeyed := row(storage.ComponentLLM, "anthropic", "", "1234", time.Hour)
+	voiceAnthropicKeyed.IsActive = true
 	voiceGroqKeyed := row(storage.ComponentLLM, "groq", "", "9999", time.Hour)
+	voiceGroqKeyed.IsActive = true
 	chatAnthropicKeyed := row(storage.ComponentChatLLM, "anthropic", "", "4321", time.Minute)
 	chatAnthropicOpus := row(storage.ComponentChatLLM, "anthropic", "claude-opus-5-5", "env", time.Minute)
 	butlerRow := row(storage.ComponentChatLLM, "groq", "openai/gpt-oss-20b", "5555", 3*time.Hour)

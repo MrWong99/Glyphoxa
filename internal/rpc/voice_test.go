@@ -64,7 +64,10 @@ func (f *fakeVoiceStore) GetProviderConfigByComponent(_ context.Context, _ uuid.
 
 func (f *fakeVoiceStore) ListProviderConfigs(_ context.Context, _ uuid.UUID) ([]storage.ProviderConfig, error) {
 	out := append([]storage.ProviderConfig(nil), f.older...)
-	for _, c := range f.configs {
+	for comp, c := range f.configs {
+		if comp == storage.ComponentLLM {
+			c.IsActive = true
+		}
 		out = append(out, c)
 	}
 	return out, nil

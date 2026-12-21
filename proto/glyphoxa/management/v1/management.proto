@@ -2800,10 +2800,11 @@ message ProviderCredential {
   // renders "Included" instead of "Key needed"; saving an own key still
   // overrides it (a saved BYOK key always wins). Always false once ever_saved.
   bool provided_by_platform = 8;
-  // in_effect is true on the one LLM slot ("groq" or "anthropic") the Tenant's
-  // Voice Sessions currently run on (#702): the slot its most recently saved
-  // LLM Provider Config names or, with no saved row, the deployment default's
-  // slot. Always false on non-LLM slots. Mirrors effective_llm.provider.
+  // in_effect is true on the one LLM slot ("gemini", "groq" or "anthropic") the
+  // Tenant's Voice Sessions currently run on (#702, #712): the slot whose
+  // provider_config row is explicitly marked is_active or, with no active row,
+  // the deployment default's slot. Always false on non-LLM slots. Mirrors
+  // effective_llm.provider.
   bool in_effect = 9;
 }
 
@@ -2993,14 +2994,15 @@ message SaveProviderConfigRequest {
   // only name a priced model (or none, which is the provider's planning-voice
   // default). Any other non-empty slot is InvalidArgument.
   string slot = 4 [(limit) = {max_len: 32}];
-  // activate makes this LLM slot the one in effect for the Tenant (#702): the
-  // Tenant's most recently saved LLM row decides its provider, so activating
-  // re-saves the slot's row (key and model untouched unless given). A slot the
-  // platform provides and the Tenant never saved a key for gets a keyless row
-  // that keeps riding the platform key. Saving a secret always activates; this
-  // flag is for switching WITHOUT re-entering one. Ignored on non-LLM slots
-  // and on slots "chat" and "planning_voice" (neither choice ever changes the
-  // voice LLM).
+  // activate makes this voice-LLM slot the one in effect for the Tenant (#702,
+  // #712) by setting is_active = true on its row and clearing any other active
+  // LLM row atomically. Saving or replacing a key on a non-active LLM slot with
+  // activate=false stores the key without switching the active voice LLM.
+  // Passing activate=true without a secret switches to the slot using its
+  // stored key (keeping model unless given) or, for a platform-provided slot
+  // with no row yet, inserts a keyless active row riding the platform key.
+  // Ignored on non-LLM slots and on slots "chat" and "planning_voice" (neither
+  // choice ever changes the voice LLM).
   bool activate = 5;
 }
 

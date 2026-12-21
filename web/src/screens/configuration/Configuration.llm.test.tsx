@@ -43,12 +43,13 @@ const MODELS: Record<string, string[]> = {
 
 type Slot = { last4?: string; model?: string; platform?: boolean; row?: boolean };
 
-// A stateful backend mirroring internal/rpc/provider.go: the newest LLM row
-// decides the provider in effect, else the platform default does.
+// A stateful backend mirroring internal/rpc/provider.go (#712): the explicitly
+// active LLM row decides the provider in effect, else the platform default
+// does. Saving or replacing a key on an inactive slot does NOT switch active.
 function backend(opts: {
   slots?: Partial<Record<"groq" | "anthropic", Slot>>;
-  // newest names the slot whose row is the tenant's newest LLM row.
-  newest?: "groq" | "anthropic";
+  // active names the slot whose row is explicitly marked is_active = true.
+  active?: "groq" | "anthropic";
   platformDefault?: { provider: "groq" | "anthropic"; model: string };
   healthy?: string[];
   // health replaces the `healthy` shorthand with explicit entries, each tagged
@@ -69,11 +70,11 @@ function backend(opts: {
     groq: { ...opts.slots?.groq },
     anthropic: { ...opts.slots?.anthropic },
   };
-  let newest = opts.newest;
+  let active = opts.active;
   const def = opts.platformDefault ?? { provider: "groq" as const, model: "openai/gpt-oss-120b" };
   const effective = () =>
-    newest
-      ? { provider: newest, model: slots[newest].model || MODELS[newest][0], platformDefault: false }
+    active
+      ? { provider: active, model: slots[active].model || MODELS[active][0], platformDefault: false }
       : { provider: def.provider, model: def.model, platformDefault: true };
   const cred = (provider: "groq" | "anthropic") =>
     create(ProviderCredentialSchema, {
@@ -132,19 +133,22 @@ function backend(opts: {
         if (req.secret) slots[provider].last4 = req.secret.slice(-4);
         if (req.model) slots[provider].model = req.model;
         slots[provider].row = true;
-        newest = provider;
+        if (req.activate || (!active && Boolean(req.secret) && provider === def.provider)) {
+          active = provider;
+        }
         return create(SaveProviderConfigResponseSchema, { credential: cred(provider) });
       },
       getSpendCaps: () => create(GetSpendCapsResponseSchema, {}),
-      // Mirrors the server (ADR-0004 amendment 2026-11-26): the named voice
-      // slots' rows go; the newest remaining row, else the default, is in effect.
+      // Mirrors the server (ADR-0004 amendment 2026-11-26, #712): the named voice
+      // slots' rows go; deleting the active row promotes a remaining row, else
+      // back to the platform default.
       deleteProviderConfig: (req) => {
         opts.deletes?.push(req);
         const gone = req.slot === "voice_llm" ? (["groq", "anthropic"] as const) : [req.slot as "groq" | "anthropic"];
         for (const p of gone) slots[p] = {};
-        if (newest && (gone as readonly string[]).includes(newest)) {
-          const other = newest === "groq" ? "anthropic" : "groq";
-          newest = slots[other].row ? other : undefined;
+        if (active && (gone as readonly string[]).includes(active)) {
+          const other = active === "groq" ? "anthropic" : "groq";
+          active = slots[other].row ? other : undefined;
         }
         return create(DeleteProviderConfigResponseSchema, { chatModelReset: Boolean(opts.chatModelReset) });
       },
@@ -195,7 +199,7 @@ describe("Configuration voice-LLM choice (#702)", () => {
     renderScreen(
       backend({
         slots: { anthropic: { last4: "9999", model: "claude-haiku-4-5" }, groq: { last4: "1111" } },
-        newest: "anthropic",
+        active: "anthropic",
         healthy: ["anthropic"],
       }),
     );
@@ -255,7 +259,7 @@ describe("Configuration voice-LLM choice (#702)", () => {
     renderScreen(
       backend({
         slots: { anthropic: { last4: "9999" }, groq: { last4: "1111", model: "openai/gpt-oss-20b" } },
-        newest: "anthropic",
+        active: "anthropic",
         saves,
       }),
     );
@@ -306,7 +310,7 @@ describe("Configuration voice-LLM choice (#702)", () => {
     renderScreen(
       backend({
         slots: { anthropic: { last4: "9999" }, groq: { last4: "1111" } },
-        newest: "anthropic",
+        active: "anthropic",
         health: [{ provider: "groq", component: "llm", status: HealthStatus.DEGRADED }],
       }),
     );
@@ -316,16 +320,62 @@ describe("Configuration voice-LLM choice (#702)", () => {
     expect(within(groq).queryByText(/having trouble/i)).not.toBeInTheDocument();
   });
 
-  // A key saved into the slot NOT in use becomes the tenant's newest LLM row,
-  // i.e. its voice model: the row says so before the save, never silently.
-  it("says that saving a key into the idle slot switches the voice model", async () => {
-    renderScreen(backend({ slots: { groq: { last4: "1111" } }, newest: "groq" }));
+  // Saving or replacing a key on an inactive voice-LLM slot does NOT switch
+  // the active voice model (#712): tell the GM upfront, keep "In use" on the
+  // current slot, and offer "Use for voice" so switching is always explicit.
+  it("tells the GM that saving a key does not switch the voice model", async () => {
+    renderScreen(backend({ slots: { groq: { last4: "1111" } }, active: "groq" }));
     const anthropic = await row("Anthropic key");
     await screen.findByTestId("llm-in-use");
-    expect(within(anthropic).getByText(/saving a key makes Anthropic your voice model/i)).toBeInTheDocument();
+    expect(within(anthropic).getByText(/saving a key doesn't switch your voice model/i)).toBeInTheDocument();
     // The slot in use carries no such note.
     const groq = (await screen.findByLabelText("Groq saved")).closest(".gx-provider-card") as HTMLElement;
-    expect(within(groq).queryByText(/your voice model/i)).not.toBeInTheDocument();
+    expect(within(groq).queryByText(/switch your voice model/i)).not.toBeInTheDocument();
+  });
+
+  it("saves a key on an inactive slot without switching the active voice LLM, then activates explicitly", async () => {
+    const saves: SaveProviderConfigRequest[] = [];
+    renderScreen(backend({ slots: { groq: { last4: "1111", row: true } }, active: "groq", saves }));
+
+    const anthropic = await row("Anthropic key");
+    fireEvent.change(await screen.findByLabelText("Anthropic key"), {
+      target: { value: "sk-ant-api-secret-9999" },
+    });
+    fireEvent.click(within(anthropic).getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]).toMatchObject({
+      provider: "anthropic",
+      secret: "sk-ant-api-secret-9999",
+      slot: "voice_llm",
+      activate: false,
+    });
+
+    // Anthropic key is saved, but Groq remains "In use"; Anthropic now offers "Use for voice".
+    expect(await screen.findByLabelText("Anthropic saved")).toBeInTheDocument();
+    expect(screen.getByTestId("llm-in-use")).toHaveTextContent(/Groq .*your choice/i);
+    const groq = (await screen.findByLabelText("Groq saved")).closest(".gx-provider-card") as HTMLElement;
+    expect(within(groq).getByText(/^in use$/i)).toBeInTheDocument();
+    expect(within(anthropic).queryByText(/^in use$/i)).not.toBeInTheDocument();
+
+    // Replacing the inactive key still does not switch the active voice model.
+    fireEvent.click(within(anthropic).getByRole("button", { name: /^replace$/i }));
+    fireEvent.change(within(anthropic).getByLabelText("Anthropic key"), {
+      target: { value: "sk-ant-api-secret-8888" },
+    });
+    fireEvent.click(within(anthropic).getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(saves[1]).toMatchObject({ provider: "anthropic", secret: "sk-ant-api-secret-8888", activate: false });
+    await waitFor(() => expect(within(anthropic).getByText(/8888/)).toBeInTheDocument());
+    expect(screen.getByTestId("llm-in-use")).toHaveTextContent(/Groq .*your choice/i);
+
+    // Explicit activation moves "In use" to Anthropic.
+    fireEvent.click(within(anthropic).getByRole("button", { name: /use for voice/i }));
+    await waitFor(() => expect(saves).toHaveLength(3));
+    expect(saves[2]).toMatchObject({ provider: "anthropic", secret: "", activate: true });
+    await waitFor(() => expect(screen.getByTestId("llm-in-use")).toHaveTextContent(/Anthropic .*your choice/i));
+    expect(within(anthropic).getByText(/^in use$/i)).toBeInTheDocument();
+    expect(within(groq).queryByText(/^in use$/i)).not.toBeInTheDocument();
+    expect(within(groq).getByRole("button", { name: /use for voice/i })).toBeInTheDocument();
   });
 
   // The combobox's passive first entry is a display default, not a choice: a
@@ -347,7 +397,7 @@ describe("Configuration voice-LLM choice (#702)", () => {
     renderScreen(
       backend({
         slots: { anthropic: { last4: "4242", model: "claude-haiku-4-5", row: true }, groq: { platform: true } },
-        newest: "anthropic",
+        active: "anthropic",
         deletes,
         chatModelReset: true,
       }),
@@ -372,7 +422,7 @@ describe("Configuration voice-LLM choice (#702)", () => {
     renderScreen(
       backend({
         slots: { groq: { last4: "1111", row: true }, anthropic: { last4: "4242", row: true } },
-        newest: "anthropic",
+        active: "anthropic",
         deletes,
       }),
     );
@@ -391,7 +441,7 @@ describe("Configuration voice-LLM choice (#702)", () => {
     renderScreen(
       backend({
         slots: { groq: { last4: "1111", row: true }, anthropic: { last4: "4242", row: true } },
-        newest: "anthropic",
+        active: "anthropic",
         usesPlatformKeys: false,
       }),
     );

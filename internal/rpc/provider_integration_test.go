@@ -268,10 +268,16 @@ func TestProviderService_LLMSlotChoice_Integration(t *testing.T) {
 		t.Errorf("keyless row last4 = %q, want env", last4)
 	}
 
-	// A real Groq key takes over; activating Anthropic again takes it back.
+	// Saving a real Groq key WITHOUT activate stores the key while leaving
+	// Anthropic active (#712); explicitly activating Groq switches to it, and
+	// activating Anthropic again takes it back with its model kept.
 	saveSlot(&managementv1.SaveProviderConfigRequest{Provider: "groq", Secret: "gsk-tenant-secret-1111"})
+	if eff := effective(); eff.GetProvider() != "anthropic" || eff.GetModel() != "claude-haiku-4-5" {
+		t.Errorf("after saving non-active groq key: effective_llm = %+v, want anthropic unchanged", eff)
+	}
+	saveSlot(&managementv1.SaveProviderConfigRequest{Provider: "groq", Activate: true})
 	if eff := effective(); eff.GetProvider() != "groq" {
-		t.Errorf("after saving a groq key: effective_llm = %+v, want groq", eff)
+		t.Errorf("after activating groq: effective_llm = %+v, want groq", eff)
 	}
 	saveSlot(&managementv1.SaveProviderConfigRequest{Provider: "anthropic", Activate: true})
 	if eff := effective(); eff.GetProvider() != "anthropic" || eff.GetModel() != "claude-haiku-4-5" {
@@ -279,8 +285,8 @@ func TestProviderService_LLMSlotChoice_Integration(t *testing.T) {
 	}
 	// The session-start read agrees with the screen.
 	row, err := store.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentLLM)
-	if err != nil || row.Provider != "anthropic" {
-		t.Errorf("GetProviderConfigByComponent(llm) = %+v, %v; want the anthropic row", row, err)
+	if err != nil || row.Provider != "anthropic" || !row.IsActive {
+		t.Errorf("GetProviderConfigByComponent(llm) = %+v, %v; want the active anthropic row", row, err)
 	}
 }
 
