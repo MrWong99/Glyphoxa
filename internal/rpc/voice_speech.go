@@ -68,9 +68,10 @@ const (
 	defaultReadAloudVoiceID = "JBFqnCBsd6RMkjVDRZzb"
 )
 
-// VoiceCampaignStore is the narrow Campaign/roster/KG read surface used by
-// [VoiceServer.TranscribeAudio] (Campaign Keyterms) and [VoiceServer.ReadAloud]
-// (Butler/Agent voice resolution). [*storage.Store] satisfies it automatically.
+// VoiceCampaignStore is the narrow Campaign/roster/KG/Scene/Map read surface
+// used by [VoiceServer.TranscribeAudio] (Campaign Keyterms, ADR-0077, ADR-0078)
+// and [VoiceServer.ReadAloud] (Butler/Agent voice resolution). [*storage.Store]
+// satisfies it automatically.
 type VoiceCampaignStore interface {
 	GetCampaignInTenant(ctx context.Context, tenantID, id uuid.UUID) (storage.Campaign, error)
 	ListAgents(ctx context.Context, campaignID uuid.UUID) ([]storage.Agent, error)
@@ -78,7 +79,11 @@ type VoiceCampaignStore interface {
 	GetButler(ctx context.Context, campaignID uuid.UUID) (storage.Agent, error)
 	ListCharacters(ctx context.Context, campaignID uuid.UUID) ([]storage.Character, error)
 	ListNodes(ctx context.Context, campaignID uuid.UUID) ([]storage.KGNode, error)
+	ListScenes(ctx context.Context, campaignID uuid.UUID) ([]storage.Scene, error)
+	ListMaps(ctx context.Context, campaignID uuid.UUID) ([]storage.CampaignMap, error)
 }
+
+var _ VoiceCampaignStore = (*storage.Store)(nil)
 
 // SetSpeechRegistry swaps the pluggable STT/TTS provider registry (ADR-0077).
 // Called once at boot or in tests; nil is ignored.
@@ -406,13 +411,18 @@ func (s *VoiceServer) resolveScopedCampaign(
 	return camp, nil
 }
 
-// collectCampaignKeyterms loads Campaign Agents, Characters, and KG Nodes and
-// builds prioritized recognition keyterms via the shared [sttterms.Collect]
-// builder.
+// collectCampaignKeyterms loads Campaign Agents, Characters, Scenes, Maps, and
+// KG Nodes and builds prioritized recognition keyterms via the shared
+// [sttterms.Collect] builder.
 //
-// SECURITY INVARIANT (ADR-0077): When isGuest is true, GM-private KG Nodes and
-// Agents linked to GM-private KG Nodes are ALWAYS excluded, and even public KG
-// Nodes are only included if the guest holds [auth.RightWikiRead].
+// SECURITY INVARIANT (ADR-0077, ADR-0078): When isGuest is true:
+//   - GM-private KG Nodes and Agents linked to GM-private KG Nodes are ALWAYS
+//     excluded, and public KG Nodes / linked NPC Agents are included only when
+//     the guest holds [auth.RightWikiRead].
+//   - Campaign Scenes are GM-only prep (ADR-0072) and are NEVER loaded or
+//     included for guests.
+//   - Campaign Maps are included ONLY when the guest holds [auth.RightMapsRead]
+//     and strictly exclude gm_private Maps.
 func (s *VoiceServer) collectCampaignKeyterms(
 	ctx context.Context,
 	camp storage.Campaign,
@@ -430,6 +440,37 @@ func (s *VoiceServer) collectCampaignKeyterms(
 	nodes, err := s.campaigns.ListNodes(ctx, camp.ID)
 	if err != nil {
 		return nil, internalErr(s.log, "collectCampaignKeyterms: list nodes failed", err, "campaign_id", camp.ID)
+	}
+
+	var sceneNames []string
+	if !isGuest {
+		scenes, sErr := s.campaigns.ListScenes(ctx, camp.ID)
+		if sErr != nil {
+			return nil, internalErr(s.log, "collectCampaignKeyterms: list scenes failed", sErr, "campaign_id", camp.ID)
+		}
+		sceneNames = make([]string, 0, len(scenes))
+		for _, sc := range scenes {
+			sceneNames = append(sceneNames, sc.Name)
+		}
+	}
+
+	var mapEntries []sttterms.MapEntry
+	canReadMaps := !isGuest || guest.Rights.Has(auth.RightMapsRead)
+	if canReadMaps {
+		maps, mErr := s.campaigns.ListMaps(ctx, camp.ID)
+		if mErr != nil {
+			return nil, internalErr(s.log, "collectCampaignKeyterms: list maps failed", mErr, "campaign_id", camp.ID)
+		}
+		mapEntries = make([]sttterms.MapEntry, 0, len(maps))
+		for _, m := range maps {
+			if isGuest && m.GMPrivate {
+				continue
+			}
+			mapEntries = append(mapEntries, sttterms.MapEntry{
+				Name:      m.Name,
+				GMPrivate: m.GMPrivate,
+			})
+		}
 	}
 
 	// Guest Agent visibility is an ALLOWLIST (ADR-0077): GetCampaignRoster is
@@ -488,6 +529,8 @@ func (s *VoiceServer) collectCampaignKeyterms(
 		Agents:         agentEntries,
 		Characters:     charEntries,
 		Nodes:          nodeEntries,
+		Scenes:         sceneNames,
+		Maps:           mapEntries,
 		Language:       camp.Language,
 		IncludePrivate: !isGuest,
 	}), nil

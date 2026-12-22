@@ -26,10 +26,15 @@ import (
 )
 
 type fakeVoiceCampaignStore struct {
-	campaigns  map[uuid.UUID]storage.Campaign
-	agents     map[uuid.UUID][]storage.Agent
-	characters map[uuid.UUID][]storage.Character
-	nodes      map[uuid.UUID][]storage.KGNode
+	mu              sync.Mutex
+	campaigns       map[uuid.UUID]storage.Campaign
+	agents          map[uuid.UUID][]storage.Agent
+	characters      map[uuid.UUID][]storage.Character
+	nodes           map[uuid.UUID][]storage.KGNode
+	scenes          map[uuid.UUID][]storage.Scene
+	maps            map[uuid.UUID][]storage.CampaignMap
+	listScenesCalls int
+	listMapsCalls   int
 }
 
 func (f *fakeVoiceCampaignStore) GetCampaignInTenant(_ context.Context, tenantID, id uuid.UUID) (storage.Campaign, error) {
@@ -70,6 +75,27 @@ func (f *fakeVoiceCampaignStore) ListCharacters(_ context.Context, campaignID uu
 
 func (f *fakeVoiceCampaignStore) ListNodes(_ context.Context, campaignID uuid.UUID) ([]storage.KGNode, error) {
 	return append([]storage.KGNode(nil), f.nodes[campaignID]...), nil
+}
+
+func (f *fakeVoiceCampaignStore) ListScenes(_ context.Context, campaignID uuid.UUID) ([]storage.Scene, error) {
+	f.mu.Lock()
+	f.listScenesCalls++
+	f.mu.Unlock()
+	return append([]storage.Scene(nil), f.scenes[campaignID]...), nil
+}
+
+func (f *fakeVoiceCampaignStore) ListMaps(_ context.Context, campaignID uuid.UUID) ([]storage.CampaignMap, error) {
+	f.mu.Lock()
+	f.listMapsCalls++
+	f.mu.Unlock()
+	return append([]storage.CampaignMap(nil), f.maps[campaignID]...), nil
+}
+
+func (f *fakeVoiceCampaignStore) resetCallCounts() {
+	f.mu.Lock()
+	f.listScenesCalls = 0
+	f.listMapsCalls = 0
+	f.mu.Unlock()
 }
 
 type recordingSTT struct {
@@ -275,6 +301,18 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 				{ID: uuid.New(), CampaignID: campID, Name: "MalakorNode", GMPrivate: true, AgentID: uuid.NullUUID{UUID: secretNPCID, Valid: true}},
 			},
 		},
+		scenes: map[uuid.UUID][]storage.Scene{
+			campID: {
+				{ID: uuid.New(), CampaignID: campID, Name: "Taverne Zum Anker"},
+				{ID: uuid.New(), CampaignID: campID, Name: "Geheime Kultkammer"},
+			},
+		},
+		maps: map[uuid.UUID][]storage.CampaignMap{
+			campID: {
+				{ID: uuid.New(), CampaignID: campID, Name: "Schmiedegasse", GMPrivate: false},
+				{ID: uuid.New(), CampaignID: campID, Name: "Fallengrube", GMPrivate: true},
+			},
+		},
 	}
 
 	store := &fakeVoiceStore{
@@ -295,7 +333,8 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 
 	pcm := makePCM16Silence(16000) // 1.0s at 16 kHz mono
 
-	t.Run("GM receives full keyterms including GM-private nodes and agents", func(t *testing.T) {
+	t.Run("GM receives full keyterms including GM-private nodes, agents, scenes, and maps", func(t *testing.T) {
+		campStore.resetCallCounts()
 		ctx := auth.WithTenant(t.Context(), tenantID)
 		res, err := srv.TranscribeAudio(ctx, connect.NewRequest(&managementv1.TranscribeAudioRequest{
 			Audio:      encodeWAV(pcm, 16000, 1),
@@ -311,10 +350,16 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 		if rec.lastCfg.APIKey != "stt-secret-key" {
 			t.Errorf("APIKey = %q, want stt-secret-key", rec.lastCfg.APIKey)
 		}
-		for _, want := range []string{"Flo", "Malakor", "Glyphoxa", "Kaelen", "Waterdeep", "SecretTraitorPlot"} {
+		for _, want := range []string{
+			"Flo", "Malakor", "Glyphoxa", "Kaelen", "Waterdeep", "SecretTraitorPlot",
+			"Taverne Zum Anker", "Geheime Kultkammer", "Schmiedegasse", "Fallengrube",
+		} {
 			if !slices.Contains(rec.lastCfg.Terms, want) {
 				t.Errorf("GM keyterms missing %q: %v", want, rec.lastCfg.Terms)
 			}
+		}
+		if campStore.listScenesCalls != 1 || campStore.listMapsCalls != 1 {
+			t.Errorf("GM store calls = (scenes:%d, maps:%d), want (1, 1)", campStore.listScenesCalls, campStore.listMapsCalls)
 		}
 		rows := store.usageRows()
 		if len(rows) != 1 || rows[0].TenantID != tenantID || rows[0].Component != storage.ComponentSTT || rows[0].Provider != "elevenlabs" || rows[0].STTAudioSeconds < 0.9 {
@@ -322,7 +367,8 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 		}
 	})
 
-	t.Run("Campaign Guest with wiki.read NEVER receives gm_private nodes, private agents, or unlinked NPCs", func(t *testing.T) {
+	t.Run("Campaign Guest with wiki.read only NEVER receives scenes, maps, gm_private nodes, private agents, or unlinked NPCs", func(t *testing.T) {
+		campStore.resetCallCounts()
 		ctx := auth.WithTenant(t.Context(), tenantID)
 		ctx = auth.WithGuest(ctx, auth.GuestScope{
 			CampaignID: campID,
@@ -336,9 +382,12 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 		if err != nil {
 			t.Fatalf("TranscribeAudio guest: %v", err)
 		}
-		for _, secret := range []string{"SecretTraitorPlot", "Malakor", "ShadowLord", "MalakorNode", "UnlinkedAssassin", "SilentBlade"} {
+		for _, secret := range []string{
+			"SecretTraitorPlot", "Malakor", "ShadowLord", "MalakorNode", "UnlinkedAssassin", "SilentBlade",
+			"Taverne Zum Anker", "Geheime Kultkammer", "Schmiedegasse", "Fallengrube",
+		} {
 			if slices.Contains(rec.lastCfg.Terms, secret) {
-				t.Errorf("SECURITY VIOLATION: guest keyterms leaked GM-private/unlinked %q in %v", secret, rec.lastCfg.Terms)
+				t.Errorf("SECURITY VIOLATION: guest keyterms leaked GM-private/unlinked/scene/map %q in %v", secret, rec.lastCfg.Terms)
 			}
 		}
 		for _, pub := range []string{"Flo", "Florentin", "Glyphoxa", "Kaelen", "Waterdeep"} {
@@ -346,9 +395,45 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 				t.Errorf("guest keyterms missing public term %q in %v", pub, rec.lastCfg.Terms)
 			}
 		}
+		if campStore.listScenesCalls != 0 || campStore.listMapsCalls != 0 {
+			t.Errorf("guest without maps.read store calls = (scenes:%d, maps:%d), want (0, 0)", campStore.listScenesCalls, campStore.listMapsCalls)
+		}
 	})
 
-	t.Run("Campaign Guest without wiki.read receives no KG node names or non-Butler NPC agents", func(t *testing.T) {
+	t.Run("Campaign Guest with maps.read receives only public maps and zero scenes or gm_private maps", func(t *testing.T) {
+		campStore.resetCallCounts()
+		ctx := auth.WithTenant(t.Context(), tenantID)
+		ctx = auth.WithGuest(ctx, auth.GuestScope{
+			CampaignID: campID,
+			Rights:     auth.NewRightSet(auth.RightMapsRead, auth.RightWikiSecrets),
+		})
+		_, err := srv.TranscribeAudio(ctx, connect.NewRequest(&managementv1.TranscribeAudioRequest{
+			Audio:      pcm,
+			CampaignId: campID.String(),
+			Format:     "pcm_s16le_16",
+		}))
+		if err != nil {
+			t.Fatalf("TranscribeAudio maps.read guest: %v", err)
+		}
+		if !slices.Contains(rec.lastCfg.Terms, "Schmiedegasse") {
+			t.Errorf("maps.read guest missing public map %q in %v", "Schmiedegasse", rec.lastCfg.Terms)
+		}
+		for _, hidden := range []string{
+			"Taverne Zum Anker", "Geheime Kultkammer", // Scenes are GM-only
+			"Fallengrube",                                      // gm_private Map
+			"Waterdeep", "SecretTraitorPlot", "Flo", "Malakor", // no wiki.read
+		} {
+			if slices.Contains(rec.lastCfg.Terms, hidden) {
+				t.Errorf("SECURITY VIOLATION: maps.read guest leaked %q in %v", hidden, rec.lastCfg.Terms)
+			}
+		}
+		if campStore.listScenesCalls != 0 || campStore.listMapsCalls != 1 {
+			t.Errorf("maps.read guest store calls = (scenes:%d, maps:%d), want (0, 1)", campStore.listScenesCalls, campStore.listMapsCalls)
+		}
+	})
+
+	t.Run("Campaign Guest without wiki.read or maps.read receives no KG nodes, maps, scenes, or non-Butler NPC agents", func(t *testing.T) {
+		campStore.resetCallCounts()
 		ctx := auth.WithTenant(t.Context(), tenantID)
 		ctx = auth.WithGuest(ctx, auth.GuestScope{
 			CampaignID: campID,
@@ -361,7 +446,10 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 		if err != nil {
 			t.Fatalf("TranscribeAudio no-rights guest: %v", err)
 		}
-		for _, hidden := range []string{"Waterdeep", "SecretTraitorPlot", "Flo", "Florentin", "Malakor", "UnlinkedAssassin"} {
+		for _, hidden := range []string{
+			"Waterdeep", "SecretTraitorPlot", "Flo", "Florentin", "Malakor", "UnlinkedAssassin",
+			"Taverne Zum Anker", "Geheime Kultkammer", "Schmiedegasse", "Fallengrube",
+		} {
 			if slices.Contains(rec.lastCfg.Terms, hidden) {
 				t.Errorf("no-rights guest received hidden term %q in %v", hidden, rec.lastCfg.Terms)
 			}
@@ -370,6 +458,9 @@ func TestTranscribeAudio_CampaignKeytermsAndGuestPrivacyInvariant(t *testing.T) 
 			if !slices.Contains(rec.lastCfg.Terms, allowed) {
 				t.Errorf("no-rights guest missing allowed term %q in %v", allowed, rec.lastCfg.Terms)
 			}
+		}
+		if campStore.listScenesCalls != 0 || campStore.listMapsCalls != 0 {
+			t.Errorf("no-rights guest store calls = (scenes:%d, maps:%d), want (0, 0)", campStore.listScenesCalls, campStore.listMapsCalls)
 		}
 	})
 
