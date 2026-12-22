@@ -37,7 +37,9 @@ import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Dialog } from "@/components/ui/Dialog";
 import { stripMarkdown } from "@/components/ui/Markdown";
 import { Spinner } from "@/components/ui/Spinner";
+import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
 import { useI18n, type Lang, type TFunc } from "@/i18n";
+import { computeInsertedText } from "@/lib/insertText";
 import { errorMessage, isNotFound } from "@/lib/connectError";
 import { matches } from "@/lib/fold";
 import { hasUnsavedEdits } from "@/lib/navigationGuard";
@@ -613,6 +615,20 @@ function PaletteDialog({
               onValueChange={edit}
               onKeyDown={completeOnTab}
               autoFocus
+            />
+            <VoiceMicButton
+              placement="inline"
+              onTranscript={(spoken) => {
+                const el = inputRef.current;
+                const next = computeInsertedText(
+                  q,
+                  spoken,
+                  el?.selectionStart ?? null,
+                  el?.selectionEnd ?? null,
+                );
+                edit(next.value);
+                el?.focus();
+              }}
             />
           </div>
           {/* Always there for somebody who has Table Actions: a live region

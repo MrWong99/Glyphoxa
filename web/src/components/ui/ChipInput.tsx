@@ -3,6 +3,8 @@ import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import { X } from "lucide-react";
 
 import { useI18n } from "@/i18n";
+import { computeInsertedText } from "@/lib/insertText";
+import { VoiceMicButton } from "./VoiceMicButton";
 
 // ChipInput — edit a short list of strings (an NPC's aliases, an entry's tags)
 // in one box: each value is a chip with a remove button, and a text field at
@@ -46,9 +48,12 @@ type ChipInputProps = {
   /** Marks the control invalid without an `error` of its own (a surrounding Field shows the message). */
   "aria-invalid"?: boolean;
   "aria-required"?: boolean;
+  /** Enable/disable the trailing microphone dictation button (default true). */
+  voiceInput?: boolean;
 };
 
 const SEPARATOR = /[,\n]/;
+const VOICE_SEPARATOR = /[,;\n]+/;
 
 export function ChipInput({
   values,
@@ -66,6 +71,7 @@ export function ChipInput({
   "aria-describedby": ariaDescribedBy,
   "aria-invalid": ariaInvalid,
   "aria-required": ariaRequired,
+  voiceInput = true,
 }: ChipInputProps) {
   const { t } = useI18n();
   const generatedId = useId();
@@ -138,6 +144,25 @@ export function ChipInput({
     add((draft + text).split(SEPARATOR));
   };
 
+  const showMic = voiceInput && !disabled && !full;
+
+  const onVoiceTranscript = (text: string) => {
+    if (VOICE_SEPARATOR.test(text)) {
+      const combined = draft.trim() !== "" ? `${draft}, ${text}` : text;
+      add(combined.split(VOICE_SEPARATOR));
+    } else {
+      const el = inputRef.current;
+      const next = computeInsertedText(
+        draft,
+        text,
+        el?.selectionStart ?? null,
+        el?.selectionEnd ?? null,
+      );
+      setDraft(next.value);
+      el?.focus();
+    }
+  };
+
   return (
     <div className="gx-field">
       {label && (
@@ -146,7 +171,7 @@ export function ChipInput({
         </label>
       )}
       <div
-        className="gx-chipinput"
+        className={showMic ? "gx-chipinput gx-chipinput--has-mic" : "gx-chipinput"}
         data-invalid={invalid || undefined}
         data-disabled={disabled || undefined}
         // A press on the frame's own padding (not on a chip or the field)
@@ -198,6 +223,13 @@ export function ChipInput({
             if (commitOnBlur && draft.trim() !== "") add([draft]);
           }}
         />
+        {showMic && (
+          <VoiceMicButton
+            placement="inline"
+            className="gx-chipinput__mic"
+            onTranscript={onVoiceTranscript}
+          />
+        )}
       </div>
       {(error || hint) && (
         <span id={hintId} className={"gx-field__hint" + (error ? " gx-field__hint--error" : "")}>

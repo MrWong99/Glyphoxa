@@ -17,6 +17,14 @@ var campaignUploadProcedures = []string{
 	managementv1connect.CampaignServiceImportThemePackageProcedure,
 }
 
+// voiceAudioProcedures are the VoiceService procedures that carry short
+// dictation audio payloads (ADR-0077): they read at auth.MaxAudioRequestBytes
+// (3 MiB) without touching the 48 MiB image-upload semaphore. Every other
+// VoiceService procedure keeps auth.MaxRequestBytes (1 MiB).
+var voiceAudioProcedures = []string{
+	managementv1connect.VoiceServiceTranscribeAudioProcedure,
+}
+
 // eventsMountPattern is the live SSE relay route.
 const eventsMountPattern = "GET /api/v1/sessions/{id}/events"
 

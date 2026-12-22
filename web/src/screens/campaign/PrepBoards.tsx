@@ -16,6 +16,8 @@ import { IconButton } from "@/components/ui/IconButton";
 import { Input } from "@/components/ui/Input";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
+import { insertTextIntoElement } from "@/lib/insertText";
 import { invalidateMethodQueries } from "@/lib/queryClient";
 import { useI18n } from "@/i18n";
 import { metaOf } from "./knowledgeVocab";
@@ -567,24 +569,32 @@ function BoardCard({
           <div className="gx-boards__rename">
             {/* A bare .gx-input, not <Input>: this field has to be focused from
                 an effect, and Input does not forward a ref. */}
-            <input
-              ref={renameInput}
-              className="gx-input"
-              aria-label={t("boards.renameAria", { name })}
-              value={draft}
-              maxLength={MAX_BOARD_NAME_RUNES}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitRename();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  endRename();
-                }
-              }}
-            />
+            <div className="gx-field__wrap" style={{ flex: 1 }}>
+              <input
+                ref={renameInput}
+                className="gx-input gx-input--has-mic"
+                aria-label={t("boards.renameAria", { name })}
+                value={draft}
+                maxLength={MAX_BOARD_NAME_RUNES}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitRename();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    endRename();
+                  }
+                }}
+              />
+              <VoiceMicButton
+                placement="input"
+                onTranscript={(spoken) => {
+                  if (renameInput.current) insertTextIntoElement(renameInput.current, spoken);
+                }}
+              />
+            </div>
             <IconButton label={t("boards.renameSave")} size="sm" onClick={commitRename}>
               <Check size={14} />
             </IconButton>

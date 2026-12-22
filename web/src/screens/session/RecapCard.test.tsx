@@ -54,10 +54,10 @@ describe("RecapCard", () => {
     expect(screen.queryByTestId("recap-pending")).not.toBeInTheDocument();
   });
 
-  it("without the delivery props it offers Copy and Regenerate, and nothing else", () => {
+  it("without the delivery props it offers Copy, Regenerate, and browser Listen, and no Discord delivery", () => {
     const { onRegenerate } = mount();
     const buttons = within(card()).getAllByRole("button");
-    expect(buttons.map((b) => b.textContent)).toEqual(["Copy", "Regenerate"]);
+    expect(buttons.map((b) => b.textContent)).toEqual(["Copy", "Regenerate", "Listen in browser"]);
     expect(screen.queryByTestId("recap-speak-reason")).not.toBeInTheDocument();
     fireEvent.click(within(card()).getByRole("button", { name: "Regenerate" }));
     expect(onRegenerate).toHaveBeenCalledTimes(1);

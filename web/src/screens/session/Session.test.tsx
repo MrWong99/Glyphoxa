@@ -2884,8 +2884,12 @@ describe("Session without Table Actions (ADR-0070)", () => {
     );
     fireEvent.click(await screen.findByTestId("recap-button"));
     const card = await screen.findByTestId("recap-result");
-    // The card as it was before Table Actions: Copy and Regenerate only.
-    expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy", "Regenerate"]);
+    // Without a Table Action host, Discord delivery buttons are absent (Copy, Regenerate, and browser Listen remain).
+    expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Copy",
+      "Regenerate",
+      "Listen in browser",
+    ]);
     expect(screen.queryByTestId("recap-speak-reason")).toBeNull();
   });
 });

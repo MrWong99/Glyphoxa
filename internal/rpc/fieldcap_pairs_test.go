@@ -73,6 +73,8 @@ func TestEdgeCapNotBelowHandlerCap(t *testing.T) {
 		{"CreateAccessInvitationRequest.label", maxInvitationLabelRunes, false},
 		{"CreateCampaignInvitationRequest.label", maxInvitationLabelRunes, false},
 		{"PreviewVoiceRequest.text", maxPreviewRunes, false},
+		{"TranscribeAudioRequest.audio", maxTranscribeAudioBytes, false},
+		{"ReadAloudRequest.text", maxReadAloudRunes, false},
 		{"CreatePlanningThreadRequest.title", maxThreadTitleRunes, false},
 		{"RenamePlanningThreadRequest.title", maxThreadTitleRunes, false},
 		{"GenerateRecapRequest.session_ids", maxRecapSessions, true},

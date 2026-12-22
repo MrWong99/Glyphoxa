@@ -90,6 +90,7 @@ export function ConfirmDialog({
               onChange={(e) => setTyped(e.target.value)}
               autoComplete="off"
               autoFocus
+              voiceInput={false}
               data-testid="confirm-text-input"
             />
           )}

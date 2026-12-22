@@ -277,6 +277,7 @@ export function AuditTrailView({ mode }: { mode: "admin" | "tenant" }) {
               value={campaignInput}
               error={campaignError}
               maxLength={64}
+              voiceInput={false}
               onChange={(e) => {
                 setCampaignInput(e.target.value);
                 if (campaignError) setCampaignError(null);
@@ -299,6 +300,7 @@ export function AuditTrailView({ mode }: { mode: "admin" | "tenant" }) {
             placeholder={t("audit.actionPlaceholder")}
             value={actionInput}
             maxLength={128}
+            voiceInput={false}
             onChange={(e) => setActionInput(e.target.value)}
           />
 
@@ -308,6 +310,7 @@ export function AuditTrailView({ mode }: { mode: "admin" | "tenant" }) {
               placeholder={t("audit.actorPlaceholder")}
               value={actorInput}
               maxLength={128}
+              voiceInput={false}
               onChange={(e) => setActorInput(e.target.value)}
             />
           )}

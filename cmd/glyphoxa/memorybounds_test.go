@@ -68,6 +68,8 @@ func TestReadCaps_FitTheFieldCapWorstCase(t *testing.T) {
 				if slices.Contains(campaignUploadProcedures, proc) {
 					readCap = auth.MaxUploadRequestBytes
 				}
+			} else if slices.Contains(voiceAudioProcedures, proc) {
+				readCap = auth.MaxAudioRequestBytes
 			}
 			msg := worstRequest(t, md.Input(), worstJSONRune)
 			b, err := protojson.Marshal(msg)

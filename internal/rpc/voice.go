@@ -32,6 +32,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/providererr"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/speech"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts/elevenlabs"
 )
@@ -110,8 +111,17 @@ type VoiceServer struct {
 	// newLister builds a TTS voice catalog client for an API key ("" -> the
 	// adapter's env fallback). Defaults to ElevenLabs.
 	newLister func(apiKey string) tts.VoiceLister
-	// newSynth builds a TTS synthesizer for an API key. Defaults to ElevenLabs.
+	// newSynth optionally overrides TTS synthesizer construction in unit tests;
+	// production uses speech.Registry via buildSynthesizer (ADR-0077).
 	newSynth func(apiKey string) tts.Synthesizer
+	// speech is the pluggable STT/TTS provider registry (ADR-0077). Defaults to
+	// speech.DefaultRegistry(); overridable via SetSpeechRegistry.
+	speech *speech.Registry
+	// campaigns is the optional Campaign/Agent/Character/KGNode read surface
+	// used by TranscribeAudio (Campaign Keyterms) and ReadAloud (Butler/Agent
+	// voice resolution). Auto-wired from store in NewVoiceServer when store
+	// implements VoiceCampaignStore; overridable via SetCampaignStore.
+	campaigns VoiceCampaignStore
 	// pingLLM is the Groq liveness test-call (a real key -> nil). Defaults to a
 	// GET against the Groq models endpoint.
 	pingLLM func(ctx context.Context, apiKey string) error
@@ -197,13 +207,13 @@ func NewVoiceServer(store voiceStore, cipher *crypto.Cipher, log *slog.Logger) *
 	if log == nil {
 		log = slog.Default()
 	}
-	return &VoiceServer{
+	srv := &VoiceServer{
 		store:      store,
 		cipher:     cipher,
 		log:        log,
 		metering:   billing.NewOffSession(store, nil, log),
+		speech:     speech.DefaultRegistry(),
 		newLister:  func(apiKey string) tts.VoiceLister { return elevenlabs.New(apiKey) },
-		newSynth:   func(apiKey string) tts.Synthesizer { return elevenlabs.New(apiKey) },
 		pingLLM:    livePingGroq,
 		pingImage:  livePingGemini,
 		listModels: func(ctx context.Context, apiKey string) ([]string, error) { return groq.New(apiKey).ListModels(ctx) },
@@ -221,6 +231,10 @@ func NewVoiceServer(store voiceStore, cipher *crypto.Cipher, log *slog.Logger) *
 		probeTimeout:     healthProbeTimeout,
 		healthCache:      map[uuid.UUID]*healthEntry{},
 	}
+	if cs, ok := store.(VoiceCampaignStore); ok {
+		srv.campaigns = cs
+	}
+	return srv
 }
 
 // activeSessionSource is the live Voice Session read the CampaignService Active-
@@ -554,7 +568,15 @@ func (s *VoiceServer) PreviewVoice(
 	// format (half the bytes of the persisted 48 kHz one; the clip is played in a
 	// browser, not encoded for Discord).
 	voice := previewVoice(voiceID)
-	ch, err := s.newSynth(key).Synthesize(synCtx, tts.SynthesizeRequest{
+	synth, err := s.buildSynthesizer(speech.TTSConfig{
+		Provider: voice.ProviderID,
+		APIKey:   key,
+	})
+	if err != nil {
+		s.log.Warn("PreviewVoice: build synthesizer failed", "err", err)
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("voice preview is unavailable"))
+	}
+	ch, err := synth.Synthesize(synCtx, tts.SynthesizeRequest{
 		Sentence: text,
 		Voice:    voice,
 	})

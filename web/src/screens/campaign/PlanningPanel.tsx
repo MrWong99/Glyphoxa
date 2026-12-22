@@ -49,8 +49,11 @@ import { ErrorState } from "@/components/ui/ErrorState";
 import { IconButton } from "@/components/ui/IconButton";
 import { Markdown } from "@/components/ui/Markdown";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
+import { ReadAloudButton } from "@/components/ui/ReadAloudButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Textarea } from "@/components/ui/Textarea";
+import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
+import { insertTextIntoElement } from "@/lib/insertText";
 import { ThemeStudioDialog } from "@/components/ThemeStudioDialog";
 import { CHAT_MODEL_ANCHOR } from "@/screens/configuration/chatModelAnchor";
 import { llmProviderLabel } from "@/screens/configuration/llmProviders";
@@ -992,6 +995,14 @@ function AssistantMessage({
       {stopped && <p className="gx-planning__partial">{t("chat.stopped")}</p>}
       <div className="gx-planning__msgfoot">
         <CopyButton text={content} showLabel label={t("chat.copy")} ariaLabel={t("chat.copyAria")} />
+        <ReadAloudButton
+          text={content}
+          campaignId={campaignId}
+          variant="labeled"
+          size="sm"
+          label={t("voice.listenShort")}
+          ariaLabel={t("voice.listenInBrowser")}
+        />
         {at && <span className="gx-planning__when">{at}</span>}
       </div>
     </li>
@@ -1361,6 +1372,7 @@ function ThreadRail({
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const searchId = useId();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const needle = query.trim().toLocaleLowerCase();
   const shown = needle === "" ? threads : threads.filter((th) => (th.title || t("chat.untitledThread")).toLocaleLowerCase().includes(needle));
   const groups = groupThreads(shown, new Date());
@@ -1387,12 +1399,19 @@ function ThreadRail({
             </label>
             <Search size={14} aria-hidden="true" className="gx-planning__search-icon" />
             <input
+              ref={searchInputRef}
               id={searchId}
               type="search"
-              className="gx-input gx-input--has-icon"
+              className="gx-input gx-input--has-icon gx-input--has-mic"
               placeholder={t("chat.threadSearchPlaceholder")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+            />
+            <VoiceMicButton
+              placement="input"
+              onTranscript={(spoken) => {
+                if (searchInputRef.current) insertTextIntoElement(searchInputRef.current, spoken);
+              }}
             />
           </div>
           {groups.length === 0 ? (
@@ -1516,26 +1535,36 @@ function ThreadRow({
   if (editing) {
     return (
       <li className="gx-planning__thread" data-active={active ? "true" : undefined}>
-        <input
-          ref={inputRef}
-          className="gx-input gx-planning__rename"
-          aria-label={t("chat.renameInputAria")}
-          value={title}
-          maxLength={TITLE_MAX}
-          disabled={renaming}
-          onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              commit();
-            } else if (e.key === "Escape") {
-              // Inside the phone sheet, Escape cancels the rename, not the sheet.
-              e.preventDefault();
-              e.stopPropagation();
-              setEditing(false);
-            }
-          }}
-        />
+        <div className="gx-field__wrap" style={{ flex: 1, minWidth: 0 }}>
+          <input
+            ref={inputRef}
+            className="gx-input gx-input--has-mic gx-planning__rename"
+            aria-label={t("chat.renameInputAria")}
+            value={title}
+            maxLength={TITLE_MAX}
+            disabled={renaming}
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commit();
+              } else if (e.key === "Escape") {
+                // Inside the phone sheet, Escape cancels the rename, not the sheet.
+                e.preventDefault();
+                e.stopPropagation();
+                setEditing(false);
+              }
+            }}
+          />
+          {!renaming && (
+            <VoiceMicButton
+              placement="input"
+              onTranscript={(spoken) => {
+                if (inputRef.current) insertTextIntoElement(inputRef.current, spoken);
+              }}
+            />
+          )}
+        </div>
         <div className="gx-planning__thread-actions">
           <IconButton label={t("chat.renameSaveAria")} size="sm" tooltip={false} disabled={renaming} onClick={commit}>
             <Check size={14} />

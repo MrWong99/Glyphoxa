@@ -35,6 +35,7 @@ import { de as scenes } from "./messages/scenes?de";
 import { de as session } from "./messages/session?de";
 import { de as shell } from "./messages/shell?de";
 import { de as theme } from "./messages/theme?de";
+import { de as voice } from "./messages/voice?de";
 
 export const de: Record<string, string> = {
   ...common,
@@ -56,4 +57,5 @@ export const de: Record<string, string> = {
   ...actions,
   ...scenes,
   ...theme,
+  ...voice,
 };
