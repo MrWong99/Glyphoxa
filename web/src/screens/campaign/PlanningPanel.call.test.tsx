@@ -120,6 +120,7 @@ describe("PlanningPanel call bar: starting a call", () => {
     fireEvent.click(await startButton());
 
     const dialog = await screen.findByRole("dialog", { name: "Start a voice call" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Discord voice channel/i }));
     // The Tenant's Default Voice Channel is preselected, as on the Session screen.
     const channel = await within(dialog).findByRole("combobox", { name: "Voice channel" });
     expect(channel).toHaveTextContent("The Tavern");
@@ -161,6 +162,7 @@ describe("PlanningPanel call bar: starting a call", () => {
       renderPanel(table());
       fireEvent.click(await screen.findByRole("button", { name: "Mit dem Butler sprechen" }));
       const dialog = await screen.findByRole("dialog", { name: "Sprachanruf starten" });
+      fireEvent.click(within(dialog).getByRole("radio", { name: /Discord-Sprachkanal/i }));
       expect(
         within(dialog).getByRole("switch", { name: "Alle im Kanal dürfen mit dem Butler sprechen" }),
       ).toHaveAccessibleDescription(
@@ -176,6 +178,7 @@ describe("PlanningPanel call bar: starting a call", () => {
     renderPanel(chat);
     fireEvent.click(await startButton());
     const dialog = await screen.findByRole("dialog", { name: "Start a voice call" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Discord voice channel/i }));
     await within(dialog).findByRole("combobox", { name: "Voice channel" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start call" }));
 
@@ -188,6 +191,7 @@ describe("PlanningPanel call bar: starting a call", () => {
     renderPanel(chat);
     fireEvent.click(await startButton());
     const dialog = await screen.findByRole("dialog", { name: "Start a voice call" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Discord voice channel/i }));
     const channel = await within(dialog).findByRole("combobox", { name: "Voice channel" });
     // Joining whichever channel Discord lists first would put the Bot in the
     // wrong room: Start is held until the GM has picked.
@@ -210,6 +214,7 @@ describe("PlanningPanel call bar: starting a call", () => {
     fireEvent.change(composer(), { target: { value: "Ask about the harbour master" } });
     fireEvent.click(start);
     const dialog = await screen.findByRole("dialog", { name: "Start a voice call" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Discord voice channel/i }));
     await within(dialog).findByRole("combobox", { name: "Voice channel" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start call" }));
 
@@ -258,6 +263,7 @@ describe("PlanningPanel call bar: starting a call", () => {
     renderPanel(chat);
     fireEvent.click(await startButton());
     const dialog = await screen.findByRole("dialog", { name: "Start a voice call" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Discord voice channel/i }));
     await within(dialog).findByRole("combobox", { name: "Voice channel" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start call" }));
 
@@ -275,6 +281,7 @@ describe("PlanningPanel call bar: starting a call", () => {
     renderPanel(chat);
     fireEvent.click(await startButton());
     const dialog = await screen.findByRole("dialog", { name: "Start a voice call" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Discord voice channel/i }));
     await within(dialog).findByRole("combobox", { name: "Voice channel" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start call" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(

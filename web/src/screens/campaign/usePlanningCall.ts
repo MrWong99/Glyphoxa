@@ -156,6 +156,7 @@ export function usePlanningCall(campaignId: string) {
     activity: planningCallActivity(call, fresh),
     start,
     stop,
+    refresh,
   };
 }
 

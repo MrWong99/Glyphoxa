@@ -500,6 +500,21 @@ type Manager struct {
 	// lastPlanning remembers each Tenant's last ended Planning Call for
 	// planningTombstoneTTL, so the web can still say why it ended. Guarded by mu.
 	lastPlanning map[uuid.UUID]PlanningCall
+	// externalPlanning optionally checks whether a Tenant currently holds a
+	// non-Discord Planning Call (e.g. a browser WebSocket Planning Call,
+	// ADR-0079) so Manager.Start and Manager.StartPlanningCall uphold the
+	// one-voice-presence invariant even when invoked from Discord slash
+	// commands. Must never call back into Manager. Guarded by mu.
+	externalPlanning func(tenantID uuid.UUID) bool
+}
+
+// SetExternalPlanningActive registers a non-blocking predicate reporting
+// whether tenantID currently holds a browser-hosted Planning Call (ADR-0079).
+// Called once at boot before serving.
+func (m *Manager) SetExternalPlanningActive(fn func(tenantID uuid.UUID) bool) {
+	m.mu.Lock()
+	m.externalPlanning = fn
+	m.mu.Unlock()
 }
 
 // AppearanceIndexer schedules the Knowledge Graph appearance index for an ended
@@ -801,9 +816,13 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 		m.mu.Unlock()
 		return storage.VoiceSession{}, ErrSessionActive
 	}
-	// A Tenant has ONE voice presence (ADR-0074): a running Planning Call holds
-	// it, and says so with its own sentinel.
+	// A Tenant has ONE voice presence (ADR-0074, ADR-0079): a running Planning
+	// Call (Discord or Browser) holds it, and says so with its own sentinel.
 	if _, call := m.planning[tenantID]; call {
+		m.mu.Unlock()
+		return storage.VoiceSession{}, ErrPlanningCallActive
+	}
+	if m.externalPlanning != nil && m.externalPlanning(tenantID) {
 		m.mu.Unlock()
 		return storage.VoiceSession{}, ErrPlanningCallActive
 	}

@@ -81,6 +81,7 @@ import {
   type ExchangeErrorKind,
   type ToolChip,
 } from "./planningStream";
+import { useBrowserPlanningCall } from "./useBrowserPlanningCall";
 import { usePlanningCall } from "./usePlanningCall";
 
 // The Planning panel (#592, ADR-0062) backs the Campaign screen's "Planning"
@@ -280,13 +281,32 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
 
   // ── The Planning Call ───────────────────────────────────────────────────
   // The Tenant's one call, wherever it runs; `callHere` is it running on the
-  // conversation that is open.
+  // conversation that is open (either a server/Discord call or a live
+  // in-browser WebSocket call in this tab).
   const planning = usePlanningCall(campaignId);
-  const callHere =
+  const invalidateThreads = () => invalidateMethodQueries(queryClient, ChatService.method.listPlanningThreads);
+  const invalidateThread = () => invalidateMethodQueries(queryClient, ChatService.method.getPlanningThread);
+  const browserCall = useBrowserPlanningCall({
+    campaignId,
+    onTranscriptFinal: () => {
+      void invalidateThread();
+      void invalidateThreads();
+    },
+    onLifecycleChange: () => {
+      void planning.refresh();
+    },
+  });
+  const remoteCallHere =
     planning.running &&
     selectedId !== null &&
     planning.call?.campaignId === campaignId &&
     planning.call.threadId === selectedId;
+  const browserCallHere =
+    browserCall.running &&
+    selectedId !== null &&
+    browserCall.campaignId === campaignId &&
+    browserCall.threadId === selectedId;
+  const callHere = remoteCallHere || browserCallHere;
   const pausedHintId = useId();
 
   const chatClient = useMemo(() => createClient(ChatService, transport), [transport]);
@@ -330,9 +350,6 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
   // conversation's own, or the list's.
   const openCallSpeech =
     selectedId !== null && (threadQuery.data?.thread?.openCallSpeech === true || selected?.openCallSpeech === true);
-
-  const invalidateThreads = () => invalidateMethodQueries(queryClient, ChatService.method.listPlanningThreads);
-  const invalidateThread = () => invalidateMethodQueries(queryClient, ChatService.method.getPlanningThread);
 
   // A ?thread that no longer exists (deleted in another tab, a stale link):
   // say so once, re-read the list and fall back to the newest conversation.
@@ -837,6 +854,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
           campaignId={campaignId}
           threadId={selectedId}
           planning={planning}
+          browserCall={browserCall}
           busy={busy}
           pausedHintId={pausedHintId}
           ensureThread={ensureCallThread}

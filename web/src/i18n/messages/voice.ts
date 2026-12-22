@@ -91,6 +91,47 @@ export const en = {
   "voice.deskReasonDiceRange": "Dice roll out of range (1–100 dice, 2–1000 sides).",
   "voice.deskReasonUnrecognized": "Couldn't match a table action. Edit on the command line or dismiss.",
   "voice.deskRolledAdjusted": "Rolled {expr}: {rolls}. Total {total}.",
+
+  // — Live Browser Planning Call (ADR-0079) —
+  "voice.browserCallTransportLabel": "Call mode",
+  "voice.browserCallOptionBrowser": "In browser (mic)",
+  "voice.browserCallOptionBrowserHint": "Private 1-to-1 call right in this tab — no Discord setup needed.",
+  "voice.browserCallOptionDiscord": "Discord voice channel",
+  "voice.browserCallOptionDiscordHint": "Join a channel in your linked Discord server.",
+  "voice.browserCallOptionDiscordUnlinked":
+    "Link a Discord server in Setup to use Discord voice channels.",
+  "voice.browserCallDialogHint":
+    "Your browser will ask for microphone access. Speak naturally with the Butler — everything said is saved in this conversation.",
+  "voice.browserCallBadge": "Browser",
+  "voice.browserCallStateConnecting": "Connecting…",
+  "voice.browserCallStateIdle": "Idle",
+  "voice.browserCallStateListening": "Listening",
+  "voice.browserCallStateThinking": "Thinking…",
+  "voice.browserCallStateAnswering": "Answering",
+  "voice.browserCallStateEnding": "Ending…",
+  "voice.browserCallMute": "Mute",
+  "voice.browserCallUnmute": "Unmute",
+  "voice.browserCallMuteAria": "Mute microphone (M)",
+  "voice.browserCallUnmuteAria": "Unmute microphone (M)",
+  "voice.browserCallInterrupt": "Stop speaking",
+  "voice.browserCallInterruptAria": "Interrupt the Butler",
+  "voice.browserCallElapsedAria": "Call duration {duration}",
+  "voice.browserCallMicLevelAria": "Microphone level",
+  "voice.browserCallRemoteLive": "In a browser call (active in another tab)",
+  "voice.browserCallRemoteConnecting": "Connecting browser call…",
+  "voice.browserCallLiveStatus": "Browser call with {butler}: {state}",
+  "voice.browserCallErrConflict":
+    "Another voice session or planning call is already active. End it first.",
+  "voice.browserCallErrUnauthorized": "Your session expired. Sign in again to start a browser call.",
+  "voice.browserCallErrForbidden": "Only the Game Master can start a planning call.",
+  "voice.browserCallErrNotConfigured": "Voice speech providers are not configured for this table yet.",
+  "voice.browserCallErrSpendCap":
+    "Your spending limit has been reached. The browser call cannot continue.",
+  "voice.browserCallErrAllowance": "This month's included usage is used up.",
+  "voice.browserCallErrConnectionLost":
+    "The browser call connection was lost. Check your network and try again.",
+  "voice.browserCallErrServer": "Browser call error: {message}",
+  "voice.browserCallErrDevice": "Couldn't access your microphone: {message}",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -186,4 +227,48 @@ export const de: Record<keyof typeof en, string> = {
   "voice.deskReasonUnrecognized":
     "Kein passender Tischbefehl erkannt. Bearbeite ihn in der Befehlszeile oder verwirf ihn.",
   "voice.deskRolledAdjusted": "{expr} gewürfelt: {rolls}. Summe {total}.",
+
+  // — Live-Browser-Planungsanruf (ADR-0079) —
+  "voice.browserCallTransportLabel": "Anrufmodus",
+  "voice.browserCallOptionBrowser": "Im Browser (Mikrofon)",
+  "voice.browserCallOptionBrowserHint":
+    "Privates 1:1-Gespräch direkt in diesem Tab – kein Discord nötig.",
+  "voice.browserCallOptionDiscord": "Discord-Sprachkanal",
+  "voice.browserCallOptionDiscordHint": "Tritt einem Kanal auf deinem verknüpften Discord-Server bei.",
+  "voice.browserCallOptionDiscordUnlinked":
+    "Verknüpfe in der Einrichtung einen Discord-Server, um Discord-Sprachkanäle zu nutzen.",
+  "voice.browserCallDialogHint":
+    "Dein Browser fragt nach Mikrofonzugriff. Sprich ganz normal mit dem Butler – alles Gesagte wird in dieser Unterhaltung gespeichert.",
+  "voice.browserCallBadge": "Browser",
+  "voice.browserCallStateConnecting": "Verbindet…",
+  "voice.browserCallStateIdle": "Bereit",
+  "voice.browserCallStateListening": "Hört zu",
+  "voice.browserCallStateThinking": "Denkt nach…",
+  "voice.browserCallStateAnswering": "Antwortet",
+  "voice.browserCallStateEnding": "Beendet…",
+  "voice.browserCallMute": "Stumm",
+  "voice.browserCallUnmute": "Mikrofon an",
+  "voice.browserCallMuteAria": "Mikrofon stummschalten (M)",
+  "voice.browserCallUnmuteAria": "Mikrofon einschalten (M)",
+  "voice.browserCallInterrupt": "Unterbrechen",
+  "voice.browserCallInterruptAria": "Den Butler unterbrechen",
+  "voice.browserCallElapsedAria": "Anrufdauer {duration}",
+  "voice.browserCallMicLevelAria": "Mikrofonpegel",
+  "voice.browserCallRemoteLive": "Im Browser-Anruf (in einem anderen Tab aktiv)",
+  "voice.browserCallRemoteConnecting": "Browser-Anruf wird verbunden…",
+  "voice.browserCallLiveStatus": "Browser-Anruf mit {butler}: {state}",
+  "voice.browserCallErrConflict":
+    "Eine andere Voice-Session oder ein anderer Planungsanruf läuft bereits. Beende ihn zuerst.",
+  "voice.browserCallErrUnauthorized":
+    "Deine Sitzung ist abgelaufen. Melde dich erneut an, um einen Browser-Anruf zu starten.",
+  "voice.browserCallErrForbidden": "Nur die Spielleitung kann einen Planungsanruf starten.",
+  "voice.browserCallErrNotConfigured":
+    "Sprachdienste sind für diesen Tisch noch nicht eingerichtet.",
+  "voice.browserCallErrSpendCap":
+    "Dein Ausgabenlimit wurde erreicht. Der Browser-Anruf kann nicht fortgesetzt werden.",
+  "voice.browserCallErrAllowance": "Das inklusive Kontingent für diesen Monat ist aufgebraucht.",
+  "voice.browserCallErrConnectionLost":
+    "Die Verbindung zum Browser-Anruf wurde unterbrochen. Prüfe dein Netzwerk und versuche es erneut.",
+  "voice.browserCallErrServer": "Fehler beim Browser-Anruf: {message}",
+  "voice.browserCallErrDevice": "Mikrofonzugriff fehlgeschlagen: {message}",
 };

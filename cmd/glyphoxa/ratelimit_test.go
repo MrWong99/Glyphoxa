@@ -63,9 +63,10 @@ func TestRateLimitConfigFromEnv(t *testing.T) {
 func TestPlainMountClass(t *testing.T) {
 	t.Parallel()
 	want := map[string]limits.Class{
-		importMountPattern:        limits.ClassImport,
-		foundryImportMountPattern: limits.ClassImport,
-		exportMountPattern:        limits.ClassHeavy,
+		importMountPattern:           limits.ClassImport,
+		foundryImportMountPattern:    limits.ClassImport,
+		exportMountPattern:           limits.ClassHeavy,
+		browserPlanningCallWSPattern: limits.ClassPaid,
 	}
 	for pattern := range want {
 		if _, ok := plainMountPolicy[pattern]; !ok {

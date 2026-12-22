@@ -482,17 +482,220 @@
   margin: 0;
 }
 
-/* The start dialog: the voice channel, then who is heard. */
+/* The start dialog: transport choice, then browser hint or Discord channel + who is heard. */
 .gx-planning__call-form {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
 }
 
+.gx-planning__transport-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-xs);
+}
+
+.gx-planning__transport-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: var(--spacing-sm);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  color: var(--text-default);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.gx-planning__transport-option:hover:not(:disabled) {
+  background: var(--surface-card-hover);
+  border-color: var(--border-strong);
+}
+
+.gx-planning__transport-option[aria-checked="true"] {
+  border-color: var(--arcane-hover);
+  background: color-mix(in srgb, var(--arcane) 12%, var(--surface-card));
+  box-shadow: var(--glow-arcane-soft);
+}
+
+.gx-planning__transport-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.gx-planning__transport-head {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  color: var(--text-strong);
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.gx-planning__transport-title {
+  line-height: var(--body-line-tight);
+}
+
+.gx-planning__transport-hint {
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+  line-height: var(--body-line-tight);
+}
+
+/* Active in-browser Planning Call bar (ADR-0079) */
+.gx-planning__call-browser {
+  justify-content: space-between;
+  background: var(--surface-card);
+}
+
+.gx-planning__call-identity {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+.gx-planning__call-butler {
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+.gx-planning__call-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--spacing-xs);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: var(--surface-raised);
+  color: var(--text-default);
+  font-size: var(--body-xs);
+  font-weight: var(--weight-medium);
+}
+
+.gx-planning__call-pill[data-state="listening"] {
+  border-color: color-mix(in srgb, var(--status-live) 50%, transparent);
+  background: var(--status-live-bg);
+  color: var(--text-strong);
+}
+
+.gx-planning__call-pill[data-state="thinking"] {
+  border-color: color-mix(in srgb, var(--status-warning) 50%, transparent);
+  background: var(--status-warning-bg);
+  color: var(--text-strong);
+}
+
+.gx-planning__call-pill[data-state="answering"] {
+  border-color: color-mix(in srgb, var(--arcane) 55%, transparent);
+  background: color-mix(in srgb, var(--arcane) 16%, transparent);
+  color: var(--arcane-text);
+}
+
+.gx-planning__call-pill[data-state="connecting"],
+.gx-planning__call-pill[data-state="ending"] {
+  border-color: color-mix(in srgb, var(--status-info) 50%, transparent);
+  background: var(--status-info-bg);
+  color: var(--text-default);
+}
+
+.gx-planning__call-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.gx-planning__call-meter {
+  position: relative;
+  display: inline-flex;
+  width: 56px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.gx-planning__call-meter-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--status-live);
+  transform-origin: left center;
+  transform: scaleX(var(--gx-mic-level, 0));
+  transition: transform 80ms linear;
+}
+
+.gx-planning__call-meter[data-muted="true"] .gx-planning__call-meter-fill {
+  background: var(--text-muted);
+}
+
+.gx-planning__call-timer {
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.gx-planning__call-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.gx-planning__call-transcript {
+  margin: 0;
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gx-planning__call-transcript-role {
+  font-weight: var(--weight-semibold);
+  color: var(--text-default);
+}
+
 .gx-planning__call-open {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
+}
+
+@media (max-width: 520px) {
+  .gx-planning__transport-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-planning__call-meter-fill {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-planning__transport-option {
+    border-color: ButtonBorder;
+  }
+  .gx-planning__transport-option[aria-checked="true"] {
+    border-color: Highlight;
+  }
+  .gx-planning__call-pill,
+  .gx-planning__call-meter {
+    border-color: ButtonBorder;
+  }
+  .gx-planning__call-meter-fill {
+    background: Highlight;
+  }
 }
 
 /* ── Starters ────────────────────────────────────────────────────────────── */
