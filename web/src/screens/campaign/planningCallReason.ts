@@ -17,6 +17,7 @@ const END_KEYS: Record<string, MessageKey> = {
   idle_no_audio: "chat.callEndedIdle",
   // The Tenant's spend caps (ADR-0046). A call ends on the soft cap too: a
   // Butler that has gone silent is of no use in a call.
+  spend_cap: "chat.callEndedSpend",
   spend_cap_soft: "chat.callEndedSpend",
   spend_cap_hard: "chat.callEndedSpend",
   allowance_exhausted: "chat.callEndedAllowance",

@@ -38,7 +38,9 @@ func TestPlainMountPolicy(t *testing.T) {
 		"GET /api/v1/knowledge/nodes/{id}/portrait": auth.TenantRequired,
 		// Theme wallpaper assets (ADR-0076, #874) — guarded byte mount.
 		"GET /api/v1/themes/{themeId}/assets/{surface}": auth.TenantRequired,
-		"GET /api/v1/campaigns/{id}/export":             auth.TenantRequired,
+		// Browser Planning Call WebSocket (ADR-0079) — GM-only full-duplex voice.
+		browserPlanningCallWSPattern:        auth.TenantRequired,
+		"GET /api/v1/campaigns/{id}/export": auth.TenantRequired,
 		// TenantRequired since ADR-0065: the import lands in the Tenant the
 		// policy authorized for the request, not in whatever Tenant the user
 		// operates — which a revoked GM still does.
@@ -104,11 +106,12 @@ func TestPlainMountGuestPolicy(t *testing.T) {
 			t.Errorf("%s: a state-changing mount is open to guests (%v)", pattern, posture.Rights())
 		}
 	}
-	// The four that must stay closed, named — so removing one from this list
+	// The five that must stay closed, named — so removing one from this list
 	// is as deliberate as adding a row above.
 	for _, pattern := range []string{
 		"GET /api/v1/sessions/{id}/events",
 		"GET /api/v1/campaigns/{id}/export",
+		browserPlanningCallWSPattern,
 		importMountPattern,
 		foundryImportMountPattern,
 	} {

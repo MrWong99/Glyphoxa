@@ -98,6 +98,7 @@ export type CallOptions = {
   available?: boolean;
   call?: PlanningCall;
   channels?: { id: string; name: string }[];
+  channelsError?: ConnectError;
   defaultChannelId?: string;
   sessionLiveIn?: string;
   startRefuse?: ConnectError;
@@ -293,11 +294,13 @@ export function mockChat(
     // available: the live-session signal and the voice-channel list.
     service(SessionService, {
       getSession: () => create(GetSessionResponseSchema, { active: false, liveCampaignId: callOpts.sessionLiveIn ?? "" }),
-      listSessionVoiceChannels: () =>
-        create(ListSessionVoiceChannelsResponseSchema, {
+      listSessionVoiceChannels: () => {
+        if (callOpts.channelsError) throw callOpts.channelsError;
+        return create(ListSessionVoiceChannelsResponseSchema, {
           channels: (callOpts.channels ?? []).map((c) => create(VoiceChannelSchema, c)),
           defaultChannelId: callOpts.defaultChannelId ?? "",
-        }),
+        });
+      },
     });
   });
 

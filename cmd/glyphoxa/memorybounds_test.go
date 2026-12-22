@@ -253,8 +253,11 @@ func TestPlainMountMaxStreams(t *testing.T) {
 	}
 	for _, row := range plainMountRows(handlers) {
 		want := 0
-		if row.Pattern == events {
+		switch row.Pattern {
+		case events:
 			want = 8
+		case browserPlanningCallWSPattern:
+			want = browserPlanningCallMaxStreams
 		}
 		if row.MaxStreamsPerActor != want {
 			t.Errorf("%s: MaxStreamsPerActor %d, want %d", row.Pattern, row.MaxStreamsPerActor, want)

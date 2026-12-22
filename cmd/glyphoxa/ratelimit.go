@@ -101,6 +101,8 @@ func plainMountClass(pattern string) limits.Class {
 		return limits.ClassImport
 	case exportMountPattern:
 		return limits.ClassHeavy
+	case browserPlanningCallWSPattern:
+		return limits.ClassPaid
 	}
 	return 0
 }

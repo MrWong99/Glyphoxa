@@ -36,8 +36,12 @@ const sseStreamsPerActor = 8
 // plainMountMaxStreams is a plain mount's MaxStreamsPerActor, zero meaning
 // unbounded. TestPlainMountMaxStreams pins the set.
 func plainMountMaxStreams(pattern string) int {
-	if pattern == eventsMountPattern {
+	switch pattern {
+	case eventsMountPattern:
 		return sseStreamsPerActor
+	case browserPlanningCallWSPattern:
+		return browserPlanningCallMaxStreams
+	default:
+		return 0
 	}
-	return 0
 }

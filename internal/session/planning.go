@@ -186,6 +186,10 @@ func (m *Manager) StartPlanningCall(ctx context.Context, tenantID, campaignID uu
 		m.mu.Unlock()
 		return PlanningCall{}, ErrPlanningCallActive
 	}
+	if m.externalPlanning != nil && m.externalPlanning(tenantID) {
+		m.mu.Unlock()
+		return PlanningCall{}, ErrPlanningCallActive
+	}
 	if _, live := m.active[tenantID]; live {
 		m.mu.Unlock()
 		return PlanningCall{}, ErrSessionActive

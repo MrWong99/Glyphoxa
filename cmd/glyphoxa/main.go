@@ -1871,7 +1871,9 @@ var plainMountPolicy = map[string]auth.TenantMode{
 	"GET /api/v1/maps/{id}/image":                   auth.TenantRequired,
 	"GET /api/v1/knowledge/nodes/{id}/portrait":     auth.TenantRequired,
 	"GET /api/v1/themes/{themeId}/assets/{surface}": auth.TenantRequired,
-	exportMountPattern:                              auth.TenantRequired,
+	// Browser Planning Call WebSocket (ADR-0079): GM-only, session + tenant.
+	browserPlanningCallWSPattern: auth.TenantRequired,
+	exportMountPattern:           auth.TenantRequired,
 	// TenantRequired since ADR-0065 (it was TenantNone: ServeImport resolved
 	// the tenant off the session itself, #291). "The Tenant this user operates"
 	// is no longer the same as "the Tenant this session may act in" — on an
@@ -2119,11 +2121,17 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// What a session acts as — its own Tenant or a guest Campaign — is
 	// resolved per request by ONE value, shared by the policy below and the
 	// AuthServer, so "has a workspace of their own" cannot mean two things.
-	var planningStopper rpc.ErasurePlanningStopper
+	var innerPlanningCalls rpc.PlanningCallControl
 	if calls, ok := mgr.(rpc.PlanningCallControl); ok {
-		planningStopper = calls
+		innerPlanningCalls = calls
 	}
-	tenantEraser := rpc.NewTenantEraser(store, blobStore, mgr, planningStopper, presenceRefresh, log)
+	// Shared Planning Call control unifying Discord Planning Calls (inner, when
+	// wired) and Browser Planning Calls (browser, populated right after
+	// chatEngine is built below) so TenantEraser, SessionServer, and ChatServer
+	// enforce the one-voice-presence invariant across both transports (ADR-0079).
+	planningCalls := &combinedPlanningControl{inner: innerPlanningCalls}
+	awareSessions := &browserAwareSessionControl{sessionControl: mgr}
+	tenantEraser := rpc.NewTenantEraser(store, blobStore, awareSessions, planningCalls, presenceRefresh, log)
 
 	workspaces := auth.Workspaces{Store: store, Admins: admins, Mode: admission}
 	authServer := auth.NewAuthServer(store, store, store, admission, edge, log)
@@ -2300,7 +2308,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// and meters usage, so SessionService.GenerateRecap is CSRF-guarded like a
 	// mutation. It is constructed ONCE in runWeb and passed in, so the GenerateRecap
 	// RPC (#274) and the /glyphoxa recap slash command (#273) share one instance.
-	sessionSrv := rpc.NewSessionServer(mgr, store, recapEngine, log)
+	sessionSrv := rpc.NewSessionServer(awareSessions, store, recapEngine, log)
 	// Session Highlights read/mutate (#308): List/Get/Promote/Delete over the same
 	// store + blob seam the Voice process writes through. Wired here so the many
 	// NewSessionServer call sites keep their signature.
@@ -2358,16 +2366,14 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		planchat.WithThemeGenerator(themeEngine))
 	chatSrv := rpc.NewChatServer(store, log)
 	chatSrv.SetEngine(chatEngine)
-	// Planning Call (ADR-0074): the start checks the voice channel against the
-	// linked Guild like StartSession does, and the control runs the call: the
-	// Manager in all Mode, the claim-plane pair (splitControl) on the web tier
-	// of a split deployment. A control without the Planning Call methods (the
-	// claim-plane IntentControl alone) leaves the ChatService reporting calls
-	// unavailable.
+	// Planning Call (ADR-0074, ADR-0079): Browser Planning Calls run directly on
+	// the web tier over WebSocket with zero Discord setup, sharing the Tenant's
+	// one voice presence with Discord Voice Sessions and Discord Planning Calls.
+	browserHub := newBrowserCallHub(ctx, store, cipher, chatEngine, mgr, innerPlanningCalls, keyEnt, offSession, oauthRedirectURL, log)
+	planningCalls.browser = browserHub
+	awareSessions.browser = browserHub
 	chatSrv.SetVoiceChannels(deploymentSharer)
-	if calls, ok := mgr.(rpc.PlanningCallControl); ok {
-		chatSrv.SetPlanningCalls(calls)
-	}
+	chatSrv.SetPlanningCalls(planningCalls)
 	chatPath, chatHandler := stack.Handler(chatSrv.Handler)
 
 	// Session Highlight clip serve (#308/#309): GET /api/v1/highlights/{id}/clip, a
@@ -2429,6 +2435,8 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		"GET /api/v1/knowledge/nodes/{id}/portrait": http.HandlerFunc(portraits.ServePortrait),
 		// Tenant Theme wallpaper assets (ADR-0076, #874) — guarded byte mount.
 		"GET /api/v1/themes/{themeId}/assets/{surface}": http.HandlerFunc(themeAssets.ServeAsset),
+		// Browser Planning Call WebSocket (ADR-0079) — GM-only full-duplex voice.
+		browserPlanningCallWSPattern: http.HandlerFunc(browserHub.ServeWS),
 		// Campaign bundle export (#290): streamed gzip download, operator-gated,
 		// session AND tenant (#439) — a foreign-tenant campaign id is 404.
 		exportMountPattern: http.HandlerFunc(bundleHandler.ServeExport),
