@@ -631,6 +631,7 @@ function ToolRow({
               value={scope}
               onChange={(e) => setScope(e.target.value)}
               placeholder='{"scope":"self"}'
+              voiceInput={false}
             />
             <Button variant="secondary" size="sm" onClick={saveScope} disabled={update.isPending}>
               {t("campaign.toolScopeSave")}

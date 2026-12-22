@@ -145,6 +145,7 @@ export function DiscordLinkAutofill({
         hint={t("config.linkPasteHint")}
         error={linkError}
         value={link}
+        voiceInput={false}
         onChange={(e) => onPaste(e.target.value)}
       />
       {resolve.isPending && (

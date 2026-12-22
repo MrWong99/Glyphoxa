@@ -79,6 +79,7 @@ export function RollForm({ prefill }: { prefill?: Prefill }) {
           }}
           autoComplete="off"
           spellCheck={false}
+          voiceInput={false}
         />
         <Button onClick={rollTyped} loading={busy} disabled={expression.trim() === ""}>
           {t("actions.roll")}

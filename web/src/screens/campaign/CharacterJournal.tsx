@@ -10,6 +10,7 @@ import type { CharacterJournalEntry } from "@gen/glyphoxa/management/v1/manageme
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { IconButton } from "@/components/ui/IconButton";
+import { ReadAloudButton } from "@/components/ui/ReadAloudButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useI18n, type Lang, type TFunc } from "@/i18n";
 import { errorMessage } from "@/lib/connectError";
@@ -72,33 +73,52 @@ export function JournalSection({
         <p className="gx-field__hint">{empty}</p>
       ) : (
         <ul className="gx-journal__list">
-          {entries.map((entry) => (
-            <li key={entry.id} className="gx-journal__entry">
-              <div className="gx-journal__head">
-                <span className="gx-journal__when">{when(entry, lang, t)}</span>
-                <IconButton
-                  tone="danger"
-                  size="sm"
-                  label={t("journal.deleteAria", { when: when(entry, lang, t) })}
-                  disabled={deleting}
-                  onClick={() => setConfirm(entry)}
-                >
-                  <Trash2 size={14} />
-                </IconButton>
-              </div>
-              <dl className="gx-journal__facts">
-                {rows.map(
-                  ([label, value]) =>
-                    value(entry).trim() !== "" && (
-                      <div key={label} className="gx-journal__row">
-                        <dt>{label}</dt>
-                        <dd>{value(entry)}</dd>
-                      </div>
-                    ),
-                )}
-              </dl>
-            </li>
-          ))}
+          {entries.map((entry) => {
+            const entrySpeech = rows
+              .map(([label, value]) => {
+                const v = value(entry).trim();
+                return v ? `${label}: ${v}` : "";
+              })
+              .filter(Boolean)
+              .join(". ");
+            return (
+              <li key={entry.id} className="gx-journal__entry">
+                <div className="gx-journal__head">
+                  <span className="gx-journal__when">{when(entry, lang, t)}</span>
+                  <div className="gx-journal__actions">
+                    {entrySpeech !== "" && (
+                      <ReadAloudButton
+                        text={entrySpeech}
+                        variant="compact"
+                        size="sm"
+                        ariaLabel={t("voice.listenAria", { subject: when(entry, lang, t) })}
+                      />
+                    )}
+                    <IconButton
+                      tone="danger"
+                      size="sm"
+                      label={t("journal.deleteAria", { when: when(entry, lang, t) })}
+                      disabled={deleting}
+                      onClick={() => setConfirm(entry)}
+                    >
+                      <Trash2 size={14} />
+                    </IconButton>
+                  </div>
+                </div>
+                <dl className="gx-journal__facts">
+                  {rows.map(
+                    ([label, value]) =>
+                      value(entry).trim() !== "" && (
+                        <div key={label} className="gx-journal__row">
+                          <dt>{label}</dt>
+                          <dd>{value(entry)}</dd>
+                        </div>
+                      ),
+                  )}
+                </dl>
+              </li>
+            );
+          })}
         </ul>
       )}
 

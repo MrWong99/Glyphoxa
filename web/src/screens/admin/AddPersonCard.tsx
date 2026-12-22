@@ -90,6 +90,7 @@ export function AddPersonCard({ open, people }: { open: boolean; people: readonl
             error={problem ? t(SNOWFLAKE_ERRORS[problem]) : existingMessage}
             inputMode="numeric"
             autoComplete="off"
+            voiceInput={false}
             value={discordUserId}
             onChange={(e) => {
               grant.reset();

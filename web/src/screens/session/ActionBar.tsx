@@ -38,6 +38,8 @@ import { Popover } from "@/components/ui/Popover";
 import { Spinner } from "@/components/ui/Spinner";
 import { usePopoverDismiss } from "@/components/ui/usePopoverDismiss";
 import { useI18n } from "@/i18n";
+import { computeInsertedText } from "@/lib/insertText";
+import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
 import { useAtMost } from "@/lib/useAtMost";
 import { useLiveSession } from "@/lib/useLiveSession";
 
@@ -768,7 +770,7 @@ const BarLine = forwardRef<
           </kbd>
           <Command.Input
             ref={inputRef}
-            className="gx-input gx-actionbar__input"
+            className="gx-input gx-actionbar__input gx-input--has-mic"
             placeholder={t("actions.linePlaceholder")}
             aria-keyshortcuts="/"
             value={text}
@@ -784,6 +786,24 @@ const BarLine = forwardRef<
             onSelect={syncCaret}
             onKeyUp={syncCaret}
             onClick={syncCaret}
+          />
+          <VoiceMicButton
+            placement="input"
+            onTranscript={(spoken) => {
+              const el = inputRef.current;
+              const next = computeInsertedText(
+                text,
+                spoken,
+                el?.selectionStart ?? null,
+                el?.selectionEnd ?? null,
+              );
+              onText(next.value);
+              onEdit();
+              setRecall(-1);
+              setOpen(next.value.trim() !== "");
+              setCaretAtEnd(next.caret >= next.value.length);
+              el?.focus();
+            }}
           />
         </div>
         <Command.List

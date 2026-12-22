@@ -93,6 +93,13 @@ var guestProcedures = map[string]GuestPosture{
 	managementv1connect.CampaignServiceUpdateMyCharacterProcedure:    GuestAny(),
 	managementv1connect.CampaignServiceSetMyStandInConsentProcedure:  GuestAny(),
 	managementv1connect.CampaignServiceDeleteMyJournalEntryProcedure: GuestAny(),
+	// Off-session web speech helpers (ADR-0077): every Campaign Guest may dictate
+	// into their own inputs and listen to prose read aloud in the browser. Both
+	// handlers enforce Campaign Scope (pinning to the guest's Campaign), exclude
+	// GM-private KG nodes/Agents from keyterms & voice lookups, and meter under
+	// billing.AsGuest so guests share at most the guest concurrency slot.
+	managementv1connect.VoiceServiceTranscribeAudioProcedure: GuestAny(),
+	managementv1connect.VoiceServiceReadAloudProcedure:       GuestAny(),
 
 	// AdminService is deployment-scoped and ignores the workspace: a Platform
 	// Admin who happens to be acting as someone's guest must still be able to

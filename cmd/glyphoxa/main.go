@@ -2294,7 +2294,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// none saved, so a central-Bot table's badge tests the Bot it actually runs.
 	voiceSrv.SetEnvBotToken(os.Getenv("DISCORD_BOT_TOKEN"))
 	providerPath, providerHandler := stack.Handler(providerSrv.Handler)
-	voicePath, voiceHandler := stack.Handler(voiceSrv.Handler)
+	voicePath, voiceHandler := stack.AudioHandler(voiceSrv.Handler, voiceAudioProcedures...)
 	// The recap engine regenerates Butler-flavoured Session recaps on demand
 	// (#272/#274, gate #271: never persisted). It spends provider money per call
 	// and meters usage, so SessionService.GenerateRecap is CSRF-guarded like a

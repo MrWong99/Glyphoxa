@@ -363,6 +363,14 @@ const MaxUploadRequestBytes = 48 << 20
 // (12 bytes) can exceed it at the caps; the SPA never does.
 const MaxCampaignRequestBytes = 2 << 20
 
+// MaxAudioRequestBytes is the read cap of short dictation audio uploads
+// (VoiceService.TranscribeAudio, ADR-0077). The audio Field Cap is 2 MiB
+// (2,097,152 bytes), which Connect's JSON transport base64-inflates by 4/3 to
+// ~2.67 MiB; 3 MiB leaves headroom for the JSON envelope and metadata fields
+// while staying far below the 48 MiB image-upload cap and avoiding the
+// image-upload concurrency semaphore.
+const MaxAudioRequestBytes = 3 << 20
+
 // UploadBodyReadTimeout is how long an AUTHENTICATED upload may take to send
 // its body — the 48 MiB Connect image upload and the 192 MiB bundle import. It
 // is sized so a slow home uplink still finishes (192 MiB in 30 minutes needs
@@ -497,6 +505,53 @@ func (s *Stack) UploadHandler(build func(...connect.HandlerOption) (string, http
 		defer release()
 		extendBodyDeadline(w, UploadBodyReadTimeout)
 		big.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// AudioHandler builds the handler of a service with short dictation audio
+// procedures (VoiceService.TranscribeAudio, ADR-0077) behind a pre-body
+// header-only session check. Only the named audioProcedures receive
+// [MaxAudioRequestBytes] (3 MiB); every other procedure on the service stays at
+// [MaxRequestBytes] (1 MiB). Unlike [Stack.UploadHandler], dictation audio does
+// NOT share the 48 MiB [UploadsInFlight] image-upload semaphore and keeps the
+// listener's short default body read deadline.
+func (s *Stack) AudioHandler(build func(...connect.HandlerOption) (string, http.Handler), audioProcedures ...string) (string, http.Handler) {
+	if len(audioProcedures) == 0 {
+		panic("auth: AudioHandler needs the audio procedures: without them every procedure would read at the audio cap")
+	}
+	audio := make(map[string]struct{}, len(audioProcedures))
+	for _, proc := range audioProcedures {
+		audio[proc] = struct{}{}
+	}
+	path, small := build(s.handlerOptions(MaxRequestBytes)...)
+	small = http.MaxBytesHandler(small, MaxRequestBytes+bodySlack)
+	_, medium := build(s.handlerOptions(MaxAudioRequestBytes)...)
+	medium = http.MaxBytesHandler(medium, MaxAudioRequestBytes+bodySlack)
+	errs := connect.NewErrorWriter()
+	policy := s.policy
+	if policy == nil {
+		policy = NewPolicy(nil, nil)
+	}
+	return path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := cookieValue(r.Header, SessionCookieName)
+		u, _, deny := policy.evaluateSession(r.Context(), token, false)
+		if deny != DenyNone {
+			abandonBody(w, r)
+			_ = errs.Write(w, r, denialError(Verdict{Deny: deny}))
+			return
+		}
+		ctx := withVerifiedSession(r.Context(), token, u)
+		if _, isAudio := audio[r.URL.Path]; !isAudio || r.Method != http.MethodPost {
+			small.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if v, limited := policy.limitActor(u, true, Check{CSRF: true, Class: LimitFor(r.URL.Path, connect.IdempotencyUnknown).Class}); limited {
+			abandonBody(w, r)
+			_ = errs.Write(w, r, denialError(v))
+			return
+		}
+		ctx = withRateChecked(ctx, u)
+		medium.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

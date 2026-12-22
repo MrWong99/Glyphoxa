@@ -14,6 +14,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { IconButton } from "@/components/ui/IconButton";
 import { Markdown } from "@/components/ui/Markdown";
+import { ReadAloudButton } from "@/components/ui/ReadAloudButton";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useCampaignScreen } from "./campaignContext";
 import { CharacterJournal } from "./CharacterJournal";
@@ -74,6 +75,13 @@ export function EntryView({
   const changed = updatedAt(node);
   const hasProse = node.body.trim() !== "";
   const privateFacts = node.aspects.filter((a) => a.gmPrivate).length;
+  const readAloudText = [
+    node.name,
+    ...node.aspects.map((a) => `${a.key}: ${a.value}`),
+    node.body.trim(),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   return (
     <article className="gx-wiki-pane gx-wiki-view" aria-labelledby={titleId} data-testid="entry-view">
@@ -133,6 +141,15 @@ export function EntryView({
           </div>
         </div>
         <div className="gx-wiki-pane__actions">
+          {(hasProse || node.aspects.length > 0) && (
+            <ReadAloudButton
+              text={readAloudText}
+              agentId={node.agentId || undefined}
+              variant="compact"
+              size="sm"
+              ariaLabel={t("voice.listenAria", { subject: node.name })}
+            />
+          )}
           {onEdit && (
             <Button ref={editRef} variant="secondary" size="sm" iconStart={<Pencil size={14} />} onClick={onEdit}>
               {t("knowledge.editEntry")}

@@ -13,6 +13,9 @@ import type { ReactNode, TextareaHTMLAttributes } from "react";
 //
 // forwardRef, so a caller can focus it or read its selection.
 
+import { insertTextIntoElement } from "@/lib/insertText";
+import { VoiceMicButton } from "./VoiceMicButton";
+
 type TextareaProps = {
   label?: ReactNode;
   hint?: ReactNode;
@@ -21,17 +24,38 @@ type TextareaProps = {
   autoGrow?: boolean;
   /** With autoGrow: the height stops growing here and the box scrolls. */
   maxRows?: number;
+  /** Enable/disable the corner microphone dictation button (default true unless disabled/readOnly). */
+  voiceInput?: boolean;
 } & TextareaHTMLAttributes<HTMLTextAreaElement>;
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function Textarea(
-  { label = null, hint = null, error = null, autoGrow = false, maxRows, id, className = "", rows, onInput, ...props },
+  {
+    label = null,
+    hint = null,
+    error = null,
+    autoGrow = false,
+    maxRows,
+    voiceInput = true,
+    id,
+    className = "",
+    rows,
+    onInput,
+    ...props
+  },
   forwardedRef,
 ) {
   const generatedId = useId();
   const fid = id || generatedId;
   const invalid = Boolean(error);
+  const showMic = voiceInput && !props.disabled && !props.readOnly;
   const describedBy = error || hint ? `${fid}-hint` : undefined;
-  const cls = ["gx-input", autoGrow ? "gx-input--autogrow" : "", invalid ? "gx-input--invalid" : "", className]
+  const cls = [
+    "gx-input",
+    autoGrow ? "gx-input--autogrow" : "",
+    showMic ? "gx-input--has-mic" : "",
+    invalid ? "gx-input--invalid" : "",
+    className,
+  ]
     .filter(Boolean)
     .join(" ");
 
@@ -112,19 +136,32 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
           {label}
         </label>
       )}
-      <textarea
-        ref={setRefs}
-        id={fid}
-        className={cls}
-        rows={rows ?? (autoGrow ? 1 : undefined)}
-        aria-invalid={invalid || undefined}
-        aria-describedby={describedBy}
-        onInput={(event) => {
-          fit();
-          onInput?.(event);
-        }}
-        {...props}
-      />
+      <div className="gx-field__wrap gx-field__wrap--textarea">
+        <textarea
+          ref={setRefs}
+          id={fid}
+          className={cls}
+          rows={rows ?? (autoGrow ? 1 : undefined)}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
+          onInput={(event) => {
+            fit();
+            onInput?.(event);
+          }}
+          {...props}
+        />
+        {showMic && (
+          <VoiceMicButton
+            placement="textarea"
+            onTranscript={(text) => {
+              if (localRef.current) {
+                insertTextIntoElement(localRef.current, text);
+                fit();
+              }
+            }}
+          />
+        )}
+      </div>
       {(error || hint) && (
         <span id={describedBy} className={"gx-field__hint" + (error ? " gx-field__hint--error" : "")}>
           {error || hint}

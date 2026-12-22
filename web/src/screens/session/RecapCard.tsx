@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Markdown } from "@/components/ui/Markdown";
+import { ReadAloudButton } from "@/components/ui/ReadAloudButton";
 import { Spinner } from "@/components/ui/Spinner";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n } from "@/i18n";
@@ -101,6 +102,7 @@ export function RecapCard({
             >
               {t("session.recapRegenerate")}
             </Button>
+            <ReadAloudButton text={recap.text} variant="labeled" size="sm" />
             {onSpeak && (
               // One tree whether or not it is blocked (the tooltip is only held
               // shut), so going live does not remount the button under a

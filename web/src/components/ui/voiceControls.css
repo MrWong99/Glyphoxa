@@ -1,0 +1,147 @@
+/* Voice dictation microphone button & browser read-aloud controls (ADR-0077).
+ * Uses ONLY semantic tokens from styles/tokens.css so Arcane Dark, Arcane Light,
+ * custom Themes (ADR-0076), forced-colors, and reduced-motion all work cleanly. */
+
+.gx-voice-mic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.gx-voice-mic:hover:not(:disabled) {
+  color: var(--arcane-text);
+  background: color-mix(in srgb, var(--arcane) 14%, transparent);
+}
+
+.gx-voice-mic:focus-visible {
+  outline: none;
+  border-color: var(--arcane-hover);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--arcane) 32%, transparent);
+  color: var(--text-strong);
+}
+
+.gx-voice-mic:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gx-voice-mic--recording {
+  color: var(--status-danger);
+  background: var(--status-danger-bg);
+  border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
+  box-shadow: 0 0 0 calc(2px + var(--gx-mic-level, 0) * 4px)
+    color-mix(in srgb, var(--status-danger) 28%, transparent);
+  animation: gx-voice-pulse 1.4s ease-in-out infinite;
+}
+
+.gx-voice-mic--recording:hover:not(:disabled) {
+  color: var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 20%, transparent);
+}
+
+.gx-voice-mic--busy {
+  color: var(--arcane-text);
+}
+
+.gx-voice-mic--input {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.gx-voice-mic--textarea {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  z-index: 1;
+}
+
+.gx-field__wrap--textarea {
+  position: relative;
+  display: block;
+}
+
+.gx-input--has-mic {
+  padding-right: 36px;
+}
+
+textarea.gx-input--has-mic {
+  padding-right: 38px;
+}
+
+.gx-chipinput--has-mic {
+  position: relative;
+  padding-right: 34px;
+}
+
+.gx-chipinput__mic {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.gx-voice-mic__spin {
+  animation: gx-voice-spin 0.9s linear infinite;
+}
+
+.gx-read-aloud--playing {
+  color: var(--arcane-text);
+}
+
+.gx-journal__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+@keyframes gx-voice-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gx-voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-voice-mic--recording,
+  .gx-voice-mic__spin {
+    animation: none;
+  }
+  .gx-voice-mic--recording {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-danger) 40%, transparent);
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-voice-mic {
+    border-color: ButtonBorder;
+  }
+  .gx-voice-mic--recording {
+    border-color: Highlight;
+    color: Highlight;
+  }
+}

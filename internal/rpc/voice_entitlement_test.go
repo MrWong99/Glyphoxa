@@ -13,9 +13,18 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/audio"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm/groq"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/speech"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/stt"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
 )
+
+type stubEntitlementSTT struct{}
+
+func (stubEntitlementSTT) Transcribe(context.Context, []audio.Frame) (stt.Transcript, error) {
+	return stt.Transcript{Text: "ok"}, nil
+}
 
 // scriptedEnt is a scripted PlatformKeyEntitlement recording which tenants it
 // was consulted for (the recap-test precedent).
@@ -49,6 +58,9 @@ func entitlementSrv(t *testing.T, store *fakeVoiceStore, ent llmbuild.PlatformKe
 	srv.newSynth = func(string) tts.Synthesizer {
 		return &fakeSynth{chunks: []tts.AudioChunk{{PCM: make([]byte, 480), SampleRate: 24000, Channels: 1}}}
 	}
+	reg := speech.DefaultRegistry()
+	reg.RegisterSTT("elevenlabs", func(speech.STTConfig) (stt.Recognizer, error) { return stubEntitlementSTT{}, nil })
+	srv.SetSpeechRegistry(reg)
 	srv.listModels = func(context.Context, string) ([]string, error) { return []string{groq.DefaultModel}, nil }
 	srv.pingLLM = func(context.Context, string) error { return nil }
 	srv.pingImage = func(context.Context, string) error { return nil }
@@ -69,6 +81,7 @@ func TestVoiceRPCs_EntitlementRefusedOnEnvFallback(t *testing.T) {
 			return &fakeVoiceStore{configs: map[storage.Component]storage.ProviderConfig{
 				storage.ComponentLLM: {Component: storage.ComponentLLM, Provider: "groq", CredentialsLast4: "env"},
 				storage.ComponentTTS: {Component: storage.ComponentTTS, Provider: "elevenlabs", CredentialsLast4: "env"},
+				storage.ComponentSTT: {Component: storage.ComponentSTT, Provider: "elevenlabs", CredentialsLast4: "env"},
 			}}
 		},
 	}
@@ -83,6 +96,19 @@ func TestVoiceRPCs_EntitlementRefusedOnEnvFallback(t *testing.T) {
 		},
 		"PreviewVoice": func(srv *VoiceServer) error {
 			_, err := srv.PreviewVoice(tenantCtx(), connect.NewRequest(&managementv1.PreviewVoiceRequest{VoiceId: "v-x"}))
+			return err
+		},
+		"TranscribeAudio": func(srv *VoiceServer) error {
+			_, err := srv.TranscribeAudio(tenantCtx(), connect.NewRequest(&managementv1.TranscribeAudioRequest{
+				Audio: make([]byte, 1600),
+			}))
+			return err
+		},
+		"ReadAloud": func(srv *VoiceServer) error {
+			_, err := srv.ReadAloud(tenantCtx(), connect.NewRequest(&managementv1.ReadAloudRequest{
+				Text:    "Hello world",
+				VoiceId: "v-x",
+			}))
 			return err
 		},
 	}

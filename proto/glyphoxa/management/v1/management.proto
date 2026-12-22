@@ -4629,6 +4629,16 @@ service VoiceService {
   rpc GetProviderHealth(GetProviderHealthRequest) returns (GetProviderHealthResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  // TranscribeAudio transcribes a short browser-recorded dictation clip into
+  // text using the Tenant's configured (or Platform) STT provider, optionally
+  // biased with Campaign Keyterms when campaign_id is set (ADR-0077). Paid
+  // off-session call: auth + CSRF guarded and metered to the Usage Ledger.
+  rpc TranscribeAudio(TranscribeAudioRequest) returns (TranscribeAudioResponse);
+  // ReadAloud synthesizes prose text (such as a Recap, Butler Planning Chat
+  // reply, Wiki entry, or Journal Entry) into playable browser audio using a
+  // Campaign Agent/Butler voice or an explicit voice_id (ADR-0077). Paid
+  // off-session call: auth + CSRF guarded and metered to the Usage Ledger.
+  rpc ReadAloud(ReadAloudRequest) returns (ReadAloudResponse);
 }
 
 // Voice is the wire view of one selectable TTS voice (ADR-0022/0023). It carries
@@ -4675,6 +4685,73 @@ message PreviewVoiceResponse {
   int32 channels = 3;
   // mime_type is the IANA media type of audio (e.g. "audio/wav").
   string mime_type = 4;
+}
+
+// TranscribeAudioRequest submits a short browser-recorded clip for batch
+// Speech-to-Text dictation (ADR-0077).
+message TranscribeAudioRequest {
+  // audio is the captured audio payload (max 2 MiB): raw 16 kHz mono signed
+  // 16-bit little-endian PCM ("pcm_s16le_16") or a RIFF/WAVE container wrapping
+  // 16 kHz mono PCM16 ("wav").
+  bytes audio = 1 [(limit) = {max_len: 2097152}];
+  // campaign_id is an optional Campaign Scope used to bias recognition toward
+  // Campaign vocabulary (NPC/Character/public KG Node names) and the Campaign
+  // Language. Checked against the caller's Workspace.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+  // language is an optional BCP-47 language hint fallback when no Campaign
+  // Language applies (e.g. "en", "de").
+  string language = 3 [(limit) = {max_len: 32}];
+  // format identifies the encoding of audio: "pcm_s16le_16" (default when
+  // empty) or "wav".
+  string format = 4 [(limit) = {max_len: 32}];
+}
+
+// TranscribeAudioResponse carries the recognized dictation text and metadata.
+message TranscribeAudioResponse {
+  // text is the transcribed utterance.
+  string text = 1;
+  // language is the primary BCP-47 language hint passed to the recognizer
+  // (empty when auto-detected).
+  string language = 2;
+  // provider is the STT provider id that handled the request (e.g. "elevenlabs").
+  string provider = 3;
+  // duration_ms is the duration of the submitted audio clip in milliseconds.
+  int32 duration_ms = 4;
+}
+
+// ReadAloudRequest asks the server to synthesize prose text into browser-
+// playable speech (ADR-0077).
+message ReadAloudRequest {
+  // text is the prose to speak (max 4000 runes). Basic Markdown syntax is
+  // stripped server-side before synthesis so headings, links, and emphasis
+  // sound natural.
+  string text = 1 [(limit) = {max_len: 4000}];
+  // campaign_id is an optional Campaign Scope used to resolve the Campaign's
+  // Butler (or agent_id) voice and language. Checked against the caller's
+  // Workspace.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+  // agent_id optionally selects a specific Agent in campaign_id whose Voice
+  // speaks the text (validated against the Campaign and guest visibility).
+  string agent_id = 3 [(limit) = {max_len: 64}];
+  // provider optionally selects a registered TTS provider id (empty defaults to
+  // the resolved voice's provider or "elevenlabs").
+  string provider = 4 [(limit) = {max_len: 64}];
+  // voice_id optionally overrides the vendor voice id directly.
+  string voice_id = 5 [(limit) = {max_len: 64}];
+  // language is an optional BCP-47 language hint fallback (e.g. "en", "de").
+  string language = 6 [(limit) = {max_len: 32}];
+}
+
+// ReadAloudResponse carries the synthesized audio blob and metadata.
+message ReadAloudResponse {
+  // audio is the self-contained audio payload playable by an HTML <audio> element.
+  bytes audio = 1;
+  // content_type is the IANA media type of audio (e.g. "audio/wav").
+  string content_type = 2;
+  // provider is the TTS provider id that synthesized the audio (e.g. "elevenlabs").
+  string provider = 3;
+  // duration_ms is the duration of the synthesized audio in milliseconds.
+  int32 duration_ms = 4;
 }
 
 // ListModelsRequest names the provider whose model catalog to return.

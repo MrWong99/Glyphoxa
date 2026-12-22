@@ -10,6 +10,8 @@ import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import { useI18n } from "@/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
+import { insertTextIntoElement } from "@/lib/insertText";
 import { invalidateKnowledgeReads } from "./knowledgeCache";
 
 // Node portraits (#590): a picture on an entry, generated from its own prose or
@@ -53,6 +55,7 @@ export function NodePortrait({ node }: { node: Node }) {
     setDraft(null);
   };
 
+  const promptInput = useRef<HTMLInputElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   // Removing a portrait is not undoable (a generated one cost an image run and
   // cannot be regenerated identically), so it asks first.
@@ -156,14 +159,25 @@ export function NodePortrait({ node }: { node: Node }) {
           seed. A GM-only entry has no public prose to seed from (the server
           refuses), so generation is disabled rather than offered-then-denied. */}
       {!node.gmPrivate && (
-        <input
-          className="gx-input"
-          aria-label={t("knowledge.portraitPromptLabel")}
-          placeholder={t("knowledge.portraitPromptPlaceholder")}
-          value={prompt}
-          disabled={pending}
-          onChange={(e) => setPrompt(e.target.value)}
-        />
+        <div className="gx-field__wrap">
+          <input
+            ref={promptInput}
+            className="gx-input gx-input--has-mic"
+            aria-label={t("knowledge.portraitPromptLabel")}
+            placeholder={t("knowledge.portraitPromptPlaceholder")}
+            value={prompt}
+            disabled={pending}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+          {!pending && (
+            <VoiceMicButton
+              placement="input"
+              onTranscript={(spoken) => {
+                if (promptInput.current) insertTextIntoElement(promptInput.current, spoken);
+              }}
+            />
+          )}
+        </div>
       )}
 
       <div className="gx-portrait__actions">

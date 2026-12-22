@@ -2,10 +2,9 @@ package wirenpc
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/MrWong99/Glyphoxa/internal/storage"
-	"github.com/MrWong99/Glyphoxa/pkg/voice/address"
+	"github.com/MrWong99/Glyphoxa/internal/sttterms"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	stteleven "github.com/MrWong99/Glyphoxa/pkg/voice/stt/elevenlabs"
 )
@@ -79,69 +78,36 @@ func keytermSpecs(cfg Config) []npcSpec {
 // sttLanguageCode reduces a Campaign Language to the primary subtag the
 // recognizer takes as language_code ("de-DE" → "de"); "" stays "" (auto-detect).
 func sttLanguageCode(language string) string {
-	language = strings.ToLower(strings.TrimSpace(language))
-	if i := strings.IndexAny(language, "-_"); i >= 0 {
-		language = language[:i]
-	}
-	return language
+	return sttterms.LanguageCode(language)
 }
 
 // sessionSTTTerms lists the names the recognizer should expect in one Voice
-// Session, most important first — the provider's cap keeps the head of the list:
-//
-//  1. the NAMES that route an utterance: every Cast NPC's, then the Butler's. A
-//     big Cast must not lose an NPC's name to another NPC's third spelling;
-//  2. the names that route once the GM switches a Stand-in on (ADR-0066): every
-//     player character whose player allowed one and that has a Stand-in voice.
-//     The list is fixed at session start, before anyone knows who is absent;
-//  3. the NPCs' aliases, in the order of 1 — the names Address Detection
-//     matches, not the truncation aliases derived from them;
-//  4. the player characters' names, then their aliases. They route nothing; they
-//     are there so the Transcript and the NPCs read them right.
-//
-// A term that is an everyday word of the Campaign Language is left out
-// ([address.IsCommonWord]). The recognizer rewrites a keyterm's homophones to the
-// keyterm, so an NPC literally called "Wolf" would otherwise turn every spoken
-// "Wolf" into the spelling that routes as an exact name. A term already listed,
-// ignoring case, is not listed twice.
+// Session, most important first — delegating to the shared [sttterms.Collect]
+// builder (ADR-0077) so live voice sessions and web dictation apply identical
+// priority, deduplication, and common-word filtering.
 func sessionSTTTerms(npcs []npcSpec, players []storage.Character, language string) []string {
-	var terms []string
-	seen := make(map[string]struct{})
-	add := func(candidates ...string) {
-		for _, c := range candidates {
-			c = strings.TrimSpace(c)
-			key := strings.ToLower(c)
-			if _, dup := seen[key]; dup || c == "" || address.IsCommonWord(language, c) {
-				continue
-			}
-			seen[key] = struct{}{}
-			terms = append(terms, c)
+	agents := make([]sttterms.AgentEntry, len(npcs))
+	for i, spec := range npcs {
+		agents[i] = sttterms.AgentEntry{
+			Name:     spec.name,
+			Aliases:  spec.aliases,
+			IsButler: spec.role == string(storage.AgentRoleButler),
 		}
 	}
-	// castThenButler visits the Cast NPCs in roster order, then the Butler.
-	castThenButler := func(visit func(npcSpec)) {
-		for _, butlerPass := range []bool{false, true} {
-			for _, spec := range npcs {
-				if (spec.role == string(storage.AgentRoleButler)) == butlerPass {
-					visit(spec)
-				}
-			}
+	chars := make([]sttterms.CharacterEntry, len(players))
+	for i, c := range players {
+		chars[i] = sttterms.CharacterEntry{
+			Name:         c.Name,
+			Aliases:      c.Aliases,
+			StandInReady: standInReady(c),
 		}
 	}
-	castThenButler(func(spec npcSpec) { add(spec.name) })
-	for _, c := range players {
-		if standInReady(c) {
-			add(c.Name)
-		}
-	}
-	castThenButler(func(spec npcSpec) { add(spec.aliases...) })
-	for _, c := range players {
-		add(c.Name)
-	}
-	for _, c := range players {
-		add(c.Aliases...)
-	}
-	return terms
+	return sttterms.Collect(sttterms.Input{
+		Agents:         agents,
+		Characters:     chars,
+		Language:       language,
+		IncludePrivate: true,
+	})
 }
 
 // standInReady reports whether the GM could switch a Stand-in on for c as far as
