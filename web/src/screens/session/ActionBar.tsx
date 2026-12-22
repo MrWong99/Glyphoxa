@@ -42,6 +42,7 @@ import { computeInsertedText } from "@/lib/insertText";
 import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
 import { useAtMost } from "@/lib/useAtMost";
 import { useLiveSession } from "@/lib/useLiveSession";
+import { VoiceDesk } from "./VoiceDesk";
 
 import "@/actions/actions.css";
 import "./actionBar.css";
@@ -302,6 +303,24 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
     />
   );
 
+  const voiceDesk = (
+    <VoiceDesk
+      report={report}
+      onOpenForm={(name, prefill) => {
+        openForm(name, prefill, true);
+        if (phone) setSheetOpen(true);
+      }}
+      onPrefillLine={(next) => {
+        if (phone) {
+          setText(next);
+          setSheetOpen(true);
+        } else {
+          lineRef.current?.prefill(next);
+        }
+      }}
+    />
+  );
+
   if (phone) {
     return (
       <>
@@ -316,6 +335,7 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
           >
             {t("actions.openSheet")}
           </Button>
+          {voiceDesk}
         </div>
         <Dialog
           variant="sheet"
@@ -399,6 +419,7 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
         {more}
       </div>
       {line}
+      {voiceDesk}
       {elsewhere}
       {statusRegion}
     </div>

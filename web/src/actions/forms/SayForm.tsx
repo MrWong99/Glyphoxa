@@ -21,7 +21,7 @@ export function SayForm({ prefill }: { prefill?: Prefill }) {
   const { host, status, run, busy } = useFormRun();
   const puppets = usePuppetSource(host !== null);
   const [target, setTarget] = useState(prefill?.as ?? "");
-  const [text, setText] = useState("");
+  const [text, setText] = useState(prefill?.text ?? "");
 
   if (!host) return null;
 

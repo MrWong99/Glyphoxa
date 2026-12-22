@@ -1,0 +1,347 @@
+/* Push-to-Talk GM Voice Desk (ADR-0078).
+ * Co-located stylesheet using ONLY semantic tokens from styles/tokens.css so
+ * Arcane Dark, Arcane Light, custom Themes (ADR-0076), forced-colors, and
+ * reduced-motion all work cleanly. */
+
+.gx-voice-desk {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  padding-top: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-voice-desk__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  min-width: 0;
+}
+
+.gx-voice-desk__target-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.gx-voice-desk__target {
+  min-height: var(--control-sm);
+  max-width: 180px;
+  padding: 2px var(--spacing-sm);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  color: var(--text-default);
+  font-family: var(--font-base);
+  font-size: var(--body-sm);
+  line-height: var(--body-line-tight);
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.gx-voice-desk__target:hover:not(:disabled) {
+  border-color: var(--border-control-hover);
+}
+
+.gx-voice-desk__target:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.gx-voice-desk__buttons {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+.gx-voice-desk__ptt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-height: var(--control-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text-default);
+  font-family: var(--font-base);
+  font-size: var(--body-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.gx-voice-desk__ptt:hover:not(:disabled) {
+  border-color: var(--border-control-hover);
+  background: var(--surface-card-hover);
+  color: var(--text-strong);
+}
+
+.gx-voice-desk__ptt:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Primary Command PTT button */
+.gx-voice-desk__ptt--command {
+  border-color: color-mix(in srgb, var(--arcane) 50%, var(--border-control));
+  background: color-mix(in srgb, var(--arcane) 14%, var(--surface-raised));
+  color: var(--text-strong);
+}
+
+.gx-voice-desk__ptt--command:hover:not(:disabled) {
+  border-color: var(--arcane-hover);
+  background: color-mix(in srgb, var(--arcane) 22%, var(--surface-raised));
+}
+
+/* Private Whisper (/direct) PTT button — subtle rune privacy accent */
+.gx-voice-desk__ptt--direct {
+  border-color: var(--border-rune);
+  background: var(--rune-soft);
+  color: var(--text-strong);
+}
+
+.gx-voice-desk__ptt--direct:hover:not(:disabled) {
+  border-color: var(--rune);
+  background: color-mix(in srgb, var(--rune) 18%, transparent);
+}
+
+.gx-voice-desk__privacy-icon {
+  color: var(--rune);
+  flex-shrink: 0;
+}
+
+/* Recording active state with live mic level ring */
+.gx-voice-desk__ptt--recording {
+  border-color: var(--status-danger);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+  box-shadow: 0 0 0 calc(2px + var(--gx-mic-level, 0) * 4px)
+    color-mix(in srgb, var(--status-danger) 30%, transparent);
+  animation: gx-voice-desk-pulse 1.4s ease-in-out infinite;
+}
+
+.gx-voice-desk__ptt--recording:hover:not(:disabled) {
+  border-color: var(--status-danger);
+  background: color-mix(in srgb, var(--status-danger) 22%, transparent);
+  color: var(--status-danger-text);
+}
+
+.gx-voice-desk__ptt--busy {
+  color: var(--arcane-text);
+}
+
+.gx-voice-desk__kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--spacing-xs);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-inset);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1.2;
+}
+
+.gx-voice-desk__autosend {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+}
+
+.gx-voice-desk__spin {
+  animation: gx-voice-desk-spin 0.9s linear infinite;
+}
+
+/* Live status announcement region (kept in a11y tree when empty) */
+.gx-voice-desk__live {
+  margin: 0;
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.gx-voice-desk__live:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* ---- Safe Preview Strip ----------------------------------------------------- */
+.gx-voice-desk__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.gx-voice-desk__preview[data-confidence="ambiguous"] {
+  border-color: color-mix(in srgb, var(--status-warning) 50%, var(--border-default));
+  background: color-mix(in srgb, var(--status-warning) 6%, var(--surface-raised));
+}
+
+.gx-voice-desk__preview[data-confidence="unknown"] {
+  border-color: color-mix(in srgb, var(--status-danger) 45%, var(--border-default));
+  background: color-mix(in srgb, var(--status-danger) 5%, var(--surface-raised));
+}
+
+.gx-voice-desk__preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  min-width: 0;
+}
+
+.gx-voice-desk__transcript {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-default);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.gx-voice-desk__payload {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.gx-voice-desk__reason {
+  margin: 0;
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+}
+
+.gx-voice-desk__candidates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.gx-voice-desk__candidates-label {
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+}
+
+.gx-voice-desk__preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-top: 2px;
+}
+
+.gx-voice-desk__local-status {
+  margin: 0;
+  font-size: var(--body-sm);
+  color: var(--text-default);
+}
+
+.gx-voice-desk__error {
+  margin-top: var(--spacing-xs);
+}
+
+/* ---- Animations ------------------------------------------------------------- */
+@keyframes gx-voice-desk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes gx-voice-desk-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+/* ---- Responsive ------------------------------------------------------------- */
+@media (max-width: 900px) {
+  .gx-voice-desk__row {
+    gap: var(--spacing-xs);
+  }
+
+  .gx-voice-desk__target {
+    max-width: 150px;
+  }
+
+  .gx-voice-desk__autosend {
+    margin-inline-start: 0;
+  }
+
+  .gx-voice-desk__kbd {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .gx-voice-desk__ptt,
+  .gx-voice-desk__target {
+    min-height: var(--target-coarse);
+  }
+}
+
+/* ---- Reduced Motion --------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .gx-voice-desk__ptt--recording,
+  .gx-voice-desk__spin {
+    animation: none;
+  }
+  .gx-voice-desk__ptt--recording {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-danger) 45%, transparent);
+  }
+}
+
+:root[data-reduce-motion="true"] .gx-voice-desk__ptt--recording,
+:root[data-reduce-motion="true"] .gx-voice-desk__spin {
+  animation: none;
+}
+
+/* ---- High Contrast / Forced Colors ------------------------------------------ */
+@media (forced-colors: active) {
+  .gx-voice-desk__ptt,
+  .gx-voice-desk__target,
+  .gx-voice-desk__preview {
+    border: 1px solid CanvasText;
+  }
+
+  .gx-voice-desk__ptt--recording {
+    border-color: Highlight;
+    color: Highlight;
+  }
+}

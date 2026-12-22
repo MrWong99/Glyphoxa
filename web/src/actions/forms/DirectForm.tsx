@@ -18,10 +18,11 @@ import "../actions.css";
 //
 // PRIVACY. The note is `useState` in this component and nothing else: it is
 // not lifted, not mirrored into a ref, a key, a tooltip, a title, the URL or
-// storage, and it is gone when the form unmounts. It leaves through the
-// host's `run` to the server. What the form shows afterwards ("Last sent from
-// this browser: 20:15, 3 replies") is the host's record of who, how long and
-// when — never of what.
+// storage, and it is gone when the form unmounts (including when initialized
+// from `prefill?.note` via the Voice Desk's ephemeral in-memory "Edit in form"
+// handoff). It leaves through the host's `run` to the server. What the form
+// shows afterwards ("Last sent from this browser: 20:15, 3 replies") is the
+// host's record of who, how long and when — never of what.
 
 /** How long a directive lasts, as the control offers it; 0 = until cleared. */
 const TURN_CHOICES = [1, 3, 5, 0] as const;
@@ -36,7 +37,7 @@ export function DirectForm({ prefill }: { prefill?: Prefill }) {
   const { host, status, run, busy } = useFormRun();
   const puppets = usePuppetSource(host !== null);
   const [target, setTarget] = useState(prefill?.as ?? "");
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(prefill?.note ?? "");
   const [turns, setTurns] = useState(() => initialTurns(prefill?.turns));
 
   if (!host) return null;

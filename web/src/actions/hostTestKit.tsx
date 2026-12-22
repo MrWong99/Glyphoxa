@@ -10,6 +10,7 @@ import {
   CampaignSchema,
   CampaignService,
   CharacterSchema,
+  ClipHighlightResponseSchema,
   GenerateRecapResponseSchema,
   GetActiveCampaignResponseSchema,
   GetCampaignRosterResponseSchema,
@@ -232,6 +233,10 @@ export function mountHost(opts: HostOpts = {}): Harness {
           await on("setScene", { sceneId: req.sceneId });
           state.sceneId = req.sceneId;
           return create(SetSceneResponseSchema, { activeScene: sceneOf(), offSceneAgentIds: offSceneOf() });
+        },
+        clipHighlight: async (req) => {
+          await on("clipHighlight", { seconds: req.seconds });
+          return create(ClipHighlightResponseSchema, { seconds: req.seconds > 0 ? req.seconds : 45 });
         },
         rollDice: async (req) => {
           await on("rollDice", { expression: req.expression });
