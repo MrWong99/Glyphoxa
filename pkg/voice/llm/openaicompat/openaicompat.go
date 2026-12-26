@@ -34,6 +34,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/openai/openai-go/v3"
@@ -83,6 +84,10 @@ type Client struct {
 	// streamed tool calls (e.g. Gemini thought signatures) so subsequent tool
 	// rounds echo them back verbatim (see passthrough.go).
 	toolExtras *toolExtraStore
+	// synthID mints unique fallback call IDs if a non-standard OpenAI-compat
+	// gateway omits `tool_calls[i].id`, keeping tool_call_id correlation and
+	// toolExtras keys collision-free.
+	synthID atomic.Uint64
 
 	oai openai.Client
 }

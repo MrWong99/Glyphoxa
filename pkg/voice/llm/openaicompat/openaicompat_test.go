@@ -1579,3 +1579,270 @@ func TestComplete_GeminiArrayErrorBody_SurfacesInHTTPError(t *testing.T) {
 		}
 	})
 }
+
+// TestComplete_ParallelToolCalls_CollidingIndex pins the Gemini OpenAI-compat
+// streaming quirk where parallel tool calls all report index 0 (or omit index).
+// Every call must be decoded as its own EventToolCall with intact JSON
+// arguments and its own extra_content, without concatenating JSON payloads or
+// leaking the first call's thought_signature onto later calls.
+func TestComplete_ParallelToolCalls_CollidingIndex(t *testing.T) {
+	cases := []struct {
+		name   string
+		chunks []string
+	}{
+		{
+			name: "separate SSE chunks all index 0",
+			chunks: []string{
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_voices","type":"function","function":{"name":"list_voices","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig_first"}}}]}}]}`),
+				sse(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_search","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"Core Keeper\"}"}}]}}]}`),
+				sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			},
+		},
+		{
+			name: "single SSE chunk with omitted indices",
+			chunks: []string{
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"id":"call_voices","type":"function","function":{"name":"list_voices","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig_first"}}},{"id":"call_search","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"Core Keeper\"}"}}]}}]}`),
+				sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var round atomic.Int32
+			var round1Body atomic.Value
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := readBody(r)
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				if round.Add(1) == 1 {
+					for _, chunk := range tc.chunks {
+						_, _ = w.Write([]byte(chunk))
+					}
+					return
+				}
+				round1Body.Store(body)
+				_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}`)))
+			}))
+			defer srv.Close()
+
+			c := newClient(srv.URL)
+			ch0, err := c.Complete(context.Background(), llm.Request{
+				Messages: []llm.Message{{Role: llm.RoleUser, Text: "Look up Core Keeper and list voices."}},
+			})
+			if err != nil {
+				t.Fatalf("round 0 Complete: %v", err)
+			}
+			var calls []llm.ToolCall
+			for _, ev := range collect(t, ch0) {
+				if ev.Type == llm.EventToolCall {
+					calls = append(calls, ev.ToolCall)
+				}
+			}
+			if len(calls) != 2 {
+				t.Fatalf("round 0 tool calls = %d (%+v), want 2", len(calls), calls)
+			}
+			if calls[0].ID != "call_voices" || calls[0].Name != "list_voices" || string(calls[0].Input) != `{}` {
+				t.Errorf("calls[0] = %+v, want call_voices/list_voices/{}", calls[0])
+			}
+			if calls[1].ID != "call_search" || calls[1].Name != "web_search" || string(calls[1].Input) != `{"query":"Core Keeper"}` {
+				t.Errorf("calls[1] = %+v, want call_search/web_search/{\"query\":\"Core Keeper\"}", calls[1])
+			}
+
+			// Replay round 1 and verify both tool calls carry valid JSON arguments
+			// and only call_voices echoes extra_content.
+			ch1, err := c.Complete(context.Background(), llm.Request{
+				Messages: []llm.Message{
+					{Role: llm.RoleUser, Text: "Look up Core Keeper and list voices."},
+					{Role: llm.RoleAssistant, ToolCalls: calls},
+					{Role: llm.RoleTool, ToolResults: []llm.ToolResult{
+						{CallID: "call_voices", Content: "Voice A"},
+						{CallID: "call_search", Content: "Core Keeper summary"},
+					}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("round 1 Complete: %v", err)
+			}
+			collect(t, ch1)
+
+			raw, _ := round1Body.Load().([]byte)
+			var body struct {
+				Messages []struct {
+					Role      string            `json:"role"`
+					ToolCalls []json.RawMessage `json:"tool_calls"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatalf("round 1 body not JSON: %v", err)
+			}
+			if len(body.Messages) < 2 || len(body.Messages[1].ToolCalls) != 2 {
+				t.Fatalf("unexpected round 1 assistant tool_calls: %s", raw)
+			}
+			var first, second map[string]json.RawMessage
+			_ = json.Unmarshal(body.Messages[1].ToolCalls[0], &first)
+			_ = json.Unmarshal(body.Messages[1].ToolCalls[1], &second)
+			if string(first["extra_content"]) != `{"google":{"thought_signature":"sig_first"}}` {
+				t.Errorf("first extra_content = %s, want sig_first", first["extra_content"])
+			}
+			if _, hasExtra := second["extra_content"]; hasExtra {
+				t.Errorf("second call unexpectedly stole extra_content: %s", second["extra_content"])
+			}
+		})
+	}
+}
+
+// TestComplete_ParallelToolCalls_CollidingIndex_SameNameAndNoID pins parallel
+// calls to the same function name when index collides (with or without IDs), as
+// well as distinct-index interleaved streaming and fallback JSON sanitization on
+// replay of malformed tool arguments.
+func TestComplete_ParallelToolCalls_CollidingIndex_SameNameAndNoID(t *testing.T) {
+	t.Run("same tool twice with omitted IDs and index 0", func(t *testing.T) {
+		var round atomic.Int32
+		var round1Body atomic.Value
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := readBody(r)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if round.Add(1) == 1 {
+				_, _ = w.Write([]byte(
+					sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"type":"function","function":{"name":"web_search","arguments":"{\"query\":\"Core Keeper bosses\"}"},"extra_content":{"google":{"thought_signature":"sig_noid"}}}]}}]}`) +
+						sse(`{"choices":[{"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"web_search","arguments":"{\"query\":\"Core Keeper biomes\"}"}}]}}]}`) +
+						sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+				))
+				return
+			}
+			round1Body.Store(body)
+			_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`)))
+		}))
+		defer srv.Close()
+
+		c := newClient(srv.URL)
+		ch, err := c.Complete(context.Background(), llm.Request{
+			Messages: []llm.Message{{Role: llm.RoleUser, Text: "search twice"}},
+		})
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		var calls []llm.ToolCall
+		for _, ev := range collect(t, ch) {
+			if ev.Type == llm.EventToolCall {
+				calls = append(calls, ev.ToolCall)
+			}
+		}
+		if len(calls) != 2 {
+			t.Fatalf("calls = %d (%+v), want 2", len(calls), calls)
+		}
+		if calls[0].ID == "" || calls[1].ID == "" || calls[0].ID == calls[1].ID {
+			t.Errorf("synthesized IDs must be non-empty and distinct: %q vs %q", calls[0].ID, calls[1].ID)
+		}
+		if string(calls[0].Input) != `{"query":"Core Keeper bosses"}` {
+			t.Errorf("calls[0].Input = %s", calls[0].Input)
+		}
+		if string(calls[1].Input) != `{"query":"Core Keeper biomes"}` {
+			t.Errorf("calls[1].Input = %s", calls[1].Input)
+		}
+
+		ch1, err := c.Complete(context.Background(), llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleUser, Text: "search twice"},
+				{Role: llm.RoleAssistant, ToolCalls: calls},
+				{Role: llm.RoleTool, ToolResults: []llm.ToolResult{
+					{CallID: calls[0].ID, Content: "bosses"},
+					{CallID: calls[1].ID, Content: "biomes"},
+				}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("round 1 Complete: %v", err)
+		}
+		collect(t, ch1)
+
+		raw, _ := round1Body.Load().([]byte)
+		var body struct {
+			Messages []struct {
+				ToolCalls []map[string]json.RawMessage `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("unmarshal round 1: %v", err)
+		}
+		if got := string(body.Messages[1].ToolCalls[0]["extra_content"]); got != `{"google":{"thought_signature":"sig_noid"}}` {
+			t.Errorf("replayed extra_content for synthesized id = %s", got)
+		}
+		if _, hasExtra := body.Messages[1].ToolCalls[1]["extra_content"]; hasExtra {
+			t.Errorf("second call should not carry extra_content")
+		}
+	})
+
+	t.Run("interleaved distinct indices still reassemble fragments", func(t *testing.T) {
+		srv := sseServer(t, nil,
+			sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_a","type":"function","function":{"name":"foo","arguments":"{\"x\":"}}]}}]}`),
+			sse(`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","type":"function","function":{"name":"bar","arguments":"{\"y\":"}}]}}]}`),
+			sse(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}}]}`),
+			sse(`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}}]}}]}`),
+			sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+		)
+		defer srv.Close()
+
+		c := newClient(srv.URL)
+		ch, err := c.Complete(context.Background(), llm.Request{
+			Messages: []llm.Message{{Role: llm.RoleUser, Text: "interleaved"}},
+		})
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		var calls []llm.ToolCall
+		for _, ev := range collect(t, ch) {
+			if ev.Type == llm.EventToolCall {
+				calls = append(calls, ev.ToolCall)
+			}
+		}
+		if len(calls) != 2 || string(calls[0].Input) != `{"x":1}` || string(calls[1].Input) != `{"y":2}` {
+			t.Fatalf("unexpected interleaved calls: %+v", calls)
+		}
+	})
+
+	t.Run("malformed replay arguments fall back to empty JSON object", func(t *testing.T) {
+		var capture atomic.Value
+		srv := sseServer(t, &capture,
+			sse(`{"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}`),
+		)
+		defer srv.Close()
+
+		c := newClient(srv.URL)
+		ch, err := c.Complete(context.Background(), llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleUser, Text: "hi"},
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "call_bad", Name: "web_search", Input: json.RawMessage(`{}{"query":"broken"}`)},
+				}},
+				{Role: llm.RoleTool, ToolResults: []llm.ToolResult{
+					{CallID: "call_bad", Content: "invalid arguments", IsError: true},
+				}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		collect(t, ch)
+
+		raw, _ := capture.Load().([]byte)
+		var body struct {
+			Messages []struct {
+				ToolCalls []struct {
+					Function struct {
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("unmarshal capture: %v", err)
+		}
+		got := body.Messages[1].ToolCalls[0].Function.Arguments
+		if got != "{}" {
+			t.Errorf("replayed arguments = %q, want {}", got)
+		}
+	})
+}
