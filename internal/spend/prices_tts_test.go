@@ -9,12 +9,13 @@ import (
 
 func approxEq(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
-// TestEstimateTTSUSD_ModelAware pins the #702 model-aware TTS price with
-// HARD-CODED expectations (the meter_test discipline): eleven_v4_turbo bills
-// half of eleven_v3's credits per character (the character-cost header showed
-// ~0.22 vs ~0.44 credits/char, 2026-11-22), so 1000 v4_turbo characters cost
-// half the 1000 v3 ones. A model without its own row keeps the ElevenLabs
-// provider rate; an unknown provider keeps the conservative default.
+// TestEstimateTTSUSD_ModelAware pins the #702 model-aware TTS price (reconciled
+// to Creator-plan rates in #889) with HARD-CODED expectations (the meter_test
+// discipline): eleven_v4_turbo bills half of eleven_v3's credits per character
+// (~0.22 vs ~0.44 credits/char at ~$0.1818 / 1k credits → $0.04 vs $0.08 per 1k
+// chars), so 1000 v4_turbo characters cost half the 1000 v3 ones. A model
+// without its own row keeps the ElevenLabs provider rate; an unknown provider
+// keeps the conservative default.
 func TestEstimateTTSUSD_ModelAware(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -22,11 +23,12 @@ func TestEstimateTTSUSD_ModelAware(t *testing.T) {
 		model    string
 		want     float64
 	}{
-		{observe.ProviderElevenLabs, "eleven_v3", 0.30},
-		{observe.ProviderElevenLabs, "eleven_v4_turbo", 0.15},
-		{observe.ProviderElevenLabs, "eleven_flash_v2_5", 0.15},
-		{observe.ProviderElevenLabs, "", 0.30},
-		{observe.ProviderElevenLabs, "some_future_model", 0.30},
+		{observe.ProviderElevenLabs, "eleven_v3", 0.08},
+		{observe.ProviderElevenLabs, "eleven_v4_turbo", 0.04},
+		{observe.ProviderElevenLabs, "eleven_flash_v2_5", 0.04},
+		{observe.ProviderElevenLabs, "eleven_turbo_v2_5", 0.04},
+		{observe.ProviderElevenLabs, "", 0.08},
+		{observe.ProviderElevenLabs, "some_future_model", 0.08},
 		{"unpriced-vendor", "eleven_v4_turbo", 0.50},
 	}
 	for _, tc := range cases {
