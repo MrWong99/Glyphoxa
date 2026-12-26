@@ -133,11 +133,11 @@ var unitFeePrices = map[llmKey]float64{
 // provider: the rate for a model with no row of its own in [ttsModelPricePer1kChars].
 // ElevenLabs bills submitted characters. ESTIMATES.
 var ttsPricePer1kChars = map[observe.Provider]float64{
-	// ElevenLabs standard multilingual voices — plan-dependent credit cost mapped
-	// to USD, captured 2026-07-07: ~$0.30 / 1000 characters. ESTIMATE. This is the
-	// full-credit tier (eleven_v3, eleven_v4, eleven_multilingual_v2: ~0.44
-	// credits/char on the character-cost header, 2026-11-22).
-	observe.ProviderElevenLabs: 0.30,
+	// ElevenLabs standard multilingual voices (full-credit tier: eleven_v3,
+	// eleven_v4, eleven_multilingual_v2) — Creator-plan API baseline reconciled
+	// 2026-12-26 (#889): ~0.44 credits/char at ~$0.1818 / 1k credits ≈ $0.08 /
+	// 1000 characters. ESTIMATE (plan-dependent).
+	observe.ProviderElevenLabs: 0.08,
 }
 
 // ttsModelKey identifies a model-specific TTS price row (#702), the (provider,
@@ -152,14 +152,15 @@ type ttsModelKey struct {
 // ESTIMATES, scaled from the provider rate by the vendor's own per-character
 // credit ratio.
 var ttsModelPricePer1kChars = map[ttsModelKey]float64{
-	// ElevenLabs half-credit tier: the character-cost response header showed
-	// ~0.22 credits/char for eleven_v4_turbo and eleven_flash_v2_5 against ~0.44
-	// for eleven_v3 (73 chars = 16 vs 32 credits, captured 2026-11-22), so these
-	// bill half the provider rate. eleven_turbo_v2_5 sits in the same published
-	// half-credit tier as flash. ESTIMATE (plan-dependent).
-	{observe.ProviderElevenLabs, "eleven_v4_turbo"}:   0.15,
-	{observe.ProviderElevenLabs, "eleven_flash_v2_5"}: 0.15,
-	{observe.ProviderElevenLabs, "eleven_turbo_v2_5"}: 0.15,
+	// ElevenLabs half-credit tier — Creator-plan API baseline reconciled
+	// 2026-12-26 (#889): ~0.22 credits/char at ~$0.1818 / 1k credits ≈ $0.04 /
+	// 1000 characters (confirmed against production CSV export: $0.217520 for
+	// 5,438 chars = $0.04 / 1k chars; half of eleven_v3's ~0.44 credits/char).
+	// eleven_flash_v2_5 and eleven_turbo_v2_5 sit in the same published
+	// half-credit tier. ESTIMATE (plan-dependent).
+	{observe.ProviderElevenLabs, "eleven_v4_turbo"}:   0.04,
+	{observe.ProviderElevenLabs, "eleven_flash_v2_5"}: 0.04,
+	{observe.ProviderElevenLabs, "eleven_turbo_v2_5"}: 0.04,
 }
 
 // sttPricePerHour are the known per-audio-hour STT rates (USD). ESTIMATES.
@@ -171,7 +172,10 @@ var sttPricePerHour = map[observe.Provider]float64{
 	// the binary sends: realtime with keyterms, the default since #701/#702. A
 	// batch or keyterm-less utterance is over-estimated by at most $0.10/h, which
 	// keeps the meter conservative. Replaces the stale $0.40 (2026-07-07).
-	// ESTIMATE.
+	// Live reconciliation on 2026-12-26 (#889) confirmed $0.30/h tracks real
+	// Creator-plan spend closely: scribe_v2_realtime billed ~1.98x measured audio
+	// (~10 s buckets at 12.0 credits/min → effective ~$0.269/h per measured
+	// hour), and empty 5 s keepalives were confirmed unbilled. ESTIMATE.
 	observe.ProviderElevenLabs: 0.30,
 }
 
@@ -185,8 +189,8 @@ type soundKey struct {
 
 // soundPricePerMinute are the known per-audio-minute sound-generation rates
 // (USD), keyed (provider, model). ESTIMATES: ElevenLabs bills both endpoints in
-// plan-dependent credits, mapped here at the same ~$0.30/1k-credit ratio the
-// TTS estimate uses, priced on the REQUESTED duration.
+// plan-dependent credits, mapped here at ~$0.30/1k credits on the REQUESTED
+// duration (conservative; not yet reconciled against Creator-plan invoices).
 var soundPricePerMinute = map[soundKey]float64{
 	// ElevenLabs sound-effects (sting) — vendor credit table captured
 	// 2026-08-18: ~100 credits per generation (≲22s) ≈ $0.03; normalized to
