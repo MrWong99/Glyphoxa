@@ -264,8 +264,13 @@ func assistantMessage(m llm.Message, extras *toolExtraStore) openai.ChatCompleti
 	am.ToolCalls = make([]openai.ChatCompletionMessageToolCallUnionParam, 0, len(m.ToolCalls))
 	for _, tc := range m.ToolCalls {
 		args := string(tc.Input)
-		if args == "" {
-			args = "{}" // a no-argument call still needs valid JSON arguments
+		if args == "" || !json.Valid([]byte(args)) {
+			// A no-argument call — or a malformed argument string that already
+			// surfaced as an error ToolResult on round 0 — still needs valid JSON
+			// here; strict OpenAI-compat gateways (e.g. Gemini) parse
+			// function.arguments as JSON on replay and reject invalid strings with
+			// HTTP 400 INVALID_ARGUMENT, preventing the model from recovering.
+			args = "{}"
 		}
 		fnCall := &openai.ChatCompletionMessageFunctionToolCallParam{
 			ID: tc.ID,
@@ -359,19 +364,54 @@ func toTools(defs []llm.ToolDef) []openai.ChatCompletionToolUnionParam {
 // function.arguments fragments. A completed call is flushed as one
 // [llm.EventToolCall] when finish_reason arrives (OpenAI emits no per-call stop,
 // so the finish chunk closes out all pending calls in arrival order).
+// pendingTool accumulates one streamed tool_call across SSE chunks until
+// finish_reason flushes it as an [llm.EventToolCall].
+type pendingTool struct {
+	id           string
+	name         string
+	args         strings.Builder
+	extraContent json.RawMessage
+}
+
+// isNewToolCall reports whether an incoming tool_call delta starts a brand-new
+// call rather than continuing the active pending call at the same tc.Index.
+//
+// Spec-compliant OpenAI streams increment tc.Index for each parallel tool call
+// (0, 1, 2, …) and omit id/name on subsequent argument-fragment deltas.
+// Google's OpenAI-compatible Gemini endpoint, however, frequently emits
+// parallel tool calls with a hardcoded or omitted index (every call decodes to
+// index 0). Without this check, parallel calls collide into one pendingTool:
+// the later call overwrites id/name, concatenates its JSON arguments onto the
+// earlier call's JSON (`{}{"query":"..."}`), and steals the first call's
+// extra_content (thought_signature) — breaking tool argument decoding AND
+// triggering a round-1 HTTP 400 INVALID_ARGUMENT from Gemini.
+func isNewToolCall(pt *pendingTool, tc openai.ChatCompletionChunkChoiceDeltaToolCall) bool {
+	// Distinct non-empty IDs on the same index always denote separate calls
+	// (including parallel calls to the same tool name).
+	if tc.ID != "" && pt.id != "" && tc.ID != pt.id {
+		return true
+	}
+	// When a gateway omits (or repeats) the call ID on colliding indices, a
+	// different function name — or a repeated function name after the previous
+	// call already holds complete JSON arguments — signals a new call.
+	if tc.Function.Name != "" && pt.name != "" {
+		if tc.Function.Name != pt.name {
+			return true
+		}
+		if tc.Function.Arguments != "" && pt.args.Len() > 0 && json.Valid([]byte(pt.args.String())) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[openai.ChatCompletionChunk], ch chan<- llm.StreamEvent) {
 	defer close(ch)
 	defer stream.Close()
 	defer safego.Recover(ctx, safego.ComponentProvider)
 
-	type pendingTool struct {
-		id           string
-		name         string
-		args         strings.Builder
-		extraContent json.RawMessage
-	}
-	tools := map[int64]*pendingTool{}
-	var order []int64
+	byIndex := map[int64]*pendingTool{}
+	var ordered []*pendingTool
 
 	send := func(ev llm.StreamEvent) bool {
 		select {
@@ -386,8 +426,7 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 	// flushTools emits an EventToolCall for every accumulated call, in arrival
 	// order. Returns false if the context was cancelled mid-flush.
 	flushTools := func() bool {
-		for _, idx := range order {
-			pt := tools[idx]
+		for _, pt := range ordered {
 			if pt == nil {
 				continue
 			}
@@ -395,19 +434,25 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 			if args == "" {
 				args = "{}" // a no-argument tool streams no argument fragments
 			}
+			id := pt.id
+			if id == "" {
+				id = fmt.Sprintf("call_synth_%d", c.synthID.Add(1))
+			}
 			if len(pt.extraContent) > 0 {
 				// Store BEFORE sending EventToolCall so a consumer that
 				// immediately starts round 1 on receipt sees the cached
 				// extra_content with a happens-before edge.
-				c.toolExtras.put(pt.id, pt.extraContent)
+				c.toolExtras.put(id, pt.extraContent)
 			}
 			if !send(llm.StreamEvent{
 				Type:     llm.EventToolCall,
-				ToolCall: llm.ToolCall{ID: pt.id, Name: pt.name, Input: json.RawMessage(args)},
+				ToolCall: llm.ToolCall{ID: id, Name: pt.name, Input: json.RawMessage(args)},
 			}) {
 				return false
 			}
 		}
+		ordered = ordered[:0]
+		clear(byIndex)
 		return true
 	}
 
@@ -482,11 +527,11 @@ func (c *Client) streamEvents(ctx context.Context, stream *ssestream.Stream[open
 		}
 
 		for _, tc := range choice.Delta.ToolCalls {
-			pt := tools[tc.Index]
-			if pt == nil {
+			pt := byIndex[tc.Index]
+			if pt == nil || isNewToolCall(pt, tc) {
 				pt = &pendingTool{}
-				tools[tc.Index] = pt
-				order = append(order, tc.Index)
+				byIndex[tc.Index] = pt
+				ordered = append(ordered, pt)
 			}
 			if tc.ID != "" {
 				pt.id = tc.ID

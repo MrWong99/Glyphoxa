@@ -60,6 +60,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
+	"github.com/MrWong99/Glyphoxa/internal/textnorm"
 	"github.com/MrWong99/Glyphoxa/internal/themegen"
 	"github.com/MrWong99/Glyphoxa/internal/websearch"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -475,7 +476,14 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	// trip. Web output remains sanitised and quoted as untrusted, and pseudo-XML
 	// call promotion remains unconditionally disabled.
 	loop.AllowWritesAfterUntrusted = !mode.open && !ManagementWithheld(ctx)
-	loop.OnToolResult = func(_ context.Context, name, _ string, isErr bool) {
+	loop.OnToolResult = func(_ context.Context, name, content string, isErr bool) {
+		if isErr {
+			e.log.Warn("planchat: tool error",
+				"thread_id", threadID,
+				"tool", name,
+				"err", textnorm.TruncateRunesEllipsis(content, 240),
+			)
+		}
 		ev.Tool(name, isErr)
 	}
 
