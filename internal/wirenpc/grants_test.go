@@ -91,30 +91,30 @@ func webSearchRoster() []npcSpec {
 	}
 }
 
-// TestScopeGrants_StripsButlerOnlyFromCharacter: a stale web_search row on a
-// Character NPC (and on an Agent with no role, which is a Character) never
-// reaches its GrantSet, backend or no backend; its other grants are untouched.
-func TestScopeGrants_StripsButlerOnlyFromCharacter(t *testing.T) {
-	for _, offered := range []bool{true, false} {
-		got := scopeGrants(webSearchRoster(), offered)
-		if names := grantNames(got[0]); len(names) != 2 || names[0] != "dice" || names[1] != "kg_query" {
-			t.Errorf("offered=%v: Character grants = %v, want [dice kg_query]", offered, names)
-		}
-		if string(got[0].grants[1].Config.(json.RawMessage)) != `{"scope":"own_node"}` {
-			t.Errorf("offered=%v: a kept grant lost its config", offered)
-		}
-		if names := grantNames(got[1]); len(names) != 0 {
-			t.Errorf("offered=%v: role-less Agent grants = %v, want none", offered, names)
-		}
+// TestScopeGrants_CharacterKeepsWebSearchWhenOffered: ADR-0071 amendment
+// allows Character NPCs to opt into web_search when a Search Backend resolves,
+// and drops it for all agents (Characters and Butler) when offered=false.
+func TestScopeGrants_CharacterKeepsWebSearchWhenOffered(t *testing.T) {
+	offered := scopeGrants(webSearchRoster(), true)
+	if names := grantNames(offered[0]); len(names) != 3 || names[0] != "dice" || names[1] != tool.WebSearchName || names[2] != "kg_query" {
+		t.Errorf("offered=true: Character grants = %v, want [dice web_search kg_query]", names)
+	}
+	if string(offered[0].grants[2].Config.(json.RawMessage)) != `{"scope":"own_node"}` {
+		t.Errorf("offered=true: a kept grant lost its config")
+	}
+	if names := grantNames(offered[1]); len(names) != 1 || names[0] != tool.WebSearchName {
+		t.Errorf("offered=true: role-less Agent grants = %v, want [web_search]", names)
 	}
 
-	// The stripped grant is not declarable: this is what makes the guard hard.
-	reg := tool.BuiltinRegistry(tool.Deps{})
-	spec := scopeGrants(webSearchRoster(), true)[0]
-	for _, d := range tool.NewGrantSet(reg, spec.grants...).Declarations() {
-		if d.Name == tool.WebSearchName {
-			t.Error("web_search is still declared to a Character NPC")
-		}
+	unoffered := scopeGrants(webSearchRoster(), false)
+	if names := grantNames(unoffered[0]); len(names) != 2 || names[0] != "dice" || names[1] != "kg_query" {
+		t.Errorf("offered=false: Character grants = %v, want [dice kg_query]", names)
+	}
+	if string(unoffered[0].grants[1].Config.(json.RawMessage)) != `{"scope":"own_node"}` {
+		t.Errorf("offered=false: a kept grant lost its config")
+	}
+	if names := grantNames(unoffered[1]); len(names) != 0 {
+		t.Errorf("offered=false: role-less Agent grants = %v, want none", names)
 	}
 }
 

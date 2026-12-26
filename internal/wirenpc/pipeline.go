@@ -533,6 +533,10 @@ func engineFactory(provider llm.Provider, reg *tool.Registry, language string, s
 			// the same shared policy the STT/TTS stages carry, so one 429/5xx rides
 			// through inside the per-turn deadline.
 			agenttool.WithRetry(retryPolicy),
+			// ADR-0071 amendment: the Butler keeps the lookup-intent gate (its
+			// web_search grant is on by default); Character NPCs that explicitly
+			// opted into web_search decide for themselves when to search.
+			agenttool.WithWebSearchLookupGate(spec.role == string(storage.AgentRoleButler)),
 		}
 		return agenttool.NewEngine(provider, tool.NewGrantSet(reg, spec.grants...), spec.agentID, spec.model, 0, 0,
 			append(opts, extra...)...)

@@ -9,7 +9,7 @@ export const en = {
   // ── Campaign screen: tab + lede ──────────────────────────────────────────
   "chat.tabPlanning": "Planning",
   "chat.ledePlanning":
-    "Plan with your Butler. It can search transcripts and your world wiki — conversations stay saved with the campaign.",
+    "Plan and configure your campaign with your Butler. It can search transcripts, your wiki, and the web, create and edit NPCs, manage scenes and settings — conversations stay saved with the campaign.",
 
   // ── Thread list ──────────────────────────────────────────────────────────
   "chat.threadsAria": "Planning conversations",
@@ -50,7 +50,7 @@ export const en = {
   // ── Starters: what the Butler can do, for a conversation with no messages ─
   "chat.startersTitle": "What can the Butler do?",
   "chat.startersLede":
-    "It looks things up in your session transcripts and World wiki before it answers, and files wiki suggestions for you to approve. Start with one of these, or ask anything.",
+    "It looks things up in your session transcripts and World wiki (plus the web), can directly configure NPCs, tool grants, scenes, and settings, or file wiki suggestions for you to approve. Start with one of these, or ask anything.",
   // What a Campaign Guest reads instead: the campaign is not theirs, and wiki
   // suggestions go to its GM.
   "chat.startersLedeGuest":
@@ -82,7 +82,7 @@ export const en = {
   "chat.toolsAria": "What the Butler looked up",
   "chat.toolChip": "Used {tool}",
   "chat.toolChipError": "{tool} failed",
-  // Friendly names for the planning belt's tools (internal/planchat/tools.go);
+  // Friendly names for the planning belt's tools (internal/planchat/tools*.go);
   // an unknown wire name falls back to de-snake_cased text in the component.
   "chat.toolSearchTranscripts": "transcript search",
   "chat.toolFindNode": "wiki lookup",
@@ -90,12 +90,35 @@ export const en = {
   "chat.toolProposeKnowledge": "wiki suggestion",
   "chat.toolProposeTheme": "theme proposal",
   "chat.toolRecap": "session recap",
+  "chat.toolWebSearch": "web search",
+  "chat.toolListScenes": "scenes list",
+  "chat.toolPrepareScene": "scene update",
+  "chat.toolDeleteScene": "delete scene",
+  "chat.toolListAgents": "cast list",
+  "chat.toolListVoices": "voice catalog",
+  "chat.toolCreateNpc": "create NPC",
+  "chat.toolUpdateAgent": "update agent",
+  "chat.toolDeleteAgent": "delete NPC",
+  "chat.toolSetToolGrant": "tool grant update",
+  "chat.toolGetCampaign": "campaign settings",
+  "chat.toolUpdateCampaign": "update campaign",
+  "chat.toolCreateNode": "create wiki entry",
+  "chat.toolUpdateNode": "update wiki entry",
+  "chat.toolDeleteNode": "delete wiki entry",
+  "chat.toolManageEdge": "wiki relationship",
+  "chat.toolListCharacters": "player characters",
+  "chat.toolCreateCharacter": "create character",
+  "chat.toolUpdateCharacter": "update character",
+  "chat.toolDeleteCharacter": "delete character",
   "chat.suggestionFiled": "Suggestion filed",
   "chat.suggestionReview": "Review",
   "chat.suggestionReviewAria": "Review the suggestion in Suggestions",
   "chat.copy": "Copy",
   "chat.copied": "Copied",
   "chat.copyAria": "Copy this reply as Markdown",
+  "chat.copyAll": "Copy all",
+  "chat.copyAllAria": "Copy the entire conversation as Markdown",
+  "chat.copyingAll": "Copying…",
   "chat.copyCode": "Copy code",
   "chat.copyFailed": "Couldn't copy to the clipboard.",
   "chat.jumpLatest": "Jump to latest",
@@ -233,7 +256,7 @@ export const de: Record<keyof typeof en, string> = {
   // ── Campaign screen: tab + lede ──────────────────────────────────────────
   "chat.tabPlanning": "Planung",
   "chat.ledePlanning":
-    "Plane mit deinem Butler. Er kann Mitschriften und dein Welt-Wiki durchsuchen — Unterhaltungen bleiben bei der Kampagne gespeichert.",
+    "Plane und konfiguriere deine Kampagne mit deinem Butler. Er kann Mitschriften, dein Wiki und das Web durchsuchen, NPCs anlegen und anpassen sowie Szenen und Einstellungen verwalten — Unterhaltungen bleiben bei der Kampagne gespeichert.",
 
   // ── Thread list ──────────────────────────────────────────────────────────
   "chat.threadsAria": "Planungs-Unterhaltungen",
@@ -271,7 +294,7 @@ export const de: Record<keyof typeof en, string> = {
   // ── Starters ─────────────────────────────────────────────────────────────
   "chat.startersTitle": "Was kann der Butler?",
   "chat.startersLede":
-    "Er schlägt in deinen Session-Mitschriften und im Welt-Wiki nach, bevor er antwortet, und reicht Wiki-Vorschläge ein, die du freigibst. Fang mit einer dieser Fragen an oder frag einfach.",
+    "Er kann in Mitschriften, im Welt-Wiki und im Web nachschlagen — und direkt NPCs, Tool-Rechte, Szenen, Wiki-Einträge und Kampagneneinstellungen anlegen oder ändern. Fang mit einer dieser Fragen an oder frag einfach.",
   "chat.startersLedeGuest":
     "Er schlägt in dieser Kampagne nach, bevor er antwortet. Fang mit einer dieser Fragen an oder frag einfach.",
   "chat.starterRecap": "Fass die letzte Session zusammen",
@@ -306,12 +329,35 @@ export const de: Record<keyof typeof en, string> = {
   "chat.toolProposeKnowledge": "Wiki-Vorschlag",
   "chat.toolProposeTheme": "Theme-Entwurf",
   "chat.toolRecap": "Session-Recap",
+  "chat.toolWebSearch": "Websuche",
+  "chat.toolListScenes": "Szenenliste",
+  "chat.toolPrepareScene": "Szene speichern",
+  "chat.toolDeleteScene": "Szene löschen",
+  "chat.toolListAgents": "Besetzung",
+  "chat.toolListVoices": "Stimmenkatalog",
+  "chat.toolCreateNpc": "NPC anlegen",
+  "chat.toolUpdateAgent": "Agent bearbeiten",
+  "chat.toolDeleteAgent": "NPC löschen",
+  "chat.toolSetToolGrant": "Tool-Recht ändern",
+  "chat.toolGetCampaign": "Kampagneneinstellungen",
+  "chat.toolUpdateCampaign": "Kampagne aktualisieren",
+  "chat.toolCreateNode": "Wiki-Eintrag anlegen",
+  "chat.toolUpdateNode": "Wiki-Eintrag bearbeiten",
+  "chat.toolDeleteNode": "Wiki-Eintrag löschen",
+  "chat.toolManageEdge": "Wiki-Beziehung",
+  "chat.toolListCharacters": "Spielercharaktere",
+  "chat.toolCreateCharacter": "Charakter anlegen",
+  "chat.toolUpdateCharacter": "Charakter bearbeiten",
+  "chat.toolDeleteCharacter": "Charakter löschen",
   "chat.suggestionFiled": "Vorschlag eingereicht",
   "chat.suggestionReview": "Prüfen",
   "chat.suggestionReviewAria": "Den Vorschlag unter Vorschläge prüfen",
   "chat.copy": "Kopieren",
   "chat.copied": "Kopiert",
   "chat.copyAria": "Diese Antwort als Markdown kopieren",
+  "chat.copyAll": "Alles kopieren",
+  "chat.copyAllAria": "Die gesamte Unterhaltung als Markdown kopieren",
+  "chat.copyingAll": "Kopiere…",
   "chat.copyCode": "Code kopieren",
   "chat.copyFailed": "Kopieren in die Zwischenablage fehlgeschlagen.",
   "chat.jumpLatest": "Zum Neuesten",

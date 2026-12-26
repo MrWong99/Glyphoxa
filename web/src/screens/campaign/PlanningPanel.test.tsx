@@ -746,4 +746,27 @@ describe("PlanningPanel composer", () => {
     await screen.findByText(/the keeper is a smuggler/);
     expect(composer().value).toBe("Unfinished");
   });
+
+  it("copies the entire conversation (user and Butler turns) via Copy all", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    renderPanel(standard());
+    await screen.findByText(/the keeper is a smuggler/);
+
+    const copyAllBtn = screen.getByRole("button", { name: "Copy the entire conversation as Markdown" });
+    fireEvent.click(copyAllBtn);
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = writeText.mock.calls[0]?.[0] as string;
+    expect(copied).toContain("# Harbour heist prep");
+    expect(copied).toContain("**You**");
+    expect(copied).toContain("What did the players learn at the lighthouse?");
+    expect(copied).toContain("**Butler**");
+    expect(copied).toContain("the keeper is a smuggler");
+    expect(copyAllBtn).toHaveAttribute("data-copied", "true");
+  });
 });

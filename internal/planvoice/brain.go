@@ -350,10 +350,11 @@ func (b *Brain) GenerateStream(ctx context.Context, messages []llm.Message, onTe
 }
 
 // scoped stamps ctx with what one read of the engine must do without: the
-// Scene tools, unless scenes says it may have them.
+// Scene and direct campaign management tools, unless scenes says it may have them.
 func (b *Brain) scoped(ctx context.Context, scenes bool) context.Context {
 	if !scenes {
 		ctx = planchat.WithoutScenes(ctx)
+		ctx = planchat.WithoutManagement(ctx)
 	}
 	return ctx
 }

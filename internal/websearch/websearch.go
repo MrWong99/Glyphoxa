@@ -290,21 +290,46 @@ func (s *Service) Available(ctx context.Context, tenantID uuid.UUID) bool {
 	return false
 }
 
+// Scope identifies an off-session caller (such as a Butler planning chat or
+// Planning Call exchange) for key resolution and per-scope search budgeting
+// when no live Voice Session identity sits on the context.
+type Scope struct {
+	TenantID  uuid.UUID
+	BudgetKey uuid.UUID
+}
+
+type scopeKey struct{}
+
+// WithScope attaches an off-session web-search [Scope] to ctx.
+func WithScope(ctx context.Context, s Scope) context.Context {
+	return context.WithValue(ctx, scopeKey{}, s)
+}
+
+// ScopeFrom extracts the off-session [Scope] from ctx, reporting ok=false when
+// absent or incomplete.
+func ScopeFrom(ctx context.Context) (Scope, bool) {
+	s, ok := ctx.Value(scopeKey{}).(Scope)
+	if !ok || s.TenantID == uuid.Nil || s.BudgetKey == uuid.Nil {
+		return Scope{}, false
+	}
+	return s, true
+}
+
 func notice(text string) (tool.WebSearchResult, error) {
 	return tool.WebSearchResult{Notice: text}, nil
 }
 
-// SearchWeb implements [tool.WebSearcher]: one search for the Voice Session ctx
-// belongs to.
+// SearchWeb implements [tool.WebSearcher]: one search for the Voice Session or
+// off-session Planning Scope ctx belongs to.
 //
 // Before anything is sent it refuses, with a notice and no charge, when the ctx
-// carries no session or no session metering (an unledgered paid call must not
-// happen), when the session's spend gate is closed, when no key resolves, and
-// when the session's search budget is spent. Once the request is out, every
-// outcome is accounted for: a response is metered as reported, and a search cut
-// off by the timeout or by the turn being superseded is charged one search fee,
-// since the backend may well have run it. So is a response the backend sent
-// and billed that could not be read.
+// carries neither a session nor an off-session [Scope], or no metering (an
+// unledgered paid call must not happen), when the session's spend gate is
+// closed, when no key resolves, and when the search budget is spent. Once the
+// request is out, every outcome is accounted for: a response is metered as
+// reported, and a search cut off by the timeout or by the turn being superseded
+// is charged one search fee, since the backend may well have run it. So is a
+// response the backend sent and billed that could not be read.
 //
 // The only error returned is the caller's own cancelled ctx; then nothing is
 // spoken.
@@ -312,23 +337,32 @@ func (s *Service) SearchWeb(ctx context.Context, query string) (tool.WebSearchRe
 	if err := ctx.Err(); err != nil {
 		return tool.WebSearchResult{}, err
 	}
-	id, ok := session.FromContext(ctx)
-	if !ok {
+	var tenantID, budgetID uuid.UUID
+	var logKey string
+	if id, ok := session.FromContext(ctx); ok {
+		tenantID = id.TenantID
+		budgetID = id.SessionID
+		logKey = "session_id"
+	} else if sc, ok := ScopeFrom(ctx); ok {
+		tenantID = sc.TenantID
+		budgetID = sc.BudgetKey
+		logKey = "scope_id"
+	} else {
 		s.log.Warn("websearch: refused", "reason", ErrNoActiveSession)
 		return notice(NoticeNotSetUp)
 	}
 	metering, ok := recap.MeteringFrom(ctx)
 	if !ok || metering.Rec == nil {
-		// Fail closed: without the session's recorder the search would reach
+		// Fail closed: without the caller's recorder the search would reach
 		// neither the spend meter nor the Usage Ledger.
-		s.log.Warn("websearch: refused, the session carries no metering", "session_id", id.SessionID)
+		s.log.Warn("websearch: refused, the context carries no metering", logKey, budgetID)
 		return notice(NoticeNotSetUp)
 	}
 	if metering.Gate != nil && !metering.Gate.AllowTurn() {
 		return notice(NoticeSpendCap)
 	}
 
-	provider, key, err := s.resolveBackend(ctx, id.TenantID)
+	provider, key, err := s.resolveBackend(ctx, tenantID)
 	switch {
 	case errors.Is(err, ErrNotConfigured), errors.Is(err, llmbuild.ErrNoPlatformKeyEntitlement):
 		return notice(NoticeNotSetUp)
@@ -336,14 +370,14 @@ func (s *Service) SearchWeb(ctx context.Context, query string) (tool.WebSearchRe
 		if cerr := ctx.Err(); cerr != nil {
 			return tool.WebSearchResult{}, cerr
 		}
-		s.log.Error("websearch: key resolution failed", "session_id", id.SessionID, "err", err)
+		s.log.Error("websearch: key resolution failed", logKey, budgetID, "err", err)
 		return notice(NoticeBusy)
 	}
 
 	// Budgets count attempts that reach the backend; the refusals above do not
 	// consume them.
-	if !s.budgets.take(id.SessionID) {
-		s.log.Info("websearch: refused, session search limit reached", "session_id", id.SessionID)
+	if !s.budgets.take(budgetID) {
+		s.log.Info("websearch: refused, search limit reached", logKey, budgetID)
 		return notice(NoticeLimit)
 	}
 
@@ -363,7 +397,7 @@ func (s *Service) SearchWeb(ctx context.Context, query string) (tool.WebSearchRe
 			"searches", searches,
 			"input_tokens", resp.Usage.InputTokens,
 			"output_tokens", resp.Usage.OutputTokens,
-			"session_id", id.SessionID,
+			logKey, budgetID,
 			// The length only: the Transcript Line already holds the spoken
 			// question, and a query log would be new personal-data storage.
 			"query_runes", utf8.RuneCountInString(query),
@@ -392,10 +426,10 @@ func (s *Service) SearchWeb(ctx context.Context, query string) (tool.WebSearchRe
 		rec.ProviderError(observe.StageWebSearch, name)
 		switch {
 		case errors.Is(err, ErrNotEnabled):
-			if _, warned := s.notEnabledWarned.LoadOrStore(id.TenantID, struct{}{}); !warned {
+			if _, warned := s.notEnabledWarned.LoadOrStore(tenantID, struct{}{}); !warned {
 				s.log.Warn("websearch: web search is switched off for this tenant's backend account; "+
-					"enable it in the provider console or revoke the Butler's web_search grant",
-					"tenant_id", id.TenantID, "err", err)
+					"enable it in the provider console or revoke the web_search grant",
+					"tenant_id", tenantID, "err", err)
 			}
 			logSearch(slog.LevelInfo, "not_enabled", 0)
 			return notice(NoticeNotEnabled)

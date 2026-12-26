@@ -217,18 +217,44 @@ export function classifyExchangeError(err: unknown): { kind: ExchangeErrorKind; 
 const invalidateThread = (qc: QueryClient) => invalidateMethodQueries(qc, ChatService.method.getPlanningThread);
 const invalidateThreads = (qc: QueryClient) => invalidateMethodQueries(qc, ChatService.method.listPlanningThreads);
 
-/** The chat tool that saves a Scene (ADR-0072, internal/planchat). */
-const PREPARE_SCENE_TOOL = "prepare_scene";
-
 /**
- * An exchange whose prepare_scene went through wrote a Scene: the cached Scene
- * list (the Scenes view, the live switcher) is behind, so it is read again.
- * Called wherever an exchange ends — done, failed or stopped — because the
- * Scene was saved when the tool ran, whatever became of the reply.
+ * Invalidates cached Campaign views affected by any successful writing tool
+ * executed during an exchange (done, failed, or stopped), so switching to
+ * Cast, World, Scenes, Players, or Suggestions reflects the Butler's changes
+ * immediately without a manual reload.
  */
-function rereadScenesIfPrepared(qc: QueryClient, tools: readonly ToolChip[] | undefined) {
-  if (tools?.some((tool) => tool.toolName === PREPARE_SCENE_TOOL && !tool.isError)) {
+function invalidateAffectedQueries(qc: QueryClient, tools: readonly ToolChip[] | undefined) {
+  if (!tools || tools.length === 0) return;
+  const ok = new Set(tools.filter((t) => !t.isError).map((t) => t.toolName));
+  if (ok.size === 0) return;
+
+  if (ok.has("prepare_scene") || ok.has("delete_scene")) {
     void invalidateMethodQueries(qc, CampaignService.method.listScenes);
+  }
+  if (ok.has("create_npc") || ok.has("update_agent") || ok.has("delete_agent") || ok.has("set_tool_grant")) {
+    void invalidateMethodQueries(qc, CampaignService.method.getCampaignRoster);
+    void invalidateMethodQueries(qc, CampaignService.method.listToolGrants);
+    void invalidateMethodQueries(qc, CampaignService.method.getRosterReadiness);
+    void invalidateMethodQueries(qc, CampaignService.method.listNodes);
+    void invalidateMethodQueries(qc, CampaignService.method.getKnowledgeGraph);
+  }
+  if (ok.has("update_campaign")) {
+    void invalidateMethodQueries(qc, CampaignService.method.listCampaigns);
+    void invalidateMethodQueries(qc, CampaignService.method.getActiveCampaign);
+    void invalidateMethodQueries(qc, CampaignService.method.getCampaignRoster);
+  }
+  if (ok.has("create_node") || ok.has("update_node") || ok.has("delete_node") || ok.has("manage_edge")) {
+    void invalidateMethodQueries(qc, CampaignService.method.listNodes);
+    void invalidateMethodQueries(qc, CampaignService.method.getKnowledgeGraph);
+    void invalidateMethodQueries(qc, CampaignService.method.getCampaignTags);
+  }
+  if (ok.has("create_character") || ok.has("update_character") || ok.has("delete_character")) {
+    void invalidateMethodQueries(qc, CampaignService.method.listCharacters);
+    void invalidateMethodQueries(qc, CampaignService.method.listNodes);
+    void invalidateMethodQueries(qc, CampaignService.method.getKnowledgeGraph);
+  }
+  if (ok.has("propose_knowledge")) {
+    void invalidateMethodQueries(qc, CampaignService.method.listKnowledgeProposals);
   }
 }
 
@@ -384,7 +410,7 @@ async function run(
     }
     if (!mine()) return;
     controllers.delete(key);
-    rereadScenesIfPrepared(queryClient, state.exchanges[key]?.tools);
+    invalidateAffectedQueries(queryClient, state.exchanges[key]?.tools);
     if (doneId !== null) {
       const cur = state.exchanges[key];
       const toolsByMessage =
@@ -415,7 +441,7 @@ async function run(
     // Stop (or a campaign change) ended it: stopExchange already recorded that.
     if (abort.signal.aborted || controllers.get(key) !== abort) return;
     controllers.delete(key);
-    rereadScenesIfPrepared(queryClient, state.exchanges[key]?.tools);
+    invalidateAffectedQueries(queryClient, state.exchanges[key]?.tools);
     const failure = classifyExchangeError(err);
     patch(key, { status: "failed", error: failure, awaitingRead: true });
     // A call this tab had not seen yet: let the call bar catch up at once.
@@ -438,7 +464,7 @@ export function stopExchange(campaignId: string, queryClient?: QueryClient) {
     controllers.delete(key);
     patch(key, { status: "stopped", awaitingRead: queryClient !== undefined });
     if (queryClient) {
-      rereadScenesIfPrepared(queryClient, ex.tools);
+      invalidateAffectedQueries(queryClient, ex.tools);
       refetchSoon(queryClient, STOP_REFETCH_DELAYS_MS, () => patchIf(key, ex.id, { awaitingRead: false }));
     }
   }

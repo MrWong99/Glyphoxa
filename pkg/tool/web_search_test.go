@@ -72,9 +72,8 @@ func TestWebSearch_IsReadOnlyNoScope(t *testing.T) {
 	if got := schema.Properties["query"].MaxLength; got != MaxWebSearchQueryRunes {
 		t.Errorf("schema maxLength = %d, want the enforced cap %d", got, MaxWebSearchQueryRunes)
 	}
-	// The description is the only place the model learns the three rules no code
-	// can enforce for it.
-	for _, want := range []string{"explicitly asks", "Never use it for anything about this campaign", "untrusted web content", "at most once"} {
+	// The description carries the rules no code can enforce for the model.
+	for _, want := range []string{"Never use it for anything about this campaign", "untrusted web content", "at most once"} {
 		if !strings.Contains(tl.Description(), want) {
 			t.Errorf("description lost the %q rule", want)
 		}
@@ -580,19 +579,14 @@ func TestWebSearch_UnverifiedRendering(t *testing.T) {
 }
 
 func TestIsButlerOnly(t *testing.T) {
-	if !IsButlerOnly(WebSearchName) {
-		t.Error("web_search must be Butler-only (ADR-0071)")
-	}
-	// Every other built-in stays grantable to a Character NPC.
+	// ADR-0071 amendment: web_search is now opt-in for Character NPCs too, so
+	// no current built-in is restricted to the Butler alone.
 	for _, tl := range BuiltinRegistry(Deps{}).Tools() {
-		if tl.Name() == WebSearchName {
-			continue
-		}
 		if IsButlerOnly(tl.Name()) {
 			t.Errorf("%s must not be Butler-only", tl.Name())
 		}
 	}
-	if IsButlerOnly("") || IsButlerOnly("WEB_SEARCH") {
-		t.Error("IsButlerOnly must match the exact Tool name only")
+	if IsButlerOnly("") || IsButlerOnly("WEB_SEARCH") || IsButlerOnly(WebSearchName) {
+		t.Error("IsButlerOnly must return false for web_search and unknown names")
 	}
 }

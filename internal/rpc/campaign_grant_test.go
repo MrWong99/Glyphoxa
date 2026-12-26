@@ -65,7 +65,7 @@ func TestListToolGrants_CatalogWithState(t *testing.T) {
 	grants := resp.Msg.GetGrants()
 	wantNames := []string{
 		"dice", "kg_query", "locate_entity", "recap", "remember_knowledge",
-		"transcript_search", "whats_nearby",
+		"transcript_search", "web_search", "whats_nearby",
 	} // Name-sorted catalog
 	if len(grants) != len(wantNames) {
 		t.Fatalf("catalog = %+v, want %v", grants, wantNames)
@@ -478,67 +478,39 @@ func TestListToolGrants_ButlerSeesWebSearch(t *testing.T) {
 	}
 }
 
-// TestListToolGrants_ButlerOnlyHiddenForCharacter: a Character NPC's editor
-// never lists web_search, even when a stale grant row exists for it.
-func TestListToolGrants_ButlerOnlyHiddenForCharacter(t *testing.T) {
+// TestListToolGrants_CharacterSeesWebSearch: ADR-0071 amendment makes
+// web_search opt-in for Character NPCs too — listed as ungranted by default and
+// toggleable on/off.
+func TestListToolGrants_CharacterSeesWebSearch(t *testing.T) {
 	t.Parallel()
 	store := newFakeGrantStore()
 	character := registerAgentWithRole(store, storage.AgentRoleCharacter)
-	if err := store.UpsertToolGrant(context.Background(), storage.NewToolGrant{AgentID: character, ToolName: "web_search"}); err != nil {
-		t.Fatal(err)
-	}
 	client := grantClient(t, store)
 
 	grants := listedTools(t, client, character)
-	if len(grants) != 7 {
-		t.Errorf("Character catalog has %d entries, want 7", len(grants))
+	if len(grants) != 8 {
+		t.Fatalf("Character catalog has %d entries, want 8", len(grants))
 	}
-	for _, g := range grants {
-		if g.GetToolName() == "web_search" {
-			t.Errorf("web_search is listed for a Character NPC: %+v", g)
-		}
+	ws := grants[6]
+	if ws.GetToolName() != "web_search" || ws.GetGranted() || ws.GetSupportsScope() {
+		t.Fatalf("web_search entry = %+v, want ungranted, scope-less", ws)
 	}
-}
 
-// TestUpdateToolGrant_ButlerOnlyRefusedForCharacter: granting web_search to a
-// Character NPC is refused with FailedPrecondition and writes nothing.
-func TestUpdateToolGrant_ButlerOnlyRefusedForCharacter(t *testing.T) {
-	t.Parallel()
-	store := newFakeGrantStore()
-	client := grantClient(t, store)
-	for name, agentID := range map[string]uuid.UUID{
-		"character": registerAgentWithRole(store, storage.AgentRoleCharacter),
-		"role-less": registerAgent(store),
-	} {
-		_, err := client.UpdateToolGrant(context.Background(), connect.NewRequest(&managementv1.UpdateToolGrantRequest{
-			AgentId: agentID.String(), ToolName: "web_search", Granted: true,
-		}))
-		if got := connect.CodeOf(err); got != connect.CodeFailedPrecondition {
-			t.Errorf("%s: code = %v, want FailedPrecondition", name, got)
-		}
-		rows, err := store.ListToolGrants(context.Background(), agentID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rows) != 0 {
-			t.Errorf("%s: a refused grant wrote rows: %+v", name, rows)
-		}
+	// Granting web_search to a Character NPC succeeds and reads back as granted.
+	resp, err := client.UpdateToolGrant(context.Background(), connect.NewRequest(&managementv1.UpdateToolGrantRequest{
+		AgentId: character.String(), ToolName: "web_search", Granted: true,
+	}))
+	if err != nil {
+		t.Fatalf("UpdateToolGrant(on) for Character NPC: %v", err)
 	}
-}
-
-// TestUpdateToolGrant_ButlerOnlyRevokeAllowed: a stale web_search row on a
-// Character NPC can always be cleared. The answer is the ungranted state, not
-// the "missing from catalog" internal error the hidden entry would otherwise
-// cause; revoking again stays a no-op success.
-func TestUpdateToolGrant_ButlerOnlyRevokeAllowed(t *testing.T) {
-	t.Parallel()
-	store := newFakeGrantStore()
-	character := registerAgentWithRole(store, storage.AgentRoleCharacter)
-	if err := store.UpsertToolGrant(context.Background(), storage.NewToolGrant{AgentID: character, ToolName: "web_search"}); err != nil {
-		t.Fatal(err)
+	if !resp.Msg.GetGrant().GetGranted() || resp.Msg.GetGrant().GetToolName() != "web_search" {
+		t.Errorf("grant = %+v, want web_search granted", resp.Msg.GetGrant())
 	}
-	client := grantClient(t, store)
+	if !listedTools(t, client, character)[6].GetGranted() {
+		t.Error("web_search should list as granted for the Character NPC")
+	}
 
+	// Revoking web_search on a Character NPC clears it idempotently.
 	for attempt := 1; attempt <= 2; attempt++ {
 		resp, err := client.UpdateToolGrant(context.Background(), connect.NewRequest(&managementv1.UpdateToolGrantRequest{
 			AgentId: character.String(), ToolName: "web_search", Granted: false,
@@ -555,6 +527,6 @@ func TestUpdateToolGrant_ButlerOnlyRevokeAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(rows) != 0 {
-		t.Errorf("the stale row survived the revoke: %+v", rows)
+		t.Errorf("web_search row survived revoke: %+v", rows)
 	}
 }

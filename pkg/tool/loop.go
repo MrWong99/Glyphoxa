@@ -119,6 +119,16 @@ type Loop struct {
 	// declared. false (the default) logs nothing: in the planning chat that
 	// follow-up round is the persisted answer (ADR-0062), not a second one.
 	LogUnmarkedFollowUps bool
+
+	// AllowWritesAfterUntrusted relaxes the ADR-0071 taint block on
+	// non-read-only Tools when true. Default false: in live Voice Sessions,
+	// Campaign Guest exchanges, and Open Planning Calls, a web_search result
+	// strictly blocks every writing Tool for the remainder of the run. Set true
+	// ONLY on GM-authorized planning chat exchanges so the GM can ask the
+	// Butler to research a topic online and immediately configure campaign
+	// entities in one turn (web text remains sanitised and quoted as untrusted,
+	// and pseudo-XML tool call promotion stays unconditionally disabled).
+	AllowWritesAfterUntrusted bool
 }
 
 // declarations returns the Decls the loop advertises and the names whose Decl
@@ -481,10 +491,11 @@ func (l *Loop) execute(ctx context.Context, call ToolCall) ToolResult {
 	}
 
 	// ADR-0071 taint rule: once untrusted web content is in this run, nothing
-	// the model says may file a Knowledge Proposal. The sanitiser already strips
+	// the model says may invoke a writing Tool unless explicitly permitted for
+	// this surface (GM-only planning chat). The sanitiser already strips
 	// tool-call markup from the web text; this is the deterministic backstop for
 	// a model that was talked into the call anyway.
-	if runUntrusted(ctx) {
+	if runUntrusted(ctx) && !l.AllowWritesAfterUntrusted {
 		if !t.ReadOnly() {
 			slog.Warn("tool: refused a writing tool after a web search in the same run",
 				"tool", call.Name)

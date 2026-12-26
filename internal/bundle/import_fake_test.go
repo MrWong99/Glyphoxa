@@ -768,12 +768,10 @@ func TestImportFake_LegacyV3VoicesMoveToTheDefaultModel(t *testing.T) {
 	}
 }
 
-// TestImport_ButlerOnlyGrantSkippedForCharacter pins the bundle half of the
-// Butler-only rule (ADR-0071): a bundle (untrusted input, hand-edited or
-// exported by a build that predates the rule) that grants web_search to a
-// Character NPC imports cleanly, WITHOUT that one grant. The NPC's other grants
-// land, and the import does not fail.
-func TestImport_ButlerOnlyGrantSkippedForCharacter(t *testing.T) {
+// TestImport_CharacterKeepsWebSearchGrant pins the bundle half of the ADR-0071
+// amendment: a bundle that grants web_search to a Character NPC preserves that
+// opt-in grant alongside the NPC's other grants.
+func TestImport_CharacterKeepsWebSearchGrant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newFakeStore()
@@ -784,16 +782,16 @@ func TestImport_ButlerOnlyGrantSkippedForCharacter(t *testing.T) {
 
 	res, err := bundle.Import(ctx, f, uuid.New(), b)
 	if err != nil {
-		t.Fatalf("Import: %v (a stray Butler-only grant must not fail the import)", err)
+		t.Fatalf("Import: %v", err)
 	}
 	if res.Agents != 3 {
 		t.Errorf("Agents = %d, want 3", res.Agents)
 	}
-	if names := grantNames(t, f, agentNamed(t, f, res.CampaignID, "Gesa").ID); len(names) != 1 || names[0] != "dice" {
-		t.Errorf("Gesa grants = %v, want [dice] (web_search skipped, dice kept)", names)
+	if names := grantNames(t, f, agentNamed(t, f, res.CampaignID, "Gesa").ID); len(names) != 2 || names[0] != "dice" || names[1] != "web_search" {
+		t.Errorf("Gesa grants = %v, want [dice web_search]", names)
 	}
-	if names := grantNames(t, f, agentNamed(t, f, res.CampaignID, "Bart").ID); len(names) != 0 {
-		t.Errorf("Bart grants = %v, want none", names)
+	if names := grantNames(t, f, agentNamed(t, f, res.CampaignID, "Bart").ID); len(names) != 1 || names[0] != "web_search" {
+		t.Errorf("Bart grants = %v, want [web_search]", names)
 	}
 }
 
