@@ -342,3 +342,65 @@ func resolveCast(cast []storage.Agent, names []string) (ids []uuid.UUID, present
 	}
 	return ids, present, unknown, ambiguous
 }
+
+// --- delete_scene -----------------------------------------------------------
+
+type deleteSceneTool struct {
+	store      ManagementStore
+	campaignID uuid.UUID
+}
+
+func (deleteSceneTool) Name() string { return "delete_scene" }
+
+func (deleteSceneTool) Description() string {
+	return "Delete a prepared scene from this campaign by name or UUID."
+}
+
+func (deleteSceneTool) InputSchema() json.RawMessage {
+	return json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "name": {"type": "string", "description": "The scene's name or UUID to delete."}
+  },
+  "required": ["name"]
+}`)
+}
+
+func (deleteSceneTool) ReadOnly() bool      { return false }
+func (deleteSceneTool) DirectWrite() bool   { return true }
+func (deleteSceneTool) SupportsScope() bool { return false }
+
+func (t deleteSceneTool) Execute(ctx context.Context, args json.RawMessage, _ any) (string, error) {
+	var a struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return "", fmt.Errorf("delete_scene: invalid arguments: %w", err)
+	}
+	target := strings.TrimSpace(a.Name)
+	if target == "" {
+		return "", errors.New("delete_scene: name must not be empty")
+	}
+	var sceneID uuid.UUID
+	label := target
+	if id, err := uuid.Parse(target); err == nil {
+		sceneID = id
+	} else {
+		sc, err := t.store.SceneByName(ctx, t.campaignID, target)
+		if errors.Is(err, storage.ErrNotFound) {
+			return "", fmt.Errorf("delete_scene: no scene named %q in this campaign", target)
+		}
+		if err != nil {
+			return "", fmt.Errorf("delete_scene: %w", err)
+		}
+		sceneID = sc.ID
+		label = sc.Name
+	}
+	if err := t.store.DeleteScene(ctx, t.campaignID, sceneID); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return "", fmt.Errorf("delete_scene: no scene %q found", target)
+		}
+		return "", fmt.Errorf("delete_scene: %w", err)
+	}
+	return fmt.Sprintf("Deleted the scene %q.", label), nil
+}

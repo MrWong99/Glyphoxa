@@ -183,6 +183,30 @@
   display: none;
 }
 
+/* Thread header bar above the message pane: thread title + Copy all. */
+.gx-planning__header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+
+.gx-planning__header-title {
+  font-size: var(--body-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.gx-planning__copy-all {
+  flex: none;
+}
+
 /* Above the messages of a conversation an open call wrote to. */
 .gx-planning__open-call {
   flex: none;

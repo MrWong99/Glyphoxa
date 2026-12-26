@@ -62,11 +62,21 @@ var capabilities = []capability{
 		canEN: "prepare scenes", canDE: "Szenen vorbereiten",
 		starterEN: "Help me prepare a scene.", starterDE: "Hilf mir, eine Szene vorzubereiten.",
 	},
+	{
+		tool:  "create_npc",
+		canEN: "manage NPCs", canDE: "NPCs verwalten",
+		starterEN: "Create an NPC.", starterDE: "Leg einen NPC an.",
+	},
+	{
+		tool:  "web_search",
+		canEN: "search the web", canDE: "im Web suchen",
+		starterEN: "Look something up online.", starterDE: "Schlag etwas online nach.",
+	},
 }
 
 // starterOrder is which capabilities' starters are offered first: the ones a
 // GM most often opens with, so the two or three that fit are the useful ones.
-var starterOrder = []string{"recap", "search_transcripts", "prepare_scene", "appearances_of", "find_node", "propose_knowledge"}
+var starterOrder = []string{"recap", "create_npc", "search_transcripts", "prepare_scene", "web_search", "appearances_of", "find_node", "propose_knowledge"}
 
 // manyCapabilities is the count from which the capability sentence is long
 // enough that only two starters follow it; below it there is room for three.

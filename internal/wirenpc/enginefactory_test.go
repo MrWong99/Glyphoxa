@@ -203,7 +203,8 @@ func declaredTools(t *testing.T, spec npcSpec, utterance string) []string {
 // TestEngineFactory_ButlerWebSearchDeclarations pins the whole ADR-0071 chain as
 // a session builds it: hydrated grants → scopeGrants → engineFactory → what the
 // model is shown. The Butler sees web_search only with a backend AND on a
-// lookup ask; a Character NPC with a stale grant row never does.
+// lookup ask; an opted-in Character NPC sees web_search on every turn when a
+// backend is offered, and never when no backend resolves.
 func TestEngineFactory_ButlerWebSearchDeclarations(t *testing.T) {
 	const lookup = "GM: Glyphoxa, look up how grappling works."
 	const plain = "GM: Glyphoxa, who is Lady Veyra?"
@@ -223,7 +224,9 @@ func TestEngineFactory_ButlerWebSearchDeclarations(t *testing.T) {
 		{"butler, backend, lookup ask", true, 1, lookup, "recap,web_search"},
 		{"butler, backend, plain question", true, 1, plain, "recap"},
 		{"butler, no backend, lookup ask", false, 1, lookup, "recap"},
-		{"character with a stale grant, lookup ask", true, 0, lookup, "recap"},
+		{"character with opt-in grant, lookup ask", true, 0, lookup, "recap,web_search"},
+		{"character with opt-in grant, plain question (ungated)", true, 0, plain, "recap,web_search"},
+		{"character with opt-in grant, no backend", false, 0, plain, "recap"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := strings.Join(declaredTools(t, roster(tc.offered)[tc.spec], tc.utterance), ",")

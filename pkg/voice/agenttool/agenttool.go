@@ -629,8 +629,9 @@ type Engine struct {
 	// dice gate only arms the hardened path when it is (see [Engine.generate]).
 	diceGranted bool
 	// webSearchGranted records whether web_search is among the grants; the
-	// lookup gate is consulted only then.
-	webSearchGranted bool
+	// lookup gate is consulted only when webSearchLookupGate is also true.
+	webSearchGranted    bool
+	webSearchLookupGate bool
 
 	// agentID is this Agent's stable identity, stamped onto the turn ctx once per
 	// Generate/GenerateStream via [tool.WithCaller] (S2, #296). A scope-narrowing
@@ -679,6 +680,9 @@ type engineConfig struct {
 	// onToolExecuted, when non-nil, is invoked after a Tool succeeds (#694)
 	// with the tool name and result content.
 	onToolExecuted func(name, content string)
+	// webSearchUngated disables the ADR-0071 lookup-intent gate so web_search
+	// is declared on every turn when granted (used for opted-in Character NPCs).
+	webSearchUngated bool
 }
 
 // WithMetrics injects the A3 per-round instrumentation: rec receives one
@@ -733,6 +737,15 @@ func WithReplyCompleteMark() EngineOption {
 // bus for Session Highlights context.
 func WithOnToolExecuted(fn func(name, content string)) EngineOption {
 	return func(c *engineConfig) { c.onToolExecuted = fn }
+}
+
+// WithWebSearchLookupGate controls whether web_search is gated behind explicit
+// lookup-intent phrases ([needsLookup], ADR-0071). Default is true (used for
+// the Butler, which has web_search granted by default). Passing false declares
+// web_search on every turn when granted (used for Character NPCs that have
+// explicitly opted into web_search).
+func WithWebSearchLookupGate(enabled bool) EngineOption {
+	return func(c *engineConfig) { c.webSearchUngated = !enabled }
 }
 
 // NewToolProvider exposes the battle-tested [llm.Provider] → [tool.Provider]
@@ -827,18 +840,20 @@ func NewEngine(provider llm.Provider, grants *tool.GrantSet, agentID, model stri
 		return slices.ContainsFunc(decls, func(d tool.Decl) bool { return d.Name == name })
 	}
 	e := &Engine{
-		diceGranted:      granted(diceToolName),
-		webSearchGranted: granted(tool.WebSearchName),
-		agentID:          agentID,
-		language:         cfg.language,
-		rec:              cfg.rec,
-		provName:         cfg.provName,
+		diceGranted:         granted(diceToolName),
+		webSearchGranted:    granted(tool.WebSearchName),
+		webSearchLookupGate: !cfg.webSearchUngated,
+		agentID:             agentID,
+		language:            cfg.language,
+		rec:                 cfg.rec,
+		provName:            cfg.provName,
 	}
-	// The lookup gate (ADR-0071): the everyday pair never declares web_search.
-	// base is the caller's own GrantSet when web_search is not granted, so that
-	// Engine's loops are built from exactly what they were built from before.
+	// The lookup gate (ADR-0071): when enabled (the Butler default), the
+	// everyday pair never declares web_search and fullSearch/gatedSearch carry
+	// it on lookup-intent turns. When disabled (opted-in Character NPCs),
+	// web_search stays directly on base so the NPC decides when to search.
 	base := grants
-	if e.webSearchGranted {
+	if e.webSearchGranted && e.webSearchLookupGate {
 		base = grants.Without(tool.WebSearchName)
 		e.fullSearch = newLoop(grants)
 		e.gatedSearch = newLoop(grants.Without(diceToolName))
@@ -895,11 +910,11 @@ func (e *Engine) generate(ctx context.Context, messages []llm.Message, onText fu
 	// resolves the Agent from ctx, never the LLM args.
 	ctx = tool.WithCaller(ctx, e.agentID)
 
-	// The lookup gate (ADR-0071): web_search is declared on this turn only when
-	// the Agent is granted it AND the latest utterance asks for a lookup. On
-	// every other turn the model cannot search, whatever it decides.
+	// The lookup gate (ADR-0071): when enabled (Butler default), web_search is
+	// declared on this turn only when the latest utterance asks for a lookup.
+	// When disabled (opted-in Character NPCs), web_search is already in full/gated.
 	full, gated := e.full, e.gated
-	if e.webSearchGranted && needsLookup(e.language, messages) {
+	if e.webSearchGranted && e.webSearchLookupGate && needsLookup(e.language, messages) {
 		full, gated = e.fullSearch, e.gatedSearch
 	}
 

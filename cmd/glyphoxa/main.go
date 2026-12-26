@@ -75,6 +75,7 @@ import (
 	llmgemini "github.com/MrWong99/Glyphoxa/pkg/voice/llm/gemini"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
+	ttselevenlabs "github.com/MrWong99/Glyphoxa/pkg/voice/tts/elevenlabs"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -2041,6 +2042,31 @@ func newAssistEngine(store assist.Store, cipher *crypto.Cipher, offSession *bill
 		assist.WithKeyEntitlement(keyEnt), assist.WithLLMDefault(llmDefault))
 }
 
+// newPlanningVoiceLister builds a Tenant-scoped TTS voice lister for the
+// Butler planning chat's list_voices tool, resolving the Tenant's TTS key
+// through the same entitlement-gated path as VoiceServer.ListVoices.
+func newPlanningVoiceLister(store *storage.Store, cipher *crypto.Cipher, keyEnt llmbuild.PlatformKeyEntitlement) planchat.VoiceLister {
+	if store == nil {
+		return nil
+	}
+	return func(ctx context.Context, tenantID uuid.UUID) ([]tts.Voice, error) {
+		var cfgPtr *storage.ProviderConfig
+		cfg, err := store.GetProviderConfigByComponent(ctx, tenantID, storage.ComponentTTS)
+		switch {
+		case err == nil:
+			cfgPtr = &cfg
+		case errors.Is(err, storage.ErrNotFound):
+		default:
+			return nil, err
+		}
+		key, err := llmbuild.ResolveKeyGated(ctx, keyEnt, tenantID, cipher, cfgPtr, storage.ComponentTTS)
+		if err != nil {
+			return nil, err
+		}
+		return ttselevenlabs.New(key).ListVoices(ctx)
+	}
+}
+
 // newPlanningChatEngine builds the Planning chat engine the ChatService
 // serves. It is its own function so the composition-root test can hold the
 // engine and pin that it resolves a row-less Tenant to the SAME deployment
@@ -2050,10 +2076,19 @@ func newAssistEngine(store assist.Store, cipher *crypto.Cipher, offSession *bill
 func newPlanningChatEngine(store *storage.Store, cipher *crypto.Cipher, searchEngine *search.Engine, recapEngine *recap.Engine, offSession *billing.OffSession, metrics observe.StageRecorder, log *slog.Logger, keyEnt llmbuild.PlatformKeyEntitlement, llmDefault llmbuild.DeploymentDefault, extraOpts ...planchat.Option) *planchat.Engine {
 	chatKnowledge := knowledge.New(store, store.PromptKG())
 	chatRecap := knowledge.NewRecap(recapEngine, store)
-	opts := append([]planchat.Option{
+	opts := []planchat.Option{
 		planchat.WithKeyEntitlement(keyEnt),
 		planchat.WithLLMDefault(llmDefault),
-	}, extraOpts...)
+	}
+	if store != nil {
+		opts = append(opts, planchat.WithVoiceLister(newPlanningVoiceLister(store, cipher, keyEnt)))
+		if searchBackend, err := webSearchBackend(os.Getenv); err == nil {
+			if ws := newWebSearch(searchBackend, store, cipher, keyEnt, log); ws != nil {
+				opts = append(opts, planchat.WithWebSearch(ws))
+			}
+		}
+	}
+	opts = append(opts, extraOpts...)
 	return planchat.NewEngine(store, cipher, searchEngine, chatKnowledge, chatRecap, offSession, metrics, log, opts...)
 }
 
@@ -2363,7 +2398,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// entitlement plus the shared off-session metering seam, which — in open
 	// admission mode — checks the monthly allowance before each exchange.
 	chatEngine := newPlanningChatEngine(store, cipher, searchEngine, recapEngine, offSession, metrics, log, keyEnt, llmDefault,
-		planchat.WithThemeGenerator(themeEngine))
+		planchat.WithThemeGenerator(themeEngine),
+		planchat.WithSpeakerInvalidator(speakerResolver),
+		planchat.WithBlobDeleter(blobStore))
 	chatSrv := rpc.NewChatServer(store, log)
 	chatSrv.SetEngine(chatEngine)
 	// Planning Call (ADR-0074, ADR-0079): Browser Planning Calls run directly on

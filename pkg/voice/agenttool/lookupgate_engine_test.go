@@ -120,6 +120,29 @@ func TestEngine_WebSearchDeclaredOnlyOnLookupIntent(t *testing.T) {
 		}
 	})
 
+	t.Run("ungated Character NPC: declared and callable on plain question", func(t *testing.T) {
+		src := &countingSearcher{}
+		prov := &scriptedProvider{steps: []step{
+			{calls: []llm.ToolCall{{ID: "t1", Name: "web_search", Input: json.RawMessage(`{"query":"Core Keeper Azeos boss"}`)}}, stop: "tool_use"},
+			{text: "Azeos is found in Azeos' Wilderness.", stop: "end_turn"},
+		}}
+		eng := agenttool.NewEngine(prov, butlerGrants(t, src, true), "npc-1", "m", 256, 0,
+			agenttool.WithWebSearchLookupGate(false))
+		if _, err := eng.Generate(context.Background(), []llm.Message{
+			{Role: llm.RoleSystem, Text: "You are a Core Keeper guide."},
+			{Role: llm.RoleUser, Text: "Player: Where do I find Azeos?"},
+		}); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		reqs := prov.requests()
+		if got := toolNames(reqs[0]); !reflect.DeepEqual(got, []string{"recap", "web_search"}) {
+			t.Errorf("declared tools = %v, want [recap web_search]", got)
+		}
+		if src.count() != 1 {
+			t.Errorf("searches = %d, want 1", src.count())
+		}
+	})
+
 	t.Run("streaming path is gated the same way", func(t *testing.T) {
 		for utterance, want := range map[string][]string{
 			"GM: who is Lady Veyra?":         {"recap"},

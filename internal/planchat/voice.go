@@ -149,7 +149,7 @@ type GreetingFacts struct {
 // The Tenant is not read: like an exchange, this trusts its caller to have
 // checked that campaign is the Tenant's. The parameter keeps the call shaped
 // like [Engine.VoiceExchange], whose caller holds both.
-func (e *Engine) VoiceGreetingFacts(ctx context.Context, _ uuid.UUID, campaign storage.Campaign) (GreetingFacts, error) {
+func (e *Engine) VoiceGreetingFacts(ctx context.Context, tenantID uuid.UUID, campaign storage.Campaign) (GreetingFacts, error) {
 	butler, err := e.store.GetButler(ctx, campaign.ID)
 	if err != nil {
 		return GreetingFacts{}, fmt.Errorf("planchat: load butler: %w", err)
@@ -158,7 +158,9 @@ func (e *Engine) VoiceGreetingFacts(ctx context.Context, _ uuid.UUID, campaign s
 	if err != nil {
 		return GreetingFacts{}, fmt.Errorf("planchat: load chat grants: %w", err)
 	}
-	grants, err := e.grantSet(ctx, campaign.ID, grantRows)
+	includeManagement := e.mgmt != nil && !ManagementWithheld(ctx)
+	includeWebSearch := e.webSearch != nil && e.webSearch.Available(ctx, tenantID)
+	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, grantRows, nil, false, includeManagement, includeWebSearch)
 	if err != nil {
 		return GreetingFacts{}, err
 	}

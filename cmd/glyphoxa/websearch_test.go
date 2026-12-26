@@ -465,22 +465,30 @@ func TestBuildVoiceDeps_WebSearchWiring(t *testing.T) {
 }
 
 // TestBothRootsShareTheWebSearchWiring: web search is wired inside
-// buildVoiceDeps and nowhere else, so the voice worker and the web/all boot
-// cannot drift (the #483 rule this helper exists for).
+// buildVoiceDeps (for Voice Sessions) and newPlanningChatEngine (for Planning
+// Threads and Planning Calls), and nowhere else, so the voice worker and the
+// web/all boot cannot drift (the #483 rule these helpers exist for).
 func TestBothRootsShareTheWebSearchWiring(t *testing.T) {
 	src, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(src)
-	if n := strings.Count(s, "newWebSearch("); n != 2 { // the definition and its one call
-		t.Errorf("main.go mentions newWebSearch( %d times, want 2 (defined once, called once in buildVoiceDeps)", n)
+	if n := strings.Count(s, "newWebSearch("); n != 3 { // the definition plus its two shared helpers
+		t.Errorf("main.go mentions newWebSearch( %d times, want 3 (defined once, called in buildVoiceDeps and newPlanningChatEngine)", n)
 	}
 	body := s[strings.Index(s, "func buildVoiceDeps("):]
 	body = body[:strings.Index(body, "\n}\n")]
 	for _, want := range []string{"webSearchBackend(os.Getenv)", "deps.Tools.WebSearch = ws", "deps.WebSearchAvailable = ws.Available"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("buildVoiceDeps no longer contains %q", want)
+		}
+	}
+	planBody := s[strings.Index(s, "func newPlanningChatEngine("):]
+	planBody = planBody[:strings.Index(planBody, "\n}\n")]
+	for _, want := range []string{"webSearchBackend(os.Getenv)", "planchat.WithWebSearch(ws)"} {
+		if !strings.Contains(planBody, want) {
+			t.Errorf("newPlanningChatEngine no longer contains %q", want)
 		}
 	}
 }

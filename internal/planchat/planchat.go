@@ -61,6 +61,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
 	"github.com/MrWong99/Glyphoxa/internal/themegen"
+	"github.com/MrWong99/Glyphoxa/internal/websearch"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agenttool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/llm"
@@ -88,6 +89,16 @@ const (
 	// guard (the message seasons a money-spending LLM call) and a junk-input
 	// gate, mirroring the assist prompt cap.
 	MaxMessageRunes = 4000
+	// defaultChatMaxRounds allows multi-step planning workflows (e.g. web
+	// search → list voices → create NPC → prepare scene) to complete in one
+	// exchange while remaining bounded by exchangeTimeout.
+	defaultChatMaxRounds = 15
+	// planWebSearchMaxPerTurn bounds web_search calls in one planning exchange.
+	planWebSearchMaxPerTurn = 3
+	// planWebSearchAnswerBudget / ResultBudget give the typed/spoken planning
+	// Butler fuller research digests than the 320-rune Voice Session cap.
+	planWebSearchAnswerBudget = 1000
+	planWebSearchResultBudget = 2400
 )
 
 // ErrAllowanceExhausted is returned when the tenant's ADR-0055 monthly
@@ -183,7 +194,12 @@ type Engine struct {
 	keyEnt      llmbuild.PlatformKeyEntitlement // nil = everything allowed
 	llmDefault  llmbuild.DeploymentDefault      // zero = the code default (Groq)
 	newProvider ProviderFactory
-	themeGen    ThemeGenerator // nil = propose_theme tool disabled
+	themeGen    ThemeGenerator     // nil = propose_theme tool disabled
+	mgmt        ManagementStore    // nil = direct campaign management tools disabled
+	webSearch   WebSearchService   // nil = web_search tool disabled
+	voices      VoiceLister        // nil = list_voices degrades gracefully
+	speakers    SpeakerInvalidator // nil = no speaker cache invalidation
+	blobs       BlobDeleter        // nil = deleted node portraits not purged
 	maxRounds   int
 }
 
@@ -213,6 +229,38 @@ func WithThemeGenerator(g ThemeGenerator) Option {
 	return func(e *Engine) { e.themeGen = g }
 }
 
+// WithManagementStore overrides the [ManagementStore] backing the GM-only
+// direct campaign management tools. By default [NewEngine] auto-detects when
+// store implements [ManagementStore] (as *storage.Store does).
+func WithManagementStore(m ManagementStore) Option {
+	return func(e *Engine) { e.mgmt = m }
+}
+
+// WithWebSearch wires the shared [websearch.Service] so the Butler can run
+// web_search in Planning Threads and Planning Calls when a Search Backend
+// resolves for the Tenant (ADR-0071 amendment). Nil leaves web_search off.
+func WithWebSearch(ws WebSearchService) Option {
+	return func(e *Engine) { e.webSearch = ws }
+}
+
+// WithVoiceLister wires a Tenant-scoped TTS voice catalog reader for
+// list_voices so the Butler can pick real voice IDs when creating/editing NPCs.
+func WithVoiceLister(l VoiceLister) Option {
+	return func(e *Engine) { e.voices = l }
+}
+
+// WithSpeakerInvalidator wires speaker-cache invalidation for Player Character
+// mutations performed by the planning Butler.
+func WithSpeakerInvalidator(inv SpeakerInvalidator) Option {
+	return func(e *Engine) { e.speakers = inv }
+}
+
+// WithBlobDeleter wires portrait blob cleanup when delete_node deletes a Node
+// that carried a portrait.
+func WithBlobDeleter(b BlobDeleter) Option {
+	return func(e *Engine) { e.blobs = b }
+}
+
 // NewEngine builds the chat engine. store, searcher, writer, recapper and
 // metering are wiring requirements; metering is the off-session seam that
 // carries the ADR-0055 allowance gate (wired for open admission mode at the
@@ -239,6 +287,9 @@ func NewEngine(store Store, cipher *crypto.Cipher, searcher Searcher, writer too
 		metrics:     metrics,
 		log:         log,
 		newProvider: llmbuild.NewChat,
+	}
+	if ms, ok := store.(ManagementStore); ok {
+		e.mgmt = ms
 	}
 	for _, o := range opts {
 		o(e)
@@ -391,7 +442,9 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	}
 
 	includeThemeTool := e.themeGen != nil && !mode.voice && !ThemeDraftsWithheld(ctx)
-	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, grantRows, ev, includeThemeTool)
+	includeManagement := e.mgmt != nil && !ManagementWithheld(ctx)
+	includeWebSearch := e.webSearch != nil && e.webSearch.Available(ctx, tenantID)
+	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, grantRows, ev, includeThemeTool, includeManagement, includeWebSearch)
 	if err != nil {
 		return Result{}, err
 	}
@@ -413,7 +466,15 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	loop := tool.NewLoop(adapter, grants)
 	if e.maxRounds > 0 {
 		loop.MaxRounds = e.maxRounds
+	} else {
+		loop.MaxRounds = defaultChatMaxRounds
 	}
+	// ADR-0071 amendment: in a GM-only planning exchange (never a Campaign
+	// Guest or an Open Planning Call), allow writing Tools after a web_search
+	// in the same turn so "research X and create an NPC" works in one round
+	// trip. Web output remains sanitised and quoted as untrusted, and pseudo-XML
+	// call promotion remains unconditionally disabled.
+	loop.AllowWritesAfterUntrusted = !mode.open && !ManagementWithheld(ctx)
 	loop.OnToolResult = func(_ context.Context, name, _ string, isErr bool) {
 		ev.Tool(name, isErr)
 	}
@@ -427,9 +488,12 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	runCtx := knowledge.WithCampaign(ctx, campaign.ID)
 	runCtx = knowledge.WithProposalSurface(runCtx, mode.proposalSurface())
 	runCtx = tool.WithCaller(runCtx, butler.ID.String())
-	// The recap and propose_theme Tools' own LLM/image calls are this exchange's
-	// spend: hand them this exchange's recorder so they reach its Usage Ledger
-	// and estimate instead of opening a nested off-session call.
+	// Off-session web_search scope (ADR-0071 amendment): binds key resolution
+	// to this Tenant and rate/total search budgets to this thread.
+	runCtx = websearch.WithScope(runCtx, websearch.Scope{TenantID: tenantID, BudgetKey: threadID})
+	// The recap, web_search, and propose_theme Tools' own LLM/search/image calls
+	// are this exchange's spend: hand them this exchange's recorder so they reach
+	// its Usage Ledger and estimate instead of opening a nested off-session call.
 	runCtx = recap.WithMetering(runCtx, recap.Metering{Rec: rec})
 	runCtx = themegen.WithMetering(runCtx, rec)
 	runCtx, cancel := context.WithTimeout(runCtx, exchangeTimeout)
@@ -449,6 +513,12 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	}
 
 	sysPrompt := mode.systemPrompt(butler, ScenesWithheld(ctx))
+	if includeManagement {
+		sysPrompt += managementToolInstructions
+	}
+	if includeWebSearch {
+		sysPrompt += webSearchToolInstructions
+	}
 	if includeThemeTool {
 		sysPrompt += themeToolInstructions
 	}
@@ -584,22 +654,11 @@ func (e *Engine) resolveLLM(ctx context.Context, tenantID uuid.UUID, butler stor
 	return e.llmDefault.SelectChat(bound, configs), nil
 }
 
-// grantSet is the Butler's chat tool belt as one exchange may use it: the
-// registry of this ctx (which leaves out what [WithoutTranscripts] and
-// [WithoutScenes] withhold) narrowed to the chat-surface grant rows. A grant
-// naming an unregistered tool grants nothing (ADR-0029).
-func (e *Engine) grantSet(ctx context.Context, campaignID uuid.UUID, grantRows []storage.ToolGrant) (*tool.GrantSet, error) {
-	registry, err := e.chatTools(ctx, campaignID)
-	if err != nil {
-		return nil, err
-	}
-	return tool.NewGrantSet(registry, storage.GrantsFromRows(grantRows)...), nil
-}
-
 // exchangeGrantSet builds the exchange's tool GrantSet, optionally registering
-// and granting the GM-only propose_theme tool for typed Planning Threads
-// (ADR-0076 §8). Voice calls and Campaign Guest exchanges pass
-// includeThemeTool=false so propose_theme is never exposed there.
+// and granting the GM-only campaign management tools, web_search, and
+// propose_theme (ADR-0062/0071/0076). Voice calls pass includeThemeTool=false;
+// Campaign Guest and non-GM Open Planning Call exchanges pass
+// includeManagement=false so direct management tools are never exposed there.
 func (e *Engine) exchangeGrantSet(
 	ctx context.Context,
 	tenantID uuid.UUID,
@@ -607,22 +666,67 @@ func (e *Engine) exchangeGrantSet(
 	grantRows []storage.ToolGrant,
 	ev Events,
 	includeThemeTool bool,
+	includeManagement bool,
+	includeWebSearch bool,
 ) (*tool.GrantSet, error) {
 	registry, err := e.chatTools(ctx, campaign.ID)
 	if err != nil {
 		return nil, err
 	}
 	grants := storage.GrantsFromRows(grantRows)
+	addTool := func(t tool.Tool) error {
+		if err := registry.Register(t); err != nil {
+			return fmt.Errorf("planchat: register %s: %w", t.Name(), err)
+		}
+		grants = append(grants, tool.Grant{ToolName: t.Name()})
+		return nil
+	}
+	if includeManagement {
+		mgmtTools := []tool.Tool{
+			listAgentsTool{store: e.mgmt, campaignID: campaign.ID},
+			listVoicesTool{lister: e.voices, tenantID: tenantID},
+			createNPCTool{store: e.mgmt, campaignID: campaign.ID, language: campaign.Language},
+			updateAgentTool{store: e.mgmt, campaignID: campaign.ID, language: campaign.Language},
+			deleteAgentTool{store: e.mgmt, campaignID: campaign.ID},
+			setToolGrantTool{store: e.mgmt, campaignID: campaign.ID},
+			deleteSceneTool{store: e.mgmt, campaignID: campaign.ID},
+			getCampaignTool{store: e.mgmt, tenantID: tenantID, campaignID: campaign.ID},
+			updateCampaignTool{store: e.mgmt, tenantID: tenantID, campaignID: campaign.ID},
+			createNodeTool{store: e.mgmt, campaignID: campaign.ID},
+			updateNodeTool{store: e.mgmt, campaignID: campaign.ID},
+			deleteNodeTool{store: e.mgmt, blobs: e.blobs, campaignID: campaign.ID},
+			manageEdgeTool{store: e.mgmt, campaignID: campaign.ID},
+			listCharactersTool{store: e.mgmt, campaignID: campaign.ID},
+			createCharacterTool{store: e.mgmt, speakers: e.speakers, campaignID: campaign.ID, language: campaign.Language},
+			updateCharacterTool{store: e.mgmt, speakers: e.speakers, campaignID: campaign.ID, language: campaign.Language},
+			deleteCharacterTool{store: e.mgmt, speakers: e.speakers, campaignID: campaign.ID},
+		}
+		for _, mt := range mgmtTools {
+			if err := addTool(mt); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if includeWebSearch {
+		ws := tool.NewWebSearchWith(e.webSearch, tool.WebSearchConfig{
+			Description:       planWebSearchDescription,
+			MaxPerRun:         planWebSearchMaxPerTurn,
+			AnswerBudgetRunes: planWebSearchAnswerBudget,
+			ResultBudgetRunes: planWebSearchResultBudget,
+		})
+		if err := addTool(ws); err != nil {
+			return nil, err
+		}
+	}
 	if includeThemeTool {
-		if err := registry.Register(&proposeThemeTool{
+		if err := addTool(&proposeThemeTool{
 			gen:      e.themeGen,
 			tenantID: tenantID,
 			campaign: campaign,
 			sink:     ev,
 		}); err != nil {
-			return nil, fmt.Errorf("planchat: register %s: %w", proposeThemeToolName, err)
+			return nil, err
 		}
-		grants = append(grants, tool.Grant{ToolName: proposeThemeToolName})
 	}
 	return tool.NewGrantSet(registry, grants...), nil
 }
