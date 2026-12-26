@@ -10,6 +10,7 @@ import {
   BookOpen,
   CalendarClock,
   Check,
+  Copy,
   History,
   Lightbulb,
   ListChecks,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 
 import {
+  CampaignService,
   ChatService,
   ChatLlmKeySource,
   PlanningCallActivity,
@@ -63,6 +65,7 @@ import "./planning.css";
 import { PlanningCallBar } from "./PlanningCallBar";
 import { ThemeDraftCard } from "./ThemeDraftCard";
 import { loadDraft, saveDraft, messageLength, MESSAGE_COUNTER_FROM, MESSAGE_MAX } from "./planningDrafts";
+import { planningTranscriptMarkdown } from "./planningTranscriptMarkdown";
 import {
   busyExchange,
   dismissNotice,
@@ -142,6 +145,26 @@ const TOOL_LABEL_KEYS: Record<string, MessageKey> = {
   propose_knowledge: "chat.toolProposeKnowledge",
   propose_theme: "chat.toolProposeTheme",
   recap: "chat.toolRecap",
+  web_search: "chat.toolWebSearch",
+  list_scenes: "chat.toolListScenes",
+  prepare_scene: "chat.toolPrepareScene",
+  delete_scene: "chat.toolDeleteScene",
+  list_agents: "chat.toolListAgents",
+  list_voices: "chat.toolListVoices",
+  create_npc: "chat.toolCreateNpc",
+  update_agent: "chat.toolUpdateAgent",
+  delete_agent: "chat.toolDeleteAgent",
+  set_tool_grant: "chat.toolSetToolGrant",
+  get_campaign: "chat.toolGetCampaign",
+  update_campaign: "chat.toolUpdateCampaign",
+  create_node: "chat.toolCreateNode",
+  update_node: "chat.toolUpdateNode",
+  delete_node: "chat.toolDeleteNode",
+  manage_edge: "chat.toolManageEdge",
+  list_characters: "chat.toolListCharacters",
+  create_character: "chat.toolCreateCharacter",
+  update_character: "chat.toolUpdateCharacter",
+  delete_character: "chat.toolDeleteCharacter",
 };
 
 function toolLabel(t: TFunc, toolName: string): string {
@@ -208,7 +231,7 @@ export function groupThreads(threads: PlanningThread[], now: Date): { key: Group
 // ── The panel ───────────────────────────────────────────────────────────────
 
 export function PlanningPanel({ campaignId }: { campaignId: string }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const queryClient = useQueryClient();
   const transport = useTransport();
   const nav = useScreenNav();
@@ -286,11 +309,25 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
   const planning = usePlanningCall(campaignId);
   const invalidateThreads = () => invalidateMethodQueries(queryClient, ChatService.method.listPlanningThreads);
   const invalidateThread = () => invalidateMethodQueries(queryClient, ChatService.method.getPlanningThread);
+  const invalidateCampaignViews = () => {
+    void invalidateMethodQueries(queryClient, CampaignService.method.getCampaignRoster);
+    void invalidateMethodQueries(queryClient, CampaignService.method.listToolGrants);
+    void invalidateMethodQueries(queryClient, CampaignService.method.getRosterReadiness);
+    void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
+    void invalidateMethodQueries(queryClient, CampaignService.method.listNodes);
+    void invalidateMethodQueries(queryClient, CampaignService.method.getKnowledgeGraph);
+    void invalidateMethodQueries(queryClient, CampaignService.method.getCampaignTags);
+    void invalidateMethodQueries(queryClient, CampaignService.method.listCharacters);
+    void invalidateMethodQueries(queryClient, CampaignService.method.listKnowledgeProposals);
+    void invalidateMethodQueries(queryClient, CampaignService.method.listCampaigns);
+    void invalidateMethodQueries(queryClient, CampaignService.method.getActiveCampaign);
+  };
   const browserCall = useBrowserPlanningCall({
     campaignId,
     onTranscriptFinal: () => {
       void invalidateThread();
       void invalidateThreads();
+      invalidateCampaignViews();
     },
     onLifecycleChange: () => {
       void planning.refresh();
@@ -507,7 +544,10 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
   const callBusy = callHere && planning.activity !== PlanningCallActivity.IDLE;
   const wasCallBusy = useRef(callBusy);
   useEffect(() => {
-    if (wasCallBusy.current && !callBusy && callHere) void invalidateThread();
+    if (wasCallBusy.current && !callBusy && callHere) {
+      void invalidateThread();
+      invalidateCampaignViews();
+    }
     wasCallBusy.current = callBusy;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [callBusy, callHere]);
@@ -518,6 +558,7 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     if (hadCallHere.current && !callHere) {
       void invalidateThread();
       void invalidateThreads();
+      invalidateCampaignViews();
     }
     hadCallHere.current = callHere;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -676,6 +717,72 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
     !(view?.showUser || view?.showReply || streamingHere) &&
     (selectedId === null ? threadsQuery.status !== "pending" : threadQuery.isSuccess && messages.length === 0);
 
+  // ── Copy entire conversation as Markdown ────────────────────────────────
+  // Copies every message in the open thread (fetching any unloaded older
+  // pages first when paginated, plus any unpersisted in-flight user/reply text).
+  const [copyingAll, setCopyingAll] = useState(false);
+  const [copiedAll, setCopiedAll] = useState(false);
+  const copiedAllTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (copiedAllTimer.current) clearTimeout(copiedAllTimer.current);
+  }, []);
+  useEffect(() => {
+    setCopiedAll(false);
+  }, [selectedId]);
+
+  const hasCopyableMessages = messages.length > 0 || Boolean(view?.showUser || view?.showReply);
+
+  const copyAllTranscript = async () => {
+    if (!hasCopyableMessages || copyingAll) return;
+    setCopyingAll(true);
+    try {
+      let allMessages: Pick<PlanningMessage, "role" | "content" | "createdAt">[] = messages;
+      if (selectedId !== null && messagesPager.hasMore) {
+        const olderPages: PlanningMessage[][] = [];
+        let token = threadQuery.data?.nextPageToken ?? "";
+        // Start from the oldest page already fetched if the user loaded some pages.
+        if (messagesPager.extraPages.length > 0) {
+          // Walk cleanly from page 1 to guarantee complete chronological order without gaps.
+          const first = await chatClient.getPlanningThread({ campaignId, threadId: selectedId });
+          token = first.nextPageToken;
+          allMessages = first.messages;
+        }
+        while (token) {
+          const page = await chatClient.getPlanningThread({
+            campaignId,
+            threadId: selectedId,
+            pageToken: token,
+          });
+          olderPages.push(page.messages);
+          token = page.nextPageToken;
+        }
+        if (olderPages.length > 0) {
+          allMessages = dedupeById([...olderPages.reverse().flat(), ...(allMessages as PlanningMessage[])]);
+        }
+      }
+      if (exchange && view) {
+        const tail: Pick<PlanningMessage, "role" | "content" | "createdAt">[] = [...allMessages];
+        if (view.showUser) tail.push({ role: "user", content: exchange.userMessage });
+        if (view.showReply) tail.push({ role: "assistant", content: exchange.reply });
+        allMessages = tail;
+      }
+      const md = planningTranscriptMarkdown({
+        title: selected?.title || threadQuery.data?.thread?.title,
+        messages: allMessages,
+        t,
+        lang,
+      });
+      await navigator.clipboard.writeText(md);
+      setCopiedAll(true);
+      if (copiedAllTimer.current) clearTimeout(copiedAllTimer.current);
+      copiedAllTimer.current = setTimeout(() => setCopiedAll(false), 2000);
+    } catch {
+      toast.error(t("chat.copyFailed"));
+    } finally {
+      setCopyingAll(false);
+    }
+  };
+
   const rail = (
     <ThreadRail
       threads={threads}
@@ -719,6 +826,25 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
             {t("chat.newThread")}
           </Button>
         </div>
+
+        {hasCopyableMessages && (
+          <div className="gx-planning__header">
+            <span className="gx-planning__header-title" title={selected?.title || t("chat.untitledThread")}>
+              {selected?.title || t("chat.untitledThread")}
+            </span>
+            <button
+              type="button"
+              className="gx-copy gx-planning__copy-all"
+              data-copied={copiedAll ? "true" : undefined}
+              disabled={copyingAll}
+              aria-label={copiedAll ? t("chat.copied") : t("chat.copyAllAria")}
+              onClick={() => void copyAllTranscript()}
+            >
+              {copiedAll ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              <span>{copiedAll ? t("chat.copied") : copyingAll ? t("chat.copyingAll") : t("chat.copyAll")}</span>
+            </button>
+          </div>
+        )}
 
         {openCallSpeech && <p className="gx-field__hint gx-planning__open-call">{t("chat.openCallNote")}</p>}
 

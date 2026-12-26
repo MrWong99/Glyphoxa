@@ -20,12 +20,13 @@ import (
 
 // TestRunFromDB_NarrowsWebSearchGrantsAtSessionStart drives the PRODUCTION entry
 // point up to its first connect-and-serve cycle and reads the roster that cycle
-// is handed. It pins the line that makes two promises real at session start:
+// is handed. It pins the ADR-0071 (amended 2026-12-26) session-start promises:
 //
-//   - Butler-only: a Character NPC whose tool_agent_grant row names web_search (a
-//     hand-written row, a bundle from an older build) is never handed the grant.
-//   - Offered only with a backend: the Butler keeps its grant only when
-//     Config.WebSearchAvailable says a search could run for the Tenant.
+//   - Offered with a backend: both the Butler (default-on) and an opted-in
+//     Character NPC keep their web_search grants when Config.WebSearchAvailable
+//     says a search could run for the Tenant.
+//   - Offered only with a backend: when no backend resolves (or web search is
+//     unwired), nobody receives web_search.
 //
 // scopeGrants has its own unit tests, and they would stay green if RunFromDB
 // stopped calling it. This test would not.
@@ -87,7 +88,7 @@ func TestRunFromDB_NarrowsWebSearchGrantsAtSessionStart(t *testing.T) {
 		return got
 	}
 
-	t.Run("backend resolves: the Butler searches, the Character never", func(t *testing.T) {
+	t.Run("backend resolves: both Butler and opted-in Character NPC search", func(t *testing.T) {
 		var asked []uuid.UUID
 		got := searchers(t, func(_ context.Context, id uuid.UUID) bool {
 			asked = append(asked, id)
@@ -96,8 +97,8 @@ func TestRunFromDB_NarrowsWebSearchGrantsAtSessionStart(t *testing.T) {
 		if !got["butler"] {
 			t.Error("the Butler lost its web_search grant although a backend resolves")
 		}
-		if got["character"] {
-			t.Error("a Character NPC with a planted web_search row was handed the grant: Butler-only is broken")
+		if !got["character"] {
+			t.Error("an opted-in Character NPC lost its web_search grant although a backend resolves")
 		}
 		if len(asked) != 1 || asked[0] != tenantID {
 			t.Errorf("availability asked for %v, want once for the Campaign's Tenant %s", asked, tenantID)

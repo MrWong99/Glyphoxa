@@ -701,3 +701,36 @@ func TestService_NotEnabledWarnsOncePerTenant(t *testing.T) {
 		t.Errorf("WARN lines = %d, want one per Tenant (2):\n%s", n, logs.String())
 	}
 }
+
+func TestService_OffSessionScopeMetersAndBudgets(t *testing.T) {
+	p := &fakeProvider{resp: answer}
+	rec := &recorder{}
+	tenantID, threadID := uuid.New(), uuid.New()
+	var gotTenant uuid.UUID
+	keys := func(_ context.Context, tenant uuid.UUID) (string, error) {
+		gotTenant = tenant
+		return "planning-key", nil
+	}
+	ctx := WithScope(context.Background(), Scope{TenantID: tenantID, BudgetKey: threadID})
+	ctx = recap.WithMetering(ctx, recap.Metering{Rec: rec})
+
+	got, err := New(p, keys, nil).SearchWeb(ctx, "Core Keeper bosses")
+	if err != nil {
+		t.Fatalf("SearchWeb off-session: %v", err)
+	}
+	if got.Notice != "" || got.Answer != answer.Answer {
+		t.Errorf("result = %+v", got)
+	}
+	if gotTenant != tenantID {
+		t.Errorf("key resolved for tenant %s, want %s", gotTenant, tenantID)
+	}
+	if len(rec.tokens) != 2 || rec.tokens[1].model != spend.WebSearchModel {
+		t.Errorf("expected token + search fee metering, got %+v", rec.tokens)
+	}
+
+	// Incomplete scope is still refused cleanly.
+	badCtx := recap.WithMetering(WithScope(context.Background(), Scope{TenantID: tenantID}), recap.Metering{Rec: &recorder{}})
+	if res, err := New(&fakeProvider{resp: answer}, staticKey("k"), nil).SearchWeb(badCtx, "test"); err != nil || res.Notice != NoticeNotSetUp {
+		t.Errorf("incomplete scope = %+v, %v; want NoticeNotSetUp", res, err)
+	}
+}
