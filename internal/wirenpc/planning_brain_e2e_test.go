@@ -535,7 +535,8 @@ func TestPlanningCall_OverTheRealBrain(t *testing.T) {
 	// words end up in.
 	t.Run("an open call offers the Scene tools to the Game Master alone and marks the thread", func(t *testing.T) {
 		belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
-		withheld := []string{"find_node", "propose_knowledge"}
+		wantBelt := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
+		withheld := []string{"find_node", "glyphoxa_help", "propose_knowledge"}
 		c := startBrainCall(t, true, belt...)
 
 		answered := func(turnID string, n int, wantTools []string) {
@@ -545,7 +546,7 @@ func TestPlanningCall_OverTheRealBrain(t *testing.T) {
 			if !slices.Equal(tools, wantTools) {
 				t.Errorf("turn %s: tools declared = %v, want %v", turnID, tools, wantTools)
 			}
-			if got, want := strings.Contains(prompt, scenesWithheldLine), len(wantTools) < len(belt); got != want {
+			if got, want := strings.Contains(prompt, scenesWithheldLine), len(wantTools) < len(wantBelt); got != want {
 				t.Errorf("turn %s: the prompt says the Scene tools are missing = %v, want %v", turnID, got, want)
 			}
 			c.model.answer(t)
@@ -554,7 +555,7 @@ func TestPlanningCall_OverTheRealBrain(t *testing.T) {
 		}
 
 		c.cycle.Hear(planGM, "t1", "Prepare the harbour scene.")
-		answered("t1", 0, belt)
+		answered("t1", 0, wantBelt)
 
 		c.cycle.Hear(planPlayer, "t2", "Prepare a scene with a dragon.")
 		answered("t2", 1, withheld)
@@ -572,7 +573,7 @@ func TestPlanningCall_OverTheRealBrain(t *testing.T) {
 		answered("t4", 2, withheld)
 
 		c.cycle.Hear(planGM, "t5", "Prepare the harbour scene.")
-		answered("t5", 3, belt)
+		answered("t5", 3, wantBelt)
 
 		writes := c.thread.writes()
 		if len(writes) == 0 || writes[0] != "mark" {
@@ -593,6 +594,7 @@ func TestPlanningCall_OverTheRealBrain(t *testing.T) {
 	// the whole belt.
 	t.Run("a call that hears the GM alone keeps the Scene tools and leaves the thread unmarked", func(t *testing.T) {
 		belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
+		wantBelt := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
 		c := startBrainCall(t, false, belt...)
 
 		c.cycle.Hear(planPlayer, "t1", "Prepare a scene with a dragon.") // not heard
@@ -602,8 +604,8 @@ func TestPlanningCall_OverTheRealBrain(t *testing.T) {
 		if !slices.Equal(users, []string{"Prepare the harbour scene."}) {
 			t.Errorf("the model was asked %q, want the GM's sentence alone", users)
 		}
-		if !slices.Equal(tools, belt) {
-			t.Errorf("tools declared = %v, want the granted belt %v", tools, belt)
+		if !slices.Equal(tools, wantBelt) {
+			t.Errorf("tools declared = %v, want the granted belt %v", tools, wantBelt)
 		}
 		if strings.Contains(prompt, scenesWithheldLine) {
 			t.Error("the prompt of the GM's own call says the Scene tools are missing")

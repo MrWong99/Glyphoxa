@@ -15,16 +15,36 @@ import (
 func TestBuiltinRegistryRegistersKnowledgeTools(t *testing.T) {
 	reg := BuiltinRegistry(Deps{})
 	want := []string{
-		"dice", "kg_query", "locate_entity", "recap", "remember_knowledge",
-		"transcript_search", "web_search", "whats_nearby",
+		"create_character", "create_node", "create_npc",
+		"dice",
+		"get_campaign", "get_session_state", "glyphoxa_help",
+		"kg_query",
+		"list_agents", "list_characters", "list_highlights", "list_proposals", "list_scenes", "list_voices",
+		"locate_entity",
+		"manage_edge",
+		"prepare_scene",
+		"recap", "remember_knowledge",
+		"set_agent_mute", "set_party_marker", "set_standin", "set_tool_grant", "switch_scene",
+		"transcript_search",
+		"update_agent", "update_campaign", "update_character", "update_node",
+		"web_search", "whats_nearby",
 	} // Tools() is Name-sorted
 	got := reg.Tools()
 	if len(got) != len(want) {
-		t.Fatalf("registered %d tools, want %d: %+v", len(got), len(want), got)
+		names := make([]string, len(got))
+		for i, tl := range got {
+			names[i] = tl.Name()
+		}
+		t.Fatalf("registered %d tools (%v), want %d (%v)", len(got), names, len(want), want)
 	}
 	for i, name := range want {
 		if got[i].Name() != name {
 			t.Errorf("tool[%d] = %q, want %q", i, got[i].Name(), name)
+		}
+	}
+	for _, forbidden := range []string{"delete_agent", "delete_character", "delete_scene", "delete_node"} {
+		if _, ok := reg.Get(forbidden); ok {
+			t.Errorf("destructive tool %q must never be registered in BuiltinRegistry (voice surface)", forbidden)
 		}
 	}
 }

@@ -28,6 +28,10 @@ const ALL_SCOPES: { id: string; label: MessageKey }[] = [
   { id: "kg:read", label: "campaigns.bridgeScopeKgRead" },
   { id: "kg:write", label: "campaigns.bridgeScopeKgWrite" },
   { id: "recap:read", label: "campaigns.bridgeScopeRecapRead" },
+  { id: "glyphoxa:read", label: "campaigns.bridgeScopeGlyphoxaRead" },
+  { id: "cast:write", label: "campaigns.bridgeScopeCastWrite" },
+  { id: "campaign:write", label: "campaigns.bridgeScopeCampaignWrite" },
+  { id: "session:write", label: "campaigns.bridgeScopeSessionWrite" },
 ];
 
 type TokenState = "active" | "expired" | "revoked";

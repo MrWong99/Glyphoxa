@@ -939,6 +939,7 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	// voice_sessions row (CreateVoiceSession above) drives RunFromDB's campaign-scoped
 	// roster/language load, so the voiced roster can never diverge from the bound
 	// Active Campaign.
+	cfg.TenantID = tenantID
 	cfg.CampaignID = campaignID
 
 	// Per-Tenant Butler GM-address gate (#490, ADR-0055): overlay the base's

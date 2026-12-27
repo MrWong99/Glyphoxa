@@ -20,18 +20,26 @@ const (
 
 // Machine token scopes (ADR-0016 amendment, #729, #731).
 const (
-	TokenScopeMapWrite  = "map:write"
-	TokenScopeKGRead    = "kg:read"
-	TokenScopeKGWrite   = "kg:write"
-	TokenScopeRecapRead = "recap:read"
+	TokenScopeMapWrite      = "map:write"
+	TokenScopeKGRead        = "kg:read"
+	TokenScopeKGWrite       = "kg:write"
+	TokenScopeRecapRead     = "recap:read"
+	TokenScopeGlyphoxaRead  = "glyphoxa:read"
+	TokenScopeCastWrite     = "cast:write"
+	TokenScopeCampaignWrite = "campaign:write"
+	TokenScopeSessionWrite  = "session:write"
 )
 
 // AllTokenScopes is the canonical sorted list of supported machine token scopes.
 var AllTokenScopes = []string{
+	TokenScopeCampaignWrite,
+	TokenScopeCastWrite,
+	TokenScopeGlyphoxaRead,
 	TokenScopeKGRead,
 	TokenScopeKGWrite,
 	TokenScopeMapWrite,
 	TokenScopeRecapRead,
+	TokenScopeSessionWrite,
 }
 
 // ValidTokenVisibility reports whether v is a supported visibility level.
@@ -42,7 +50,8 @@ func ValidTokenVisibility(v string) bool {
 // ValidTokenScope reports whether s is a supported machine token scope.
 func ValidTokenScope(s string) bool {
 	switch s {
-	case TokenScopeMapWrite, TokenScopeKGRead, TokenScopeKGWrite, TokenScopeRecapRead:
+	case TokenScopeMapWrite, TokenScopeKGRead, TokenScopeKGWrite, TokenScopeRecapRead,
+		TokenScopeGlyphoxaRead, TokenScopeCastWrite, TokenScopeCampaignWrite, TokenScopeSessionWrite:
 		return true
 	default:
 		return false

@@ -18,6 +18,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/audit"
 	"github.com/MrWong99/Glyphoxa/internal/bridge"
+	"github.com/MrWong99/Glyphoxa/internal/glyphoxatools"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -64,6 +65,7 @@ var (
 type Handler struct {
 	Store           Store
 	Recap           RecapEngine
+	Tools           *glyphoxatools.Service
 	Limiter         *limits.Limiter
 	LimitCfg        limits.Config
 	Audit           audit.Sink

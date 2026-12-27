@@ -53,9 +53,22 @@ func TestToolGrants_Integration(t *testing.T) {
 		t.Fatalf("ListToolGrants(butler): %v", err)
 	}
 	// The catalog lists every built-in; assert by the GRANTED set, not by catalog
-	// index — the auto-Butler is seeded with dice + the #296 knowledge Tools + recap
-	// (migrations 00025, 00027) + web_search (00067, ADR-0071).
-	wantButlerGrants := []string{"dice", "kg_query", "recap", "transcript_search", "web_search"}
+	// index — the auto-Butler is seeded with the 5 core tools (migrations 00025,
+	// 00027, 00067) plus the 23 non-destructive glyphoxatools voice grants (00081).
+	wantButlerGrants := []string{
+		"create_character", "create_node", "create_npc",
+		"dice",
+		"get_campaign", "get_session_state", "glyphoxa_help",
+		"kg_query",
+		"list_agents", "list_characters", "list_highlights", "list_proposals", "list_scenes", "list_voices",
+		"manage_edge",
+		"prepare_scene",
+		"recap",
+		"set_agent_mute", "set_party_marker", "set_standin", "set_tool_grant", "switch_scene",
+		"transcript_search",
+		"update_agent", "update_campaign", "update_character", "update_node",
+		"web_search",
+	}
 	if granted := grantedNames(butlerGrants.Msg.GetGrants()); !slices.Equal(granted, wantButlerGrants) {
 		t.Fatalf("butler granted = %v, want %v; full catalog = %+v", granted, wantButlerGrants, butlerGrants.Msg.GetGrants())
 	}
@@ -105,7 +118,12 @@ func TestToolGrants_Integration(t *testing.T) {
 	})); err != nil {
 		t.Fatalf("UpdateToolGrant(butler dice off): %v", err)
 	}
-	wantAfterRevoke := []string{"kg_query", "recap", "transcript_search", "web_search"}
+	wantAfterRevoke := make([]string, 0, len(wantButlerGrants)-1)
+	for _, name := range wantButlerGrants {
+		if name != "dice" {
+			wantAfterRevoke = append(wantAfterRevoke, name)
+		}
+	}
 	if got := grantedNames(listGrants(t, client, butler.GetId())); !slices.Equal(got, wantAfterRevoke) {
 		t.Fatalf("after revoke, butler granted = %v, want %v", got, wantAfterRevoke)
 	}

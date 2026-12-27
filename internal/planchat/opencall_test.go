@@ -195,7 +195,7 @@ func TestVoiceExchange_OpenCallKeepsTheSceneToolsUnlessWithheld(t *testing.T) {
 	if _, _, err := voiceExchange(t, eng, st, "Prepare the harbour scene.", openCall); err != nil {
 		t.Fatalf("VoiceExchange: %v", err)
 	}
-	if got, want := declared(provider.reqs[0]), []string{"list_scenes", "prepare_scene", "propose_knowledge"}; !slices.Equal(got, want) {
+	if got, want := declared(provider.reqs[0]), []string{"glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}; !slices.Equal(got, want) {
 		t.Errorf("declared tools = %v, want %v", got, want)
 	}
 	if strings.Contains(systemPrompt(t, provider.reqs[0]), scenesWithheldGolden) {
@@ -297,8 +297,8 @@ func TestExchange_WithoutScenesKeepsTheTypedPromptByteIdentical(t *testing.T) {
 	if got := systemPrompt(t, provider.reqs[0]); got != chatPromptGolden {
 		t.Errorf("typed chat system prompt changed under WithoutScenes:\n got: %q\nwant: %q", got, chatPromptGolden)
 	}
-	if got := declared(provider.reqs[0]); !slices.Equal(got, []string{"propose_knowledge"}) {
-		t.Errorf("declared tools = %v, want only propose_knowledge", got)
+	if got := declared(provider.reqs[0]); !slices.Equal(got, []string{"glyphoxa_help", "propose_knowledge"}) {
+		t.Errorf("declared tools = %v, want [glyphoxa_help propose_knowledge]", got)
 	}
 }
 
@@ -313,8 +313,8 @@ func TestVoiceExchange_SceneToolsFollowEachExchangeOfOneCall(t *testing.T) {
 	campaign := storage.Campaign{ID: st.butler.CampaignID}
 	tenantID := uuid.New()
 
-	withTools := []string{"list_scenes", "prepare_scene", "propose_knowledge"}
-	withoutTools := []string{"propose_knowledge"}
+	withTools := []string{"glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
+	withoutTools := []string{"glyphoxa_help", "propose_knowledge"}
 	steps := []struct {
 		heard    string
 		withheld bool

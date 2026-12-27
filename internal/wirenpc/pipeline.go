@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -117,6 +119,8 @@ type conversationDeps struct {
 	// language is the Campaign Language of the campaign the npcs belong to: it
 	// selects the Roster matcher's phonetic encoder (#199). A code with no
 	// registered encoder — including the env-only path's "" — resolves to "en"
+	tenantID   uuid.UUID
+	campaignID uuid.UUID
 	// (see matcherLanguage).
 	language string
 
@@ -537,6 +541,10 @@ func engineFactory(provider llm.Provider, reg *tool.Registry, language string, s
 			// web_search grant is on by default); Character NPCs that explicitly
 			// opted into web_search decide for themselves when to search.
 			agenttool.WithWebSearchLookupGate(spec.role == string(storage.AgentRoleButler)),
+			// ADR-0030 amendment (2026-12-27): allow DirectWrite tools inline
+			// only on the Butler's voice loop (never Character NPCs or Stand-ins).
+			// AllowWritesAfterUntrusted remains strictly false in live voice.
+			agenttool.WithAllowButlerDirectWrite(spec.role == string(storage.AgentRoleButler)),
 		}
 		return agenttool.NewEngine(provider, tool.NewGrantSet(reg, spec.grants...), spec.agentID, spec.model, 0, 0,
 			append(opts, extra...)...)
@@ -682,6 +690,8 @@ func cycleConversationDeps(bus *voiceevent.Bus, log *slog.Logger, cfg Config, sy
 	return conversationDeps{
 		bus:              bus,
 		log:              log,
+		tenantID:         cfg.TenantID,
+		campaignID:       cfg.CampaignID,
 		npcs:             cfg.npcs,
 		language:         cfg.language,
 		synth:            synth,

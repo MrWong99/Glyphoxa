@@ -463,6 +463,44 @@ describe("AgentEditor layout of the form", () => {
     expect(screen.queryByText("web search")).not.toBeInTheDocument();
   });
 
+  it("renders friendly labels for all new read, management, and live-session voice tools", async () => {
+    const expected: [string, string][] = [
+      ["glyphoxa_help", "Glyphoxa help"],
+      ["list_agents", "Cast list"],
+      ["list_characters", "Player characters"],
+      ["list_scenes", "Scenes list"],
+      ["get_campaign", "Campaign settings"],
+      ["get_session_state", "Session status"],
+      ["list_proposals", "Wiki suggestions"],
+      ["list_highlights", "Session highlights"],
+      ["list_voices", "Voice catalog"],
+      ["create_npc", "Create NPC"],
+      ["update_agent", "Update agent"],
+      ["set_tool_grant", "Manage tool grants"],
+      ["create_character", "Create character"],
+      ["update_character", "Update character"],
+      ["update_campaign", "Update campaign"],
+      ["prepare_scene", "Prepare scene"],
+      ["create_node", "Create wiki entry"],
+      ["update_node", "Update wiki entry"],
+      ["manage_edge", "Manage wiki links"],
+      ["switch_scene", "Switch scene"],
+      ["set_agent_mute", "Mute or unmute NPC"],
+      ["set_standin", "Toggle stand-in"],
+      ["set_party_marker", "Move party marker"],
+    ];
+    renderEditor({
+      agent: { ...MIRA, role: "butler" },
+      grants: expected.map(([toolName]) => ({ toolName, description: `${toolName} desc`, granted: true })),
+    });
+    fireEvent.click(screen.getByRole("button", { name: /advanced: tools/i }));
+    for (const [toolName, label] of expected) {
+      const toggle = await screen.findByLabelText(label);
+      expect(toggle, toolName).toBeChecked();
+      expect(screen.queryByText(toolName.replace(/_/g, " "))).not.toBeInTheDocument();
+    }
+  });
+
   it("picks a voice through the picker as an unsaved edit", async () => {
     const { updates } = renderEditor();
     fireEvent.click(screen.getByRole("button", { name: "Browse voices" }));

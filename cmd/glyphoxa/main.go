@@ -601,9 +601,13 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	// offer waits for another one.
 	planningPlane := planningCallPlaneEnabled(os.Getenv)
 	logPlanningCallPlane(log, os.Getenv)
+	voiceSessionHolder := &sessionControlHolder{}
+	voiceGxt := newGlyphoxaToolsService(store, newHeldSessionControlAdapter(store, voiceSessionHolder), cipher, keyEnt, vd.speakerResolver, blobStore)
+	deps.Tools.GlyphoxaTools = voiceGxt.ToolRunner()
 	if planningPlane {
 		planEngine := newPlanningChatEngine(store, cipher, newCampaignSearch(store, log, embedProvider, embedModel),
-			recapEngine, vd.offSession, metrics, log, keyEnt, cfg.LLMDefault)
+			recapEngine, vd.offSession, metrics, log, keyEnt, cfg.LLMDefault,
+			planchat.WithGlyphoxaTools(voiceGxt, true))
 		deps.PlanningRun = newPlanningRunner(store, pool, cipher, planEngine, log)
 	}
 
@@ -611,6 +615,7 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 		return wirenpc.RunFromDB(rctx, c, pool, cipher)
 	}
 	mgr := vd.newManager(store, runner, cfg, cipher, log, true, deps)
+	voiceSessionHolder.Set(mgr)
 
 	// The claim-plane session control (#491 review item 1): in WORKER mode
 	// /glyphoxa start and end must NOT drive the Manager directly — that would run a
@@ -1432,13 +1437,18 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 	// runVoiceWorker; the web tier drives it through webSessionControl below.)
 	// Its engine is built by the function the ChatService's is, over the same
 	// collaborators, so a spoken exchange cannot drift from a typed one.
+	voiceSessionHolder := &sessionControlHolder{}
+	voiceGxt := newGlyphoxaToolsService(store, newHeldSessionControlAdapter(store, voiceSessionHolder), cipher, keyEnt, vd.speakerResolver, blobStore)
+	deps.Tools.GlyphoxaTools = voiceGxt.ToolRunner()
 	if withVoice {
 		planEngine := newPlanningChatEngine(store, cipher, newCampaignSearch(store, log, embedProvider, embedModel),
-			recapEngine, offSession, metrics, log, keyEnt, cfg.LLMDefault)
+			recapEngine, offSession, metrics, log, keyEnt, cfg.LLMDefault,
+			planchat.WithGlyphoxaTools(voiceGxt, true))
 		deps.PlanningRun = newPlanningRunner(store, pool, cipher, planEngine, log)
 	}
 
 	mgr := vd.newManager(store, runner, cfg, cipher, log, withVoice, deps)
+	voiceSessionHolder.Set(mgr)
 	// Mixed-deployment guard (#483 M3): -mode all must never share a database a
 	// split (-mode web + -mode voice) deployment is driving — the broad reconcile
 	// below would close live workers' rows and intent-less sessions would break
@@ -2397,10 +2407,13 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// Voice Session involved), and the ADR-0055 posture wiring: the platform-key
 	// entitlement plus the shared off-session metering seam, which — in open
 	// admission mode — checks the monthly allowance before each exchange.
+	gxtSessionCtl := newSessionControlAdapter(store, mgr)
+	gxtSvc := newGlyphoxaToolsService(store, gxtSessionCtl, cipher, keyEnt, speakerResolver, blobStore)
 	chatEngine := newPlanningChatEngine(store, cipher, searchEngine, recapEngine, offSession, metrics, log, keyEnt, llmDefault,
 		planchat.WithThemeGenerator(themeEngine),
 		planchat.WithSpeakerInvalidator(speakerResolver),
-		planchat.WithBlobDeleter(blobStore))
+		planchat.WithBlobDeleter(blobStore),
+		planchat.WithGlyphoxaTools(gxtSvc, gxtSessionCtl != nil))
 	chatSrv := rpc.NewChatServer(store, log)
 	chatSrv.SetEngine(chatEngine)
 	// Planning Call (ADR-0074, ADR-0079): Browser Planning Calls run directly on
@@ -2551,6 +2564,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	mcpHandler := &mcp.Handler{
 		Store:           store,
 		Recap:           mcpRecap,
+		Tools:           gxtSvc,
 		Limiter:         limiter,
 		LimitCfg:        limitCfg,
 		Audit:           auditRec,

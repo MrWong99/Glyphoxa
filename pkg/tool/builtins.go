@@ -9,9 +9,10 @@ package tool
 // built-in lands it is registered here once and appears everywhere.
 //
 // The catalog is mode-independent but not role-independent: a Butler-only Tool
-// ([IsButlerOnly], today `web_search`, ADR-0071) is registered here like any
-// other, and the grant editor, the bundle import and the session hydration each
-// filter it out for every Agent that is not the Butler.
+// ([IsButlerOnly], the 16 GM-only read, management, and live-session Tools,
+// ADR-0028 amendment 2026-12-27) is registered here like any other, and the
+// grant editor, the bundle import and the session hydration each filter it out
+// for every Agent that is not the Butler.
 //
 // deps injects the knowledge Tools' read sources (S1). A nil source leaves the
 // Tool REGISTERED — the grant editor's catalog is identical in every mode — but
@@ -34,5 +35,9 @@ func BuiltinRegistry(deps Deps) *Registry {
 	// The Butler's web search (ADR-0071). Registered in every mode; offered only
 	// to a Butler whose Tenant has a Search Backend (wirenpc scopeGrants).
 	r.MustRegister(NewWebSearch(deps.WebSearch))
+	// Unified Glyphoxa self-knowledge, read, management, and live-session tools
+	// (ADR-0028 amendment 2026-12-27). Destructive delete_* tools are never
+	// registered on the voice surface.
+	registerGlyphoxaTools(r, deps.GlyphoxaTools)
 	return r
 }

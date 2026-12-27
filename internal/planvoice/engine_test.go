@@ -257,7 +257,7 @@ func TestBrainOverTheEngine_AnswersTheThreadByVoice(t *testing.T) {
 	if !strings.Contains(second, "Do not introduce yourself again") || strings.Contains(second, "You have not introduced yourself") {
 		t.Errorf("second exchange's prompt still asks for the introduction:\n%s", second)
 	}
-	if got := declared(m.reqs[0]); !slices.Equal(got, []string{"find_node", "list_scenes", "prepare_scene"}) {
+	if got := declared(m.reqs[0]); !slices.Equal(got, []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene"}) {
 		t.Errorf("tools declared in the GM's call = %v, want the granted belt", got)
 	}
 	if usage.tokens != 30 {
@@ -309,9 +309,9 @@ func TestBrainOverTheEngine_OpenToAllHasNoSceneTools(t *testing.T) {
 		if _, err := b.GenerateStream(context.Background(), turn("Prepare the harbour scene."), nil); err != nil {
 			t.Fatalf("open = %v: GenerateStream: %v", open, err)
 		}
-		want := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
+		want := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
 		if open {
-			want = []string{"find_node", "propose_knowledge"}
+			want = []string{"find_node", "glyphoxa_help", "propose_knowledge"}
 		}
 		if got := declared(m.reqs[0]); !slices.Equal(got, want) {
 			t.Errorf("open = %v: tools declared = %v, want %v", open, got, want)
@@ -334,9 +334,9 @@ func TestBrainOverTheEngine_OpenToAllOffersTheGMTheSceneTools(t *testing.T) {
 		speaker string
 		want    []string
 	}{
-		{sceneGM, []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}},
-		{scenePlayer, []string{"find_node", "propose_knowledge"}},
-		{sceneGM, []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}},
+		{sceneGM, []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}},
+		{scenePlayer, []string{"find_node", "glyphoxa_help", "propose_knowledge"}},
+		{sceneGM, []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}},
 	} {
 		if _, err := b.GenerateStream(by(tc.speaker), turn("Prepare the harbour scene."), nil); err != nil {
 			t.Fatalf("exchange %d: GenerateStream: %v", i, err)

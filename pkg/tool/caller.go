@@ -24,3 +24,33 @@ func CallerID(ctx context.Context) string {
 	id, _ := ctx.Value(callerKey{}).(string)
 	return id
 }
+
+// glyphoxaCallerKey is the unexported ctx key carrying [GlyphoxaCaller].
+type glyphoxaCallerKey struct{}
+
+// WithGlyphoxaCaller stamps the caller context for built-in Glyphoxa domain
+// tools (ADR-0028 amendment 2026-12-27).
+func WithGlyphoxaCaller(ctx context.Context, caller GlyphoxaCaller) context.Context {
+	return context.WithValue(ctx, glyphoxaCallerKey{}, caller)
+}
+
+// GlyphoxaCallerFrom returns the [GlyphoxaCaller] stamped on ctx, defaulting
+// fail-closed (IsGM=false, Surface=GlyphoxaSurfaceVoice, AgentID=CallerID(ctx))
+// whenever absent or partially populated.
+func GlyphoxaCallerFrom(ctx context.Context) GlyphoxaCaller {
+	c, ok := ctx.Value(glyphoxaCallerKey{}).(GlyphoxaCaller)
+	if !ok {
+		return GlyphoxaCaller{
+			AgentID: CallerID(ctx),
+			IsGM:    false,
+			Surface: GlyphoxaSurfaceVoice,
+		}
+	}
+	if c.Surface == "" {
+		c.Surface = GlyphoxaSurfaceVoice
+	}
+	if c.AgentID == "" {
+		c.AgentID = CallerID(ctx)
+	}
+	return c
+}

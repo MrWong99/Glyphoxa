@@ -129,6 +129,14 @@ type Loop struct {
 	// entities in one turn (web text remains sanitised and quoted as untrusted,
 	// and pseudo-XML tool call promotion stays unconditionally disabled).
 	AllowWritesAfterUntrusted bool
+
+	// AllowButlerDirectWrite allows [DirectWrite] Tools to run inline despite
+	// ReadOnly=false (ADR-0030 amendment 2026-12-27). Default false: Character
+	// NPCs and Stand-ins must keep this strictly false so they stay read-only
+	// plus proposal-mediated. Set true ONLY on GM-authorized planning chats/calls
+	// and the campaign Butler's voice loop (where tool handlers additionally
+	// enforce fail-closed IsGM checks on every turn).
+	AllowButlerDirectWrite bool
 }
 
 // declarations returns the Decls the loop advertises and the names whose Decl
@@ -484,7 +492,7 @@ func (l *Loop) execute(ctx context.Context, call ToolCall) ToolResult {
 		// GM-reviewed proposal row is safe to run inline, so it falls through.
 		// ADR-0072 adds a second: a direct write of prep data on the GM-only
 		// planning chat (prepare_scene), where no draft is ever discarded.
-		if !inlineEligible(t) {
+		if !l.inlineEligible(t) {
 			return errResult(call.ID, fmt.Sprintf(
 				"tool %q is not read-only; side-effecting tools are not supported in this version", call.Name))
 		}
@@ -550,7 +558,7 @@ func (l *Loop) recoverPseudoCalls(ctx context.Context, round, maxRounds int, ass
 			// and eligible for inline execution (read-only or proposal-mediated,
 			// ADR-0030/0052). A granted-but-refused call is metered as NOT
 			// recovered so the metric never overcounts recoveries execute rejects.
-			if t, _, ok := l.grants.resolve(m.Name); ok && inlineEligible(t) {
+			if t, _, ok := l.grants.resolve(m.Name); ok && l.inlineEligible(t) {
 				asst.ToolCalls = append(asst.ToolCalls, ToolCall{
 					ID:    fmt.Sprintf("pseudo-%d-%d", round, i),
 					Name:  m.Name,
@@ -571,16 +579,20 @@ func (l *Loop) recoverPseudoCalls(ctx context.Context, round, maxRounds int, ass
 }
 
 // inlineEligible reports whether t may run inline during generation (ADR-0030):
-// a read-only Tool, a [ProposalMediated] one (ADR-0052) or a [DirectWrite] one
-// (ADR-0072). It is the gate
-// in [Loop.execute] so recovery and the OnPseudoCall recovered=true signal agree
-// on which pseudo-calls will genuinely execute.
-func inlineEligible(t Tool) bool {
+// a read-only Tool, a [ProposalMediated] one (ADR-0052), or a [DirectWrite] one
+// when [Loop.AllowButlerDirectWrite] is set (ADR-0072, ADR-0030 amendment
+// 2026-12-27). It is the gate in [Loop.execute] so recovery and the
+// OnPseudoCall recovered=true signal agree on which pseudo-calls will genuinely
+// execute.
+func (l *Loop) inlineEligible(t Tool) bool {
 	if t.ReadOnly() {
 		return true
 	}
 	if pm, ok := t.(ProposalMediated); ok && pm.ProposalMediated() {
 		return true
+	}
+	if !l.AllowButlerDirectWrite {
+		return false
 	}
 	dw, ok := t.(DirectWrite)
 	return ok && dw.DirectWrite()

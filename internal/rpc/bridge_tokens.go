@@ -118,7 +118,7 @@ func validateTokenInputs(rawName, rawVis string, rawScopes []string, expiresInDa
 	}
 	scopes, serr := storage.NormalizeTokenScopes(rawScopes)
 	if serr != nil {
-		return "", "", nil, nil, connect.NewError(connect.CodeInvalidArgument, errors.New("at least one valid scope is required (map:write, kg:read, kg:write, recap:read)"))
+		return "", "", nil, nil, connect.NewError(connect.CodeInvalidArgument, errors.New("at least one valid scope is required (campaign:write, cast:write, glyphoxa:read, kg:read, kg:write, map:write, recap:read, session:write)"))
 	}
 	if expiresInDays < 0 || expiresInDays > maxTokenExpiryDays {
 		return "", "", nil, nil, connect.NewError(connect.CodeInvalidArgument, errors.New("expires_in_days must be between 0 and 365"))

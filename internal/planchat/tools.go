@@ -392,6 +392,7 @@ type noTranscriptsKey struct{}
 // implies wiki.secrets) and propose_knowledge, whose only write is a Knowledge
 // Proposal that waits in the GM's review queue — a guest cannot change the
 // wiki through the chat, only suggest.
+// WithoutTranscripts marks ctx so the exchange runs without transcript readers.
 func WithoutTranscripts(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noTranscriptsKey{}, true)
 }
@@ -400,6 +401,20 @@ func WithoutTranscripts(ctx context.Context) context.Context {
 // mark.
 func TranscriptsWithheld(ctx context.Context) bool {
 	withheld, _ := ctx.Value(noTranscriptsKey{}).(bool)
+	return withheld
+}
+
+type noHighlightsKey struct{}
+
+// WithoutHighlights marks ctx so the exchange runs without list_highlights. The
+// RPC layer sets it for a Campaign Guest lacking highlights.read (ADR-0065).
+func WithoutHighlights(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noHighlightsKey{}, true)
+}
+
+// HighlightsWithheld reports whether ctx carries the [WithoutHighlights] mark.
+func HighlightsWithheld(ctx context.Context) bool {
+	withheld, _ := ctx.Value(noHighlightsKey{}).(bool)
 	return withheld
 }
 

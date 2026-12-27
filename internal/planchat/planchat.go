@@ -51,6 +51,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/glyphoxatools"
 	"github.com/MrWong99/Glyphoxa/internal/knowledge"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/llmcall"
@@ -192,16 +193,19 @@ type Engine struct {
 	metrics  observe.StageRecorder
 	log      *slog.Logger
 
-	keyEnt      llmbuild.PlatformKeyEntitlement // nil = everything allowed
-	llmDefault  llmbuild.DeploymentDefault      // zero = the code default (Groq)
-	newProvider ProviderFactory
-	themeGen    ThemeGenerator     // nil = propose_theme tool disabled
-	mgmt        ManagementStore    // nil = direct campaign management tools disabled
-	webSearch   WebSearchService   // nil = web_search tool disabled
-	voices      VoiceLister        // nil = list_voices degrades gracefully
-	speakers    SpeakerInvalidator // nil = no speaker cache invalidation
-	blobs       BlobDeleter        // nil = deleted node portraits not purged
-	maxRounds   int
+	keyEnt             llmbuild.PlatformKeyEntitlement // nil = everything allowed
+	llmDefault         llmbuild.DeploymentDefault      // zero = the code default (Groq)
+	newProvider        ProviderFactory
+	themeGen           ThemeGenerator         // nil = propose_theme tool disabled
+	mgmt               ManagementStore        // nil = direct campaign management tools disabled
+	webSearch          WebSearchService       // nil = web_search tool disabled
+	voices             VoiceLister            // nil = list_voices degrades gracefully
+	speakers           SpeakerInvalidator     // nil = no speaker cache invalidation
+	blobs              BlobDeleter            // nil = deleted node portraits not purged
+	glyphoxaTools      *glyphoxatools.Service // nil = constructed lazily from e's deps
+	glyphoxaHasSession bool                   // true when injected glyphoxaTools has live session control
+	sessionCtl         glyphoxatools.SessionControl
+	maxRounds          int
 }
 
 // Option configures NewEngine.
@@ -260,6 +264,23 @@ func WithSpeakerInvalidator(inv SpeakerInvalidator) Option {
 // that carried a portrait.
 func WithBlobDeleter(b BlobDeleter) Option {
 	return func(e *Engine) { e.blobs = b }
+}
+
+// WithSessionControl wires live Voice Session controls (get_session_state
+// live fields, switch_scene, set_agent_mute, set_standin) for the Butler
+// planning chat and planning calls.
+func WithSessionControl(sc glyphoxatools.SessionControl) Option {
+	return func(e *Engine) { e.sessionCtl = sc }
+}
+
+// WithGlyphoxaTools injects a shared *glyphoxatools.Service backing
+// glyphoxa_help, get_session_state, list_proposals, list_highlights,
+// switch_scene, set_agent_mute, set_standin, and set_party_marker.
+func WithGlyphoxaTools(svc *glyphoxatools.Service, hasSessionControl bool) Option {
+	return func(e *Engine) {
+		e.glyphoxaTools = svc
+		e.glyphoxaHasSession = hasSessionControl
+	}
 }
 
 // NewEngine builds the chat engine. store, searcher, writer, recapper and
@@ -443,9 +464,10 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	}
 
 	includeThemeTool := e.themeGen != nil && !mode.voice && !ThemeDraftsWithheld(ctx)
-	includeManagement := e.mgmt != nil && !ManagementWithheld(ctx)
+	isGM := !mode.open && !ManagementWithheld(ctx)
+	includeManagement := e.mgmt != nil && isGM
 	includeWebSearch := e.webSearch != nil && e.webSearch.Available(ctx, tenantID)
-	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, grantRows, ev, includeThemeTool, includeManagement, includeWebSearch)
+	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, butler.ID, grantRows, ev, includeThemeTool, includeManagement, isGM, includeWebSearch)
 	if err != nil {
 		return Result{}, err
 	}
@@ -475,7 +497,12 @@ func (e *Engine) exchange(ctx context.Context, tenantID uuid.UUID, campaign stor
 	// in the same turn so "research X and create an NPC" works in one round
 	// trip. Web output remains sanitised and quoted as untrusted, and pseudo-XML
 	// call promotion remains unconditionally disabled.
-	loop.AllowWritesAfterUntrusted = !mode.open && !ManagementWithheld(ctx)
+	loop.AllowWritesAfterUntrusted = isGM
+	// ADR-0030 amendment (2026-12-27): allow DirectWrite tools inline whenever
+	// Scene writes are not withheld (GM typed chat, GM-only calls, and GM-only
+	// turns of an Open Planning Call where only prepare_scene is registered).
+	// Campaign Guests and non-GM Open Planning Call turns stay strictly false.
+	loop.AllowButlerDirectWrite = !ScenesWithheld(ctx)
 	loop.OnToolResult = func(_ context.Context, name, content string, isErr bool) {
 		if isErr {
 			e.log.Warn("planchat: tool error",
@@ -671,10 +698,12 @@ func (e *Engine) exchangeGrantSet(
 	ctx context.Context,
 	tenantID uuid.UUID,
 	campaign storage.Campaign,
+	butlerID uuid.UUID,
 	grantRows []storage.ToolGrant,
 	ev Events,
 	includeThemeTool bool,
 	includeManagement bool,
+	isGM bool,
 	includeWebSearch bool,
 ) (*tool.GrantSet, error) {
 	registry, err := e.chatTools(ctx, campaign.ID)
@@ -689,6 +718,43 @@ func (e *Engine) exchangeGrantSet(
 		grants = append(grants, tool.Grant{ToolName: t.Name()})
 		return nil
 	}
+
+	gxtSvc, gxtHasStore, gxtHasSession := e.resolvedGlyphoxaService()
+	caller := buildGlyphoxaCaller(tenantID, campaign.ID, butlerID, isGM)
+	if err := addTool(newGlyphoxaTool(gxtSvc, caller, glyphoxatools.ToolHelp)); err != nil {
+		return nil, err
+	}
+	if gxtHasStore {
+		if !HighlightsWithheld(ctx) {
+			if err := addTool(newGlyphoxaTool(gxtSvc, caller, glyphoxatools.ToolListHighlights)); err != nil {
+				return nil, err
+			}
+		}
+		if isGM {
+			if err := addTool(newGlyphoxaTool(gxtSvc, caller, glyphoxatools.ToolGetSessionState)); err != nil {
+				return nil, err
+			}
+		}
+		if includeManagement && isGM {
+			for _, name := range []string{glyphoxatools.ToolListProposals, glyphoxatools.ToolSetPartyMarker} {
+				if err := addTool(newGlyphoxaTool(gxtSvc, caller, name)); err != nil {
+					return nil, err
+				}
+			}
+			if gxtHasSession {
+				for _, name := range []string{
+					glyphoxatools.ToolSwitchScene,
+					glyphoxatools.ToolSetAgentMute,
+					glyphoxatools.ToolSetStandIn,
+				} {
+					if err := addTool(newGlyphoxaTool(gxtSvc, caller, name)); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
+
 	if includeManagement {
 		mgmtTools := []tool.Tool{
 			listAgentsTool{store: e.mgmt, campaignID: campaign.ID},

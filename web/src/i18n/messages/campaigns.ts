@@ -92,6 +92,13 @@ export const en = {
   "campaigns.bridgeScopeKgRead": "kg:read — read world wiki entries",
   "campaigns.bridgeScopeKgWrite": "kg:write — push documents or proposals to the world wiki",
   "campaigns.bridgeScopeRecapRead": "recap:read — read session recaps",
+  "campaigns.bridgeScopeGlyphoxaRead":
+    "glyphoxa:read — read Glyphoxa help, cast, players, scenes, campaign info, session status, and highlights (GM tokens also proposals)",
+  "campaigns.bridgeScopeCastWrite": "cast:write — manage NPCs, tool grants, and player characters",
+  "campaigns.bridgeScopeCampaignWrite":
+    "campaign:write — update campaign settings, scenes, and wiki entries",
+  "campaigns.bridgeScopeSessionWrite":
+    "session:write — control live voice session: switch scene, mute NPCs, stand-ins, party marker",
   "campaigns.bridgeNameLabel": "Label",
   "campaigns.bridgeNamePlaceholder": "e.g. Foundry VTT table",
   "campaigns.bridgeNameRequired": "Enter a label so you can recognize this token later.",
@@ -277,6 +284,13 @@ export const de: Record<keyof typeof en, string> = {
   "campaigns.bridgeScopeKgRead": "kg:read — Welt-Wiki-Einträge lesen",
   "campaigns.bridgeScopeKgWrite": "kg:write — Dokumente oder Vorschläge ans Welt-Wiki senden",
   "campaigns.bridgeScopeRecapRead": "recap:read — Session-Rückblicke lesen",
+  "campaigns.bridgeScopeGlyphoxaRead":
+    "glyphoxa:read — Glyphoxa-Hilfe, Besetzung, Spieler, Szenen, Kampagneninfos, Session-Status und Highlights lesen (SL-Tokens auch Vorschläge)",
+  "campaigns.bridgeScopeCastWrite": "cast:write — NPCs, Tool-Berechtigungen und Spielercharaktere verwalten",
+  "campaigns.bridgeScopeCampaignWrite":
+    "campaign:write — Kampagneneinstellungen, Szenen und Wiki-Einträge aktualisieren",
+  "campaigns.bridgeScopeSessionWrite":
+    "session:write — Live-Sprachsession steuern: Szene wechseln, NPCs stummschalten, Stand-ins, Party-Marker",
   "campaigns.bridgeNameLabel": "Bezeichnung",
   "campaigns.bridgeNamePlaceholder": "z. B. Foundry-VTT-Tisch",
   "campaigns.bridgeNameRequired": "Gib eine Bezeichnung ein, damit du dieses Token später wiedererkennst.",

@@ -733,3 +733,93 @@ type fixedState struct{ state spend.AllowanceState }
 func (f fixedState) AllowanceState(context.Context, uuid.UUID) (spend.AllowanceState, error) {
 	return f.state, nil
 }
+
+type captureCtxEngine struct {
+	gotCtx context.Context
+}
+
+func (e *captureCtxEngine) Exchange(ctx context.Context, _ uuid.UUID, _ storage.Campaign, _ uuid.UUID, _ string, _ planchat.Events) (planchat.Result, error) {
+	e.gotCtx = ctx
+	return planchat.Result{}, nil
+}
+
+type customGuestInjector struct {
+	tenantInjector
+	campaignID uuid.UUID
+	user       storage.User
+	rights     []auth.GuestRight
+}
+
+func (i customGuestInjector) as(ctx context.Context) context.Context {
+	return auth.WithGuest(auth.WithTenant(auth.WithUser(ctx, i.user), i.tenantID), auth.GuestScope{
+		CampaignID: i.campaignID, Rights: auth.NewRightSet(i.rights...),
+	})
+}
+
+func (i customGuestInjector) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		return next(i.as(ctx), req)
+	}
+}
+
+func (i customGuestInjector) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		return next(i.as(ctx), conn)
+	}
+}
+
+func TestPlanningExchange_GuestHighlightsAndSessionStateGating(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		rights     []auth.GuestRight
+		wantNoHL   bool
+		wantNoMgmt bool
+		wantNoTr   bool
+	}{
+		{"without highlights.read", []auth.GuestRight{auth.RightPlanningUse}, true, true, true},
+		{"with highlights.read", []auth.GuestRight{auth.RightPlanningUse, auth.RightHighlightsRead}, false, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeChatStore(uuid.New())
+			c := store.addCampaign()
+			eng := &captureCtxEngine{}
+			srv := rpc.NewChatServer(store, nil)
+			srv.SetEngine(eng)
+			mux := http.NewServeMux()
+			mux.Handle(srv.Handler(connect.WithInterceptors(customGuestInjector{
+				tenantInjector: tenantInjector{store.tenantID},
+				campaignID:     c.ID,
+				user:           storage.User{ID: uuid.New(), Name: "Guest"},
+				rights:         tc.rights,
+			})))
+			ts := httptest.NewServer(mux)
+			t.Cleanup(ts.Close)
+			client := managementv1connect.NewChatServiceClient(http.DefaultClient, ts.URL, connect.WithProtoJSON())
+			thread, err := client.CreatePlanningThread(context.Background(),
+				connect.NewRequest(&managementv1.CreatePlanningThreadRequest{CampaignId: c.ID.String()}))
+			if err != nil {
+				t.Fatalf("CreatePlanningThread: %v", err)
+			}
+			stream, err := client.PlanningExchange(context.Background(), connect.NewRequest(&managementv1.PlanningExchangeRequest{
+				CampaignId: c.ID.String(), ThreadId: thread.Msg.GetThread().GetId(), Message: "hi",
+			}))
+			if err != nil {
+				t.Fatalf("PlanningExchange: %v", err)
+			}
+			if _, err := receiveAll(t, stream); err != nil {
+				t.Fatalf("stream: %v", err)
+			}
+			if got := planchat.HighlightsWithheld(eng.gotCtx); got != tc.wantNoHL {
+				t.Errorf("HighlightsWithheld = %v, want %v", got, tc.wantNoHL)
+			}
+			if got := planchat.ManagementWithheld(eng.gotCtx); got != tc.wantNoMgmt {
+				t.Errorf("ManagementWithheld = %v, want %v", got, tc.wantNoMgmt)
+			}
+			if got := planchat.TranscriptsWithheld(eng.gotCtx); got != tc.wantNoTr {
+				t.Errorf("TranscriptsWithheld = %v, want %v", got, tc.wantNoTr)
+			}
+		})
+	}
+}

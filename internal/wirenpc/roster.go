@@ -6,7 +6,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/MrWong99/Glyphoxa/internal/standin"
+	"github.com/MrWong99/Glyphoxa/pkg/tool"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/address"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/agent"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/tts"
@@ -401,6 +404,26 @@ func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine,
 				facts = d.standInFacts
 				players = withoutName(players, spec.name)
 			}
+			isButler := spec.role == voiceevent.AgentRoleButler
+			var tenantIDStr, campaignIDStr string
+			if d.tenantID != uuid.Nil {
+				tenantIDStr = d.tenantID.String()
+			}
+			if d.campaignID != uuid.Nil {
+				campaignIDStr = d.campaignID.String()
+			}
+			turnCtx := func(ctx context.Context, speakerID string) context.Context {
+				// Fail-closed: Character NPCs, Stand-ins, and any Butler turn
+				// without an explicit GM verdict always get IsGM=false.
+				isGM := isButler && d.gmSpeaker != nil && d.gmSpeaker(speakerID)
+				return tool.WithGlyphoxaCaller(ctx, tool.GlyphoxaCaller{
+					TenantID:   tenantIDStr,
+					CampaignID: campaignIDStr,
+					AgentID:    spec.agentID,
+					IsGM:       isGM,
+					Surface:    tool.GlyphoxaSurfaceVoice,
+				})
+			}
 			return agent.NewReplier(agent.Config{
 				Persona: agent.Persona{
 					AgentID: spec.agentID,
@@ -424,6 +447,7 @@ func rosterDepsForLive(d conversationDeps, engineFor func(npcSpec) agent.Engine,
 				FellowNPCs:       siblingNames(d.npcs, spec.agentID),
 				TextSink:         textSink,
 				TableTalk:        talk,
+				TurnContext:      turnCtx,
 				// The canned stall for a terminal engine failure, in the Campaign
 				// Language — an NPC in a German campaign must not stall in English.
 				FallbackLine: agent.FallbackLineFor(d.language),
