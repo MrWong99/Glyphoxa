@@ -579,11 +579,28 @@ func TestWebSearch_UnverifiedRendering(t *testing.T) {
 }
 
 func TestIsButlerOnly(t *testing.T) {
-	// ADR-0071 amendment: web_search is now opt-in for Character NPCs too, so
-	// no current built-in is restricted to the Butler alone.
+	wantButlerOnly := map[string]bool{
+		"list_proposals":   true,
+		"list_voices":      true,
+		"create_npc":       true,
+		"update_agent":     true,
+		"set_tool_grant":   true,
+		"create_character": true,
+		"update_character": true,
+		"update_campaign":  true,
+		"prepare_scene":    true,
+		"create_node":      true,
+		"update_node":      true,
+		"manage_edge":      true,
+		"switch_scene":     true,
+		"set_agent_mute":   true,
+		"set_standin":      true,
+		"set_party_marker": true,
+	}
 	for _, tl := range BuiltinRegistry(Deps{}).Tools() {
-		if IsButlerOnly(tl.Name()) {
-			t.Errorf("%s must not be Butler-only", tl.Name())
+		got := IsButlerOnly(tl.Name())
+		if got != wantButlerOnly[tl.Name()] {
+			t.Errorf("IsButlerOnly(%q) = %v, want %v", tl.Name(), got, wantButlerOnly[tl.Name()])
 		}
 	}
 	if IsButlerOnly("") || IsButlerOnly("WEB_SEARCH") || IsButlerOnly(WebSearchName) {

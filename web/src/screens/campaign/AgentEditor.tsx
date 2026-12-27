@@ -563,6 +563,32 @@ const TOOL_LABEL_KEYS: Record<string, MessageKey> = {
   whats_nearby: "campaign.toolWhatsNearby",
   // Default-on for the Butler, opt-in for Character NPCs (ADR-0071 amendment).
   web_search: "campaign.toolWebSearch",
+  // Read / help (safe for opt-in; list_proposals is GM-only).
+  glyphoxa_help: "campaign.toolGlyphoxaHelp",
+  list_agents: "campaign.toolListAgents",
+  list_characters: "campaign.toolListCharacters",
+  list_scenes: "campaign.toolListScenes",
+  get_campaign: "campaign.toolGetCampaign",
+  get_session_state: "campaign.toolGetSessionState",
+  list_proposals: "campaign.toolListProposals",
+  list_highlights: "campaign.toolListHighlights",
+  // Management (Butler-only; no delete_* on voice).
+  list_voices: "campaign.toolListVoices",
+  create_npc: "campaign.toolCreateNpc",
+  update_agent: "campaign.toolUpdateAgent",
+  set_tool_grant: "campaign.toolSetToolGrant",
+  create_character: "campaign.toolCreateCharacter",
+  update_character: "campaign.toolUpdateCharacter",
+  update_campaign: "campaign.toolUpdateCampaign",
+  prepare_scene: "campaign.toolPrepareScene",
+  create_node: "campaign.toolCreateNode",
+  update_node: "campaign.toolUpdateNode",
+  manage_edge: "campaign.toolManageEdge",
+  // Live session control (Butler-only).
+  switch_scene: "campaign.toolSwitchScene",
+  set_agent_mute: "campaign.toolSetAgentMute",
+  set_standin: "campaign.toolSetStandin",
+  set_party_marker: "campaign.toolSetPartyMarker",
 };
 
 function toolLabel(t: TFunc, toolName: string): string {

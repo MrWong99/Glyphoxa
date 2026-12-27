@@ -159,4 +159,38 @@ describe("BridgeTokensSection", () => {
     expect(await screen.findByText("Revoked")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
   });
+
+  it("offers the new MCP scopes in pairing and token creation dialogs", async () => {
+    renderSection();
+    await screen.findByText("No machine tokens or active pairing codes for this campaign yet.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Pair VTT…" }));
+    const pairDialog = await screen.findByRole("dialog", { name: "Pair a VTT client" });
+    for (const scope of ["glyphoxa:read", "cast:write", "campaign:write", "session:write"]) {
+      expect(within(pairDialog).getByLabelText(new RegExp(`^${scope}\\b`))).not.toBeChecked();
+    }
+    fireEvent.click(within(pairDialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Create token…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create a machine token" });
+    fireEvent.change(within(dialog).getByLabelText("Label"), {
+      target: { value: "MCP GM Client" },
+    });
+    for (const scope of ["glyphoxa:read", "cast:write", "campaign:write", "session:write"]) {
+      fireEvent.click(within(dialog).getByLabelText(new RegExp(`^${scope}\\b`)));
+    }
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create token" }));
+
+    expect(await screen.findByTestId("bridge-created-secret")).toHaveTextContent(
+      "glx_minted_secret_value_9f8e",
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Close" })[0]);
+
+    const row = (await screen.findByText("MCP GM Client")).closest("li");
+    expect(row).not.toBeNull();
+    for (const scope of ["map:write", "kg:write", "glyphoxa:read", "cast:write", "campaign:write", "session:write"]) {
+      expect(within(row!).getByText(scope)).toBeInTheDocument();
+    }
+  });
 });

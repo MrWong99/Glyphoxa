@@ -86,7 +86,20 @@ func TestImportMinimalCampaign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListToolGrants: %v", err)
 	}
-	wantNames := []string{"dice", "kg_query", "recap", "transcript_search", "web_search"}
+	wantNames := []string{
+		"create_character", "create_node", "create_npc",
+		"dice",
+		"get_campaign", "get_session_state", "glyphoxa_help",
+		"kg_query",
+		"list_agents", "list_characters", "list_highlights", "list_proposals", "list_scenes", "list_voices",
+		"manage_edge",
+		"prepare_scene",
+		"recap",
+		"set_agent_mute", "set_party_marker", "set_standin", "set_tool_grant", "switch_scene",
+		"transcript_search",
+		"update_agent", "update_campaign", "update_character", "update_node",
+		"web_search",
+	}
 	if len(grants) != len(wantNames) {
 		t.Fatalf("trigger butler grants = %+v, want %v", grants, wantNames)
 	}

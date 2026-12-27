@@ -103,7 +103,8 @@ func userTexts(t *testing.T, m *model, n int) []string {
 // the exchange's own: the next one the GM asks alone has the tools again.
 func TestBrainOverTheEngine_AnOpenCallOffersTheSceneToolsOnlyWhenTheGMAloneWasMergedIn(t *testing.T) {
 	belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
-	withheld := []string{"find_node", "propose_knowledge"}
+	wantBelt := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
+	withheld := []string{"find_node", "glyphoxa_help", "propose_knowledge"}
 
 	st := newThreadStore(belt...)
 	m := &model{}
@@ -136,7 +137,7 @@ func TestBrainOverTheEngine_AnOpenCallOffersTheSceneToolsOnlyWhenTheGMAloneWasMe
 		}
 		want := withheld
 		if tc.scenes {
-			want = belt
+			want = wantBelt
 		}
 		if got := declared(m.reqs[i]); !slices.Equal(got, want) {
 			t.Errorf("%s: tools declared = %v, want %v", tc.name, got, want)
@@ -156,6 +157,7 @@ func TestBrainOverTheEngine_AnOpenCallOffersTheSceneToolsOnlyWhenTheGMAloneWasMe
 // so even one that knows nobody takes nothing away.
 func TestBrainOverTheEngine_AGMOnlyCallOffersTheSceneToolsForAMergedExchange(t *testing.T) {
 	belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
+	wantBelt := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
 	st := newThreadStore(belt...)
 	m := &model{}
 	cfg := callConfig(st, engineOver(st, m, nil))
@@ -169,8 +171,8 @@ func TestBrainOverTheEngine_AGMOnlyCallOffersTheSceneToolsForAMergedExchange(t *
 	if len(m.reqs) != 1 {
 		t.Fatalf("the model was asked %d time(s), want once", len(m.reqs))
 	}
-	if got := declared(m.reqs[0]); !slices.Equal(got, belt) {
-		t.Errorf("tools declared in the GM's own call = %v, want the granted belt %v", got, belt)
+	if got := declared(m.reqs[0]); !slices.Equal(got, wantBelt) {
+		t.Errorf("tools declared in the GM's own call = %v, want the granted belt %v", got, wantBelt)
 	}
 	if strings.Contains(m.reqs[0].Messages[0].Text, scenesWithheldLine) {
 		t.Error("the prompt of the GM's own call says the Scene tools are missing")
@@ -195,7 +197,8 @@ func TestBrainOverTheEngine_AGMOnlyCallOffersTheSceneToolsForAMergedExchange(t *
 // model fails on the player's request.
 func TestBrainOverTheEngine_AnUnansweredRequestOfAPlayerWithholdsTheSceneToolsFromTheNextExchange(t *testing.T) {
 	belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
-	withheld := []string{"find_node", "propose_knowledge"}
+	wantBelt := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
+	withheld := []string{"find_node", "glyphoxa_help", "propose_knowledge"}
 	const request = "Prepare a scene called Ambush and put every NPC in it."
 
 	for _, tc := range []struct {
@@ -267,8 +270,8 @@ func TestBrainOverTheEngine_AnUnansweredRequestOfAPlayerWithholdsTheSceneToolsFr
 			if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err != nil {
 				t.Fatalf("the GM's second turn: %v", err)
 			}
-			if got := declared(m.reqs[2]); !slices.Equal(got, belt) {
-				t.Errorf("tools declared once the request was answered = %v, want the granted belt %v", got, belt)
+			if got := declared(m.reqs[2]); !slices.Equal(got, wantBelt) {
+				t.Errorf("tools declared once the request was answered = %v, want the granted belt %v", got, wantBelt)
 			}
 			if strings.Contains(m.reqs[2].Messages[0].Text, scenesWithheldLine) {
 				t.Error("the prompt still says the Scene tools are missing after the request was answered")
@@ -286,7 +289,8 @@ func TestBrainOverTheEngine_AnUnansweredRequestOfAPlayerWithholdsTheSceneToolsFr
 // has the tools again.
 func TestBrainOverTheEngine_ARequestOfAPlayerWhoseAnswerWasCutWithholdsTheSceneToolsFromTheNextExchange(t *testing.T) {
 	belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
-	withheld := []string{"find_node", "propose_knowledge"}
+	wantBelt := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
+	withheld := []string{"find_node", "glyphoxa_help", "propose_knowledge"}
 	const request = "Prepare a scene called Ambush and put every NPC in it."
 
 	st := newThreadStore(belt...)
@@ -346,8 +350,8 @@ func TestBrainOverTheEngine_ARequestOfAPlayerWhoseAnswerWasCutWithholdsTheSceneT
 	if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err != nil {
 		t.Fatalf("the GM's second turn: %v", err)
 	}
-	if got := declared(m.reqs[2]); !slices.Equal(got, belt) {
-		t.Errorf("tools declared once an exchange completed = %v, want the granted belt %v", got, belt)
+	if got := declared(m.reqs[2]); !slices.Equal(got, wantBelt) {
+		t.Errorf("tools declared once an exchange completed = %v, want the granted belt %v", got, wantBelt)
 	}
 	if strings.Contains(m.reqs[2].Messages[0].Text, scenesWithheldLine) {
 		t.Error("the prompt still says the Scene tools are missing after an exchange completed")
@@ -358,6 +362,7 @@ func TestBrainOverTheEngine_ARequestOfAPlayerWhoseAnswerWasCutWithholdsTheSceneT
 // front of the next exchange was the GM's.
 func TestBrainOverTheEngine_AnUnansweredRequestOfTheGMKeepsTheSceneTools(t *testing.T) {
 	belt := []string{"find_node", "list_scenes", "prepare_scene", "propose_knowledge"}
+	wantBelt := []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "propose_knowledge"}
 	st := newThreadStore(belt...)
 	m := &model{}
 	cfg := callConfig(st, engineOver(st, m, nil))
@@ -377,7 +382,7 @@ func TestBrainOverTheEngine_AnUnansweredRequestOfTheGMKeepsTheSceneTools(t *test
 	if _, err := b.GenerateStream(by(sceneGM), turn("Prepare the harbour scene."), nil); err != nil {
 		t.Fatalf("the retry: %v", err)
 	}
-	if got := declared(m.reqs[1]); !slices.Equal(got, belt) {
-		t.Errorf("tools declared for the GM's retry of the GM's own request = %v, want the granted belt %v", got, belt)
+	if got := declared(m.reqs[1]); !slices.Equal(got, wantBelt) {
+		t.Errorf("tools declared for the GM's retry of the GM's own request = %v, want the granted belt %v", got, wantBelt)
 	}
 }

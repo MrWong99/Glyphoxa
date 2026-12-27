@@ -35,7 +35,7 @@ import (
 const chatPromptGolden = "You are Glyphoxa, the Archivist, this campaign's assistant.\n\n" +
 	"Helpful, dry-witted campaign butler.\n\n" +
 	"You are chatting with this campaign's GM in the web app between sessions, helping with prep and planning: recalling what happened in past voice sessions, tracking plot threads, and drafting ideas for the next session.\n\n" +
-	"Ground your answers in the campaign's actual records using your tools: search_transcripts for what was said in past sessions, find_node for the campaign's wiki entries, appearances_of for when an entity last came up, and recap for a summary of recent sessions. Prefer looking things up over guessing; when the records are silent, say so and mark your own inventions clearly as suggestions.\n\n" +
+	"Ground your answers in the campaign's actual records using your tools: search_transcripts for what was said in past sessions, find_node for the campaign's wiki entries, appearances_of for when an entity last came up, list_highlights for promoted moments, get_session_state for live or recent session status, and recap for a summary of recent sessions. For questions about how Glyphoxa itself works (UI screens, slash commands, Table Actions, setup, or MCP), call glyphoxa_help rather than guessing. Prefer looking things up over guessing; when the records are silent, say so and mark your own inventions clearly as suggestions.\n\n" +
 	"When the GM asks you to note something down — or you have a concrete fact worth keeping — use propose_knowledge; it lands in the Proposals queue for the GM to approve, so propose freely but never claim something is already recorded when it is only proposed.\n\n" +
 	"When the GM wants to prepare a scene (a place or situation with the NPCs present in it), use list_scenes to see the existing scenes and the NPC cast, then prepare_scene to save it. Answer in the language the GM writes in."
 
@@ -196,8 +196,8 @@ func TestVoiceExchange_DeclaresTheSameToolsAsTheTypedChat(t *testing.T) {
 	if _, _, err := voiceExchange(t, eng, st, "And by voice?", VoiceOptions{}); err != nil {
 		t.Fatalf("VoiceExchange: %v", err)
 	}
-	if len(provider.reqs[0].Tools) != 3 {
-		t.Fatalf("typed chat declared %d tools, want the 3 granted", len(provider.reqs[0].Tools))
+	if len(provider.reqs[0].Tools) != 4 {
+		t.Fatalf("typed chat declared %d tools, want the 3 granted + glyphoxa_help", len(provider.reqs[0].Tools))
 	}
 	if !reflect.DeepEqual(provider.reqs[0].Tools, provider.reqs[1].Tools) {
 		t.Errorf("tool declarations differ between the surfaces:\n typed: %+v\n voice: %+v", provider.reqs[0].Tools, provider.reqs[1].Tools)
@@ -225,8 +225,8 @@ func TestVoiceExchange_WithoutScenesDeclaresNoSceneTool(t *testing.T) {
 	for _, d := range provider.reqs[0].Tools {
 		names = append(names, d.Name)
 	}
-	if !slices.Equal(names, []string{"propose_knowledge"}) {
-		t.Errorf("declared tools = %v, want only propose_knowledge", names)
+	if !slices.Equal(names, []string{"glyphoxa_help", "propose_knowledge"}) {
+		t.Errorf("declared tools = %v, want [glyphoxa_help propose_knowledge]", names)
 	}
 }
 
@@ -630,14 +630,13 @@ func TestVoiceExchange_CutBeforeUsageRecordsAnInputEstimate(t *testing.T) {
 	if !errors.Is(err, ErrStopped) {
 		t.Fatalf("err = %v, want ErrStopped", err)
 	}
-	// No tools are granted, so the request was the system prompt and the
-	// utterance.
-	want := llmcall.EstimateTokens(utf8.RuneCountInString(voicePrefix(st.butler, true, false)) + utf8.RuneCountInString(utterance))
-	if in, out := ledgerTokens(st); in != int64(want) || out != 0 {
-		t.Errorf("ledger tokens = %d/%d, want the input estimate %d and no output", in, out, want)
+	// No chat-grant tools are granted, so the request was the system prompt,
+	// the utterance, and the always-on glyphoxa_help tool declaration.
+	if in, out := ledgerTokens(st); in <= int64(llmcall.EstimateTokens(utf8.RuneCountInString(voicePrefix(st.butler, true, false))+utf8.RuneCountInString(utterance))) || out != 0 {
+		t.Errorf("ledger tokens = %d/%d, want a positive input estimate exceeding the prompt alone and no output", in, out)
 	}
-	if meter.calls != 1 || meter.in != want || meter.out != 0 {
-		t.Errorf("call meter saw %d reports of %d/%d tokens, want one of %d/0", meter.calls, meter.in, meter.out, want)
+	if in, _ := ledgerTokens(st); meter.calls != 1 || int64(meter.in) != in || meter.out != 0 {
+		t.Errorf("call meter saw %d reports of %d/%d tokens, want one matching ledger %d/0", meter.calls, meter.in, meter.out, in)
 	}
 	if len(st.messages) != 1 || st.messages[0].Role != storage.PlanningRoleUser {
 		t.Errorf("thread rows = %+v, want only the utterance", st.messages)
@@ -758,9 +757,9 @@ func TestVoiceGreetingFacts_NamesTheButlerAndItsUsableTools(t *testing.T) {
 		ctx  context.Context
 		want []string
 	}{
-		{"the GM's call", context.Background(), []string{"find_node", "list_scenes", "prepare_scene", "search_transcripts"}},
-		{"scenes withheld", WithoutScenes(context.Background()), []string{"find_node", "search_transcripts"}},
-		{"transcripts withheld", WithoutTranscripts(context.Background()), []string{"find_node", "list_scenes", "prepare_scene"}},
+		{"the GM's call", context.Background(), []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene", "search_transcripts"}},
+		{"scenes withheld", WithoutScenes(context.Background()), []string{"find_node", "glyphoxa_help", "search_transcripts"}},
+		{"transcripts withheld", WithoutTranscripts(context.Background()), []string{"find_node", "glyphoxa_help", "list_scenes", "prepare_scene"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -789,8 +788,8 @@ func TestVoiceGreetingFacts_NoGrantsAndNoButler(t *testing.T) {
 	eng, _, _ := newTestEngine(t, st, &scriptedProvider{})
 
 	facts, err := eng.VoiceGreetingFacts(context.Background(), uuid.New(), storage.Campaign{ID: st.butler.CampaignID})
-	if err != nil || facts.ButlerName != "Glyphoxa" || len(facts.Tools) != 0 {
-		t.Fatalf("facts = (%+v, %v), want the name and no tools", facts, err)
+	if err != nil || facts.ButlerName != "Glyphoxa" || !slices.Equal(facts.Tools, []string{"glyphoxa_help"}) {
+		t.Fatalf("facts = (%+v, %v), want the name and only always-on glyphoxa_help", facts, err)
 	}
 	if _, err := eng.VoiceGreetingFacts(context.Background(), uuid.New(), storage.Campaign{ID: uuid.New()}); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound for a campaign without a Butler", err)

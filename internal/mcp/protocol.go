@@ -3,8 +3,9 @@
 //
 // Authentication reuses campaign-scoped machine tokens (Authorization: Bearer
 // glx_..., #729) and never reads browser session cookies. Every tool enforces
-// its explicit token scope (kg:read, recap:read, kg:write, map:write) and the
-// token's visibility boundary (gm vs player), matching the web app's privacy
+// its explicit token scope (kg:read, kg:write, map:write, recap:read,
+// glyphoxa:read, cast:write, campaign:write, session:write) and the token's
+// visibility boundary (gm vs player), matching the web app's privacy
 // guarantees.
 package mcp
 

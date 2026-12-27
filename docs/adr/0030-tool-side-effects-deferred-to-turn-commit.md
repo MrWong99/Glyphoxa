@@ -42,3 +42,13 @@ The same reasoning lets a proposal round end the Turn without reading its result
 "Read-only" in this ADR means **no change to Glyphoxa state**, which is what decides whether a Tool runs inline or is deferred to turn commit. `web_search` (ADR-0071) is read-only in that sense and runs inline, although it has an effect outside the platform: a paid request and a query disclosed to the Search Backend.
 
 The consequence for an interrupted turn: the Butler's turn is silent until its last tool round ends, so a barge cannot fire during a search, but a superseding turn cancels it. The cancelled search is **not** undone or refunded: one search fee is recorded for it, because the backend has already run it. Nothing is deferred and nothing needs rollback, since no Glyphoxa state was touched.
+
+## Amendment: GM-gated Butler direct-write exception in voice (2026-12-27)
+
+With the unified `internal/glyphoxatools/` tool set (ADR-0028 amendment 2026-12-27), live Voice Sessions now allow one narrow exception to deferred turn-commit for non-destructive direct-write tools:
+
+- **Butler-only, GM-gated, inline execution:** On a live Voice Session turn addressed to the Butler, the Butler's non-destructive management and live-session control tools may execute inline rather than being refused or deferred to turn-commit. Execution is guarded in two places: the role check (`agent_role = 'butler'`, reachable in voice only through the matcher-side GM gate per ADR-0024) and the tool loop's Butler-only direct-write opt-in.
+- **Character NPCs unchanged:** Character NPCs remain strictly limited to read-only tools and proposal-mediated (`remember_knowledge`, ADR-0052) tools in voice. They cannot be granted or execute direct-write tools.
+- **No destructive deletes in voice:** `delete_agent`, `delete_character`, `delete_scene`, and `delete_node` are never exposed on or executable from the voice surface.
+- **Why this is bounded:** Live voice runs single-target (ADR-0038), so there is no discarded speculative ensemble sibling that could pollute state; only an explicit GM utterance reaches the Butler; and the Butler's direct writes are non-destructive campaign or session actions the GM asked for directly. As with ADR-0071, if a turn is superseded or cancelled after a write has executed, that write is not rolled back.
+- **General rule preserved:** Any other side-effecting, non-proposal-mediated tool remains blocked by the `pkg/tool/loop.go` hard refusal unless deferred to turn-commit.

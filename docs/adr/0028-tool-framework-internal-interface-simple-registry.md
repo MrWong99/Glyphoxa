@@ -77,3 +77,33 @@ MCP reads and writes honor the exact same `gm` vs `player` privacy boundary as t
 
 - **ADR-0069 rate limiting:** Outer per-IP `GuardIP` wraps `/mcp` (with `mcp.WithCORS` outside `GuardIP` so 429s stay CORS-readable), plus per-token (`ScopeBridgeToken`), per-tenant (`ScopeBridgeTenant`), and daily budget (`ScopeBridgeDaily`) caps on mutations and paid `recap` calls.
 - **ADR-0068 audit trail:** Every mutating tool call (`remember_knowledge`, `set_party_marker`) and every scope denial (`permission_denied`, throttled by `ScopeDenial`) writes an `audit_event` row with `source = 'mcp'`, `actor_name = 'mcp:' || token.name`, and identifier-only `targets` (`token_id`, `session_id`, `map_id`, `pin_id`, `proposal_kind`) — never token secrets or prose payloads.
+
+## Amendment: unified self-knowledge, campaign-management, and live-session tools (2026-12-27)
+
+Glyphoxa's self-knowledge, campaign/session read, campaign-management, and live-session control capabilities now share a single domain package (`internal/glyphoxatools/`) that backs both in-process built-in `tool.Tool` registrations (Voice Sessions, Planning Threads, and Planning Calls) and the stateless `POST /mcp` server.
+
+### Tool catalog
+
+- **Self-knowledge:** `glyphoxa_help` (searchable EN/DE reference covering web navigation, slash commands, Table Actions, core workflows, and `/mcp`).
+- **Campaign & session reads:** `list_agents`, `list_characters`, `list_scenes`, `get_campaign`, `get_session_state`, `list_proposals` (GM-only), `list_highlights`.
+- **Campaign, cast, PC, scene & wiki management:** `list_voices` (read, GM-only), `create_npc`, `update_agent`, `delete_agent`, `set_tool_grant`, `create_character`, `update_character`, `delete_character`, `update_campaign`, `prepare_scene`, `delete_scene`, `create_node`, `update_node`, `delete_node`, `manage_edge`.
+- **Live-session controls:** `switch_scene`, `set_agent_mute`, `set_standin`, `set_party_marker`.
+
+The Butler receives the read/help and non-destructive management and live-session tools as default `voice` grants (with existing Butlers backfilled via migration). Every tool binds tenancy and campaign scope strictly from the authenticated caller context; no tool schema accepts `tenant_id` or `campaign_id`.
+
+### Expanded machine-token scopes
+
+Four scopes join the existing `kg:read`, `kg:write`, `map:write`, and `recap:read` set on `machine_tokens.scopes` and `bridge_pairing_codes.scopes`:
+
+- `glyphoxa:read` — self-knowledge (`glyphoxa_help`) and campaign/session reads (with `list_proposals` restricted to `gm` tokens).
+- `cast:write` — NPC, Agent, Tool Grant, and Character management (including `list_voices` for GM tokens).
+- `campaign:write` — Campaign settings, Scene, and Knowledge Graph management.
+- `session:write` — live Voice Session controls (`switch_scene`, `set_agent_mute`, `set_standin`, `set_party_marker`; `map:write` continues to authorize `set_party_marker`).
+
+As before, `tools/list` advertises only tools permitted by the token's scopes, `tools/call` independently enforces scope checks, and mutating calls and denials emit identifier-only `audit_event` rows.
+
+### Authorization, redaction & surface rules
+
+- **Strict `!IsGM` redaction and read-only posture:** Any non-GM caller — an opted-in Character NPC in voice or a `player`-visibility MCP token — is denied all write tools plus `list_voices` and `list_proposals`, and receives redacted read views only: no `gm_private` KG Nodes/Aspects/Maps/Pins, no Scene `gm_note`, no Character `discord_user_id` or Stand-in Consent metadata, no Tool Grant configs, and no Campaign `recap_style` or Highlight thresholds.
+- **No destructive deletes in voice:** `delete_agent`, `delete_character`, `delete_scene`, and `delete_node` are excluded from and rejected on the `voice` surface; they remain available only on non-voice surfaces (GM Planning Threads/Calls and scoped GM MCP tokens).
+- **Domain guardrails:** The Butler cannot be deleted, muted, or made non-Address-Only; `set_standin` strictly enforces `StandInAllowed()` (Stand-in Consent, ADR-0066); and inline execution of non-destructive direct-write tools on the voice surface is restricted to GM-gated Butler turns (ADR-0030 amendment 2026-12-27).

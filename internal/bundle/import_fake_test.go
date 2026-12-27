@@ -406,7 +406,7 @@ func TestImportFake_NoButlerKeepsTriggerDefaults(t *testing.T) {
 	if butler.Name != "Glyphoxa" || !butler.AddressOnly {
 		t.Errorf("trigger defaults disturbed: %+v", butler)
 	}
-	want := []string{"dice", "kg_query", "recap", "transcript_search", "web_search"} // tool-name order
+	want := butlerDefaultGrants // tool-name order
 	got := grantNames(t, f, butler.ID)
 	if len(got) != len(want) {
 		t.Fatalf("butler grants = %v, want defaults %v", got, want)

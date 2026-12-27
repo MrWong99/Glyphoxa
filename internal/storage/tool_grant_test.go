@@ -45,7 +45,15 @@ func TestButlerDefaultGrantsSeeded(t *testing.T) {
 			t.Errorf("grant %q carries config %q, want nil (no scope narrowing)", g.ToolName, g.Config)
 		}
 	}
-	want := []string{"dice", "transcript_search", "kg_query", "recap", "web_search"}
+	want := []string{
+		"dice", "transcript_search", "kg_query", "recap", "web_search",
+		"glyphoxa_help", "list_agents", "list_characters", "list_scenes",
+		"get_campaign", "get_session_state", "list_proposals", "list_highlights",
+		"create_npc", "update_agent", "set_tool_grant", "list_voices",
+		"create_character", "update_character", "update_campaign", "prepare_scene",
+		"create_node", "update_node", "manage_edge", "switch_scene",
+		"set_agent_mute", "set_standin", "set_party_marker",
+	}
 	if len(grants) != len(want) {
 		t.Fatalf("auto-Butler has %d grants, want %d (%v): %+v", len(grants), len(want), want, grants)
 	}
@@ -87,8 +95,8 @@ func TestButlerKnowledgeGrantBackfillIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListToolGrants(butler): %v", err)
 	}
-	if len(grants) != 5 {
-		t.Fatalf("after re-running the backfill the Butler has %d grants, want 5 (no duplicates): %+v", len(grants), grants)
+	if len(grants) != 28 {
+		t.Fatalf("after re-running the backfill the Butler has %d grants, want 28 (no duplicates): %+v", len(grants), grants)
 	}
 }
 

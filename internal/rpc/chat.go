@@ -438,6 +438,9 @@ func (s *ChatServer) PlanningExchange(
 	if auth.GuestLacks(ctx, auth.RightTranscriptsRead) {
 		ctx = planchat.WithoutTranscripts(ctx)
 	}
+	if auth.GuestLacks(ctx, auth.RightHighlightsRead) {
+		ctx = planchat.WithoutHighlights(ctx)
+	}
 	// Scenes, direct campaign management, and AI Theme drafts are GM-only
 	// (ADR-0062, ADR-0072, ADR-0076 §8, the guest gate): no guest exchange
 	// carries direct write tools or propose_theme.

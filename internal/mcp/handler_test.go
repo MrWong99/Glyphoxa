@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/bridge"
+	"github.com/MrWong99/Glyphoxa/internal/glyphoxatools"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -542,4 +544,160 @@ func TestMCP_RateLimiting(t *testing.T) {
 	if r2.Code != http.StatusTooManyRequests || r2.Header().Get("Retry-After") == "" {
 		t.Fatalf("second ping status = %d Retry-After = %q, want 429 with Retry-After", r2.Code, r2.Header().Get("Retry-After"))
 	}
+}
+
+func TestMCP_ExpandedScopes_VisibilityAndDelegation(t *testing.T) {
+	st := newFakeMCPStore()
+	aud := &recordedAudit{}
+	tenantID := uuid.New()
+	campaignID := uuid.New()
+
+	playerTok := "glx_player_allscopes_11111"
+	st.tokensByHash[bridge.HashToken(playerTok)] = storage.MachineToken{
+		ID: uuid.New(), TenantID: tenantID, CampaignID: campaignID,
+		Name: "Player All Scopes", Visibility: storage.TokenVisibilityPlayer,
+		Scopes: storage.AllTokenScopes,
+	}
+
+	gmTok := "glx_gm_expanded_22222222"
+	st.tokensByHash[bridge.HashToken(gmTok)] = storage.MachineToken{
+		ID: uuid.New(), TenantID: tenantID, CampaignID: campaignID,
+		Name: "GM Expanded", Visibility: storage.TokenVisibilityGM,
+		Scopes: []string{
+			storage.TokenScopeGlyphoxaRead,
+			storage.TokenScopeCastWrite,
+			storage.TokenScopeCampaignWrite,
+			storage.TokenScopeSessionWrite,
+		},
+	}
+
+	gxt := glyphoxatools.New(glyphoxatools.Deps{})
+	mux := newTestMux(&Handler{Store: st, Tools: gxt, Audit: aud})
+
+	// 1. Player token holding ALL 8 scopes still only sees non-GM read tools.
+	pListRec := postMCP(t, mux, playerTok, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	var pListResp struct {
+		Result struct {
+			Tools []ToolDefinition `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(pListRec.Body.Bytes(), &pListResp); err != nil {
+		t.Fatalf("decode player tools/list: %v", err)
+	}
+	pNames := map[string]bool{}
+	for _, td := range pListResp.Result.Tools {
+		pNames[td.Name] = true
+	}
+	for _, want := range []string{
+		"kg_query", "transcript_search", "recap", "list_maps", "get_map_pins",
+		"glyphoxa_help", "list_agents", "list_characters", "list_scenes",
+		"get_campaign", "get_session_state", "list_highlights",
+	} {
+		if !pNames[want] {
+			t.Errorf("player tools/list missing read tool %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"list_proposals", "list_voices", "remember_knowledge", "set_party_marker",
+		"create_npc", "update_agent", "delete_agent", "set_tool_grant",
+		"create_character", "update_character", "delete_character",
+		"update_campaign", "prepare_scene", "delete_scene",
+		"create_node", "update_node", "delete_node", "manage_edge",
+		"switch_scene", "set_agent_mute", "set_standin",
+	} {
+		if pNames[forbidden] {
+			t.Errorf("player tools/list must hide GM-only tool %q", forbidden)
+		}
+	}
+
+	// 2. Player direct call to GM-only tools is denied and audited.
+	for _, toolName := range []string{"list_proposals", "list_voices", "create_npc", "delete_agent", "switch_scene", "set_party_marker"} {
+		before := len(aud.events)
+		rec := postMCP(t, mux, playerTok, map[string]any{
+			"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+			"params": map[string]any{"name": toolName, "arguments": map[string]any{}},
+		})
+		if !strings.Contains(rec.Body.String(), "permission_denied") || !strings.Contains(rec.Body.String(), `"isError":true`) {
+			t.Errorf("player calling %s should be denied, got: %s", toolName, rec.Body.String())
+		}
+		if len(aud.events) != before+1 || aud.events[len(aud.events)-1].Outcome != "permission_denied" {
+			t.Errorf("player calling %s missing permission_denied audit event", toolName)
+		}
+	}
+
+	// 3. GM token sees all 26 new tools plus set_party_marker (via session:write), and not kg_query.
+	gListRec := postMCP(t, mux, gmTok, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+	var gListResp struct {
+		Result struct {
+			Tools []ToolDefinition `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(gListRec.Body.Bytes(), &gListResp); err != nil {
+		t.Fatalf("decode gm tools/list: %v", err)
+	}
+	gNames := map[string]bool{}
+	for _, td := range gListResp.Result.Tools {
+		gNames[td.Name] = true
+	}
+	if gNames["kg_query"] || gNames["recap"] {
+		t.Errorf("GM token without kg:read/recap:read unexpectedly saw kg_query/recap: %v", gNames)
+	}
+	for _, gs := range glyphoxatools.AllSpecs() {
+		if !gNames[gs.Name] {
+			t.Errorf("GM tools/list missing %q", gs.Name)
+		}
+	}
+
+	// 4. GM calling glyphoxa_help delegates to Handler.Tools and returns structured content.
+	helpRec := postMCP(t, mux, gmTok, map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{"name": "glyphoxa_help", "arguments": map[string]any{}},
+	})
+	if helpRec.Code != http.StatusOK || strings.Contains(helpRec.Body.String(), `"isError":true`) || !strings.Contains(helpRec.Body.String(), `"structuredContent"`) {
+		t.Fatalf("GM glyphoxa_help failed: status=%d body=%s", helpRec.Code, helpRec.Body.String())
+	}
+
+	// 5. Daily budget blocks mutating delegated tool calls.
+	cfg := limits.DefaultConfig()
+	cfg.BridgeDaily = limits.Rate{PerMinute: 1, Burst: 1}
+	lim := limits.New(cfg, nil)
+	budgetMux := newTestMux(&Handler{Store: st, Tools: gxt, Audit: aud, Limiter: lim, LimitCfg: cfg})
+	b1 := postMCP(t, budgetMux, gmTok, map[string]any{
+		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+		"params": map[string]any{"name": "delete_agent", "arguments": map[string]any{"target": "nope"}},
+	})
+	if b1.Code != http.StatusOK {
+		t.Fatalf("first mutating call status = %d, want 200 (body=%s)", b1.Code, b1.Body.String())
+	}
+	b2 := postMCP(t, budgetMux, gmTok, map[string]any{
+		"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+		"params": map[string]any{"name": "delete_agent", "arguments": map[string]any{"target": "nope"}},
+	})
+	if b2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second mutating call status = %d, want 429 daily budget limit (body=%s)", b2.Code, b2.Body.String())
+	}
+
+	// 6. Unexpected internal errors from delegated tools are sanitized (never leaked).
+	errSvc := glyphoxatools.New(glyphoxatools.Deps{
+		Store: failingStore{},
+	})
+	errMux := newTestMux(&Handler{Store: st, Tools: errSvc, Audit: aud})
+	errRec := postMCP(t, errMux, gmTok, map[string]any{
+		"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+		"params": map[string]any{"name": "list_agents", "arguments": map[string]any{}},
+	})
+	if strings.Contains(errRec.Body.String(), "secret-sql-dsn") {
+		t.Errorf("unexpected error leaked internal detail: %s", errRec.Body.String())
+	}
+	if !strings.Contains(errRec.Body.String(), "internal error executing list_agents") {
+		t.Errorf("expected sanitized internal error message, got: %s", errRec.Body.String())
+	}
+}
+
+type failingStore struct {
+	glyphoxatools.Store
+}
+
+func (failingStore) ListAgents(context.Context, uuid.UUID) ([]storage.Agent, error) {
+	return nil, errors.New("secret-sql-dsn")
 }

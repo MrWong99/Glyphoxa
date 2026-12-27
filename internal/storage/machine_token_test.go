@@ -157,6 +157,46 @@ func TestMachineTokenAndPairingCodeLifecycle(t *testing.T) {
 	if err != nil || purged < 1 {
 		t.Fatalf("PurgeExpiredPairingCodes = (%d, %v), want >=1, nil", purged, err)
 	}
+
+	// All canonical scopes (including the four 00081 additions) round-trip on
+	// both machine_tokens and bridge_pairing_codes.
+	expTok, err := st.CreateMachineToken(ctx, storage.NewMachineToken{
+		TenantID:   tenantID,
+		CampaignID: campA,
+		Name:       "Full Scope Token",
+		TokenHash:  "hash-full-scopes",
+		LastFour:   "f001",
+		Visibility: storage.TokenVisibilityGM,
+		Scopes:     storage.AllTokenScopes,
+	})
+	if err != nil {
+		t.Fatalf("CreateMachineToken full scopes: %v", err)
+	}
+	for _, sc := range []string{
+		storage.TokenScopeGlyphoxaRead,
+		storage.TokenScopeCastWrite,
+		storage.TokenScopeCampaignWrite,
+		storage.TokenScopeSessionWrite,
+	} {
+		if !expTok.HasScope(sc) {
+			t.Errorf("full-scope token missing scope %q: %v", sc, expTok.Scopes)
+		}
+	}
+	expCode, err := st.CreateBridgePairingCode(ctx, storage.NewBridgePairingCode{
+		TenantID:   tenantID,
+		CampaignID: campA,
+		Name:       "Full Scope Pair",
+		CodeHash:   "pair-full-scopes",
+		Visibility: storage.TokenVisibilityGM,
+		Scopes:     storage.AllTokenScopes,
+		ExpiresAt:  time.Now().UTC().Add(10 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateBridgePairingCode full scopes: %v", err)
+	}
+	if len(expCode.Scopes) != len(storage.AllTokenScopes) {
+		t.Fatalf("pairing code scopes = %v, want %v", expCode.Scopes, storage.AllTokenScopes)
+	}
 }
 
 func TestExternalIDResolvers(t *testing.T) {

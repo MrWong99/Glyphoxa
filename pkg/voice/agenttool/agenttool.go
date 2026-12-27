@@ -683,6 +683,10 @@ type engineConfig struct {
 	// webSearchUngated disables the ADR-0071 lookup-intent gate so web_search
 	// is declared on every turn when granted (used for opted-in Character NPCs).
 	webSearchUngated bool
+	// allowButlerDirectWrite enables [tool.Loop.AllowButlerDirectWrite] on the
+	// Engine's tool loops (ADR-0030 amendment 2026-12-27). Strictly true only
+	// for the campaign Butler; Character NPCs and Stand-ins keep it false.
+	allowButlerDirectWrite bool
 }
 
 // WithMetrics injects the A3 per-round instrumentation: rec receives one
@@ -748,6 +752,13 @@ func WithWebSearchLookupGate(enabled bool) EngineOption {
 	return func(c *engineConfig) { c.webSearchUngated = !enabled }
 }
 
+// WithAllowButlerDirectWrite sets [tool.Loop.AllowButlerDirectWrite] on the
+// Engine's tool loops (ADR-0030 amendment 2026-12-27). Must only be true for
+// the campaign Butler; Character NPCs and Stand-ins must keep it false.
+func WithAllowButlerDirectWrite(enabled bool) EngineOption {
+	return func(c *engineConfig) { c.allowButlerDirectWrite = enabled }
+}
+
 // NewToolProvider exposes the battle-tested [llm.Provider] → [tool.Provider]
 // bridge (retry policy, ADR-0044/0045 metering rules, tool-syntax fallback,
 // stream-drain discipline) for consumers that drive a [tool.Loop] directly
@@ -796,6 +807,7 @@ func NewEngine(provider llm.Provider, grants *tool.GrantSet, agentID, model stri
 		l := tool.NewLoop(adapter, g)
 		l.MaxRounds = maxRounds
 		l.EndOnReplyComplete = cfg.replyMark
+		l.AllowButlerDirectWrite = cfg.allowButlerDirectWrite
 		// #687: log the double-answer shape on every Voice Session loop, mark
 		// declared or not; the planning chat's Loop leaves it off (ADR-0062).
 		l.LogUnmarkedFollowUps = true

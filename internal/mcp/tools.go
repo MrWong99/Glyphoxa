@@ -14,6 +14,7 @@ import (
 
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/bridge"
+	"github.com/MrWong99/Glyphoxa/internal/glyphoxatools"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -37,10 +38,12 @@ const (
 type toolSpec struct {
 	def       ToolDefinition
 	anyScopes []string // token must hold at least one of these scopes
+	gmOnly    bool     // token visibility must be storage.TokenVisibilityGM
 	mutation  bool
+	delegated bool // execute via Handler.Tools (*glyphoxatools.Service)
 }
 
-var allTools = []toolSpec{
+var legacyTools = []toolSpec{
 	{
 		def: ToolDefinition{
 			Name:        "kg_query",
@@ -139,19 +142,22 @@ var allTools = []toolSpec{
 }`),
 		},
 		anyScopes: []string{storage.TokenScopeKGWrite},
+		gmOnly:    true,
 		mutation:  true,
 	},
 	{
 		def: ToolDefinition{
 			Name:        "set_party_marker",
-			Description: "Move or clear the active voice session's Party Marker on a campaign map (by map_id or VTT external_id, with optional pin or normalized x/y coordinates).",
+			Description: "Move or clear the active voice session's Party Marker on a campaign map (by map_id, map_name, or VTT external_id, with optional pin or normalized x/y coordinates).",
 			InputSchema: json.RawMessage(`{
   "type": "object",
   "properties": {
     "map_id": {"type": "string", "description": "Glyphoxa map UUID."},
+    "map_name": {"type": "string", "description": "Map name in this campaign."},
     "external_source": {"type": "string", "description": "External VTT source (defaults to 'foundry' when external_id is set)."},
     "external_id": {"type": "string", "description": "External VTT scene/map ID."},
     "pin_id": {"type": "string", "description": "Optional Glyphoxa pin UUID."},
+    "pin_label": {"type": "string", "description": "Optional pin label on that map."},
     "pin_external_id": {"type": "string", "description": "Optional external VTT pin/note ID."},
     "x": {"type": "number", "minimum": 0, "maximum": 1, "description": "Optional normalized horizontal position [0,1]."},
     "y": {"type": "number", "minimum": 0, "maximum": 1, "description": "Optional normalized vertical position [0,1]."},
@@ -160,9 +166,79 @@ var allTools = []toolSpec{
   "additionalProperties": false
 }`),
 		},
-		anyScopes: []string{storage.TokenScopeMapWrite},
+		anyScopes: []string{storage.TokenScopeMapWrite, storage.TokenScopeSessionWrite},
+		gmOnly:    true,
 		mutation:  true,
 	},
+}
+
+// allTools merges the 7 existing MCP tools with the 26 additional tools from
+// internal/glyphoxatools (set_party_marker stays in legacyTools with map:write
+// or session:write and delegates to Handler.Tools when wired).
+var allTools = buildAllTools()
+
+func glyphoxaToolScopes(name string) ([]string, bool) {
+	switch name {
+	case glyphoxatools.ToolHelp,
+		glyphoxatools.ToolListAgents,
+		glyphoxatools.ToolListCharacters,
+		glyphoxatools.ToolListScenes,
+		glyphoxatools.ToolGetCampaign,
+		glyphoxatools.ToolGetSessionState,
+		glyphoxatools.ToolListHighlights,
+		glyphoxatools.ToolListProposals:
+		return []string{storage.TokenScopeGlyphoxaRead}, true
+	case glyphoxatools.ToolListVoices:
+		return []string{storage.TokenScopeGlyphoxaRead, storage.TokenScopeCastWrite}, true
+	case glyphoxatools.ToolCreateNPC,
+		glyphoxatools.ToolUpdateAgent,
+		glyphoxatools.ToolDeleteAgent,
+		glyphoxatools.ToolSetToolGrant,
+		glyphoxatools.ToolCreateCharacter,
+		glyphoxatools.ToolUpdateCharacter,
+		glyphoxatools.ToolDeleteCharacter:
+		return []string{storage.TokenScopeCastWrite}, true
+	case glyphoxatools.ToolUpdateCampaign,
+		glyphoxatools.ToolPrepareScene,
+		glyphoxatools.ToolDeleteScene,
+		glyphoxatools.ToolCreateNode,
+		glyphoxatools.ToolUpdateNode,
+		glyphoxatools.ToolDeleteNode,
+		glyphoxatools.ToolManageEdge:
+		return []string{storage.TokenScopeCampaignWrite}, true
+	case glyphoxatools.ToolSwitchScene,
+		glyphoxatools.ToolSetAgentMute,
+		glyphoxatools.ToolSetStandIn:
+		return []string{storage.TokenScopeSessionWrite}, true
+	default:
+		return nil, false
+	}
+}
+
+func buildAllTools() []toolSpec {
+	out := make([]toolSpec, len(legacyTools), len(legacyTools)+len(glyphoxatools.AllSpecs()))
+	copy(out, legacyTools)
+	for _, gs := range glyphoxatools.AllSpecs() {
+		if gs.Name == glyphoxatools.ToolSetPartyMarker {
+			continue
+		}
+		scopes, ok := glyphoxaToolScopes(gs.Name)
+		if !ok {
+			panic("mcp: missing scope mapping for glyphoxatools tool " + gs.Name)
+		}
+		out = append(out, toolSpec{
+			def: ToolDefinition{
+				Name:        gs.Name,
+				Description: gs.Description,
+				InputSchema: gs.InputSchema,
+			},
+			anyScopes: scopes,
+			gmOnly:    gs.GMOnly || !gs.ReadOnly,
+			mutation:  !gs.ReadOnly,
+			delegated: true,
+		})
+	}
+	return out
 }
 
 func tokenHasAnyScope(tok storage.MachineToken, scopes []string) bool {
@@ -174,10 +250,20 @@ func tokenHasAnyScope(tok storage.MachineToken, scopes []string) bool {
 	return false
 }
 
+func tokenCanUseTool(tok storage.MachineToken, ts toolSpec) bool {
+	if !tokenHasAnyScope(tok, ts.anyScopes) {
+		return false
+	}
+	if ts.gmOnly && tok.Visibility != storage.TokenVisibilityGM {
+		return false
+	}
+	return true
+}
+
 func toolsForToken(tok storage.MachineToken) []ToolDefinition {
 	out := make([]ToolDefinition, 0, len(allTools))
 	for _, ts := range allTools {
-		if tokenHasAnyScope(tok, ts.anyScopes) {
+		if tokenCanUseTool(tok, ts) {
 			out = append(out, ts.def)
 		}
 	}
@@ -212,6 +298,11 @@ func (h *Handler) handleToolCall(w http.ResponseWriter, r *http.Request, tok sto
 		writeRPCResult(w, req.ID, toolErrorResult("insufficient_scope: token lacks required scope ("+strings.Join(spec.anyScopes, " or ")+")"))
 		return
 	}
+	if spec.gmOnly && tok.Visibility != storage.TokenVisibilityGM {
+		h.recordDeniedAudit(r.Context(), r, action, tok)
+		writeRPCResult(w, req.ID, toolErrorResult("permission_denied: gm token visibility is required for "+spec.def.Name))
+		return
+	}
 
 	// Daily budget on mutating tools and paid recap generation.
 	if spec.mutation {
@@ -234,21 +325,27 @@ func (h *Handler) handleToolCall(w http.ResponseWriter, r *http.Request, tok sto
 	var targets map[string]string
 	var auditOutcome string
 
-	switch spec.def.Name {
-	case "kg_query":
+	switch {
+	case spec.delegated:
+		res, targets, auditOutcome = h.execGlyphoxaTool(r.Context(), tok, spec.def.Name, args)
+	case spec.def.Name == "kg_query":
 		res = h.execKGQuery(r.Context(), tok, args)
-	case "transcript_search":
+	case spec.def.Name == "transcript_search":
 		res = h.execTranscriptSearch(r.Context(), tok, args)
-	case "recap":
+	case spec.def.Name == "recap":
 		res = h.execRecap(r.Context(), tok, args)
-	case "list_maps":
+	case spec.def.Name == "list_maps":
 		res = h.execListMaps(r.Context(), tok)
-	case "get_map_pins":
+	case spec.def.Name == "get_map_pins":
 		res = h.execGetMapPins(r.Context(), tok, args)
-	case "remember_knowledge":
+	case spec.def.Name == "remember_knowledge":
 		res, targets, auditOutcome = h.execRememberKnowledge(r.Context(), tok, args)
-	case "set_party_marker":
-		res, targets, auditOutcome = h.execSetPartyMarker(r.Context(), tok, args)
+	case spec.def.Name == "set_party_marker":
+		if h.Tools != nil {
+			res, targets, auditOutcome = h.execGlyphoxaTool(r.Context(), tok, spec.def.Name, args)
+		} else {
+			res, targets, auditOutcome = h.execSetPartyMarker(r.Context(), tok, args)
+		}
 	}
 
 	if spec.mutation {
@@ -263,6 +360,57 @@ func (h *Handler) handleToolCall(w http.ResponseWriter, r *http.Request, tok sto
 	}
 
 	writeRPCResult(w, req.ID, res)
+}
+
+func (h *Handler) execGlyphoxaTool(ctx context.Context, tok storage.MachineToken, name string, raw json.RawMessage) (CallToolResult, map[string]string, string) {
+	if h.Tools == nil {
+		return toolErrorResult("tool service is not configured on this server"), nil, "unavailable"
+	}
+	caller := glyphoxatools.Caller{
+		TenantID:   tok.TenantID,
+		CampaignID: tok.CampaignID,
+		IsGM:       tok.Visibility == storage.TokenVisibilityGM,
+		Surface:    glyphoxatools.SurfaceMCP,
+	}
+	res, err := h.Tools.Execute(ctx, caller, name, raw)
+	if err != nil {
+		outcome := classifyGlyphoxaToolErr(err)
+		if outcome == "error" {
+			h.logger().Error("mcp: glyphoxatools execution failed", "tool", name, "campaign_id", tok.CampaignID, "err", err)
+			return toolErrorResult("internal error executing " + name), nil, outcome
+		}
+		return toolErrorResult(err.Error()), nil, outcome
+	}
+	if res.Data != nil {
+		return toolJSONResult(res.Data), res.Targets, storage.AuditOutcomeOK
+	}
+	return CallToolResult{
+		Content: []ContentBlock{{Type: "text", Text: res.Text}},
+	}, res.Targets, storage.AuditOutcomeOK
+}
+
+func classifyGlyphoxaToolErr(err error) string {
+	switch {
+	case errors.Is(err, glyphoxatools.ErrForbidden):
+		return "permission_denied"
+	case errors.Is(err, glyphoxatools.ErrInvalidArgs):
+		return "invalid_arguments"
+	case errors.Is(err, glyphoxatools.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, glyphoxatools.ErrConflict):
+		return "conflict"
+	case errors.Is(err, glyphoxatools.ErrNoLiveSession):
+		return "no_live_session"
+	case errors.Is(err, glyphoxatools.ErrConsentRequired):
+		return "consent_required"
+	case errors.Is(err, glyphoxatools.ErrButlerProtected):
+		return "butler_protected"
+	case errors.Is(err, glyphoxatools.ErrSessionControlUnavailable),
+		errors.Is(err, glyphoxatools.ErrStoreUnavailable):
+		return "unavailable"
+	default:
+		return "error"
+	}
 }
 
 func decodeStrictArgs(raw json.RawMessage, dst any) error {

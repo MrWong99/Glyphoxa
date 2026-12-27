@@ -180,6 +180,9 @@ type Config struct {
 	// channel to join. Required.
 	Guild   string
 	Channel string
+	// TenantID is the owning Tenant of the active Voice Session, stamped onto
+	// per-turn GlyphoxaCaller contexts alongside CampaignID.
+	TenantID uuid.UUID
 	// CampaignID is the bound Active Campaign whose roster this loop voices (#323).
 	// RunFromDB loads THIS campaign's Character NPCs + Language via the
 	// campaign-scoped loader — it never resolves the seed campaign by name. The

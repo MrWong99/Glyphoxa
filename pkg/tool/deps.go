@@ -2,6 +2,7 @@ package tool
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -40,6 +41,42 @@ type Deps struct {
 	// unavailable. Assign it only from a non-nil concrete value: a typed-nil
 	// interface is not nil, and the Tool's "no source" check would miss it.
 	WebSearch WebSearcher
+	// GlyphoxaTools backs the 23 non-destructive Glyphoxa self-knowledge, read,
+	// management, and live-session Tools (ADR-0028 amendment 2026-12-27). nil ⇒
+	// all 23 remain registered (so the grant editor catalog is mode-independent)
+	// but their Execute reports unavailable. Assign only from a non-nil concrete
+	// value.
+	GlyphoxaTools GlyphoxaToolRunner
+}
+
+// GlyphoxaSurface identifies the runtime invoking a [GlyphoxaToolRunner] tool.
+type GlyphoxaSurface string
+
+const (
+	// GlyphoxaSurfaceVoice marks live Voice Session callers (Butler or opted-in
+	// Character NPC). Destructive delete_* tools are always excluded here.
+	GlyphoxaSurfaceVoice GlyphoxaSurface = "voice"
+	// GlyphoxaSurfaceChat marks GM planning chat and planning call callers.
+	GlyphoxaSurfaceChat GlyphoxaSurface = "chat"
+	// GlyphoxaSurfaceMCP marks Streamable HTTP MCP server callers.
+	GlyphoxaSurfaceMCP GlyphoxaSurface = "mcp"
+)
+
+// GlyphoxaCaller binds a [GlyphoxaToolRunner] call to its authenticated
+// tenant, campaign, optional agent, authorization tier, and surface.
+type GlyphoxaCaller struct {
+	TenantID   string
+	CampaignID string
+	AgentID    string
+	IsGM       bool
+	Surface    GlyphoxaSurface
+}
+
+// GlyphoxaToolRunner is the narrow seam between pkg/tool's built-in Glyphoxa
+// tool wrappers and internal/glyphoxatools.Service (avoiding a pkg→internal
+// import cycle).
+type GlyphoxaToolRunner interface {
+	Execute(ctx context.Context, caller GlyphoxaCaller, name string, args json.RawMessage) (string, error)
 }
 
 // WebSearcher is the narrow seam the web_search Tool needs (ADR-0071): run one

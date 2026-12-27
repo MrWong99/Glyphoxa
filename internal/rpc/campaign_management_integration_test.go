@@ -111,13 +111,22 @@ func TestCampaignManagement_Integration(t *testing.T) {
 	for _, g := range grants {
 		gotGrants[g.ToolName] = true
 	}
-	for _, want := range []string{"dice", "transcript_search", "kg_query", "recap", "web_search"} {
+	wantDefaults := []string{
+		"dice", "transcript_search", "kg_query", "recap", "web_search",
+		"glyphoxa_help", "list_agents", "list_characters", "list_scenes",
+		"get_campaign", "get_session_state", "list_proposals", "list_highlights",
+		"list_voices", "create_npc", "update_agent", "set_tool_grant",
+		"create_character", "update_character", "update_campaign",
+		"prepare_scene", "create_node", "update_node", "manage_edge",
+		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker",
+	}
+	for _, want := range wantDefaults {
 		if !gotGrants[want] {
 			t.Errorf("auto-Butler missing default grant %q; has %+v", want, grants)
 		}
 	}
-	if len(grants) != 5 {
-		t.Errorf("auto-Butler grants = %+v, want dice + transcript_search + kg_query + recap (#372) + web_search (ADR-0071)", grants)
+	if len(grants) != len(wantDefaults) {
+		t.Errorf("auto-Butler grants = %d (%+v), want %d default voice grants (migration 00081)", len(grants), grants, len(wantDefaults))
 	}
 
 	// --- List returns every campaign name-ordered: Alpha Quest, Lost Mine, Zeta Reach.

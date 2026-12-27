@@ -159,8 +159,9 @@ func (e *Engine) VoiceGreetingFacts(ctx context.Context, tenantID uuid.UUID, cam
 		return GreetingFacts{}, fmt.Errorf("planchat: load chat grants: %w", err)
 	}
 	includeManagement := e.mgmt != nil && !ManagementWithheld(ctx)
+	isGM := !ManagementWithheld(ctx)
 	includeWebSearch := e.webSearch != nil && e.webSearch.Available(ctx, tenantID)
-	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, grantRows, nil, false, includeManagement, includeWebSearch)
+	grants, err := e.exchangeGrantSet(ctx, tenantID, campaign, butler.ID, grantRows, nil, false, includeManagement, isGM, includeWebSearch)
 	if err != nil {
 		return GreetingFacts{}, err
 	}

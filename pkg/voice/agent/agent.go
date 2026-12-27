@@ -309,6 +309,12 @@ type Config struct {
 	// [Config.PlayerCharacters] for the section's gating and compat contract.
 	FellowNPCs []string
 
+	// TurnContext optionally derives the per-turn context handed to the Engine
+	// (after [WithSpeaker] is stamped). wirenpc uses it to stamp the fail-closed
+	// [tool.GlyphoxaCaller] binding tenant, campaign, agent, surface, and
+	// per-turn GM verdict. nil leaves ctx unchanged.
+	TurnContext func(ctx context.Context, speakerID string) context.Context
+
 	// TextSink, when non-nil, gives this Agent a text-delivery channel for its
 	// replies (the Butler's in-voice text answers, #299 / #297 decision 2). With a
 	// TextSink installed, the streaming [Replier.ReplyStream] path runs a BATCH
@@ -808,6 +814,9 @@ func (r *Replier) streamTurn(ctx, parent context.Context, routeID, speakerID, te
 	// The engine is told who spoke through its context ([WithSpeaker]); nothing
 	// else of the turn reads it.
 	ctx = WithSpeaker(ctx, speakerID)
+	if r.cfg.TurnContext != nil {
+		ctx = r.cfg.TurnContext(ctx, speakerID)
+	}
 	turn := r.appendUser(routeID, r.userLine(speakerID, text))
 
 	// The Hot Context recallers run BETWEEN the two lock sections, never under

@@ -64,9 +64,11 @@ func TestListToolGrants_CatalogWithState(t *testing.T) {
 	}
 	grants := resp.Msg.GetGrants()
 	wantNames := []string{
-		"dice", "kg_query", "locate_entity", "recap", "remember_knowledge",
+		"dice", "get_campaign", "get_session_state", "glyphoxa_help",
+		"kg_query", "list_agents", "list_characters", "list_highlights", "list_scenes",
+		"locate_entity", "recap", "remember_knowledge",
 		"transcript_search", "web_search", "whats_nearby",
-	} // Name-sorted catalog
+	} // Name-sorted Character NPC catalog (Butler-only tools filtered out)
 	if len(grants) != len(wantNames) {
 		t.Fatalf("catalog = %+v, want %v", grants, wantNames)
 	}
@@ -108,7 +110,14 @@ func TestListToolGrants_CatalogWithState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListToolGrants (after grant): %v", err)
 	}
-	if !resp.Msg.GetGrants()[0].GetGranted() {
+	var diceGrant *managementv1.ToolGrant
+	for _, g := range resp.Msg.GetGrants() {
+		if g.GetToolName() == "dice" {
+			diceGrant = g
+			break
+		}
+	}
+	if diceGrant == nil || !diceGrant.GetGranted() {
 		t.Error("dice should list as granted after UpdateToolGrant(on)")
 	}
 }
@@ -447,19 +456,33 @@ func TestListToolGrants_ButlerSeesWebSearch(t *testing.T) {
 
 	grants := listedTools(t, client, butler)
 	wantNames := []string{
-		"dice", "kg_query", "locate_entity", "recap", "remember_knowledge",
-		"transcript_search", "web_search", "whats_nearby",
+		"create_character", "create_node", "create_npc",
+		"dice",
+		"get_campaign", "get_session_state", "glyphoxa_help",
+		"kg_query",
+		"list_agents", "list_characters", "list_highlights", "list_proposals", "list_scenes", "list_voices",
+		"locate_entity",
+		"manage_edge",
+		"prepare_scene",
+		"recap", "remember_knowledge",
+		"set_agent_mute", "set_party_marker", "set_standin", "set_tool_grant", "switch_scene",
+		"transcript_search",
+		"update_agent", "update_campaign", "update_character", "update_node",
+		"web_search", "whats_nearby",
 	}
 	if len(grants) != len(wantNames) {
 		t.Fatalf("Butler catalog = %+v, want %v", grants, wantNames)
 	}
+	var ws *managementv1.ToolGrant
 	for i, g := range grants {
 		if g.GetToolName() != wantNames[i] {
 			t.Errorf("catalog[%d] = %q, want %q", i, g.GetToolName(), wantNames[i])
 		}
+		if g.GetToolName() == "web_search" {
+			ws = g
+		}
 	}
-	ws := grants[6]
-	if ws.GetGranted() || ws.GetSupportsScope() || ws.GetDescription() == "" {
+	if ws == nil || ws.GetGranted() || ws.GetSupportsScope() || ws.GetDescription() == "" {
 		t.Errorf("web_search entry = %+v, want ungranted, scope-less, described", ws)
 	}
 
@@ -473,7 +496,13 @@ func TestListToolGrants_ButlerSeesWebSearch(t *testing.T) {
 	if !resp.Msg.GetGrant().GetGranted() || resp.Msg.GetGrant().GetToolName() != "web_search" {
 		t.Errorf("grant = %+v, want web_search granted", resp.Msg.GetGrant())
 	}
-	if !listedTools(t, client, butler)[6].GetGranted() {
+	var foundGranted bool
+	for _, g := range listedTools(t, client, butler) {
+		if g.GetToolName() == "web_search" && g.GetGranted() {
+			foundGranted = true
+		}
+	}
+	if !foundGranted {
 		t.Error("web_search should list as granted for the Butler")
 	}
 }
@@ -488,11 +517,16 @@ func TestListToolGrants_CharacterSeesWebSearch(t *testing.T) {
 	client := grantClient(t, store)
 
 	grants := listedTools(t, client, character)
-	if len(grants) != 8 {
-		t.Fatalf("Character catalog has %d entries, want 8", len(grants))
+	if len(grants) != 15 {
+		t.Fatalf("Character catalog has %d entries, want 15 (8 core + 7 NPC-opt-in read/help)", len(grants))
 	}
-	ws := grants[6]
-	if ws.GetToolName() != "web_search" || ws.GetGranted() || ws.GetSupportsScope() {
+	var ws *managementv1.ToolGrant
+	for _, g := range grants {
+		if g.GetToolName() == "web_search" {
+			ws = g
+		}
+	}
+	if ws == nil || ws.GetGranted() || ws.GetSupportsScope() {
 		t.Fatalf("web_search entry = %+v, want ungranted, scope-less", ws)
 	}
 
@@ -506,7 +540,13 @@ func TestListToolGrants_CharacterSeesWebSearch(t *testing.T) {
 	if !resp.Msg.GetGrant().GetGranted() || resp.Msg.GetGrant().GetToolName() != "web_search" {
 		t.Errorf("grant = %+v, want web_search granted", resp.Msg.GetGrant())
 	}
-	if !listedTools(t, client, character)[6].GetGranted() {
+	var wsGranted bool
+	for _, g := range listedTools(t, client, character) {
+		if g.GetToolName() == "web_search" && g.GetGranted() {
+			wsGranted = true
+		}
+	}
+	if !wsGranted {
 		t.Error("web_search should list as granted for the Character NPC")
 	}
 

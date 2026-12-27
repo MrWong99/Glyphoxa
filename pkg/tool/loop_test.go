@@ -199,12 +199,14 @@ type directWriter struct{ stubTool }
 func (directWriter) DirectWrite() bool { return true }
 
 func TestLoopRunsADirectWriteTool(t *testing.T) {
-	// A DirectWrite tool (prepare_scene on the GM-only planning chat) runs
-	// inline although it is not read-only (ADR-0072).
+	// A DirectWrite tool is refused when AllowButlerDirectWrite is false (the
+	// default for Character NPCs and Stand-ins), and runs inline only when
+	// AllowButlerDirectWrite is explicitly true (ADR-0030 amendment 2026-12-27).
 	r := NewRegistry()
 	r.MustRegister(directWriter{stubTool{name: "writer", readOnly: false}})
 	gs := NewGrantSet(r, Grant{ToolName: "writer"})
-	p := &scriptedProvider{
+
+	pRefused := &scriptedProvider{
 		t: t,
 		steps: []scriptStep{
 			{reply: AssistantMessage{ToolCalls: []ToolCall{
@@ -213,13 +215,31 @@ func TestLoopRunsADirectWriteTool(t *testing.T) {
 			{reply: AssistantMessage{Text: "done"}},
 		},
 	}
-	loop := NewLoop(p, gs)
-	if _, err := loop.Run(context.Background(), []Message{{Role: RoleUser, Text: "write"}}); err != nil {
-		t.Fatalf("Run: %v", err)
+	loopRefused := NewLoop(pRefused, gs)
+	if _, err := loopRefused.Run(context.Background(), []Message{{Role: RoleUser, Text: "write"}}); err != nil {
+		t.Fatalf("Run (default): %v", err)
 	}
-	res := p.seenMessages[1][2].ToolResults[0]
+	if res := pRefused.seenMessages[1][2].ToolResults[0]; !res.IsError {
+		t.Errorf("a DirectWrite tool must be refused when AllowButlerDirectWrite is false, got %+v", res)
+	}
+
+	pAllowed := &scriptedProvider{
+		t: t,
+		steps: []scriptStep{
+			{reply: AssistantMessage{ToolCalls: []ToolCall{
+				{ID: "w1", Name: "writer", Input: json.RawMessage(`{}`)},
+			}}},
+			{reply: AssistantMessage{Text: "done"}},
+		},
+	}
+	loopAllowed := NewLoop(pAllowed, gs)
+	loopAllowed.AllowButlerDirectWrite = true
+	if _, err := loopAllowed.Run(context.Background(), []Message{{Role: RoleUser, Text: "write"}}); err != nil {
+		t.Fatalf("Run (AllowButlerDirectWrite): %v", err)
+	}
+	res := pAllowed.seenMessages[1][2].ToolResults[0]
 	if res.IsError {
-		t.Errorf("a DirectWrite tool should run inline, got error result %+v", res)
+		t.Errorf("a DirectWrite tool should run inline when AllowButlerDirectWrite is true, got error result %+v", res)
 	}
 }
 

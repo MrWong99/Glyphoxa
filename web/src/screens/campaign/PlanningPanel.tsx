@@ -165,6 +165,14 @@ const TOOL_LABEL_KEYS: Record<string, MessageKey> = {
   create_character: "chat.toolCreateCharacter",
   update_character: "chat.toolUpdateCharacter",
   delete_character: "chat.toolDeleteCharacter",
+  glyphoxa_help: "chat.toolGlyphoxaHelp",
+  get_session_state: "chat.toolGetSessionState",
+  list_proposals: "chat.toolListProposals",
+  list_highlights: "chat.toolListHighlights",
+  switch_scene: "chat.toolSwitchScene",
+  set_agent_mute: "chat.toolSetAgentMute",
+  set_standin: "chat.toolSetStandin",
+  set_party_marker: "chat.toolSetPartyMarker",
 };
 
 function toolLabel(t: TFunc, toolName: string): string {

@@ -93,16 +93,30 @@ type webSearchArgs struct {
 }
 
 // IsButlerOnly reports whether a Tool may be granted to, offered to and run by
-// the Butler only (ADR-0071). It is ONE function with three callers, so the
-// three guards cannot drift: the grant RPC refuses the grant, the bundle import
-// skips it, and the session hydration strips it.
+// the Butler only (ADR-0071, ADR-0028 amendment 2026-12-27). It is ONE
+// function with shared callers across the grant RPC, bundle import, session
+// hydration, and glyphoxatools so the guards cannot drift.
 //
-// ADR-0071 amendment (2026-12-26): web_search is now opt-in for Character NPCs
-// as well (still default-on for the Butler and default-off for new Character
-// NPCs), so no current built-in is restricted to the Butler alone. The
-// predicate remains in place for any future role-restricted Tool.
+// ADR-0071 amendment (2026-12-26): web_search is opt-in for Character NPCs
+// (default-on for the Butler, default-off for new Character NPCs).
+// The 7 read/help tools (glyphoxa_help, list_agents, list_characters,
+// list_scenes, get_campaign, get_session_state, list_highlights) are also
+// opt-in for Character NPCs (with strict !IsGM redaction).
+// The 16 GM-only read, management, and live-session control tools are
+// strictly Butler-only.
 func IsButlerOnly(toolName string) bool {
-	return false
+	switch toolName {
+	case "list_proposals", "list_voices",
+		"create_npc", "update_agent", "set_tool_grant",
+		"create_character", "update_character",
+		"update_campaign",
+		"prepare_scene",
+		"create_node", "update_node", "manage_edge",
+		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker":
+		return true
+	default:
+		return false
+	}
 }
 
 // WebSearchConfig tunes [WebSearch] for a surface (Voice Session vs Planning
