@@ -573,9 +573,9 @@ Preconditions, all from above: Bot token saved, Bot authorized into the Guild
 
 The Session screen's idle card shows a **voice channel picker** listing the
 Guild's voice channels (stage channels are excluded). Pick the channel this
-session should join; **Set as default** saves the pick as the Guild's Default
-Voice Channel, which pre-selects the picker next time and is what
-`/glyphoxa start` joins. Join the voice channel yourself in Discord first — the
+session should join; the first session you start automatically saves that
+channel as the Guild's **Default Voice Channel**, and **Set as default** lets
+you change it later. Join the voice channel yourself in Discord first — the
 Bot joins the channel you picked, and it needs someone to talk to.
 
 ### 5a. Start and stop
@@ -584,7 +584,9 @@ Three equivalent surfaces. They drive the same in-process session manager and sh
 one session record, so they can never diverge:
 
 - **Session** screen → **Start session** / **Stop session**.
-- In Discord: `/glyphoxa start` and `/glyphoxa end`.
+- In Discord: `/glyphoxa start [channel]` and `/glyphoxa end`. Without `channel`,
+  `/glyphoxa start` joins the voice channel you are currently in, falling back
+  to the Guild's Default Voice Channel.
 - In the browser, as a Table Action (§6): `/start` and `/end`. `/start` joins
   the channel the picker shows; `/start <channel>` names another.
 
@@ -747,7 +749,7 @@ no Tenant owns — and DMs — are refused.
 |---|---|---|---|---|---|
 | `/roll <dice>` | `dice` (string, **required**) | anyone in the Guild | public | Rolls an `NdM` expression (`2d6`, `d20` — `N` defaults to 1) with the same built-in `dice` Tool the Agents use. A malformed or out-of-bounds expression gets an ephemeral hint. | `/roll 2d6` |
 | `/glyphoxa use <campaign>` | `campaign` (string, **required**, autocompletes) | GM only | ephemeral | Durably sets your **Active Campaign**. Pick from the autocomplete (which carries the campaign id) or type an exact name. | `/use <campaign>` |
-| `/glyphoxa start` | — | GM only | ephemeral | Starts the Voice Session for the Active Campaign. Same manager as the Session screen's **Start session**. | `/start [channel]` |
+| `/glyphoxa start [channel]` | `channel` (voice channel, optional) | GM only | ephemeral | Starts the Voice Session for the Active Campaign in `channel`, else your current voice channel, else the Guild's Default Voice Channel. Same manager as the Session screen's **Start session**. | `/start [channel]` |
 | `/glyphoxa end` | — | GM only | ephemeral | Ends the active Voice Session. Says so plainly if none is running. | `/end` (or `/stop`) |
 | `/glyphoxa search <query>` | `query` (string, **required**) | GM only | ephemeral | Searches the Active Campaign's Transcript and quotes the top 5 matching Transcript Lines with speaker and UTC timestamp. Same search path as the Session screen's box. | `/search <query>` |
 | `/glyphoxa mute <npc>` | `npc` (string, **required**, autocompletes) | GM only | ephemeral | Mutes one Character NPC's voice in the live Voice Session. The Butler and Stand-ins are not mute targets. It resolves the autocomplete value, then an exact name, then an alias. Refused when no Voice Session is active. | `/mute <npc>`, `/mute <npc> off` |

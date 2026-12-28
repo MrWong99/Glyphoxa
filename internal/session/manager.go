@@ -167,6 +167,16 @@ type Store interface {
 	GetTenantSpendCaps(ctx context.Context, tenantID uuid.UUID) (storage.SpendCaps, error)
 }
 
+// defaultVoiceChannelSetter is the optional storage surface used to persist the
+// first started voice channel as the guild's Default Voice Channel when none is
+// saved yet. *storage.Store satisfies it; unit-test fakes that do not exercise
+// auto-defaulting need not implement it.
+type defaultVoiceChannelSetter interface {
+	SaveDefaultVoiceChannelIfEmpty(ctx context.Context, tenantID uuid.UUID, guildID, voiceChannelID string) (bool, error)
+}
+
+var _ defaultVoiceChannelSetter = (*storage.Store)(nil)
+
 // UsageWriter persists a session's accumulated Usage Ledger rows, every
 // usageFlushInterval while the session runs (#660) and once more at loop exit
 // (ADR-0054). It is a SEPARATE optional seam from [Store] — a deployment that
@@ -1189,6 +1199,19 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	}
 	go m.runLoop(runCtx, as, cfg)
 	m.mu.Unlock()
+
+	// When no Default Voice Channel is saved yet, promote the first successfully
+	// started channel to the guild's default (atomic guard in SQL so a concurrent
+	// explicit save or guild re-bind always wins). Best-effort: a DB hiccup here
+	// must never fail the already-live session.
+	if dep.VoiceChannelID == "" && channelID != "" {
+		if setter, ok := m.store.(defaultVoiceChannelSetter); ok {
+			if _, err := setter.SaveDefaultVoiceChannelIfEmpty(ctx, tenantID, dep.GuildID, channelID); err != nil {
+				m.log.Warn("session: auto-save default voice channel failed",
+					"tenant", tenantID, "guild", dep.GuildID, "channel", channelID, "err", err)
+			}
+		}
+	}
 	return vs, nil
 }
 

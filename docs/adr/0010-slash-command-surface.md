@@ -71,3 +71,14 @@ The controls of this surface are no longer Discord-only. Each of the twelve has 
 - **The web's voiced delivery does not degrade.** On Discord a voiced Recap that cannot be voiced is posted as public text with a hint. `SpeakRecap` refuses instead (`no_active_session`, `butler_voiceless`); posting from the web is a separate act the GM confirms in a dialog.
 - **GM-only stays server-enforced.** The six new procedures are in the guest gate's GM-only set (ADR-0065), so the server refuses a Campaign Guest whatever the console shows. That includes the dice roll: `/roll` is anyone's on Discord, as decided above, and its result is public there; the web roll (`RollDice`) is the GM's and its result is private to the caller.
 - **The web is a superset in three places**: `/mute <npc> off`, `/muteall off` and `/start [channel]`. There is still no unmute Slash Command.
+
+## Amendment: `/glyphoxa start [channel]` voice-channel resolution and auto-default (2026-12-28)
+
+`/glyphoxa start` previously always passed an empty `voiceChannelID` to `session.Manager.Start`, forcing a GM who had linked Discord and started sessions from the web without clicking **Set as default** to hit a misleading `"Discord isn't set up yet"` refusal even while sitting in a voice channel of their linked Guild.
+
+Decided:
+
+- **`/glyphoxa start [channel]`** adds an optional `channel` option (`ApplicationCommandOptionChannel`, restricted to `ChannelTypeGuildVoice`).
+- **Voice-channel resolution precedence**: (1) the explicit `channel:` option, (2) the invoking GM's current voice channel in the interaction's Guild (from the standing client's `VoiceStateCache`, already populated by `IntentGuildVoiceStates`), (3) the Guild's saved Default Voice Channel (`deployment_config.voice_channel_id`).
+- **Accurate refusal**: when none of the three resolves, `/glyphoxa start` tells the GM to join a voice channel, pass `channel:`, or save a default voice channel on the web Session screen — never claiming Discord isn't set up when the command already passed the Guild gate.
+- **First-session auto-default**: when any Voice Session starts successfully (web or slash, `-mode all` or split) and `deployment_config.voice_channel_id` is still empty for that Guild, `session.Manager.Start` atomically saves the joined channel via `SaveDefaultVoiceChannelIfEmpty` (never overwriting an existing default or a newly-rebound Guild).
