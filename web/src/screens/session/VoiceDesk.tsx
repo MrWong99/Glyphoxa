@@ -921,7 +921,12 @@ export function VoiceDesk({ report, onOpenForm, onPrefillLine }: VoiceDeskProps)
       : undefined;
 
   return (
-    <div className="gx-voice-desk" role="region" aria-label={t("voice.deskLabel")}>
+    <div
+      className="gx-voice-desk"
+      role="region"
+      aria-label={t("voice.deskLabel")}
+      data-guide-target="session.voice-desk"
+    >
       <div className="gx-voice-desk__row">
         <div className="gx-voice-desk__target-wrap">
           <select

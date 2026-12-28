@@ -220,7 +220,8 @@
  * scroll away under a long personality text. It spans the card's padding. */
 .gx-cast .gx-cast-bar {
   position: sticky;
-  bottom: 0;
+  /* Above the App Assistant bar (ADR-0080; 0 where there is none). */
+  bottom: var(--gx-assist-room, 0px);
   z-index: var(--z-sticky);
   display: flex;
   flex-wrap: wrap;

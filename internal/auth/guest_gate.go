@@ -100,6 +100,12 @@ var guestProcedures = map[string]GuestPosture{
 	// billing.AsGuest so guests share at most the guest concurrency slot.
 	managementv1connect.VoiceServiceTranscribeAudioProcedure: GuestAny(),
 	managementv1connect.VoiceServiceReadAloudProcedure:       GuestAny(),
+	// Global Web App Assistant (ADR-0080): every Campaign Guest may ask for
+	// help, navigation, and spotlight guidance inside their own Campaign
+	// Workspace. The handler pins campaign_id to guest.CampaignID, meters under
+	// billing.AsGuest, and the appassist engine strictly filters every tool, UI
+	// directive, and action card to the caller's Guest Rights.
+	managementv1connect.ChatServiceAppAssistantExchangeProcedure: GuestAny(),
 
 	// AdminService is deployment-scoped and ignores the workspace: a Platform
 	// Admin who happens to be acting as someone's guest must still be able to

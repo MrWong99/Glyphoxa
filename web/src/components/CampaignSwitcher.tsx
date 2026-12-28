@@ -261,6 +261,7 @@ export function CampaignSwitcher() {
         aria-haspopup={firstRun ? "dialog" : undefined}
         aria-label={triggerName}
         data-testid="campaign-switcher-trigger"
+        data-guide-target="topbar.campaign-switcher"
         data-firstrun={firstRun || undefined}
         data-live={(live && !!activeCampaign) || undefined}
         onClick={onTriggerClick}

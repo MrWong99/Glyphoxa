@@ -567,7 +567,8 @@ describe("AppShell chrome around the screen", () => {
     await settled(container);
     const main = container.querySelector(".gx-main") as HTMLElement;
     const children = [...main.children].map((el) => el.className.split(" ")[0]);
-    expect(children).toEqual(["gx-topbar", "gx-connection", "gx-content"]);
+    // The App Assistant bar (ADR-0080) floats after the content, in the same column.
+    expect(children).toEqual(["gx-topbar", "gx-connection", "gx-content", "gx-assist"]);
     expect(main.querySelector(".gx-connection")).toBeEmptyDOMElement();
   });
 

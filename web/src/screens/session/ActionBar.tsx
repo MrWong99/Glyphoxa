@@ -324,7 +324,7 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
   if (phone) {
     return (
       <>
-        <div ref={ref} className="gx-actionbar gx-actionbar--compact">
+        <div ref={ref} className="gx-actionbar gx-actionbar--compact" data-guide-target="session.action-bar">
           <Button
             variant="secondary"
             size="sm"
@@ -381,7 +381,13 @@ export const ActionBar = forwardRef<HTMLDivElement, ActionBarProps>(function Act
   }
 
   return (
-    <div ref={ref} className="gx-actionbar" role="group" aria-label={t("actions.barLabel")}>
+    <div
+      ref={ref}
+      className="gx-actionbar"
+      role="group"
+      aria-label={t("actions.barLabel")}
+      data-guide-target="session.action-bar"
+    >
       <div className="gx-actionbar__tiles">
         {TILES.map((name) => {
           const def = actionById(name);

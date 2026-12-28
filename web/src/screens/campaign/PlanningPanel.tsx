@@ -1430,6 +1430,7 @@ function Composer({
     <form
       ref={formRef}
       className="gx-planning__composer"
+      data-guide-target="planning.composer"
       onSubmit={(e) => {
         e.preventDefault();
         onSend();

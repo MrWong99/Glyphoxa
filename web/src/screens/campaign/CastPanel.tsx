@@ -6,7 +6,9 @@ import { Lock, Plus, Search, TriangleAlert, Users, Volume2 } from "lucide-react"
 
 import { CampaignService, VoiceService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { Agent, GetCampaignRosterResponse } from "@gen/glyphoxa/management/v1/management_pb";
+import { useCan } from "@/app/capabilities";
 import { useScreenNav } from "@/app/screenNav";
+import { useUiRequest } from "@/components/assistant/assistantEvents";
 import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -181,6 +183,11 @@ export function CastPanel() {
     });
   };
 
+  // The App Assistant's "open New NPC" (ADR-0080): the same guarded path as
+  // the button, so a dirty editor still asks first. Never honoured for a Guest.
+  const can = useCan();
+  useUiRequest("new_npc", openNewNpc, can.manage);
+
   // ?agent=<id> deep link: open the editor on that Agent, once. The route
   // guarantees the param only ever arrives on this view (subviewRoute's
   // beforeLoad), so this is a pure consume-then-strip: take the selection, then
@@ -286,7 +293,13 @@ export function CastPanel() {
             <div className="gx-roster gx-cast__roster">
               {npcCount > 0 && (
                 <>
-                  <Button variant="secondary" block iconStart={<Plus size={15} />} onClick={openNewNpc}>
+                  <Button
+                    variant="secondary"
+                    block
+                    iconStart={<Plus size={15} />}
+                    onClick={openNewNpc}
+                    data-guide-target="cast.new-npc"
+                  >
                     {t("campaign.addNpc")}
                   </Button>
                   <p className="gx-cast__summary">
@@ -372,7 +385,7 @@ export function CastPanel() {
                   title={t("cast.emptyTitle")}
                   description={t("cast.emptyDesc")}
                   action={
-                    <Button iconStart={<Plus size={15} />} onClick={openNewNpc}>
+                    <Button iconStart={<Plus size={15} />} onClick={openNewNpc} data-guide-target="cast.new-npc">
                       {t("campaign.addNpc")}
                     </Button>
                   }
@@ -477,6 +490,7 @@ function RosterRow({
         className="gx-roster__item"
         data-active={active ? "true" : undefined}
         data-role={agent.role}
+        data-guide-target={butler ? "cast.butler" : undefined}
         aria-current={active ? "true" : undefined}
         onClick={onSelect}
       >

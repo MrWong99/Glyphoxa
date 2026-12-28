@@ -151,7 +151,8 @@
  * view and settles under the last section at the form's end. */
 .gx-settings-savebar {
   position: sticky;
-  bottom: 0;
+  /* Above the App Assistant bar (ADR-0080; 0 where there is none). */
+  bottom: var(--gx-assist-room, 0px);
   z-index: 1;
   display: flex;
   flex-wrap: wrap;

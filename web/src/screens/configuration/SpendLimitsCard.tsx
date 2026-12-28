@@ -102,7 +102,13 @@ export function SpendLimitsCard({
     : t("config.spendingLimitsHint");
 
   return (
-    <section id={anchor} tabIndex={-1} className="gx-setup-section" aria-label={t("config.spendingLimitsTitle")}>
+    <section
+      id={anchor}
+      tabIndex={-1}
+      className="gx-setup-section"
+      aria-label={t("config.spendingLimitsTitle")}
+      data-guide-target="setup.spend"
+    >
       {/* Keyed on the signal: each arrival from the checklist remounts it open.
           The fields' text lives up here, so a remount loses nothing typed. */}
       <AdvancedCard key={openSignal} defaultOpen={openSignal > 0} title={t("config.spendingLimitsTitle")} hint={header}>

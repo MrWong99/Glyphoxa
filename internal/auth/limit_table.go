@@ -51,6 +51,7 @@ var procedureLimits = map[string]ProcedureLimit{
 	managementv1connect.SessionServiceSetHighlightSoundProcedure:     {Class: limits.ClassPaid},
 	managementv1connect.SessionServiceRetryHighlightImageProcedure:   {Class: limits.ClassPaid},
 	managementv1connect.SessionServicePromoteHighlightProcedure:      {Class: limits.ClassPaid},
+	managementv1connect.ChatServiceAppAssistantExchangeProcedure:     {Class: limits.ClassPaid},
 	managementv1connect.ChatServicePlanningExchangeProcedure:         {Class: limits.ClassPaid, Quota: []limits.Resource{limits.MaxTextBytes}},
 	// A Planning Call (ADR-0074) spends from the moment it starts, and every
 	// exchange in it appends to the thread without passing this table again:

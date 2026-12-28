@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
+	"github.com/MrWong99/Glyphoxa/internal/appassist"
 	"github.com/MrWong99/Glyphoxa/internal/appearance"
 	"github.com/MrWong99/Glyphoxa/internal/assist"
 	"github.com/MrWong99/Glyphoxa/internal/audit"
@@ -2416,6 +2417,20 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		planchat.WithGlyphoxaTools(gxtSvc, gxtSessionCtl != nil))
 	chatSrv := rpc.NewChatServer(store, log)
 	chatSrv.SetEngine(chatEngine)
+	// Global Web App Assistant & Interactive Guide (ADR-0080): stateless
+	// assistant across all authenticated screens for GMs (with or without an
+	// active campaign) and Campaign Guests (strictly scoped to Guest Rights).
+	appAssistantEngine := appassist.NewEngine(store, cipher, offSession, metrics, log,
+		appassist.WithKeyEntitlement(keyEnt),
+		appassist.WithLLMDefault(llmDefault),
+		appassist.WithSearcher(searchEngine),
+		appassist.WithGlyphoxaTools(gxtSvc, gxtSessionCtl != nil),
+		appassist.WithVoiceChannels(deploymentSharer),
+		appassist.WithLiveSessions(awareSessions),
+		appassist.WithEnvBotToken(os.Getenv("DISCORD_BOT_TOKEN")),
+	)
+	chatSrv.SetAppAssistant(appAssistantEngine)
+	chatSrv.SetPlatformAdmins(admins)
 	// Planning Call (ADR-0074, ADR-0079): Browser Planning Calls run directly on
 	// the web tier over WebSocket with zero Discord setup, sharing the Tenant's
 	// one voice presence with Discord Voice Sessions and Discord Planning Calls.

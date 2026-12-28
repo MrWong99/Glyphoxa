@@ -83,6 +83,7 @@ var wantByClass = map[limits.Class][]string{
 		"/glyphoxa.management.v1.CampaignService/GeneratePersona",
 		"/glyphoxa.management.v1.CampaignService/GenerateTheme",
 		"/glyphoxa.management.v1.CampaignService/SuggestMapPins",
+		"/glyphoxa.management.v1.ChatService/AppAssistantExchange",
 		"/glyphoxa.management.v1.ChatService/PlanningExchange",
 		"/glyphoxa.management.v1.ChatService/StartPlanningCall",
 		"/glyphoxa.management.v1.SessionService/GenerateRecap",

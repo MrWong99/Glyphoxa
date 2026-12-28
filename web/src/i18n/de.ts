@@ -18,6 +18,7 @@
 // catalog key-for-key against English.
 import { de as access } from "./messages/access?de";
 import { de as actions } from "./messages/actions?de";
+import { de as assistant } from "./messages/assistant?de";
 import { de as audit } from "./messages/audit?de";
 import { de as auth } from "./messages/auth?de";
 import { de as campaign } from "./messages/campaign?de";
@@ -58,4 +59,5 @@ export const de: Record<string, string> = {
   ...scenes,
   ...theme,
   ...voice,
+  ...assistant,
 };

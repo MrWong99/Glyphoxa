@@ -252,7 +252,12 @@ export function PlayersPanel() {
           description={t("players.emptyDesc")}
           titleAs="h2"
           action={
-            <Button variant="primary" iconStart={<UserPlus size={14} />} onClick={() => startCreate()}>
+            <Button
+              variant="primary"
+              iconStart={<UserPlus size={14} />}
+              onClick={() => startCreate()}
+              data-guide-target="players.add"
+            >
               {t("campaign.addPlayer")}
             </Button>
           }
@@ -269,7 +274,13 @@ export function PlayersPanel() {
         <div className="gx-players">
           <div className="gx-players__head">
             <span className="gx-overline">{t("campaign.playersCount", { n: characters.length })}</span>
-            <Button variant="secondary" size="sm" iconStart={<UserPlus size={14} />} onClick={() => startCreate()}>
+            <Button
+              variant="secondary"
+              size="sm"
+              iconStart={<UserPlus size={14} />}
+              onClick={() => startCreate()}
+              data-guide-target="players.add"
+            >
               {t("campaign.addPlayer")}
             </Button>
           </div>

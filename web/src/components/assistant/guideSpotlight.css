@@ -1,0 +1,160 @@
+/* The Interactive Guide's spotlight (ADR-0080, GuideSpotlight.tsx).
+ *
+ * The ring is a fixed box over the target; its huge spread shadow is the
+ * dimming of everything else, so the target itself stays undimmed and — with
+ * pointer-events: none on every layer but the callout — clickable. Above the
+ * page and the assistant bar, below dialogs, popovers and tooltips. */
+
+.gx-guide {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dropdown);
+  pointer-events: none;
+}
+
+.gx-guide__ring {
+  position: fixed;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--rune);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--rune) 28%, transparent),
+    0 0 0 100vmax color-mix(in srgb, var(--surface-scrim) 65%, transparent);
+  transition:
+    top var(--duration-fast) var(--ease-out),
+    left var(--duration-fast) var(--ease-out),
+    width var(--duration-fast) var(--ease-out),
+    height var(--duration-fast) var(--ease-out);
+}
+.gx-guide__ring::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid var(--rune);
+  animation: gx-guide-pulse 1.6s var(--ease-out) infinite;
+}
+
+@keyframes gx-guide-pulse {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+/* Nothing to ring (the target is not on this page): a light veil, so the
+ * floating callout still reads as the guide speaking. */
+.gx-guide__dim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--surface-scrim) 40%, transparent);
+}
+
+.gx-guide__callout {
+  position: fixed;
+  pointer-events: auto;
+  box-sizing: border-box;
+  padding: var(--spacing-md);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-rune);
+  background: var(--surface-overlay);
+  color: var(--text-default);
+  box-shadow: var(--shadow-lg), var(--glow-rune-soft);
+  animation: gx-guide-in var(--duration-base) var(--ease-out);
+}
+.gx-guide__callout[data-placement="floating"] {
+  left: 50%;
+  top: 30%;
+  width: min(360px, calc(100vw - 24px));
+  transform: translateX(-50%);
+}
+
+@keyframes gx-guide-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.gx-guide__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-sm);
+}
+.gx-guide__title {
+  flex: 1;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--body-md);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+.gx-guide__close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.gx-guide__close:hover {
+  background: var(--surface-card-hover);
+  color: var(--text-strong);
+}
+.gx-guide__close:focus-visible {
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+}
+.gx-guide__desc,
+.gx-guide__missing {
+  margin: var(--spacing-xs) 0 0;
+  font-size: var(--body-sm);
+  line-height: var(--body-line);
+}
+.gx-guide__missing {
+  color: var(--text-muted);
+  font-style: italic;
+}
+.gx-guide__actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--spacing-sm);
+}
+
+@media (forced-colors: active) {
+  .gx-guide__ring {
+    border-color: Highlight;
+    box-shadow: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-guide__ring,
+  .gx-guide__callout {
+    transition: none;
+    animation: none;
+  }
+  .gx-guide__ring::after {
+    animation: none;
+  }
+}
+:root[data-reduce-motion="true"] .gx-guide__ring,
+:root[data-reduce-motion="true"] .gx-guide__callout {
+  transition: none;
+  animation: none;
+}
+:root[data-reduce-motion="true"] .gx-guide__ring::after {
+  animation: none;
+}

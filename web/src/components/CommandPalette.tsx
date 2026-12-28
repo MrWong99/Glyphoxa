@@ -135,6 +135,7 @@ export function CommandPalette({
   open: openProp,
   onOpenChange,
   platformAdmin = false,
+  initialQuery = "",
 }: {
   // Optionally controlled (the AppShell pairs it with a visible topbar search
   // button — a keyboard chord alone is undiscoverable and unreachable on
@@ -146,6 +147,10 @@ export function CommandPalette({
   // Admin screen. Off by default, so the palette never names a screen the
   // viewer cannot open.
   platformAdmin?: boolean;
+  // What the field holds when the palette opens: the App Assistant (ADR-0080)
+  // opens it with a Table Action line typed in (`/roll 2d6`), for the GM to
+  // read and run with Enter — the assistant never runs one blind.
+  initialQuery?: string;
 }) {
   const { t } = useI18n();
   const [openState, setOpenState] = useState(false);
@@ -231,6 +236,7 @@ export function CommandPalette({
       {open && (
         <PaletteDialog
           platformAdmin={platformAdmin}
+          initialQuery={initialQuery}
           onClose={() => closeThen()}
           onCloseThen={closeThen}
           onSwitchCampaign={(campaign) => closeThen(() => campaignSwitch.switchTo(campaign))}
@@ -259,12 +265,14 @@ export function CommandPalette({
 // an empty field.
 function PaletteDialog({
   platformAdmin,
+  initialQuery = "",
   onClose,
   onCloseThen,
   onSwitchCampaign,
   onNewCampaign,
 }: {
   platformAdmin: boolean;
+  initialQuery?: string;
   onClose: () => void;
   /** Closes the palette, hands focus back, and only then runs `next`. */
   onCloseThen: (next: () => void) => void;
@@ -273,7 +281,7 @@ function PaletteDialog({
 }) {
   const { t, lang } = useI18n();
   const nav = useScreenNav();
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(initialQuery);
   const [debounced, setDebounced] = useState("");
 
   // What this principal may search and reach (ADR-0065). For the GM every

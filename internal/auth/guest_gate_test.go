@@ -117,6 +117,7 @@ var wantGuestProcedures = map[string][]auth.GuestRight{
 	"/glyphoxa.management.v1.CampaignService/DeleteMyJournalEntry": nil,
 	"/glyphoxa.management.v1.VoiceService/TranscribeAudio":         nil,
 	"/glyphoxa.management.v1.VoiceService/ReadAloud":               nil,
+	"/glyphoxa.management.v1.ChatService/AppAssistantExchange":     nil,
 
 	"/glyphoxa.management.v1.AdminService/GetAccessOverview":      nil,
 	"/glyphoxa.management.v1.AdminService/GrantAccess":            nil,
