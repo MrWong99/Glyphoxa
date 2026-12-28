@@ -85,6 +85,7 @@ export function useSessionControls({
   // the loop already died server-side, and the refetch snaps the badge off
   // Live.
   const guildIdRef = useRef("");
+  const defaultChannelIdRef = useRef("");
   const start = useMutation(SessionService.method.startSession, {
     onSuccess: (_res, req) => {
       // Remember where this session joined, so the next visit pre-selects it.
@@ -92,6 +93,17 @@ export function useSessionControls({
       rememberVoiceChannel(guildIdRef.current, req.voiceChannelId ?? "");
       void invalidate();
       void invalidateSessions();
+      // When no Default Voice Channel was saved yet, the server auto-saves the
+      // first started channel as the guild default; mark the channel/config
+      // caches stale so the picker and Configuration screen reflect it once
+      // idle again.
+      if (defaultChannelIdRef.current === "") {
+        void invalidateMethodQueries(
+          queryClient,
+          SessionService.method.listSessionVoiceChannels,
+          ProviderService.method.listProviderConfigs,
+        );
+      }
     },
     onError: (err) => {
       onStartError?.(err);
@@ -125,6 +137,7 @@ export function useSessionControls({
   );
   const channels = useMemo(() => channelsQ.data?.channels ?? [], [channelsQ.data]);
   const defaultChannelId = channelsQ.data?.defaultChannelId ?? "";
+  defaultChannelIdRef.current = defaultChannelId;
   const channelsUnsupported =
     channelsQ.error != null && ConnectError.from(channelsQ.error).code === Code.Unimplemented;
   // The raw server message without the "[failed_precondition]" prefix; null

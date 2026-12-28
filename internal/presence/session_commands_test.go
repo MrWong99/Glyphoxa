@@ -6,9 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/cache"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/session"
@@ -408,8 +411,136 @@ func TestStartDiscordNotConfigured(t *testing.T) {
 	if len(resp.followups) != 1 || !resp.followups[0].ephemeral {
 		t.Fatalf("not-configured reply = %+v, want one ephemeral error", resp.followups)
 	}
-	if !strings.Contains(strings.ToLower(resp.followups[0].content), "configur") {
-		t.Errorf("not-configured reply = %q, want a clear configuration hint", resp.followups[0].content)
+	got := resp.followups[0].content
+	if !strings.Contains(got, "voice channel") || !strings.Contains(got, "channel:") {
+		t.Errorf("not-configured reply = %q, want a voice-channel hint naming channel:", got)
+	}
+	if strings.Contains(strings.ToLower(got), "discord isn't set up") {
+		t.Errorf("not-configured reply = %q, must not claim Discord isn't set up when the slash command ran in a linked server", got)
+	}
+}
+
+func TestStartChannelResolutionPrecedence(t *testing.T) {
+	lost := campaign("Lost Mine")
+
+	t.Run("registers optional voice channel option", func(t *testing.T) {
+		cmd := StartCommand(&fakeSessionStore{}, &fakeVoice{})
+		if len(cmd.Options) != 1 {
+			t.Fatalf("options = %d, want 1", len(cmd.Options))
+		}
+		opt, ok := cmd.Options[0].(discord.ApplicationCommandOptionChannel)
+		if !ok {
+			t.Fatalf("option 0 type = %T, want ApplicationCommandOptionChannel", cmd.Options[0])
+		}
+		if opt.Name != "channel" || opt.Required {
+			t.Errorf("option = %+v, want optional name 'channel'", opt)
+		}
+		if len(opt.ChannelTypes) != 1 || opt.ChannelTypes[0] != discord.ChannelTypeGuildVoice {
+			t.Errorf("channel types = %v, want [ChannelTypeGuildVoice]", opt.ChannelTypes)
+		}
+	})
+
+	t.Run("explicit channel option overrides invoker current voice channel", func(t *testing.T) {
+		store := &fakeSessionStore{forUser: &lost}
+		voice := &fakeVoice{startVS: storage.VoiceSession{ID: uuid.New(), CampaignID: lost.ID}}
+		reg := testRegistry(testGuild, operatorID)
+		reg.Register(StartCommand(store, voice))
+
+		resp := &fakeResponder{}
+		reg.dispatch(context.Background(), "glyphoxa start", &Interaction{
+			guildID:        testGuild,
+			userID:         operatorID,
+			voiceChannelID: "555555555",
+			opts: fakeOpts{c: map[string]discord.ResolvedChannel{
+				"channel": {ID: snowflake.ID(777777777), Type: discord.ChannelTypeGuildVoice, Name: "Tavern"},
+			}},
+			resp: resp,
+		})
+
+		if voice.started == nil || voice.started.voiceChannelID != "777777777" {
+			t.Fatalf("Start = %+v, want explicit channel 777777777", voice.started)
+		}
+	})
+
+	t.Run("non-voice channel option is refused without calling Start", func(t *testing.T) {
+		store := &fakeSessionStore{forUser: &lost}
+		voice := &fakeVoice{startVS: storage.VoiceSession{ID: uuid.New(), CampaignID: lost.ID}}
+		reg := testRegistry(testGuild, operatorID)
+		reg.Register(StartCommand(store, voice))
+
+		resp := &fakeResponder{}
+		reg.dispatch(context.Background(), "glyphoxa start", &Interaction{
+			guildID: testGuild,
+			userID:  operatorID,
+			opts: fakeOpts{c: map[string]discord.ResolvedChannel{
+				"channel": {ID: snowflake.ID(888888888), Type: discord.ChannelTypeGuildText, Name: "general"},
+			}},
+			resp: resp,
+		})
+
+		if voice.started != nil {
+			t.Fatalf("Start called for non-voice channel: %+v", voice.started)
+		}
+		if len(resp.replies) != 1 || !resp.replies[0].ephemeral || !strings.Contains(strings.ToLower(resp.replies[0].content), "voice channel") {
+			t.Errorf("replies = %+v, want ephemeral refusal asking for a voice channel", resp.replies)
+		}
+	})
+
+	t.Run("invoker current voice channel is used when no channel option is supplied", func(t *testing.T) {
+		store := &fakeSessionStore{forUser: &lost}
+		voice := &fakeVoice{startVS: storage.VoiceSession{ID: uuid.New(), CampaignID: lost.ID}}
+		reg := testRegistry(testGuild, operatorID)
+		reg.Register(StartCommand(store, voice))
+
+		resp := &fakeResponder{}
+		reg.dispatch(context.Background(), "glyphoxa start", &Interaction{
+			guildID:        testGuild,
+			userID:         operatorID,
+			voiceChannelID: "555555555",
+			resp:           resp,
+		})
+
+		if voice.started == nil || voice.started.voiceChannelID != "555555555" {
+			t.Fatalf("Start = %+v, want invoker voice channel 555555555", voice.started)
+		}
+	})
+}
+
+func TestInvokerVoiceChannelFromCache(t *testing.T) {
+	guildID := snowflake.MustParse(testGuild)
+	otherGuildID := snowflake.MustParse(otherGuild)
+	userID := snowflake.MustParse(operatorID)
+	wantChan := snowflake.ID(1476280943785283616)
+	otherChan := snowflake.ID(999999999999999999)
+
+	cl := &bot.Client{Caches: cache.New(cache.WithCaches(cache.FlagVoiceStates))}
+	putVoiceState(cl, guildID, wantChan, userID)
+	putVoiceState(cl, otherGuildID, otherChan, userID)
+
+	payload := `{
+		"id": "1", "application_id": "2", "type": 2, "token": "t", "version": 1,
+		"guild_id": "` + testGuild + `",
+		"member": {"user": {"id": "` + operatorID + `", "username": "gm"}},
+		"data": {"id": "3", "name": "glyphoxa", "type": 1,
+			"options": [{"type": 1, "name": "start"}]}
+	}`
+	var aci discord.ApplicationCommandInteraction
+	if err := json.Unmarshal([]byte(payload), &aci); err != nil {
+		t.Fatalf("unmarshal interaction: %v", err)
+	}
+
+	e := &events.ApplicationCommandInteractionCreate{
+		GenericEvent:                  events.NewGenericEvent(cl, 0, 0),
+		ApplicationCommandInteraction: aci,
+	}
+	if got := invokerVoiceChannel(e); got != wantChan.String() {
+		t.Errorf("invokerVoiceChannel = %q, want %q", got, wantChan.String())
+	}
+
+	// Synthetic event with nil GenericEvent must not panic and returns "".
+	noClientEvent := &events.ApplicationCommandInteractionCreate{ApplicationCommandInteraction: aci}
+	if got := invokerVoiceChannel(noClientEvent); got != "" {
+		t.Errorf("invokerVoiceChannel(nil GenericEvent) = %q, want \"\"", got)
 	}
 }
 

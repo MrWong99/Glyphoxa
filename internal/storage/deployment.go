@@ -220,6 +220,27 @@ func (s *Store) SaveDefaultVoiceChannel(ctx context.Context, tenantID uuid.UUID,
 	return d, nil
 }
 
+// SaveDefaultVoiceChannelIfEmpty stores voiceChannelID as the Tenant's Default
+// Voice Channel only when the Tenant is still bound to guildID and has no
+// Default Voice Channel saved yet (voice_channel_id = ”). Because the guard
+// lives in the single conditional UPDATE, auto-defaulting on a first Voice
+// Session start never overwrites an explicit default or writes a channel into a
+// newly-rebound guild. Reports whether the row was updated.
+func (s *Store) SaveDefaultVoiceChannelIfEmpty(ctx context.Context, tenantID uuid.UUID, guildID, voiceChannelID string) (bool, error) {
+	if guildID == "" || voiceChannelID == "" {
+		return false, nil
+	}
+	tag, err := s.db.Exec(ctx,
+		`UPDATE deployment_config
+		    SET voice_channel_id = $3, updated_at = now()
+		  WHERE tenant_id = $1 AND guild_id = $2 AND guild_id <> '' AND voice_channel_id = ''`,
+		tenantID, guildID, voiceChannelID)
+	if err != nil {
+		return false, fmt.Errorf("storage: save default voice channel if empty for tenant %s: %w", tenantID, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // ReleaseDiscordGuild frees a Tenant's bound guild (#504): an atomic
 // compare-and-clear — the caller echoes the guild_id it believes is bound, and
 // the row is cleared only when tenant AND guild match (no read-then-write race).

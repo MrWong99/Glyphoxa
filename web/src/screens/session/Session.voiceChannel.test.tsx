@@ -53,6 +53,9 @@ function transportFor(opts: { guildId?: string; defaultChannelId?: string; failS
       startSession: (req) => {
         startRequests.push(req.voiceChannelId);
         if (opts.failStart) throw new Error("the Bot could not join");
+        if (state.defaultChannelId === "" && req.voiceChannelId) {
+          state.defaultChannelId = req.voiceChannelId;
+        }
         active = true;
         return create(StartSessionResponseSchema, { session: session() });
       },
@@ -191,5 +194,22 @@ describe("Session voice-channel memory (W2)", () => {
     fireEvent.click(startButton());
     await waitFor(() => expect(h.startRequests).toEqual(["c-tavern"]));
     expect(await screen.findByText("Live")).toBeInTheDocument();
+  });
+
+  it("refreshes the default channel after the first session auto-saves it", async () => {
+    const h = mount();
+    await screen.findByTestId("channel-picker");
+    await pick("The Tavern");
+    expect(screen.getByTestId("set-default-channel")).toBeInTheDocument();
+
+    fireEvent.click(startButton());
+    await waitFor(() => expect(h.startRequests).toEqual(["c-tavern"]));
+    expect(await screen.findByText("Live")).toBeInTheDocument();
+
+    // Stopping under the confirmation threshold returns to idle and refetches
+    // listSessionVoiceChannels, which now reports c-tavern as the default.
+    fireEvent.click(screen.getByRole("button", { name: /stop session/i }));
+    await screen.findByTestId("channel-picker");
+    await waitFor(() => expect(screen.queryByTestId("set-default-channel")).not.toBeInTheDocument());
   });
 });

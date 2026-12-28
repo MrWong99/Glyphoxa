@@ -276,10 +276,11 @@ func (r *Registry) HandleCommand(e *events.ApplicationCommandInteractionCreate) 
 		return
 	}
 	ic := &Interaction{
-		guildID: snowflakePtrString(e.GuildID()),
-		userID:  e.User().ID.String(),
-		opts:    data,
-		resp:    &eventResponder{event: e},
+		guildID:        snowflakePtrString(e.GuildID()),
+		userID:         e.User().ID.String(),
+		voiceChannelID: invokerVoiceChannel(e),
+		opts:           data,
+		resp:           &eventResponder{event: e},
 	}
 	r.dispatch(context.Background(), dispatchKey(data.CommandName(), data.SubCommandName), ic)
 }
@@ -461,6 +462,10 @@ func gateMessage(err error) string {
 type Interaction struct {
 	guildID string
 	userID  string
+	// voiceChannelID is the Discord voice channel the invoking user is currently
+	// connected to in guildID (from the standing client's VoiceStateCache), or ""
+	// when the user is not in voice or no cache is attached.
+	voiceChannelID string
 	// tenantID is the Guild's resolved owning Tenant, set by dispatch after the
 	// Gate authorizes the interaction (#490). uuid.Nil outside dispatch (tests that
 	// invoke a handler directly set it explicitly).
@@ -503,6 +508,10 @@ func (ic *Interaction) TenantID() uuid.UUID { return ic.tenantID }
 // UserID is the invoking Discord User's snowflake.
 func (ic *Interaction) UserID() string { return ic.userID }
 
+// VoiceChannelID is the Discord voice channel the invoking user is currently
+// connected to in the interaction's Guild, or "" when not in voice.
+func (ic *Interaction) VoiceChannelID() string { return ic.voiceChannelID }
+
 // String reads a string option by name; ok is false when it was not supplied.
 func (ic *Interaction) String(name string) (string, bool) {
 	if ic.opts == nil {
@@ -526,6 +535,15 @@ func (ic *Interaction) Bool(name string) (bool, bool) {
 		return false, false
 	}
 	return ic.opts.OptBool(name)
+}
+
+// Channel reads a resolved channel option by name; ok is false when it was not
+// supplied.
+func (ic *Interaction) Channel(name string) (discord.ResolvedChannel, bool) {
+	if ic.opts == nil {
+		return discord.ResolvedChannel{}, false
+	}
+	return ic.opts.OptChannel(name)
 }
 
 // Reply answers the interaction with a public in-channel message (a Followup
@@ -661,6 +679,7 @@ type optionSource interface {
 	OptString(name string) (string, bool)
 	OptInt(name string) (int, bool)
 	OptBool(name string) (bool, bool)
+	OptChannel(name string) (discord.ResolvedChannel, bool)
 }
 
 // responder is the injectable interaction-response sink: production wraps the
@@ -749,6 +768,25 @@ func snowflakePtrString(id *snowflake.ID) string {
 		return ""
 	}
 	return id.String()
+}
+
+// invokerVoiceChannel looks up the invoking user's current voice channel in the
+// interaction's Guild from the standing client's VoiceStateCache. Returns ""
+// when the user is not in a voice channel, the interaction is a DM, or no
+// client/cache is attached (unit tests with synthetic events).
+func invokerVoiceChannel(e *events.ApplicationCommandInteractionCreate) string {
+	if e == nil || e.GenericEvent == nil || e.GuildID() == nil {
+		return ""
+	}
+	client := e.Client()
+	if client == nil || client.Caches == nil {
+		return ""
+	}
+	vs, ok := client.Caches.VoiceState(*e.GuildID(), e.User().ID)
+	if !ok || vs.ChannelID == nil {
+		return ""
+	}
+	return vs.ChannelID.String()
 }
 
 // compile-time proof the production responder satisfies the seam.

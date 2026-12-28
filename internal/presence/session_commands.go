@@ -63,9 +63,8 @@ type SessionStore interface {
 // surfaces share one active-session record and can never double-start or diverge
 // (AC4). *session.Manager satisfies it; tests use a fake.
 type VoiceControl interface {
-	// Start launches the voice loop; the empty voiceChannelID the slash command
-	// passes means "the guild's Default Voice Channel" (an explicit pick is a
-	// web-Session-screen affordance).
+	// Start launches the voice loop in voiceChannelID when non-empty, else the
+	// guild's stored Default Voice Channel.
 	Start(ctx context.Context, tenantID, campaignID uuid.UUID, voiceChannelID string) (storage.VoiceSession, error)
 	Stop(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSession, error)
 	// Active reports THIS Tenant's live Voice Session (S3, #488): the per-Tenant read
@@ -129,19 +128,41 @@ func UseCommand(store SessionStore) Command {
 	}
 }
 
-// StartCommand builds `/glyphoxa start` (ADR-0010, GM only): it resolves the
-// Active Campaign (ADR-0009) and drives the SAME in-process session.Manager the
-// web Start button uses, binding a Voice Session to that campaign (AC2/AC4). It
-// Defers first — the manager write is a domain operation that must not race
-// Discord's 3s deadline — then follows up with the outcome (an ephemeral
-// confirmation, or an ephemeral precondition error mirroring the web surface:
-// no campaign, already active, Discord unconfigured, …).
+// StartCommand builds `/glyphoxa start [channel]` (ADR-0010, GM only): it
+// resolves the Active Campaign (ADR-0009) and drives the SAME in-process
+// session.Manager the web Start button uses, binding a Voice Session to that
+// campaign (AC2/AC4). The target voice channel resolves in order: (1) the
+// explicit `channel:` option, (2) the invoking GM's current voice channel in
+// this Guild, (3) the Guild's saved Default Voice Channel (empty string passed
+// to voice.Start). It Defers first — the manager write is a domain operation
+// that must not race Discord's 3s deadline — then follows up with the outcome.
 func StartCommand(store SessionStore, voice VoiceControl) Command {
 	return Command{
 		Path:        "glyphoxa start",
 		Description: "Start the voice session for the active campaign.",
-		GMOnly:      true,
+		Options: []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionChannel{
+				Name:         "channel",
+				Description:  "Voice channel to join (defaults to your current voice channel or saved default).",
+				Required:     false,
+				ChannelTypes: []discord.ChannelType{discord.ChannelTypeGuildVoice},
+			},
+		},
+		GMOnly: true,
 		Handle: func(ctx context.Context, ic *Interaction) error {
+			// Resolve the target voice channel before Defer so an invalid channel
+			// type fails fast. Precedence: explicit `channel:` option → GM's
+			// current voice channel in this Guild → "" (saved Default Voice Channel).
+			var voiceChannelID string
+			if ch, ok := ic.Channel("channel"); ok {
+				if ch.Type != discord.ChannelTypeGuildVoice || ch.ID == 0 {
+					return ic.ReplyEphemeral("Pick a voice channel.")
+				}
+				voiceChannelID = ch.ID.String()
+			} else {
+				voiceChannelID = ic.VoiceChannelID()
+			}
+
 			if err := ic.Defer(true); err != nil {
 				return fmt.Errorf("presence: defer start: %w", err)
 			}
@@ -156,7 +177,7 @@ func StartCommand(store SessionStore, voice VoiceControl) Command {
 				return fmt.Errorf("presence: resolve active campaign: %w", err)
 			}
 
-			if _, err := voice.Start(ctx, c.TenantID, c.ID, ""); err != nil {
+			if _, err := voice.Start(ctx, c.TenantID, c.ID, voiceChannelID); err != nil {
 				if msg, ok := startErrorMessage(err); ok {
 					return ic.ReplyEphemeral(msg)
 				}
@@ -268,7 +289,7 @@ func startErrorMessage(err error) (string, bool) {
 		// once another Tenant's session ends.
 		return "Glyphoxa is already running as many voice sessions as it can host. Try again once one ends.", true
 	case errors.Is(err, session.ErrDiscordNotConfigured):
-		return "Discord isn't set up yet. Link your Discord server on the web Configuration screen, then pick a voice channel on the Session screen and save it as the default.", true
+		return "No voice channel selected. Join a voice channel, pass `channel:` to `/glyphoxa start`, or save a default voice channel on the web Session screen.", true
 	case errors.Is(err, session.ErrDiscordTokenMissing):
 		return "No Discord bot token is set up. Add it on the web Configuration screen.", true
 	case errors.Is(err, session.ErrDiscordTokenUndecryptable):

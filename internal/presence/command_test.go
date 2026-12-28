@@ -91,11 +91,16 @@ type fakeOpts struct {
 	s map[string]string
 	i map[string]int
 	b map[string]bool
+	c map[string]discord.ResolvedChannel
 }
 
 func (f fakeOpts) OptString(name string) (string, bool) { v, ok := f.s[name]; return v, ok }
 func (f fakeOpts) OptInt(name string) (int, bool)       { v, ok := f.i[name]; return v, ok }
 func (f fakeOpts) OptBool(name string) (bool, bool)     { v, ok := f.b[name]; return v, ok }
+func (f fakeOpts) OptChannel(name string) (discord.ResolvedChannel, bool) {
+	v, ok := f.c[name]
+	return v, ok
+}
 
 // testRegistry builds a Registry whose Gate maps `guild` to tenantA and grants
 // `gmID` GM standing in tenantA. An unmapped Guild (e.g. otherGuild) resolves to no

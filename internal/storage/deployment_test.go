@@ -395,3 +395,74 @@ func TestSaveDefaultVoiceChannelRequiresLinkedGuild(t *testing.T) {
 		t.Fatalf("SaveDefaultVoiceChannel(after release) = %v, want ErrNotFound", err)
 	}
 }
+
+// TestSaveDefaultVoiceChannelIfEmpty verifies the atomic compare-and-set used
+// when auto-saving a Tenant's first started Voice Session channel: it only
+// populates voice_channel_id when the expected guild is bound and no default is
+// saved yet, never overwrites an existing default, and re-arms after re-linking
+// to a different guild.
+func TestSaveDefaultVoiceChannelIfEmpty(t *testing.T) {
+	st := migrated(t)
+	ctx := context.Background()
+
+	a, err := st.CreateTenant(ctx, "A")
+	if err != nil {
+		t.Fatalf("CreateTenant A: %v", err)
+	}
+
+	const guild1 = "720000000000000010"
+	const guild2 = "720000000000000011"
+
+	// No row yet -> no-op.
+	if updated, err := st.SaveDefaultVoiceChannelIfEmpty(ctx, a, guild1, "chan1"); err != nil || updated {
+		t.Fatalf("SaveDefaultVoiceChannelIfEmpty(no row) = %v, %v; want false, nil", updated, err)
+	}
+
+	// Linked guild with empty voice_channel_id -> wrong guild echo is a no-op.
+	if _, err := st.SaveDiscordGuild(ctx, a, guild1); err != nil {
+		t.Fatalf("SaveDiscordGuild 1: %v", err)
+	}
+	if updated, err := st.SaveDefaultVoiceChannelIfEmpty(ctx, a, guild2, "chan1"); err != nil || updated {
+		t.Fatalf("SaveDefaultVoiceChannelIfEmpty(wrong guild) = %v, %v; want false, nil", updated, err)
+	}
+
+	// Matching guild with empty voice_channel_id -> persists chan1.
+	if updated, err := st.SaveDefaultVoiceChannelIfEmpty(ctx, a, guild1, "chan1"); err != nil || !updated {
+		t.Fatalf("SaveDefaultVoiceChannelIfEmpty(first) = %v, %v; want true, nil", updated, err)
+	}
+	got, err := st.GetDeploymentConfig(ctx, a)
+	if err != nil {
+		t.Fatalf("GetDeploymentConfig: %v", err)
+	}
+	if got.VoiceChannelID != "chan1" {
+		t.Fatalf("VoiceChannelID = %q, want chan1", got.VoiceChannelID)
+	}
+
+	// Second call while default is already set -> no-op, original default preserved.
+	if updated, err := st.SaveDefaultVoiceChannelIfEmpty(ctx, a, guild1, "chan2"); err != nil || updated {
+		t.Fatalf("SaveDefaultVoiceChannelIfEmpty(already set) = %v, %v; want false, nil", updated, err)
+	}
+	got, err = st.GetDeploymentConfig(ctx, a)
+	if err != nil {
+		t.Fatalf("GetDeploymentConfig after second call: %v", err)
+	}
+	if got.VoiceChannelID != "chan1" {
+		t.Fatalf("VoiceChannelID overwritten to %q, want chan1", got.VoiceChannelID)
+	}
+
+	// Re-linking to a different guild clears voice_channel_id, so the new guild
+	// can auto-save its first started channel.
+	if _, err := st.SaveDiscordGuild(ctx, a, guild2); err != nil {
+		t.Fatalf("SaveDiscordGuild 2: %v", err)
+	}
+	if updated, err := st.SaveDefaultVoiceChannelIfEmpty(ctx, a, guild2, "chan3"); err != nil || !updated {
+		t.Fatalf("SaveDefaultVoiceChannelIfEmpty(new guild) = %v, %v; want true, nil", updated, err)
+	}
+	got, err = st.GetDeploymentConfig(ctx, a)
+	if err != nil {
+		t.Fatalf("GetDeploymentConfig after new guild: %v", err)
+	}
+	if got.VoiceChannelID != "chan3" {
+		t.Fatalf("VoiceChannelID = %q, want chan3", got.VoiceChannelID)
+	}
+}

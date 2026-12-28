@@ -24,24 +24,26 @@ import (
 // (guild/channel source, #72) and records the voice_sessions Create/End calls so
 // the lifecycle can be asserted without Postgres.
 type fakeStore struct {
-	mu           sync.Mutex
-	dep          storage.DeploymentConfig
-	depErr       error
-	sessions     map[uuid.UUID]storage.VoiceSession
-	created      int
-	ended        int
-	depReads     int
-	reconciles   int
-	tick         int
-	endErr       error           // injected CloseVoiceSession failure (#143 Defect A)
-	agents       []storage.Agent // the Active Campaign's roster for ListAgents (#211 mute-all)
-	onListAgents func()          // mid-op hook: runs during ListAgents, no store lock held (#448)
-	caps         storage.SpendCaps
-	capsErr      error         // injected GetTenantSpendCaps failure (#130)
-	capsPanic    bool          // one-shot GetTenantSpendCaps panic (#483 M5 reservation-leak test)
-	depGate      chan struct{} // when non-nil, the first GetDeploymentConfig blocks on it (#488 item 3)
-	depEntered   chan struct{} // the gated GetDeploymentConfig signals here before it parks
-	closeGate    chan struct{} // when non-nil, CloseVoiceSession parks on it (#483 L3 end-window test)
+	mu               sync.Mutex
+	dep              storage.DeploymentConfig
+	depErr           error
+	sessions         map[uuid.UUID]storage.VoiceSession
+	created          int
+	ended            int
+	depReads         int
+	reconciles       int
+	tick             int
+	endErr           error           // injected CloseVoiceSession failure (#143 Defect A)
+	agents           []storage.Agent // the Active Campaign's roster for ListAgents (#211 mute-all)
+	onListAgents     func()          // mid-op hook: runs during ListAgents, no store lock held (#448)
+	caps             storage.SpendCaps
+	capsErr          error         // injected GetTenantSpendCaps failure (#130)
+	capsPanic        bool          // one-shot GetTenantSpendCaps panic (#483 M5 reservation-leak test)
+	depGate          chan struct{} // when non-nil, the first GetDeploymentConfig blocks on it (#488 item 3)
+	depEntered       chan struct{} // the gated GetDeploymentConfig signals here before it parks
+	closeGate        chan struct{} // when non-nil, CloseVoiceSession parks on it (#483 L3 end-window test)
+	saveDefaultCalls int
+	saveDefaultErr   error
 }
 
 func newFakeStore() *fakeStore {
@@ -83,6 +85,20 @@ func (f *fakeStore) GetDeploymentConfig(_ context.Context, _ uuid.UUID) (storage
 		return storage.DeploymentConfig{}, f.depErr
 	}
 	return f.dep, nil
+}
+
+func (f *fakeStore) SaveDefaultVoiceChannelIfEmpty(_ context.Context, _ uuid.UUID, guildID, voiceChannelID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveDefaultCalls++
+	if f.saveDefaultErr != nil {
+		return false, f.saveDefaultErr
+	}
+	if f.dep.GuildID == "" || f.dep.GuildID != guildID || f.dep.VoiceChannelID != "" || voiceChannelID == "" {
+		return false, nil
+	}
+	f.dep.VoiceChannelID = voiceChannelID
+	return true, nil
 }
 
 func (f *fakeStore) CreateVoiceSession(_ context.Context, campaignID uuid.UUID) (storage.VoiceSession, error) {
@@ -440,7 +456,7 @@ func TestStart_VoiceChannelSelection(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit pick starts with no stored default", func(t *testing.T) {
+	t.Run("explicit pick starts with no stored default and auto-saves it", func(t *testing.T) {
 		store := newFakeStore()
 		store.dep = storage.DeploymentConfig{GuildID: "111222333"} // linked guild, no default channel
 		runner := newBlockingRunner()
@@ -448,6 +464,40 @@ func TestStart_VoiceChannelSelection(t *testing.T) {
 
 		if _, err := mgr.Start(context.Background(), uuid.New(), uuid.New(), "777888999"); err != nil {
 			t.Fatalf("Start with explicit channel and no default: %v", err)
+		}
+		store.mu.Lock()
+		gotDefault, calls := store.dep.VoiceChannelID, store.saveDefaultCalls
+		store.mu.Unlock()
+		if gotDefault != "777888999" || calls != 1 {
+			t.Errorf("auto-saved default = %q (calls=%d), want 777888999 (calls=1)", gotDefault, calls)
+		}
+	})
+
+	t.Run("explicit pick does not overwrite an existing stored default", func(t *testing.T) {
+		store := newFakeStore() // default channel 444555666
+		runner := newBlockingRunner()
+		mgr := newManager(t, store, runner.run, true)
+
+		if _, err := mgr.Start(context.Background(), uuid.New(), uuid.New(), "777888999"); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		store.mu.Lock()
+		gotDefault, calls := store.dep.VoiceChannelID, store.saveDefaultCalls
+		store.mu.Unlock()
+		if gotDefault != "444555666" || calls != 0 {
+			t.Errorf("default = %q (calls=%d), want untouched 444555666 (calls=0)", gotDefault, calls)
+		}
+	})
+
+	t.Run("auto-save error does not fail the started session", func(t *testing.T) {
+		store := newFakeStore()
+		store.dep = storage.DeploymentConfig{GuildID: "111222333"}
+		store.saveDefaultErr = errors.New("transient db error")
+		runner := newBlockingRunner()
+		mgr := newManager(t, store, runner.run, true)
+
+		if _, err := mgr.Start(context.Background(), uuid.New(), uuid.New(), "777888999"); err != nil {
+			t.Fatalf("Start failed when auto-save erred: %v", err)
 		}
 	})
 
