@@ -118,7 +118,7 @@ export function ScenesPanel() {
         title={t("scenes.emptyTitle")}
         description={t("scenes.emptyDesc")}
         action={
-          <Button iconStart={<Plus size={15} />} onClick={newScene}>
+          <Button iconStart={<Plus size={15} />} onClick={newScene} data-guide-target="scenes.new">
             {t("scenes.newScene")}
           </Button>
         }
@@ -128,7 +128,13 @@ export function ScenesPanel() {
     body = (
       <>
         <div className="gx-scenes__toolbar">
-          <Button variant="secondary" size="sm" iconStart={<Plus size={13} />} onClick={newScene}>
+          <Button
+            variant="secondary"
+            size="sm"
+            iconStart={<Plus size={13} />}
+            onClick={newScene}
+            data-guide-target="scenes.new"
+          >
             {t("scenes.newScene")}
           </Button>
         </div>

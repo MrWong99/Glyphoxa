@@ -756,7 +756,7 @@ export function KnowledgePanel({
         action={
           can.wikiEdit && (
             <>
-              <Button variant="primary" onClick={() => startCreate(NodeType.NPC)}>
+              <Button variant="primary" onClick={() => startCreate(NodeType.NPC)} data-guide-target="wiki.new-entry">
                 {t("knowledge.starterNpc")}
               </Button>
               <Button variant="secondary" onClick={() => startCreate(NodeType.LOCATION)}>
@@ -932,7 +932,12 @@ export function KnowledgePanel({
               {can.wikiEdit && (
                 <Menu
                   trigger={
-                    <Button variant="primary" iconStart={<Plus size={14} />} iconEnd={<ChevronDown size={14} />}>
+                    <Button
+                      variant="primary"
+                      iconStart={<Plus size={14} />}
+                      iconEnd={<ChevronDown size={14} />}
+                      data-guide-target="wiki.new-entry"
+                    >
                       {t("knowledge.newEntry")}
                     </Button>
                   }
@@ -972,6 +977,7 @@ export function KnowledgePanel({
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     className="gx-wiki-toolbar__search"
+                    data-guide-target="wiki.search"
                   />
                   {mode === "list" && !searching && (
                     <Select

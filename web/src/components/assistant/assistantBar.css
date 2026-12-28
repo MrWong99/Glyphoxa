@@ -1,0 +1,522 @@
+/* The App Assistant bar (ADR-0080, AssistantBar.tsx).
+ *
+ * Anchored bottom-center of .gx-main (position: relative), so it centres over
+ * the content column and never slides under the sidebar. The sheet grows
+ * UPWARD out of the bar: the section is a column whose last child is the bar,
+ * pinned to the bottom. Over the page and under every dropdown, dialog,
+ * popover and the guide's spotlight (--z-sticky, the topbar's layer — the two
+ * never overlap). */
+
+.gx-assist {
+  --gx-assist-width: min(720px, calc(100% - 2 * var(--page-gutter)));
+  position: absolute;
+  left: 50%;
+  bottom: var(--spacing-md);
+  z-index: var(--z-sticky);
+  width: var(--gx-assist-width);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  /* The section itself is a transparent box: only the bar and the sheet
+     take clicks, so the page stays usable beside them. */
+  pointer-events: none;
+}
+.gx-assist > * {
+  pointer-events: auto;
+}
+.gx-assist[data-mode="minimized"] {
+  width: auto;
+}
+
+/* ── The bar ─────────────────────────────────────────────────────────────── */
+
+.gx-assist__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-height: 48px;
+  padding: 4px 6px 4px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: color-mix(in srgb, var(--surface-overlay) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-lg);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+.gx-assist__bar:focus-within {
+  border-color: var(--border-rune);
+  box-shadow: var(--shadow-lg), var(--glow-rune-soft);
+}
+.gx-assist[data-mode="expanded"] .gx-assist__bar {
+  border-color: var(--border-rune);
+}
+
+.gx-assist__spark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--rune);
+}
+
+.gx-assist__input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 var(--spacing-xs);
+  border: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: var(--body-sm);
+}
+.gx-assist__input::placeholder {
+  color: var(--text-subtle);
+  opacity: 1;
+}
+/* The bar draws the focus state (:focus-within); the field's own outline
+   would be a ring inside a ring. */
+.gx-assist__input:focus,
+.gx-assist__input:focus-visible {
+  outline: none;
+}
+
+.gx-assist__kbd {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+  white-space: nowrap;
+}
+
+.gx-assist__send:not(:disabled) {
+  color: var(--rune);
+}
+
+/* ── The tiny pill (minimized) ───────────────────────────────────────────── */
+
+.gx-assist__pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: color-mix(in srgb, var(--surface-overlay) 92%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-md);
+  color: var(--text-default);
+  font: inherit;
+  font-size: var(--body-xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+.gx-assist__pill svg {
+  color: var(--rune);
+}
+.gx-assist__pill:hover {
+  border-color: var(--border-rune);
+}
+.gx-assist__pill:focus-visible {
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+}
+.gx-assist__pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rune);
+  animation: gx-assist-pulse 1.2s var(--ease-standard) infinite alternate;
+}
+
+@keyframes gx-assist-pulse {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ── The sheet ───────────────────────────────────────────────────────────── */
+
+.gx-assist__sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: min(60vh, 640px);
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-default);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-lg);
+  transform-origin: bottom center;
+  animation: gx-assist-rise var(--duration-base) var(--ease-out);
+}
+
+@keyframes gx-assist-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.gx-assist__head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 8px 8px 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.gx-assist__sigil {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  background: var(--wash-arcane);
+  color: var(--rune);
+}
+.gx-assist__title {
+  flex: 1;
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--body-md);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+.gx-assist__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--spacing-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.gx-assist__disclaimer {
+  margin: 0;
+  padding: 6px 14px 8px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--body-2xs);
+  color: var(--text-subtle);
+}
+
+/* ── Empty state ─────────────────────────────────────────────────────────── */
+
+.gx-assist__empty-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--body-lg);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+.gx-assist__empty-body {
+  margin: 4px 0 var(--spacing-md);
+  font-size: var(--body-sm);
+  color: var(--text-muted);
+  line-height: var(--body-line);
+}
+.gx-assist__chips,
+.gx-assist__guides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+.gx-assist__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: var(--surface-card);
+  color: var(--text-default);
+  font: inherit;
+  font-size: var(--body-xs);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background var(--duration-fast) var(--ease-standard);
+}
+.gx-assist__chip:hover:not(:disabled) {
+  border-color: var(--border-rune);
+  background: var(--surface-card-hover);
+}
+.gx-assist__chip:focus-visible {
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
+}
+.gx-assist__chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.gx-assist__chip--guide {
+  color: var(--text-link);
+}
+.gx-assist__chip--guide svg {
+  color: var(--rune);
+}
+
+/* ── Messages ────────────────────────────────────────────────────────────── */
+
+.gx-assist__log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+.gx-assist__msg {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+.gx-assist__msg[data-role="user"] {
+  align-items: flex-end;
+}
+.gx-assist__bubble {
+  margin: 0;
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg);
+  background: var(--arcane-fill);
+  color: var(--text-on-arcane);
+  font-size: var(--body-sm);
+  line-height: var(--body-line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.gx-assist__md {
+  font-size: var(--body-sm);
+  color: var(--text-default);
+  overflow-wrap: anywhere;
+}
+.gx-assist__thinking,
+.gx-assist__stopped {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+}
+.gx-assist__stopped {
+  font-style: italic;
+}
+
+.gx-assist__tools {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.gx-assist__tool {
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+}
+.gx-assist__tool[data-error="true"] {
+  color: var(--status-danger-text);
+  border-color: color-mix(in srgb, var(--status-danger) 45%, transparent);
+}
+
+.gx-assist__notice {
+  flex: 0 0 auto;
+}
+
+/* ── Action cards ────────────────────────────────────────────────────────── */
+
+.gx-assist__cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+.gx-assist-card {
+  display: flex;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-rune);
+  background: var(--surface-card);
+}
+.gx-assist-card[data-destructive="true"] {
+  border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--status-danger-bg) 40%, var(--surface-card));
+}
+.gx-assist-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--wash-arcane);
+  color: var(--rune);
+}
+.gx-assist-card[data-destructive="true"] .gx-assist-card__icon {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-text);
+}
+.gx-assist-card__body {
+  flex: 1;
+  min-width: 0;
+}
+.gx-assist-card__title {
+  margin: 0;
+  font-weight: var(--weight-semibold);
+  font-size: var(--body-sm);
+  color: var(--text-strong);
+}
+.gx-assist-card__desc,
+.gx-assist-card__caution {
+  margin: 2px 0 0;
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+  line-height: var(--body-line);
+}
+.gx-assist-card__caution {
+  color: var(--status-danger-text);
+}
+.gx-assist-card__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--spacing-md);
+  margin: 6px 0 0;
+  font-size: var(--body-xs);
+}
+.gx-assist-card__facts > div {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.gx-assist-card__facts dt {
+  color: var(--text-subtle);
+}
+.gx-assist-card__facts dd {
+  margin: 0;
+  color: var(--text-strong);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.gx-assist-card__facts code {
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+}
+.gx-assist-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-top: var(--spacing-sm);
+}
+.gx-assist-card__status {
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+}
+.gx-assist-card__status[data-state="done"] {
+  color: var(--status-success);
+  font-weight: var(--weight-medium);
+}
+.gx-assist-card__status[data-state="failed"] {
+  color: var(--status-danger-text);
+}
+
+/* ── Room at the bottom edge ─────────────────────────────────────────────────
+ * The bar floats over the scrolling content, so the content gets that much
+ * padding at its end: the last row of a long page, the legal footer and a
+ * screen's bottom composer (Planning, the Voice Desk) are never under it.
+ * Padding does not move a sticky element's bottom edge, though, so the
+ * height is also published as --gx-assist-room: a bottom-stuck save bar
+ * (the Cast editor, the settings forms) and a viewport-tall rail (the Session
+ * voice panel) take it off their own offsets. */
+
+.gx-main[data-assistant="collapsed"],
+.gx-main[data-assistant="expanded"] {
+  --gx-assist-room: calc(48px + 2 * var(--spacing-md));
+}
+.gx-main[data-assistant="minimized"] {
+  --gx-assist-room: calc(32px + 2 * var(--spacing-md));
+}
+.gx-main[data-assistant] .gx-content {
+  padding-bottom: var(--gx-assist-room);
+}
+
+/* ── Narrow viewports ────────────────────────────────────────────────────── */
+
+@media (max-width: 640px) {
+  .gx-assist {
+    --gx-assist-width: calc(100% - 2 * var(--spacing-sm));
+    bottom: var(--spacing-sm);
+  }
+  .gx-assist__kbd {
+    display: none;
+  }
+  .gx-assist__sheet {
+    max-height: min(70vh, 640px);
+  }
+}
+@media (pointer: coarse) {
+  .gx-assist__kbd {
+    display: none;
+  }
+  .gx-assist__chip {
+    min-height: var(--target-coarse);
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-assist__bar,
+  .gx-assist__sheet,
+  .gx-assist__pill {
+    border: 1px solid CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-assist__sheet,
+  .gx-assist__pill-dot {
+    animation: none;
+  }
+  .gx-assist__bar,
+  .gx-assist__pill,
+  .gx-assist__chip {
+    transition: none;
+  }
+}
+:root[data-reduce-motion="true"] .gx-assist__sheet,
+:root[data-reduce-motion="true"] .gx-assist__pill-dot {
+  animation: none;
+}
+:root[data-reduce-motion="true"] .gx-assist__bar,
+:root[data-reduce-motion="true"] .gx-assist__pill,
+:root[data-reduce-motion="true"] .gx-assist__chip {
+  transition: none;
+}

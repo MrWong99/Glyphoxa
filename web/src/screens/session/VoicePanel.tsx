@@ -214,6 +214,7 @@ export function VoicePanel({
     <aside
       className="gx-voice-panel"
       aria-label={t("session.voiceControl")}
+      data-guide-target="session.voice-controls"
       data-collapsed={collapsed || undefined}
     >
       <div className="gx-voice-panel__head">

@@ -5,6 +5,7 @@ import (
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/MrWong99/Glyphoxa/internal/appassist"
 	"github.com/MrWong99/Glyphoxa/internal/assist"
 	"github.com/MrWong99/Glyphoxa/internal/fieldcap"
 	"github.com/MrWong99/Glyphoxa/internal/mapgen"
@@ -36,6 +37,9 @@ func TestEdgeCapNotBelowHandlerCap(t *testing.T) {
 		{"UpdateNodeRequest.aspects", kgvocab.MaxAspectsPerNode, true},
 		{"UpdateEdgeDetailsRequest.note", kgvocab.MaxEdgeNoteRunes, false},
 		{"PlanningExchangeRequest.message", planchat.MaxMessageRunes, false},
+		{"AppAssistantExchangeRequest.message", appassist.MaxMessageRunes, false},
+		{"AppAssistantExchangeRequest.history", appassist.MaxHistoryMessages, true},
+		{"AppAssistantHistoryMessage.content", appassist.MaxHistoryItemRunes, false},
 		{"UpdateMyCharacterRequest.profile", standin.MaxProfileRunes, false},
 		{"SetCharacterProfileRequest.profile", standin.MaxProfileRunes, false},
 		{"SetNodeTagsRequest.tags", storage.MaxTagRunes, false},

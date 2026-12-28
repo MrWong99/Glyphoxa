@@ -58,7 +58,19 @@ const LEGAL_LINKS: { href: string; label: MessageKey }[] = [
   { href: "/terms", label: "components.legalTerms" },
 ];
 
-export function SidebarUser({ user, campaignId }: { user: User | CurrentUser; campaignId?: string }) {
+export function SidebarUser({
+  user,
+  campaignId,
+  appearanceOpen: appearanceOpenProp,
+  onAppearanceOpenChange,
+}: {
+  user: User | CurrentUser;
+  campaignId?: string;
+  // Optionally controlled, so the App Assistant (ADR-0080) can open the
+  // Appearance dialog too; uncontrolled, the account menu owns it.
+  appearanceOpen?: boolean;
+  onAppearanceOpenChange?: (open: boolean) => void;
+}) {
   const { t, lang, setLang } = useI18n();
   const { reduced, setReduced } = useReduceMotion();
   const currentUser = useCurrentUser();
@@ -68,7 +80,9 @@ export function SidebarUser({ user, campaignId }: { user: User | CurrentUser; ca
   // keeps running without its console just the same.
   const { liveAnywhere } = useLiveSession();
   const [confirming, setConfirming] = useState(false);
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearanceOpenState, setAppearanceOpenState] = useState(false);
+  const appearanceOpen = appearanceOpenProp ?? appearanceOpenState;
+  const setAppearanceOpen = onAppearanceOpenChange ?? setAppearanceOpenState;
 
   const hasOwnTenant =
     "hasOwnTenant" in user ? user.hasOwnTenant : (currentUser?.hasOwnTenant ?? true);
@@ -108,6 +122,7 @@ export function SidebarUser({ user, campaignId }: { user: User | CurrentUser; ca
           <button
             type="button"
             className="gx-sidebar__account"
+            data-guide-target="sidebar.user-menu"
             // Named for what it opens AND whose it is; the visible name and
             // role inside are the same information for a sighted user.
             aria-label={t("shell.accountMenu", { name: user.name })}

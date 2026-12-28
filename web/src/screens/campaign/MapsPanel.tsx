@@ -105,7 +105,12 @@ export function MapsPanel({ onOpenNode }: { onOpenNode?: (nodeID: string) => voi
 
   const addButtons = (
     <>
-      <Button variant="primary" iconStart={<Upload size={14} />} onClick={() => setAdding("upload")}>
+      <Button
+        variant="primary"
+        iconStart={<Upload size={14} />}
+        onClick={() => setAdding("upload")}
+        data-guide-target="maps.new"
+      >
         {t("maps.emptyUpload")}
       </Button>
       <Button variant="secondary" iconStart={<Sparkles size={14} />} onClick={() => setAdding("generate")}>
@@ -149,7 +154,13 @@ export function MapsPanel({ onOpenNode }: { onOpenNode?: (nodeID: string) => voi
                 />
               </div>
               {can.manage && (
-                <Button variant="secondary" size="sm" iconStart={<Plus size={13} />} onClick={() => setAdding("upload")}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  iconStart={<Plus size={13} />}
+                  onClick={() => setAdding("upload")}
+                  data-guide-target="maps.new"
+                >
                   {t("campaign.addMap")}
                 </Button>
               )}

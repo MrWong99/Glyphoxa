@@ -54,7 +54,7 @@
   top: 0;
   display: flex;
   min-width: 0;
-  max-height: calc(100dvh - 60px - 2 * var(--page-gutter));
+  max-height: calc(100dvh - 60px - 2 * var(--page-gutter) - var(--gx-assist-room, 0px));
   background: var(--surface-card);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);

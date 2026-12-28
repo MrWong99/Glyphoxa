@@ -141,7 +141,7 @@ export function TranscriptPane({
   const hasLines = lines.length > 0;
 
   return (
-    <div className="gx-transcript-pane__frame">
+    <div className="gx-transcript-pane__frame" data-guide-target="session.transcript">
       <div
         className="gx-transcript-pane"
         ref={paneRef}

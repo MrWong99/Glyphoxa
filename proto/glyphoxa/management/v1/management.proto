@@ -5213,6 +5213,15 @@ service ChatService {
   // ended. With none running it is CodeFailedPrecondition. GM-only (ADR-0065).
   // State-changing.
   rpc StopPlanningCall(StopPlanningCallRequest) returns (StopPlanningCallResponse);
+
+  // AppAssistantExchange runs one stateless, global Web App Assistant exchange
+  // (ADR-0080) and streams prose deltas, tool activity, UI guide directives,
+  // confirmation action cards, and a final done event. Works for both GMs
+  // (with or without an active campaign) and Campaign Guests (strictly scoped
+  // to their Guest Rights). Never reads or writes PlanningThread rows. Metered
+  // on the shared off-session seam (ADR-0055/0062). State-changing (spends LLM
+  // quota and may run GM campaign tools): auth + CSRF interceptors guard it.
+  rpc AppAssistantExchange(AppAssistantExchangeRequest) returns (stream AppAssistantExchangeResponse);
 }
 
 // PlanningThread is one persisted Butler planning chat conversation (ADR-0062).
@@ -5477,6 +5486,98 @@ message StopPlanningCallRequest {
 // StopPlanningCallResponse carries the call as it ended.
 message StopPlanningCallResponse {
   PlanningCall call = 1;
+}
+
+// ── Global Web App Assistant & Interactive Guide (ADR-0080) ─────────────────
+
+// AppAssistantHistoryMessage is one prior turn from the caller's ephemeral
+// browser-local assistant conversation.
+message AppAssistantHistoryMessage {
+  // role must be "user" or "assistant"; anything else is discarded server-side.
+  string role = 1 [(limit) = {max_len: 16}];
+  // content is the turn's prose content.
+  string content = 2 [(limit) = {max_len: 4000}];
+}
+
+// AppAssistantPageContext describes where the user currently is in the web app
+// so the assistant can tailor navigation, spotlight guides, and language.
+message AppAssistantPageContext {
+  // screen is the active top-level screen (e.g. "session", "campaign", "campaigns", "setup", "admin").
+  string screen = 1 [(limit) = {max_len: 64}];
+  // view is the active campaign view when on the campaign screen (e.g. "overview", "cast", "knowledge").
+  string view = 2 [(limit) = {max_len: 64}];
+  // campaign_id is the campaign currently shown in the UI, if any.
+  string campaign_id = 3 [(limit) = {max_len: 64}];
+  // display_language is the user's UI display language fallback (e.g. "en", "de").
+  string display_language = 4 [(limit) = {max_len: 16}];
+  // current_path is the browser pathname (advisory display context only).
+  string current_path = 5 [(limit) = {max_len: 256}];
+}
+
+// AppAssistantExchangeRequest carries one user message plus ephemeral
+// conversation history and current page context. campaign_id is optional for
+// GMs (e.g. on Campaigns or Setup screens) and validated against the caller's
+// Tenant or Guest Workspace when present.
+message AppAssistantExchangeRequest {
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  string message = 2 [(limit) = {max_len: 4000}];
+  repeated AppAssistantHistoryMessage history = 3 [(limit) = {max_items: 40}];
+  AppAssistantPageContext page_context = 4;
+}
+
+// AppAssistantUIDirective instructs the web client to navigate, spotlight a
+// canonical data-guide-target element, or open a known UI surface. Every field
+// is allowlisted and role-checked server-side before emission.
+message AppAssistantUIDirective {
+  // kind is "navigate", "highlight", or "open_ui".
+  string kind = 1;
+  // screen is the target screen ID.
+  string screen = 2;
+  // view is the optional target campaign view ID.
+  string view = 3;
+  // campaign_id is an optional target campaign UUID.
+  string campaign_id = 4;
+  // target_id is a canonical data-guide-target ID (for kind="highlight").
+  string target_id = 5;
+  // title is the short callout heading (for kind="highlight").
+  string title = 6;
+  // description is the brief callout explanation (for kind="highlight").
+  string description = 7;
+  // ui_action is "command_palette", "appearance", "new_campaign", or "new_npc" (for kind="open_ui").
+  string ui_action = 8;
+}
+
+// AppAssistantActionCard proposes a 1-click user-confirmed action in the
+// assistant UI (e.g. starting/stopping a Voice Session or switching campaign).
+// Every kind and parameter is validated against the caller's role server-side.
+message AppAssistantActionCard {
+  // id uniquely identifies the card within the stream/session.
+  string id = 1;
+  // kind is "start_session", "stop_session", "switch_campaign", "navigate", "open_ui", or "run_table_action".
+  string kind = 2;
+  string title = 3;
+  string description = 4;
+  string confirm_label = 5;
+  map<string, string> params = 6;
+  bool destructive = 7;
+}
+
+// AppAssistantDoneEvent closes a successful assistant stream with the complete
+// assembled assistant reply text.
+message AppAssistantDoneEvent {
+  string full_text = 1;
+}
+
+// AppAssistantExchangeResponse is one server-stream frame of an App Assistant
+// exchange.
+message AppAssistantExchangeResponse {
+  oneof event {
+    string text_delta = 1;
+    PlanningToolActivity tool_call = 2;
+    AppAssistantUIDirective ui_directive = 3;
+    AppAssistantActionCard action_card = 4;
+    AppAssistantDoneEvent done = 5;
+  }
 }
 
 // ── VTT Live Bridge Machine Tokens & Pairing Codes (ADR-0016, #729) ─────────

@@ -12,6 +12,9 @@ import { SidebarUser } from "./SidebarUser";
 import { LegalFooter } from "./LegalFooter";
 import { CampaignSwitcher } from "./CampaignSwitcher";
 import { GuestWorkspaceSwitcher } from "./GuestWorkspaceSwitcher";
+import { NewCampaignDialog } from "./NewCampaignDialog";
+import { AssistantBar, type AssistantMode } from "./assistant/AssistantBar";
+import { GuideSpotlight } from "./assistant/GuideSpotlight";
 import { PaletteShortcut, isApplePlatform, paletteShortcut } from "./paletteShortcut";
 
 // Lazy-loaded on first open (#832) so cmdk, CreateCampaignForm, Markdown, and
@@ -307,10 +310,25 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   // a keyboard chord alone is undiscoverable and unreachable on touch.
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
-  const openPalette = () => {
+  // What the palette's field holds when it opens: empty, except when the App
+  // Assistant opens it with a Table Action line typed in (ADR-0080).
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const openPalette = (initialQuery?: string) => {
+    setPaletteQuery(initialQuery ?? "");
     setPaletteMounted(true);
     setPaletteOpen(true);
   };
+  const onPaletteOpenChange = (open: boolean) => {
+    setPaletteOpen(open);
+    if (!open) setPaletteQuery("");
+  };
+
+  // What the App Assistant can open besides the palette (ADR-0080): the
+  // account menu's Appearance dialog and — for the GM — New campaign. Its
+  // bar's mode decides how much room the content keeps at its bottom edge.
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [newCampaignOpen, setNewCampaignOpen] = useState(false);
+  const [assistantMode, setAssistantMode] = useState<AssistantMode>("collapsed");
   // Bootstrap Ctrl/Cmd+K listener before CommandPalette has ever mounted; once
   // mounted, CommandPalette owns its own toggle listener.
   useEffect(() => {
@@ -408,6 +426,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
                       scope={scope}
                       screen="campaign"
                       view={d.view}
+                      data-guide-target={`nav.${d.view}`}
                       data-active={isActive ? "true" : undefined}
                       aria-current={isActive ? "page" : undefined}
                       // The count rides in the accessible name ("Suggestions,
@@ -438,6 +457,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
                   className="gx-nav__item"
                   scope={scope}
                   screen={d.screen}
+                  data-guide-target={`nav.${d.screen}`}
                   data-active={screen === d.screen ? "true" : undefined}
                   aria-current={screen === d.screen ? "page" : undefined}
                   onClick={closeDrawerOnMobile}
@@ -460,6 +480,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
                   className="gx-nav__item"
                   scope={scope}
                   screen={d.screen}
+                  data-guide-target={`nav.${d.screen}`}
                   data-active={screen === d.screen ? "true" : undefined}
                   aria-current={screen === d.screen ? "page" : undefined}
                   onClick={closeDrawerOnMobile}
@@ -472,12 +493,17 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
           </div>
         </nav>
 
-        <SidebarUser user={user} campaignId={scope.kind === "campaign" ? scope.campaignId : undefined} />
+        <SidebarUser
+          user={user}
+          campaignId={scope.kind === "campaign" ? scope.campaignId : undefined}
+          appearanceOpen={appearanceOpen}
+          onAppearanceOpenChange={setAppearanceOpen}
+        />
       </aside>
 
       {/* inert while the drawer is open: it is covered by the scrim, so it
           must be out of the tab order and out of a screen reader's reach too. */}
-      <div className="gx-main" inert={drawerOpen}>
+      <div className="gx-main" inert={drawerOpen} data-assistant={assistantMode}>
         <header className="gx-topbar">
           {/* Tooltip, not title: it also shows on keyboard focus. (Not an
               IconButton: that one keeps its tooltip shut while aria-expanded
@@ -488,6 +514,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
               variant="ghost"
               size="sm"
               className="gx-topbar__toggle"
+              data-guide-target="topbar.sidebar-toggle"
               aria-label={t("shell.toggleSidebar")}
               aria-expanded={!collapsed}
               aria-controls={sidebarId}
@@ -549,9 +576,10 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
             <button
               type="button"
               className="gx-topbar__search"
+              data-guide-target="topbar.search"
               aria-keyshortcuts={isApplePlatform() ? "Meta+K" : "Control+K"}
               aria-haspopup="dialog"
-              onClick={openPalette}
+              onClick={() => openPalette()}
             >
               <Search size={16} aria-hidden="true" />
               <span className="gx-topbar__search-label">{t("palette.searchButton")}</span>
@@ -580,7 +608,27 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
               phone. (The account menu links the same three documents.) */}
           <LegalFooter />
         </main>
+
+        {/* The App Assistant (ADR-0080): bottom-center of this column, so it
+            centres over the content and never under the sidebar. Inside the
+            shell, so a visitor who is not signed in never gets one, and inert
+            with the rest of the column while the drawer is open. */}
+        <AssistantBar
+          user={user}
+          scope={scope}
+          screen={screen}
+          view={view}
+          campaignName={campaignName}
+          onOpenPalette={openPalette}
+          onOpenAppearance={() => setAppearanceOpen(true)}
+          onNewCampaign={() => setNewCampaignOpen(true)}
+          onModeChange={setAssistantMode}
+        />
       </div>
+
+      {/* The Interactive Guide's spotlight (ADR-0080), portalled over the page. */}
+      <GuideSpotlight />
+      {!guest && <NewCampaignDialog open={newCampaignOpen} onOpenChange={setNewCampaignOpen} />}
 
       {/* The Ctrl/Cmd+K palette (#591). Mounted in the shell like the Toaster —
           the global-overlay convention — so it is reachable from every
@@ -591,8 +639,9 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
         <Suspense fallback={null}>
           <CommandPalette
             open={paletteOpen}
-            onOpenChange={setPaletteOpen}
+            onOpenChange={onPaletteOpenChange}
             platformAdmin={user.isPlatformAdmin}
+            initialQuery={paletteQuery}
           />
         </Suspense>
       )}
@@ -608,6 +657,8 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
         theme={themeMode}
         richColors
         position={drawer ? "top-center" : "bottom-right"}
+        // Bottom-right toasts rise above the assistant bar's row.
+        offset={drawer ? undefined : { bottom: assistantMode === "minimized" ? 64 : 88 }}
         closeButton={drawer}
         toastOptions={{ closeButtonAriaLabel: t("common.dismiss") }}
       />

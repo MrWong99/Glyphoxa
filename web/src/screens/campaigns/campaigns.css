@@ -198,3 +198,9 @@
     width: 100%;
   }
 }
+
+/* The guide-target wrapper around the Import button (ADR-0080): it is the
+   header's flex item now, so it keeps the button's own inline-flex box. */
+.gx-campaigns__import {
+  display: inline-flex;
+}

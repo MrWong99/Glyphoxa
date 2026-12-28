@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
@@ -25,6 +25,7 @@ import {
 } from "@gen/glyphoxa/management/v1/management_pb";
 import type { Agent } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
+import { requestUi, resetUiRequests } from "@/components/assistant/assistantEvents";
 import { MemoryScreenNav, useScreenNav, type ScreenLocation } from "@/app/screenNav";
 import { makeQueryClient } from "@/lib/queryClient";
 import { CampaignScreenProvider, type CampaignScreen } from "./campaignContext";
@@ -646,6 +647,25 @@ describe("CastPanel New NPC", () => {
     );
     expect(rosterRow("Mira")).not.toHaveTextContent(/wiki entry/i);
     expect(screen.queryByText("all session-ready")).not.toBeInTheDocument();
+  });
+
+  // ADR-0080: the App Assistant opens the New NPC dialog through the UI-request
+  // seam, and the Add button carries the guide target it points at.
+  describe("from the App Assistant", () => {
+    afterEach(() => resetUiRequests());
+
+    it("opens the New NPC dialog on requestUi(\"new_npc\")", async () => {
+      const { createCalls } = renderScreen();
+      await screen.findByText("Bart");
+      expect(screen.getByRole("button", { name: /add npc/i })).toHaveAttribute("data-guide-target", "cast.new-npc");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      act(() => {
+        expect(requestUi("new_npc")).toBe(true);
+      });
+      expect(newNpcDialog()).toBeInTheDocument();
+      expect(createCalls).toEqual([]);
+    });
   });
 
   it("puts the Add button above the roster", async () => {

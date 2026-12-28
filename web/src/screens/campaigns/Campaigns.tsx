@@ -159,7 +159,12 @@ export function Campaigns() {
   );
 
   const newCampaignButton = (
-    <Button variant="primary" iconStart={<Plus />} onClick={() => setCreating(true)}>
+    <Button
+      variant="primary"
+      iconStart={<Plus />}
+      onClick={() => setCreating(true)}
+      data-guide-target="campaigns.new"
+    >
       {t("components.newCampaign")}
     </Button>
   );
@@ -171,7 +176,11 @@ export function Campaigns() {
         description={t("shell.campaignsLede")}
         actions={
           <>
-            <ImportCampaignButton />
+            {/* ImportCampaignButton takes no DOM props: its guide target
+                (ADR-0080) rides on a layout-neutral wrapper. */}
+            <span className="gx-campaigns__import" data-guide-target="campaigns.import">
+              <ImportCampaignButton />
+            </span>
             {newCampaignButton}
           </>
         }

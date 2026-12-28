@@ -121,6 +121,7 @@ export function GuestWorkspaceSwitcher({ user }: { user: CurrentUser }) {
         aria-label={`${indicator}. ${t("access.switchWorkspace")}`}
         title={indicator}
         data-testid="workspace-switcher-trigger"
+        data-guide-target="topbar.campaign-switcher"
         data-guest
         onClick={() => (open ? close() : setOpen(true))}
       >

@@ -213,7 +213,7 @@
   grid-area: rail;
   position: sticky;
   top: var(--spacing-md);
-  max-height: calc(100dvh - 60px - 2 * var(--spacing-md));
+  max-height: calc(100dvh - 60px - 2 * var(--spacing-md) - var(--gx-assist-room, 0px));
   overflow-y: auto;
   padding: var(--spacing-lg);
   border: 1px solid var(--border-subtle);
@@ -225,7 +225,7 @@
 }
 .gx-session-screen[data-live] .gx-voice-panel {
   top: calc(var(--gx-session-bar) + var(--spacing-md));
-  max-height: calc(100dvh - 60px - var(--gx-session-bar) - 2 * var(--spacing-md));
+  max-height: calc(100dvh - 60px - var(--gx-session-bar) - 2 * var(--spacing-md) - var(--gx-assist-room, 0px));
 }
 
 .gx-voice-panel__head {
@@ -709,7 +709,7 @@
    * which is measured (Session.tsx) — it wraps, and grows by a row when it has
    * a result to show. Without a bar the variable is unset. */
   --gx-pane-chrome: calc(380px + var(--gx-session-actionbar-h, 0px));
-  max-height: max(280px, calc(100dvh - var(--gx-pane-chrome)));
+  max-height: max(280px, calc(100dvh - var(--gx-pane-chrome) - var(--gx-assist-room, 0px)));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: var(--spacing-md) var(--spacing-lg);
@@ -1291,7 +1291,7 @@
     position: sticky;
     top: var(--gx-session-bar);
     z-index: var(--z-sticky);
-    max-height: calc(100dvh - 60px - var(--gx-session-bar));
+    max-height: calc(100dvh - 60px - var(--gx-session-bar) - var(--gx-assist-room, 0px));
     overflow-y: auto;
     box-shadow: var(--shadow-md);
   }

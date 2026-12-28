@@ -802,6 +802,7 @@ export function Session() {
                     iconStart={<Square size={15} />}
                     onClick={requestStop}
                     loading={stop.isPending}
+                    data-guide-target="session.stop"
                   >
                     {stop.isPending ? t("session.stopping") : t("session.stopSession")}
                   </Button>
@@ -809,7 +810,12 @@ export function Session() {
               ) : (
                 <>
                   {channels.length > 0 && (
-                    <div className="gx-session__channel" data-testid="channel-picker" ref={channelPicker}>
+                    <div
+                      className="gx-session__channel"
+                      data-testid="channel-picker"
+                      data-guide-target="session.channel-select"
+                      ref={channelPicker}
+                    >
                       <Select
                         aria-label={t("session.voiceChannel")}
                         placeholder={t("session.voiceChannelPlaceholder")}
@@ -836,6 +842,7 @@ export function Session() {
                     iconStart={<Play size={15} />}
                     onClick={() => start.mutate({ voiceChannelId: selectedChannelId })}
                     loading={start.isPending}
+                    data-guide-target="session.start"
                     // Held while the session read or the channel list is still
                     // loading (a click then would send no channel), while a
                     // loaded list waits for a pick, and while Discord is not
@@ -1107,6 +1114,7 @@ export function Session() {
             <section
               className="gx-session__panel gx-session__highlights"
               hidden={tab !== "highlights"}
+              data-guide-target="session.highlights"
               aria-label={t("session.highlightsTitle")}
             >
               <h2 className="gx-session__panel-title">{t("session.highlightsTitle")}</h2>

@@ -283,6 +283,7 @@ export function Configuration() {
             tabIndex={-1}
             className="gx-setup-section"
             aria-labelledby="setup-discord-title"
+            data-guide-target="setup.discord"
           >
             <h2 id="setup-discord-title" className="gx-section-title">
               {t("config.discordTitle")}
@@ -430,12 +431,18 @@ function KeysSection({
   };
 
   return (
-    <section className="gx-setup-section" aria-labelledby="setup-keys-title">
+    <section className="gx-setup-section" aria-labelledby="setup-keys-title" data-guide-target="setup.providers">
       <h2 id="setup-keys-title" className="gx-section-title">
         {t("config.aiServiceKeysTitle")}
       </h2>
 
-      <section id={SETUP_ANCHORS.aiModel} tabIndex={-1} className="gx-voice-llm" aria-labelledby="setup-ai-title">
+      <section
+        id={SETUP_ANCHORS.aiModel}
+        tabIndex={-1}
+        className="gx-voice-llm"
+        aria-labelledby="setup-ai-title"
+        data-guide-target="setup.models"
+      >
         <div className="gx-voice-llm__head">
           <h3 id="setup-ai-title" className="gx-voice-llm__title">
             {t("config.voiceLlmTitle")}

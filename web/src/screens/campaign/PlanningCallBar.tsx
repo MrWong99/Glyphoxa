@@ -187,7 +187,7 @@ function CallBar({
   let bar: ReactNode;
   if (browserCall.running && !browserCallHere) {
     bar = (
-      <p className="gx-planning__elsewhere" role="status">
+      <p className="gx-planning__elsewhere" role="status" data-guide-target="planning.call">
         <span>
           {t(
             browserCall.campaignId === campaignId
@@ -213,7 +213,7 @@ function CallBar({
     const pillLabel = browserCallPillLabel(pillState, t);
     const effectiveLevel = browserCall.muted ? 0 : browserCall.micLevel;
     bar = (
-      <div className="gx-planning__call">
+      <div className="gx-planning__call" data-guide-target="planning.call">
         <div className="gx-planning__call-main gx-planning__call-browser">
           <div className="gx-planning__call-identity">
             <Badge variant="live" dot pulse={browserCall.status === "active"}>
@@ -302,7 +302,7 @@ function CallBar({
     );
   } else if (call && running && !(call.campaignId === campaignId && call.threadId === threadId)) {
     bar = (
-      <p className="gx-planning__elsewhere" role="status">
+      <p className="gx-planning__elsewhere" role="status" data-guide-target="planning.call">
         <span>
           {t(call.campaignId === campaignId ? "chat.callElsewhere" : "chat.callElsewhereCampaign")}
         </span>
@@ -329,7 +329,7 @@ function CallBar({
         : t("voice.browserCallRemoteLive")
       : callStateText(call, channel, t);
     bar = (
-      <div className="gx-planning__call">
+      <div className="gx-planning__call" data-guide-target="planning.call">
         <div className="gx-planning__call-main">
           <Badge variant="live" dot pulse={call.state === PlanningCallState.LIVE}>
             {remoteBrowser ? t("voice.browserCallBadge") : t("chat.callBadge")}
@@ -380,7 +380,7 @@ function CallBar({
         ? t("chat.callWaitReply")
         : null;
     bar = (
-      <div className="gx-planning__call">
+      <div className="gx-planning__call" data-guide-target="planning.call">
         {localError && (
           <Alert tone="danger" role="alert" onDismiss={() => browserCall.dismissNotice()}>
             {browserCallErrorMessage(localError, t)}

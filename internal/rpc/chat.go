@@ -43,6 +43,12 @@ type ChatServer struct {
 	// channel is refused, because the channel cannot be checked.
 	calls         PlanningCallControl
 	voiceChannels VoiceChannelLister
+
+	// assistant backs AppAssistantExchange (ADR-0080, chat_app_assistant.go);
+	// wired by SetAppAssistant. admins is the optional PlatformAdminChecker
+	// (SetPlatformAdmins) so Platform Admins can navigate/highlight Admin UI.
+	assistant AppAssistantEngine
+	admins    PlatformAdminChecker
 }
 
 // chatStore is the narrow store surface the handlers need; *storage.Store
