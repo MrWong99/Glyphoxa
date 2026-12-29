@@ -11,8 +11,11 @@ import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { IconButton } from "@/components/ui/IconButton";
 import { Markdown } from "@/components/ui/Markdown";
+import { ReadAloudButton } from "@/components/ui/ReadAloudButton";
 import { Spinner } from "@/components/ui/Spinner";
+import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
 import { useI18n, type MessageKey, type TFunc } from "@/i18n";
+import { computeInsertedText } from "@/lib/insertText";
 import { useAtMost } from "@/lib/useAtMost";
 import { AssistantActionCard, type CardHandlers } from "./AssistantActionCard";
 import { requestUi } from "./assistantEvents";
@@ -57,6 +60,7 @@ import "./assistantBar.css";
 export type AssistantMode = "collapsed" | "expanded" | "minimized";
 
 const MODE_KEY = "gx-assistant-mode";
+const MAX_DRAFT_LENGTH = 4000;
 
 function readMode(): AssistantMode {
   try {
@@ -179,6 +183,7 @@ export function AssistantBar({
     [user.isPlatformAdmin, guest],
   );
   const currentCampaignId = scope.kind === "campaign" ? scope.campaignId : undefined;
+  const voiceCampaignId = guest ? guest.campaignId : currentCampaignId;
 
   // The conversation of THIS user in THIS Workspace (before the first paint,
   // so a guest never glimpses the GM's own conversation or the reverse).
@@ -197,10 +202,54 @@ export function AssistantBar({
   const [draft, setDraft] = useState("");
   const [blocked, setBlocked] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const pendingCaretRef = useRef<number | null>(null);
   const pillRef = useRef<HTMLButtonElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const sheetId = useId();
   const compact = useAtMost("phone");
+
+  // Restore focus and caret after voice dictation updates the controlled input.
+  useLayoutEffect(() => {
+    if (pendingCaretRef.current === null) return;
+    const caret = pendingCaretRef.current;
+    pendingCaretRef.current = null;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    try {
+      el.setSelectionRange(caret, caret);
+    } catch {
+      // Non-selectable inputs in some environments.
+    }
+  }, [draft]);
+
+  const onTranscript = useCallback(
+    (spoken: string) => {
+      const el = inputRef.current;
+      let selStart: number | null = null;
+      let selEnd: number | null = null;
+      try {
+        selStart = el?.selectionStart ?? null;
+        selEnd = el?.selectionEnd ?? null;
+      } catch {
+        selStart = null;
+        selEnd = null;
+      }
+      const next = computeInsertedText(draft, spoken, selStart, selEnd, MAX_DRAFT_LENGTH);
+      if (next.value !== draft) {
+        pendingCaretRef.current = next.caret;
+        setDraft(next.value);
+      } else if (el) {
+        el.focus();
+        try {
+          el.setSelectionRange(next.caret, next.caret);
+        } catch {
+          // Non-selectable inputs in some environments.
+        }
+      }
+    },
+    [draft],
+  );
 
   // Focus follows the mode the user asked for (not on mount).
   const focusNext = useRef<"input" | "pill" | null>(null);
@@ -324,11 +373,11 @@ export function AssistantBar({
     const sent = sendAssistantMessage({
       transport,
       message: text,
-      campaignId: guest ? guest.campaignId : currentCampaignId,
+      campaignId: voiceCampaignId,
       pageContext: {
         screen: screen ?? "",
         view: view ?? "",
-        campaignId: guest ? guest.campaignId : (currentCampaignId ?? ""),
+        campaignId: voiceCampaignId ?? "",
         displayLanguage: lang,
         currentPath: typeof window === "undefined" ? "" : window.location.pathname.slice(0, 256),
       },
@@ -432,6 +481,7 @@ export function AssistantBar({
                     message={m}
                     viewer={viewer}
                     currentCampaignId={currentCampaignId}
+                    voiceCampaignId={voiceCampaignId}
                     currentCampaignName={campaignName}
                     currentScreen={screen}
                     handlers={handlers}
@@ -476,7 +526,7 @@ export function AssistantBar({
           className="gx-assist__input"
           type="text"
           value={draft}
-          maxLength={4000}
+          maxLength={MAX_DRAFT_LENGTH}
           onChange={(e) => setDraft(e.target.value)}
           onPointerDown={() => {
             if (modeRef.current === "collapsed" && messages.length > 0) setMode("expanded");
@@ -493,6 +543,12 @@ export function AssistantBar({
             {shortcut}
           </kbd>
         )}
+        <VoiceMicButton
+          placement="inline"
+          campaignId={voiceCampaignId}
+          onTranscript={onTranscript}
+          className="gx-assist__mic"
+        />
         {st.streaming ? (
           <IconButton size="sm" label={t("assistant.stop")} onClick={stopAssistant} className="gx-assist__stop">
             <Square size={13} />
@@ -557,6 +613,7 @@ function MessageItem({
   message: m,
   viewer,
   currentCampaignId,
+  voiceCampaignId,
   currentCampaignName,
   currentScreen,
   handlers,
@@ -565,6 +622,7 @@ function MessageItem({
   message: ChatMessage;
   viewer: AssistantViewer;
   currentCampaignId?: string;
+  voiceCampaignId?: string;
   currentCampaignName?: string;
   currentScreen?: string;
   handlers: CardHandlers;
@@ -580,6 +638,7 @@ function MessageItem({
     );
   }
   const thinking = m.status === "streaming" && m.content === "";
+  const canReadAloud = m.status !== "streaming" && m.content.trim() !== "";
   return (
     <li className="gx-assist__msg" data-role="assistant" data-status={m.status} aria-busy={m.status === "streaming" || undefined}>
       <span className="gx-shell__sr">{t("assistant.assistant")}: </span>
@@ -599,7 +658,12 @@ function MessageItem({
       ) : (
         m.content !== "" && <Markdown className="gx-assist__md" text={m.content} />
       )}
-      {m.status === "stopped" && <p className="gx-assist__stopped">{t("assistant.stopped")}</p>}
+      {(canReadAloud || m.status === "stopped") && (
+        <div className="gx-assist__msgfoot">
+          {canReadAloud && <ReadAloudButton text={m.content} campaignId={voiceCampaignId} size="sm" />}
+          {m.status === "stopped" && <p className="gx-assist__stopped">{t("assistant.stopped")}</p>}
+        </div>
+      )}
       {m.guides.length > 0 && (
         <div className="gx-assist__guides">
           {m.guides.map((g, i) => (

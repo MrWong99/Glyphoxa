@@ -98,6 +98,11 @@
   color: var(--rune);
 }
 
+.gx-assist__mic {
+  width: var(--control-sm);
+  height: var(--control-sm);
+}
+
 /* ── The tiny pill (minimized) ───────────────────────────────────────────── */
 
 .gx-assist__pill {
@@ -325,6 +330,13 @@
   font-style: italic;
 }
 
+.gx-assist__msgfoot {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-left: calc(-1 * var(--spacing-xs));
+}
+
 .gx-assist__tools {
   list-style: none;
   margin: 0;
@@ -476,6 +488,10 @@
     --gx-assist-width: calc(100% - 2 * var(--spacing-sm));
     bottom: var(--spacing-sm);
   }
+  .gx-assist__bar {
+    gap: 2px;
+    padding: 4px 4px 4px 10px;
+  }
   .gx-assist__kbd {
     display: none;
   }
@@ -489,6 +505,10 @@
   }
   .gx-assist__chip {
     min-height: var(--target-coarse);
+  }
+  .gx-assist__mic {
+    width: var(--target-coarse);
+    height: var(--target-coarse);
   }
 }
 
@@ -512,11 +532,14 @@
   }
 }
 :root[data-reduce-motion="true"] .gx-assist__sheet,
-:root[data-reduce-motion="true"] .gx-assist__pill-dot {
+:root[data-reduce-motion="true"] .gx-assist__pill-dot,
+:root[data-reduce-motion="true"] .gx-assist__mic,
+:root[data-reduce-motion="true"] .gx-assist__mic .gx-voice-mic__spin {
   animation: none;
 }
 :root[data-reduce-motion="true"] .gx-assist__bar,
 :root[data-reduce-motion="true"] .gx-assist__pill,
-:root[data-reduce-motion="true"] .gx-assist__chip {
+:root[data-reduce-motion="true"] .gx-assist__chip,
+:root[data-reduce-motion="true"] .gx-assist__mic {
   transition: none;
 }
