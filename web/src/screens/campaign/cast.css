@@ -310,6 +310,253 @@
   margin-left: auto;
 }
 
+/* ── Recalled memory section (#902) ──────────────────────────────────────── */
+
+.gx-cast .gx-cast-memory {
+  padding: var(--spacing-md);
+  gap: var(--spacing-sm);
+}
+
+.gx-cast .gx-cast-memory__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacing-sm) var(--spacing-md);
+}
+
+.gx-cast .gx-cast-memory__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.gx-cast .gx-cast-memory__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+}
+
+.gx-cast .gx-cast-memory__icon {
+  flex: 0 0 auto;
+  color: var(--rune);
+}
+
+.gx-cast .gx-cast-memory__title {
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+}
+
+.gx-cast .gx-cast-memory__summary-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+.gx-cast .gx-cast-memory__hint {
+  margin: 0;
+  font-size: var(--body-xs);
+  color: var(--text-subtle);
+  line-height: var(--body-line);
+}
+
+.gx-cast .gx-cast-memory__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  flex: 0 0 auto;
+}
+
+.gx-cast .gx-cast-memory__state {
+  padding-top: var(--spacing-xs);
+}
+
+.gx-cast .gx-cast-memory__empty {
+  margin: 0;
+  font-size: var(--body-xs);
+  color: var(--text-muted);
+}
+
+.gx-cast .gx-cast-memory__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-size: var(--body-xs);
+  color: var(--status-danger-text);
+}
+
+.gx-cast .gx-cast-memory__body {
+  padding-top: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-cast .gx-cast-memory__sessions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gx-cast .gx-cast-memory__session {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+}
+
+.gx-cast .gx-cast-memory__session-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-block-size: var(--control-md);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  cursor: pointer;
+  color: var(--text-default);
+  font-size: var(--body-sm);
+  font-weight: var(--weight-medium);
+  border-radius: var(--radius-sm);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.gx-cast .gx-cast-memory__session-summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Custom disclosure chevron placed directly before the label text (Modern Web
+ * Guidance accordion pattern: easier vertical scanning and low-vision tracking
+ * than pushing the marker to the far edge). */
+.gx-cast .gx-cast-memory__session-summary::before {
+  content: "";
+  inline-size: 0.55em;
+  block-size: 0.55em;
+  flex: 0 0 auto;
+  border-right: 1.75px solid currentColor;
+  border-bottom: 1.75px solid currentColor;
+  color: var(--text-subtle);
+  transform: rotate(-45deg);
+  margin-inline-start: 2px;
+}
+
+.gx-cast .gx-cast-memory__session[open] > .gx-cast-memory__session-summary::before {
+  transform: rotate(45deg);
+}
+
+.gx-cast .gx-cast-memory__session-summary:hover {
+  background: color-mix(in oklab, var(--arcane) 7%, transparent);
+  color: var(--text-strong);
+}
+
+.gx-cast .gx-cast-memory__session-when {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gx-cast .gx-cast-memory__session-count {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Progressive enhancement slide animation for native <details> content. */
+.gx-cast .gx-cast-memory__session::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.gx-cast .gx-cast-memory__session:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gx-cast .gx-cast-memory__session-summary::before {
+    transition: transform var(--duration-fast) var(--ease-standard);
+  }
+  .gx-cast .gx-cast-memory__session::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: var(--duration-base);
+    transition-timing-function: var(--ease-standard);
+    transition-behavior: allow-discrete;
+  }
+}
+
+.gx-cast .gx-cast-memory__session-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs) var(--spacing-sm) var(--spacing-sm);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-cast .gx-cast-memory__session-bar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.gx-cast .gx-cast-memory__chunks {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+}
+
+.gx-cast .gx-cast-memory__chunk {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+}
+
+.gx-cast .gx-cast-memory__chunk + .gx-cast-memory__chunk {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-cast .gx-cast-memory__chunk-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.gx-cast .gx-cast-memory__chunk-time {
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+  color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.gx-cast .gx-cast-memory__chunk-excerpt {
+  margin: 0;
+  font-size: var(--body-xs);
+  line-height: var(--body-line);
+  color: var(--text-default);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.gx-cast .gx-cast-memory__chunk-detach {
+  flex: 0 0 auto;
+}
+
+@media (pointer: coarse) {
+  .gx-cast .gx-cast-memory__session-summary {
+    min-block-size: var(--target-coarse);
+  }
+}
+
 /* ── Readiness view ──────────────────────────────────────────────────────── */
 
 .gx-cast .gx-cast-prep__head {
@@ -516,6 +763,10 @@
     background: Canvas;
     backdrop-filter: none;
     border-top-color: CanvasText;
+  }
+  .gx-cast .gx-cast-memory__session,
+  .gx-cast .gx-cast-memory__chunks {
+    border-color: CanvasText;
   }
   .gx-cast .gx-cast__list .gx-roster__item[data-active="true"],
   .gx-cast .gx-cast__list .gx-roster__item[aria-current="true"],

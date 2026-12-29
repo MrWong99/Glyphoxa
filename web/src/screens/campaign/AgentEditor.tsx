@@ -22,6 +22,7 @@ import { Tooltip } from "@/components/ui/Tooltip";
 import { useI18n, type MessageKey, type TFunc } from "@/i18n";
 import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
+import { AgentMemorySection } from "./AgentMemorySection";
 import type { Check, RosterEntry } from "./rosterPrep";
 import { VoiceField } from "./VoiceField";
 import type { VoicesQuery } from "./VoicePicker";
@@ -433,6 +434,11 @@ export function AgentEditor({
         pickerOpen={pickerOpen}
         onPickerOpenChange={setPickerOpen}
       />
+
+      {/* Recalled memory (#902): always shown for Character NPCs, and for the
+          Butler only when it has linked chunks (totalChunkCount > 0). Detaching
+          writes immediately, like Tool Grants below. */}
+      <AgentMemorySection agentId={agent.id} agentName={agent.name} isButler={butler} />
 
       {/* Tool grants are power-user territory: the everyday fields stay in
           view, and the grants fold into one closed-by-default card at the end

@@ -29,6 +29,8 @@ type TranscriptChunk struct {
 	Content               string      // the chunk's utterances joined "\n"
 	SpeakerDiscordUserIDs []string    // distinct Speaker Lane snowflakes in the chunk (populated since #278/ADR-0050); empty only when all utterances were unattributed
 	ParticipatedAgentIDs  []uuid.UUID // Agents that spoke in the chunk (NPC-knowledge filter)
+	ExcludedAgentIDs      []uuid.UUID // Agents detached from this chunk so it cannot rebound into their World Hot Context (#902)
+	RecallExcluded        bool        // True when the session's memory was forgotten for all NPCs and Stand-ins (#902)
 	EmbeddingModel        string      // '' until the backfill worker embeds the row (#116)
 	StartedAt             time.Time
 	CreatedAt             time.Time
@@ -48,14 +50,19 @@ func (s *Store) InsertTranscriptChunk(ctx context.Context, c TranscriptChunk) (u
 	if agents == nil {
 		agents = []uuid.UUID{}
 	}
+	excluded := c.ExcludedAgentIDs
+	if excluded == nil {
+		excluded = []uuid.UUID{}
+	}
 	var id uuid.UUID
 	err := s.db.QueryRow(ctx,
 		`INSERT INTO transcript_chunk
 		   (campaign_id, voice_session_id, content,
-		    speaker_discord_user_ids, participated_agent_ids, started_at)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		    speaker_discord_user_ids, participated_agent_ids,
+		    excluded_agent_ids, recall_excluded, started_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING id`,
-		c.CampaignID, c.VoiceSessionID, c.Content, speakers, agents, c.StartedAt).Scan(&id)
+		c.CampaignID, c.VoiceSessionID, c.Content, speakers, agents, excluded, c.RecallExcluded, c.StartedAt).Scan(&id)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("storage: insert transcript chunk: %w", err)
 	}
@@ -78,6 +85,7 @@ func (s *Store) CountUnembeddedChunks(ctx context.Context) (int, error) {
 const transcriptChunkColumns = `
 	id, campaign_id, voice_session_id, content,
 	speaker_discord_user_ids, participated_agent_ids,
+	excluded_agent_ids, recall_excluded,
 	embedding_model, started_at, created_at`
 
 func scanTranscriptChunk(row pgx.Row) (TranscriptChunk, error) {
@@ -88,6 +96,7 @@ func scanTranscriptChunk(row pgx.Row) (TranscriptChunk, error) {
 	err := row.Scan(
 		&c.ID, &c.CampaignID, &vsID, &c.Content,
 		&c.SpeakerDiscordUserIDs, &c.ParticipatedAgentIDs,
+		&c.ExcludedAgentIDs, &c.RecallExcluded,
 		&c.EmbeddingModel, &c.StartedAt, &c.CreatedAt,
 	)
 	c.VoiceSessionID = vsID.UUID // uuid.Nil when NULL
@@ -186,6 +195,7 @@ func scanChunkMatch(row pgx.Row) (ChunkMatch, error) {
 	err := row.Scan(
 		&m.Chunk.ID, &m.Chunk.CampaignID, &vsID, &m.Chunk.Content,
 		&m.Chunk.SpeakerDiscordUserIDs, &m.Chunk.ParticipatedAgentIDs,
+		&m.Chunk.ExcludedAgentIDs, &m.Chunk.RecallExcluded,
 		&m.Chunk.EmbeddingModel, &m.Chunk.StartedAt, &m.Chunk.CreatedAt,
 		&m.Distance,
 	)
@@ -195,9 +205,10 @@ func scanChunkMatch(row pgx.Row) (ChunkMatch, error) {
 
 // SearchChunksByAgent is NPC-knowledge retrieval (ADR-0011): the k Transcript
 // Chunks in campaignID nearest the query vector by cosine distance whose
-// participated set CONTAINS agentID — "what this NPC could personally know". A
-// multi-agent chunk is returned for every one of its participants (containment,
-// not equality). NULL-embedding rows are excluded.
+// participated set CONTAINS agentID — "what this NPC could personally know" —
+// excluding recall_excluded chunks and chunks that list agentID in
+// excluded_agent_ids (#902). A multi-agent chunk is returned for every one of
+// its participants (containment, not equality). NULL-embedding rows are excluded.
 func (s *Store) SearchChunksByAgent(ctx context.Context, campaignID, agentID uuid.UUID, query []float32, k int) ([]ChunkMatch, error) {
 	return s.searchChunks(ctx, campaignID, chunkScope{agentID: &agentID}, query, k)
 }
@@ -210,41 +221,69 @@ const StandInChunkMark = " (stand-in): "
 
 // SearchChunksBySpeaker is the Stand-in's memory (ADR-0066): the k Transcript
 // Chunks in campaignID nearest the query vector in which the PLAYER —
-// discordUserID — was a speaker, i.e. what that person was actually part of.
-// A chunk carrying [StandInChunkMark] is excluded whoever spoke in it, so a
-// Stand-in never learns from what a Stand-in said. The mark is a text
-// predicate and fails closed: a chunk that merely contains the literal is
-// excluded too. NULL-embedding rows are excluded.
+// discordUserID — was a speaker, i.e. what that person was actually part of,
+// excluding recall_excluded chunks (#902). A chunk carrying [StandInChunkMark]
+// is excluded whoever spoke in it, so a Stand-in never learns from what a
+// Stand-in said. The mark is a text predicate and fails closed: a chunk that
+// merely contains the literal is excluded too. NULL-embedding rows are excluded.
 func (s *Store) SearchChunksBySpeaker(ctx context.Context, campaignID uuid.UUID, discordUserID string, query []float32, k int) ([]ChunkMatch, error) {
 	return s.searchChunks(ctx, campaignID, chunkScope{speakerID: discordUserID}, query, k)
 }
 
 // chunkScope narrows a chunk search within its Campaign. The zero value is the
-// Campaign-wide (world-context) mode; at most one field is set.
+// unfiltered Campaign-wide mode used by human Transcript Search
+// ([Store.SearchChunksByCampaign]); at most one field is set.
 type chunkScope struct {
-	// agentID keeps chunks whose participated set contains the Agent.
+	// agentID keeps chunks whose participated set contains the Agent (and not
+	// recall_excluded or excluded for the Agent).
 	agentID *uuid.UUID
-	// speakerID keeps chunks the Discord User spoke in and no Stand-in did.
+	// excludeAgentID keeps campaign-wide recall chunks excluding recall_excluded
+	// and chunks detached for this Agent (#902).
+	excludeAgentID *uuid.UUID
+	// speakerID keeps chunks the Discord User spoke in, with no Stand-in mark
+	// and not recall_excluded.
 	speakerID string
+	// excludeRecall filters out recall_excluded chunks for campaign-wide
+	// speculative NPC world prefetch (#902).
+	excludeRecall bool
 }
 
-// SearchChunksByCampaign is world-context retrieval (ADR-0011): the k Transcript
-// Chunks in campaignID nearest the query vector by cosine distance, participants
-// ignored — topical Campaign context the NPC "may not personally know".
-// NULL-embedding rows are excluded.
+// SearchChunksByCampaign is unfiltered Campaign-wide ANN retrieval (ADR-0011):
+// the k Transcript Chunks in campaignID nearest the query vector by cosine
+// distance, participants and NPC memory exclusions ignored — used by human
+// Transcript Search (internal/search) so forgotten/detached memory never hides
+// transcripts from the GM or players (#902). NULL-embedding rows are excluded.
 func (s *Store) SearchChunksByCampaign(ctx context.Context, campaignID uuid.UUID, query []float32, k int) ([]ChunkMatch, error) {
 	return s.searchChunks(ctx, campaignID, chunkScope{}, query, k)
+}
+
+// SearchRecallWorldChunks is NPC world-context retrieval for speculative
+// prefetch (#902): the k Transcript Chunks in campaignID nearest the query
+// vector by cosine distance, excluding recall_excluded chunks (forgotten
+// sessions). NULL-embedding rows are excluded.
+func (s *Store) SearchRecallWorldChunks(ctx context.Context, campaignID uuid.UUID, query []float32, k int) ([]ChunkMatch, error) {
+	return s.searchChunks(ctx, campaignID, chunkScope{excludeRecall: true}, query, k)
+}
+
+// SearchRecallWorldChunksForAgent is NPC world-context retrieval scoped for one
+// target Agent (#902): the k Transcript Chunks in campaignID nearest the query
+// vector by cosine distance, excluding recall_excluded chunks and chunks that
+// list agentID in excluded_agent_ids (preventing detached memories from
+// rebounding into that NPC's World Hot Context). NULL-embedding rows are
+// excluded.
+func (s *Store) SearchRecallWorldChunksForAgent(ctx context.Context, campaignID, agentID uuid.UUID, query []float32, k int) ([]ChunkMatch, error) {
+	return s.searchChunks(ctx, campaignID, chunkScope{excludeAgentID: &agentID}, query, k)
 }
 
 // searchChunks runs the shared nearest-neighbour query for every retrieval mode:
 // cosine distance (<=>) against the query vector, ascending (nearest first). It
 // is always scoped to one Campaign and to non-null embeddings; scope adds the
-// participated-set containment filter (NPC-knowledge mode) or the speaker
-// filter (Stand-in mode), which needs no index of its own — it only narrows the
-// Campaign's rows the exact scan already reads. k <= 0 is a
-// caller bug and errors rather than silently defaulting. The query vector reuses
-// encodeVector + a server-side ::vector cast, so storage carries no pgvector-go
-// dependency.
+// participated-set containment filter (NPC-knowledge mode), the speaker filter
+// (Stand-in mode), or NPC recall exclusion filters, which need no index of
+// their own — they only narrow the Campaign's rows the exact scan already
+// reads. k <= 0 is a caller bug and errors rather than silently defaulting. The
+// query vector reuses encodeVector + a server-side ::vector cast, so storage
+// carries no pgvector-go dependency.
 //
 // The search runs inside a read-only transaction with
 // `SET LOCAL hnsw.iterative_scan = strict_order` (pgvector >= 0.8.0, #691;
@@ -266,10 +305,15 @@ func (s *Store) searchChunks(ctx context.Context, campaignID uuid.UUID, scope ch
 	switch {
 	case scope.agentID != nil:
 		args = append(args, *scope.agentID)
-		scopeFilter = " AND participated_agent_ids @> ARRAY[$3]::uuid[]"
+		scopeFilter = " AND participated_agent_ids @> ARRAY[$3]::uuid[] AND NOT recall_excluded AND NOT (excluded_agent_ids @> ARRAY[$3]::uuid[])"
+	case scope.excludeAgentID != nil:
+		args = append(args, *scope.excludeAgentID)
+		scopeFilter = " AND NOT recall_excluded AND NOT (excluded_agent_ids @> ARRAY[$3]::uuid[])"
 	case scope.speakerID != "":
 		args = append(args, scope.speakerID, StandInChunkMark)
-		scopeFilter = " AND speaker_discord_user_ids @> ARRAY[$3]::text[] AND strpos(content, $4) = 0"
+		scopeFilter = " AND speaker_discord_user_ids @> ARRAY[$3]::text[] AND strpos(content, $4) = 0 AND NOT recall_excluded"
+	case scope.excludeRecall:
+		scopeFilter = " AND NOT recall_excluded"
 	}
 	args = append(args, k)
 	sql := `WITH nearest AS MATERIALIZED (
@@ -353,6 +397,7 @@ func (s *Store) ListTranscriptChunks(ctx context.Context, campaignID uuid.UUID, 
 		if err := rows.Scan(
 			&e.ID, &e.CampaignID, &vsID, &e.Content,
 			&e.SpeakerDiscordUserIDs, &e.ParticipatedAgentIDs,
+			&e.ExcludedAgentIDs, &e.RecallExcluded,
 			&e.EmbeddingModel, &e.StartedAt, &e.CreatedAt,
 			&e.Embedding,
 		); err != nil {
@@ -363,6 +408,213 @@ func (s *Store) ListTranscriptChunks(ctx context.Context, campaignID uuid.UUID, 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("storage: list transcript chunks for campaign %s: %w", campaignID, err)
+	}
+	return out, nil
+}
+
+// AgentMemoryChunk is one Transcript Chunk currently linked to a Character NPC
+// (in participated_agent_ids and not recall_excluded), joined with its owning
+// Voice Session's metadata so RPC handlers can group chunks by Voice Session
+// without N+1 queries (#902).
+type AgentMemoryChunk struct {
+	ID               uuid.UUID
+	VoiceSessionID   uuid.UUID
+	Content          string
+	StartedAt        time.Time
+	SessionStartedAt time.Time
+	SessionEndedAt   *time.Time
+	SessionStatus    VoiceSessionStatus
+}
+
+// ListAgentMemoryChunks returns every Transcript Chunk in campaignID linked to
+// agentID (participated_agent_ids contains agentID, not recall_excluded, and
+// not excluded for agentID), ordered newest first (started_at DESC, id DESC)
+// and joined with its Voice Session metadata (#902).
+func (s *Store) ListAgentMemoryChunks(ctx context.Context, campaignID, agentID uuid.UUID) ([]AgentMemoryChunk, error) {
+	rows, err := s.db.Query(ctx,
+		`SELECT tc.id, tc.voice_session_id, tc.content, tc.started_at,
+		        vs.started_at, vs.ended_at, vs.status
+		   FROM transcript_chunk tc
+		   LEFT JOIN voice_sessions vs
+		     ON vs.id = tc.voice_session_id AND vs.campaign_id = tc.campaign_id
+		  WHERE tc.campaign_id = $1
+		    AND tc.participated_agent_ids @> ARRAY[$2]::uuid[]
+		    AND NOT tc.recall_excluded
+		    AND NOT (tc.excluded_agent_ids @> ARRAY[$2]::uuid[])
+		  ORDER BY tc.started_at DESC, tc.id DESC`,
+		campaignID, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list agent memory chunks for campaign %s agent %s: %w", campaignID, agentID, err)
+	}
+	defer rows.Close()
+
+	out := make([]AgentMemoryChunk, 0)
+	for rows.Next() {
+		var (
+			c             AgentMemoryChunk
+			vsID          uuid.NullUUID
+			sessStartedAt *time.Time
+			sessStatus    *string
+		)
+		if err := rows.Scan(
+			&c.ID, &vsID, &c.Content, &c.StartedAt,
+			&sessStartedAt, &c.SessionEndedAt, &sessStatus,
+		); err != nil {
+			return nil, fmt.Errorf("storage: scan agent memory chunk: %w", err)
+		}
+		c.VoiceSessionID = vsID.UUID
+		if sessStartedAt != nil {
+			c.SessionStartedAt = *sessStartedAt
+		}
+		if sessStatus != nil {
+			c.SessionStatus = VoiceSessionStatus(*sessStatus)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: list agent memory chunks for campaign %s agent %s: %w", campaignID, agentID, err)
+	}
+	return out, nil
+}
+
+// DetachAgentFromChunks detaches agentID from the specified Transcript Chunks
+// in campaignID (#902): removes agentID from participated_agent_ids and appends
+// it (deduped) to excluded_agent_ids so the detached chunks cannot rebound into
+// that NPC's World Hot Context. Transcripts stay intact. Returns affected rows.
+func (s *Store) DetachAgentFromChunks(ctx context.Context, campaignID, agentID uuid.UUID, chunkIDs []uuid.UUID) (int64, error) {
+	if len(chunkIDs) == 0 {
+		return 0, nil
+	}
+	tag, err := s.db.Exec(ctx,
+		`UPDATE transcript_chunk
+		    SET participated_agent_ids = array_remove(participated_agent_ids, $2),
+		        excluded_agent_ids = CASE
+		            WHEN excluded_agent_ids @> ARRAY[$2]::uuid[] THEN excluded_agent_ids
+		            ELSE array_append(excluded_agent_ids, $2)
+		        END
+		  WHERE campaign_id = $1
+		    AND id = ANY($3::uuid[])
+		    AND participated_agent_ids @> ARRAY[$2]::uuid[]`,
+		campaignID, agentID, chunkIDs)
+	if err != nil {
+		return 0, fmt.Errorf("storage: detach agent %s from chunks in campaign %s: %w", agentID, campaignID, err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// DetachAgentFromSession detaches agentID from all linked Transcript Chunks of
+// one Voice Session in campaignID (#902), removing agentID from
+// participated_agent_ids and appending it (deduped) to excluded_agent_ids.
+// Transcripts stay intact. Returns affected rows.
+func (s *Store) DetachAgentFromSession(ctx context.Context, campaignID, agentID, voiceSessionID uuid.UUID) (int64, error) {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE transcript_chunk
+		    SET participated_agent_ids = array_remove(participated_agent_ids, $2),
+		        excluded_agent_ids = CASE
+		            WHEN excluded_agent_ids @> ARRAY[$2]::uuid[] THEN excluded_agent_ids
+		            ELSE array_append(excluded_agent_ids, $2)
+		        END
+		  WHERE campaign_id = $1
+		    AND voice_session_id = $3
+		    AND participated_agent_ids @> ARRAY[$2]::uuid[]`,
+		campaignID, agentID, voiceSessionID)
+	if err != nil {
+		return 0, fmt.Errorf("storage: detach agent %s from session %s in campaign %s: %w", agentID, voiceSessionID, campaignID, err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// DetachAgentAllMemory detaches agentID from every linked Transcript Chunk in
+// campaignID (#902), removing agentID from participated_agent_ids and appending
+// it (deduped) to excluded_agent_ids. Transcripts stay intact. Returns affected
+// rows.
+func (s *Store) DetachAgentAllMemory(ctx context.Context, campaignID, agentID uuid.UUID) (int64, error) {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE transcript_chunk
+		    SET participated_agent_ids = array_remove(participated_agent_ids, $2),
+		        excluded_agent_ids = CASE
+		            WHEN excluded_agent_ids @> ARRAY[$2]::uuid[] THEN excluded_agent_ids
+		            ELSE array_append(excluded_agent_ids, $2)
+		        END
+		  WHERE campaign_id = $1
+		    AND participated_agent_ids @> ARRAY[$2]::uuid[]`,
+		campaignID, agentID)
+	if err != nil {
+		return 0, fmt.Errorf("storage: detach agent %s all memory in campaign %s: %w", agentID, campaignID, err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ForgetSessionMemory excludes every Transcript Chunk of voiceSessionID in
+// campaignID from NPC and Stand-in Hot Context recall (#902), clearing
+// participated_agent_ids and setting recall_excluded = true. Transcript lines,
+// chunk content, recaps, and human Transcript Search remain untouched. Returns
+// affected rows.
+func (s *Store) ForgetSessionMemory(ctx context.Context, campaignID, voiceSessionID uuid.UUID) (int64, error) {
+	tag, err := s.db.Exec(ctx,
+		`UPDATE transcript_chunk
+		    SET participated_agent_ids = '{}',
+		        recall_excluded = true
+		  WHERE campaign_id = $1
+		    AND voice_session_id = $2
+		    AND (NOT recall_excluded OR cardinality(participated_agent_ids) > 0)`,
+		campaignID, voiceSessionID)
+	if err != nil {
+		return 0, fmt.Errorf("storage: forget session %s memory in campaign %s: %w", voiceSessionID, campaignID, err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// SessionMemoryStatus summarizes one Voice Session's NPC-recall chunk state (#902).
+type SessionMemoryStatus struct {
+	// TotalChunks is the total number of Transcript Chunks in the session.
+	TotalChunks int
+	// RecallableChunks is the number of chunks not marked recall_excluded.
+	RecallableChunks int
+	// Forgotten is true when TotalChunks > 0 and RecallableChunks == 0.
+	Forgotten bool
+}
+
+// SessionMemoryCounts returns per-session chunk memory statistics for the given
+// Voice Sessions in campaignID in ONE aggregate query (zero N+1) (#902).
+// Sessions with zero chunks are absent from the returned map (their zero value
+// has TotalChunks=0, RecallableChunks=0, Forgotten=false).
+func (s *Store) SessionMemoryCounts(ctx context.Context, campaignID uuid.UUID, sessionIDs []uuid.UUID) (map[uuid.UUID]SessionMemoryStatus, error) {
+	out := make(map[uuid.UUID]SessionMemoryStatus, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(ctx,
+		`SELECT voice_session_id,
+		        count(*)::int AS total_chunks,
+		        count(*) FILTER (WHERE NOT recall_excluded)::int AS recallable_chunks
+		   FROM transcript_chunk
+		  WHERE campaign_id = $1
+		    AND voice_session_id = ANY($2::uuid[])
+		  GROUP BY voice_session_id`,
+		campaignID, sessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("storage: session memory counts for campaign %s: %w", campaignID, err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			vsID       uuid.UUID
+			total      int
+			recallable int
+		)
+		if err := rows.Scan(&vsID, &total, &recallable); err != nil {
+			return nil, fmt.Errorf("storage: scan session memory counts: %w", err)
+		}
+		out[vsID] = SessionMemoryStatus{
+			TotalChunks:      total,
+			RecallableChunks: recallable,
+			Forgotten:        total > 0 && recallable == 0,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: session memory counts for campaign %s: %w", campaignID, err)
 	}
 	return out, nil
 }

@@ -82,6 +82,7 @@ func TestEdgeCapNotBelowHandlerCap(t *testing.T) {
 		{"CreatePlanningThreadRequest.title", maxThreadTitleRunes, false},
 		{"RenamePlanningThreadRequest.title", maxThreadTitleRunes, false},
 		{"GenerateRecapRequest.session_ids", maxRecapSessions, true},
+		{"DetachAgentMemoryRequest.chunk_ids", maxDetachChunkIDs, true},
 		{"CreateThemeRequest.manifest_json", theme.MaxManifestBytes, false},
 		{"UpdateThemeRequest.manifest_json", theme.MaxManifestBytes, false},
 		{"ThemeAssetUpload.data", theme.MaxRasterBytes, false},

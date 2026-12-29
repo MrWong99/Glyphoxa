@@ -56,6 +56,7 @@ type CampaignServer struct {
 	*campaignScenes
 	*knowledgeProposals
 	*toolGrants
+	*agentMemory
 	*campaignAssist
 	*campaignAccess
 	*bridgeTokens
@@ -114,6 +115,8 @@ type CampaignStores struct {
 	Proposals knowledgeProposalStore
 	// Grants backs the Tool Grant editor (#117).
 	Grants toolGrantStore
+	// AgentMemory backs the NPC memory inspection and detachment surface (#902).
+	AgentMemory agentMemoryStore
 	// Assist backs the on-demand LLM campaign-creation helpers' store surface
 	// (#479): the persona draft's agent read and the knowledge-draft apply. The
 	// drafting engine itself is wired separately via SetAssist.
@@ -150,6 +153,7 @@ func NewCampaignServer(s *storage.Store) *CampaignServer {
 		Scenes:        s,
 		Proposals:     s,
 		Grants:        s,
+		AgentMemory:   s,
 		Assist:        s,
 		Bridge:        s,
 		Themes:        s,
@@ -180,6 +184,7 @@ func NewCampaignServerWith(stores CampaignStores) *CampaignServer {
 		campaignScenes:     &campaignScenes{store: stores.Scenes, active: active},
 		knowledgeProposals: &knowledgeProposals{store: stores.Proposals, active: active},
 		toolGrants:         &toolGrants{store: stores.Grants, active: active, tools: tool.BuiltinRegistry(tool.Deps{})},
+		agentMemory:        &agentMemory{store: stores.AgentMemory, active: active},
 		campaignAssist:     &campaignAssist{store: stores.Assist, active: active},
 		bridgeTokens:       newBridgeTokens(stores.Bridge, active),
 		tenantThemes:       &tenantThemes{store: stores.Themes, campaigns: stores.Campaigns, active: active},

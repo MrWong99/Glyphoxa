@@ -236,3 +236,185 @@ func TestListTranscriptChunks(t *testing.T) {
 		t.Errorf("ListTranscriptChunks B = %d, want 1", len(bChunks))
 	}
 }
+
+// TestAgentMemoryDetachAndSessionForget verifies #902 storage operations:
+//   - ListAgentMemoryChunks returns linked chunks ordered newest-first with
+//     joined Voice Session metadata and strictly scoped by campaign_id.
+//   - DetachAgentFromChunks / DetachAgentFromSession / DetachAgentAllMemory
+//     remove the agent from participated_agent_ids, append it (deduped) to
+//     excluded_agent_ids, are idempotent, and leave content + other agents intact.
+//   - ForgetSessionMemory clears participated_agent_ids and sets recall_excluded=true
+//     for all chunks of one session without deleting transcripts or touching other
+//     sessions.
+//   - SessionMemoryCounts returns accurate batch counts and Forgotten status.
+func TestAgentMemoryDetachAndSessionForget(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, campaignA := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	vs1, err := st.CreateVoiceSession(ctx, campaignA)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession 1: %v", err)
+	}
+	if _, err := st.CloseVoiceSession(ctx, vs1.ID, storage.VoiceSessionEnded, 4, nil); err != nil {
+		t.Fatalf("CloseVoiceSession 1: %v", err)
+	}
+	vs2, err := st.CreateVoiceSession(ctx, campaignA)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession 2: %v", err)
+	}
+	vsEmpty, err := st.CreateVoiceSession(ctx, campaignA)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession empty: %v", err)
+	}
+
+	campaignB, err := st.CreateCampaign(ctx, storage.NewCampaign{
+		TenantID: tenantID, Name: "Other Campaign", System: "dnd5e", Language: "en",
+	})
+	if err != nil {
+		t.Fatalf("CreateCampaign B: %v", err)
+	}
+	vsB, err := st.CreateVoiceSession(ctx, campaignB)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession B: %v", err)
+	}
+
+	agentA, agentB := uuid.New(), uuid.New()
+	t1 := time.Date(2026, 7, 5, 18, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 7, 5, 18, 10, 0, 0, time.UTC)
+	t3 := time.Date(2026, 7, 6, 19, 0, 0, 0, time.UTC)
+
+	c1, err := st.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+		CampaignID: campaignA, VoiceSessionID: vs1.ID,
+		Content: "chunk 1", ParticipatedAgentIDs: []uuid.UUID{agentA, agentB}, StartedAt: t1,
+	})
+	if err != nil {
+		t.Fatalf("insert c1: %v", err)
+	}
+	c2, err := st.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+		CampaignID: campaignA, VoiceSessionID: vs1.ID,
+		Content: "chunk 2", ParticipatedAgentIDs: []uuid.UUID{agentA}, StartedAt: t2,
+	})
+	if err != nil {
+		t.Fatalf("insert c2: %v", err)
+	}
+	c3, err := st.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+		CampaignID: campaignA, VoiceSessionID: vs2.ID,
+		Content: "chunk 3", ParticipatedAgentIDs: []uuid.UUID{agentA}, StartedAt: t3,
+	})
+	if err != nil {
+		t.Fatalf("insert c3: %v", err)
+	}
+	cOtherCamp, err := st.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+		CampaignID: campaignB, VoiceSessionID: vsB.ID,
+		Content: "other campaign", ParticipatedAgentIDs: []uuid.UUID{agentA}, StartedAt: t3,
+	})
+	if err != nil {
+		t.Fatalf("insert cOtherCamp: %v", err)
+	}
+
+	// ListAgentMemoryChunks returns c3, c2, c1 newest-first with session metadata,
+	// never leaking campaignB's chunk.
+	list, err := st.ListAgentMemoryChunks(ctx, campaignA, agentA)
+	if err != nil {
+		t.Fatalf("ListAgentMemoryChunks: %v", err)
+	}
+	if len(list) != 3 || list[0].ID != c3 || list[1].ID != c2 || list[2].ID != c1 {
+		t.Fatalf("ListAgentMemoryChunks IDs = %v, want [%s %s %s]", list, c3, c2, c1)
+	}
+	if list[2].SessionStatus != storage.VoiceSessionEnded || list[2].SessionEndedAt == nil {
+		t.Errorf("c1 session metadata = status=%q ended=%v, want ended with timestamp", list[2].SessionStatus, list[2].SessionEndedAt)
+	}
+	if list[0].SessionStatus != storage.VoiceSessionRunning || list[0].SessionEndedAt != nil {
+		t.Errorf("c3 session metadata = status=%q ended=%v, want running/nil", list[0].SessionStatus, list[0].SessionEndedAt)
+	}
+
+	// DetachAgentFromChunks: cross-campaign chunk is ignored, c1 is detached for agentA
+	// while agentB remains in c1's participated_agent_ids.
+	n, err := st.DetachAgentFromChunks(ctx, campaignA, agentA, []uuid.UUID{c1, cOtherCamp})
+	if err != nil || n != 1 {
+		t.Fatalf("DetachAgentFromChunks = (%d, %v), want (1, nil)", n, err)
+	}
+	// Idempotent second call.
+	if n2, err := st.DetachAgentFromChunks(ctx, campaignA, agentA, []uuid.UUID{c1}); err != nil || n2 != 0 {
+		t.Fatalf("DetachAgentFromChunks repeat = (%d, %v), want (0, nil)", n2, err)
+	}
+	// Inspect c1 via ListTranscriptChunks: content intact, agentB kept, agentA in ExcludedAgentIDs.
+	allA, err := st.ListTranscriptChunks(ctx, campaignA, false)
+	if err != nil {
+		t.Fatalf("ListTranscriptChunks: %v", err)
+	}
+	for _, ch := range allA {
+		if ch.ID == c1 {
+			if ch.Content != "chunk 1" {
+				t.Errorf("c1 content altered: %q", ch.Content)
+			}
+			if len(ch.ParticipatedAgentIDs) != 1 || ch.ParticipatedAgentIDs[0] != agentB {
+				t.Errorf("c1 participated = %v, want [%s]", ch.ParticipatedAgentIDs, agentB)
+			}
+			if len(ch.ExcludedAgentIDs) != 1 || ch.ExcludedAgentIDs[0] != agentA {
+				t.Errorf("c1 excluded = %v, want [%s]", ch.ExcludedAgentIDs, agentA)
+			}
+		}
+	}
+
+	// DetachAgentFromSession detaches remaining vs1 chunk (c2) for agentA without touching vs2 (c3).
+	if n, err := st.DetachAgentFromSession(ctx, campaignA, agentA, vs1.ID); err != nil || n != 1 {
+		t.Fatalf("DetachAgentFromSession = (%d, %v), want (1, nil)", n, err)
+	}
+	listAfterSess, err := st.ListAgentMemoryChunks(ctx, campaignA, agentA)
+	if err != nil || len(listAfterSess) != 1 || listAfterSess[0].ID != c3 {
+		t.Fatalf("after DetachAgentFromSession: %+v, %v; want only c3", listAfterSess, err)
+	}
+
+	// DetachAgentAllMemory detaches c3 for agentA, leaving campaignB untouched.
+	if n, err := st.DetachAgentAllMemory(ctx, campaignA, agentA); err != nil || n != 1 {
+		t.Fatalf("DetachAgentAllMemory = (%d, %v), want (1, nil)", n, err)
+	}
+	if listB, err := st.ListAgentMemoryChunks(ctx, campaignB, agentA); err != nil || len(listB) != 1 {
+		t.Fatalf("campaignB memory chunks = %+v, %v; want 1 untouched", listB, err)
+	}
+
+	// SessionMemoryCounts before ForgetSessionMemory.
+	counts, err := st.SessionMemoryCounts(ctx, campaignA, []uuid.UUID{vs1.ID, vs2.ID, vsEmpty.ID, vsB.ID})
+	if err != nil {
+		t.Fatalf("SessionMemoryCounts: %v", err)
+	}
+	if got := counts[vs1.ID]; got.TotalChunks != 2 || got.RecallableChunks != 2 || got.Forgotten {
+		t.Errorf("counts[vs1] = %+v, want {2, 2, false}", got)
+	}
+	if got := counts[vs2.ID]; got.TotalChunks != 1 || got.RecallableChunks != 1 || got.Forgotten {
+		t.Errorf("counts[vs2] = %+v, want {1, 1, false}", got)
+	}
+	if _, ok := counts[vsEmpty.ID]; ok {
+		t.Errorf("vsEmpty unexpectedly present in counts: %+v", counts[vsEmpty.ID])
+	}
+	if _, ok := counts[vsB.ID]; ok {
+		t.Errorf("foreign campaign session vsB leaked into counts")
+	}
+
+	// ForgetSessionMemory on vs1: excludes both chunks and clears agentB from c1.
+	if n, err := st.ForgetSessionMemory(ctx, campaignA, vs1.ID); err != nil || n != 2 {
+		t.Fatalf("ForgetSessionMemory = (%d, %v), want (2, nil)", n, err)
+	}
+	// Idempotent second call.
+	if n, err := st.ForgetSessionMemory(ctx, campaignA, vs1.ID); err != nil || n != 0 {
+		t.Fatalf("ForgetSessionMemory repeat = (%d, %v), want (0, nil)", n, err)
+	}
+	// agentB no longer sees c1 in ListAgentMemoryChunks.
+	if listBForAgentB, err := st.ListAgentMemoryChunks(ctx, campaignA, agentB); err != nil || len(listBForAgentB) != 0 {
+		t.Errorf("agentB memory after ForgetSessionMemory = %+v, %v; want empty", listBForAgentB, err)
+	}
+	// SessionMemoryCounts after ForgetSessionMemory: vs1 is Forgotten, vs2 is not.
+	countsAfter, err := st.SessionMemoryCounts(ctx, campaignA, []uuid.UUID{vs1.ID, vs2.ID})
+	if err != nil {
+		t.Fatalf("SessionMemoryCounts after forget: %v", err)
+	}
+	if got := countsAfter[vs1.ID]; got.TotalChunks != 2 || got.RecallableChunks != 0 || !got.Forgotten {
+		t.Errorf("countsAfter[vs1] = %+v, want {2, 0, true}", got)
+	}
+	if got := countsAfter[vs2.ID]; got.TotalChunks != 1 || got.RecallableChunks != 1 || got.Forgotten {
+		t.Errorf("countsAfter[vs2] = %+v, want {1, 1, false}", got)
+	}
+}

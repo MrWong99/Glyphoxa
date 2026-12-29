@@ -262,10 +262,14 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.CampaignServiceGetAgentFactPreviewProcedure: {},
 	managementv1connect.CampaignServiceListToolGrantsProcedure:      {},
 	managementv1connect.CampaignServiceUpdateToolGrantProcedure:     {},
-	managementv1connect.CampaignServiceListCharactersProcedure:      {},
-	managementv1connect.CampaignServiceCreateCharacterProcedure:     {},
-	managementv1connect.CampaignServiceUpdateCharacterProcedure:     {},
-	managementv1connect.CampaignServiceDeleteCharacterProcedure:     {},
+	// NPC memory management (#902): strictly GM-only, never exposed to Campaign
+	// Guests even when they hold transcripts.read.
+	managementv1connect.CampaignServiceListAgentMemoryProcedure:   {},
+	managementv1connect.CampaignServiceDetachAgentMemoryProcedure: {},
+	managementv1connect.CampaignServiceListCharactersProcedure:    {},
+	managementv1connect.CampaignServiceCreateCharacterProcedure:   {},
+	managementv1connect.CampaignServiceUpdateCharacterProcedure:   {},
+	managementv1connect.CampaignServiceDeleteCharacterProcedure:   {},
 	// The GM's side of a Player Character (ADR-0066): the Stand-in voice, the
 	// proxy consent and Profile for a player with no account, the entry link,
 	// and every player's Journal Entries.
@@ -321,6 +325,7 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.SessionServiceSetAllMuteProcedure:               {},
 	managementv1connect.SessionServiceSetStandInProcedure:               {},
 	managementv1connect.SessionServiceGenerateRecapProcedure:            {},
+	managementv1connect.SessionServiceForgetSessionMemoryProcedure:      {},
 	// The Table Actions (ADR-0070). RollDice is here too: `/roll` is anyone's
 	// on Discord (ADR-0010), but the web roll is the GM's.
 	managementv1connect.SessionServiceRollDiceProcedure:       {},

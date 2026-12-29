@@ -221,6 +221,123 @@ func TestRecall_Integration_FactLandsInCorrectSection(t *testing.T) {
 	}
 }
 
+// TestRecall_Integration_DetachAndForgetExclusions verifies #902 end-to-end:
+//   - Detaching an NPC removes the chunk from BOTH Personal and World recall for
+//     that NPC, while another NPC still sees it in World recall and human
+//     Transcript Search (SearchChunksByCampaign) still returns it.
+//   - Forgetting a session excludes all its chunks from Personal, World, and
+//     Stand-in recall, while SearchChunksByCampaign still returns them intact.
+func TestRecall_Integration_DetachAndForgetExclusions(t *testing.T) {
+	dsn := startPostgres(t)
+	pool := migratedPool(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	var tenantID, campaignID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO tenant (name) VALUES ('Acme') RETURNING id`).Scan(&tenantID); err != nil {
+		t.Fatalf("insert tenant: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO campaign (tenant_id, name, system, language) VALUES ($1, 'Lost Mine', 'dnd5e', 'en') RETURNING id`,
+		tenantID).Scan(&campaignID); err != nil {
+		t.Fatalf("insert campaign: %v", err)
+	}
+	vs, err := st.CreateVoiceSession(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession: %v", err)
+	}
+	ctx = session.NewContext(ctx, session.Identity{SessionID: vs.ID, CampaignID: campaignID, TenantID: tenantID})
+
+	npcA, npcB := uuid.New(), uuid.New()
+	const (
+		speakerID = "424242424242424242"
+		utterance = "tell me about the ruby dagger"
+		rubyText  = "The ruby dagger was hidden under the floorboard."
+		innText   = "The innkeeper swept the hearth at dawn."
+	)
+	fixed := embeddingstest.Fixed{
+		utterance: recallVec768(1, 0),
+		rubyText:  recallVec768(0.98, 0.02),
+		innText:   recallVec768(0.90, 0.10),
+	}
+
+	rubyID, err := st.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+		CampaignID:            campaignID,
+		VoiceSessionID:        vs.ID,
+		Content:               rubyText,
+		SpeakerDiscordUserIDs: []string{speakerID},
+		ParticipatedAgentIDs:  []uuid.UUID{npcA},
+		StartedAt:             time.Date(2026, 7, 5, 18, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("InsertTranscriptChunk ruby: %v", err)
+	}
+	if _, err := st.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+		CampaignID:            campaignID,
+		VoiceSessionID:        vs.ID,
+		Content:               innText,
+		SpeakerDiscordUserIDs: []string{speakerID},
+		ParticipatedAgentIDs:  []uuid.UUID{npcB},
+		StartedAt:             time.Date(2026, 7, 5, 18, 5, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("InsertTranscriptChunk inn: %v", err)
+	}
+	drainBacklog(t, st, fixed)
+
+	recaller := New(fixed, st, fakeSessions{campaignID: campaignID, active: true}, voiceevent.NewBus(), newFakeMetrics(), testLogger(), Config{})
+	t.Cleanup(recaller.Close)
+
+	// Detach npcA from rubyID: must vanish from BOTH Personal and World for npcA.
+	n, err := st.DetachAgentFromChunks(ctx, campaignID, npcA, []uuid.UUID{rubyID})
+	if err != nil || n != 1 {
+		t.Fatalf("DetachAgentFromChunks = (%d, %v), want (1, nil)", n, err)
+	}
+
+	memA := recaller.Recall(ctx, npcA.String(), utterance)
+	for _, s := range append(memA.Personal, memA.World...) {
+		if s == rubyText {
+			t.Errorf("detached chunk leaked back into npcA recall: personal=%v world=%v", memA.Personal, memA.World)
+		}
+	}
+	// npcB still sees rubyText in World recall.
+	memB := recaller.Recall(ctx, npcB.String(), utterance)
+	foundRubyForB := false
+	for _, s := range memB.World {
+		if s == rubyText {
+			foundRubyForB = true
+		}
+	}
+	if !foundRubyForB {
+		t.Errorf("npcB world = %v, expected rubyText to remain visible to other NPCs", memB.World)
+	}
+
+	// Stand-in recalls both chunks before session forget.
+	if standInBefore := recaller.ForSpeaker(speakerID).Recall(ctx, "", utterance); len(standInBefore.Personal) != 2 {
+		t.Fatalf("stand-in before forget = %v, want 2 chunks", standInBefore.Personal)
+	}
+
+	// Forget the entire session: disappears for all NPCs and Stand-ins.
+	forgotten, err := st.ForgetSessionMemory(ctx, campaignID, vs.ID)
+	if err != nil || forgotten != 2 {
+		t.Fatalf("ForgetSessionMemory = (%d, %v), want (2, nil)", forgotten, err)
+	}
+	if mem := recaller.Recall(ctx, npcB.String(), utterance); !mem.IsZero() {
+		t.Errorf("npcB recall after ForgetSessionMemory = %+v, want zero", mem)
+	}
+	if mem := recaller.ForSpeaker(speakerID).Recall(ctx, "", utterance); !mem.IsZero() {
+		t.Errorf("stand-in recall after ForgetSessionMemory = %+v, want zero", mem)
+	}
+
+	// Human Transcript Search (SearchChunksByCampaign) MUST still return both chunks!
+	humanHits, err := st.SearchChunksByCampaign(ctx, campaignID, fixed[utterance], 10)
+	if err != nil {
+		t.Fatalf("SearchChunksByCampaign: %v", err)
+	}
+	if len(humanHits) != 2 {
+		t.Errorf("SearchChunksByCampaign returned %d chunks after ForgetSessionMemory, want 2 (transcripts intact)", len(humanHits))
+	}
+}
+
 // drainBacklog runs the real backfill worker over provider until the
 // NULL-embedding backlog reaches zero, then stops it.
 func drainBacklog(t *testing.T, st *storage.Store, provider embeddings.Provider) {

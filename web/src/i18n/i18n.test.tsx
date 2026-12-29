@@ -93,6 +93,20 @@ describe("i18n", () => {
     }
   });
 
+  it("the NPC memory detach strings exist in both languages with matching placeholders (#902)", async () => {
+    const { de } = await import("./de");
+    const german = de as Record<string, string>;
+    const keys = Object.keys(en).filter((k) =>
+      /^(cast\.memory|session\.(forget|forgotten|couldntForget))/.test(k),
+    );
+    expect(keys.length).toBeGreaterThanOrEqual(30);
+    const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+    for (const key of keys) {
+      expect(german[key], key).toBeTruthy();
+      expect(placeholders(german[key]), key).toEqual(placeholders(en[key as keyof typeof en]));
+    }
+  });
+
   it("loadCatalog is idempotent and resolves for the bundled language", async () => {
     await expect(loadCatalog("en")).resolves.toBeUndefined();
     await expect(Promise.all([loadCatalog("de"), loadCatalog("de")])).resolves.toBeDefined();

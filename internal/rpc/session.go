@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"connectrpc.com/connect"
@@ -91,6 +92,12 @@ type SessionStore interface {
 	// (ADR-0066), sorted. It is the reload truth in every deployment mode: the
 	// hosting worker writes it, so the web tier needs no relay to read it.
 	SessionStandInIDs(ctx context.Context, sessionID uuid.UUID) ([]uuid.UUID, error)
+	// ForgetSessionMemory excludes all Transcript Chunks of a Voice Session
+	// from NPC and Stand-in Hot Context recall without deleting transcripts (#902).
+	ForgetSessionMemory(ctx context.Context, campaignID, voiceSessionID uuid.UUID) (int64, error)
+	// SessionMemoryCounts returns per-session recallable chunk counts and
+	// forgotten state for Voice Sessions in campaignID in one batch query (#902).
+	SessionMemoryCounts(ctx context.Context, campaignID uuid.UUID, sessionIDs []uuid.UUID) (map[uuid.UUID]storage.SessionMemoryStatus, error)
 }
 
 // RecapEngine regenerates a Butler-flavoured Recap over the given Voice Sessions
@@ -232,11 +239,13 @@ func (s *SessionServer) GetSession(
 			// scoped to THIS Tenant's session (#488).
 			sp := s.mgr.Spend(tenantID)
 			scene, sceneKnown := s.sceneLayer(tenantID)
+			pbVS := toProtoVoiceSession(vs)
+			s.attachSessionMemoryStatusBestEffort(ctx, vs.CampaignID, []*managementv1.VoiceSession{pbVS})
 			return connect.NewResponse(&managementv1.GetSessionResponse{
 				ActiveScene:         toProtoActiveScene(scene.Active),
 				OffSceneAgentIds:    scene.OffAgentIDs,
 				SceneKnown:          sceneKnown,
-				Session:             toProtoVoiceSession(vs),
+				Session:             pbVS,
 				Active:              true,
 				MutedAgentIds:       s.mgr.MutedAgentIDs(tenantID), // reload truth while live (AC5)
 				SpendCapState:       string(sp.State),
@@ -270,7 +279,9 @@ func (s *SessionServer) GetSession(
 	if err != nil {
 		return nil, internalErr(s.log, "GetSession: get latest voice session failed", err)
 	}
-	idle.Session = toProtoVoiceSession(latest)
+	pbLatest := toProtoVoiceSession(latest)
+	s.attachSessionMemoryStatusBestEffort(ctx, campaign.ID, []*managementv1.VoiceSession{pbLatest})
+	idle.Session = pbLatest
 	return connect.NewResponse(idle), nil
 }
 
@@ -554,8 +565,10 @@ func (s *SessionServer) StopSession(
 	if err != nil {
 		return nil, internalErr(s.log, "StopSession: manager stop failed", err)
 	}
+	pbVS := toProtoVoiceSession(vs)
+	s.attachSessionMemoryStatusBestEffort(ctx, vs.CampaignID, []*managementv1.VoiceSession{pbVS})
 	return connect.NewResponse(&managementv1.StopSessionResponse{
-		Session: toProtoVoiceSession(vs),
+		Session: pbVS,
 	}), nil
 }
 
@@ -795,16 +808,127 @@ func (s *SessionServer) ListSessions(
 	// ended — but not WHY it ended (ADR-0065): end_reason is the host's
 	// operational detail (raw loop and provider error text, the spend-cap or
 	// allowance cause), none of which a Guest Right covers. The status still
-	// says whether the session ended or failed.
+	// says whether the session ended or failed. NPC memory management state
+	// (memory_chunk_count, memory_forgotten) is likewise GM-only (#902).
 	if _, guest := auth.Guest(ctx); guest {
 		for _, vs := range out {
 			vs.EndReason = ""
 		}
+	} else if len(sessions) > 0 {
+		ids := make([]uuid.UUID, len(sessions))
+		for i, vs := range sessions {
+			ids[i] = vs.ID
+		}
+		counts, cerr := s.store.SessionMemoryCounts(ctx, campaignID, ids)
+		if cerr != nil {
+			return nil, internalErr(s.log, "ListSessions: read session memory counts failed", cerr, "campaign_id", campaignID)
+		}
+		applySessionMemoryStatus(out, counts)
 	}
 	return connect.NewResponse(&managementv1.ListSessionsResponse{
 		Sessions:      out,
 		NextPageToken: nextToken,
 	}), nil
+}
+
+// ForgetSessionMemory excludes every Transcript Chunk of a past Voice Session
+// from NPC and Stand-in Hot Context recall (participated_agent_ids='{}',
+// recall_excluded=true) without deleting or modifying transcripts, recaps, or
+// human Transcript Search (#902). Strictly GM-only via the guest gate; refuses
+// currently running sessions with CodeFailedPrecondition.
+func (s *SessionServer) ForgetSessionMemory(
+	ctx context.Context,
+	req *connect.Request[managementv1.ForgetSessionMemoryRequest],
+) (*connect.Response[managementv1.ForgetSessionMemoryResponse], error) {
+	sessionID, err := uuid.Parse(req.Msg.GetSessionId())
+	if err != nil || sessionID == uuid.Nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid session id"))
+	}
+
+	campaign, err := s.startCampaign(ctx)
+	if errors.Is(err, errCampaignArchived) {
+		return nil, reasonErr(connect.CodeFailedPrecondition, reasonCampaignArchived, "campaign is archived")
+	}
+	if errors.Is(err, storage.ErrNotFound) {
+		if _, scoped := auth.RequestedCampaign(ctx); scoped {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("campaign not found"))
+		}
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("no active campaign"))
+	}
+	if err != nil {
+		return nil, internalErr(s.log, "ForgetSessionMemory: resolve active campaign failed", err, "session_id", sessionID)
+	}
+
+	notFound := connect.NewError(connect.CodeNotFound, errors.New("session not found"))
+	vs, err := s.store.GetVoiceSession(ctx, sessionID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, internalErr(s.log, "ForgetSessionMemory: load voice session failed", err, "session_id", sessionID)
+	}
+	if vs.CampaignID != campaign.ID {
+		return nil, notFound
+	}
+	if vs.Status == storage.VoiceSessionRunning {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("cannot forget memory of a running voice session"))
+	}
+
+	detached, err := s.store.ForgetSessionMemory(ctx, campaign.ID, sessionID)
+	if err != nil {
+		return nil, internalErr(s.log, "ForgetSessionMemory: forget memory failed", err, "campaign_id", campaign.ID, "session_id", sessionID)
+	}
+
+	auth.NoteAuditTarget(ctx, "detached_chunk_count", strconv.FormatInt(detached, 10))
+	return connect.NewResponse(&managementv1.ForgetSessionMemoryResponse{
+		DetachedChunkCount: int32(detached),
+	}), nil
+}
+
+// attachSessionMemoryStatusBestEffort populates GM-only memory_chunk_count and
+// memory_forgotten on non-nil VoiceSession wire messages, logging and leaving
+// them zero on store error so GetSession/StopSession never fail on secondary
+// metadata.
+func (s *SessionServer) attachSessionMemoryStatusBestEffort(ctx context.Context, campaignID uuid.UUID, out []*managementv1.VoiceSession) {
+	ids := make([]uuid.UUID, 0, len(out))
+	for _, pb := range out {
+		if pb == nil || pb.GetId() == "" {
+			continue
+		}
+		if id, err := uuid.Parse(pb.GetId()); err == nil && id != uuid.Nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	counts, err := s.store.SessionMemoryCounts(ctx, campaignID, ids)
+	if err != nil {
+		s.log.Warn("session: read memory counts failed", "campaign_id", campaignID, "err", err)
+		return
+	}
+	applySessionMemoryStatus(out, counts)
+}
+
+// applySessionMemoryStatus writes recallable chunk count and forgotten state
+// onto each matching VoiceSession wire message.
+func applySessionMemoryStatus(out []*managementv1.VoiceSession, counts map[uuid.UUID]storage.SessionMemoryStatus) {
+	if len(counts) == 0 {
+		return
+	}
+	for _, pb := range out {
+		if pb == nil {
+			continue
+		}
+		id, err := uuid.Parse(pb.GetId())
+		if err != nil {
+			continue
+		}
+		if st, ok := counts[id]; ok {
+			pb.MemoryChunkCount = int32(st.RecallableChunks)
+			pb.MemoryForgotten = st.Forgotten
+		}
+	}
 }
 
 // GenerateRecap regenerates a Butler-flavoured Recap over the requested Voice

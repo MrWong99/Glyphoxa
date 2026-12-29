@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -43,14 +44,16 @@ import (
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
-// Retriever is the ANN retrieval surface the recaller needs (#119, ADR-0011):
-// NPC-knowledge (participated-agent filter), world-context (campaign only) and
-// the Stand-in's player-scoped memory (speaker filter, ADR-0066).
-// *storage.Store satisfies it.
+// Retriever is the ANN retrieval surface the recaller needs (#119, ADR-0011,
+// #902): NPC-knowledge (participated-agent filter), world-context (campaign-wide
+// speculative prefetch excluding recall_excluded, and per-agent world retrieval
+// excluding recall_excluded and excluded_agent_ids), and the Stand-in's
+// player-scoped memory (speaker filter, ADR-0066). *storage.Store satisfies it.
 type Retriever interface {
 	SearchChunksByAgent(ctx context.Context, campaignID, agentID uuid.UUID, query []float32, k int) ([]storage.ChunkMatch, error)
 	SearchChunksBySpeaker(ctx context.Context, campaignID uuid.UUID, discordUserID string, query []float32, k int) ([]storage.ChunkMatch, error)
-	SearchChunksByCampaign(ctx context.Context, campaignID uuid.UUID, query []float32, k int) ([]storage.ChunkMatch, error)
+	SearchRecallWorldChunks(ctx context.Context, campaignID uuid.UUID, query []float32, k int) ([]storage.ChunkMatch, error)
+	SearchRecallWorldChunksForAgent(ctx context.Context, campaignID, agentID uuid.UUID, query []float32, k int) ([]storage.ChunkMatch, error)
 }
 
 // Sessions is the narrow read the SPECULATIVE (bus) path needs (#487): resolve a
@@ -325,21 +328,31 @@ func (r *Recaller) Recall(ctx context.Context, agentID, utterance string) agent.
 
 	var world []storage.ChunkMatch
 	switch {
-	case q.hit && q.cached.worldOK:
-		// Full speculation hit: reuse the vector AND the prefetched world chunks.
+	case q.hit && q.cached.worldOK && !hasExcludedAgent(q.cached.world, aid):
+		// Full speculation hit with no chunks excluded for this NPC: reuse the
+		// vector AND the prefetched world chunks at zero extra latency.
 		world = q.cached.world
+	case q.hit && q.cached.worldOK:
+		// A prefetched world chunk is excluded for this specific NPC (#902):
+		// re-query world chunks excluding this agent so we preserve a clean
+		// top-k without leaking detached memory or shrinking below k.
+		w, err := r.retriever.SearchRecallWorldChunksForAgent(ctx, campaignID, aid, q.vec, r.k)
+		if err != nil {
+			return r.degrade(ctx, campaignID, time.Since(start), fmt.Errorf("search world chunks for agent (hit, excluded chunk): %w", err))
+		}
+		world = w
 	case q.hit:
 		// The vector was cached but its world prefetch had failed (worldOK false):
 		// reuse the vector (skip the embed) and fetch world inline within the budget,
 		// so a hit never silently returns empty world.
-		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, q.vec, r.k)
+		w, err := r.retriever.SearchRecallWorldChunksForAgent(ctx, campaignID, aid, q.vec, r.k)
 		if err != nil {
 			return r.degrade(ctx, campaignID, time.Since(start), fmt.Errorf("search world chunks (hit, prefetch had failed): %w", err))
 		}
 		world = w
 	default:
 		// Miss: the utterance was embedded inline; run BOTH modes under the budget.
-		w, err := r.retriever.SearchChunksByCampaign(ctx, campaignID, q.vec, r.k)
+		w, err := r.retriever.SearchRecallWorldChunksForAgent(ctx, campaignID, aid, q.vec, r.k)
 		if err != nil {
 			return r.degrade(ctx, campaignID, time.Since(start), fmt.Errorf("search world chunks: %w", err))
 		}
@@ -543,6 +556,17 @@ func chunkIDSet(matches []storage.ChunkMatch) map[uuid.UUID]bool {
 		s[m.Chunk.ID] = true
 	}
 	return s
+}
+
+// hasExcludedAgent reports whether any match in matches lists agentID in its
+// ExcludedAgentIDs (#902).
+func hasExcludedAgent(matches []storage.ChunkMatch, agentID uuid.UUID) bool {
+	for _, m := range matches {
+		if slices.Contains(m.Chunk.ExcludedAgentIDs, agentID) {
+			return true
+		}
+	}
+	return false
 }
 
 // excludeByID returns the matches whose chunk id is not in exclude, preserving

@@ -72,6 +72,49 @@ export const en = {
   "cast.voiceBrowse": "Browse voices",
   "cast.voiceStop": "Stop preview",
 
+  // ── Agent recalled memory (#902) ─────────────────────────────────────────
+  "cast.memoryTitle": "Recalled memory",
+  "cast.memoryHint":
+    "Transcript snippets this NPC recalls in Hot Context. Detaching removes recall links only — transcripts stay intact.",
+  "cast.memorySummary": "{chunks} memories across {sessions} sessions",
+  "cast.memorySummaryOneChunk": "1 memory across 1 session",
+  "cast.memorySummaryOneSession": "{chunks} memories across 1 session",
+  "cast.memoryEmpty": "No recalled memories yet.",
+  "cast.memoryLoadError": "Couldn't load recalled memories.",
+  "cast.memoryRetry": "Try again",
+  "cast.memoryShow": "Inspect",
+  "cast.memoryHide": "Hide",
+  "cast.memoryClearAll": "Clear all",
+  "cast.memoryListAria": "Recalled memory sessions for {name}",
+  "cast.memorySessionUndated": "Earlier session",
+  "cast.memorySessionChunks": "{n} chunks",
+  "cast.memorySessionChunksOne": "1 chunk",
+  "cast.memoryDetachSession": "Detach session",
+  "cast.memoryDetachSessionAria": "Detach session {when} from {name}",
+  "cast.memoryChunkListAria": "Memory snippets from {when}",
+  "cast.memoryDetachChunk": "Detach",
+  "cast.memoryDetachChunkAria": "Detach memory from {time}",
+  "cast.memoryDetachChunkAriaUndated": "Detach memory snippet",
+  "cast.memoryConfirmChunkTitle": "Detach this memory from {name}?",
+  "cast.memoryConfirmChunkDesc":
+    "{name} will no longer recall this snippet in future sessions. Transcripts are not deleted and remain fully readable and searchable.",
+  "cast.memoryConfirmSessionTitle": "Detach session memory from {name}?",
+  "cast.memoryConfirmSessionDesc":
+    "{name} will no longer recall {count} from the session of {when}. Transcripts are not deleted and remain fully readable and searchable.",
+  "cast.memoryConfirmSessionDescUndated":
+    "{name} will no longer recall {count} from this session. Transcripts are not deleted and remain fully readable and searchable.",
+  "cast.memoryConfirmAllTitle": "Clear all memories for {name}?",
+  "cast.memoryConfirmAllDesc":
+    "{name} will no longer recall any past session snippets ({count}). Transcripts are not deleted and remain fully readable and searchable.",
+  "cast.memoryConfirmDetach": "Detach",
+  "cast.memoryConfirmDetachSession": "Detach session",
+  "cast.memoryConfirmClearAll": "Clear all",
+  "cast.memoryDetachedOne": "Detached 1 memory from {name}. Transcripts remain intact.",
+  "cast.memoryDetached": "Detached {n} memories from {name}. Transcripts remain intact.",
+  "cast.memoryDetachError": "Couldn't detach memory: {message}",
+  "cast.memoryCountOne": "1 memory",
+  "cast.memoryCount": "{n} memories",
+
   // ── Voice picker ─────────────────────────────────────────────────────────
   "cast.voicePickerTitle": "Choose a voice",
   "cast.voicePickerDesc":
@@ -169,6 +212,49 @@ export const de: Record<keyof typeof en, string> = {
     "Das Wiki rund um diesen NPC enthält mehr, als in eine Antwort passt; die am weitesten entfernten Fakten wurden weggelassen. Halte den Eintrag selbst und seine engsten Verbindungen kurz.",
   "cast.voiceBrowse": "Stimmen durchstöbern",
   "cast.voiceStop": "Vorschau stoppen",
+
+  // ── Agent recalled memory (#902) ─────────────────────────────────────────
+  "cast.memoryTitle": "Erinnerungen",
+  "cast.memoryHint":
+    "Mitschrift-Ausschnitte, an die sich dieser NPC im Hot Context erinnert. Das Trennen entfernt nur Erinnerungsverknüpfungen — Mitschriften bleiben erhalten.",
+  "cast.memorySummary": "{chunks} Erinnerungen aus {sessions} Sessions",
+  "cast.memorySummaryOneChunk": "1 Erinnerung aus 1 Session",
+  "cast.memorySummaryOneSession": "{chunks} Erinnerungen aus 1 Session",
+  "cast.memoryEmpty": "Noch keine Erinnerungen verknüpft.",
+  "cast.memoryLoadError": "Erinnerungen konnten nicht geladen werden.",
+  "cast.memoryRetry": "Erneut versuchen",
+  "cast.memoryShow": "Anzeigen",
+  "cast.memoryHide": "Ausblenden",
+  "cast.memoryClearAll": "Alle trennen",
+  "cast.memoryListAria": "Verknüpfte Sessions für {name}",
+  "cast.memorySessionUndated": "Frühere Session",
+  "cast.memorySessionChunks": "{n} Abschnitte",
+  "cast.memorySessionChunksOne": "1 Abschnitt",
+  "cast.memoryDetachSession": "Session trennen",
+  "cast.memoryDetachSessionAria": "Session trennen ({when}, {name})",
+  "cast.memoryChunkListAria": "Erinnerungsausschnitte aus {when}",
+  "cast.memoryDetachChunk": "Trennen",
+  "cast.memoryDetachChunkAria": "Trennen: Erinnerung von {time}",
+  "cast.memoryDetachChunkAriaUndated": "Trennen: Erinnerungsausschnitt",
+  "cast.memoryConfirmChunkTitle": "Diese Erinnerung von {name} trennen?",
+  "cast.memoryConfirmChunkDesc":
+    "{name} erinnert sich in künftigen Sessions nicht mehr an diesen Ausschnitt. Mitschriften werden nicht gelöscht und bleiben vollständig lesbar und durchsuchbar.",
+  "cast.memoryConfirmSessionTitle": "Session-Erinnerungen von {name} trennen?",
+  "cast.memoryConfirmSessionDesc":
+    "{name} erinnert sich nicht mehr an {count} aus der Session vom {when}. Mitschriften werden nicht gelöscht und bleiben vollständig lesbar und durchsuchbar.",
+  "cast.memoryConfirmSessionDescUndated":
+    "{name} erinnert sich nicht mehr an {count} aus dieser Session. Mitschriften werden nicht gelöscht und bleiben vollständig lesbar und durchsuchbar.",
+  "cast.memoryConfirmAllTitle": "Alle Erinnerungen von {name} trennen?",
+  "cast.memoryConfirmAllDesc":
+    "{name} erinnert sich an keine früheren Session-Ausschnitte mehr ({count}). Mitschriften werden nicht gelöscht und bleiben vollständig lesbar und durchsuchbar.",
+  "cast.memoryConfirmDetach": "Trennen",
+  "cast.memoryConfirmDetachSession": "Session trennen",
+  "cast.memoryConfirmClearAll": "Alle trennen",
+  "cast.memoryDetachedOne": "1 Erinnerung von {name} getrennt. Mitschriften bleiben erhalten.",
+  "cast.memoryDetached": "{n} Erinnerungen von {name} getrennt. Mitschriften bleiben erhalten.",
+  "cast.memoryDetachError": "Erinnerung konnte nicht getrennt werden: {message}",
+  "cast.memoryCountOne": "1 Erinnerung",
+  "cast.memoryCount": "{n} Erinnerungen",
 
   // ── Voice picker ─────────────────────────────────────────────────────────
   "cast.voicePickerTitle": "Stimme wählen",

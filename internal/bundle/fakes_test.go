@@ -1074,6 +1074,9 @@ func (f *fakeStore) InsertTranscriptChunk(_ context.Context, c storage.Transcrip
 	if c.ParticipatedAgentIDs == nil {
 		c.ParticipatedAgentIDs = []uuid.UUID{}
 	}
+	if c.ExcludedAgentIDs == nil {
+		c.ExcludedAgentIDs = []uuid.UUID{}
+	}
 	f.chunks = append(f.chunks, c)
 	return c.ID, nil
 }

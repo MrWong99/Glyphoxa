@@ -25,5 +25,11 @@ func TestSearchChunks_KMustBePositiveNoDB(t *testing.T) {
 		if _, err := st.SearchChunksByAgent(ctx, campaignID, agentID, query, k); err == nil {
 			t.Errorf("SearchChunksByAgent k=%d returned nil error", k)
 		}
+		if _, err := st.SearchRecallWorldChunks(ctx, campaignID, query, k); err == nil {
+			t.Errorf("SearchRecallWorldChunks k=%d returned nil error", k)
+		}
+		if _, err := st.SearchRecallWorldChunksForAgent(ctx, campaignID, agentID, query, k); err == nil {
+			t.Errorf("SearchRecallWorldChunksForAgent k=%d returned nil error", k)
+		}
 	}
 }

@@ -53,14 +53,18 @@ func (f *fakeEmbedder) callCount() int {
 }
 
 type fakeRetriever struct {
-	mu            sync.Mutex
-	byAgentCalls  int
-	byCampCalls   int
-	agentChunks   []storage.ChunkMatch
-	campChunks    []storage.ChunkMatch
-	agentErr      error
-	campErr       error
-	campFailFirst bool // fail only the FIRST ByCampaign call (a failed speculation prefetch)
+	mu                sync.Mutex
+	byAgentCalls      int
+	byCampCalls       int // SearchRecallWorldChunks (speculator prefetch)
+	byWorldAgentCalls int // SearchRecallWorldChunksForAgent (inline/fallback)
+	agentChunks       []storage.ChunkMatch
+	campChunks        []storage.ChunkMatch
+	worldAgentChunks  []storage.ChunkMatch // optional override; falls back to campChunks when nil
+	agentErr          error
+	campErr           error
+	worldAgentErr     error
+	campFailFirst     bool // fail only the FIRST SearchRecallWorldChunks call (a failed speculation prefetch)
+	lastWorldAgentID  uuid.UUID
 
 	// Stand-in memory (ADR-0066): the speaker-scoped search and what it was asked.
 	bySpeakerCalls  int
@@ -81,7 +85,7 @@ func (f *fakeRetriever) SearchChunksByAgent(_ context.Context, _, _ uuid.UUID, _
 	return f.agentChunks, nil
 }
 
-func (f *fakeRetriever) SearchChunksByCampaign(_ context.Context, _ uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
+func (f *fakeRetriever) SearchRecallWorldChunks(_ context.Context, _ uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
 	f.mu.Lock()
 	f.byCampCalls++
 	n := f.byCampCalls
@@ -91,6 +95,23 @@ func (f *fakeRetriever) SearchChunksByCampaign(_ context.Context, _ uuid.UUID, _
 	}
 	if f.campFailFirst && n == 1 {
 		return nil, errors.New("world prefetch failed")
+	}
+	return f.campChunks, nil
+}
+
+func (f *fakeRetriever) SearchRecallWorldChunksForAgent(_ context.Context, _, agentID uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
+	f.mu.Lock()
+	f.byWorldAgentCalls++
+	f.lastWorldAgentID = agentID
+	f.mu.Unlock()
+	if f.worldAgentErr != nil {
+		return nil, f.worldAgentErr
+	}
+	if f.campErr != nil {
+		return nil, f.campErr
+	}
+	if f.worldAgentChunks != nil {
+		return f.worldAgentChunks, nil
 	}
 	return f.campChunks, nil
 }
@@ -107,9 +128,17 @@ func (f *fakeRetriever) SearchChunksBySpeaker(_ context.Context, campaignID uuid
 }
 
 func (f *fakeRetriever) speakerN() int { f.mu.Lock(); defer f.mu.Unlock(); return f.bySpeakerCalls }
-
-func (f *fakeRetriever) agentN() int { f.mu.Lock(); defer f.mu.Unlock(); return f.byAgentCalls }
-func (f *fakeRetriever) campN() int  { f.mu.Lock(); defer f.mu.Unlock(); return f.byCampCalls }
+func (f *fakeRetriever) agentN() int   { f.mu.Lock(); defer f.mu.Unlock(); return f.byAgentCalls }
+func (f *fakeRetriever) campN() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.byCampCalls + f.byWorldAgentCalls
+}
+func (f *fakeRetriever) worldAgentN() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.byWorldAgentCalls
+}
 
 type fakeSessions struct {
 	campaignID uuid.UUID
@@ -836,4 +865,68 @@ func TestRecall_SpeculationScopedToPartialSession(t *testing.T) {
 		t.Errorf("outcomes: miss=%d hit=%d, want miss=1 hit=0 (no cross-session hit)", m.count(observe.RecallMiss), m.count(observe.RecallHit))
 	}
 	_ = mem
+}
+
+// TestRecall_SpeculationHit_ExcludedAgentTriggersPerAgentWorldQuery pins #902:
+// when a prefetched world chunk lists the target NPC in ExcludedAgentIDs, Recall
+// must NOT reuse the prefetched world slice (which would leak detached memory or
+// shrink below top-k); instead it queries SearchRecallWorldChunksForAgent for
+// that NPC while still reusing the prefetched vector (no re-embed). When a
+// prefetched chunk excludes a DIFFERENT NPC, Recall reuses the prefetch at zero
+// extra latency.
+func TestRecall_SpeculationHit_ExcludedAgentTriggersPerAgentWorldQuery(t *testing.T) {
+	detachedNPC := uuid.New()
+	otherNPC := uuid.New()
+
+	excludedChunk := storage.ChunkMatch{
+		Chunk: storage.TranscriptChunk{
+			ID:               uuid.New(),
+			Content:          "Detached secret for detachedNPC.",
+			ExcludedAgentIDs: []uuid.UUID{detachedNPC},
+		},
+	}
+	replacementChunk := chunkMatch("Clean world context.")
+
+	emb := &fakeEmbedder{vec: fixedVec()}
+	ret := &fakeRetriever{
+		agentChunks:      nil,
+		campChunks:       []storage.ChunkMatch{excludedChunk},
+		worldAgentChunks: []storage.ChunkMatch{replacementChunk},
+	}
+	m := newFakeMetrics()
+	bus := voiceevent.NewBus()
+	sess := fakeSessions{campaignID: uuid.New(), active: true}
+	r := newTestRecaller(t, emb, ret, sess, m, bus, Config{})
+
+	bus.Publish(voiceevent.STTPartial{Text: "Do you remember the secret?", UtteranceID: "u1"})
+	waitSpeculated(t, r)
+
+	// 1) Other NPC is NOT in ExcludedAgentIDs -> reuses prefetched world chunks,
+	// zero calls to SearchRecallWorldChunksForAgent.
+	memOther := r.Recall(recallCtx(sess), otherNPC.String(), "do you remember the secret")
+	if ret.worldAgentN() != 0 {
+		t.Errorf("otherNPC triggered SearchRecallWorldChunksForAgent (%d calls), want 0", ret.worldAgentN())
+	}
+	if len(memOther.World) != 1 || memOther.World[0] != excludedChunk.Chunk.Content {
+		t.Errorf("otherNPC world = %v, want prefetched chunk", memOther.World)
+	}
+
+	// 2) Detached NPC IS in ExcludedAgentIDs -> calls SearchRecallWorldChunksForAgent
+	// without re-embedding, returning the clean per-agent top-k.
+	memDetached := r.Recall(recallCtx(sess), detachedNPC.String(), "do you remember the secret")
+	if emb.callCount() != 1 {
+		t.Errorf("embed calls = %d, want 1 (vector reused from speculation)", emb.callCount())
+	}
+	if ret.worldAgentN() != 1 {
+		t.Errorf("worldAgentN = %d, want 1", ret.worldAgentN())
+	}
+	if ret.lastWorldAgentID != detachedNPC {
+		t.Errorf("lastWorldAgentID = %s, want %s", ret.lastWorldAgentID, detachedNPC)
+	}
+	if len(memDetached.World) != 1 || memDetached.World[0] != replacementChunk.Chunk.Content {
+		t.Errorf("detachedNPC world = %v, want clean replacement chunk %q", memDetached.World, replacementChunk.Chunk.Content)
+	}
+	if m.count(observe.RecallHit) != 2 {
+		t.Errorf("hits = %d, want 2", m.count(observe.RecallHit))
+	}
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createClient } from "@connectrpc/connect";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Copy, Download, Drama, Mic, Play, Scissors, ScrollText, Square, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Copy, Download, Drama, Eraser, Mic, Play, Scissors, ScrollText, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { SessionService, CampaignService, ProviderService } from "@gen/glyphoxa/management/v1/management_pb";
@@ -472,6 +472,28 @@ export function Session() {
   // A session with no lines (a false start) has nothing to recap.
   const canRecap = renderedSession != null && renderedSession.status !== "running" && renderedSession.lineCount > 0;
 
+  // ---- forget session memory for NPCs (#902, GM-only) ------------------------
+  //
+  // Past (non-running) Voice Sessions with recallable Transcript Chunks can be
+  // excluded from NPC and Stand-in Hot Context recall without touching the
+  // persisted Transcript, Recaps, or human Transcript Search.
+  const [confirmForgetSessionId, setConfirmForgetSessionId] = useState<string | null>(null);
+  useEffect(() => setConfirmForgetSessionId(null), [renderedSessionId]);
+  const forgetSessionMemory = useMutation(SessionService.method.forgetSessionMemory, {
+    onSuccess: () => {
+      toast.success(t("session.forgottenToast"));
+      void invalidateMethodQueries(
+        queryClient,
+        SessionService.method.listSessions,
+        SessionService.method.getSession,
+        CampaignService.method.listAgentMemory,
+      );
+    },
+    onError: (err: Error) => {
+      toast.error(t("session.couldntForget", { message: errorMessage(err) }));
+    },
+  });
+
   // ---- highlights --------------------------------------------------------------
   //
   // The strip reads this same cache entry; observing it here too gives the tab
@@ -716,6 +738,47 @@ export function Session() {
     </Button>
   );
 
+  // Resolve memory status from the rendered VoiceSession (and fall back to the
+  // matching ListSessions row so idle latest-session view stays in sync too).
+  const renderedSessionFromList = renderedSessionId
+    ? pastSessions.find((s) => s.id === renderedSessionId)
+    : undefined;
+  const memoryChunkCount =
+    (renderedSession?.memoryChunkCount || renderedSessionFromList?.memoryChunkCount) ?? 0;
+  const memoryForgotten = Boolean(
+    renderedSession?.memoryForgotten || renderedSessionFromList?.memoryForgotten,
+  );
+  const isPastSession =
+    renderedSessionId != null &&
+    !renderedLive &&
+    (renderedSession ? renderedSession.status !== "running" : viewingPast);
+  const canForgetMemory = isPastSession && memoryChunkCount > 0 && !memoryForgotten;
+  const forgetMemoryControl = canForgetMemory ? (
+    <Button
+      variant="ghost"
+      size="sm"
+      iconStart={<Eraser size={14} />}
+      onClick={() => setConfirmForgetSessionId(renderedSessionId)}
+      loading={
+        forgetSessionMemory.isPending &&
+        forgetSessionMemory.variables?.sessionId === renderedSessionId
+      }
+      data-testid="forget-session-memory-button"
+    >
+      {t("session.forgetForNpcs")}
+    </Button>
+  ) : isPastSession && memoryForgotten ? (
+    <Badge
+      variant="neutral"
+      size="sm"
+      className="gx-session__memory-badge"
+      data-testid="session-memory-forgotten-badge"
+    >
+      {t("session.forgottenByNpcs")}
+    </Badge>
+  ) : null;
+  const renderedInLastBanner = !active && !viewingPast && session && session.status === "ended";
+
   return (
     <Page
       className="gx-session-screen"
@@ -950,7 +1013,7 @@ export function Session() {
             />
           )}
 
-          {!active && !viewingPast && session && session.status === "ended" && (
+          {renderedInLastBanner && (
             <div className="gx-session__last">
               <div className="gx-session__last-text">
                 <span>{lastSummary(session, t, lang)}</span>
@@ -961,7 +1024,12 @@ export function Session() {
                   </span>
                 )}
               </div>
-              {recapButton}
+              {(forgetMemoryControl || recapButton) && (
+                <div className="gx-session__last-actions">
+                  {forgetMemoryControl}
+                  {recapButton}
+                </div>
+              )}
             </div>
           )}
 
@@ -972,6 +1040,7 @@ export function Session() {
                 role="status"
                 action={
                   <>
+                    {forgetMemoryControl}
                     {recapButton}
                     <Button
                       variant="secondary"
@@ -1034,35 +1103,40 @@ export function Session() {
           <section className="gx-session__panel" hidden={tab !== "transcript"}>
             <div className="gx-session__panel-head">
               <h2 className="gx-session__panel-title">{paneLabel}</h2>
-              {exportable && (
+              {(exportable || (!renderedInLastBanner && !viewingPast && forgetMemoryControl)) && (
                 <div className="gx-session__export">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    iconStart={<Copy size={14} />}
-                    onClick={() =>
-                      void copyText(exportMarkdown(), t("session.transcriptCopied"), t("session.copyFailed"))
-                    }
-                  >
-                    {t("session.copy")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    iconStart={<Download size={14} />}
-                    onClick={() =>
-                      downloadBlob(
-                        new Blob([exportMarkdown()], { type: "text/markdown;charset=utf-8" }),
-                        transcriptFilename(
-                          campaignName,
-                          renderedStartedMs != null ? new Date(renderedStartedMs) : null,
-                        ),
-                      )
-                    }
-                    data-testid="transcript-download"
-                  >
-                    {t("session.downloadMarkdown")}
-                  </Button>
+                  {!renderedInLastBanner && !viewingPast && forgetMemoryControl}
+                  {exportable && (
+                    <>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconStart={<Copy size={14} />}
+                        onClick={() =>
+                          void copyText(exportMarkdown(), t("session.transcriptCopied"), t("session.copyFailed"))
+                        }
+                      >
+                        {t("session.copy")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        iconStart={<Download size={14} />}
+                        onClick={() =>
+                          downloadBlob(
+                            new Blob([exportMarkdown()], { type: "text/markdown;charset=utf-8" }),
+                            transcriptFilename(
+                              campaignName,
+                              renderedStartedMs != null ? new Date(renderedStartedMs) : null,
+                            ),
+                          )
+                        }
+                        data-testid="transcript-download"
+                      >
+                        {t("session.downloadMarkdown")}
+                      </Button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1184,6 +1258,22 @@ export function Session() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmForgetSessionId !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmForgetSessionId(null);
+        }}
+        title={t("session.forgetConfirmTitle")}
+        description={t("session.forgetConfirmDesc")}
+        confirmLabel={t("session.forgetConfirmAction")}
+        confirmDisabled={forgetSessionMemory.isPending}
+        onConfirm={() => {
+          const id = confirmForgetSessionId;
+          setConfirmForgetSessionId(null);
+          if (id) forgetSessionMemory.mutate({ sessionId: id });
+        }}
+      />
 
       <ConfirmDialog
         open={confirmingStop}

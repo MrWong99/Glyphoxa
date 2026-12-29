@@ -676,6 +676,17 @@
   gap: var(--spacing-xs);
 }
 
+.gx-session__last-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.gx-session__memory-badge {
+  align-self: center;
+}
+
 .gx-session__last-reason {
   display: inline-flex;
   align-items: flex-start;

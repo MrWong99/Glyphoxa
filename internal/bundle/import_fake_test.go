@@ -221,6 +221,76 @@ func TestImportFake_MintsAndRemapsEveryReference(t *testing.T) {
 	}
 }
 
+// TestChunkMemoryExclusionRoundTrip verifies #902 Campaign Bundle v10:
+// excluded_agent_ids (remapped through AgentIDs, deduped, unknown refs dropped)
+// and recall_excluded survive Export -> Encode -> Decode -> Import cleanly.
+func TestChunkMemoryExclusionRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	src := newFakeStore()
+	campaignID, bartID := seedFakeCampaign(t, src)
+	// Attach a second chunk with ExcludedAgentIDs + RecallExcluded set.
+	sid := src.sessions[0].ID
+	if _, err := src.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+		CampaignID:           campaignID,
+		VoiceSessionID:       sid,
+		Content:              "Detached and forgotten chunk.",
+		ParticipatedAgentIDs: []uuid.UUID{},
+		ExcludedAgentIDs:     []uuid.UUID{bartID},
+		RecallExcluded:       true,
+		StartedAt:            time.Date(2026, 4, 21, 19, 30, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("InsertTranscriptChunk: %v", err)
+	}
+
+	exported, err := bundle.Export(ctx, src, campaignID, bundle.ExportOptions{IncludeHistory: true})
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if exported.FormatVersion != bundle.FormatVersion {
+		t.Fatalf("FormatVersion = %d, want %d", exported.FormatVersion, bundle.FormatVersion)
+	}
+	chunks := exported.Campaign.History.Sessions[0].Chunks
+	if len(chunks) != 2 {
+		t.Fatalf("exported chunks = %d, want 2", len(chunks))
+	}
+	if !chunks[1].RecallExcluded || len(chunks[1].ExcludedAgentIDs) != 1 || chunks[1].ExcludedAgentIDs[0] != bartID.String() {
+		t.Fatalf("exported chunk[1] = %+v, want RecallExcluded=true ExcludedAgentIDs=[%s]", chunks[1], bartID)
+	}
+	// Inject a duplicate and an unknown ref into ExcludedAgentIDs to verify import hygiene.
+	chunks[1].ExcludedAgentIDs = append(chunks[1].ExcludedAgentIDs, bartID.String(), "ghost-agent")
+
+	var wire bytes.Buffer
+	if err := bundle.Encode(&wire, exported); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	decoded, err := bundle.Decode(&wire)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+
+	dst := newFakeStore()
+	res, err := bundle.Import(ctx, dst, uuid.New(), decoded)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if len(dst.chunks) != 2 {
+		t.Fatalf("imported chunks = %d, want 2", len(dst.chunks))
+	}
+	got0, got1 := dst.chunks[0], dst.chunks[1]
+	if got0.RecallExcluded || len(got0.ExcludedAgentIDs) != 0 {
+		t.Errorf("chunk[0] unexpectedly excluded: %+v", got0)
+	}
+	wantBart := res.AgentIDs[bartID.String()]
+	if !got1.RecallExcluded {
+		t.Errorf("chunk[1].RecallExcluded = false, want true")
+	}
+	if len(got1.ExcludedAgentIDs) != 1 || got1.ExcludedAgentIDs[0] != wantBart {
+		t.Errorf("chunk[1].ExcludedAgentIDs = %v, want remapped deduped [%s]", got1.ExcludedAgentIDs, wantBart)
+	}
+}
+
 // TestImportFake_TwiceMintsIndependentCampaigns: ADR-0053 §4 — the importer
 // never dedups; the same bundle imported twice yields two fully independent
 // Campaigns with disjoint minted ids.
