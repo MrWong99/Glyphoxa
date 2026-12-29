@@ -314,5 +314,7 @@ type Chunk struct {
 	Content               string    `json:"content"`
 	SpeakerDiscordUserIDs []string  `json:"speaker_discord_user_ids,omitempty"`
 	ParticipatedAgentIDs  []string  `json:"participated_agent_ids,omitempty"`
+	ExcludedAgentIDs      []string  `json:"excluded_agent_ids,omitempty"`
+	RecallExcluded        bool      `json:"recall_excluded,omitempty"`
 	StartedAt             time.Time `json:"started_at"`
 }

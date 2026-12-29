@@ -195,8 +195,8 @@ func TestThemeRoundTrip_WithImages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Export: %v", err)
 	}
-	if exported.FormatVersion != 9 {
-		t.Fatalf("FormatVersion = %d, want 9", exported.FormatVersion)
+	if exported.FormatVersion != 10 {
+		t.Fatalf("FormatVersion = %d, want 10", exported.FormatVersion)
 	}
 	if exported.Campaign.Theme == nil {
 		t.Fatal("exported bundle missing Theme section")

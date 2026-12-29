@@ -287,10 +287,16 @@ func exportHistory(ctx context.Context, st ExportStore, campaignID uuid.UUID, ch
 		for _, id := range c.ParticipatedAgentIDs {
 			participated = append(participated, id.String())
 		}
+		excluded := make([]string, 0, len(c.ExcludedAgentIDs))
+		for _, id := range c.ExcludedAgentIDs {
+			excluded = append(excluded, id.String())
+		}
 		chunksBySession[c.VoiceSessionID] = append(chunksBySession[c.VoiceSessionID], Chunk{
 			Content:               c.Content,
 			SpeakerDiscordUserIDs: c.SpeakerDiscordUserIDs,
 			ParticipatedAgentIDs:  participated,
+			ExcludedAgentIDs:      excluded,
+			RecallExcluded:        c.RecallExcluded,
 			StartedAt:             c.StartedAt,
 		})
 	}

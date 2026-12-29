@@ -280,6 +280,19 @@ type fakeSessionStore struct {
 	// byID backs an id-honoring GetCampaignInTenant (#692); nil keeps the
 	// pass-through of campaign.
 	byID map[uuid.UUID]storage.Campaign
+
+	// NPC session memory forget & status counts (#902).
+	forgetCalls     int
+	forgetCampaign  uuid.UUID
+	forgetSessionID uuid.UUID
+	forgetCount     int64
+	forgetErr       error
+
+	memoryCounts      map[uuid.UUID]storage.SessionMemoryStatus
+	memoryCountsErr   error
+	memoryCountsCalls int
+	memoryCountsCamp  uuid.UUID
+	memoryCountsIDs   []uuid.UUID
 }
 
 func (f *fakeSessionStore) SessionStandInIDs(_ context.Context, sessionID uuid.UUID) ([]uuid.UUID, error) {
@@ -380,6 +393,32 @@ func (f *fakeSessionStore) GetVoiceSession(_ context.Context, id uuid.UUID) (sto
 		return storage.VoiceSession{}, storage.ErrNotFound
 	}
 	return vs, nil
+}
+
+func (f *fakeSessionStore) ForgetSessionMemory(_ context.Context, campaignID, voiceSessionID uuid.UUID) (int64, error) {
+	f.forgetCalls++
+	f.forgetCampaign = campaignID
+	f.forgetSessionID = voiceSessionID
+	if f.forgetErr != nil {
+		return 0, f.forgetErr
+	}
+	return f.forgetCount, nil
+}
+
+func (f *fakeSessionStore) SessionMemoryCounts(_ context.Context, campaignID uuid.UUID, sessionIDs []uuid.UUID) (map[uuid.UUID]storage.SessionMemoryStatus, error) {
+	f.memoryCountsCalls++
+	f.memoryCountsCamp = campaignID
+	f.memoryCountsIDs = append([]uuid.UUID(nil), sessionIDs...)
+	if f.memoryCountsErr != nil {
+		return nil, f.memoryCountsErr
+	}
+	out := make(map[uuid.UUID]storage.SessionMemoryStatus, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if st, ok := f.memoryCounts[id]; ok {
+			out[id] = st
+		}
+	}
+	return out, nil
 }
 
 // fakeRecapEngine records the ids it is asked to recap and returns a canned

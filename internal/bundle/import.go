@@ -958,6 +958,21 @@ func importHistory(
 				}
 				participated = append(participated, agentID)
 			}
+			excluded := make([]uuid.UUID, 0, len(c.ExcludedAgentIDs))
+			seenExcluded := make(map[uuid.UUID]struct{}, len(c.ExcludedAgentIDs))
+			for _, ref := range c.ExcludedAgentIDs {
+				agentID, ok := res.AgentIDs[ref]
+				if !ok {
+					// Mirror participated_agent_ids: an excluded ref that maps to no
+					// imported Agent is dropped rather than failing the import.
+					continue
+				}
+				if _, dup := seenExcluded[agentID]; dup {
+					continue
+				}
+				seenExcluded[agentID] = struct{}{}
+				excluded = append(excluded, agentID)
+			}
 			// embedding stays NULL and embedding_model '' by construction (ADR-0011):
 			// InsertTranscriptChunk never writes a vector, so the destination
 			// embedworker regenerates them. The backlog gauge is not refreshed here —
@@ -968,6 +983,8 @@ func importHistory(
 				Content:               c.Content,
 				SpeakerDiscordUserIDs: c.SpeakerDiscordUserIDs,
 				ParticipatedAgentIDs:  participated,
+				ExcludedAgentIDs:      excluded,
+				RecallExcluded:        c.RecallExcluded,
 				StartedAt:             c.StartedAt,
 			}); err != nil {
 				return fmt.Errorf("bundle: import: session %q chunk: %w", s.ID, err)

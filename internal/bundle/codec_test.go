@@ -75,7 +75,7 @@ func fullBundle() *Bundle {
 							{LineID: "l1", Seq: 1, Who: "player", Tag: "Frodo", Kind: "speech", TS: end, Text: "Hi", SpeakerDiscordUserID: "123"},
 						},
 						Chunks: []Chunk{
-							{Content: "Hi there", SpeakerDiscordUserIDs: []string{"123"}, ParticipatedAgentIDs: []string{"a1"}, StartedAt: end},
+							{Content: "Hi there", SpeakerDiscordUserIDs: []string{"123"}, ParticipatedAgentIDs: []string{"a1"}, ExcludedAgentIDs: []string{"a1"}, RecallExcluded: true, StartedAt: end},
 						},
 						Journal: []JournalEntry{
 							{DiscordUserID: "123", WasAt: "the common room", Wanted: "a quiet table", LastDid: "ordered ale", CreatedAt: end},
@@ -168,13 +168,13 @@ func TestDecodeNewerVersionMessage(t *testing.T) {
 	assertNamesBothVersions(t, err)
 }
 
-// TestCheckVersionAcceptsEveryShippedFormat: v9 is current, and
+// TestCheckVersionAcceptsEveryShippedFormat: v10 is current, and
 // every older format still imports — each bump was omitempty additions only.
 func TestCheckVersionAcceptsEveryShippedFormat(t *testing.T) {
-	if FormatVersion != 9 {
-		t.Fatalf("FormatVersion = %d, want 9", FormatVersion)
+	if FormatVersion != 10 {
+		t.Fatalf("FormatVersion = %d, want 10", FormatVersion)
 	}
-	for v := 1; v <= 9; v++ {
+	for v := 1; v <= 10; v++ {
 		if err := CheckVersion(v); err != nil {
 			t.Errorf("CheckVersion(%d) = %v, want nil", v, err)
 		}

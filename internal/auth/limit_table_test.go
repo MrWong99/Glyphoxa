@@ -156,6 +156,15 @@ func TestLimitFor_UnlistedFallsClosed(t *testing.T) {
 	if got := auth.LimitFor("/glyphoxa.management.v1.CampaignService/UpdateNode", connect.IdempotencyUnknown).Class; got != limits.ClassWrite {
 		t.Errorf("UpdateNode: class %s, want write", got)
 	}
+	if got := auth.LimitFor("/glyphoxa.management.v1.CampaignService/ListAgentMemory", connect.IdempotencyNoSideEffects).Class; got != limits.ClassRead {
+		t.Errorf("ListAgentMemory: class %s, want read", got)
+	}
+	if got := auth.LimitFor("/glyphoxa.management.v1.CampaignService/DetachAgentMemory", connect.IdempotencyUnknown).Class; got != limits.ClassWrite {
+		t.Errorf("DetachAgentMemory: class %s, want write", got)
+	}
+	if got := auth.LimitFor("/glyphoxa.management.v1.SessionService/ForgetSessionMemory", connect.IdempotencyUnknown).Class; got != limits.ClassWrite {
+		t.Errorf("ForgetSessionMemory: class %s, want write", got)
+	}
 }
 
 // wantQuota pins the Plan Limit half of the table (ADR-0069 S3): moving a

@@ -282,5 +282,118 @@ func TestSearchChunks_KMustBePositive(t *testing.T) {
 		if _, err := st.SearchChunksByAgent(ctx, campaignID, uuid.New(), vec768(1), k); err == nil {
 			t.Errorf("SearchChunksByAgent k=%d returned nil error", k)
 		}
+		if _, err := st.SearchRecallWorldChunks(ctx, campaignID, vec768(1), k); err == nil {
+			t.Errorf("SearchRecallWorldChunks k=%d returned nil error", k)
+		}
+		if _, err := st.SearchRecallWorldChunksForAgent(ctx, campaignID, uuid.New(), vec768(1), k); err == nil {
+			t.Errorf("SearchRecallWorldChunksForAgent k=%d returned nil error", k)
+		}
+	}
+}
+
+// TestSearchChunks_MemoryExclusionFilters verifies #902 retrieval semantics:
+//   - Detaching agentA from a chunk removes it from SearchChunksByAgent(A) AND
+//     SearchRecallWorldChunksForAgent(A), while SearchRecallWorldChunksForAgent(B),
+//     SearchRecallWorldChunks, and SearchChunksByCampaign still return it.
+//   - Forgetting a session removes its chunks from SearchChunksByAgent,
+//     SearchChunksBySpeaker, SearchRecallWorldChunks, and
+//     SearchRecallWorldChunksForAgent, while SearchChunksByCampaign (human
+//     Transcript Search) STILL returns every chunk intact.
+func TestSearchChunks_MemoryExclusionFilters(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, _, campaignID := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	vs1, err := st.CreateVoiceSession(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession 1: %v", err)
+	}
+	vs2, err := st.CreateVoiceSession(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession 2: %v", err)
+	}
+
+	agentA, agentB := uuid.New(), uuid.New()
+	speaker := "999888777666555444"
+	query := vec768(1, 0)
+
+	insertEmbedded := func(vsID uuid.UUID, content string, agents []uuid.UUID, lead ...float32) uuid.UUID {
+		id, err := st.InsertTranscriptChunk(ctx, storage.TranscriptChunk{
+			CampaignID:            campaignID,
+			VoiceSessionID:        vsID,
+			Content:               content,
+			SpeakerDiscordUserIDs: []string{speaker},
+			ParticipatedAgentIDs:  agents,
+			StartedAt:             time.Date(2026, 7, 5, 18, 0, 0, 0, time.UTC),
+		})
+		if err != nil {
+			t.Fatalf("InsertTranscriptChunk: %v", err)
+		}
+		if err := st.SetChunkEmbedding(ctx, id, vec768(lead...), "test-model"); err != nil {
+			t.Fatalf("SetChunkEmbedding: %v", err)
+		}
+		return id
+	}
+
+	cDetached := insertEmbedded(vs1.ID, "secret for A", []uuid.UUID{agentA, agentB}, 1, 0)
+	cKept := insertEmbedded(vs2.ID, "kept memory", []uuid.UUID{agentA, agentB}, 0.9, 0.1)
+
+	if n, err := st.DetachAgentFromChunks(ctx, campaignID, agentA, []uuid.UUID{cDetached}); err != nil || n != 1 {
+		t.Fatalf("DetachAgentFromChunks = (%d, %v), want (1, nil)", n, err)
+	}
+
+	// agentA: personal & world both exclude cDetached, still return cKept.
+	personalA, err := st.SearchChunksByAgent(ctx, campaignID, agentA, query, 10)
+	if err != nil {
+		t.Fatalf("SearchChunksByAgent(A): %v", err)
+	}
+	if ids := matchIDs(personalA); len(ids) != 1 || ids[0] != cKept {
+		t.Errorf("SearchChunksByAgent(A) = %v, want [%s]", ids, cKept)
+	}
+	worldA, err := st.SearchRecallWorldChunksForAgent(ctx, campaignID, agentA, query, 10)
+	if err != nil {
+		t.Fatalf("SearchRecallWorldChunksForAgent(A): %v", err)
+	}
+	if ids := matchIDs(worldA); len(ids) != 1 || ids[0] != cKept {
+		t.Errorf("SearchRecallWorldChunksForAgent(A) = %v, want [%s]", ids, cKept)
+	}
+
+	// agentB: world & personal still see both chunks, and prefetched world still carries ExcludedAgentIDs.
+	worldB, err := st.SearchRecallWorldChunksForAgent(ctx, campaignID, agentB, query, 10)
+	if err != nil {
+		t.Fatalf("SearchRecallWorldChunksForAgent(B): %v", err)
+	}
+	if len(worldB) != 2 {
+		t.Errorf("SearchRecallWorldChunksForAgent(B) = %d chunks, want 2", len(worldB))
+	}
+	prefetch, err := st.SearchRecallWorldChunks(ctx, campaignID, query, 10)
+	if err != nil {
+		t.Fatalf("SearchRecallWorldChunks: %v", err)
+	}
+	if len(prefetch) != 2 || len(prefetch[0].Chunk.ExcludedAgentIDs) != 1 || prefetch[0].Chunk.ExcludedAgentIDs[0] != agentA {
+		t.Errorf("SearchRecallWorldChunks = %+v, want 2 chunks with ExcludedAgentIDs=[%s] on nearest", prefetch, agentA)
+	}
+
+	// Forget vs1: cDetached disappears from all NPC and Stand-in recall,
+	// while SearchChunksByCampaign STILL returns both cDetached and cKept!
+	if n, err := st.ForgetSessionMemory(ctx, campaignID, vs1.ID); err != nil || n != 1 {
+		t.Fatalf("ForgetSessionMemory = (%d, %v), want (1, nil)", n, err)
+	}
+	if personalB, err := st.SearchChunksByAgent(ctx, campaignID, agentB, query, 10); err != nil || len(personalB) != 1 || personalB[0].Chunk.ID != cKept {
+		t.Errorf("SearchChunksByAgent(B) after forget = %v, %v; want [%s]", matchIDs(personalB), err, cKept)
+	}
+	if spk, err := st.SearchChunksBySpeaker(ctx, campaignID, speaker, query, 10); err != nil || len(spk) != 1 || spk[0].Chunk.ID != cKept {
+		t.Errorf("SearchChunksBySpeaker after forget = %v, %v; want [%s]", matchIDs(spk), err, cKept)
+	}
+	if w, err := st.SearchRecallWorldChunks(ctx, campaignID, query, 10); err != nil || len(w) != 1 || w[0].Chunk.ID != cKept {
+		t.Errorf("SearchRecallWorldChunks after forget = %v, %v; want [%s]", matchIDs(w), err, cKept)
+	}
+	if wB, err := st.SearchRecallWorldChunksForAgent(ctx, campaignID, agentB, query, 10); err != nil || len(wB) != 1 || wB[0].Chunk.ID != cKept {
+		t.Errorf("SearchRecallWorldChunksForAgent(B) after forget = %v, %v; want [%s]", matchIDs(wB), err, cKept)
+	}
+	// Human Transcript Search MUST remain untouched!
+	if human, err := st.SearchChunksByCampaign(ctx, campaignID, query, 10); err != nil || len(human) != 2 {
+		t.Errorf("SearchChunksByCampaign after forget = %d, %v; want 2 (transcripts intact)", len(human), err)
 	}
 }

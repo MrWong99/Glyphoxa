@@ -113,7 +113,11 @@ func (c campaignRetriever) SearchChunksBySpeaker(context.Context, uuid.UUID, str
 	return nil, nil
 }
 
-func (c campaignRetriever) SearchChunksByCampaign(_ context.Context, campaignID uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
+func (c campaignRetriever) SearchRecallWorldChunks(_ context.Context, campaignID uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
+	return []storage.ChunkMatch{chunkMatch(c.world[campaignID])}, nil
+}
+
+func (c campaignRetriever) SearchRecallWorldChunksForAgent(_ context.Context, campaignID, _ uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
 	return []storage.ChunkMatch{chunkMatch(c.world[campaignID])}, nil
 }
 
@@ -366,7 +370,13 @@ func (c cancelDuringSearch) SearchChunksBySpeaker(context.Context, uuid.UUID, st
 	return nil, nil
 }
 
-func (c cancelDuringSearch) SearchChunksByCampaign(ctx context.Context, _ uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
+func (c cancelDuringSearch) SearchRecallWorldChunks(ctx context.Context, _ uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
+	close(c.searching)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (c cancelDuringSearch) SearchRecallWorldChunksForAgent(ctx context.Context, _, _ uuid.UUID, _ []float32, _ int) ([]storage.ChunkMatch, error) {
 	close(c.searching)
 	<-ctx.Done()
 	return nil, ctx.Err()

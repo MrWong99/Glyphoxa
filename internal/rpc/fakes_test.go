@@ -1519,3 +1519,92 @@ func (f *fakeOrganizeStore) DeleteBoard(_ context.Context, _, id uuid.UUID) erro
 	}
 	return storage.ErrNotFound
 }
+
+// fakeAgentMemoryStore fakes the NPC memory inspection & detachment slice (#902).
+type fakeAgentMemoryStore struct {
+	*fakeActive
+
+	agents      map[uuid.UUID]storage.Agent
+	getAgentErr error
+
+	chunks    []storage.AgentMemoryChunk
+	listErr   error
+	listCalls int
+	listCamp  uuid.UUID
+	listAgent uuid.UUID
+
+	detachCount int64
+	detachErr   error
+
+	detachChunksCalls  int
+	detachChunksCamp   uuid.UUID
+	detachChunksAgent  uuid.UUID
+	detachChunksIDs    []uuid.UUID
+	detachSessionCalls int
+	detachSessionCamp  uuid.UUID
+	detachSessionAgent uuid.UUID
+	detachSessionID    uuid.UUID
+	detachAllCalls     int
+	detachAllCamp      uuid.UUID
+	detachAllAgent     uuid.UUID
+}
+
+func newFakeAgentMemoryStore() *fakeAgentMemoryStore {
+	return &fakeAgentMemoryStore{
+		fakeActive: newFakeActive(),
+		agents:     map[uuid.UUID]storage.Agent{},
+	}
+}
+
+func (f *fakeAgentMemoryStore) GetAgent(_ context.Context, id uuid.UUID) (storage.Agent, error) {
+	if f.getAgentErr != nil {
+		return storage.Agent{}, f.getAgentErr
+	}
+	a, ok := f.agents[id]
+	if !ok {
+		return storage.Agent{}, storage.ErrNotFound
+	}
+	return a, nil
+}
+
+func (f *fakeAgentMemoryStore) ListAgentMemoryChunks(_ context.Context, campaignID, agentID uuid.UUID) ([]storage.AgentMemoryChunk, error) {
+	f.listCalls++
+	f.listCamp = campaignID
+	f.listAgent = agentID
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.chunks, nil
+}
+
+func (f *fakeAgentMemoryStore) DetachAgentFromChunks(_ context.Context, campaignID, agentID uuid.UUID, chunkIDs []uuid.UUID) (int64, error) {
+	f.detachChunksCalls++
+	f.detachChunksCamp = campaignID
+	f.detachChunksAgent = agentID
+	f.detachChunksIDs = append([]uuid.UUID(nil), chunkIDs...)
+	if f.detachErr != nil {
+		return 0, f.detachErr
+	}
+	return f.detachCount, nil
+}
+
+func (f *fakeAgentMemoryStore) DetachAgentFromSession(_ context.Context, campaignID, agentID, voiceSessionID uuid.UUID) (int64, error) {
+	f.detachSessionCalls++
+	f.detachSessionCamp = campaignID
+	f.detachSessionAgent = agentID
+	f.detachSessionID = voiceSessionID
+	if f.detachErr != nil {
+		return 0, f.detachErr
+	}
+	return f.detachCount, nil
+}
+
+func (f *fakeAgentMemoryStore) DetachAgentAllMemory(_ context.Context, campaignID, agentID uuid.UUID) (int64, error) {
+	f.detachAllCalls++
+	f.detachAllCamp = campaignID
+	f.detachAllAgent = agentID
+	if f.detachErr != nil {
+		return 0, f.detachErr
+	}
+	return f.detachCount, nil
+}

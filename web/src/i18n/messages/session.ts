@@ -186,6 +186,14 @@ export const en = {
   "session.viewingPastUnknown": "Viewing an earlier session.",
   "session.backToLive": "Back to live",
   "session.backToLatest": "Back to latest",
+  "session.forgetForNpcs": "Forget for NPCs",
+  "session.forgottenByNpcs": "Forgotten by NPCs",
+  "session.forgetConfirmTitle": "Forget this session for NPCs?",
+  "session.forgetConfirmDesc":
+    "All NPC memory links and Hot Context recall for this session will be removed. The transcript remains intact, readable, and searchable.",
+  "session.forgetConfirmAction": "Forget for NPCs",
+  "session.forgottenToast": "Excluded this session from NPC memory. The transcript remains intact.",
+  "session.couldntForget": "Couldn't exclude session from NPC memory: {message}",
 
   // --- Transcript search -----------------------------------------------------
   "session.searchTranscript": "Search the transcript",
@@ -546,6 +554,16 @@ export const de: Record<keyof typeof en, string> = {
   "session.viewingPastUnknown": "Du siehst eine frühere Session.",
   "session.backToLive": "Zurück zur Live-Session",
   "session.backToLatest": "Zurück zur letzten Session",
+  "session.forgetForNpcs": "Für NPCs vergessen",
+  "session.forgottenByNpcs": "Von NPCs vergessen",
+  "session.forgetConfirmTitle": "Diese Session für NPCs vergessen?",
+  "session.forgetConfirmDesc":
+    "Alle NPC-Erinnerungsverknüpfungen und der Hot-Context-Abruf für diese Session werden entfernt. Die Mitschrift bleibt vollständig erhalten, lesbar und durchsuchbar.",
+  "session.forgetConfirmAction": "Für NPCs vergessen",
+  "session.forgottenToast":
+    "Diese Session wurde aus der NPC-Erinnerung entfernt. Die Mitschrift bleibt erhalten.",
+  "session.couldntForget":
+    "Session konnte nicht aus der NPC-Erinnerung entfernt werden: {message}",
 
   "session.searchTranscript": "Mitschrift durchsuchen",
   "session.searchPlaceholder": "Alle Sessions durchsuchen — Sprecher und Text",

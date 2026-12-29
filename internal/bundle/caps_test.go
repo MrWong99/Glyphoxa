@@ -105,6 +105,9 @@ func TestValidateCaps_EveryCappedField(t *testing.T) {
 		{"history.sessions[0].chunks[0].participated_agent_ids", func(c *Campaign) {
 			c.History.Sessions[0].Chunks[0].ParticipatedAgentIDs = many(65)
 		}},
+		{"history.sessions[0].chunks[0].excluded_agent_ids", func(c *Campaign) {
+			c.History.Sessions[0].Chunks[0].ExcludedAgentIDs = many(65)
+		}},
 		{"history.sessions[0].appearances[0].line_id", func(c *Campaign) {
 			c.History.Sessions[0].Appearances[0].LineID = long(65)
 		}},

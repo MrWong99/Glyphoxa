@@ -54,7 +54,12 @@ import (
 // import like agent_ids. Omitempty again, so v1 to v8 bundles import unchanged.
 // Guild-specific Discord channel IDs (scene_discord_channel_id) are never
 // exported, matching highlight_share_channel_id and voice_channel_id.
-const FormatVersion = 9
+//
+// v10 (#902) added per-chunk NPC memory exclusion fields on History chunks
+// (excluded_agent_ids, remapped like participated_agent_ids, and
+// recall_excluded for session-wide memory forgetting). Omitempty again, so
+// v1 to v9 bundles import unchanged.
+const FormatVersion = 10
 
 // MinSupportedVersion is the oldest format this build can import.
 const MinSupportedVersion = 1

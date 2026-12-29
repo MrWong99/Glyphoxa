@@ -6,10 +6,13 @@ import { useQuery } from "@connectrpc/connect-query";
 import { create } from "@bufbuild/protobuf";
 
 import {
+  AgentMemoryChunkSchema,
+  AgentMemorySessionSchema,
   AgentSchema,
   CampaignService,
   GeneratePersonaResponseSchema,
   GraphNodeSchema,
+  ListAgentMemoryResponseSchema,
   ListToolGrantsResponseSchema,
   ListVoicesResponseSchema,
   NodeType,
@@ -61,6 +64,8 @@ function renderEditor(
     noReread?: boolean;
     /** The Tool Grant catalog the server lists for this Agent; default: dice only. */
     grants?: { toolName: string; description: string; granted: boolean }[];
+    /** Linked memory chunks returned by ListAgentMemory; default: none. */
+    memoryChunkCount?: number;
   } = {},
 ) {
   let stored = create(AgentSchema, opts.agent ?? MIRA);
@@ -117,6 +122,33 @@ function renderEditor(
             create(ToolGrantSchema, g),
           ),
         }),
+      listAgentMemory: () => {
+        const count = opts.memoryChunkCount ?? 0;
+        if (count === 0) {
+          return create(ListAgentMemoryResponseSchema, {
+            totalChunkCount: 0,
+            sessionCount: 0,
+            sessions: [],
+          });
+        }
+        return create(ListAgentMemoryResponseSchema, {
+          totalChunkCount: count,
+          sessionCount: 1,
+          sessions: [
+            create(AgentMemorySessionSchema, {
+              voiceSessionId: "vs-1",
+              status: "ended",
+              chunkCount: count,
+              chunks: Array.from({ length: count }, (_, idx) =>
+                create(AgentMemoryChunkSchema, {
+                  id: `ch-${idx + 1}`,
+                  content: `Memory chunk ${idx + 1}`,
+                }),
+              ),
+            }),
+          ],
+        });
+      },
     });
   });
 
@@ -668,5 +700,31 @@ describe("AgentEditor personality draft", () => {
   it("offers no AI draft for the Butler", () => {
     renderEditor({ agent: { id: "b1", campaignId: "c1", role: "butler", name: "Glyphoxa", addressOnly: true } });
     expect(screen.queryByLabelText("Draft with AI")).not.toBeInTheDocument();
+  });
+});
+
+describe("AgentEditor recalled memory integration (#902)", () => {
+  it("always shows Recalled memory for Character NPCs without dirtying the form", async () => {
+    renderEditor({ memoryChunkCount: 0 });
+    expect(await screen.findByTestId("agent-memory-section")).toBeInTheDocument();
+    expect(await screen.findByText("No recalled memories yet.")).toBeInTheDocument();
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+  });
+
+  it("hides Recalled memory for the Butler when it has 0 chunks and shows it when > 0", async () => {
+    const emptyButler = renderEditor({
+      agent: { id: "b1", campaignId: "c1", role: "butler", name: "Glyphoxa", addressOnly: true },
+      memoryChunkCount: 0,
+    });
+    expect(emptyButler.updates).toEqual([]);
+    await waitFor(() =>
+      expect(screen.queryByTestId("agent-memory-section")).not.toBeInTheDocument(),
+    );
+
+    renderEditor({
+      agent: { id: "b2", campaignId: "c1", role: "butler", name: "Glyphoxa", addressOnly: true },
+      memoryChunkCount: 2,
+    });
+    expect(await screen.findByText("2 memories across 1 session")).toBeInTheDocument();
   });
 });

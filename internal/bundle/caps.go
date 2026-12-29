@@ -253,6 +253,7 @@ func ValidateCaps(b *Bundle) error {
 				c.text(cp+".content", ch.Content, maxChunkRunes)
 				c.list(cp+".speaker_discord_user_ids", ch.SpeakerDiscordUserIDs, textCap{runes: capDiscordID.runes, items: maxChunkRefs})
 				c.count(cp+".participated_agent_ids", len(ch.ParticipatedAgentIDs), maxChunkRefs)
+				c.count(cp+".excluded_agent_ids", len(ch.ExcludedAgentIDs), maxChunkRefs)
 			}
 			for j, a := range s.Appearances {
 				c.text(fmt.Sprintf("%s.appearances[%d].line_id", p, j), a.LineID, maxKeyRunes)

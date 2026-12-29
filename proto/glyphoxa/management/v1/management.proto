@@ -672,6 +672,97 @@ service CampaignService {
   // configured). Writes NOTHING to Postgres or blob storage: the GM previews
   // the draft and explicitly saves or applies it. GM-only; paid Rate Limit Class.
   rpc GenerateTheme(GenerateThemeRequest) returns (GenerateThemeResponse);
+
+  // ── NPC Memory Detachment (#902) ──────────────────────────────────────────
+  // GM-only controls to inspect and detach a Character NPC's linked Transcript
+  // Chunks without deleting or altering the underlying Voice Session transcripts.
+
+  // ListAgentMemory returns the Transcript Chunks currently linked to one
+  // Character NPC (in participated_agent_ids and not recall_excluded), grouped
+  // by Voice Session newest-first. GM-only; read-only.
+  rpc ListAgentMemory(ListAgentMemoryRequest) returns (ListAgentMemoryResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+
+  // DetachAgentMemory detaches a Character NPC from selected Transcript Chunks,
+  // all chunks of one Voice Session, or all chunks in the Campaign, removing the
+  // NPC from participated_agent_ids and recording it in excluded_agent_ids so
+  // detached chunks cannot rebound into World Hot Context. Transcripts remain
+  // intact. GM-only; state-changing.
+  rpc DetachAgentMemory(DetachAgentMemoryRequest) returns (DetachAgentMemoryResponse);
+}
+
+// ListAgentMemoryRequest names the Character NPC whose linked memory chunks
+// to list (#902).
+message ListAgentMemoryRequest {
+  // agent_id is the Character NPC's UUID.
+  string agent_id = 1 [(limit) = {max_len: 64}];
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// AgentMemoryChunk is one Transcript Chunk currently linked to a Character NPC (#902).
+message AgentMemoryChunk {
+  // id is the chunk's UUID.
+  string id = 1;
+  // started_at is when the chunk's speech started.
+  google.protobuf.Timestamp started_at = 2;
+  // content is the chunk's utterances text.
+  string content = 3;
+}
+
+// AgentMemorySession groups an NPC's linked memory chunks under their owning
+// Voice Session (#902).
+message AgentMemorySession {
+  // voice_session_id is the owning Voice Session's UUID (empty if unbound).
+  string voice_session_id = 1;
+  // started_at is when the Voice Session started.
+  google.protobuf.Timestamp started_at = 2;
+  // ended_at is when the Voice Session ended; unset while running.
+  google.protobuf.Timestamp ended_at = 3;
+  // status is the Voice Session's lifecycle status ("running", "ended", "failed").
+  string status = 4;
+  // chunk_count is the number of linked chunks in this session.
+  int32 chunk_count = 5;
+  // chunks are the NPC's linked chunks in this session, newest first.
+  repeated AgentMemoryChunk chunks = 6;
+}
+
+// ListAgentMemoryResponse carries an NPC's linked memory chunks grouped by
+// Voice Session (#902).
+message ListAgentMemoryResponse {
+  // total_chunk_count is the total number of linked chunks across all sessions.
+  int32 total_chunk_count = 1;
+  // session_count is the number of sessions containing linked chunks.
+  int32 session_count = 2;
+  // sessions are the Voice Sessions containing linked chunks, newest first.
+  repeated AgentMemorySession sessions = 3;
+}
+
+// DetachAgentMemoryRequest detaches a Character NPC from selected chunks, a
+// single Voice Session, or all memory in the Campaign (#902). Exactly one mode
+// must be specified: non-empty chunk_ids, non-empty voice_session_id, or
+// detach_all=true.
+message DetachAgentMemoryRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  // agent_id is the Character NPC's UUID.
+  string agent_id = 2 [(limit) = {max_len: 64}];
+  // chunk_ids detaches specific Transcript Chunks by UUID.
+  repeated string chunk_ids = 3 [(limit) = {
+    max_items: 500
+    max_len: 64
+  }];
+  // voice_session_id detaches all chunks in one Voice Session.
+  string voice_session_id = 4 [(limit) = {max_len: 64}];
+  // detach_all detaches the NPC from every linked chunk in the Campaign.
+  bool detach_all = 5;
+}
+
+// DetachAgentMemoryResponse reports how many Transcript Chunks were detached (#902).
+message DetachAgentMemoryResponse {
+  // detached_count is the number of chunks updated.
+  int32 detached_count = 1;
 }
 
 // ToolGrant is one built-in Tool's availability and grant state for a single
@@ -3903,6 +3994,28 @@ service SessionService {
   // (mirroring SetHighlightSound). State-changing (spends provider money):
   // CSRF + auth + GM-only guard it.
   rpc RetryHighlightImage(RetryHighlightImageRequest) returns (RetryHighlightImageResponse);
+  // ForgetSessionMemory excludes every Transcript Chunk of a Voice Session from
+  // NPC and Stand-in Hot Context recall (recall_excluded=true,
+  // participated_agent_ids='{}') without deleting or altering the session's
+  // transcript lines, chunks, recaps, or human Transcript Search (#902).
+  // GM-only; state-changing.
+  rpc ForgetSessionMemory(ForgetSessionMemoryRequest) returns (ForgetSessionMemoryResponse);
+}
+
+// ForgetSessionMemoryRequest names the Voice Session whose chunks should be
+// excluded from NPC and Stand-in Hot Context recall (#902).
+message ForgetSessionMemoryRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  // session_id is the Voice Session's UUID.
+  string session_id = 2 [(limit) = {max_len: 64}];
+}
+
+// ForgetSessionMemoryResponse reports how many Transcript Chunks were excluded
+// from NPC and Stand-in recall (#902).
+message ForgetSessionMemoryResponse {
+  // detached_chunk_count is the number of chunks updated.
+  int32 detached_chunk_count = 1;
 }
 
 // Highlight is the wire view of a Session Highlight row (#308, Epic 8): a
@@ -4316,6 +4429,12 @@ message VoiceSession {
   // rejection reason for a "failed" session (#123), or the reconciled reason for a
   // boot-orphaned row (#143). Empty for a clean "ended" stop and while running.
   string end_reason = 7;
+  // memory_chunk_count is the number of Transcript Chunks in this session still
+  // eligible for NPC and Stand-in Hot Context recall (not recall_excluded) (#902).
+  int32 memory_chunk_count = 8;
+  // memory_forgotten is true when this session has Transcript Chunks and all of
+  // them have been marked recall_excluded via ForgetSessionMemory (#902).
+  bool memory_forgotten = 9;
 }
 
 // GetSessionRequest is the (empty) request; the active campaign and the
