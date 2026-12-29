@@ -182,10 +182,19 @@ type sceneFrame struct {
 	Name             string   `json:"name"`
 	AgentIDs         []string `json:"agent_ids"`
 	OffSceneAgentIDs []string `json:"off_scene_agent_ids"`
+	HasBackdrop      bool     `json:"has_backdrop"`
+	BackdropRev      string   `json:"backdrop_rev"`
 }
 
 func newSceneFrame(ev voiceevent.SceneChanged) sceneFrame {
-	f := sceneFrame{SceneID: ev.SceneID, Name: ev.Name, AgentIDs: ev.AgentIDs, OffSceneAgentIDs: ev.OffAgentIDs}
+	f := sceneFrame{
+		SceneID:          ev.SceneID,
+		Name:             ev.Name,
+		AgentIDs:         ev.AgentIDs,
+		OffSceneAgentIDs: ev.OffAgentIDs,
+		HasBackdrop:      ev.HasBackdrop,
+		BackdropRev:      ev.BackdropRev,
+	}
 	if f.AgentIDs == nil {
 		f.AgentIDs = []string{}
 	}

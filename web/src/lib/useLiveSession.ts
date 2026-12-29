@@ -79,14 +79,15 @@ export type LiveSession = {
 const NO_IDS: readonly string[] = [];
 
 export function useLiveSession(): LiveSession {
-  // The live Voice Session is the GM's to see and run: no Guest Right covers
-  // it (ADR-0065), so a Campaign Guest's shell does not poll for it and always
-  // reads "not live".
-  const { manage } = useCan();
+  // GMs and Campaign Guests with `transcripts.read` can watch the live Voice
+  // Session (redacted server-side for guests to non-spoiler session & scene
+  // status only, ADR-0065 / ADR-0072). Guests without `transcripts.read` never
+  // poll GetSession and always read "not live".
+  const { manage, transcriptsRead } = useCan();
   const { data } = useQuery(
     SessionService.method.getSession,
     {},
-    { refetchInterval: liveSessionRefetchInterval, enabled: manage },
+    { refetchInterval: liveSessionRefetchInterval, enabled: manage || transcriptsRead },
   );
   // Rendered from retained data: a failed background refetch keeps the last
   // known answer instead of flickering the marker off.

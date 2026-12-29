@@ -17,6 +17,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/billing"
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
+	"github.com/MrWong99/Glyphoxa/internal/scenebackdrop"
 	"github.com/MrWong99/Glyphoxa/internal/search"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
@@ -219,6 +220,9 @@ func (s *SessionServer) GetSession(
 	if err != nil {
 		return nil, err
 	}
+	if guest, isGuest := auth.Guest(ctx); isGuest {
+		return s.getGuestSession(ctx, tenantID, guest)
+	}
 	var liveCampaignID string
 	if vs, active, aerr := s.mgr.Active(ctx, tenantID); aerr == nil && active {
 		liveCampaignID = vs.CampaignID.String()
@@ -267,6 +271,87 @@ func (s *SessionServer) GetSession(
 		return nil, internalErr(s.log, "GetSession: get latest voice session failed", err)
 	}
 	idle.Session = toProtoVoiceSession(latest)
+	return connect.NewResponse(idle), nil
+}
+
+// activeSceneReadModel is the optional split-mode read-model surface on
+// SessionStore (*storage.Store satisfies it). Used to resolve a live session's
+// active Scene for Campaign Guests when the web tier is split from the voice
+// worker and cannot read the worker's in-memory scene snapshot.
+type activeSceneReadModel interface {
+	GetVoiceSessionActiveScene(ctx context.Context, sessionID uuid.UUID) (uuid.NullUUID, error)
+	GetScene(ctx context.Context, campaignID, id uuid.UUID) (storage.Scene, error)
+}
+
+// getGuestSession serves the strictly redacted, spoiler-free GetSession view
+// for a Campaign Guest holding transcripts.read:
+//   - Always pinned to guest.CampaignID (never leaks whether another Campaign
+//     of the host Tenant has a live session).
+//   - Blanks VoiceSession.end_reason (matching ListSessions).
+//   - Omits ALL GM-only fields (muted_agent_ids, off_scene_agent_ids,
+//     spend_cap_state, estimated_spend_usd, standin_character_ids,
+//     party_marker, and active_scene.agent_ids).
+func (s *SessionServer) getGuestSession(
+	ctx context.Context,
+	tenantID uuid.UUID,
+	guest auth.GuestScope,
+) (*connect.Response[managementv1.GetSessionResponse], error) {
+	// Honor explicit Campaign Scope (ADR-0075): a guest asking about any
+	// Campaign other than their own guest Campaign gets an empty idle answer
+	// without touching storage or leaking whether another Campaign is live.
+	if want, scoped := auth.RequestedCampaign(ctx); scoped && want != guest.CampaignID {
+		return connect.NewResponse(&managementv1.GetSessionResponse{Active: false}), nil
+	}
+	auth.NoteResolvedCampaign(ctx, guest.CampaignID)
+
+	if vs, active, aerr := s.mgr.Active(ctx, tenantID); aerr == nil && active && vs.CampaignID == guest.CampaignID {
+		pbVS := toProtoVoiceSession(vs)
+		pbVS.EndReason = ""
+		scene, sceneKnown := s.sceneLayer(tenantID)
+		activeScene := toProtoGuestActiveScene(scene.Active)
+		if !sceneKnown {
+			if rm, ok := s.store.(activeSceneReadModel); ok {
+				if sid, rerr := rm.GetVoiceSessionActiveScene(ctx, vs.ID); rerr == nil {
+					if !sid.Valid {
+						sceneKnown = true
+					} else {
+						sc, serr := rm.GetScene(ctx, guest.CampaignID, sid.UUID)
+						switch {
+						case serr == nil:
+							sceneKnown = true
+							activeScene = &managementv1.ActiveScene{
+								Id:          sc.ID.String(),
+								Name:        sc.Name,
+								HasBackdrop: sc.HasBackdrop(),
+								BackdropRev: scenebackdrop.Rev(sc.BackdropBlobKey, sc.BackdropUpdatedAt),
+							}
+						case errors.Is(serr, storage.ErrNotFound):
+							sceneKnown = true
+						}
+					}
+				}
+			}
+		}
+		return connect.NewResponse(&managementv1.GetSessionResponse{
+			Session:        pbVS,
+			Active:         true,
+			ActiveScene:    activeScene,
+			SceneKnown:     sceneKnown,
+			LiveCampaignId: guest.CampaignID.String(),
+		}), nil
+	}
+
+	idle := &managementv1.GetSessionResponse{Active: false}
+	latest, err := s.store.GetLatestVoiceSession(ctx, guest.CampaignID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return connect.NewResponse(idle), nil
+	}
+	if err != nil {
+		return nil, internalErr(s.log, "GetSession: get latest voice session for guest failed", err)
+	}
+	pbVS := toProtoVoiceSession(latest)
+	pbVS.EndReason = ""
+	idle.Session = pbVS
 	return connect.NewResponse(idle), nil
 }
 

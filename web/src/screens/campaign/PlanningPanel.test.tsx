@@ -1,10 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Code, ConnectError } from "@connectrpc/connect";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
+import { create } from "@bufbuild/protobuf";
 
-import { GuestRight } from "@gen/glyphoxa/management/v1/management_pb";
+import {
+  ActiveSceneSchema,
+  CampaignService,
+  ChatService,
+  GetSessionResponseSchema,
+  GuestRight,
+  ListPlanningThreadsResponseSchema,
+  ListScenesResponseSchema,
+  SceneSchema,
+  SessionService,
+  VoiceSessionSchema,
+} from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
+import { WallpaperLayer } from "@/components/WallpaperLayer";
 import { makeQueryClient } from "@/lib/queryClient";
+import { useAuthenticatedThemeScope } from "@/lib/theme";
 import { AsGuest } from "@/test/guest";
 import { PlanningPanel } from "./PlanningPanel";
 
@@ -768,5 +782,193 @@ describe("PlanningPanel composer", () => {
     expect(copied).toContain("**Butler**");
     expect(copied).toContain("the keeper is a smuggler");
     expect(copyAllBtn).toHaveAttribute("data-copied", "true");
+  });
+
+  it("lets a GM pick a prepared Scene backdrop on the Planning screen even when idle, and cleans up on unmount", async () => {
+    const transport = createRouterTransport(({ service }) => {
+      service(ChatService, {
+        listPlanningThreads: () => create(ListPlanningThreadsResponseSchema, { threads: [] }),
+      });
+      service(CampaignService, {
+        listScenes: () =>
+          create(ListScenesResponseSchema, {
+            scenes: [
+              create(SceneSchema, { id: "s1", name: "The Yawning Portal", hasBackdrop: true, backdropRev: "rev1" }),
+              create(SceneSchema, { id: "s2", name: "No Image Room", hasBackdrop: false }),
+            ],
+          }),
+      });
+      service(SessionService, {
+        getSession: () => create(GetSessionResponseSchema, { active: false }),
+      });
+    });
+
+    function PlanningSurface({ show }: { show: boolean }) {
+      useAuthenticatedThemeScope(true, "planning");
+      return (
+        <>
+          <WallpaperLayer />
+          {show && <PlanningPanel campaignId={CAMPAIGN_ID} />}
+        </>
+      );
+    }
+
+    const { rerender } = render(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <PlanningSurface show />
+      </Providers>,
+    );
+
+    const picker = await screen.findByTestId("planning-backdrop-picker");
+    const trigger = within(picker).getByRole("combobox", { name: "Scene backdrop" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const list = await screen.findByRole("listbox");
+    // Only scenes with backdrops appear alongside Theme wallpaper.
+    expect(within(list).queryByRole("option", { name: "No Image Room" })).not.toBeInTheDocument();
+    fireEvent.click(await within(list).findByRole("option", { name: "The Yawning Portal" }));
+
+    await waitFor(() => {
+      const layer = screen.getByTestId("wallpaper-layer");
+      expect(layer).toHaveAttribute("data-surface", "planning");
+      expect(layer).toHaveAttribute("data-source", "scene");
+      expect(layer.querySelector("img")).toHaveAttribute(
+        "src",
+        `/api/v1/scenes/s1/backdrop?v=rev1&campaign=${CAMPAIGN_ID}`,
+      );
+    });
+
+    // Unmounting PlanningPanel clears the local override cleanly.
+    rerender(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <PlanningSurface show={false} />
+      </Providers>,
+    );
+    await waitFor(() => expect(screen.queryByTestId("wallpaper-layer")).toBeNull());
+  });
+
+  it("shows Live scene option in Planning backdrop picker while a live Scene backdrop is active and lets GM override locally to Theme wallpaper", async () => {
+    const transport = createRouterTransport(({ service }) => {
+      service(ChatService, {
+        listPlanningThreads: () => create(ListPlanningThreadsResponseSchema, { threads: [] }),
+      });
+      service(CampaignService, {
+        listScenes: () =>
+          create(ListScenesResponseSchema, {
+            scenes: [
+              create(SceneSchema, { id: "s1", name: "The Yawning Portal", hasBackdrop: true, backdropRev: "rev1" }),
+              create(SceneSchema, { id: "s2", name: "Undermountain", hasBackdrop: true, backdropRev: "rev2" }),
+            ],
+          }),
+      });
+    });
+
+    const { resolveSceneBackdrop } = await import("@/lib/sceneBackdrop");
+    const { useTheme } = await import("@/lib/theme");
+    const { useEffect } = await import("react");
+
+    function LivePlanningSurface({ live }: { live: boolean }) {
+      useAuthenticatedThemeScope(true, "planning");
+      const { setLiveSceneBackdrop } = useTheme();
+      useEffect(() => {
+        setLiveSceneBackdrop(
+          live
+            ? resolveSceneBackdrop("s1", "planning", {
+                rev: "rev1",
+                campaignId: CAMPAIGN_ID,
+                sceneName: "The Yawning Portal",
+              })
+            : null,
+        );
+      }, [live, setLiveSceneBackdrop]);
+      return (
+        <>
+          <WallpaperLayer />
+          <PlanningPanel campaignId={CAMPAIGN_ID} />
+        </>
+      );
+    }
+
+    const { rerender } = render(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <LivePlanningSurface live />
+      </Providers>,
+    );
+
+    // Defaults to following the live Scene backdrop.
+    await waitFor(() => {
+      expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+        "src",
+        `/api/v1/scenes/s1/backdrop?v=rev1&campaign=${CAMPAIGN_ID}`,
+      );
+    });
+
+    const trigger = within(await screen.findByTestId("planning-backdrop-picker")).getByRole("combobox", {
+      name: "Scene backdrop",
+    });
+    expect(trigger).toHaveTextContent("Live scene: The Yawning Portal");
+
+    // GM can switch locally to Theme wallpaper (clears scene backdrop when theme has no wallpaper).
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const list = await screen.findByRole("listbox");
+    fireEvent.click(await within(list).findByRole("option", { name: "Theme wallpaper" }));
+    await waitFor(() => expect(screen.queryByTestId("wallpaper-layer")).toBeNull());
+    expect(trigger).toHaveTextContent("Theme wallpaper");
+
+    // When the live session ends while "theme" is selected, the Select collapses
+    // cleanly to "auto" (showing "Theme wallpaper", never an orphaned blank value).
+    rerender(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <LivePlanningSurface live={false} />
+      </Providers>,
+    );
+    await waitFor(() => expect(trigger).toHaveTextContent("Theme wallpaper"));
+    expect(screen.queryByTestId("wallpaper-layer")).toBeNull();
+
+    // Or pick another prepared Scene locally.
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await within(await screen.findByRole("listbox")).findByRole("option", { name: "Undermountain" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+        "src",
+        `/api/v1/scenes/s2/backdrop?v=rev2&campaign=${CAMPAIGN_ID}`,
+      );
+    });
+  });
+
+  it("hides the Scene backdrop picker from Campaign Guests on Planning and never calls ListScenes", async () => {
+    let listScenesCalls = 0;
+    const transport = createRouterTransport(({ service }) => {
+      service(ChatService, {
+        listPlanningThreads: () => create(ListPlanningThreadsResponseSchema, { threads: [] }),
+      });
+      service(CampaignService, {
+        listScenes: () => {
+          listScenesCalls++;
+          return create(ListScenesResponseSchema, {
+            scenes: [create(SceneSchema, { id: "s1", name: "The Yawning Portal", hasBackdrop: true, backdropRev: "r1" })],
+          });
+        },
+      });
+      service(SessionService, {
+        getSession: () =>
+          create(GetSessionResponseSchema, {
+            active: true,
+            session: create(VoiceSessionSchema, { id: "vs1" }),
+            activeScene: create(ActiveSceneSchema, { id: "s1", name: "The Yawning Portal", hasBackdrop: true, backdropRev: "r1" }),
+          }),
+      });
+    });
+
+    render(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <AsGuest rights={[GuestRight.PLANNING_USE]}>
+          <PlanningPanel campaignId={CAMPAIGN_ID} />
+        </AsGuest>
+      </Providers>,
+    );
+
+    await screen.findByText(/What can the Butler do/i);
+    expect(screen.queryByTestId("planning-backdrop-picker")).not.toBeInTheDocument();
+    expect(listScenesCalls).toBe(0);
   });
 });

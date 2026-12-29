@@ -5,6 +5,7 @@ import { HighlightSchema, MapSchema, NodeSchema } from "@gen/glyphoxa/management
 import { mapImageURL } from "@/screens/campaign/mapImage";
 import { portraitURL } from "@/screens/campaign/NodePortrait";
 import { highlightMediaURL } from "@/screens/session/highlightMedia";
+import { sceneBackdropURL } from "@/lib/sceneBackdrop";
 import { themeAssetURL } from "@/lib/theme";
 
 // The byte mounts (an <img>/<audio> cannot speak Connect) take the Campaign
@@ -49,5 +50,15 @@ describe("byte URLs carry the campaign", () => {
       "/api/v1/themes/theme-1/assets/session?v=abc123&campaign=camp-a",
     );
     expect(themeAssetURL("theme-1", "planning")).toBe("/api/v1/themes/theme-1/assets/planning");
+  });
+
+  it("a scene backdrop carries optional ?v= cache-buster and ?campaign= scope", () => {
+    expect(sceneBackdropURL("scene-1")).toBe("/api/v1/scenes/scene-1/backdrop");
+    expect(sceneBackdropURL("scene-1", { rev: "rev42", campaignId: "camp-a" })).toBe(
+      "/api/v1/scenes/scene-1/backdrop?v=rev42&campaign=camp-a",
+    );
+    expect(sceneBackdropURL("s/1", { rev: "r 1", campaignId: "a&b" })).toBe(
+      "/api/v1/scenes/s%2F1/backdrop?v=r+1&campaign=a%26b",
+    );
   });
 });

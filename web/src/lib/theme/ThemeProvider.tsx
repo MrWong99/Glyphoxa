@@ -11,7 +11,7 @@ import {
 
 import type { ThemeMode } from "./mode";
 import { resolveActiveTheme, resolveSurfaceWallpaper, type ResolvedWallpaper } from "./resolver";
-import { BUILTIN_THEMES, type ThemeDefinition, type WallpaperSurface } from "./schema";
+import { BUILTIN_THEMES, isSafeWallpaperUrl, type ThemeDefinition, type WallpaperSurface } from "./schema";
 import {
   FORCE_PERSONAL_KEY,
   STRONG_VEIL_KEY,
@@ -46,8 +46,10 @@ export interface ThemeContextValue {
   mode: ThemeMode;
   /** Current authenticated wallpaper surface (`app`, `session`, or `planning`). */
   activeSurface: WallpaperSurface;
-  /** Resolved wallpaper for the current surface (null when unauthenticated or none). */
+  /** Resolved effective wallpaper for the current surface (Scene backdrop or Theme wallpaper; null when unauthenticated or none). */
   activeWallpaper: ResolvedWallpaper | null;
+  /** Resolved wallpaper from the active Theme alone (used as graceful fallback if a Scene backdrop fails to load). */
+  themeWallpaper: ResolvedWallpaper | null;
   /** Whether an authenticated app shell is currently active. */
   authenticated: boolean;
   /** Whether the user is currently inside a Campaign Scope (`/c/:campaignId/...`). */
@@ -74,6 +76,18 @@ export interface ThemeContextValue {
   strongVeil: boolean;
   setStrongVeil: (enabled: boolean) => void;
 
+  /** Live Voice Session active Scene backdrop (overrides `session` and `planning` wallpapers). */
+  liveSceneBackdrop: ResolvedWallpaper | null;
+  setLiveSceneBackdrop: (backdrop: ResolvedWallpaper | null) => void;
+
+  /**
+   * Planning screen local Scene backdrop override (`planning` surface only):
+   * - `null`: follow the live session's active Scene backdrop (or Theme default when idle)
+   * - `"theme"`: explicitly show the Theme's normal `planning` wallpaper
+   * - `ResolvedWallpaper`: show the GM-picked prepared Scene's backdrop
+   */
+  setPlanningSceneBackdrop: (backdrop: ResolvedWallpaper | "theme" | null) => void;
+
   /** Internal seam called by AppShell to activate/update/deactivate theming. */
   setAuthenticatedScope: (scope: AuthenticatedScopeState) => void;
 
@@ -94,6 +108,7 @@ const FALLBACK_CONTEXT: ThemeContextValue = {
   mode: "dark",
   activeSurface: "app",
   activeWallpaper: null,
+  themeWallpaper: null,
   authenticated: false,
   inCampaignScope: false,
   livePreview: null,
@@ -107,6 +122,9 @@ const FALLBACK_CONTEXT: ThemeContextValue = {
   setForcePersonal: noop,
   strongVeil: false,
   setStrongVeil: noop,
+  liveSceneBackdrop: null,
+  setLiveSceneBackdrop: noop,
+  setPlanningSceneBackdrop: noop,
   setAuthenticatedScope: noop,
   setRoutePathname: noop,
 };
@@ -137,6 +155,8 @@ export function ThemeProvider({
   const [personalTheme, setPersonalTheme] = useState<ThemeDefinition | null>(initialPersonalTheme);
   const [campaignTheme, setCampaignTheme] = useState<ThemeDefinition | null>(initialCampaignTheme);
   const [livePreview, setLivePreview] = useState<ThemeDefinition | null>(initialLivePreview);
+  const [liveSceneBackdrop, setLiveSceneBackdropState] = useState<ResolvedWallpaper | null>(null);
+  const [planningSceneBackdrop, setPlanningSceneBackdropState] = useState<ResolvedWallpaper | "theme" | null>(null);
   const [forcePersonal, setForcePersonalState] = useState<boolean>(() => readForcePersonalPref());
   const [strongVeil, setStrongVeilState] = useState<boolean>(() => readStrongVeilPref());
   const [routePathname, setRoutePathnameState] = useState<string>(
@@ -161,6 +181,29 @@ export function ThemeProvider({
 
   const clearLivePreview = useCallback(() => {
     setLivePreview(null);
+  }, []);
+
+  const setLiveSceneBackdrop = useCallback((next: ResolvedWallpaper | null) => {
+    const safe = next && isSafeWallpaperUrl(next.src) ? next : null;
+    setLiveSceneBackdropState((prev) =>
+      prev?.src === safe?.src &&
+      prev?.surface === safe?.surface &&
+      prev?.veil === safe?.veil &&
+      prev?.label === safe?.label
+        ? prev
+        : safe,
+    );
+  }, []);
+
+  const setPlanningSceneBackdrop = useCallback((next: ResolvedWallpaper | "theme" | null) => {
+    const safe = next === "theme" ? "theme" : next && isSafeWallpaperUrl(next.src) ? next : null;
+    setPlanningSceneBackdropState((prev) => {
+      if (prev === safe) return prev;
+      if (prev && safe && prev !== "theme" && safe !== "theme") {
+        if (prev.src === safe.src && prev.surface === safe.surface && prev.veil === safe.veil) return prev;
+      }
+      return safe;
+    });
   }, []);
 
   const setAuthenticatedScope = useCallback((next: AuthenticatedScopeState) => {
@@ -205,10 +248,25 @@ export function ThemeProvider({
 
   const mode: ThemeMode = activeTheme.kind === "builtin" ? activeTheme.mode : activeTheme.manifest.mode;
 
-  const activeWallpaper = useMemo<ResolvedWallpaper | null>(() => {
+  const themeWallpaper = useMemo<ResolvedWallpaper | null>(() => {
     if (!scope.active) return null;
     return resolveSurfaceWallpaper(activeTheme, scope.surface);
   }, [scope.active, activeTheme, scope.surface]);
+
+  const activeWallpaper = useMemo<ResolvedWallpaper | null>(() => {
+    if (!scope.active) return null;
+    // Live Preview in Theme Studio always previews the Theme's own wallpaper.
+    if (livePreview !== null) return themeWallpaper;
+    if (scope.surface === "session") {
+      return liveSceneBackdrop ? { ...liveSceneBackdrop, surface: "session" } : themeWallpaper;
+    }
+    if (scope.surface === "planning") {
+      if (planningSceneBackdrop === "theme") return themeWallpaper;
+      if (planningSceneBackdrop !== null) return { ...planningSceneBackdrop, surface: "planning" };
+      return liveSceneBackdrop ? { ...liveSceneBackdrop, surface: "planning" } : themeWallpaper;
+    }
+    return themeWallpaper;
+  }, [scope.active, scope.surface, livePreview, themeWallpaper, liveSceneBackdrop, planningSceneBackdrop]);
 
   // Apply resolved theme to `:root`, sync `<meta>` tags, and update paint cache
   // (never persisting transient Live Preview overlays).
@@ -246,6 +304,7 @@ export function ThemeProvider({
       mode,
       activeSurface: scope.surface,
       activeWallpaper,
+      themeWallpaper,
       authenticated: scope.active,
       inCampaignScope: scope.inCampaignScope,
       livePreview,
@@ -259,6 +318,9 @@ export function ThemeProvider({
       setForcePersonal,
       strongVeil,
       setStrongVeil,
+      liveSceneBackdrop,
+      setLiveSceneBackdrop,
+      setPlanningSceneBackdrop,
       setAuthenticatedScope,
       setRoutePathname,
     }),
@@ -267,6 +329,7 @@ export function ThemeProvider({
       mode,
       scope.surface,
       activeWallpaper,
+      themeWallpaper,
       scope.active,
       scope.inCampaignScope,
       livePreview,
@@ -277,6 +340,9 @@ export function ThemeProvider({
       setForcePersonal,
       strongVeil,
       setStrongVeil,
+      liveSceneBackdrop,
+      setLiveSceneBackdrop,
+      setPlanningSceneBackdrop,
       setAuthenticatedScope,
       setRoutePathname,
     ],

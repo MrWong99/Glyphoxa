@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Scenes (ADR-0072). A Scene is a prepared place or situation of a Campaign
@@ -53,24 +54,43 @@ var ErrSceneNameReserved = fmt.Errorf("%w: a Scene cannot have the name %q, the 
 // Character NPC of the Campaign; errors.Is matches both.
 var ErrSceneAgentInvalid = fmt.Errorf("%w: only Character NPCs of this Campaign can be in a Scene", ErrInvalidScene)
 
+// ErrSceneBackdropInvalid is the ErrInvalidScene case of a backdrop that names
+// both a Map and a Node, or references a Map or Node outside this Campaign.
+var ErrSceneBackdropInvalid = fmt.Errorf("%w: backdrop must reference a single Map or Wiki Node of this Campaign", ErrInvalidScene)
+
 // Scene is one prepared Scene. AgentIDs is the line-up in agent-name order,
-// never nil.
+// never nil. BackdropMapID and BackdropNodeID are mutually exclusive optional
+// links to a Campaign Map or Knowledge Graph Node; BackdropBlobKey and
+// BackdropUpdatedAt are resolved from the linked Map/Node at read time (empty
+// when unlinked or when the linked Map/Node has no image/portrait).
 type Scene struct {
-	ID         uuid.UUID
-	CampaignID uuid.UUID
-	Name       string
-	Note       string
-	AgentIDs   []uuid.UUID
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	ID                uuid.UUID
+	CampaignID        uuid.UUID
+	Name              string
+	Note              string
+	AgentIDs          []uuid.UUID
+	BackdropMapID     uuid.NullUUID
+	BackdropNodeID    uuid.NullUUID
+	BackdropBlobKey   string
+	BackdropUpdatedAt time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+// HasBackdrop reports whether the Scene's linked Map or Node currently holds
+// an image/portrait blob.
+func (sc Scene) HasBackdrop() bool {
+	return sc.BackdropBlobKey != ""
 }
 
 // SceneInput is a Scene's editable content: CreateScene and UpdateScene take
-// the whole of it (the line-up is replaced, not patched).
+// the whole of it (the line-up and backdrop link are replaced, not patched).
 type SceneInput struct {
-	Name     string
-	Note     string
-	AgentIDs []uuid.UUID
+	Name           string
+	Note           string
+	AgentIDs       []uuid.UUID
+	BackdropMapID  uuid.NullUUID
+	BackdropNodeID uuid.NullUUID
 }
 
 // Validate reports why in cannot be saved as a Scene, before any member is
@@ -108,25 +128,47 @@ func (in SceneInput) clean() (SceneInput, error) {
 	if len(ids) > MaxSceneAgents {
 		return SceneInput{}, fmt.Errorf("%w: a Scene has at most %d NPCs", ErrInvalidScene, MaxSceneAgents)
 	}
-	return SceneInput{Name: name, Note: note, AgentIDs: ids}, nil
+	if in.BackdropMapID.Valid && in.BackdropNodeID.Valid {
+		return SceneInput{}, ErrSceneBackdropInvalid
+	}
+	return SceneInput{
+		Name:           name,
+		Note:           note,
+		AgentIDs:       ids,
+		BackdropMapID:  in.BackdropMapID,
+		BackdropNodeID: in.BackdropNodeID,
+	}, nil
 }
 
 const sceneSelect = `SELECT s.id, s.campaign_id, s.name, s.note, s.created_at, s.updated_at,
+        s.backdrop_map_id, s.backdrop_node_id,
+        COALESCE(NULLIF(cm.blob_key, ''), NULLIF(kn.portrait_blob_key, ''), '') AS backdrop_blob_key,
+        COALESCE(
+            CASE WHEN cm.blob_key IS NOT NULL AND cm.blob_key <> '' THEN cm.updated_at END,
+            CASE WHEN kn.portrait_blob_key IS NOT NULL AND kn.portrait_blob_key <> '' THEN kn.updated_at END,
+            s.updated_at
+        ) AS backdrop_updated_at,
         COALESCE(array_agg(a.id ORDER BY lower(a.name), a.id)
                  FILTER (WHERE a.id IS NOT NULL), '{}') AS agent_ids
    FROM scene s
+   LEFT JOIN campaign_map cm ON cm.id = s.backdrop_map_id AND cm.campaign_id = s.campaign_id
+   LEFT JOIN kg_node kn ON kn.id = s.backdrop_node_id AND kn.campaign_id = s.campaign_id
    LEFT JOIN scene_agent sa ON sa.scene_id = s.id
    LEFT JOIN agents a ON a.id = sa.agent_id
   WHERE s.campaign_id = $1`
 
-const sceneGroupOrder = ` GROUP BY s.id ORDER BY lower(s.name), s.id`
+const sceneGroupOrder = ` GROUP BY s.id, cm.blob_key, cm.updated_at, kn.portrait_blob_key, kn.updated_at ORDER BY lower(s.name), s.id`
 
 func scanScenes(rows pgx.Rows) ([]Scene, error) {
 	defer rows.Close()
 	var out []Scene
 	for rows.Next() {
 		var sc Scene
-		if err := rows.Scan(&sc.ID, &sc.CampaignID, &sc.Name, &sc.Note, &sc.CreatedAt, &sc.UpdatedAt, &sc.AgentIDs); err != nil {
+		if err := rows.Scan(
+			&sc.ID, &sc.CampaignID, &sc.Name, &sc.Note, &sc.CreatedAt, &sc.UpdatedAt,
+			&sc.BackdropMapID, &sc.BackdropNodeID, &sc.BackdropBlobKey, &sc.BackdropUpdatedAt,
+			&sc.AgentIDs,
+		); err != nil {
 			return nil, fmt.Errorf("storage: scan scene: %w", err)
 		}
 		if sc.AgentIDs == nil {
@@ -205,8 +247,9 @@ func (s *Store) CreateScene(ctx context.Context, campaignID uuid.UUID, in SceneI
 			return ErrSceneLimit
 		}
 		if err := tx.db.QueryRow(ctx,
-			`INSERT INTO scene (campaign_id, name, note) VALUES ($1, $2, $3) RETURNING id`,
-			campaignID, in.Name, in.Note).Scan(&id); err != nil {
+			`INSERT INTO scene (campaign_id, name, note, backdrop_map_id, backdrop_node_id)
+			 VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+			campaignID, in.Name, in.Note, in.BackdropMapID, in.BackdropNodeID).Scan(&id); err != nil {
 			return sceneWriteErr("create", err)
 		}
 		return tx.setSceneAgentsTx(ctx, campaignID, id, in.AgentIDs)
@@ -227,9 +270,9 @@ func (s *Store) UpdateScene(ctx context.Context, campaignID, id uuid.UUID, in Sc
 	}
 	err = s.InTx(ctx, func(tx *Store) error {
 		tag, err := tx.db.Exec(ctx,
-			`UPDATE scene SET name = $3, note = $4, updated_at = now()
+			`UPDATE scene SET name = $3, note = $4, backdrop_map_id = $5, backdrop_node_id = $6, updated_at = now()
 			  WHERE id = $1 AND campaign_id = $2`,
-			id, campaignID, in.Name, in.Note)
+			id, campaignID, in.Name, in.Note, in.BackdropMapID, in.BackdropNodeID)
 		if err != nil {
 			return sceneWriteErr("update", err)
 		}
@@ -270,8 +313,17 @@ func (s *Store) setSceneAgentsTx(ctx context.Context, campaignID, sceneID uuid.U
 }
 
 func sceneWriteErr(op string, err error) error {
-	if code, ok := pgErrCode(err); ok && code == pgUniqueViolation {
-		return ErrConflict
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case pgUniqueViolation:
+			return ErrConflict
+		case pgForeignKeyViolation, pgCheckViolation:
+			switch pgErr.ConstraintName {
+			case "scene_backdrop_map_fk", "scene_backdrop_node_fk", "scene_backdrop_exclusive":
+				return ErrSceneBackdropInvalid
+			}
+		}
 	}
 	return fmt.Errorf("storage: %s scene: %w", op, err)
 }
@@ -286,4 +338,34 @@ func (s *Store) DeleteScene(ctx context.Context, campaignID, id uuid.UUID) error
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetVoiceSessionActiveScene updates the split-mode read-model pointer on a
+// running voice_sessions row (ADR-0072 amendment). A zero/invalid sceneID
+// clears it back to NULL.
+func (s *Store) SetVoiceSessionActiveScene(ctx context.Context, sessionID uuid.UUID, sceneID uuid.NullUUID) error {
+	_, err := s.db.Exec(ctx,
+		`UPDATE voice_sessions SET active_scene_id = $2 WHERE id = $1 AND status = 'running'`,
+		sessionID, sceneID)
+	if err != nil {
+		return fmt.Errorf("storage: set voice session %s active scene: %w", sessionID, err)
+	}
+	return nil
+}
+
+// GetVoiceSessionActiveScene reads the split-mode active_scene_id pointer for
+// a running voice_sessions row. Returns invalid NullUUID (with nil error) when
+// no scene is active or the session is no longer running.
+func (s *Store) GetVoiceSessionActiveScene(ctx context.Context, sessionID uuid.UUID) (uuid.NullUUID, error) {
+	var sceneID uuid.NullUUID
+	err := s.db.QueryRow(ctx,
+		`SELECT active_scene_id FROM voice_sessions WHERE id = $1 AND status = 'running'`,
+		sessionID).Scan(&sceneID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.NullUUID{}, nil
+	}
+	if err != nil {
+		return uuid.NullUUID{}, fmt.Errorf("storage: get voice session %s active scene: %w", sessionID, err)
+	}
+	return sceneID, nil
 }

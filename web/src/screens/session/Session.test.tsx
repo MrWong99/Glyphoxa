@@ -13,6 +13,7 @@ vi.mock("sonner", () => ({
 }));
 
 import {
+  ActiveSceneSchema,
   SessionService,
   CampaignService,
   ProviderService,
@@ -2891,5 +2892,47 @@ describe("Session without Table Actions (ADR-0070)", () => {
       "Listen in browser",
     ]);
     expect(screen.queryByTestId("recap-speak-reason")).toBeNull();
+  });
+
+  it("shows the active Scene indicator pill in the live status bar and hides it when the Scene ends", async () => {
+    globalThis.fetch = snapshotFetch(CONNECTED);
+    let scene: ReturnType<typeof create<typeof ActiveSceneSchema>> | undefined = create(ActiveSceneSchema, {
+      id: "sc-1",
+      name: "The Yawning Portal",
+      hasBackdrop: true,
+      backdropRev: "r1",
+    });
+    const transport = createRouterTransport(({ service }) => {
+      service(SessionService, {
+        listHighlights: () => create(ListHighlightsResponseSchema, { highlights: [] }),
+        getSession: () =>
+          create(GetSessionResponseSchema, {
+            active: true,
+            session: create(VoiceSessionSchema, { id: "vs1", status: "running", startedAt: timestampFromDate(new Date()) }),
+            activeScene: scene,
+            sceneKnown: true,
+          }),
+      });
+      service(CampaignService, {
+        getActiveCampaign: () =>
+          create(GetActiveCampaignResponseSchema, {
+            campaign: create(CampaignSchema, { id: "c1", name: "The Sunless Citadel" }),
+          }),
+      });
+    });
+    const qc = makeQueryClient();
+    render(
+      <Providers transport={transport} queryClient={qc}>
+        <Screen />
+      </Providers>,
+    );
+
+    expect(await screen.findByTestId("active-scene-pill")).toHaveTextContent("The Yawning Portal");
+
+    scene = undefined;
+    await act(async () => {
+      await invalidateMethodQueries(qc, SessionService.method.getSession);
+    });
+    await waitFor(() => expect(screen.queryByTestId("active-scene-pill")).not.toBeInTheDocument());
   });
 });

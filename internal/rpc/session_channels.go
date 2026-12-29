@@ -80,6 +80,30 @@ func voiceChannelLinked(ctx context.Context, lister VoiceChannelLister, log *slo
 	return nil
 }
 
+// errTextChannelNotLinked is the GM-readable refusal for a Discord text channel
+// id that is not one of the linked guild's text channels (ADR-0057).
+var errTextChannelNotLinked = errors.New("that text channel is not in your linked Discord server — pick one from the list")
+
+// textChannelLinked is the text-channel analogue of [voiceChannelLinked]:
+// channelID must be one of the text channels lister reports for the request
+// Tenant's linked guild so a central-bot-token Tenant cannot configure a
+// foreign guild's channel for automatic Scene announcements.
+func textChannelLinked(ctx context.Context, lister TextChannelLister, log *slog.Logger, op, channelID string) error {
+	channels, err := lister.ListTextChannels(ctx)
+	switch {
+	case errors.Is(err, ErrNoDiscordToken):
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("save a Discord Bot token first"))
+	case errors.Is(err, ErrNoGuildLinked):
+		return connect.NewError(connect.CodeFailedPrecondition, errors.New("link a Discord server first"))
+	case err != nil:
+		return discordCallError(log, op, err)
+	}
+	if !slices.ContainsFunc(channels, func(c discordshare.Channel) bool { return c.ID == channelID }) {
+		return connect.NewError(connect.CodeInvalidArgument, errTextChannelNotLinked)
+	}
+	return nil
+}
+
 // discordCallError maps a Discord REST failure onto its Connect error for any
 // server of this package: a rejected request and a guild the Bot cannot reach
 // are a readable CodeUnavailable, anything else (build/transport) is a logged

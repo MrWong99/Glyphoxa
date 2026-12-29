@@ -122,6 +122,7 @@ func (r *Relay) ServeEvents(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	_, isGuest := auth.Guest(req.Context())
 	last := lastEventID(req)
 	s, replay := r.attach(id, last)
 	defer r.detach(s)
@@ -142,6 +143,13 @@ func (r *Relay) ServeEvents(w http.ResponseWriter, req *http.Request) {
 		if last == 0 && f.Event == "standin" {
 			continue
 		}
+		if isGuest {
+			var keep bool
+			f, keep = guestFilterFrame(f)
+			if !keep {
+				continue
+			}
+		}
 		if err := fw.write(f); err != nil {
 			return
 		}
@@ -157,6 +165,13 @@ func (r *Relay) ServeEvents(w http.ResponseWriter, req *http.Request) {
 		case <-s.lagged:
 			return
 		case f := <-s.ch:
+			if isGuest {
+				var keep bool
+				f, keep = guestFilterFrame(f)
+				if !keep {
+					continue
+				}
+			}
 			if err := fw.write(f); err != nil {
 				return
 			}
@@ -188,10 +203,12 @@ func (r *Relay) ServeSnapshot(w http.ResponseWriter, req *http.Request) {
 	view := r.snapshot(req.Context(), id)
 	if _, guest := auth.Guest(req.Context()); guest {
 		// The speakers' Discord ids are the GM's attribution data, not part of
-		// the transcript a guest was given to read.
+		// the transcript a guest was given to read; gateway connection state is
+		// GM operational telemetry.
 		for i := range view.Lines {
 			view.Lines[i].SpeakerID = ""
 		}
+		view.Connection = ""
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -320,6 +337,46 @@ func (fw *frameWriter) arm(t time.Time) error {
 		return nil
 	}
 	return fw.rc.SetWriteDeadline(t)
+}
+
+// guestFilterFrame enforces default-deny SSE frame filtering and spoiler
+// redaction for Campaign Guests with transcripts.read:
+//   - "status": passed through (live/idle + typing indicator).
+//   - "line": SpeakerID (Discord snowflake) is stripped.
+//   - "scene": AgentIDs and OffSceneAgentIDs (NPC line-up) are cleared,
+//     retaining only scene_id, name, has_backdrop, and backdrop_rev.
+//   - Everything else ("mute", "standin", "spendcap", "connection", or any
+//     future GM frame): dropped.
+func guestFilterFrame(f Frame) (Frame, bool) {
+	switch f.Event {
+	case "status":
+		return f, true
+	case "line":
+		var line Line
+		if err := json.Unmarshal(f.Data, &line); err != nil {
+			return Frame{}, false
+		}
+		line.SpeakerID = ""
+		data, err := json.Marshal(line)
+		if err != nil {
+			return Frame{}, false
+		}
+		return Frame{Seq: f.Seq, Event: f.Event, Data: data}, true
+	case "scene":
+		var sf sceneFrame
+		if err := json.Unmarshal(f.Data, &sf); err != nil {
+			return Frame{}, false
+		}
+		sf.AgentIDs = []string{}
+		sf.OffSceneAgentIDs = []string{}
+		data, err := json.Marshal(sf)
+		if err != nil {
+			return Frame{}, false
+		}
+		return Frame{Seq: f.Seq, Event: f.Event, Data: data}, true
+	default:
+		return Frame{}, false
+	}
 }
 
 // lastEventID reads the browser's resume cursor from the Last-Event-ID header

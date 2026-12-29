@@ -1,11 +1,12 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { useMutation } from "@connectrpc/connect-query";
+import { useMutation, useQuery } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import { CampaignService, type Campaign } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignService, SessionService, type Campaign } from "@gen/glyphoxa/management/v1/management_pb";
 import { Input } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { Textarea } from "@/components/ui/Textarea";
 import { Switch } from "@/components/ui/Switch";
 import { Button } from "@/components/ui/Button";
@@ -81,6 +82,7 @@ type Values = {
   highlightBar: number;
   highlightConfirmWindows: number;
   recapStyle: string;
+  sceneDiscordChannelId: string;
 };
 
 function valuesOf(campaign: Campaign): Values {
@@ -92,8 +94,12 @@ function valuesOf(campaign: Campaign): Values {
     highlightBar: campaign.highlightBar,
     highlightConfirmWindows: campaign.highlightConfirmWindows,
     recapStyle: campaign.recapStyle,
+    sceneDiscordChannelId: campaign.sceneDiscordChannelId,
   };
 }
+
+/** Sentinel option value for "no Discord channel" (Radix Select disallows empty string item values). */
+const NONE_SCENE_CHANNEL = "__none__";
 
 // The knob fields are held as strings, like the spend caps: 0 on the wire means
 // "engine default" and is rendered as an empty field with the default in the
@@ -130,6 +136,32 @@ export function CampaignSettingsForm({
   const [highlightBar, setHighlightBar] = useState(knobText(campaign.highlightBar));
   const [highlightConfirm, setHighlightConfirm] = useState(knobText(campaign.highlightConfirmWindows));
   const [recapStyle, setRecapStyle] = useState(campaign.recapStyle);
+  const [sceneDiscordChannelId, setSceneDiscordChannelId] = useState(campaign.sceneDiscordChannelId);
+
+  // Guild text channels for Scene auto-post announcements. retry:false keeps an
+  // unlinked Discord server from retrying or blocking the rest of the form.
+  const shareChannelsQ = useQuery(
+    SessionService.method.listShareChannels,
+    { campaignId: campaign.id },
+    { retry: false },
+  );
+
+  const sceneChannelOptions = useMemo(() => {
+    const channels = shareChannelsQ.data?.channels ?? [];
+    const opts: { value: string; label: string }[] = [
+      { value: NONE_SCENE_CHANNEL, label: t("components.sceneChannelNone") },
+      ...channels.map((c) => ({ value: c.id, label: `#${c.name}` })),
+    ];
+    if (sceneDiscordChannelId !== "" && !channels.some((c) => c.id === sceneDiscordChannelId)) {
+      opts.push({
+        value: sceneDiscordChannelId,
+        label: shareChannelsQ.isPending
+          ? `#${sceneDiscordChannelId}`
+          : t("components.sceneChannelSavedUnknown", { id: sceneDiscordChannelId }),
+      });
+    }
+    return opts;
+  }, [shareChannelsQ.data, shareChannelsQ.isPending, sceneDiscordChannelId, t]);
 
   // listCampaigns is campaign-INVARIANT (lib/campaignCache.ts), so the sweep
   // skips it — a name/system edit must invalidate it explicitly or the switcher
@@ -175,6 +207,7 @@ export function CampaignSettingsForm({
     highlightBar: bar,
     highlightConfirmWindows: confirm,
     recapStyle: trimmedRecapStyle,
+    sceneDiscordChannelId,
   };
 
   // Unsaved-edits report for a host that guards leaving (both do). The baseline
@@ -201,8 +234,17 @@ export function CampaignSettingsForm({
     // Enter in a field can still get here: a second submit is simply not sent.
     if (nameMissing || recapStyleTooLong || update.isPending) return;
     const submitted = values;
+    // Omit sceneDiscordChannelId when untouched (optional field: absent leaves
+    // the stored channel alone, so unrelated saves never fail during a Discord
+    // outage or after an unlink/channel deletion).
+    const { sceneDiscordChannelId: nextSceneChannelId, ...rest } = submitted;
+    const sceneChannelChanged = nextSceneChannelId !== saved.sceneDiscordChannelId;
     update.mutate(
-      { id: campaign.id, ...submitted },
+      {
+        id: campaign.id,
+        ...rest,
+        ...(sceneChannelChanged ? { sceneDiscordChannelId: nextSceneChannelId } : {}),
+      },
       {
         onSuccess: () => {
           setSaved(submitted);
@@ -221,6 +263,7 @@ export function CampaignSettingsForm({
     setHighlightBar(knobText(saved.highlightBar));
     setHighlightConfirm(knobText(saved.highlightConfirmWindows));
     setRecapStyle(saved.recapStyle);
+    setSceneDiscordChannelId(saved.sceneDiscordChannelId);
     update.reset();
     // The button that was just pressed is disabled again once nothing is
     // unsaved; a disabled button cannot keep focus, so hand it to the first
@@ -235,6 +278,7 @@ export function CampaignSettingsForm({
   const recapId = `${uid}-recap`;
   const recapPresetsId = `${uid}-recap-presets`;
   const highlightsId = `${uid}-highlights`;
+  const scenesId = `${uid}-scenes`;
   const systemListId = `${uid}-systems`;
 
   return (
@@ -387,6 +431,35 @@ export function CampaignSettingsForm({
           />
         </div>
         <span className="gx-field__hint">{t("components.highlightTuningApplyHint")}</span>
+      </section>
+
+      <section className="gx-settings-section" aria-labelledby={scenesId}>
+        <Heading id={scenesId} className="gx-settings-section__title">
+          {t("campaigns.sectionScenes")}
+        </Heading>
+        <p className="gx-settings-section__lede">{t("campaigns.scenesLede")}</p>
+        <div className="gx-field">
+          <Select
+            id={`${uid}-scene-channel`}
+            label={t("components.sceneChannelLabel")}
+            options={sceneChannelOptions}
+            value={sceneDiscordChannelId === "" ? NONE_SCENE_CHANNEL : sceneDiscordChannelId}
+            onValueChange={(v) => setSceneDiscordChannelId(v === NONE_SCENE_CHANNEL ? "" : v)}
+            placeholder={
+              shareChannelsQ.isPending ? t("components.sceneChannelLoading") : t("components.sceneChannelNone")
+            }
+            disabled={shareChannelsQ.isPending || (shareChannelsQ.isError && sceneDiscordChannelId === "")}
+          />
+          <span className="gx-field__hint">{t("components.sceneChannelHint")}</span>
+          {shareChannelsQ.isError && (
+            <span className="gx-field__hint" data-testid="scene-channel-error">
+              {t("components.sceneChannelUnavailable", { message: errorMessage(shareChannelsQ.error) })}
+            </span>
+          )}
+          {!shareChannelsQ.isPending && !shareChannelsQ.isError && (shareChannelsQ.data?.channels.length ?? 0) === 0 && (
+            <span className="gx-field__hint">{t("components.sceneChannelEmpty")}</span>
+          )}
+        </div>
       </section>
 
       {/* The save row. Sticky: on the page it stays at the bottom of the

@@ -6,7 +6,10 @@ import { create } from "@bufbuild/protobuf";
 import {
   CampaignService,
   CampaignSchema,
+  ListShareChannelsResponseSchema,
   ListSupportedLanguagesResponseSchema,
+  SessionService,
+  TextChannelSchema,
   UpdateCampaignResponseSchema,
 } from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
@@ -22,6 +25,7 @@ type Camp = {
   highlightBar?: number;
   highlightConfirmWindows?: number;
   recapStyle?: string;
+  sceneDiscordChannelId?: string;
 };
 
 // A Connect backend for the settings form: ListSupportedLanguages returns the
@@ -32,6 +36,8 @@ function mockBackend(
   opts: {
     languages?: string[];
     languagesError?: string;
+    channels?: { id: string; name: string }[];
+    channelsError?: string;
     updated?: { req?: Record<string, unknown> };
     updateError?: string;
   } = {},
@@ -53,6 +59,7 @@ function mockBackend(
             highlightBar: req.highlightBar,
             highlightConfirmWindows: req.highlightConfirmWindows,
             recapStyle: req.recapStyle,
+            sceneDiscordChannelId: req.sceneDiscordChannelId,
           };
         return create(UpdateCampaignResponseSchema, {
           campaign: create(CampaignSchema, {
@@ -64,7 +71,16 @@ function mockBackend(
             highlightBar: req.highlightBar ?? 0,
             highlightConfirmWindows: req.highlightConfirmWindows ?? 0,
             recapStyle: req.recapStyle ?? "",
+            sceneDiscordChannelId: req.sceneDiscordChannelId ?? "",
           }),
+        });
+      },
+    });
+    service(SessionService, {
+      listShareChannels: () => {
+        if (opts.channelsError) throw new ConnectError(opts.channelsError, Code.FailedPrecondition);
+        return create(ListShareChannelsResponseSchema, {
+          channels: (opts.channels ?? []).map((c) => create(TextChannelSchema, c)),
         });
       },
     });
@@ -81,6 +97,7 @@ function makeCampaign(c: Camp = {}) {
     highlightBar: c.highlightBar ?? 0,
     highlightConfirmWindows: c.highlightConfirmWindows ?? 0,
     recapStyle: c.recapStyle ?? "",
+    sceneDiscordChannelId: c.sceneDiscordChannelId ?? "",
   });
 }
 
@@ -226,6 +243,8 @@ describe("CampaignSettingsForm", () => {
       highlightBar: 0,
       highlightConfirmWindows: 0,
       recapStyle: "",
+      // Unchanged optional channel is omitted on the wire.
+      sceneDiscordChannelId: undefined,
     });
   });
 
@@ -289,6 +308,7 @@ describe("CampaignSettingsForm", () => {
       highlightBar: 0,
       highlightConfirmWindows: 0,
       recapStyle: "",
+      sceneDiscordChannelId: undefined,
     });
   });
 
@@ -338,6 +358,7 @@ describe("CampaignSettingsForm", () => {
       highlightBar: 4.5,
       highlightConfirmWindows: 0,
       recapStyle: "",
+      sceneDiscordChannelId: undefined,
     });
   });
 
@@ -530,5 +551,64 @@ describe("CampaignSettingsForm: the two hosts", () => {
     const ids = Array.from(document.querySelectorAll("[id]")).map((el) => el.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(screen.getAllByRole("switch", { name: /highlight recording/i })).toHaveLength(2);
+  });
+
+  it("populates the Scene announcements Discord channel selector, saves, clears, and handles unlinked guild gracefully", async () => {
+    const updated: { req?: Record<string, unknown> } = {};
+    const onSaved = vi.fn();
+    renderForm(
+      { campaign: makeCampaign({ id: "camp-9", sceneDiscordChannelId: "" }), onSaved },
+      mockBackend({
+        channels: [
+          { id: "111222333444555666", name: "table-scenes" },
+          { id: "999888777666555444", name: "general" },
+        ],
+        updated,
+      }),
+    );
+
+    const section = screen.getByRole("region", { name: "Scenes & Discord" });
+    expect(within(section).getByText(/automatically posts the scene name and image/i)).toBeInTheDocument();
+
+    const trigger = within(section).getByRole("combobox", { name: /scene announcements discord channel/i });
+    await waitFor(() => expect(trigger).toBeEnabled());
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const list = await screen.findByRole("listbox");
+    fireEvent.click(await within(list).findByRole("option", { name: "#table-scenes" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(updated.req?.sceneDiscordChannelId).toBe("111222333444555666");
+
+    // Clear back to None (disabled).
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await within(await screen.findByRole("listbox")).findByRole("option", { name: "None (disabled)" }));
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2));
+    expect(updated.req?.sceneDiscordChannelId).toBe("");
+  });
+
+  it("keeps the rest of Campaign Settings savable when Discord is not linked yet and omits unchanged saved channel", async () => {
+    const updated: { req?: Record<string, unknown> } = {};
+    const onSaved = vi.fn();
+    renderForm(
+      {
+        campaign: makeCampaign({
+          id: "camp-10",
+          name: "Old Name",
+          sceneDiscordChannelId: "111222333444555666",
+        }),
+        onSaved,
+      },
+      mockBackend({ channelsError: "Link a Discord server first.", updated }),
+    );
+
+    expect(await screen.findByTestId("scene-channel-error")).toHaveTextContent("Link a Discord server first.");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New Name" } });
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(updated.req?.name).toBe("New Name");
+    // Unchanged channel is omitted so unrelated saves succeed even during a Discord outage.
+    expect(updated.req?.sceneDiscordChannelId).toBeUndefined();
   });
 });

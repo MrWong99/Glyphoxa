@@ -47,6 +47,7 @@ import {
 } from "@/lib/theme";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
+import { resolveSceneBackdrop } from "@/lib/sceneBackdrop";
 import { isCampaignView } from "@/screens/campaign/views";
 
 import "./appShell.css";
@@ -151,7 +152,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   const activeWallpaperSurface: WallpaperSurface =
     screen === "session" ? "session" : activeView === "planning" ? "planning" : "app";
   useAuthenticatedThemeScope(scope.kind === "campaign", activeWallpaperSurface);
-  const { setPersonalTheme, setCampaignTheme } = useTheme();
+  const { setPersonalTheme, setCampaignTheme, setLiveSceneBackdrop } = useTheme();
 
   // The Active Campaign names the sidebar section, the breadcrumb and the
   // browser tab. retry:false like every other observer of this shared cache
@@ -181,7 +182,33 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
   // Live and attention signals, on every screen. `live` is THIS campaign's
   // (the Session item's marker, the suggestions poll); the topbar pill is the
   // Tenant's: a session running in another campaign is shown too (#692).
-  const { live, liveAnywhere, liveCampaignId, startedMs } = useLiveSession();
+  const { live, liveAnywhere, liveCampaignId, startedMs, activeScene } = useLiveSession();
+
+  // Synchronize the live Voice Session's active Scene backdrop onto ThemeProvider
+  // so WallpaperLayer displays it behind the Session and Planning screens and
+  // reverts cleanly when the Scene ends or has no backdrop (ADR-0072 / ADR-0076).
+  const scopedCampaignId = scope.kind === "campaign" ? scope.campaignId : (guest?.campaignId ?? activeQ.data?.campaign?.id);
+  const liveSceneId = live && activeScene?.hasBackdrop ? activeScene.id : "";
+  const liveSceneRev = live && activeScene?.hasBackdrop ? activeScene.backdropRev : "";
+  const liveSceneName = live && activeScene?.hasBackdrop ? activeScene.name : "";
+  useEffect(() => {
+    if (!liveSceneId) {
+      setLiveSceneBackdrop(null);
+      return;
+    }
+    const surface = activeWallpaperSurface === "planning" ? "planning" : "session";
+    setLiveSceneBackdrop(
+      resolveSceneBackdrop(liveSceneId, surface, {
+        rev: liveSceneRev,
+        campaignId: scopedCampaignId,
+        sceneName: liveSceneName,
+      }),
+    );
+  }, [setLiveSceneBackdrop, liveSceneId, liveSceneRev, liveSceneName, scopedCampaignId, activeWallpaperSurface]);
+
+  useEffect(() => {
+    return () => setLiveSceneBackdrop(null);
+  }, [setLiveSceneBackdrop]);
   // The same cache entry the Suggestions view reads, so approving or dismissing
   // one there moves this count without a second source of truth. A count that
   // cannot be read is simply not shown; a count already shown survives a failed

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	managementv1 "github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1"
+	"github.com/MrWong99/Glyphoxa/internal/scenebackdrop"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -55,7 +56,13 @@ func (s *campaignScenes) CreateScene(
 	ctx context.Context,
 	req *connect.Request[managementv1.CreateSceneRequest],
 ) (*connect.Response[managementv1.CreateSceneResponse], error) {
-	in, err := sceneInput(req.Msg.GetName(), req.Msg.GetNote(), req.Msg.GetAgentIds())
+	in, err := sceneInput(
+		req.Msg.GetName(),
+		req.Msg.GetNote(),
+		req.Msg.GetAgentIds(),
+		req.Msg.GetBackdropMapId(),
+		req.Msg.GetBackdropNodeId(),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +87,13 @@ func (s *campaignScenes) UpdateScene(
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid scene id"))
 	}
-	in, err := sceneInput(req.Msg.GetName(), req.Msg.GetNote(), req.Msg.GetAgentIds())
+	in, err := sceneInput(
+		req.Msg.GetName(),
+		req.Msg.GetNote(),
+		req.Msg.GetAgentIds(),
+		req.Msg.GetBackdropMapId(),
+		req.Msg.GetBackdropNodeId(),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -117,11 +130,12 @@ func (s *campaignScenes) DeleteScene(
 // The Glyphoxa-Error-Reason values of the Scene refusals (ADR-0072), so the
 // web branches on a reason instead of the message text.
 const (
-	reasonSceneNameBlank    = "scene_name_blank"    // InvalidArgument
-	reasonSceneNameReserved = "scene_name_reserved" // InvalidArgument: "none" ends the Scene
-	reasonSceneNameTaken    = "scene_name_taken"    // AlreadyExists
-	reasonSceneAgentInvalid = "scene_agent_invalid" // InvalidArgument: not a Character NPC of the Campaign
-	reasonSceneNotFound     = "scene_not_found"     // NotFound, also SetScene
+	reasonSceneNameBlank       = "scene_name_blank"       // InvalidArgument
+	reasonSceneNameReserved    = "scene_name_reserved"    // InvalidArgument: "none" ends the Scene
+	reasonSceneNameTaken       = "scene_name_taken"       // AlreadyExists
+	reasonSceneAgentInvalid    = "scene_agent_invalid"    // InvalidArgument: not a Character NPC of the Campaign
+	reasonSceneBackdropInvalid = "scene_backdrop_invalid" // InvalidArgument: invalid, mutually exclusive, or cross-campaign backdrop ref
+	reasonSceneNotFound        = "scene_not_found"        // NotFound, also SetScene
 )
 
 // errSceneNotFound is the one NotFound shape every Scene rpc answers.
@@ -134,6 +148,8 @@ func (s *campaignScenes) writeErr(op string, err error, kv ...any) error {
 	switch {
 	case errors.Is(err, storage.ErrSceneAgentInvalid):
 		return reasonErr(connect.CodeInvalidArgument, reasonSceneAgentInvalid, gmText(err.Error()))
+	case errors.Is(err, storage.ErrSceneBackdropInvalid):
+		return reasonErr(connect.CodeInvalidArgument, reasonSceneBackdropInvalid, gmText(err.Error()))
 	case errors.Is(err, storage.ErrSceneNameReserved):
 		return reasonErr(connect.CodeInvalidArgument, reasonSceneNameReserved, gmText(err.Error()))
 	case errors.Is(err, storage.ErrInvalidScene):
@@ -150,7 +166,7 @@ func (s *campaignScenes) writeErr(op string, err error, kv ...any) error {
 }
 
 // sceneInput validates the wire fields every write carries.
-func sceneInput(name, note string, rawIDs []string) (storage.SceneInput, error) {
+func sceneInput(name, note string, rawIDs []string, rawMapID, rawNodeID string) (storage.SceneInput, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return storage.SceneInput{}, reasonErr(connect.CodeInvalidArgument, reasonSceneNameBlank, "name must not be empty")
@@ -163,11 +179,50 @@ func sceneInput(name, note string, rawIDs []string) (storage.SceneInput, error) 
 		}
 		ids = append(ids, id)
 	}
-	return storage.SceneInput{Name: name, Note: note, AgentIDs: ids}, nil
+	rawMapID = strings.TrimSpace(rawMapID)
+	rawNodeID = strings.TrimSpace(rawNodeID)
+	if rawMapID != "" && rawNodeID != "" {
+		return storage.SceneInput{}, reasonErr(connect.CodeInvalidArgument, reasonSceneBackdropInvalid,
+			"backdrop_map_id and backdrop_node_id are mutually exclusive")
+	}
+	var backdropMapID, backdropNodeID uuid.NullUUID
+	if rawMapID != "" {
+		id, err := uuid.Parse(rawMapID)
+		if err != nil {
+			return storage.SceneInput{}, reasonErr(connect.CodeInvalidArgument, reasonSceneBackdropInvalid, "invalid backdrop_map_id")
+		}
+		backdropMapID = uuid.NullUUID{UUID: id, Valid: true}
+	}
+	if rawNodeID != "" {
+		id, err := uuid.Parse(rawNodeID)
+		if err != nil {
+			return storage.SceneInput{}, reasonErr(connect.CodeInvalidArgument, reasonSceneBackdropInvalid, "invalid backdrop_node_id")
+		}
+		backdropNodeID = uuid.NullUUID{UUID: id, Valid: true}
+	}
+	return storage.SceneInput{
+		Name:           name,
+		Note:           note,
+		AgentIDs:       ids,
+		BackdropMapID:  backdropMapID,
+		BackdropNodeID: backdropNodeID,
+	}, nil
 }
 
 func toProtoScene(sc storage.Scene) *managementv1.Scene {
-	pb := &managementv1.Scene{Id: sc.ID.String(), Name: sc.Name, Note: sc.Note}
+	pb := &managementv1.Scene{
+		Id:          sc.ID.String(),
+		Name:        sc.Name,
+		Note:        sc.Note,
+		HasBackdrop: sc.HasBackdrop(),
+		BackdropRev: scenebackdrop.Rev(sc.BackdropBlobKey, sc.BackdropUpdatedAt),
+	}
+	if sc.BackdropMapID.Valid {
+		pb.BackdropMapId = sc.BackdropMapID.UUID.String()
+	}
+	if sc.BackdropNodeID.Valid {
+		pb.BackdropNodeId = sc.BackdropNodeID.UUID.String()
+	}
 	for _, id := range sc.AgentIDs {
 		pb.AgentIds = append(pb.AgentIds, id.String())
 	}

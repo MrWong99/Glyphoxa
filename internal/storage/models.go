@@ -106,6 +106,12 @@ type Campaign struct {
 	// user's personal default or arcane-dark). Appended LAST in
 	// campaignColumns/scanCampaign.
 	ThemeID uuid.NullUUID
+	// SceneDiscordChannelID is the optional Discord text channel snowflake
+	// where switching a live Voice Session to a Scene with a backdrop image
+	// automatically posts the scene announcement (ADR-0072 amendment,
+	// migration 00082). Empty disables automatic posting. Appended LAST in
+	// campaignColumns/scanCampaign.
+	SceneDiscordChannelID string
 }
 
 // ProviderConfig is a Tenant-scoped, encrypted BYOK credential record binding a

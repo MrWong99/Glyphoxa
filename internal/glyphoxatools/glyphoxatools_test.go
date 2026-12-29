@@ -309,11 +309,13 @@ func (f *fakeStore) CreateScene(_ context.Context, campaignID uuid.UUID, in stor
 		}
 	}
 	sc := storage.Scene{
-		ID:         uuid.New(),
-		CampaignID: campaignID,
-		Name:       strings.TrimSpace(in.Name),
-		Note:       strings.TrimSpace(in.Note),
-		AgentIDs:   in.AgentIDs,
+		ID:             uuid.New(),
+		CampaignID:     campaignID,
+		Name:           strings.TrimSpace(in.Name),
+		Note:           strings.TrimSpace(in.Note),
+		AgentIDs:       in.AgentIDs,
+		BackdropMapID:  in.BackdropMapID,
+		BackdropNodeID: in.BackdropNodeID,
 	}
 	f.scenes = append(f.scenes, sc)
 	return sc, nil
@@ -328,6 +330,8 @@ func (f *fakeStore) UpdateScene(_ context.Context, campaignID, id uuid.UUID, in 
 			sc.Name = strings.TrimSpace(in.Name)
 			sc.Note = strings.TrimSpace(in.Note)
 			sc.AgentIDs = in.AgentIDs
+			sc.BackdropMapID = in.BackdropMapID
+			sc.BackdropNodeID = in.BackdropNodeID
 			f.scenes[i] = sc
 			return sc, nil
 		}
@@ -1163,9 +1167,25 @@ func TestManagementToolsEndToEnd(t *testing.T) {
 		t.Fatalf("expected ErrInvalidArgs for out-of-range highlight_bar, got %v", err)
 	}
 
-	// prepare_scene + delete_scene
+	// prepare_scene + backdrop preservation + delete_scene
 	if _, err := svc.Execute(context.Background(), gm, ToolPrepareScene, json.RawMessage(`{"name":"Dockyard","note":"Foggy"}`)); err != nil {
 		t.Fatalf("prepare_scene: %v", err)
+	}
+	// Attach a GM-linked backdrop to Dockyard, then update Dockyard via
+	// prepare_scene and confirm the backdrop link is preserved (never wiped).
+	backdropMapID := uuid.New()
+	for i := range store.scenes {
+		if store.scenes[i].Name == "Dockyard" {
+			store.scenes[i].BackdropMapID = uuid.NullUUID{UUID: backdropMapID, Valid: true}
+		}
+	}
+	if _, err := svc.Execute(context.Background(), gm, ToolPrepareScene, json.RawMessage(`{"name":"Dockyard","note":"Stormy"}`)); err != nil {
+		t.Fatalf("prepare_scene update: %v", err)
+	}
+	for _, sc := range store.scenes {
+		if sc.Name == "Dockyard" && (!sc.BackdropMapID.Valid || sc.BackdropMapID.UUID != backdropMapID) {
+			t.Fatalf("prepare_scene wiped BackdropMapID: got %+v, want %s", sc.BackdropMapID, backdropMapID)
+		}
 	}
 	if _, err := svc.Execute(context.Background(), gm, ToolPrepareScene, json.RawMessage(`{"name":"none"}`)); !errors.Is(err, ErrInvalidArgs) {
 		t.Fatalf("expected ErrInvalidArgs for reserved scene name none, got %v", err)

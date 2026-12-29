@@ -91,5 +91,26 @@ func toProtoActiveScene(a *session.ActiveScene) *managementv1.ActiveScene {
 	if a == nil {
 		return nil
 	}
-	return &managementv1.ActiveScene{Id: a.ID, Name: a.Name, AgentIds: a.AgentIDs()}
+	return &managementv1.ActiveScene{
+		Id:          a.ID,
+		Name:        a.Name,
+		AgentIds:    a.AgentIDs(),
+		HasBackdrop: a.HasBackdrop,
+		BackdropRev: a.BackdropRev,
+	}
+}
+
+// toProtoGuestActiveScene returns the spoiler-free ActiveScene view for a
+// Campaign Guest with transcripts.read: id, name, has_backdrop, and
+// backdrop_rev ONLY (never agent_ids / NPC line-up).
+func toProtoGuestActiveScene(a *session.ActiveScene) *managementv1.ActiveScene {
+	if a == nil {
+		return nil
+	}
+	return &managementv1.ActiveScene{
+		Id:          a.ID,
+		Name:        a.Name,
+		HasBackdrop: a.HasBackdrop,
+		BackdropRev: a.BackdropRev,
+	}
 }

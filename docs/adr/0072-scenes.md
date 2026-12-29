@@ -228,3 +228,91 @@ unattributed, when the GM next speaks alone and the exchange can write a
 Scene. The owner accepted that on 2026-12-19; it is listed under ADR-0074's
 residuals. A Campaign Guest's typed exchange is unaffected and never carries
 the two tools.
+
+## Amendment: Scene Backdrops, Guest Live Transcript & Discord Auto-Post (2026-12-29)
+
+A prepared Scene can now optionally link an existing visual asset of the same
+Campaign as its backdrop — no separate image upload is introduced — and the
+active Scene's backdrop is surfaced live to GMs, to Campaign Guests watching
+the live transcript, and optionally to a configured Discord text channel.
+
+### 1. Backdrop link schema (migration 00082)
+
+`scene` gains two nullable columns, `backdrop_map_id` and `backdrop_node_id`,
+mutually exclusive (`CHECK (backdrop_map_id IS NULL OR backdrop_node_id IS NULL)`),
+each bound to the same Campaign via composite foreign keys
+(`(backdrop_map_id, campaign_id) REFERENCES campaign_map (id, campaign_id) ON DELETE SET NULL (backdrop_map_id)`
+and `(backdrop_node_id, campaign_id) REFERENCES kg_node (id, campaign_id) ON DELETE SET NULL (backdrop_node_id)`).
+Deleting a linked Map or Wiki Node clears only the backdrop reference without
+removing the Scene.
+
+- `Scene` reads join `campaign_map` and `kg_node` to expose lightweight
+  metadata (`has_backdrop`, `backdrop_rev` derived from `blob.ServeETag` so
+  raw blob keys / tenant IDs never leave the server).
+- `ActiveScene` (in memory and on the wire) and the SSE `scene` frame carry
+  only `has_backdrop` and `backdrop_rev` — **never raw image bytes**.
+- `CreateScene` / `UpdateScene` refuse mutually exclusive, unparsable, or
+  foreign-campaign backdrop IDs with `CodeInvalidArgument` and
+  `Glyphoxa-Error-Reason: scene_backdrop_invalid`.
+- The Butler's `prepare_scene` tool preserves any existing `backdrop_map_id`
+  or `backdrop_node_id` when updating a Scene by name.
+- Campaign Bundles advance to **format v9** (omitempty `backdrop_map_id` /
+  `backdrop_node_id` on `Scene`, remapped to fresh Map/Node IDs on import;
+  guild-specific Discord channel IDs are never exported).
+
+### 2. Authenticated backdrop byte mount & Guest live transcript
+
+- `GET /api/v1/scenes/{id}/backdrop` (mounted with `TenantRequired`,
+  `GuestWith(RightTranscriptsRead)`, `CampaignScope: true`) streams the linked
+  Map image or Node portrait directly from the blob store via `blob.Serve`
+  with sandboxed CSP (`default-src 'none'; style-src 'unsafe-inline'; sandbox`),
+  strong `ETag`, `Last-Modified`, and `Cache-Control: private, max-age=300`
+  when `?v=` matches the current `backdrop_rev` (`private, no-cache` otherwise).
+  Conditional `If-None-Match` requests answer `304 Not Modified` without
+  reading bytes from Postgres.
+- **GMs** may fetch the backdrop for any Scene in their scoped Campaign.
+- **Campaign Guests with `transcripts.read`** may now follow a live Voice
+  Session in real time via:
+  - `SessionService.GetSession` (strictly pinned to `guest.CampaignID`;
+    redacts `VoiceSession.end_reason`; returns only `active`, redacted
+    `session`, `active_scene` with `{id, name, has_backdrop, backdrop_rev}`
+    and empty `agent_ids`, and `scene_known`; omits all GM-only fields).
+  - `GET /api/v1/sessions/{id}/events` (SSE) and `GET /api/v1/sessions/{id}`
+    (snapshot): default-deny guest frame filter admits ONLY `status`, `line`
+    (with `speaker_id` stripped), and `scene` (with `agent_ids` and
+    `off_scene_agent_ids` cleared), dropping `mute`, `standin`, `spendcap`,
+    and `connection`.
+  - `GET /api/v1/scenes/{id}/backdrop`: serves bytes ONLY when `{id}` is the
+    currently active Scene of the live Voice Session in `guest.CampaignID`
+    (`404` otherwise, so guests cannot enumerate prepared scenes, maps, or
+    nodes and need neither `maps.read` nor `wiki.read`). When a GM explicitly
+    attaches a `gm_private` Map or Node as a Scene's backdrop and activates
+    that Scene live, the image bytes are served to the live session's guests
+    without exposing the underlying Map/Node ID or metadata.
+- To support split-mode web tiers (`-mode web` + `-mode voice`) without adding
+  any database read to the voice audio/LLM hot path, `voice_sessions` carries
+  a nullable read-model column `active_scene_id` updated only on manual GM
+  scene switches (mirroring `voice_session_standin`).
+
+### 3. Automatic Discord posting on Scene switch
+
+`campaign.scene_discord_channel_id` (optional per-Campaign Discord text
+channel snowflake, editable via `UpdateCampaign`, blanked on Guest reads)
+enables automatic scene announcements:
+
+- `UpdateCampaign` validates snowflake format and verifies channel ownership
+  against the Tenant's linked Discord guild (ADR-0057 central-bot-token
+  boundary) whenever a non-empty channel is configured.
+- Hooked inside `LiveSession.SetScene` on the hosting `session.Manager` (so
+  every entry point — Web `SetScene`, Discord `/scene`, Voice Desk, Command
+  Palette, Butler `switch_scene`, and split-mode relayed controls — fires
+  identically once).
+- Posts asynchronously on a detached 10-second timeout context (cancelled on
+  subsequent switches or session end) ONLY when switching to a different
+  non-empty Scene that has a resolved backdrop image and a configured channel.
+  Re-selecting the already-active Scene, switching to a backdrop-less Scene,
+  or ending the Scene (`""`) does not post.
+- Defensively re-verifies linked-guild channel membership before uploading,
+  enforces `discordshare.MaxUploadBytes` (8 MiB — oversize images are logged
+  at `WARN` and skipped), and sends a strictly spoiler-free caption
+  (`**Scene: <name>**`, no GM note, no NPC line-up, all mentions suppressed).

@@ -91,12 +91,16 @@ type ThemeAsset struct {
 	DataBase64  string `json:"data_base64"`
 }
 
-// Scene is a prepared place of the Campaign (ADR-0072): a name, a GM note and
-// the Character NPCs present, as Agent refs of this bundle.
+// Scene is a prepared place of the Campaign (ADR-0072): a name, a GM note,
+// the Character NPCs present (as Agent refs of this bundle), and an optional
+// mutually-exclusive backdrop link to a Map ref or Knowledge Graph Node ref
+// (v9).
 type Scene struct {
-	Name     string   `json:"name"`
-	Note     string   `json:"note,omitempty"`
-	AgentIDs []string `json:"agent_ids,omitempty"`
+	Name           string   `json:"name"`
+	Note           string   `json:"note,omitempty"`
+	AgentIDs       []string `json:"agent_ids,omitempty"`
+	BackdropMapID  string   `json:"backdrop_map_id,omitempty"`
+	BackdropNodeID string   `json:"backdrop_node_id,omitempty"`
 }
 
 // Agent is an NPC or the Butler. Voice is opaque JSON minus provider bindings.

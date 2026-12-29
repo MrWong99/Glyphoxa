@@ -12,7 +12,12 @@ import {
   DeleteSceneResponseSchema,
   GetCampaignRosterResponseSchema,
   GetSessionResponseSchema,
+  ListMapsResponseSchema,
+  ListNodesResponseSchema,
   ListScenesResponseSchema,
+  MapSchema,
+  NodeSchema,
+  NodeType,
   SceneSchema,
   SessionService,
   SetSceneResponseSchema,
@@ -28,7 +33,19 @@ import { ScenesPanel } from "./ScenesPanel";
 // UpdateScene really change what ListScenes answers, so every test reads the
 // result of its write off the screen after the re-read.
 
-type SceneRow = { id: string; name: string; note: string; agentIds: string[] };
+type SceneRow = {
+  id: string;
+  name: string;
+  note: string;
+  agentIds: string[];
+  backdropMapId?: string;
+  backdropNodeId?: string;
+  hasBackdrop?: boolean;
+  backdropRev?: string;
+};
+
+type MapRow = { id: string; name: string; hasImage: boolean };
+type NodeRow = { id: string; name: string; nodeType: NodeType; hasPortrait: boolean };
 
 const ROSTER = [
   { id: "butler", role: "butler", name: "Glyphoxa" },
@@ -39,6 +56,8 @@ const ROSTER = [
 
 type Init = {
   scenes?: SceneRow[];
+  maps?: MapRow[];
+  nodes?: NodeRow[];
   roster?: typeof ROSTER;
   /** A live Voice Session in this campaign, switched to this Scene ("" = none). */
   live?: { sceneId: string };
@@ -47,12 +66,16 @@ type Init = {
   failSetScene?: ConnectError;
   /** GetCampaignRoster answers only once this settles. */
   holdRoster?: Promise<void>;
+  /** ListMaps answers only once this settles. */
+  holdMaps?: Promise<void>;
   /** GetCampaignRoster fails while this says so. */
   rosterDown?: () => boolean;
 };
 
 function store(init: Init = {}) {
   const roster = init.roster ?? ROSTER;
+  const maps = init.maps ?? [];
+  const nodes = init.nodes ?? [];
   const scenes: SceneRow[] = (
     init.scenes ?? [
       { id: "s1", name: "The Shop", note: "Dusty shelves, a bell over the door.", agentIds: ["a1"] },
@@ -97,6 +120,16 @@ function store(init: Init = {}) {
         if (init.rosterDown?.()) throw new ConnectError("no campaign", Code.NotFound);
         return create(GetCampaignRosterResponseSchema, { roster: roster.map((a) => create(AgentSchema, a)) });
       },
+      listMaps: async () => {
+        await init.holdMaps;
+        return create(ListMapsResponseSchema, {
+          maps: maps.map((m) => create(MapSchema, m)),
+        });
+      },
+      listNodes: () =>
+        create(ListNodesResponseSchema, {
+          nodes: nodes.map((n) => create(NodeSchema, n)),
+        }),
       listScenes: () => {
         reads.scenes++;
         return create(ListScenesResponseSchema, {
@@ -104,7 +137,18 @@ function store(init: Init = {}) {
         });
       },
       createScene: (req) => {
-        const row = { id: `s${nextID++}`, name: req.name, note: req.note, agentIds: [...req.agentIds] };
+        const hasBackdrop =
+          (req.backdropMapId !== "" && maps.some((m) => m.id === req.backdropMapId && m.hasImage)) ||
+          (req.backdropNodeId !== "" && nodes.some((n) => n.id === req.backdropNodeId && n.hasPortrait));
+        const row: SceneRow = {
+          id: `s${nextID++}`,
+          name: req.name,
+          note: req.note,
+          agentIds: [...req.agentIds],
+          ...(req.backdropMapId ? { backdropMapId: req.backdropMapId } : {}),
+          ...(req.backdropNodeId ? { backdropNodeId: req.backdropNodeId } : {}),
+          ...(hasBackdrop ? { hasBackdrop: true, backdropRev: "rev1" } : {}),
+        };
         creates.push(row);
         if (init.failCreate) throw init.failCreate;
         check(req);
@@ -112,12 +156,30 @@ function store(init: Init = {}) {
         return create(CreateSceneResponseSchema, { scene: create(SceneSchema, row) });
       },
       updateScene: (req) => {
-        updates.push({ id: req.id, name: req.name, note: req.note, agentIds: [...req.agentIds] });
+        const hasBackdrop =
+          (req.backdropMapId !== "" && maps.some((m) => m.id === req.backdropMapId && m.hasImage)) ||
+          (req.backdropNodeId !== "" && nodes.some((n) => n.id === req.backdropNodeId && n.hasPortrait));
+        const nextRow: SceneRow = {
+          id: req.id,
+          name: req.name,
+          note: req.note,
+          agentIds: [...req.agentIds],
+          ...(req.backdropMapId ? { backdropMapId: req.backdropMapId } : {}),
+          ...(req.backdropNodeId ? { backdropNodeId: req.backdropNodeId } : {}),
+          ...(hasBackdrop ? { hasBackdrop: true, backdropRev: "rev2" } : {}),
+        };
+        updates.push(nextRow);
         if (init.failUpdate) throw init.failUpdate;
         const s = scenes.find((x) => x.id === req.id);
         if (!s) throw new ConnectError("scene not found", Code.NotFound);
         check(req, req.id);
-        Object.assign(s, { name: req.name, note: req.note, agentIds: [...req.agentIds] });
+        s.name = req.name;
+        s.note = req.note;
+        s.agentIds = [...req.agentIds];
+        s.backdropMapId = req.backdropMapId || undefined;
+        s.backdropNodeId = req.backdropNodeId || undefined;
+        s.hasBackdrop = hasBackdrop;
+        s.backdropRev = hasBackdrop ? "rev2" : undefined;
         return create(UpdateSceneResponseSchema, { scene: create(SceneSchema, s) });
       },
       deleteScene: (req) => {
@@ -523,5 +585,120 @@ describe("ScenesPanel dialog without the roster", () => {
     expect(await within(dialog).findByRole("checkbox", { name: "Mira" })).toBeChecked();
     fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(s.updates).toEqual([{ id: "s2", name: "The Pub", note: "", agentIds: ["a1", "a2"] }]));
+  });
+});
+
+describe("ScenesPanel backdrop linking", () => {
+  const MAPS: MapRow[] = [
+    { id: "m1", name: "Saltmarsh Town", hasImage: true },
+    { id: "m2", name: "Blank Sketch", hasImage: false },
+  ];
+  const NODES: NodeRow[] = [
+    { id: "n-npc", name: "Bart the Smith", nodeType: NodeType.NPC, hasPortrait: true },
+    { id: "n-loc", name: "The Yawning Portal", nodeType: NodeType.LOCATION, hasPortrait: true },
+    { id: "n-no-img", name: "Unillustrated Alley", nodeType: NodeType.LOCATION, hasPortrait: false },
+  ];
+
+  it("links a Map with image, shows preview in SceneDialog and thumbnail on SceneCard, and clears back to None", async () => {
+    const s = mount(store({ maps: MAPS, nodes: NODES }));
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "Harbour Pier" } });
+
+    // Open backdrop combobox: maps with images + Location nodes first + other portrait nodes; excludes imageless entries.
+    fireEvent.click(within(dialog).getByRole("button", { name: /backdrop image/i }));
+    const options = await within(dialog).findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([
+      "None",
+      "Saltmarsh Town (Map)",
+      "The Yawning Portal (Location)",
+      "Bart the Smith (Wiki)",
+    ]);
+
+    fireEvent.click(within(dialog).getByRole("option", { name: "Saltmarsh Town (Map)" }));
+    const preview = within(dialog).getByTestId("scene-backdrop-preview");
+    expect(preview.querySelector("img")).toHaveAttribute("src", "/api/v1/maps/m1/image?v=0");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    const createdCard = await card("Harbour Pier");
+    const thumb = within(createdCard).getByTestId("scene-card-backdrop");
+    expect(thumb.querySelector("img")).toHaveAttribute("src", "/api/v1/scenes/s3/backdrop?v=rev1");
+    expect(s.creates[0]?.backdropMapId).toBe("m1");
+    expect(s.creates[0]?.backdropNodeId).toBeUndefined();
+
+    // Edit and switch to a Wiki Location portrait, then clear back to None.
+    fireEvent.click(within(createdCard).getByRole("button", { name: "Edit Harbour Pier" }));
+    const editDialog = await screen.findByRole("dialog", { name: "Edit scene" });
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Clear backdrop" }));
+    expect(within(editDialog).queryByTestId("scene-backdrop-preview")).not.toBeInTheDocument();
+
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(within(await card("Harbour Pier")).queryByTestId("scene-card-backdrop")).not.toBeInTheDocument();
+  });
+
+  it("links a Wiki Location portrait and hides card thumbnail gracefully on img error", async () => {
+    const s = mount(store({ maps: MAPS, nodes: NODES }));
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "Taproom" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /backdrop image/i }));
+    fireEvent.click(await within(dialog).findByRole("option", { name: "The Yawning Portal (Location)" }));
+    expect(within(dialog).getByTestId("scene-backdrop-preview").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/knowledge/nodes/n-loc/portrait?v=0",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+
+    const taproom = await card("Taproom");
+    expect(s.creates[0]?.backdropNodeId).toBe("n-loc");
+    const img = within(taproom).getByTestId("scene-card-backdrop").querySelector("img")!;
+    fireEvent.error(img);
+    expect(within(taproom).queryByTestId("scene-card-backdrop")).not.toBeInTheDocument();
+  });
+
+  it("surfaces scene_backdrop_invalid refusal cleanly inside SceneDialog", async () => {
+    mount(
+      store({
+        maps: MAPS,
+        failCreate: new ConnectError("map gone", Code.InvalidArgument, {
+          "Glyphoxa-Error-Reason": "scene_backdrop_invalid",
+        }),
+      }),
+    );
+    const dialog = await openNew();
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "Stale Backdrop" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create scene" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /linked backdrop image no longer exists/i,
+    );
+  });
+
+  it("shows loading label instead of unavailable while editing a Scene whose linked Map is still loading", async () => {
+    let releaseMaps = () => {};
+    mount(
+      store({
+        scenes: [
+          {
+            id: "s1",
+            name: "The Shop",
+            note: "",
+            agentIds: ["a1"],
+            backdropMapId: "m1",
+            hasBackdrop: true,
+            backdropRev: "r1",
+          },
+        ],
+        maps: MAPS,
+        holdMaps: new Promise<void>((r) => (releaseMaps = r)),
+      }),
+    );
+    const shop = await card("The Shop");
+    fireEvent.click(within(shop).getByRole("button", { name: "Edit The Shop" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit scene" });
+    const trigger = within(dialog).getByRole("button", { name: /backdrop image/i });
+    expect(trigger).toHaveTextContent("Loading maps and wiki portraits…");
+    expect(trigger).not.toHaveTextContent(/unavailable/i);
+
+    await act(async () => releaseMaps());
+    await waitFor(() => expect(trigger).toHaveTextContent("Saltmarsh Town (Map)"));
   });
 });

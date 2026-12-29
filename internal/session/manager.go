@@ -396,6 +396,9 @@ type activeSession struct {
 	// Ordered AFTER Manager.mu: an op takes pubMu, then Manager.mu for the set write,
 	// drops Manager.mu, publishes while still holding pubMu, then drops pubMu.
 	pubMu sync.Mutex
+	// sceneAnnounceCancel cancels any in-flight asynchronous Discord Scene
+	// backdrop post for this session (ADR-0072 amendment). Guarded by pubMu.
+	sceneAnnounceCancel context.CancelFunc
 
 	// standInMu serializes the SLOW work of THIS session's Stand-in ops — an
 	// activation holds it from its checks through the notice to the event; a
@@ -456,6 +459,9 @@ type Manager struct {
 	// scenes loads the Scene a live switch snapshots (ADR-0072); nil refuses
 	// every switch to a Scene with ErrSceneNotFound.
 	scenes SceneStore
+	// sceneAnnouncer posts Scene backdrop announcements to Discord on live
+	// switches (ADR-0072 amendment); nil disables auto-posting.
+	sceneAnnouncer SceneAnnouncer
 	// standInReconcileEvery is how often a session re-reads its Stand-in rows;
 	// standInReconcileInterval in prod, shrunk in tests.
 	standInReconcileEvery time.Duration
@@ -671,6 +677,10 @@ type Deps struct {
 	// [*storage.Store] satisfies it. nil refuses every switch to a Scene with
 	// ErrSceneNotFound; ending a Scene still works.
 	Scenes SceneStore
+	// SceneAnnouncer posts spoiler-free Scene backdrop announcements to the
+	// Campaign's configured Discord text channel on live Scene switches
+	// (ADR-0072 amendment). nil disables automatic Discord posting.
+	SceneAnnouncer SceneAnnouncer
 	// PlanningRun runs the voice loop of a Planning Call (ADR-0074): the
 	// [LoopRunner] of that second kind of voice presence. nil leaves the Manager
 	// without Planning Calls: StartPlanningCall refuses with ErrVoiceUnavailable
@@ -725,6 +735,7 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 		standIns:               deps.StandIns,
 		standInNotice:          deps.StandInNotice,
 		scenes:                 deps.Scenes,
+		sceneAnnouncer:         deps.SceneAnnouncer,
 		standInReconcileEvery:  standInReconcileInterval,
 		log:                    log,
 		enabled:                enabled,
@@ -1348,6 +1359,12 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 	})
 	stopUsageFlush()
 	as.stopStandInWatch() // the Stand-in watch ends with the loop (ADR-0066)
+	as.pubMu.Lock()
+	if as.sceneAnnounceCancel != nil {
+		as.sceneAnnounceCancel()
+		as.sceneAnnounceCancel = nil
+	}
+	as.pubMu.Unlock()
 
 	panicReason := as.panicReason.Load()
 	if panicReason != nil {

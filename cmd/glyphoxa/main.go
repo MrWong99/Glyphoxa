@@ -55,6 +55,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/recall"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
+	"github.com/MrWong99/Glyphoxa/internal/scenebackdrop"
 	"github.com/MrWong99/Glyphoxa/internal/search"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spa"
@@ -826,9 +827,11 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		// clients, and the Manager then refuses to switch a Stand-in on.
 		StandIns:      standInStore{store},
 		StandInNotice: newStandInNotifier(clients),
-		// The Scene a live switch snapshots (ADR-0072).
-		Scenes:       store,
-		StandInFacts: standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
+		// The Scene a live switch snapshots (ADR-0072), plus automatic Discord
+		// backdrop posting on live Scene switches (ADR-0072 amendment).
+		Scenes:         store,
+		SceneAnnouncer: scenebackdrop.NewDiscordAnnouncer(store, blobStore, cipher, os.Getenv("DISCORD_BOT_TOKEN"), log),
+		StandInFacts:   standin.NewFacts(standInStore{store}, standInCampaigns.campaignOf, log),
 		// Monthly plan-allowance gate (ADR-0055 gate (b)): store-backed only in
 		// `open` Admission Mode; nil (a no-op) in allowlist mode. The SAME gate
 		// the off-session seam holds, so the Platform Spend Ceiling (#685) is one
@@ -1882,6 +1885,7 @@ var plainMountPolicy = map[string]auth.TenantMode{
 	"GET /api/v1/highlights/{id}/sound":             auth.TenantRequired,
 	"GET /api/v1/maps/{id}/image":                   auth.TenantRequired,
 	"GET /api/v1/knowledge/nodes/{id}/portrait":     auth.TenantRequired,
+	"GET /api/v1/scenes/{id}/backdrop":              auth.TenantRequired,
 	"GET /api/v1/themes/{themeId}/assets/{surface}": auth.TenantRequired,
 	// Browser Planning Call WebSocket (ADR-0079): GM-only, session + tenant.
 	browserPlanningCallWSPattern: auth.TenantRequired,
@@ -1915,6 +1919,10 @@ var plainMountPolicy = map[string]auth.TenantMode{
 // the guest's rights do not cover; the posture only decides who may knock.
 // TestPlainMountGuestPolicy pins the table.
 var plainMountGuestPolicy = map[string]auth.GuestPosture{
+	// Live SSE transcript tail + active Scene updates for guests with
+	// transcripts.read; ServeEvents filters frames to status/line/scene and
+	// strips speaker snowflakes and NPC line-ups.
+	"GET /api/v1/sessions/{id}/events": auth.GuestWith(auth.RightTranscriptsRead),
 	// The transcript of one session of the guest Campaign, finished or live.
 	"GET /api/v1/sessions/{id}": auth.GuestWith(auth.RightTranscriptsRead),
 	// Promoted Highlights' assets; the handler 404s a candidate.
@@ -1924,6 +1932,10 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 	"GET /api/v1/maps/{id}/image":       auth.GuestWith(auth.RightMapsRead),
 	// A wiki entry's portrait; the handler 404s a gm_private entry's.
 	"GET /api/v1/knowledge/nodes/{id}/portrait": auth.GuestWith(auth.RightWikiRead),
+	// Active Scene backdrop image (ADR-0072 amendment): GMs can fetch any Scene
+	// in their scoped Campaign; Guests with transcripts.read can ONLY fetch the
+	// backdrop of the Scene currently active on their Campaign's live session.
+	"GET /api/v1/scenes/{id}/backdrop": auth.GuestWith(auth.RightTranscriptsRead),
 	// Theme wallpaper assets (ADR-0076 §6): any Campaign Guest may load assets
 	// of their active Campaign's bound Theme (handler enforces ?campaign= and
 	// campaign.theme_id == {themeId}, answering 404 otherwise).
@@ -1938,6 +1950,7 @@ var plainMountGuestPolicy = map[string]auth.GuestPosture{
 var plainMountCampaignScoped = map[string]bool{
 	"GET /api/v1/maps/{id}/image":                   true,
 	"GET /api/v1/knowledge/nodes/{id}/portrait":     true,
+	"GET /api/v1/scenes/{id}/backdrop":              true,
 	"GET /api/v1/highlights/{id}/clip":              true,
 	"GET /api/v1/highlights/{id}/image":             true,
 	"GET /api/v1/highlights/{id}/sound":             true,
@@ -2379,6 +2392,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// dialog) with the SAME token its sessions run on — the ProviderServer
 	// guild-proof ladder precedent.
 	deploymentSharer.SetEnvBotToken(os.Getenv("DISCORD_BOT_TOKEN"))
+	campaignSrv.SetTextChannels(deploymentSharer)
 	sessionSrv.SetSharing(deploymentSharer, mgr, store)
 	// Table Actions (ADR-0070): the web form of /roll, /say, /direct, /where and
 	// the voiced and public delivery of /glyphoxa recap. The sharer that posts
@@ -2455,6 +2469,29 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// Node portraits (#590): the third blob owner's byte route, same guarded
 	// plain-mount posture as the Highlight clip/image and Map image serves.
 	portraits := nodeportrait.NewServer(store, blobStore, sessionSrv.ResolveActiveCampaign, log)
+	// Scene backdrops (ADR-0072 amendment): serves the linked Map or Node
+	// portrait for any Scene to the GM, and ONLY the active live Scene's
+	// backdrop to a Campaign Guest with transcripts.read (supporting both
+	// in-process Manager and split-mode voice_sessions.active_scene_id).
+	sceneBackdrops := scenebackdrop.NewServer(store, blobStore, sessionSrv.ResolveActiveCampaign,
+		func(rctx context.Context, tenantID, campaignID uuid.UUID) (uuid.UUID, bool, error) {
+			vs, active, err := mgr.Active(rctx, tenantID)
+			if err != nil || !active || vs.CampaignID != campaignID {
+				return uuid.Nil, false, err
+			}
+			if st, known := mgr.Scene(tenantID); known {
+				if st.Active == nil {
+					return uuid.Nil, false, nil
+				}
+				id, perr := uuid.Parse(st.Active.ID)
+				return id, perr == nil, nil
+			}
+			sid, err := store.GetVoiceSessionActiveScene(rctx, vs.ID)
+			if err != nil || !sid.Valid {
+				return uuid.Nil, false, err
+			}
+			return sid.UUID, true, nil
+		}, log)
 	// Tenant Theme wallpaper assets (ADR-0076, #874): guarded byte mount with
 	// sandboxed CSP and strict GM vs Campaign Guest ?campaign= isolation.
 	themeAssets := theme.NewAssetServer(store, blobStore, log)
@@ -2498,6 +2535,8 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		"GET /api/v1/maps/{id}/image": http.HandlerFunc(mapImages.ServeImage),
 		// Node portraits (#590) — the third blob owner's byte route, same posture.
 		"GET /api/v1/knowledge/nodes/{id}/portrait": http.HandlerFunc(portraits.ServePortrait),
+		// Scene backdrops (ADR-0072 amendment) — guarded byte mount.
+		"GET /api/v1/scenes/{id}/backdrop": http.HandlerFunc(sceneBackdrops.ServeBackdrop),
 		// Tenant Theme wallpaper assets (ADR-0076, #874) — guarded byte mount.
 		"GET /api/v1/themes/{themeId}/assets/{surface}": http.HandlerFunc(themeAssets.ServeAsset),
 		// Browser Planning Call WebSocket (ADR-0079) — GM-only full-duplex voice.

@@ -257,3 +257,130 @@ func TestScene_PerCampaignCap(t *testing.T) {
 		t.Fatalf("over the cap: err = %v, want ErrSceneLimit", err)
 	}
 }
+
+// TestScene_BackdropFKsAndCampaignDiscordChannel verifies migration 00082:
+// composite same-campaign backdrop FKs, ON DELETE SET NULL on linked Map/Node
+// deletion, resolved BackdropBlobKey/BackdropUpdatedAt, Campaign
+// scene_discord_channel_id persistence, and voice_sessions.active_scene_id
+// split-mode read-model sync.
+func TestScene_BackdropFKsAndCampaignDiscordChannel(t *testing.T) {
+	dsn := startPostgres(t)
+	pool, tenantID, campaignID := seedCampaign(t, dsn)
+	_, _, otherCampaign := seedCampaign(t, dsn)
+	ctx := context.Background()
+	st := storage.New(pool)
+
+	m, err := st.CreateMap(ctx, storage.NewCampaignMap{
+		CampaignID: campaignID, Name: "City Map", BlobKey: "t/x/map/1/image", WidthPx: 800, HeightPx: 600,
+	})
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+	foreignMap, err := st.CreateMap(ctx, storage.NewCampaignMap{
+		CampaignID: otherCampaign, Name: "Other Map", BlobKey: "t/x/map/2/image", WidthPx: 800, HeightPx: 600,
+	})
+	if err != nil {
+		t.Fatalf("CreateMap(foreign): %v", err)
+	}
+	node, err := st.CreateNode(ctx, storage.NewKGNode{
+		CampaignID: campaignID, Type: storage.KGNodeLocation, Name: "Tavern",
+	})
+	if err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	if _, _, err := st.SetNodePortrait(ctx, campaignID, node.ID, "t/x/node/1/portrait"); err != nil {
+		t.Fatalf("SetNodePortrait: %v", err)
+	}
+
+	// Cross-campaign map backdrop is refused by composite FK -> ErrSceneBackdropInvalid.
+	if _, err := st.CreateScene(ctx, campaignID, storage.SceneInput{
+		Name: "Cross", BackdropMapID: uuid.NullUUID{UUID: foreignMap.ID, Valid: true},
+	}); !errors.Is(err, storage.ErrSceneBackdropInvalid) {
+		t.Fatalf("foreign map backdrop err = %v, want ErrSceneBackdropInvalid", err)
+	}
+
+	// Map backdrop resolves blob key and clears via ON DELETE SET NULL when map is deleted.
+	sc, err := st.CreateScene(ctx, campaignID, storage.SceneInput{
+		Name: "Harbor", BackdropMapID: uuid.NullUUID{UUID: m.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("CreateScene(map): %v", err)
+	}
+	if !sc.BackdropMapID.Valid || sc.BackdropMapID.UUID != m.ID || sc.BackdropBlobKey != "t/x/map/1/image" || !sc.HasBackdrop() {
+		t.Fatalf("map backdrop scene = %+v", sc)
+	}
+	if _, err := st.DeleteMap(ctx, campaignID, m.ID); err != nil {
+		t.Fatalf("DeleteMap: %v", err)
+	}
+	afterMapDel, err := st.GetScene(ctx, campaignID, sc.ID)
+	if err != nil {
+		t.Fatalf("GetScene after map delete: %v", err)
+	}
+	if afterMapDel.BackdropMapID.Valid || afterMapDel.HasBackdrop() {
+		t.Fatalf("expected ON DELETE SET NULL to clear backdrop_map_id: %+v", afterMapDel)
+	}
+
+	// Update to node backdrop, verify portrait blob resolution, then delete node.
+	scNode, err := st.UpdateScene(ctx, campaignID, sc.ID, storage.SceneInput{
+		Name: "Harbor", BackdropNodeID: uuid.NullUUID{UUID: node.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("UpdateScene(node): %v", err)
+	}
+	if !scNode.BackdropNodeID.Valid || scNode.BackdropNodeID.UUID != node.ID || scNode.BackdropBlobKey != "t/x/node/1/portrait" {
+		t.Fatalf("node backdrop scene = %+v", scNode)
+	}
+	if _, err := st.DeleteNode(ctx, campaignID, node.ID); err != nil {
+		t.Fatalf("DeleteNode: %v", err)
+	}
+	afterNodeDel, err := st.GetScene(ctx, campaignID, sc.ID)
+	if err != nil {
+		t.Fatalf("GetScene after node delete: %v", err)
+	}
+	if afterNodeDel.BackdropNodeID.Valid || afterNodeDel.HasBackdrop() {
+		t.Fatalf("expected ON DELETE SET NULL to clear backdrop_node_id: %+v", afterNodeDel)
+	}
+
+	// Campaign scene_discord_channel_id persists and clears cleanly.
+	ch := "123456789012345678"
+	updated, err := st.UpdateCampaign(ctx, storage.CampaignUpdate{
+		TenantID: tenantID, ID: campaignID, Name: "Camp", SceneDiscordChannelID: &ch,
+	})
+	if err != nil || updated.SceneDiscordChannelID != ch {
+		t.Fatalf("UpdateCampaign(set channel) = %q, %v", updated.SceneDiscordChannelID, err)
+	}
+	// Nil pointer leaves it unchanged.
+	unchanged, err := st.UpdateCampaign(ctx, storage.CampaignUpdate{
+		TenantID: tenantID, ID: campaignID, Name: "Camp",
+	})
+	if err != nil || unchanged.SceneDiscordChannelID != ch {
+		t.Fatalf("UpdateCampaign(nil channel) = %q, %v", unchanged.SceneDiscordChannelID, err)
+	}
+	empty := ""
+	cleared, err := st.UpdateCampaign(ctx, storage.CampaignUpdate{
+		TenantID: tenantID, ID: campaignID, Name: "Camp", SceneDiscordChannelID: &empty,
+	})
+	if err != nil || cleared.SceneDiscordChannelID != "" {
+		t.Fatalf("UpdateCampaign(clear channel) = %q, %v", cleared.SceneDiscordChannelID, err)
+	}
+
+	// voice_sessions.active_scene_id split-mode read-model sync.
+	vs, err := st.CreateVoiceSession(ctx, campaignID)
+	if err != nil {
+		t.Fatalf("CreateVoiceSession: %v", err)
+	}
+	if err := st.SetVoiceSessionActiveScene(ctx, vs.ID, uuid.NullUUID{UUID: sc.ID, Valid: true}); err != nil {
+		t.Fatalf("SetVoiceSessionActiveScene(set): %v", err)
+	}
+	gotActive, err := st.GetVoiceSessionActiveScene(ctx, vs.ID)
+	if err != nil || !gotActive.Valid || gotActive.UUID != sc.ID {
+		t.Fatalf("GetVoiceSessionActiveScene(set) = %+v, %v", gotActive, err)
+	}
+	if err := st.SetVoiceSessionActiveScene(ctx, vs.ID, uuid.NullUUID{}); err != nil {
+		t.Fatalf("SetVoiceSessionActiveScene(clear): %v", err)
+	}
+	gotCleared, err := st.GetVoiceSessionActiveScene(ctx, vs.ID)
+	if err != nil || gotCleared.Valid {
+		t.Fatalf("GetVoiceSessionActiveScene(clear) = %+v, %v", gotCleared, err)
+	}
+}

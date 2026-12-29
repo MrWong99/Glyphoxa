@@ -212,6 +212,8 @@ func ValidateCaps(b *Bundle) error {
 		c.text(p+".name", sc.Name, capSceneName.runes)
 		c.text(p+".note", sc.Note, capSceneNote.runes)
 		c.list(p+".agent_ids", sc.AgentIDs, textCap{runes: maxKeyRunes, items: capSceneAgentIDs.items})
+		c.text(p+".backdrop_map_id", sc.BackdropMapID, maxKeyRunes)
+		c.text(p+".backdrop_node_id", sc.BackdropNodeID, maxKeyRunes)
 	}
 	if cp.Theme != nil {
 		c.text("theme.builtin_id", cp.Theme.BuiltinID, maxKeyRunes)

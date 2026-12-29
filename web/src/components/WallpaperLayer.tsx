@@ -29,17 +29,49 @@ export function shouldSuppressWallpaperForMotion(
 }
 
 export function WallpaperLayer() {
-  const { authenticated, activeWallpaper, strongVeil } = useTheme();
+  const { authenticated, activeWallpaper, themeWallpaper, strongVeil } = useTheme();
   const motion = useReduceMotion();
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const primarySrc = activeWallpaper?.src ?? null;
+  const fallbackSrc = themeWallpaper?.src ?? null;
+  const [failedPrimary, setFailedPrimary] = useState<string | null>(null);
+  const [failedFallback, setFailedFallback] = useState<string | null>(null);
+  const [prevPrimary, setPrevPrimary] = useState<string | null>(primarySrc);
+  const [prevFallback, setPrevFallback] = useState<string | null>(fallbackSrc);
 
-  const visibleWallpaper =
-    authenticated &&
-    activeWallpaper !== null &&
-    failedSrc !== activeWallpaper.src &&
-    !shouldSuppressWallpaperForMotion(activeWallpaper, motion)
-      ? activeWallpaper
-      : null;
+  // Reset per-slot failure state whenever the active or fallback URL changes so
+  // a transient 502/network error never permanently blacklists a URL after
+  // switching away and back, and state stays O(1) bounded.
+  if (primarySrc !== prevPrimary) {
+    setPrevPrimary(primarySrc);
+    setFailedPrimary(null);
+  }
+  if (fallbackSrc !== prevFallback) {
+    setPrevFallback(fallbackSrc);
+    setFailedFallback(null);
+  }
+
+  // If the primary wallpaper (e.g. a Scene backdrop whose image was deleted or
+  // returned 404) fails to load, fall back cleanly to the Theme's own surface
+  // wallpaper before hiding the layer completely — never a broken-image icon.
+  let visibleWallpaper: ResolvedWallpaper | null = null;
+  let usingFallback = false;
+  if (authenticated) {
+    if (
+      activeWallpaper !== null &&
+      failedPrimary !== activeWallpaper.src &&
+      !shouldSuppressWallpaperForMotion(activeWallpaper, motion)
+    ) {
+      visibleWallpaper = activeWallpaper;
+    } else if (
+      themeWallpaper !== null &&
+      themeWallpaper.src !== activeWallpaper?.src &&
+      failedFallback !== themeWallpaper.src &&
+      !shouldSuppressWallpaperForMotion(themeWallpaper, motion)
+    ) {
+      visibleWallpaper = themeWallpaper;
+      usingFallback = true;
+    }
+  }
 
   useEffect(() => {
     if (visibleWallpaper) {
@@ -61,23 +93,30 @@ export function WallpaperLayer() {
 
   if (!visibleWallpaper) return null;
 
+  const failedUrl = visibleWallpaper.src;
+
   return (
     <div
       className="gx-wallpaper"
       data-testid="wallpaper-layer"
       data-surface={visibleWallpaper.surface}
+      data-source={visibleWallpaper.source ?? "theme"}
       data-rendering={visibleWallpaper.rendering}
       data-veil={visibleWallpaper.veil}
       data-animated={visibleWallpaper.animated ? "true" : undefined}
       aria-hidden="true"
     >
       <img
+        key={visibleWallpaper.src}
         className="gx-wallpaper__img"
         src={visibleWallpaper.src}
         alt=""
         decoding="async"
         style={{ opacity: visibleWallpaper.opacity }}
-        onError={() => setFailedSrc(visibleWallpaper.src)}
+        onError={() => {
+          if (usingFallback) setFailedFallback(failedUrl);
+          else setFailedPrimary(failedUrl);
+        }}
       />
       <div className="gx-wallpaper__veil" />
     </div>

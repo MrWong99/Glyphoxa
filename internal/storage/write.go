@@ -90,14 +90,18 @@ type CampaignUpdate struct {
 	// guidance; nil leaves the current value unchanged, and a pointer to ""
 	// clears it back to the default Butler style.
 	RecapStyle *string
+	// SceneDiscordChannelID, when non-nil, sets the Discord text channel
+	// snowflake for automatic Scene backdrop announcements; nil leaves the
+	// current value unchanged, and a pointer to "" clears (disables) it.
+	SceneDiscordChannelID *string
 }
 
 // UpdateCampaign writes a campaign's name/system/language (and tape_armed, the
-// highlight knobs, and recap_style, each when set) and bumps updated_at,
-// returning the updated row. It is TENANT-SCOPED (#473): the
-// UPDATE matches (id, tenant_id), so a foreign-tenant id is invisible and yields
-// ErrNotFound (the RPC layer maps it to Connect CodeNotFound) — a cross-tenant
-// write can never land.
+// highlight knobs, recap_style, and scene_discord_channel_id, each when set)
+// and bumps updated_at, returning the updated row. It is TENANT-SCOPED (#473):
+// the UPDATE matches (id, tenant_id), so a foreign-tenant id is invisible and
+// yields ErrNotFound (the RPC layer maps it to Connect CodeNotFound) — a
+// cross-tenant write can never land.
 func (s *Store) UpdateCampaign(ctx context.Context, c CampaignUpdate) (Campaign, error) {
 	row := s.db.QueryRow(ctx,
 		`UPDATE campaign SET
@@ -108,11 +112,12 @@ func (s *Store) UpdateCampaign(ctx context.Context, c CampaignUpdate) (Campaign,
 		    highlight_bar = COALESCE($7, highlight_bar),
 		    highlight_confirm_windows = COALESCE($8, highlight_confirm_windows),
 		    recap_style = COALESCE($9, recap_style),
+		    scene_discord_channel_id = COALESCE($10, scene_discord_channel_id),
 		    updated_at = now()
 		  WHERE id = $1 AND tenant_id = $6
 		 RETURNING `+campaignColumns,
 		c.ID, c.Name, c.System, c.Language, c.TapeArmed, c.TenantID,
-		c.HighlightBar, c.HighlightConfirmWindows, c.RecapStyle)
+		c.HighlightBar, c.HighlightConfirmWindows, c.RecapStyle, c.SceneDiscordChannelID)
 	updated, err := scanCampaign(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Campaign{}, ErrNotFound

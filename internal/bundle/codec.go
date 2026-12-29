@@ -48,7 +48,13 @@ import (
 // their validated declarative manifest with wallpaper asset bytes gated behind
 // include_images (matching Maps so default setup exports stay kilobytes).
 // Omitempty again, so a v1 to v7 bundle is a valid v8 bundle with no Theme.
-const FormatVersion = 8
+//
+// v9 (ADR-0072 amendment) added optional, mutually exclusive scene backdrop
+// references (backdrop_map_id / backdrop_node_id) on each Scene, remapped on
+// import like agent_ids. Omitempty again, so v1 to v8 bundles import unchanged.
+// Guild-specific Discord channel IDs (scene_discord_channel_id) are never
+// exported, matching highlight_share_channel_id and voice_channel_id.
+const FormatVersion = 9
 
 // MinSupportedVersion is the oldest format this build can import.
 const MinSupportedVersion = 1

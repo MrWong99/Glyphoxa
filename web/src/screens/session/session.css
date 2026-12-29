@@ -108,6 +108,32 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Active Scene pill in the live Session status bar (GM & Campaign Guests). */
+.gx-session__scene-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: var(--surface-raised);
+  color: var(--text-strong);
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
+  line-height: var(--body-line-tight);
+}
+
+.gx-session__scene-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gx-session__guest-live {
+  padding: var(--spacing-sm) var(--spacing-md);
+}
+
 .gx-session__actions {
   display: flex;
   align-items: center;

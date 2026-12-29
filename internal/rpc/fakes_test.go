@@ -177,6 +177,9 @@ func (f *fakeManagementStore) UpdateCampaign(_ context.Context, c storage.Campai
 	if c.RecapStyle != nil {
 		existing.RecapStyle = *c.RecapStyle
 	}
+	if c.SceneDiscordChannelID != nil {
+		existing.SceneDiscordChannelID = *c.SceneDiscordChannelID
+	}
 	f.campaignsByID[c.ID] = existing
 	return existing, nil
 }

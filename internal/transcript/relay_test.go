@@ -243,7 +243,7 @@ func TestProjection_SceneFrame(t *testing.T) {
 	bus, r, _, id := liveRelay(t)
 
 	bus.Publish(voiceevent.SceneChanged{At: at(1), SceneID: "s1", Name: "The pub",
-		AgentIDs: []string{"bart"}, OffAgentIDs: []string{"greta", "oz"}})
+		AgentIDs: []string{"bart"}, OffAgentIDs: []string{"greta", "oz"}, HasBackdrop: true, BackdropRev: "rev123"})
 	bus.Publish(voiceevent.SceneChanged{At: at(2)}) // ended, nil slices
 
 	var scenes []map[string]json.RawMessage
@@ -260,11 +260,11 @@ func TestProjection_SceneFrame(t *testing.T) {
 	if len(scenes) != 2 {
 		t.Fatalf("scene frames = %d, want 2", len(scenes))
 	}
-	want := `{"agent_ids":["bart"],"name":"The pub","off_scene_agent_ids":["greta","oz"],"scene_id":"s1"}`
+	want := `{"agent_ids":["bart"],"backdrop_rev":"rev123","has_backdrop":true,"name":"The pub","off_scene_agent_ids":["greta","oz"],"scene_id":"s1"}`
 	if got := mustCanon(t, scenes[0]); got != want {
 		t.Fatalf("scene frame = %s, want %s", got, want)
 	}
-	wantEnded := `{"agent_ids":[],"name":"","off_scene_agent_ids":[],"scene_id":""}`
+	wantEnded := `{"agent_ids":[],"backdrop_rev":"","has_backdrop":false,"name":"","off_scene_agent_ids":[],"scene_id":""}`
 	if got := mustCanon(t, scenes[1]); got != wantEnded {
 		t.Fatalf("ended scene frame = %s, want %s", got, wantEnded)
 	}

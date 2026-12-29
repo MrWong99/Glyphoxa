@@ -167,6 +167,12 @@ var guestProcedures = map[string]GuestPosture{
 	// ── transcripts.read ────────────────────────────────────────────────────
 	managementv1connect.SessionServiceSearchTranscriptLinesProcedure: GuestWith(RightTranscriptsRead),
 	managementv1connect.SessionServiceSearchTranscriptsProcedure:     GuestWith(RightTranscriptsRead),
+	// GetSession lets a guest with transcripts.read follow a live Voice Session
+	// (active status, redacted session metadata without end_reason, and active
+	// Scene name/backdrop metadata). The handler pins to the guest Campaign and
+	// strips every GM-only field (mutes, off-scene/NPC line-up, spend, stand-ins,
+	// party marker).
+	managementv1connect.SessionServiceGetSessionProcedure: GuestWith(RightTranscriptsRead),
 	// ListSessions carries session metadata only (when, how long, how many
 	// lines) and no transcript text; the handler blanks end_reason for a guest. A guest with highlights.read needs it
 	// too: ListHighlights is per session, so without the list they could not
@@ -306,8 +312,8 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.VoiceServiceListModelsProcedure:               {},
 	managementv1connect.VoiceServiceGetProviderHealthProcedure:        {},
 
-	// Running a Voice Session: the GM console.
-	managementv1connect.SessionServiceGetSessionProcedure:               {},
+	// Running a Voice Session: the GM console (GetSession is admitted above for
+	// transcripts.read guests with a strictly redacted response).
 	managementv1connect.SessionServiceStartSessionProcedure:             {},
 	managementv1connect.SessionServiceListSessionVoiceChannelsProcedure: {},
 	managementv1connect.SessionServiceStopSessionProcedure:              {},

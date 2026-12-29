@@ -158,6 +158,7 @@ var wantGuestProcedures = map[string][]auth.GuestRight{
 
 	"/glyphoxa.management.v1.SessionService/SearchTranscriptLines": {auth.RightTranscriptsRead},
 	"/glyphoxa.management.v1.SessionService/SearchTranscripts":     {auth.RightTranscriptsRead},
+	"/glyphoxa.management.v1.SessionService/GetSession":            {auth.RightTranscriptsRead},
 	"/glyphoxa.management.v1.SessionService/ListSessions":          {auth.RightTranscriptsRead, auth.RightHighlightsRead},
 
 	"/glyphoxa.management.v1.SessionService/ListHighlights":   {auth.RightHighlightsRead},

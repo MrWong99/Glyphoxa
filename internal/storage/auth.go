@@ -167,7 +167,8 @@ func (s *Store) GetActiveCampaignForUserInTenant(ctx context.Context, tenantID u
 	row := s.db.QueryRow(ctx,
 		`SELECT c.id, c.tenant_id, c.gm_member_id, c.name, c.system, c.language,
 		        c.created_at, c.updated_at, c.archived_at, c.tape_armed,
-		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style, c.theme_id
+		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style, c.theme_id,
+		        c.scene_discord_channel_id
 		   FROM users u JOIN campaign c ON c.id = u.active_campaign_id
 		  WHERE u.discord_user_id = $1 AND c.tenant_id = $2 AND c.archived_at IS NULL`,
 		discordUserID, tenantID)
@@ -199,7 +200,8 @@ func (s *Store) GetOperatorActiveCampaign(ctx context.Context) (Campaign, error)
 	row := s.db.QueryRow(ctx,
 		`SELECT c.id, c.tenant_id, c.gm_member_id, c.name, c.system, c.language,
 		        c.created_at, c.updated_at, c.archived_at, c.tape_armed,
-		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style, c.theme_id
+		        c.highlight_bar, c.highlight_confirm_windows, c.recap_style, c.theme_id,
+		        c.scene_discord_channel_id
 		   FROM users u JOIN campaign c ON c.id = u.active_campaign_id
 		  WHERE c.archived_at IS NULL
 		  ORDER BY u.updated_at DESC, u.id
