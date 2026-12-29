@@ -103,23 +103,25 @@ export function LegalPage({
           {t("auth.legalUpdatedLabel")} <OperatorValue value={operatorIn(lang, OPERATOR).lastUpdated} />
         </p>
 
-        {sections.length > 1 && (
-          <nav className="gx-legal__toc" aria-labelledby={tocId} lang={lang}>
-            <p className="gx-legal__toc-title" id={tocId}>
-              {t("auth.legalContents")}
-            </p>
-            <ol>
-              {sections.map((s) => (
-                <li key={s.id}>
-                  <a href={`#${s.id}`}>{s.heading}</a>
-                </li>
-              ))}
-            </ol>
-          </nav>
-        )}
+        <div className="gx-legal__layout">
+          {sections.length > 1 && (
+            <nav className="gx-legal__toc" aria-labelledby={tocId} lang={lang}>
+              <p className="gx-legal__toc-title" id={tocId}>
+                {t("auth.legalContents")}
+              </p>
+              <ol>
+                {sections.map((s) => (
+                  <li key={s.id}>
+                    <a href={`#${s.id}`}>{s.heading}</a>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+          )}
 
-        <div className="gx-legal__body" lang={lang}>
-          {children}
+          <div className="gx-legal__body" lang={lang}>
+            {children}
+          </div>
         </div>
 
         <LegalFooter className="gx-legal__footer" />

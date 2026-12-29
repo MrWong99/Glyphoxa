@@ -1,18 +1,39 @@
 /* The static legal documents (#518): Impressum, Datenschutzerklärung,
-   Nutzungsbedingungen. Long-form reading, so this is a plain measure-limited
-   column on the app surface — no shell chrome, no cards, nothing that competes
-   with the text. */
+   Nutzungsbedingungen. Long-form editorial reading surface — no app shell
+   chrome, quiet typography, sticky TOC rail on wide screens. */
 .gx-legal {
   display: flex;
   justify-content: center;
-  min-height: 100vh;
-  padding: 32px 20px 48px;
+  min-height: 100dvh;
+  padding: var(--spacing-xl) var(--page-gutter) var(--layout-md);
+  background-color: var(--surface-base);
+  background-image: var(--wash-arcane);
+  background-repeat: no-repeat;
 }
 
 .gx-legal__doc {
   width: 100%;
   max-width: 68ch;
-  line-height: 1.65;
+  line-height: 1.68;
+}
+
+/* On desktop viewports with room, float the TOC into a calm sticky margin rail
+   beside the measure-limited reading column. */
+@media (min-width: 1100px) {
+  .gx-legal__doc:has(.gx-legal__toc) {
+    max-width: var(--content-lg);
+  }
+  .gx-legal__layout:has(.gx-legal__toc) {
+    display: grid;
+    grid-template-columns: minmax(200px, 240px) minmax(0, 68ch);
+    gap: var(--spacing-2xl);
+    align-items: start;
+  }
+  .gx-legal__toc {
+    position: sticky;
+    top: var(--spacing-lg);
+    margin-bottom: 0;
+  }
 }
 
 /* The top row: the brand (back to the start page) and the display language. */
@@ -27,10 +48,17 @@
 
 .gx-legal__brand {
   display: inline-flex;
-  gap: 8px;
+  gap: 10px;
   align-items: center;
   border-radius: var(--radius-sm);
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: var(--body-lg);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--display-tracking);
+  text-decoration: none;
+}
+
+.gx-legal__brand:hover {
   text-decoration: none;
 }
 
@@ -38,40 +66,49 @@
   flex: 0 0 auto;
 }
 
-/* The three documents, the open one marked like an active tab. */
+/* The three documents, the open one marked like a refined studio tab. */
 .gx-legal__docs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--spacing-xs);
+  gap: 6px;
   margin: 0 0 var(--spacing-lg);
   padding-bottom: var(--spacing-sm);
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .gx-legal__docs a {
-  padding: var(--spacing-xs) var(--spacing-sm);
+  padding: 6px 12px;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-size: var(--body-sm);
+  font-weight: var(--weight-medium);
   text-decoration: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-legal__docs a:hover {
   color: var(--text-strong);
-  background: color-mix(in srgb, var(--arcane) 10%, transparent);
+  background: color-mix(in oklab, var(--arcane) 9%, transparent);
+  text-decoration: none;
 }
 
 .gx-legal__docs a[aria-current="page"] {
-  color: var(--text-strong);
-  background: color-mix(in srgb, var(--arcane) 18%, transparent);
+  color: var(--arcane-text);
+  background: color-mix(in oklab, var(--arcane) 14%, transparent);
+  border-color: color-mix(in oklab, var(--arcane) 28%, transparent);
   font-weight: var(--weight-semibold);
 }
 
-/* "The German text is the authoritative version" — one quiet line. */
+/* "The German text is the authoritative version" — one quiet editorial note. */
 .gx-legal__notice {
   margin: 0 0 var(--spacing-md);
   padding: var(--spacing-sm) var(--spacing-md);
-  border-left: 3px solid var(--border-strong);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--gold);
   border-radius: var(--radius-sm);
   background: var(--surface-raised);
   color: var(--text-muted);
@@ -84,16 +121,22 @@
   padding: var(--spacing-md);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-raised);
+  background: var(--surface-card-subtle);
 }
 
 .gx-legal__toc-title {
   margin: 0 0 var(--spacing-sm);
-  color: var(--text-strong);
-  font-weight: var(--weight-semibold);
+  color: var(--gold);
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: var(--overline-tracking);
+  text-transform: uppercase;
 }
 
 .gx-legal__toc ol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -104,14 +147,18 @@
 }
 
 .gx-legal__toc a {
-  display: inline-block;
-  padding: 2px 0;
-  color: var(--text-link);
-  font-size: var(--body-sm);
+  display: block;
+  padding: 4px 0;
+  color: var(--text-default);
+  font-size: var(--body-xs);
+  line-height: var(--body-line-tight);
+  text-decoration: none;
+  transition: color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-legal__toc a:hover {
   color: var(--text-link-hover);
+  text-decoration: underline;
 }
 
 @media (pointer: coarse) {
@@ -128,35 +175,44 @@
   place-items: center;
   width: 32px;
   height: 32px;
-  border-radius: 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklab, var(--text-strong) 14%, transparent);
   color: var(--text-on-accent);
   background: var(--gradient-arcane-diag);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-legal__title {
-  margin: 0 0 4px;
-  font-size: 28px;
+  margin: 0 0 var(--spacing-xs);
+  font-size: var(--display-sm);
+  line-height: var(--display-line);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
 }
 
 .gx-legal__lede {
-  margin: 0 0 12px;
-  color: var(--text-subtle);
+  margin: 0 0 var(--spacing-sm);
+  color: var(--text-muted);
+  font-size: var(--body-md);
 }
 
 .gx-legal__updated {
-  margin: 0 0 24px;
+  margin: 0 0 var(--spacing-lg);
   color: var(--text-subtle);
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* The operator-TODO banner: an unfilled Impressum must look wrong, not just
    read wrong. */
 .gx-legal__todo {
-  margin: 0 0 20px;
+  margin: 0 0 var(--spacing-lg);
   padding: 12px 14px;
-  border: 1px solid var(--status-danger);
+  background: var(--status-danger-bg);
+  border: 1px solid color-mix(in oklab, var(--status-danger) 48%, transparent);
+  border-left: 3px solid var(--status-danger);
   border-radius: var(--radius-sm);
-  color: var(--status-danger);
+  color: var(--status-danger-text);
   font-size: var(--body-sm);
 }
 
@@ -166,17 +222,25 @@
 
 /* One unfilled field inside the running text. */
 .gx-legal__placeholder {
-  color: var(--status-danger);
-  font-weight: 600;
+  color: var(--status-danger-text);
+  font-weight: var(--weight-semibold);
 }
 
 .gx-legal__section {
-  margin: 0 0 22px;
+  margin: 0 0 var(--spacing-lg);
+  scroll-margin-top: var(--spacing-lg);
+}
+
+.gx-legal__section + .gx-legal__section {
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-legal__section h2 {
-  margin: 0 0 8px;
-  font-size: 18px;
+  margin: 0 0 var(--spacing-sm);
+  font-size: var(--body-lg);
+  line-height: var(--body-line-tight);
+  color: var(--text-strong);
 }
 
 .gx-legal__section p,
@@ -193,11 +257,25 @@
 }
 
 .gx-legal__section a {
-  color: var(--arcane);
+  color: var(--text-link);
+}
+
+.gx-legal__section a:hover {
+  color: var(--text-link-hover);
 }
 
 .gx-legal__footer {
-  margin-top: 32px;
-  padding-top: 16px;
+  margin-top: var(--spacing-xl);
+  padding-top: var(--spacing-md);
   border-top: 1px solid var(--border-subtle);
+}
+
+@media (forced-colors: active) {
+  .gx-legal__docs a[aria-current="page"] {
+    border-color: Highlight;
+  }
+  .gx-legal__toc,
+  .gx-legal__todo {
+    border-color: CanvasText;
+  }
 }

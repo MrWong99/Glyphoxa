@@ -29,13 +29,55 @@
   min-width: 0;
 }
 
+/* Unified studio rail surface: calm hairline-divided rows instead of
+ * repetitive individual bordered cards. No overflow:hidden so keyboard focus
+ * outlines on rows are never clipped. */
 .gx-cast .gx-cast__list {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+}
+
+.gx-cast .gx-cast__list > li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-cast .gx-cast__list .gx-roster__item {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: var(--spacing-sm) var(--spacing-md);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.gx-cast .gx-cast__list > li:first-child .gx-roster__item {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.gx-cast .gx-cast__list > li:last-child .gx-roster__item {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+.gx-cast .gx-cast__list > li:only-child .gx-roster__item {
+  border-radius: var(--radius-md);
+}
+
+.gx-cast .gx-cast__list .gx-roster__item:hover {
+  background: color-mix(in oklab, var(--arcane) 7%, transparent);
+}
+
+.gx-cast .gx-cast__list .gx-roster__item[data-active="true"],
+.gx-cast .gx-cast__list .gx-roster__item[aria-current="true"] {
+  background: color-mix(in oklab, var(--arcane) 13%, transparent);
+  box-shadow: inset 3px 0 0 var(--arcane);
 }
 
 /* "5 NPCs · 2 need attention": the count is text, the second half a toggle. */
@@ -46,6 +88,7 @@
   gap: var(--spacing-xs) var(--spacing-sm);
   margin: 0;
   font-size: var(--body-sm);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -76,12 +119,12 @@
   color: var(--text-strong);
 }
 .gx-cast-chip[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--arcane) 26%, transparent);
+  background: color-mix(in oklab, var(--arcane) 22%, transparent);
   border-color: var(--arcane-hover);
   color: var(--text-strong);
 }
 .gx-cast-chip--warning {
-  border-color: color-mix(in srgb, var(--status-warning) 55%, transparent);
+  border-color: color-mix(in oklab, var(--status-warning) 55%, transparent);
   color: var(--status-warning);
 }
 .gx-cast-chip--warning:hover {
@@ -130,9 +173,6 @@
   display: inline-flex;
   flex: 0 0 auto;
   color: var(--status-warning);
-}
-.gx-cast .gx-roster__item[aria-current="true"] {
-  background: var(--surface-card-hover);
 }
 
 /* The marker's tooltip (portalled): a title and one missing check per line. */
@@ -229,9 +269,15 @@
   gap: var(--spacing-sm);
   margin: 0 calc(-1 * var(--spacing-lg));
   padding: var(--spacing-sm) var(--spacing-lg);
-  background: var(--surface-card);
-  border-top: 1px solid var(--border-default);
+  background: var(--surface-overlay);
+  border-top: 1px solid var(--border-subtle);
   border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-cast .gx-cast-bar {
+    background: var(--surface-glass-strong);
+    backdrop-filter: blur(10px);
+  }
 }
 .gx-cast .gx-cast-bar__status {
   display: inline-flex;
@@ -278,6 +324,7 @@
   font-family: var(--font-display);
   font-size: var(--display-xs);
   font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
   color: var(--text-strong);
 }
 
@@ -285,12 +332,16 @@
  * and a warning edge on the rows that still need work. */
 .gx-cast .gx-prep__row {
   align-items: center;
-  padding: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
   border-left: 3px solid transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.gx-cast .gx-prep__row:hover {
+  background: color-mix(in oklab, var(--arcane) 5%, transparent);
 }
 .gx-cast .gx-prep__row[data-ready="false"] {
   border-left-color: var(--status-warning);
-  background: var(--status-warning-bg);
+  background: color-mix(in oklab, var(--status-warning) 7%, transparent);
 }
 .gx-cast .gx-cast-prep__sign {
   display: inline-flex;
@@ -313,9 +364,10 @@
 }
 .gx-cast .gx-prep__spoke {
   margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
 .gx-cast .gx-cast-prep__trimmed {
-  border-color: color-mix(in srgb, var(--status-warning) 55%, transparent);
+  border-color: color-mix(in oklab, var(--status-warning) 55%, transparent);
 }
 
 /* ── New NPC dialog (portalled) ──────────────────────────────────────────── */
@@ -353,23 +405,41 @@
 .gx-cast-voices__list {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
 }
 .gx-cast-voices__row {
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
   padding: 2px var(--spacing-xs) 2px 2px;
-  border: 1px solid var(--border-subtle);
+  border: 0;
+  background: transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.gx-cast-voices__row + .gx-cast-voices__row {
+  border-top: 1px solid var(--border-subtle);
+}
+.gx-cast-voices__row:first-child {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+.gx-cast-voices__row:last-child {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+.gx-cast-voices__row:only-child {
   border-radius: var(--radius-md);
-  background: var(--surface-card);
+}
+.gx-cast-voices__row:hover {
+  background: color-mix(in oklab, var(--arcane) 7%, transparent);
 }
 .gx-cast-voices__row[data-chosen="true"] {
-  border-color: var(--arcane-hover);
-  background: color-mix(in srgb, var(--arcane) 18%, var(--surface-card));
+  background: color-mix(in oklab, var(--arcane) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--arcane);
 }
 .gx-cast-voices__pick {
   -webkit-appearance: none;
@@ -438,5 +508,18 @@
   }
   .gx-cast > .gx-seg .gx-seg__item {
     flex: 1 1 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-cast .gx-cast-bar {
+    background: Canvas;
+    backdrop-filter: none;
+    border-top-color: CanvasText;
+  }
+  .gx-cast .gx-cast__list .gx-roster__item[data-active="true"],
+  .gx-cast .gx-cast__list .gx-roster__item[aria-current="true"],
+  .gx-cast-voices__row[data-chosen="true"] {
+    border-left: 3px solid Highlight;
   }
 }

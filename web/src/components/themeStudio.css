@@ -96,7 +96,7 @@
   gap: var(--spacing-sm);
 }
 
-/* Core 5 color seed editors */
+/* Core 5 color seed editors — calm tonal tiles inside the studio dialog */
 .gx-studio__seeds {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
@@ -107,10 +107,10 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
-  padding: var(--spacing-xs) var(--spacing-sm);
+  padding: 8px 10px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-card);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card-subtle);
 }
 
 .gx-studio__seed-label {
@@ -126,8 +126,8 @@
 }
 
 .gx-studio__color-picker {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   padding: 2px;
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
@@ -148,26 +148,29 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--spacing-xs);
+  gap: 6px;
 }
 
 .gx-studio__contrast-item {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-xs);
-  padding: 4px var(--spacing-xs);
+  gap: 6px;
+  padding: 3px 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-inset);
+  border-radius: var(--radius-pill);
+  background: var(--surface-card-subtle);
   font-size: var(--body-xs);
   color: var(--text-default);
+  font-variant-numeric: tabular-nums;
 }
 
-/* Wallpaper cards (generated or uploaded) */
+/* Wallpaper rows — hairline-divided rail instead of nested cards */
 .gx-studio__wallpapers {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-card-subtle);
 }
 
 .gx-studio__wallpaper-row {
@@ -175,10 +178,24 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-sm);
-  padding: var(--spacing-sm);
-  border: 1px solid var(--border-subtle);
+  padding: 10px 12px;
+  background: transparent;
+}
+
+.gx-studio__wallpaper-row:first-child {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.gx-studio__wallpaper-row:last-child {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+.gx-studio__wallpaper-row:only-child {
   border-radius: var(--radius-md);
-  background: var(--surface-card);
+}
+
+.gx-studio__wallpaper-row + .gx-studio__wallpaper-row {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-studio__wallpaper-thumb {
@@ -213,6 +230,7 @@
   gap: var(--spacing-xs);
   font-size: var(--body-xs);
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .gx-studio__slider {
@@ -260,15 +278,16 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
-  border: 1px solid var(--border-default);
+  padding: 10px 14px;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-card);
+  background: var(--surface-card-subtle);
 }
 
 .gx-theme-draft[data-previewing="true"] {
-  border-color: var(--arcane);
-  box-shadow: inset 3px 0 0 var(--arcane);
+  border-color: var(--border-gold);
+  box-shadow: inset 2px 0 0 var(--gold);
+  background: color-mix(in oklab, var(--gold) 7%, var(--surface-card));
 }
 
 .gx-theme-draft__head {
@@ -326,4 +345,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-xs);
+}
+
+@media (forced-colors: active) {
+  .gx-theme-draft[data-previewing="true"] {
+    border: 1px solid Highlight;
+    box-shadow: none;
+  }
 }

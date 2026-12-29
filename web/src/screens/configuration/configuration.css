@@ -1,10 +1,9 @@
-/* Configuration (Providers) screen — co-located CSS (ADR-0017). The shared
- * gx- layout/component classes live in styles/components.css; only screen-local
- * tweaks go here.
- */
+/* Configuration (Setup) screen — co-located CSS (ADR-0017). Consumes only
+ * semantic tokens from tokens.css; shared layout primitives live in
+ * styles/components.css. */
 
-/* Secret credential control (key field / masked + Replace), right-aligned in the
- * provider row before the status badge. */
+/* Secret credential control (key field / masked + Replace), right-aligned in
+ * the provider row before the status badge. */
 .gx-secret {
   margin-left: auto;
   min-width: 0;
@@ -21,14 +20,13 @@
   margin: 0;
 }
 
-/* Inline save-failure cue under the key field, mirroring the agent editor's
- * status treatment (#94 / #154). */
+/* Inline save-failure cue under the key field (#94 / #154). */
 .gx-secret__error {
   display: block;
   margin-top: var(--spacing-xs);
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
-  color: var(--status-danger);
+  color: var(--status-danger-text);
 }
 
 /* What saving a key into the idle voice-LLM slot does (#702): same slot under
@@ -36,28 +34,26 @@
 .gx-secret__hint {
   display: block;
   margin-top: var(--spacing-xs);
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   color: var(--text-muted);
 }
 
 .gx-secret__mask {
-  letter-spacing: 0.18em;
+  letter-spacing: 0.14em;
   color: var(--text-subtle);
   font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  font-variant-numeric: tabular-nums;
 }
 
-/* Discord connection card: the Bot token row above the two ID inputs.
- * (#88 slice 1) The card carried no inner padding — its rows were flush to the
- * card edges, unlike the padded provider rows / defaults body. */
+/* Discord connection card: Bot token / Server ID steps. */
 .gx-discord {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
-  padding: var(--spacing-md);
+  padding: var(--spacing-lg);
 }
 
-/* One field (Server ID) since the voice channel moved to the Session screen:
- * a single capped column instead of a half-empty two-up grid. */
 .gx-discord__ids {
   max-width: 28rem;
 }
@@ -67,12 +63,10 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm) var(--spacing-md);
 }
 
-/* Unlink control (#504): a right-aligned row under the IDs form. The confirm
- * step swaps in a consequence note + danger button, so a release never rides a
- * single misclick. */
+/* Unlink control (#504): right-aligned row under the IDs form. */
 .gx-discord__unlink {
   display: flex;
   justify-content: flex-end;
@@ -87,16 +81,13 @@
   max-width: 46ch;
 }
 
-/* Inline save-failure cue for the IDs form, mirroring the SecretRow error
- * treatment (#142 / #154). */
 .gx-discord__error {
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
-  color: var(--status-danger);
+  color: var(--status-danger-text);
 }
 
-/* Per-session spend caps editor (#130, ADR-0046): a short lede, two USD inputs
- * side by side, and a right-aligned Save row mirroring the Discord IDs form. */
+/* Per-session spend caps editor (#130, ADR-0046). */
 .gx-spendcaps {
   display: flex;
   flex-direction: column;
@@ -106,13 +97,17 @@
 .gx-spendcaps__lede {
   margin: 0;
   font-size: var(--body-sm);
-  color: var(--text-subtle);
+  color: var(--text-muted);
 }
 
 .gx-spendcaps__inputs {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--spacing-md);
+}
+
+.gx-spendcaps__inputs .gx-input {
+  font-variant-numeric: tabular-nums;
 }
 
 .gx-spendcaps__save {
@@ -125,12 +120,10 @@
 .gx-spendcaps__error {
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
-  color: var(--status-danger);
+  color: var(--status-danger-text);
 }
 
-/* "Add Glyphoxa to your server" bot-authorization action (#110): a separate,
- * prerequisite step from saving the IDs, sits at the foot of the Discord card
- * above a top divider so the distinction reads. */
+/* "Add Glyphoxa to your server" bot-authorization action (#110). */
 .gx-add-bot {
   display: flex;
   flex-direction: column;
@@ -140,36 +133,29 @@
   border-top: 1px solid var(--border-subtle);
 }
 
-.gx-add-bot__copy {
-  font-size: var(--body-sm);
-  color: var(--text-subtle);
-  margin: 0;
-}
-
+.gx-add-bot__copy,
 .gx-add-bot__note {
   font-size: var(--body-sm);
-  color: var(--text-subtle);
+  color: var(--text-muted);
   margin: 0;
 }
 
-/* One-liner under a slot's name (the chat slot's "voice stays untouched",
-   ADR-0062) — same quiet treatment as the bot tag. */
+/* One-liner under a slot's name (ADR-0062). */
 .gx-provider-row__desc {
   font-size: var(--body-xs);
-  color: var(--text-subtle);
+  color: var(--text-muted);
   margin-top: 2px;
-  max-width: 26rem;
+  max-width: 34rem;
 }
 
-/* Resolved Discord bot tag from the live gateway login (#70), under the name. */
+/* Resolved Discord bot tag from the live gateway login (#70). */
 .gx-provider-row__tag {
   font-size: var(--body-xs);
   color: var(--text-subtle);
   margin-top: 2px;
 }
 
-/* Groq model combobox (live catalog + free text, #227) sits between the row
-   meta and the secret control; a dirty pick grows a Save model button beside it. */
+/* Model combobox (live catalog + free text, #227). */
 .gx-provider-row .gx-select-field {
   min-width: 12rem;
 }
@@ -177,18 +163,15 @@
 .gx-provider-row__model {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--spacing-sm);
 }
 
-/* The model combobox sits in the card, below the row: it takes the room the
-   row leaves (and all of it on a phone), never a fixed width. */
 .gx-provider-card .gx-provider-row__model .gx-select-field {
   flex: 1 1 14rem;
   min-width: 0;
 }
 
-/* "Paste a Discord link" autofill (#101/#105): the paste field plus, for an
-   invite, the resolving note and the resolved-guild confirmation beneath it. */
+/* "Paste a Discord link" autofill (#101/#105). */
 .gx-discord__link {
   display: flex;
   flex-direction: column;
@@ -201,20 +184,16 @@
   margin: 0;
 }
 
-/* Resolved-invite confirmation: the guild the Guild ID was filled from. */
 .gx-discord__resolved {
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
   font-size: var(--body-sm);
-  color: var(--text-subtle);
+  color: var(--text-default);
   margin: 0;
 }
 
-/* Planning chat model card (ADR-0062 amendment): a choice, not a key row, so it
- * stacks — header, the "answers with" status, the provider + model controls, an
- * optional key field, the actions — instead of squeezing into one provider row.
- * Everything wraps, so it holds at phone width without a breakpoint of its own. */
+/* Planning chat & planning voice model cards (ADR-0062 / ADR-0074). */
 .gx-chat-model {
   display: flex;
   flex-direction: column;
@@ -236,6 +215,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-chat-model__status p {
@@ -247,17 +228,15 @@
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
   color: var(--text-strong);
-  /* A model id is one long unbreakable token; let it wrap inside the card. */
   overflow-wrap: anywhere;
 }
 
 .gx-chat-model__note {
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   color: var(--text-muted);
 }
 
-/* "Needs a key": the chat cannot answer. A warning, not an error — nothing
- * failed, something is missing. */
+/* "Needs a key": a warning, not an error. */
 .gx-chat-model__warning {
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
@@ -268,7 +247,7 @@
   margin: 0;
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
-  color: var(--status-danger);
+  color: var(--status-danger-text);
 }
 
 .gx-chat-model__controls {
@@ -277,8 +256,6 @@
   gap: var(--spacing-sm);
 }
 
-/* Provider and model share the row and split it; each drops to a full line of
- * its own once the card is too narrow for both. */
 .gx-chat-model__controls .gx-select-field {
   flex: 1 1 14rem;
   min-width: 0;
@@ -300,11 +277,9 @@
   gap: var(--spacing-sm) var(--spacing-md);
 }
 
-/* Save is aria-disabled rather than disabled, so it keeps keyboard focus when
- * a save starts and when nothing is left to save. It looks and behaves like
- * .gx-btn:disabled: dimmed, inert to the pointer, no press nudge. */
+/* Save uses aria-disabled so keyboard focus stays put during/after a save. */
 .gx-chat-model__actions .gx-btn[aria-disabled="true"] {
-  opacity: 0.5;
+  opacity: 0.48;
   pointer-events: none;
   transform: none;
 }
@@ -327,13 +302,23 @@
   color: var(--text-muted);
 }
 
-/* A section the checklist jumps to takes focus; its outline is the browser's
- * focus ring only when that focus came from the keyboard. */
+/* Quietly refine provider icon tiles inside Setup. */
+.gx-setup .gx-provider-row__icon {
+  border: 1px solid var(--border-subtle);
+  color: var(--arcane-text);
+}
+
+.gx-setup .gx-providers__list {
+  gap: 12px;
+}
+
+/* A section the checklist jumps to takes focus; its outline appears only for
+ * keyboard navigation. */
 .gx-setup-section,
 .gx-voice-llm,
 .gx-provider-card,
 .gx-setup-step {
-  scroll-margin-top: var(--spacing-xl);
+  scroll-margin-top: calc(var(--topbar-height) + var(--spacing-md));
 }
 
 .gx-setup-section:focus:not(:focus-visible),
@@ -344,10 +329,11 @@
 }
 
 .gx-setup .gx-section-title {
-  margin: 0 0 var(--spacing-md);
+  margin: 0 0 var(--spacing-sm);
 }
 
-/* The checklist card. */
+/* The checklist card: calm studio surface with hairline-divided rows inside
+ * rather than nested bordered boxes. */
 .gx-setup-checklist {
   display: flex;
   flex-direction: column;
@@ -357,7 +343,7 @@
 
 .gx-setup-checklist__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--spacing-sm);
@@ -367,17 +353,25 @@
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--display-xs);
+  letter-spacing: var(--display-tracking);
   color: var(--text-strong);
 }
 
 .gx-setup-checklist__progress {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
   font-family: var(--font-mono);
-  font-size: var(--mono-sm);
-  color: var(--rune);
+  font-size: var(--mono-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--gold);
 }
 
 .gx-setup-checklist__optional {
-  margin: var(--spacing-sm) 0 0;
+  margin: var(--spacing-xs) 0 0;
   font-size: var(--overline-size);
   font-weight: var(--overline-weight);
   letter-spacing: var(--overline-tracking);
@@ -391,22 +385,29 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-setup-step {
   display: flex;
   align-items: flex-start;
   gap: var(--spacing-md);
-  padding: var(--spacing-sm) var(--spacing-md);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--surface-inset);
+  padding: 12px var(--spacing-xs);
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 
-.gx-setup-step[data-state="done"] {
-  background: transparent;
-  border-color: transparent;
+.gx-setup-step:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+
+.gx-setup-step[data-state="todo"] {
+  padding-left: 10px;
+  box-shadow: inset 2px 0 0 var(--status-warning);
 }
 
 .gx-setup-step__mark {
@@ -417,8 +418,8 @@
 }
 
 .gx-setup-step__mark svg {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
 }
 
 .gx-setup-step[data-state="done"] .gx-setup-step__mark {
@@ -427,6 +428,10 @@
 
 .gx-setup-step[data-state="todo"] .gx-setup-step__mark {
   color: var(--status-warning);
+}
+
+.gx-setup-step[data-state="unavailable"] .gx-setup-step__mark {
+  color: var(--status-danger);
 }
 
 .gx-setup-step__text {
@@ -438,6 +443,7 @@
 }
 
 .gx-setup-step__label {
+  font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
   color: var(--text-strong);
   overflow-wrap: anywhere;
@@ -445,11 +451,13 @@
 
 .gx-setup-step__num {
   font-family: var(--font-mono);
-  color: var(--text-muted);
+  font-size: var(--mono-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-subtle);
 }
 
 .gx-setup-step[data-state="done"] .gx-setup-step__label {
-  font-weight: var(--weight-regular);
+  font-weight: var(--weight-medium);
   color: var(--text-muted);
 }
 
@@ -458,7 +466,7 @@
   align-items: center;
   gap: var(--spacing-xs);
   align-self: flex-start;
-  min-height: var(--target-coarse);
+  min-height: 24px;
   text-decoration: none;
 }
 
@@ -468,13 +476,34 @@
 }
 
 .gx-setup-step__chevron {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   color: var(--text-subtle);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.gx-setup-step__link:hover .gx-setup-step__chevron {
+  transform: translateX(2px);
+  color: var(--text-link-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-setup-step__link:hover .gx-setup-step__chevron {
+    transform: none;
+  }
+}
+:root[data-reduce-motion="true"] .gx-setup-step__link:hover .gx-setup-step__chevron {
+  transform: none;
+}
+
+@media (pointer: coarse) {
+  .gx-setup-step__link {
+    min-height: var(--target-coarse);
+  }
 }
 
 .gx-setup-step__hint {
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -508,12 +537,13 @@
 .gx-plan-card__line {
   margin: 0;
   font-size: var(--body-sm);
+  font-variant-numeric: tabular-nums;
   color: var(--text-default);
 }
 
 .gx-plan-card__reset,
 .gx-plan-card__note {
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   color: var(--text-muted);
 }
 
@@ -538,7 +568,7 @@
 }
 
 .gx-plan-meter {
-  height: 8px;
+  height: 7px;
   border-radius: var(--radius-pill);
   background: var(--surface-inset);
   border: 1px solid var(--border-subtle);
@@ -548,8 +578,9 @@
 .gx-plan-meter__fill {
   display: block;
   height: 100%;
-  background: var(--arcane);
+  background: var(--gradient-arcane);
   border-radius: inherit;
+  transition: width var(--duration-slow) var(--ease-out);
 }
 
 .gx-plan-meter[data-tone="warning"] .gx-plan-meter__fill {
@@ -591,13 +622,14 @@
 .gx-table-card__danger-title {
   margin: 0;
   font-size: var(--body-sm);
-  font-weight: 600;
-  color: var(--status-danger);
+  font-weight: var(--weight-semibold);
+  color: var(--status-danger-text);
 }
 
 /* Key rows: name and status on top, then the model, then the key control. */
 .gx-provider-card .gx-provider-row {
   align-items: flex-start;
+  padding: 14px var(--spacing-md);
 }
 
 .gx-provider-card .gx-provider-row__meta {
@@ -608,7 +640,7 @@
 .gx-provider-card .gx-provider-row__model,
 .gx-provider-card .gx-secret {
   margin-left: 0;
-  padding: 0 16px 16px;
+  padding: 0 var(--spacing-md) 14px;
   flex-wrap: wrap;
 }
 
@@ -640,14 +672,15 @@
 }
 
 .gx-secret__date {
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
 .gx-secret__actions {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: var(--spacing-sm);
+  gap: var(--spacing-xs);
   margin-left: auto;
 }
 
@@ -673,7 +706,7 @@
 
 .gx-voice-llm__title {
   margin: 0;
-  font-size: var(--body-md);
+  font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
   color: var(--text-strong);
 }
@@ -681,13 +714,14 @@
 .gx-voice-llm .gx-providers__llm-in-use {
   margin: 0;
   flex: 1 1 16rem;
+  font-size: var(--body-xs);
 }
 
 /* Discord: the numbered steps, then the linked summary. */
 .gx-discord-card {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: 12px;
 }
 
 .gx-discord__status:empty {
@@ -700,13 +734,18 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-lg);
+  gap: var(--spacing-md);
 }
 
 .gx-discord-step {
   display: flex;
   align-items: flex-start;
   gap: var(--spacing-md);
+}
+
+.gx-discord-step + .gx-discord-step {
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-discord-step__num {
@@ -718,10 +757,12 @@
   height: 28px;
   border-radius: var(--radius-pill);
   background: var(--surface-inset);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-gold);
   font-family: var(--font-mono);
-  font-size: var(--mono-sm);
-  color: var(--text-strong);
+  font-size: var(--mono-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--gold);
 }
 
 .gx-discord-step__body {
@@ -733,7 +774,7 @@
 }
 
 .gx-discord-step__title {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   font-size: var(--body-md);
   font-weight: var(--weight-semibold);
   color: var(--text-strong);
@@ -752,10 +793,8 @@
   border-top: 0;
 }
 
-/* The step actions carry long text: "Link {server name}" (up to 100
-   characters of the server's own name) and, in German, "Glyphoxa zu deinem
-   Server hinzufügen". .gx-btn never wraps, so at phone width they would run
-   past the card; inside a step they wrap instead. */
+/* Long button labels (e.g. server names up to 100 chars, or German copy) wrap
+ * cleanly inside a Discord setup step. */
 .gx-discord-step .gx-btn {
   max-width: 100%;
   white-space: normal;
@@ -768,7 +807,7 @@
   align-items: center;
   gap: var(--spacing-xs);
   align-self: flex-start;
-  min-height: var(--target-coarse);
+  min-height: 32px;
   padding: 0;
   font: inherit;
   font-size: var(--body-sm);
@@ -780,6 +819,12 @@
 
 .gx-disclosure:hover {
   color: var(--text-link-hover);
+}
+
+@media (pointer: coarse) {
+  .gx-disclosure {
+    min-height: var(--target-coarse);
+  }
 }
 
 .gx-disclosure__chevron {
@@ -817,6 +862,7 @@
 .gx-discord-linked__id {
   font-family: var(--font-mono);
   font-size: var(--mono-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -840,7 +886,8 @@
 }
 
 @media (max-width: 640px) {
-  .gx-setup-checklist {
+  .gx-setup-checklist,
+  .gx-discord {
     padding: var(--spacing-md);
   }
   .gx-spendcaps__inputs {
@@ -856,5 +903,19 @@
   }
   .gx-setup .gx-advanced__hint {
     white-space: normal;
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-plan-meter {
+    border-color: CanvasText;
+  }
+  .gx-plan-meter__fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .gx-setup-step[data-state="todo"] {
+    border-left: 2px solid Highlight;
+    box-shadow: none;
   }
 }

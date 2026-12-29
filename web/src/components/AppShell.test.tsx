@@ -683,6 +683,57 @@ describe("AppShell sidebar (ADR-0063 amendment)", () => {
     expect(maps).not.toHaveAttribute("aria-current");
   });
 
+  it("visually groups campaign views with aria-hidden dividers and omits stray dividers for Campaign Guests", async () => {
+    const gmView = renderShell();
+    await settled(gmView.container);
+    const gmSection = screen.getByRole("group", { name: /campaign.*the sunless citadel/i });
+    const gmDividers = gmSection.querySelectorAll(".gx-nav__subrule");
+    // 4 chapters: Overview | Cast..Maps | Players..Planning | Sharing..Settings
+    expect(gmDividers).toHaveLength(3);
+    for (const d of gmDividers) expect(d).toHaveAttribute("aria-hidden", "true");
+    gmView.unmount();
+
+    // A Campaign Guest with only same-group views (World wiki + Maps) gets zero dividers.
+    const sameGroupGuest = toCurrentUser(
+      create(GetCurrentUserResponseSchema, {
+        user: create(UserSchema, { name: "Guest Player", role: "operator", avatar: "" }),
+        guest: create(GuestWorkspaceSchema, {
+          campaignId: "c1",
+          campaignName: "The Sunless Citadel",
+          tenantName: "Host Table",
+          rights: [GuestRight.WIKI_READ, GuestRight.MAPS_READ],
+        }),
+      }),
+    ) as CurrentUser;
+    const sameGroupView = renderShell({}, sameGroupGuest);
+    await settled(sameGroupView.container);
+    const sameSection = screen.getByRole("group", { name: /campaign.*the sunless citadel/i });
+    expect(within(sameSection).getAllByRole("link").map((a) => a.textContent)).toEqual(["World wiki", "Maps"]);
+    expect(sameSection.querySelectorAll(".gx-nav__subrule")).toHaveLength(0);
+    sameGroupView.unmount();
+
+    // A Campaign Guest with views across two chapters (World wiki + Planning) gets exactly one divider between them.
+    const crossGroupGuest = toCurrentUser(
+      create(GetCurrentUserResponseSchema, {
+        user: create(UserSchema, { name: "Guest Player", role: "operator", avatar: "" }),
+        guest: create(GuestWorkspaceSchema, {
+          campaignId: "c1",
+          campaignName: "The Sunless Citadel",
+          tenantName: "Host Table",
+          rights: [GuestRight.WIKI_READ, GuestRight.PLANNING_USE],
+        }),
+      }),
+    ) as CurrentUser;
+    const crossGroupView = renderShell({}, crossGroupGuest);
+    await settled(crossGroupView.container);
+    const crossSection = screen.getByRole("group", { name: /campaign.*the sunless citadel/i });
+    expect(within(crossSection).getAllByRole("link").map((a) => a.textContent)).toEqual(["World wiki", "Planning"]);
+    const crossDividers = crossSection.querySelectorAll(".gx-nav__subrule");
+    expect(crossDividers).toHaveLength(1);
+    expect(crossDividers[0]).toHaveAttribute("aria-hidden", "true");
+    crossGroupView.unmount();
+  });
+
   it.each([
     ["session", "Session"],
     ["configuration", "Setup"],

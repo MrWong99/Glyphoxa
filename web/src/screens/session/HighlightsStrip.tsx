@@ -229,7 +229,7 @@ export function HighlightsStrip({
         // A short, speakable label for the otherwise-anonymous native controls.
         const clipLabel = t("session.clipLabel", { excerpt: excerpt.slice(0, 40) });
         return (
-          <li key={h.id} className="gx-highlight" data-highlight-id={h.id}>
+          <li key={h.id} className="gx-highlight" data-highlight-id={h.id} data-status={h.status}>
             <div className="gx-highlight__head">
               {isCandidate ? (
                 <Badge variant="neutral" size="sm">

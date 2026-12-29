@@ -125,8 +125,8 @@ export function resolveCampaignTheme(opts: {
 export function themeSwatches(theme: ThemeDefinition): readonly [string, string, string, string, string] {
   if (theme.kind === "builtin") {
     return theme.mode === "light"
-      ? ["#f7f5fc", "#ffffff", "#6835dc", "#00698c", "#1d1133"]
-      : ["#1d1133", "#241541", "#9059ff", "#00ddff", "#f0f0f4"];
+      ? ["#f8f5ef", "#fffdfa", "#6136cc", "#8a5506", "#181326"]
+      : ["#110e1a", "#1b162a", "#9466ff", "#e6b655", "#e8e5f0"];
   }
   const { seeds, overrides } = theme.manifest;
   return [

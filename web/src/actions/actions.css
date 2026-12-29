@@ -181,7 +181,7 @@
 .gx-action-form__heading {
   margin: 0 0 var(--spacing-xs);
   font-size: var(--body-sm);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-subtle);
 }
 
@@ -236,6 +236,7 @@
    the tile is the fact; the tint only makes it jump out, and for a single d20
    the badge beside it says so in words. */
 .gx-roll__die[data-crit="nat20"] {
+  background: var(--gold-soft);
   border-color: var(--gold);
   color: var(--gold);
   box-shadow: var(--glow-gold);
@@ -245,7 +246,7 @@
   background: var(--status-danger-bg);
   border-color: var(--status-danger);
   color: var(--status-danger);
-  box-shadow: 0 0 var(--spacing-md) var(--status-danger-bg);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--status-danger) 35%, transparent);
 }
 
 .gx-roll__more {
@@ -286,7 +287,7 @@
    forms' pickers). */
 .gx-roll-history {
   display: grid;
-  gap: var(--spacing-xs);
+  gap: 0;
   max-height: var(--layout-2xl);
   margin: 0;
   padding: 0;
@@ -300,13 +301,20 @@
   grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: var(--spacing-sm);
+  padding-block: 5px;
+  border-bottom: 1px solid var(--border-subtle);
   font-size: var(--body-sm);
+}
+
+.gx-roll-history__item:last-child {
+  border-bottom: 0;
 }
 
 .gx-roll-history__expr,
 .gx-roll-history__total {
   font-family: var(--font-mono);
   font-size: var(--mono-sm);
+  font-variant-numeric: tabular-nums;
   color: var(--text-strong);
 }
 
@@ -315,10 +323,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   color: var(--text-subtle);
 }
 
 .gx-roll-history__time {
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 

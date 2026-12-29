@@ -1,15 +1,16 @@
-/* The public landing surface (#521) — the first thing an unauthenticated
-   visitor sees at the root. It shares the app's token vocabulary but none of
-   its chrome: no sidebar, no topbar, nothing that implies a session.
+/* The public landing surface (#521) — Atmospheric TTRPG Studio editorial
+   presentation for unauthenticated visitors at root. Shares the app's semantic
+   token vocabulary with none of its workspace chrome: no sidebar, no app
+   topbar, nothing that implies a session.
 
-   Layout: full-width bands, each with its content in one centred column
-   (.gx-landing__wrap) on the page gutter. Two columns where there is room
-   (the hero, the story rows), one column at the drawer breakpoint and below. */
+   Layout: full-width bands, each centred in .gx-landing__wrap on the page
+   gutter. Two columns where there is room (hero, story rows), collapsing
+   cleanly at the drawer and phone breakpoints. */
 
 .gx-landing {
-  min-height: 100%;
+  min-height: 100dvh;
   background-color: var(--surface-base);
-  background-image: var(--wash-arcane);
+  background-image: var(--wash-arcane), var(--wash-gold);
   background-repeat: no-repeat;
 }
 
@@ -20,9 +21,9 @@
   padding: 0 var(--page-gutter);
 }
 
-/* In-page links land below the sticky bar, not under it. */
+/* In-page links land comfortably below the sticky bar, never under it. */
 .gx-landing [id] {
-  scroll-margin-top: calc(var(--layout-lg) + var(--spacing-md));
+  scroll-margin-top: calc(var(--topbar-height) + var(--spacing-lg));
 }
 
 /* ── Sticky bar ─────────────────────────────────────────────────────────── */
@@ -31,15 +32,23 @@
   top: 0;
   z-index: var(--z-sticky);
   border-bottom: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-base) 86%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--surface-base);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-landing__bar {
+    background: var(--surface-glass);
+    backdrop-filter: blur(12px);
+  }
+  :root[data-theme-mode="light"] .gx-landing__bar {
+    background: color-mix(in oklab, var(--surface-base) 92%, transparent);
+  }
 }
 
 .gx-landing__bar-row {
   display: flex;
   align-items: center;
   gap: var(--spacing-md);
-  min-height: var(--layout-lg);
+  min-height: calc(var(--topbar-height) + 6px);
 }
 
 .gx-landing__brand {
@@ -60,10 +69,11 @@
   place-items: center;
   width: var(--layout-sm);
   height: var(--layout-sm);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklab, var(--text-strong) 14%, transparent);
   color: var(--text-on-arcane);
   background: var(--gradient-arcane-diag);
-  box-shadow: var(--glow-arcane-soft);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-landing__wordmark {
@@ -89,11 +99,14 @@
   font-weight: var(--weight-medium);
   white-space: nowrap;
   text-decoration: none;
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-landing__nav a:hover {
   color: var(--text-strong);
-  background: color-mix(in srgb, var(--arcane) 12%, transparent);
+  background: color-mix(in oklab, var(--arcane) 10%, transparent);
   text-decoration: none;
 }
 
@@ -104,32 +117,34 @@
 
 .gx-landing__bar .gx-btn {
   flex: 0 0 auto;
+  min-block-size: 38px;
+  padding: 7px 14px;
   white-space: nowrap;
 }
 
 /* ── Hero ───────────────────────────────────────────────────────────────── */
 .gx-landing__hero {
-  padding: var(--layout-lg) 0 var(--layout-md);
+  padding: clamp(var(--layout-md), 6vw, var(--layout-xl)) 0 var(--layout-lg);
 }
 
 .gx-landing__hero-grid {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6.2fr);
   gap: var(--spacing-2xl);
   align-items: center;
 }
 
 .gx-landing__headline {
   margin: 0 0 var(--spacing-md);
-  font-size: clamp(var(--display-md), 4.6vw, var(--display-xl));
+  font-size: clamp(var(--display-md), 4.4vw, var(--display-xl));
   line-height: var(--display-line);
   letter-spacing: var(--display-tracking);
   text-wrap: balance;
 }
 
 .gx-landing__lede {
-  margin: 0 0 var(--spacing-lg);
-  max-width: 52ch;
+  margin: 0 0 var(--spacing-xl);
+  max-width: 50ch;
   color: var(--text-muted);
   font-size: var(--body-lg);
   line-height: var(--body-line);
@@ -146,13 +161,17 @@
   display: inline-flex;
   gap: 6px;
   align-items: center;
+  padding: 4px 2px;
   color: var(--text-default);
+  font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
   text-decoration: none;
+  transition: color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-landing__cta-how:hover {
   color: var(--text-strong);
+  text-decoration: none;
 }
 
 .gx-landing__cta-note {
@@ -162,21 +181,23 @@
   font-size: var(--body-sm);
 }
 
-/* ── Captures ───────────────────────────────────────────────────────────── */
+/* ── Studio-framed captures ─────────────────────────────────────────────── */
 .gx-landing__shot {
   margin: 0;
   min-width: 0;
 }
 
-/* The image is the button that opens the lightbox. */
+/* Layered studio frame: hairline border + subtle matte rim + grounded shadow.
+   The image itself is the button that opens the lightbox. */
 .gx-landing__shot-button {
+  position: relative;
   display: block;
   width: 100%;
-  padding: 0;
+  padding: 5px;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
   background: var(--surface-card);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
   overflow: hidden;
   cursor: zoom-in;
 }
@@ -187,48 +208,61 @@
   height: auto;
   aspect-ratio: 16 / 10;
   object-fit: cover;
+  border-radius: calc(var(--radius-lg) - 5px);
+  border: 1px solid var(--border-subtle);
 }
 
 .gx-landing__shot figcaption {
   margin-top: var(--spacing-sm);
   color: var(--text-subtle);
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   line-height: var(--body-line-tight);
 }
 
-/* The hero's capture carries the page: a stronger frame and a glow. */
+/* The hero's capture anchors the page: stronger studio framing & deep shadow,
+   zero loud neon bloom. */
 .gx-landing__hero-shot .gx-landing__shot-button {
+  padding: 6px;
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-lg), var(--glow-arcane-soft);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg), var(--shadow-inset);
+}
+
+.gx-landing__hero-shot .gx-landing__shot-button img {
+  border-radius: calc(var(--radius-lg) - 6px);
 }
 
 /* ── Sections ───────────────────────────────────────────────────────────── */
 .gx-landing__section {
-  padding: var(--layout-md) 0;
+  padding: var(--layout-lg) 0;
 }
 
 .gx-landing__section--tinted {
   border-block: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-raised) 70%, transparent);
+  background: color-mix(in oklab, var(--surface-raised) 78%, transparent);
 }
 
 .gx-landing__section-title {
   margin: 0 0 var(--spacing-sm);
-  font-size: var(--display-sm);
+  font-size: clamp(var(--display-xs), 2.6vw, var(--display-sm));
   line-height: var(--display-line);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
 }
 
 .gx-landing__section-lede {
   margin: 0 0 var(--spacing-xl);
-  max-width: 60ch;
+  max-width: 58ch;
   color: var(--text-muted);
+  font-size: var(--body-md);
+  line-height: var(--body-line);
 }
 
-/* ── The story: five rows, text beside the screen that does it ──────────── */
+/* ── The story: five editorial chapters beside real product captures ─────── */
 .gx-landing__stories {
   display: flex;
   flex-direction: column;
-  gap: var(--layout-lg);
+  gap: var(--layout-md);
   margin-top: var(--spacing-xl);
 }
 
@@ -239,19 +273,27 @@
   align-items: center;
 }
 
-/* Every other row mirrors, so the page reads as a zigzag rather than a list. */
+.gx-landing__story + .gx-landing__story {
+  padding-top: var(--layout-md);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Alternating rhythm so each chapter reads as a composed spread. */
 .gx-landing__story:nth-child(even) .gx-landing__story-text {
   order: 2;
 }
 
 .gx-landing__story-text h3 {
-  margin: var(--spacing-sm) 0;
+  margin: var(--spacing-sm) 0 var(--spacing-sm);
   font-size: var(--display-xs);
   line-height: var(--body-line-tight);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
 }
 
 .gx-landing__story-text p {
   margin: 0;
+  max-width: 48ch;
   color: var(--text-muted);
   line-height: var(--body-line);
 }
@@ -266,7 +308,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-/* A check-marked list: the GM's controls in a story row, a plan's terms. */
+/* A check-marked list: GM controls in a story chapter, or plan terms. */
 .gx-landing__points {
   display: flex;
   flex-direction: column;
@@ -291,8 +333,7 @@
   color: var(--status-success);
 }
 
-/* A plan's lines have no icon element of their own (they carry a link in the
-   middle of a sentence), so the mark is drawn before the text. */
+/* A plan's lines carry inline links, so the check mark is drawn before text. */
 .gx-landing__points--plan li {
   display: block;
   position: relative;
@@ -303,48 +344,52 @@
   content: "";
   position: absolute;
   left: 2px;
-  top: 0.45em;
+  top: 0.48em;
   width: 10px;
-  height: 6px;
+  height: 5px;
   border-left: 2px solid var(--status-success);
   border-bottom: 2px solid var(--status-success);
   transform: rotate(-45deg);
 }
 
-/* ── How it works: numbered steps ───────────────────────────────────────── */
+/* ── How it works: calm, non-boxy editorial steps ───────────────────────── */
 .gx-landing__steps {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: var(--spacing-md);
+  gap: var(--spacing-lg);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .gx-landing__step {
-  padding: var(--spacing-md);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--surface-card);
+  display: flex;
+  flex-direction: column;
+  padding: var(--spacing-md) 0 0;
+  border-top: 1px solid var(--border-default);
 }
 
 .gx-landing__step-number {
   display: grid;
   place-items: center;
-  width: var(--layout-sm);
-  height: var(--layout-sm);
+  width: 30px;
+  height: 30px;
   border-radius: var(--radius-pill);
-  background: var(--arcane-fill);
-  color: var(--text-on-arcane);
-  font-family: var(--font-display);
-  font-size: var(--body-md);
-  font-weight: var(--weight-bold);
+  border: 1px solid var(--border-gold);
+  background: var(--surface-card);
+  color: var(--gold);
+  font-family: var(--font-mono);
+  font-size: var(--mono-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-sm);
 }
 
 .gx-landing__step h3 {
-  margin: var(--spacing-md) 0 var(--spacing-sm);
-  font-size: var(--body-lg);
+  margin: var(--spacing-md) 0 var(--spacing-xs);
+  font-size: var(--body-md);
   line-height: var(--body-line-tight);
+  text-wrap: balance;
 }
 
 .gx-landing__step p {
@@ -359,7 +404,7 @@
   color: var(--text-default);
 }
 
-/* ── The free beta: two plan cards ──────────────────────────────────────── */
+/* ── The free beta: two calm studio plan cards ──────────────────────────── */
 .gx-landing__plans {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -368,15 +413,33 @@
 }
 
 .gx-landing__plan {
-  padding: var(--spacing-lg);
-  border: 1px solid var(--border-default);
+  position: relative;
+  padding: var(--spacing-xl);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--surface-card);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+  overflow: hidden;
+}
+
+.gx-landing__plan::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--gradient-arcane);
+  opacity: 0.7;
+}
+
+.gx-landing__plan:nth-child(2)::before {
+  background: var(--gradient-gold);
 }
 
 .gx-landing__plan h3 {
   margin: 0 0 var(--spacing-sm);
   font-size: var(--display-xs);
+  letter-spacing: var(--display-tracking);
+  text-wrap: balance;
 }
 
 .gx-landing__plan > p {
@@ -387,73 +450,90 @@
 
 .gx-landing__beta-note {
   margin: var(--spacing-lg) 0 0;
-  max-width: 78ch;
+  max-width: 76ch;
   color: var(--text-subtle);
   font-size: var(--body-sm);
   line-height: var(--body-line);
 }
 
-/* ── Privacy at the table ───────────────────────────────────────────────── */
+/* ── Privacy at the table: calm studio note with quiet rune accent ──────── */
 .gx-landing__callout {
   display: flex;
   gap: var(--spacing-md);
   align-items: flex-start;
   padding: var(--spacing-lg);
-  border: 1px solid var(--border-rune);
-  border-radius: var(--radius-lg);
-  background: var(--rune-soft);
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--rune);
+  border-radius: var(--radius-md);
+  background: var(--surface-card-subtle);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-landing__callout-icon {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  width: var(--layout-sm);
-  height: var(--layout-sm);
-  border-radius: var(--radius-md);
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklab, var(--rune) 26%, transparent);
   color: var(--rune);
-  background: color-mix(in srgb, var(--rune) 14%, transparent);
+  background: var(--rune-soft);
 }
 
 .gx-landing__callout h2 {
   margin: 0 0 var(--spacing-xs);
   font-size: var(--body-lg);
   line-height: var(--body-line-tight);
+  text-wrap: balance;
 }
 
 .gx-landing__callout p {
   margin: 0;
-  max-width: 78ch;
+  max-width: 76ch;
   color: var(--text-default);
+  font-size: var(--body-sm);
   line-height: var(--body-line);
 }
 
 /* ── Closing call to action ─────────────────────────────────────────────── */
 .gx-landing__closing {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--spacing-md);
   align-items: center;
-  padding: var(--spacing-2xl) var(--spacing-lg);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
+  padding: var(--spacing-2xl) var(--spacing-xl);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
   background-color: var(--surface-card);
-  background-image: var(--wash-arcane);
+  background-image: var(--wash-arcane), var(--wash-gold);
   background-repeat: no-repeat;
-  box-shadow: var(--glow-arcane-soft);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
   text-align: center;
+  overflow: hidden;
+}
+
+.gx-landing__closing::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--gradient-arcane);
+  opacity: 0.85;
 }
 
 .gx-landing__closing h2 {
   margin: 0;
-  font-size: var(--display-sm);
+  font-size: clamp(var(--display-xs), 2.8vw, var(--display-sm));
   line-height: var(--display-line);
+  letter-spacing: var(--display-tracking);
   text-wrap: balance;
 }
 
 .gx-landing__closing p {
   margin: 0;
-  max-width: 52ch;
+  max-width: 50ch;
   color: var(--text-muted);
 }
 
@@ -464,7 +544,7 @@
 /* ── Footer ─────────────────────────────────────────────────────────────── */
 .gx-landing__footer {
   margin-top: var(--layout-md);
-  padding: var(--spacing-xl) 0 var(--spacing-md);
+  padding: var(--spacing-xl) 0 var(--spacing-lg);
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-void);
 }
@@ -491,14 +571,20 @@
 }
 
 .gx-landing__footer-nav a {
-  color: var(--text-default);
+  color: var(--text-muted);
   font-size: var(--body-sm);
+  text-decoration: none;
+}
+
+.gx-landing__footer-nav a:hover {
+  color: var(--text-strong);
+  text-decoration: underline;
 }
 
 .gx-landing__footer-note {
   margin: var(--spacing-lg) 0 0;
   color: var(--text-subtle);
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   text-align: center;
 }
 
@@ -515,8 +601,29 @@
   overflow: visible;
 }
 
+.gx-lightbox[open] {
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-base) var(--ease-out);
+}
+
 .gx-lightbox::backdrop {
   background: var(--surface-scrim-strong);
+  backdrop-filter: blur(4px);
+  opacity: 1;
+  transition: opacity var(--duration-base) var(--ease-out);
+}
+
+@starting-style {
+  .gx-lightbox[open] {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  .gx-lightbox[open]::backdrop {
+    opacity: 0;
+  }
 }
 
 .gx-lightbox__frame {
@@ -524,7 +631,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   background: var(--surface-overlay);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-lg), var(--shadow-inset);
   overflow: hidden;
 }
 
@@ -548,6 +655,7 @@
 
 .gx-lightbox figcaption {
   padding: 12px var(--layout-md) 12px var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
   color: var(--text-default);
   font-size: var(--body-sm);
   line-height: var(--body-line-tight);
@@ -557,30 +665,36 @@
   position: absolute;
   top: var(--spacing-sm);
   right: var(--spacing-sm);
-  background: color-mix(in srgb, var(--surface-void) 80%, transparent);
+  border: 1px solid var(--border-default);
+  background: var(--surface-glass-strong);
+  backdrop-filter: blur(8px);
 }
 
 /* ── Hover and depth — only where there is a pointer, and only for visitors
       who have not asked for less motion ──────────────────────────────────── */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion="true"]) .gx-landing__shot-button,
-  :root:not([data-reduce-motion="true"]) .gx-landing__step,
   :root:not([data-reduce-motion="true"]) .gx-landing__plan {
     transition:
-      transform var(--duration-slow) var(--ease-out),
-      box-shadow var(--duration-slow) var(--ease-out),
-      border-color var(--duration-slow) var(--ease-out);
+      transform var(--duration-base) var(--ease-out),
+      box-shadow var(--duration-base) var(--ease-out),
+      border-color var(--duration-base) var(--ease-out);
+  }
+  :root:not([data-reduce-motion="true"]) .gx-landing__step {
+    transition: border-color var(--duration-base) var(--ease-standard);
   }
   :root:not([data-reduce-motion="true"]) .gx-landing__shot-button:hover {
-    transform: translateY(-3px);
-    border-color: var(--border-strong);
-    box-shadow: var(--shadow-lg), var(--glow-arcane-soft);
+    transform: translateY(-2px);
+    border-color: var(--border-gold);
+    box-shadow: var(--shadow-lg), var(--shadow-inset);
   }
-  :root:not([data-reduce-motion="true"]) .gx-landing__step:hover,
+  :root:not([data-reduce-motion="true"]) .gx-landing__step:hover {
+    border-top-color: var(--border-gold);
+  }
   :root:not([data-reduce-motion="true"]) .gx-landing__plan:hover {
     transform: translateY(-2px);
     border-color: var(--border-strong);
-    box-shadow: var(--shadow-md);
+    box-shadow: var(--shadow-md), var(--shadow-inset);
   }
   :root:not([data-reduce-motion="true"]) .gx-landing__cta-how svg {
     transition: transform var(--duration-base) var(--ease-out);
@@ -597,11 +711,23 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .gx-lightbox[open],
+  .gx-lightbox::backdrop {
+    transition: none;
+  }
+}
+
+:root[data-reduce-motion="true"] .gx-lightbox[open],
+:root[data-reduce-motion="true"] .gx-lightbox::backdrop {
+  transition: none;
+}
+
 /* ── Narrower ───────────────────────────────────────────────────────────── */
-/* Five step cards across need room; below it they wrap to rows of their own. */
+/* Five editorial steps across need room; below it they flow into rows. */
 @media (max-width: 1100px) {
   .gx-landing__steps {
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   }
 }
 
@@ -647,12 +773,18 @@
   .gx-landing__section {
     padding: var(--layout-sm) 0;
   }
+  .gx-landing__story + .gx-landing__story {
+    padding-top: var(--layout-sm);
+  }
   .gx-landing__story-shots[data-count="2"] {
     grid-template-columns: minmax(0, 1fr);
   }
   .gx-landing__cta .gx-btn,
   .gx-landing__closing .gx-btn {
     width: 100%;
+  }
+  .gx-landing__plan {
+    padding: var(--spacing-lg);
   }
   .gx-landing__callout {
     flex-direction: column;
@@ -693,4 +825,23 @@
 
 .gx-landing__closing .gx-landing__alpha {
   justify-content: center;
+}
+
+@media (forced-colors: active) {
+  .gx-landing__bar,
+  :root[data-theme-mode="light"] .gx-landing__bar {
+    background: Canvas;
+    backdrop-filter: none;
+  }
+  .gx-landing__shot-button,
+  .gx-landing__plan,
+  .gx-landing__callout,
+  .gx-landing__closing,
+  .gx-lightbox__frame {
+    border-color: CanvasText;
+  }
+  .gx-lightbox__close {
+    background: Canvas;
+    border-color: CanvasText;
+  }
 }

@@ -519,7 +519,7 @@ export function AssistantBar({
 
       <form className="gx-assist__bar" onSubmit={onSubmit} role="search" aria-label={t("assistant.inputLabel")}>
         <span className="gx-assist__spark" aria-hidden="true">
-          <Sparkles size={16} />
+          <Sparkles size={15} />
         </span>
         <input
           ref={inputRef}

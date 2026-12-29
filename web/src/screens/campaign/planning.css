@@ -86,35 +86,61 @@
   color: var(--text-muted);
 }
 
+/* Unified thread rail surface: calm hairline-divided rows instead of
+ * repetitive individual bordered cards with neon active glow. */
 .gx-planning__thread-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: 0;
   min-width: 0;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-planning__thread {
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
-  padding: var(--spacing-xs) var(--spacing-xs) var(--spacing-xs) var(--spacing-sm);
-  background: var(--surface-card);
-  border: 1px solid var(--border-subtle);
+  padding: var(--spacing-sm) var(--spacing-xs) var(--spacing-sm) var(--spacing-md);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.gx-planning__thread + .gx-planning__thread {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-planning__thread:first-child {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.gx-planning__thread:last-child {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+.gx-planning__thread:only-child {
   border-radius: var(--radius-md);
-  transition: background var(--duration-fast) var(--ease-standard),
-    border-color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-planning__thread:hover {
-  background: var(--surface-card-hover);
+  background: color-mix(in oklab, var(--arcane) 7%, transparent);
 }
 
 .gx-planning__thread[data-active="true"] {
-  border-color: var(--border-strong);
-  box-shadow: var(--glow-arcane-soft);
+  background: color-mix(in oklab, var(--arcane) 13%, transparent);
+  box-shadow: inset 3px 0 0 var(--arcane);
+}
+
+.gx-planning__thread[data-active="true"] .gx-planning__thread-title {
+  color: var(--text-strong);
+  font-weight: var(--weight-semibold);
 }
 
 .gx-planning__thread-open {
@@ -161,6 +187,20 @@
   display: flex;
   gap: 2px;
   flex: 0 0 auto;
+  opacity: 0.65;
+  transition: opacity var(--duration-fast) var(--ease-standard);
+}
+
+.gx-planning__thread:hover .gx-planning__thread-actions,
+.gx-planning__thread:focus-within .gx-planning__thread-actions,
+.gx-planning__thread[data-active="true"] .gx-planning__thread-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .gx-planning__thread-actions {
+    opacity: 1;
+  }
 }
 
 .gx-planning__rename {
@@ -251,7 +291,7 @@
 .gx-planning__messages {
   list-style: none;
   margin: 0;
-  padding: var(--spacing-md);
+  padding: var(--spacing-lg);
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -261,6 +301,7 @@
   background: var(--surface-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-planning__msg {
@@ -269,7 +310,7 @@
   gap: var(--spacing-xs);
 }
 
-/* The GM's turns keep the bubble, on the right. */
+/* The GM's turns keep a calm, studio-grade tinted bubble on the right. */
 .gx-planning__msg[data-role="user"] {
   align-self: flex-end;
   align-items: flex-end;
@@ -277,14 +318,17 @@
 }
 
 .gx-planning__bubble {
-  padding: var(--spacing-xs) var(--spacing-sm);
-  border-radius: var(--radius-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-radius: var(--radius-md) var(--radius-md) var(--radius-xs) var(--radius-md);
   font-size: var(--body-sm);
+  line-height: var(--body-line);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-width: 100%;
-  background: var(--surface-raised);
-  border: 1px solid var(--border-strong);
+  color: var(--text-strong);
+  background: color-mix(in oklab, var(--arcane) 11%, var(--surface-raised));
+  border: 1px solid color-mix(in oklab, var(--arcane) 24%, var(--border-subtle));
+  box-shadow: var(--shadow-inset);
 }
 
 /* The Butler's replies are prose, read like a document: no bubble, a line
@@ -405,9 +449,10 @@
   align-items: flex-start;
   gap: var(--spacing-sm);
   padding: var(--spacing-sm);
-  border: 1px solid var(--status-danger);
+  border: 1px solid color-mix(in oklab, var(--status-danger) 55%, transparent);
+  border-left: 3px solid var(--status-danger);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--status-danger) 8%, transparent);
+  background: var(--status-danger-bg);
 }
 
 .gx-planning__error-icon {
@@ -457,19 +502,27 @@
   align-items: center;
   gap: 4px;
   min-height: 32px;
-  padding: 4px var(--spacing-sm);
-  border: 1px solid var(--border-strong);
+  padding: 4px var(--spacing-md);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-pill);
-  background: var(--surface-raised);
+  background: var(--surface-overlay);
   color: var(--text-strong);
   font: inherit;
   font-size: var(--body-xs);
-  box-shadow: var(--glow-arcane-soft);
+  font-weight: var(--weight-semibold);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
   cursor: pointer;
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-planning__jump {
+    background: var(--surface-glass-strong);
+    backdrop-filter: blur(8px);
+  }
 }
 
 .gx-planning__jump:hover {
   background: var(--surface-card-hover);
+  border-color: var(--border-strong);
 }
 
 /* A reply is streaming in another conversation. */
@@ -514,9 +567,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-xs) var(--spacing-sm);
-  padding: var(--spacing-xs) var(--spacing-sm);
-  border: 1px solid var(--border-default);
+  padding: var(--spacing-xs) var(--spacing-md);
+  background: var(--surface-card-subtle);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-inset);
 }
 
 /* The state sentence takes the room between the badge and the button, and
@@ -572,8 +627,8 @@
 
 .gx-planning__transport-option[aria-checked="true"] {
   border-color: var(--arcane-hover);
-  background: color-mix(in srgb, var(--arcane) 12%, var(--surface-card));
-  box-shadow: var(--glow-arcane-soft);
+  background: color-mix(in oklab, var(--arcane) 12%, var(--surface-card));
+  box-shadow: inset 3px 0 0 var(--arcane);
 }
 
 .gx-planning__transport-option:disabled {
@@ -604,6 +659,8 @@
 .gx-planning__call-browser {
   justify-content: space-between;
   background: var(--surface-card);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-planning__call-identity {
@@ -633,26 +690,26 @@
 }
 
 .gx-planning__call-pill[data-state="listening"] {
-  border-color: color-mix(in srgb, var(--status-live) 50%, transparent);
+  border-color: color-mix(in oklab, var(--status-live) 45%, transparent);
   background: var(--status-live-bg);
   color: var(--text-strong);
 }
 
 .gx-planning__call-pill[data-state="thinking"] {
-  border-color: color-mix(in srgb, var(--status-warning) 50%, transparent);
+  border-color: color-mix(in oklab, var(--status-warning) 45%, transparent);
   background: var(--status-warning-bg);
   color: var(--text-strong);
 }
 
 .gx-planning__call-pill[data-state="answering"] {
-  border-color: color-mix(in srgb, var(--arcane) 55%, transparent);
-  background: color-mix(in srgb, var(--arcane) 16%, transparent);
+  border-color: color-mix(in oklab, var(--arcane) 50%, transparent);
+  background: color-mix(in oklab, var(--arcane) 15%, transparent);
   color: var(--arcane-text);
 }
 
 .gx-planning__call-pill[data-state="connecting"],
 .gx-planning__call-pill[data-state="ending"] {
-  border-color: color-mix(in srgb, var(--status-info) 50%, transparent);
+  border-color: color-mix(in oklab, var(--status-info) 45%, transparent);
   background: var(--status-info-bg);
   color: var(--text-default);
 }
@@ -728,12 +785,24 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gx-planning__call-meter-fill {
+  .gx-planning__call-meter-fill,
+  .gx-planning__thread,
+  .gx-planning__thread-actions,
+  .gx-planning__starter {
     transition: none;
   }
 }
+:root[data-reduce-motion="true"] .gx-planning__call-meter-fill,
+:root[data-reduce-motion="true"] .gx-planning__thread,
+:root[data-reduce-motion="true"] .gx-planning__thread-actions,
+:root[data-reduce-motion="true"] .gx-planning__starter {
+  transition: none;
+}
 
 @media (forced-colors: active) {
+  .gx-planning__thread[data-active="true"] {
+    border-left: 3px solid Highlight;
+  }
   .gx-planning__transport-option {
     border-color: ButtonBorder;
   }
@@ -787,21 +856,21 @@
   display: flex;
   align-items: flex-start;
   gap: var(--spacing-sm);
-  padding: var(--spacing-sm);
-  border: 1px solid var(--border-default);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-card-hover);
+  background: var(--surface-card-subtle);
   color: var(--text-default);
   font: inherit;
   text-align: left;
   cursor: pointer;
   transition: border-color var(--duration-fast) var(--ease-standard),
-    background var(--duration-fast) var(--ease-standard);
+    background-color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-planning__starter:hover:not(:disabled) {
   border-color: var(--border-strong);
-  background: var(--surface-raised);
+  background: var(--surface-card-hover);
 }
 
 .gx-planning__starter:disabled {
@@ -812,7 +881,7 @@
 .gx-planning__starter-icon {
   flex: none;
   display: inline-flex;
-  color: var(--arcane-hover);
+  color: var(--gold);
   padding-top: 2px;
 }
 
@@ -952,5 +1021,13 @@
 
   .gx-planning__hint {
     display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-planning__jump {
+    background: Canvas;
+    backdrop-filter: none;
+    border-color: CanvasText;
   }
 }

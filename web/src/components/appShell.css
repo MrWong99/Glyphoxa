@@ -1,7 +1,7 @@
-/* App shell — what the shell has grown beyond the handoff port in
- * styles/components.css (which is not edited here): the campaign-first sidebar
- * (ADR-0063 amendment), the topbar breadcrumb, and the live-session and
- * pending-suggestions signals.
+/* App shell — Atmospheric TTRPG Studio chrome beyond the base rules in
+ * styles/components.css: the campaign-first sidebar (ADR-0063 amendment),
+ * grouped view dividers, translucent studio topbar with breadcrumb, live
+ * session signals, and refined sidebar footer.
  *
  * Every selector is prefixed with .gx-shell. That is deliberate, not noise:
  * this file is imported by AppShell.tsx and therefore lands in the bundle
@@ -10,21 +10,49 @@
  * win. The prefix makes these rules win by specificity instead of by order.
  */
 
-/* ── Brand: now a link home ─────────────────────────────────────────────── */
+/* ── Brand: quiet studio lockup & link home ─────────────────────────────── */
 .gx-shell .gx-sidebar__brand {
+  height: var(--topbar-height);
+  padding: 0 16px;
+  gap: 10px;
   color: inherit;
   text-decoration: none;
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 .gx-shell .gx-sidebar__brand:hover {
   text-decoration: none;
+  background: color-mix(in oklab, var(--arcane) 5%, transparent);
 }
 /* The brand fills the sidebar's top-left corner edge to edge, so the app's
  * usual focus ring — drawn OUTSIDE the box — falls off the viewport on two
  * sides and under the topbar on a third. Draw this one inside instead. */
 .gx-shell .gx-sidebar__brand:focus-visible {
   box-shadow: none;
-  outline: 2px solid var(--rune);
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
   outline-offset: -2px;
+}
+.gx-shell .gx-sidebar__sigil {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--arcane) 14%, var(--surface-card));
+  border: 1px solid var(--border-gold);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+  color: var(--gold);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+.gx-shell .gx-sidebar__brand:hover .gx-sidebar__sigil {
+  border-color: var(--gold);
+  background: color-mix(in oklab, var(--gold) 12%, var(--surface-card));
+}
+.gx-shell .gx-sidebar__wordmark {
+  font-family: var(--font-display);
+  font-weight: var(--weight-semibold);
+  font-size: var(--body-lg);
+  letter-spacing: var(--display-tracking);
+  color: var(--text-strong);
 }
 
 /* ── Sidebar navigation ─────────────────────────────────────────────────── */
@@ -40,18 +68,18 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 .gx-shell .gx-nav__foot {
   flex: 0 0 auto;
-  padding: var(--spacing-sm) 12px;
+  padding: var(--spacing-sm) 10px;
   border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 /* The campaign section: a heading (overline + the Active Campaign's name) and
@@ -65,7 +93,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--spacing-xs) 12px var(--spacing-sm);
+  padding: var(--spacing-xs) 10px var(--spacing-sm);
   min-width: 0;
 }
 .gx-shell .gx-nav__section-name {
@@ -96,34 +124,61 @@
 .gx-shell .gx-nav__sub {
   margin: 0;
   padding-left: 0;
+  gap: 2px;
 }
 .gx-shell .gx-nav__sub::before {
   display: none;
 }
+.gx-shell .gx-nav__item,
 .gx-shell .gx-nav__subitem {
   position: relative;
-  /* The .gx-nav__item measure, so a view's row and Session's row line up. */
-  gap: 12px;
-  padding: 9px 12px;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
   font-size: var(--body-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-muted);
   transition:
-    background var(--duration-base) var(--ease-standard),
-    color var(--duration-base) var(--ease-standard);
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
+.gx-shell .gx-nav__item:hover,
+.gx-shell .gx-nav__subitem:hover {
+  background: color-mix(in oklab, var(--arcane) 7%, transparent);
+  color: var(--text-strong);
+  text-decoration: none;
+}
+.gx-shell .gx-nav__item[data-active="true"],
+.gx-shell .gx-nav__subitem[data-active="true"] {
+  background: color-mix(in oklab, var(--arcane) 12%, transparent);
+  color: var(--text-strong);
+  font-weight: var(--weight-semibold);
+}
+.gx-shell .gx-nav__item[data-active="true"]::before,
 .gx-shell .gx-nav__subitem[data-active="true"]::before {
   content: "";
   position: absolute;
   left: 0;
   top: 50%;
   transform: translateY(-50%);
-  height: 20px;
-  width: 3px;
+  height: 18px;
+  width: 2px;
   border-radius: var(--radius-pill);
-  background: var(--gradient-arcane);
+  background: var(--arcane);
 }
 .gx-shell .gx-nav__item > svg,
 .gx-shell .gx-nav__subitem > svg {
   flex: 0 0 auto;
+  color: var(--text-subtle);
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+.gx-shell .gx-nav__item:hover > svg,
+.gx-shell .gx-nav__subitem:hover > svg {
+  color: var(--text-default);
+}
+.gx-shell .gx-nav__item[data-active="true"] > svg,
+.gx-shell .gx-nav__subitem[data-active="true"] > svg {
+  color: var(--arcane-text);
 }
 
 /* The label takes the row; a marker or a count sits after it. */
@@ -135,38 +190,70 @@
   text-overflow: ellipsis;
 }
 
-.gx-shell .gx-nav__rule {
+/* Subtle chapter divider between campaign view groups (only rendered when
+ * items exist on both sides). */
+.gx-shell .gx-nav__subrule {
   flex: 0 0 auto;
   height: 1px;
-  margin: var(--spacing-sm) var(--spacing-xs);
+  margin: 6px 10px;
   background: var(--border-subtle);
 }
 
-/* Pending-suggestions count. --arcane-active (violet-60), not --arcane: white
- * on violet-50 falls short of AA at this size. */
+.gx-shell .gx-nav__rule {
+  flex: 0 0 auto;
+  height: 1px;
+  margin: var(--spacing-sm) 10px;
+  background: var(--border-subtle);
+}
+
+/* Pending-suggestions count. --arcane-fill clears WCAG AA with white text. */
 .gx-shell .gx-nav__count {
   flex: 0 0 auto;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-pill);
-  background: var(--arcane-active);
+  background: var(--arcane-fill);
   color: var(--text-on-arcane);
   font-size: var(--body-2xs);
-  font-weight: var(--weight-bold);
+  font-weight: var(--weight-semibold);
   line-height: 1;
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Sidebar footer (SidebarUser) ───────────────────────────────────────── */
+.gx-shell .gx-sidebar__user {
+  padding: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.gx-shell .gx-sidebar__account {
+  gap: 10px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
+}
+.gx-shell .gx-sidebar__account:hover,
+.gx-shell .gx-sidebar__account[aria-expanded="true"] {
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
+  border-color: var(--border-subtle);
+}
+.gx-shell .gx-sidebar__account:hover .gx-sidebar__account-chevron,
+.gx-shell .gx-sidebar__account[aria-expanded="true"] .gx-sidebar__account-chevron {
+  color: var(--text-default);
 }
 
 /* ── Live-session signals ───────────────────────────────────────────────── */
 .gx-shell .gx-live-dot {
   position: relative;
   flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: var(--radius-pill);
   background: var(--status-live);
 }
@@ -200,10 +287,10 @@
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-sm);
-  padding: 6px 12px;
+  gap: 7px;
+  padding: 5px 11px;
   border-radius: var(--radius-pill);
-  border: 1px solid color-mix(in srgb, var(--status-live) 45%, transparent);
+  border: 1px solid color-mix(in oklab, var(--status-live) 38%, transparent);
   background: var(--status-live-bg);
   color: var(--status-live);
   font-size: var(--body-xs);
@@ -211,14 +298,18 @@
   line-height: 1;
   white-space: nowrap;
   text-decoration: none;
-  transition: background var(--duration-base) var(--ease-standard);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 .gx-shell .gx-live-pill:hover {
-  background: color-mix(in srgb, var(--status-live) 20%, transparent);
+  background: color-mix(in oklab, var(--status-live) 18%, transparent);
+  border-color: color-mix(in oklab, var(--status-live) 54%, transparent);
   text-decoration: none;
 }
 .gx-shell .gx-live-pill__more {
   color: var(--text-default);
+  font-weight: var(--weight-medium);
 }
 
 /* Present for assistive tech, absent from the layout. */
@@ -234,12 +325,25 @@
   white-space: nowrap;
 }
 
-/* ── Topbar: a bar that gives way instead of overflowing ────────────────── */
-/* The bar holds more than it used to (a two-part breadcrumb, sometimes a live
- * pill) beside the switcher and the language picker, and none of the older
- * rules let anything shrink — past a certain campaign-name length the whole
- * page scrolled sideways. Two things may give way now, and share the squeeze:
- * the titles and the campaign switcher. Everything else keeps its size. */
+/* ── Topbar: refined translucent studio bar ─────────────────────────────── */
+/* Solid fallback first; translucent studio glass when backdrop-filter is
+ * supported. Two things share the squeeze when tight: the titles and the
+ * campaign switcher. Everything else keeps its size. */
+.gx-shell .gx-topbar {
+  height: var(--topbar-height);
+  flex: 0 0 var(--topbar-height);
+  padding: 0 20px;
+  gap: 12px;
+  background: var(--surface-base);
+  border-bottom: 1px solid var(--border-subtle);
+}
+@supports (backdrop-filter: blur(12px)) {
+  .gx-shell .gx-topbar {
+    background: var(--surface-glass);
+    backdrop-filter: blur(12px);
+  }
+}
+
 .gx-shell .gx-topbar__titles {
   /* Sized by its content (was a zero-basis spacer) so it can be squeezed; still
    * grows to push the controls to the right edge. */
@@ -254,6 +358,8 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-size: var(--body-md);
+  font-weight: var(--weight-semibold);
   /* The base rule's 1.1 is tighter than the display face's own height; once
    * the box clips, that would shave the descenders off "Campaigns". */
   line-height: var(--body-line-tight);
@@ -265,41 +371,49 @@
   min-width: 5.25rem;
 }
 .gx-shell .gx-topbar .gx-campaign-switcher__trigger {
-  max-width: min(280px, 100%);
+  max-width: min(260px, 100%);
 }
 .gx-shell .gx-topbar .gx-campaign-switcher__name {
   display: block;
 }
 
-/* ── Topbar search: the palette's visible door ──────────────────────────── */
-/* Reads as a search field — icon, "Search or jump to…", the shortcut on a key
- * cap — so the palette is discoverable without knowing the chord. */
+/* ── Topbar search: quiet studio palette trigger ────────────────────────── */
 .gx-shell .gx-topbar__search {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: var(--spacing-sm);
-  height: var(--control-md);
-  min-width: 15rem;
-  padding: 0 var(--spacing-sm) 0 12px;
-  border: 1px solid var(--border-default);
+  height: 32px;
+  min-width: 13.5rem;
+  padding: 0 7px 0 10px;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-inset);
+  background: var(--surface-card-subtle);
   color: var(--text-muted);
   font-family: var(--font-base);
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   text-align: left;
   cursor: pointer;
   transition:
-    border-color var(--duration-base) var(--ease-standard),
-    color var(--duration-base) var(--ease-standard);
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
 }
 .gx-shell .gx-topbar__search:hover {
-  border-color: var(--border-strong);
-  color: var(--text-default);
+  background: var(--surface-card);
+  border-color: var(--border-default);
+  color: var(--text-strong);
+}
+.gx-shell .gx-topbar__search:active {
+  transform: translateY(1px);
 }
 .gx-shell .gx-topbar__search > svg {
   flex: 0 0 auto;
+  color: var(--text-subtle);
+}
+.gx-shell .gx-topbar__search:hover > svg {
+  color: var(--text-default);
 }
 .gx-shell .gx-topbar__search-label {
   flex: 1 1 auto;
@@ -319,7 +433,7 @@
   padding: 0;
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 7px;
   min-width: 0;
 }
 /* When the bar is tight the campaign's name gives way long before the page's
@@ -341,21 +455,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   text-decoration: none;
+  transition: color var(--duration-fast) var(--ease-standard);
 }
 .gx-shell .gx-crumbs__campaign > a:hover {
-  color: var(--text-default);
+  color: var(--text-strong);
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .gx-shell .gx-crumbs__page {
   flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
+  gap: 7px;
 }
 .gx-shell .gx-crumbs__sep {
   flex: 0 0 auto;
-  color: var(--text-muted);
+  color: var(--text-subtle);
+  font-size: var(--body-xs);
 }
 
 /* ── Width steps ────────────────────────────────────────────────────────── */
@@ -401,6 +518,7 @@
   .gx-shell .gx-topbar__search {
     justify-content: center;
     width: var(--control-md);
+    height: var(--control-md);
     min-width: 0;
     padding: 0;
     border-color: transparent;
@@ -408,7 +526,7 @@
   }
   .gx-shell .gx-topbar__search:hover {
     border-color: transparent;
-    background: color-mix(in srgb, var(--arcane) 10%, transparent);
+    background: color-mix(in oklab, var(--arcane) 9%, transparent);
   }
   .gx-shell .gx-topbar__search-label {
     position: absolute;
@@ -423,7 +541,7 @@
     display: none;
   }
   .gx-shell .gx-live-pill {
-    padding: 6px var(--spacing-sm);
+    padding: 5px var(--spacing-sm);
   }
   .gx-shell .gx-live-pill__time {
     position: absolute;
@@ -442,9 +560,6 @@
   .gx-shell .gx-topbar {
     padding: 0 var(--spacing-md);
     gap: var(--spacing-sm);
-  }
-  .gx-shell .gx-topbar__divider {
-    display: none;
   }
 }
 
@@ -502,23 +617,63 @@
   }
 }
 
+@media (forced-colors: active) {
+  .gx-shell .gx-topbar {
+    background: Canvas;
+    backdrop-filter: none;
+    border-bottom: 1px solid CanvasText;
+  }
+  .gx-shell .gx-nav__item[data-active="true"]::before,
+  .gx-shell .gx-nav__subitem[data-active="true"]::before {
+    background: Highlight;
+  }
+  .gx-shell .gx-nav__subrule,
+  .gx-shell .gx-nav__rule {
+    background: CanvasText;
+  }
+  .gx-shell .gx-topbar__search,
+  .gx-shell .gx-live-pill {
+    border: 1px solid CanvasText;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gx-shell .gx-live-dot::after {
     animation: none;
   }
+  .gx-shell .gx-sidebar__brand,
+  .gx-shell .gx-sidebar__sigil,
+  .gx-shell .gx-sidebar__account,
+  .gx-shell .gx-nav__item,
   .gx-shell .gx-nav__subitem,
+  .gx-shell .gx-nav__item > svg,
+  .gx-shell .gx-nav__subitem > svg,
   .gx-shell .gx-live-pill,
-  .gx-shell .gx-topbar__search {
+  .gx-shell .gx-topbar__search,
+  .gx-shell .gx-crumbs__campaign > * {
     transition: none;
+  }
+  .gx-shell .gx-topbar__search:active {
+    transform: none;
   }
 }
 :root[data-reduce-motion="true"] .gx-shell .gx-live-dot::after {
   animation: none;
 }
+:root[data-reduce-motion="true"] .gx-shell .gx-sidebar__brand,
+:root[data-reduce-motion="true"] .gx-shell .gx-sidebar__sigil,
+:root[data-reduce-motion="true"] .gx-shell .gx-sidebar__account,
+:root[data-reduce-motion="true"] .gx-shell .gx-nav__item,
 :root[data-reduce-motion="true"] .gx-shell .gx-nav__subitem,
+:root[data-reduce-motion="true"] .gx-shell .gx-nav__item > svg,
+:root[data-reduce-motion="true"] .gx-shell .gx-nav__subitem > svg,
 :root[data-reduce-motion="true"] .gx-shell .gx-live-pill,
-:root[data-reduce-motion="true"] .gx-shell .gx-topbar__search {
+:root[data-reduce-motion="true"] .gx-shell .gx-topbar__search,
+:root[data-reduce-motion="true"] .gx-shell .gx-crumbs__campaign > * {
   transition: none;
+}
+:root[data-reduce-motion="true"] .gx-shell .gx-topbar__search:active {
+  transform: none;
 }
 
 /* Whose guest the user is, under the campaign's name in the sidebar (ADR-0065). */

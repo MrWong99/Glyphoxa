@@ -30,14 +30,15 @@
 
 .gx-voice-desk__target {
   min-height: var(--control-sm);
-  max-width: 180px;
-  padding: 2px var(--spacing-sm);
+  max-width: 184px;
+  padding: 3px var(--spacing-sm);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   background: var(--surface-inset);
   color: var(--text-default);
   font-family: var(--font-base);
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
+  font-weight: var(--weight-medium);
   line-height: var(--body-line-tight);
   cursor: pointer;
   transition:
@@ -65,31 +66,37 @@
 .gx-voice-desk__ptt {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-xs);
+  gap: 6px;
   min-height: var(--control-sm);
-  padding: var(--spacing-xs) var(--spacing-sm);
-  border: 1px solid var(--border-control);
+  padding: 4px 10px;
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  background: var(--surface-raised);
+  background: var(--surface-card);
   color: var(--text-default);
   font-family: var(--font-base);
-  font-size: var(--body-sm);
-  font-weight: var(--weight-medium);
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
   line-height: 1;
   cursor: pointer;
   user-select: none;
   touch-action: none;
+  box-shadow: var(--shadow-inset);
   transition:
     color var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard),
-    box-shadow var(--duration-fast) var(--ease-standard);
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
 }
 
 .gx-voice-desk__ptt:hover:not(:disabled) {
-  border-color: var(--border-control-hover);
+  border-color: var(--border-strong);
   background: var(--surface-card-hover);
   color: var(--text-strong);
+}
+
+.gx-voice-desk__ptt:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .gx-voice-desk__ptt:disabled {
@@ -99,14 +106,14 @@
 
 /* Primary Command PTT button */
 .gx-voice-desk__ptt--command {
-  border-color: color-mix(in srgb, var(--arcane) 50%, var(--border-control));
-  background: color-mix(in srgb, var(--arcane) 14%, var(--surface-raised));
+  border-color: color-mix(in oklab, var(--arcane) 36%, var(--border-default));
+  background: color-mix(in oklab, var(--arcane) 10%, var(--surface-card));
   color: var(--text-strong);
 }
 
 .gx-voice-desk__ptt--command:hover:not(:disabled) {
   border-color: var(--arcane-hover);
-  background: color-mix(in srgb, var(--arcane) 22%, var(--surface-raised));
+  background: color-mix(in oklab, var(--arcane) 17%, var(--surface-card));
 }
 
 /* Private Whisper (/direct) PTT button — subtle rune privacy accent */
@@ -118,7 +125,7 @@
 
 .gx-voice-desk__ptt--direct:hover:not(:disabled) {
   border-color: var(--rune);
-  background: color-mix(in srgb, var(--rune) 18%, transparent);
+  background: color-mix(in oklab, var(--rune) 16%, transparent);
 }
 
 .gx-voice-desk__privacy-icon {
@@ -131,14 +138,14 @@
   border-color: var(--status-danger);
   background: var(--status-danger-bg);
   color: var(--status-danger-text);
-  box-shadow: 0 0 0 calc(2px + var(--gx-mic-level, 0) * 4px)
-    color-mix(in srgb, var(--status-danger) 30%, transparent);
-  animation: gx-voice-desk-pulse 1.4s ease-in-out infinite;
+  box-shadow: 0 0 0 calc(2px + var(--gx-mic-level, 0) * 3px)
+    color-mix(in oklab, var(--status-danger) 26%, transparent);
+  animation: gx-voice-desk-pulse 1.5s ease-in-out infinite;
 }
 
 .gx-voice-desk__ptt--recording:hover:not(:disabled) {
   border-color: var(--status-danger);
-  background: color-mix(in srgb, var(--status-danger) 22%, transparent);
+  background: color-mix(in oklab, var(--status-danger) 19%, transparent);
   color: var(--status-danger-text);
 }
 
@@ -198,20 +205,24 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
-  padding: var(--spacing-sm);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--status-live);
+  border-radius: var(--radius-sm);
   background: var(--surface-raised);
+  box-shadow: var(--shadow-sm);
 }
 
 .gx-voice-desk__preview[data-confidence="ambiguous"] {
-  border-color: color-mix(in srgb, var(--status-warning) 50%, var(--border-default));
-  background: color-mix(in srgb, var(--status-warning) 6%, var(--surface-raised));
+  border-color: color-mix(in oklab, var(--status-warning) 36%, var(--border-subtle));
+  border-left-color: var(--status-warning);
+  background: color-mix(in oklab, var(--status-warning) 6%, var(--surface-raised));
 }
 
 .gx-voice-desk__preview[data-confidence="unknown"] {
-  border-color: color-mix(in srgb, var(--status-danger) 45%, var(--border-default));
-  background: color-mix(in srgb, var(--status-danger) 5%, var(--surface-raised));
+  border-color: color-mix(in oklab, var(--status-danger) 36%, var(--border-subtle));
+  border-left-color: var(--status-danger);
+  background: color-mix(in oklab, var(--status-danger) 5%, var(--surface-raised));
 }
 
 .gx-voice-desk__preview-head {
@@ -323,13 +334,17 @@
     animation: none;
   }
   .gx-voice-desk__ptt--recording {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-danger) 45%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--status-danger) 40%, transparent);
   }
 }
 
 :root[data-reduce-motion="true"] .gx-voice-desk__ptt--recording,
 :root[data-reduce-motion="true"] .gx-voice-desk__spin {
   animation: none;
+}
+
+:root[data-reduce-motion="true"] .gx-voice-desk__ptt--recording {
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--status-danger) 40%, transparent);
 }
 
 /* ---- High Contrast / Forced Colors ------------------------------------------ */

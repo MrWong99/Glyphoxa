@@ -699,6 +699,7 @@ function StatTiles({ campaignId }: { campaignId: string | undefined }) {
               <button
                 type="button"
                 className="gx-overview__tile"
+                data-view={tile.view}
                 aria-label={name}
                 onClick={() => openView(tile.view)}
               >

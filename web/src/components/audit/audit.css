@@ -17,19 +17,20 @@
   font-size: var(--body-sm);
 }
 
+/* Calm raised filter strip instead of a heavy elevated card above the table. */
 .gx-audit__filters {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
-  padding: var(--spacing-md);
-  background: var(--surface-card);
+  padding: 12px var(--spacing-md);
+  background: var(--surface-raised);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
 
 .gx-audit__filter-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
   gap: var(--spacing-sm);
   align-items: end;
 }
@@ -39,14 +40,15 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-xs);
+  padding-top: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
 }
 
+/* Extends shared .gx-table-wrap (components.css) with smooth horizontal scroll
+ * polish and focus safety. */
 .gx-audit__table-wrap {
   width: 100%;
-  overflow-x: auto;
-  background: var(--surface-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  scrollbar-gutter: stable;
 }
 
 .gx-audit__table {
@@ -65,22 +67,31 @@
   white-space: nowrap;
 }
 
-.gx-audit__table th {
-  padding: var(--spacing-xs) var(--spacing-sm);
-  color: var(--text-muted);
-  font-size: var(--body-2xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: 0.04em;
+.gx-audit__table thead th {
+  padding: 9px 12px;
+  background: var(--surface-raised);
+  color: var(--text-subtle);
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: 0.07em;
   text-transform: uppercase;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-default);
   white-space: nowrap;
 }
 
 .gx-audit__table td {
-  padding: var(--spacing-xs) var(--spacing-sm);
+  padding: 10px 12px;
   vertical-align: top;
   border-bottom: 1px solid var(--border-subtle);
   color: var(--text-default);
+}
+
+.gx-audit__table tbody tr {
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.gx-audit__table tbody tr:hover {
+  background: color-mix(in oklab, var(--arcane) 5%, transparent);
 }
 
 .gx-audit__table tbody tr:last-child td {
@@ -89,16 +100,17 @@
 
 .gx-audit__time {
   white-space: nowrap;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  font-size: var(--body-xs);
+  font-size: var(--mono-xs);
 }
 
 .gx-audit__actor {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 7rem;
+  min-width: 7.5rem;
 }
 
 .gx-audit__actor-line {
@@ -117,12 +129,13 @@
 .gx-audit__sub {
   color: var(--text-muted);
   font-size: var(--body-xs);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .gx-audit__action {
   font-family: var(--font-mono);
-  font-size: var(--mono-sm);
+  font-size: var(--mono-xs);
   overflow-wrap: anywhere;
   color: var(--text-strong);
 }
@@ -143,11 +156,13 @@
 
 .gx-audit__target {
   display: inline-block;
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
+  background: var(--surface-inset);
   font-family: var(--font-mono);
   font-size: var(--body-2xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
@@ -156,14 +171,14 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 3px;
   white-space: nowrap;
 }
 
 .gx-audit__outcome-raw {
   font-family: var(--font-mono);
   font-size: var(--body-2xs);
-  color: var(--text-muted);
+  color: var(--text-subtle);
 }
 
 .gx-audit__more {
@@ -174,4 +189,12 @@
 .gx-audit__tabs {
   display: flex;
   justify-content: flex-start;
+}
+
+@media (forced-colors: active) {
+  .gx-audit__filters,
+  .gx-audit__table-wrap,
+  .gx-audit__target {
+    border-color: CanvasText;
+  }
 }

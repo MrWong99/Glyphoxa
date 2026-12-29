@@ -126,7 +126,7 @@ export function GuestWorkspaceSwitcher({ user }: { user: CurrentUser }) {
         onClick={() => (open ? close() : setOpen(true))}
       >
         <span className="gx-campaign-switcher__sigil" aria-hidden>
-          <Eye size={15} />
+          <Eye size={14} />
         </span>
         <span className="gx-campaign-switcher__label">
           <span className="gx-campaign-switcher__next gx-campaign-switcher__guest-of">
