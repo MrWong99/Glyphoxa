@@ -50,6 +50,7 @@ We add a server-streaming RPC `AppAssistantExchange(AppAssistantExchangeRequest)
 
 - Mounted globally inside the authenticated `AppShell` (never on public Landing/Login/Join routes), toggled via `Ctrl+Shift+A` / `⌘⇧A`, with collapsed, expanded upward-sheet, and minimized-pill states.
 - Canonical `data-guide-target` attributes on AppShell chrome and screen controls allow `GuideSpotlight` to navigate (when permitted), scroll the element into view, and render a pulsing spotlight + dismissible callout popover across both **Arcane Dark** and **Arcane Light** themes.
+- **Voice dictation & browser read-aloud (ADR-0077):** The bar embeds `VoiceMicButton` (`VoiceService.TranscribeAudio`) to insert dictated text at the input's cursor position without auto-submitting (respecting the 4,000-rune cap and cancelling active recording on `Escape` before collapsing the sheet), and finished non-empty assistant replies offer `ReadAloudButton` (`VoiceService.ReadAloud`). Both pass the active Campaign Scope when inside a campaign (enabling Campaign Keyterms and Butler voice resolution, including guest-scoped privacy filtering) and fall back to tenant-level STT / default TTS voice on campaign-less screens such as **Campaigns** and **Setup**.
 
 ## Consequences
 

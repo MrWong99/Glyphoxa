@@ -640,6 +640,41 @@ func TestReadAloud_VoiceResolutionChunkingAndGuestVisibility(t *testing.T) {
 		}
 	})
 
+	t.Run("campaign-less ReadAloud falls back to default voice and respects language", func(t *testing.T) {
+		ctx := auth.WithTenant(t.Context(), tenantID)
+		res, err := srv.ReadAloud(ctx, connect.NewRequest(&managementv1.ReadAloudRequest{
+			Text:     "Willkommen bei Glyphoxa.",
+			Language: "de-DE",
+		}))
+		if err != nil {
+			t.Fatalf("campaign-less ReadAloud: %v", err)
+		}
+		if res.Msg.GetContentType() != "audio/wav" || !strings.HasPrefix(string(res.Msg.GetAudio()), "RIFF") {
+			t.Fatalf("unexpected campaign-less audio response: content_type=%q", res.Msg.GetContentType())
+		}
+		last := synth.requests[len(synth.requests)-1]
+		if last.Voice.VoiceID != defaultReadAloudVoiceID || last.Voice.Language != "de" {
+			t.Errorf("campaign-less voice = (%q, %q), want (%q, %q)", last.Voice.VoiceID, last.Voice.Language, defaultReadAloudVoiceID, "de")
+		}
+	})
+
+	t.Run("Campaign Guest without agent_id defaults to Campaign Butler voice", func(t *testing.T) {
+		guestNoWikiCtx := auth.WithGuest(auth.WithTenant(t.Context(), tenantID), auth.GuestScope{
+			CampaignID: campID,
+			Rights:     auth.NewRightSet(),
+		})
+		if _, err := srv.ReadAloud(guestNoWikiCtx, connect.NewRequest(&managementv1.ReadAloudRequest{
+			Text:       "Here is how the wiki works.",
+			CampaignId: campID.String(),
+		})); err != nil {
+			t.Fatalf("guest default butler ReadAloud: %v", err)
+		}
+		last := synth.requests[len(synth.requests)-1]
+		if last.Voice.VoiceID != "butler-voice-123" {
+			t.Errorf("guest default voice_id = %q, want butler-voice-123", last.Voice.VoiceID)
+		}
+	})
+
 	t.Run("Campaign Guest agent visibility allowlist (private, unlinked, no wiki.read vs public wiki.read)", func(t *testing.T) {
 		guestWikiCtx := auth.WithGuest(auth.WithTenant(t.Context(), tenantID), auth.GuestScope{
 			CampaignID: campID,

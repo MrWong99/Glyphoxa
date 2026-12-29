@@ -7,7 +7,7 @@ import { GuestRight, UserSchema } from "@gen/glyphoxa/management/v1/management_p
 import type { CurrentUser } from "@/app/currentUser";
 import { Providers } from "@/app/Providers";
 import { MemoryScreenNav, type ScreenLocation } from "@/app/screenNav";
-import type { ShellScope } from "@/app/shellPaths";
+import { ENTRY_SCOPE, type ShellScope } from "@/app/shellPaths";
 import { makeQueryClient } from "@/lib/queryClient";
 import { GUEST_CAMPAIGN_ID, guestUser } from "@/test/guest";
 import { AssistantBar, isAssistantChord, quickPrompts } from "./AssistantBar";
@@ -16,6 +16,10 @@ import { resetAssistant } from "./assistantStore";
 import type { AssistantRequest, AssistantStreamEvent, AssistantTransport, UIDirective } from "./assistantTypes";
 import { GuideSpotlight, dismissSpotlight } from "./GuideSpotlight";
 import { capabilitiesFor } from "@/app/capabilities";
+import * as audioMod from "@/lib/audio";
+import { setAudioRecorderFactory, type RecordedAudio } from "@/lib/audioRecorder";
+import { stopReadAloud } from "@/lib/readAloud";
+import { setVoiceApiClient } from "@/lib/voiceApi";
 
 // The App Assistant bar (ADR-0080): collapsed / expanded / minimized, the
 // conversation, and what the assistant asks the app to do.
@@ -24,7 +28,11 @@ afterEach(() => {
   act(() => {
     resetAssistant();
     dismissSpotlight();
+    stopReadAloud();
   });
+  setAudioRecorderFactory(null);
+  setVoiceApiClient(null);
+  vi.restoreAllMocks();
   resetUiRequests();
   sessionStorage.clear();
   document.querySelectorAll("[data-test-target]").forEach((el) => el.remove());
@@ -425,5 +433,252 @@ describe("UI directives", () => {
     await waitFor(() => expect(r.onOpenAppearance).toHaveBeenCalledTimes(1));
     expect(r.onNewCampaign).not.toHaveBeenCalled();
     expect(screen.getByText("The assistant suggested something that isn't available to you, so it was skipped.")).toBeInTheDocument();
+  });
+});
+
+function installFakeRecorder(
+  recorded: RecordedAudio = {
+    audio: new Uint8Array([1, 2, 3, 4]),
+    durationMs: 1000,
+    peakLevel: 0.4,
+  },
+) {
+  const cancelSpy = vi.fn();
+  const stopSpy = vi.fn(async () => recorded);
+  setAudioRecorderFactory(async () => ({
+    stop: stopSpy,
+    cancel: cancelSpy,
+  }));
+  return { cancelSpy, stopSpy };
+}
+
+describe("voice dictation and read-aloud (ADR-0077)", () => {
+  it("inserts dictated text at the cursor position with campaignId, restores caret and focus, and never auto-submits", async () => {
+    const rec = installFakeRecorder();
+    const transcribeSpy = vi.fn(async () => ({
+      text: "brave",
+      language: "en",
+      provider: "elevenlabs",
+      durationMs: 900,
+    }));
+    setVoiceApiClient({ transcribeAudio: transcribeSpy, readAloud: vi.fn() });
+    const s = scripted([done("ok")]);
+
+    renderBar({ transport: s.transport });
+    const field = input() as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "Hello world" } });
+    field.setSelectionRange(5, 5);
+
+    const form = field.closest("form")!;
+    const mic = within(form).getByRole("button", { name: "Dictate with microphone" });
+    fireEvent.click(mic);
+    await waitFor(() =>
+      expect(within(form).getByRole("button", { name: "Stop dictating" })).toHaveAttribute("aria-pressed", "true"),
+    );
+
+    fireEvent.click(within(form).getByRole("button", { name: "Stop dictating" }));
+
+    await waitFor(() => expect(field).toHaveValue("Hello brave world"));
+    expect(rec.stopSpy).toHaveBeenCalledTimes(1);
+    expect(transcribeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ campaignId: "c1", language: "en", format: "pcm_s16le_16" }),
+      expect.any(Object),
+    );
+    expect(field).toHaveFocus();
+    expect(field.selectionStart).toBe(11);
+    expect(field.selectionEnd).toBe(11);
+    // Dictation inserts into the input without auto-submitting.
+    expect(s.requests).toHaveLength(0);
+    expect(sheetOpen()).toBe(false);
+  });
+
+  it("works on campaign-less screens with undefined campaignId", async () => {
+    installFakeRecorder();
+    const transcribeSpy = vi.fn(async () => ({
+      text: "How do I connect Discord?",
+      language: "en",
+      provider: "elevenlabs",
+      durationMs: 1100,
+    }));
+    setVoiceApiClient({ transcribeAudio: transcribeSpy, readAloud: vi.fn() });
+
+    renderBar({ scope: ENTRY_SCOPE, screen: "configuration", view: undefined });
+    fireEvent.click(screen.getByRole("button", { name: "Dictate with microphone" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop dictating" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Stop dictating" }));
+
+    await waitFor(() => expect(input()).toHaveValue("How do I connect Discord?"));
+    expect(transcribeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ campaignId: undefined, language: "en" }),
+      expect.any(Object),
+    );
+  });
+
+  it("clamps dictated insertion to the 4000-character maxLength and keeps focus", async () => {
+    installFakeRecorder();
+    const transcribeSpy = vi.fn(async () => ({
+      text: "extra words that overflow",
+      language: "en",
+      provider: "elevenlabs",
+      durationMs: 800,
+    }));
+    setVoiceApiClient({ transcribeAudio: transcribeSpy, readAloud: vi.fn() });
+
+    renderBar();
+    const field = input() as HTMLInputElement;
+    const prefix = "a".repeat(3995);
+    fireEvent.change(field, { target: { value: prefix } });
+    field.setSelectionRange(prefix.length, prefix.length);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dictate with microphone" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop dictating" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Stop dictating" }));
+
+    await waitFor(() => expect(field.value).toHaveLength(4000));
+    expect(field.value).toBe(`${prefix} extr`);
+    expect(field).toHaveFocus();
+    expect(field.selectionStart).toBe(4000);
+  });
+
+  it("cancels active recording on Escape without collapsing the expanded sheet, then collapses on a second Escape", async () => {
+    const rec = installFakeRecorder();
+    const transcribeSpy = vi.fn();
+    setVoiceApiClient({ transcribeAudio: transcribeSpy, readAloud: vi.fn() });
+
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: "Open the assistant" }));
+    expect(sheetOpen()).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Dictate with microphone" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop dictating" })).toBeInTheDocument());
+
+    // First Escape cancels dictation only; sheet stays open.
+    fireEvent.keyDown(input(), { key: "Escape" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dictate with microphone" })).toBeInTheDocument());
+    expect(rec.cancelSpy).toHaveBeenCalledTimes(1);
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(sheetOpen()).toBe(true);
+
+    // Second Escape (now idle) collapses the sheet.
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(sheetOpen()).toBe(false);
+  });
+
+  it("shows ReadAloudButton only on finished non-empty assistant replies and invokes readAloud with reply text and campaignId", async () => {
+    vi.spyOn(audioMod, "playAudioBlob").mockImplementation(async () => {});
+    const readAloudSpy = vi.fn(async () => ({
+      audio: new Uint8Array([1, 2, 3]),
+      contentType: "audio/wav",
+      provider: "elevenlabs",
+      durationMs: 600,
+    }));
+    setVoiceApiClient({ transcribeAudio: vi.fn(), readAloud: readAloudSpy });
+
+    const s = scripted([], { hold: true });
+    renderBar({ transport: s.transport });
+    ask("How do I add an NPC?");
+
+    // While streaming (empty and with partial text), ReadAloudButton must not appear.
+    expect(await screen.findByText("Thinking…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Listen in browser" })).not.toBeInTheDocument();
+
+    act(() => {
+      s.push({ type: "textDelta", text: "Open the **Cast** view and click Add NPC." });
+    });
+    expect(await screen.findByText("Cast")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Listen in browser" })).not.toBeInTheDocument();
+
+    // Once finished, exactly one ReadAloudButton appears (on the assistant reply, not the user message).
+    act(() => {
+      s.push(done(""));
+      s.end();
+    });
+    const listenBtn = await screen.findByRole("button", { name: "Listen in browser" });
+    expect(screen.getAllByRole("button", { name: "Listen in browser" })).toHaveLength(1);
+
+    fireEvent.click(listenBtn);
+    await waitFor(() => expect(readAloudSpy).toHaveBeenCalledTimes(1));
+    expect(readAloudSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Open the **Cast** view and click Add NPC.",
+        campaignId: "c1",
+        language: "en",
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it("omits ReadAloudButton on empty replies", async () => {
+    const empty = scripted([done("   ")]);
+    renderBar({ scope: ENTRY_SCOPE, screen: "campaigns", view: undefined, transport: empty.transport });
+    ask("empty?");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Listen in browser" })).not.toBeInTheDocument();
+  });
+
+  it("invokes readAloud with undefined campaignId on campaign-less screens", async () => {
+    vi.spyOn(audioMod, "playAudioBlob").mockImplementation(async () => {});
+    const readAloudSpy = vi.fn(async () => ({
+      audio: new Uint8Array([1, 2]),
+      contentType: "audio/wav",
+      provider: "elevenlabs",
+      durationMs: 400,
+    }));
+    setVoiceApiClient({ transcribeAudio: vi.fn(), readAloud: readAloudSpy });
+
+    const tenantStream = scripted([done("Create a campaign from the Campaigns screen.")]);
+    renderBar({ scope: ENTRY_SCOPE, screen: "campaigns", view: undefined, transport: tenantStream.transport });
+    ask("how?");
+
+    const listenBtn = await screen.findByRole("button", { name: "Listen in browser" });
+    fireEvent.click(listenBtn);
+    await waitFor(() => expect(readAloudSpy).toHaveBeenCalledTimes(1));
+    expect(readAloudSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Create a campaign from the Campaigns screen.",
+        campaignId: undefined,
+        language: "en",
+      }),
+      expect.any(Object),
+    );
+  });
+
+  it("passes guest campaignId on ReadAloudButton and shows it for stopped replies with partial text", async () => {
+    vi.spyOn(audioMod, "playAudioBlob").mockImplementation(async () => {});
+    const readAloudSpy = vi.fn(async () => ({
+      audio: new Uint8Array([1, 2]),
+      contentType: "audio/wav",
+      provider: "elevenlabs",
+      durationMs: 400,
+    }));
+    setVoiceApiClient({ transcribeAudio: vi.fn(), readAloud: readAloudSpy });
+
+    const s = scripted([], { hold: true });
+    renderBar({
+      user: guestUser([GuestRight.WIKI_READ]),
+      view: "knowledge",
+      transport: s.transport,
+    });
+    ask("Where is the wiki?");
+    await screen.findByText("Thinking…");
+
+    act(() => {
+      s.push({ type: "textDelta", text: "You can browse shared entries here." });
+    });
+    await screen.findByText("You can browse shared entries here.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop answering" }));
+    expect(await screen.findByText("Stopped")).toBeInTheDocument();
+
+    const listenBtn = screen.getByRole("button", { name: "Listen in browser" });
+    fireEvent.click(listenBtn);
+    await waitFor(() => expect(readAloudSpy).toHaveBeenCalledTimes(1));
+    expect(readAloudSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "You can browse shared entries here.",
+        campaignId: GUEST_CAMPAIGN_ID,
+      }),
+      expect.any(Object),
+    );
   });
 });
