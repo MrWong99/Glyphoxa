@@ -557,7 +557,7 @@ describe("AgentEditor readiness callout", () => {
     linked: true,
     factCount: 3,
     chars: 400,
-    maxChars: 4000,
+    maxChars: 16000,
     truncated: false,
     ...o,
   });
@@ -649,10 +649,10 @@ describe("AgentEditor readiness callout", () => {
       agent: { ...blank, persona: "Stern.", voice: "rachel" },
       world: {
         nodes: [entry({ id: "mira", name: "Mira", agentId: "n1", bodyLen: 40 })],
-        readiness: facts({ truncated: true, chars: 4000 }),
+        readiness: facts({ truncated: true, chars: 16000 }),
       },
     });
-    expect(callout()).toHaveTextContent("Knowledge trimmed 4000/4000");
+    expect(callout()).toHaveTextContent("Knowledge trimmed 16000/16000");
     expect(callout()).toHaveTextContent(/more than fits into one reply/i);
     expect(within(callout()).queryByRole("list")).not.toBeInTheDocument();
   });

@@ -12,8 +12,13 @@ import (
 )
 
 // MaxKGFactBodyRunes caps one rendered KG fact's body length, in runes (mirrors
-// kgfacts.MaxFactChars). The whole result is still bounded by MaxToolResultChars.
-const MaxKGFactBodyRunes = 500
+// kgfacts.MaxFactChars). The whole result is bounded by MaxKGToolResultChars.
+const MaxKGFactBodyRunes = 800
+
+// MaxKGToolResultChars bounds kg_query's whole rendered result, in runes. Raised
+// from MaxToolResultChars (2000) to keep parity with kgfacts.MaxFactChars (800)
+// so a single lookup can still return multiple rich facts without clipping at two.
+const MaxKGToolResultChars = 4000
 
 // MaxKGNameRunes caps a fact's Node-name length, in runes (mirrors
 // kgfacts.MaxNameChars): without it a single pathological name could push the
@@ -198,7 +203,7 @@ func isWordRune(r rune) bool {
 
 // renderKGFacts projects facts into "### Name (Type)\nBody" blocks, each body
 // rune-truncated to MaxKGFactBodyRunes and each name to MaxKGNameRunes, the whole
-// result bounded to MaxToolResultChars — counted in RUNES to match the per-item
+// result bounded to MaxKGToolResultChars — counted in RUNES to match the per-item
 // rune caps (a byte count would let a multibyte-heavy fact overrun, or worse blow
 // the whole budget on the FIRST block and render a real match as "none"). The
 // first block is ALWAYS emitted (its capped runes never exceed the budget), then
@@ -222,7 +227,7 @@ func renderKGFacts(facts []KGFact) string {
 			add = "\n\n" + block
 		}
 		addRunes := utf8.RuneCountInString(add)
-		if n > 0 && runes+addRunes > MaxToolResultChars {
+		if n > 0 && runes+addRunes > MaxKGToolResultChars {
 			break // budget reached; the first block is always kept.
 		}
 		b.WriteString(add)

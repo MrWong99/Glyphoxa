@@ -429,7 +429,7 @@ const MaxAgentFactNodes = kgFactsCap
 // kgFactsCap bounds the prompt-injection read so a large wiki can never blow the
 // Hot Context budget at the SQL layer (#126 AC4); the kgfacts renderer applies
 // the finer per-block/per-fact caps on top.
-const kgFactsCap = 50
+const kgFactsCap = 100
 
 // kgNodeColumnsN is kgNodeColumns aliased for the neighbourhood join, which reads
 // Node columns from `kg_node n` joined to a ranked CTE — the bare list would be

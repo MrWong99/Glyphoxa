@@ -181,7 +181,7 @@ function mockTransport(
         create(
           GetRosterReadinessResponseSchema,
           opts.readiness ?? {
-            agents: [{ agentId: "npc-1", linked: true, factCount: 3, chars: 400, maxChars: 4000 }],
+            agents: [{ agentId: "npc-1", linked: true, factCount: 3, chars: 400, maxChars: 16000 }],
           },
         ),
     });
@@ -755,8 +755,8 @@ describe("CastPanel roster readiness", () => {
     },
     readiness: {
       agents: [
-        { agentId: "npc-1", linked: true, factCount: 3, chars: 400, maxChars: 4000 },
-        { agentId: "npc-2", linked: true, factCount: 2, chars: 300, maxChars: 4000 },
+        { agentId: "npc-1", linked: true, factCount: 3, chars: 400, maxChars: 16000 },
+        { agentId: "npc-2", linked: true, factCount: 2, chars: 300, maxChars: 16000 },
       ],
     },
   };
@@ -993,8 +993,8 @@ describe("CastPanel cross-view jumps", () => {
           create(GetRosterReadinessResponseSchema, {
             // A row for every Character NPC, linked or not — as the server answers.
             agents: [
-              { agentId: "n1", linked: true, factCount: 3, chars: 400, maxChars: 4000 },
-              { agentId: "n2", linked: false, maxChars: 4000 },
+              { agentId: "n1", linked: true, factCount: 3, chars: 400, maxChars: 16000 },
+              { agentId: "n2", linked: false, maxChars: 16000 },
             ],
           }),
       });

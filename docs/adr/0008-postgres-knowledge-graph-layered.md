@@ -86,3 +86,13 @@ ADR-0066 adds the Player Character counterpart of the 2026-07-04 NPC link: a nul
 - **Prompt-facing reads blank the body.** `PromptKGView` returns a Character Node with its name and public Aspects only; the body reaches exactly one consumer, the Stand-in's own read (`PromptKGView.CharacterNode`). A Profile is player-written and never canon, so no other Agent recites it as world fact. A `gm_private` Character Node is unreadable there too, which is why it blocks Stand-in activation.
 
 "The Persona is never copied from a Node" stands unchanged: a Stand-in has a fixed built-in prompt and receives the Profile as facts in the volatile tail (ADR-0059), not as a Persona.
+
+## Seventh amendment: empirically sized Hot Context & `kg_query` budgets (2026-12-29)
+
+The original Hot Context renderer caps (`kgfacts.MaxBlockChars = 4000` bytes, `MaxFactChars = 500` runes, `MaxFacts = 20`) and SQL neighbourhood cap (`storage.MaxAgentFactNodes = 50`) were conservative initial bounds. Once Aspects and relation clauses landed, rich wiki Nodes averaged ~500–600 bytes each and tripped `MaxBlockChars` after only 7–8 Nodes while `MaxFacts = 20` went unused.
+
+A production-cluster latency and cost sweep across `4,000 B`–`64,000 B` facts blocks on the active voice default (`gemini-3.5-flash-lite`), `gemini-4-hydrogen`, and `openai/gpt-oss-120b` (Groq) — paired with live Postgres `AgentNodeFacts` latency (~1.8 ms average against the 50 ms inline budget) — showed flat prefill TTFT through `16,000 B` on all three models with minimal per-turn token cost delta (~+$0.0009/turn on `gemini-3.5-flash-lite`), while keeping cross-provider context, BYOK cost, and Groq TPM headroom safe:
+
+- **`internal/kgfacts`:** `MaxBlockChars` `4000 → 16000` bytes (4×, ~20–32 rich Nodes), `MaxFactChars` `500 → 800` runes (1.6×, preserving both Aspects and body prose under `MinBodyShare`), `MaxFacts` `20 → 40` (2×, aligned with the larger block).
+- **`internal/storage`:** `kgFactsCap` (`MaxAgentFactNodes`) `50 → 100` (2×, preserving headroom above `MaxFacts` for `AgentLens` dropped-ID reporting and `kg_query` `own_node` filtering without risking TOAST or `GetRosterReadiness` spikes). The `gm_private` SQL seam and hop/dedup semantics are unchanged.
+- **`pkg/tool` (`kg_query` parity):** `MaxKGFactBodyRunes` `500 → 800` runes (matching `kgfacts.MaxFactChars`) and a dedicated `MaxKGToolResultChars = 4000` runes (leaving `MaxToolResultChars = 2000` for `transcript_search`) so explicit KG lookups never return less detail than passive Hot Context.

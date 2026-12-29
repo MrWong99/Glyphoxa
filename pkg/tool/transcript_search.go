@@ -15,9 +15,10 @@ import (
 // per-item cap so no single oversized row blows the prompt budget. Pinned as
 // consts, not magic numbers, so the bound is one edit away and testable.
 const (
-	// MaxToolResultChars bounds a knowledge Tool's whole rendered result. A
-	// tool-role message is prompt-injected verbatim, so this keeps one tool call
-	// from dominating the next generation's context regardless of DB size.
+	// MaxToolResultChars bounds transcript_search's whole rendered result (kg_query
+	// has its own larger MaxKGToolResultChars budget). A tool-role message is
+	// prompt-injected verbatim, so this keeps one tool call from dominating the
+	// next generation's context regardless of DB size.
 	MaxToolResultChars = 2000
 	// MaxTranscriptLineRunes caps one rendered transcript line's spoken text, in
 	// runes (rune-safe truncation, never a split codepoint).

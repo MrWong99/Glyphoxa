@@ -140,11 +140,24 @@ func TestKGQueryBoundsAndTruncates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out) > MaxToolResultChars {
-		t.Errorf("result %d chars exceeds budget %d", len(out), MaxToolResultChars)
+	gotRunes := utf8.RuneCountInString(out)
+	if gotRunes > MaxKGToolResultChars {
+		t.Errorf("result %d runes exceeds budget %d", gotRunes, MaxKGToolResultChars)
+	}
+	if gotRunes <= MaxToolResultChars {
+		t.Errorf("result %d runes did not utilize raised KG budget %d (stopped at %d)",
+			gotRunes, MaxKGToolResultChars, MaxToolResultChars)
+	}
+	if gotBlocks := strings.Count(out, "### N (Note)"); gotBlocks >= len(facts) {
+		t.Errorf("result rendered all %d facts without hitting budget %d", gotBlocks, MaxKGToolResultChars)
 	}
 	if !strings.Contains(out, "…") {
 		t.Error("an overlong body should be truncated with an ellipsis")
+	}
+	firstBlock, _, _ := strings.Cut(out, "\n\n")
+	_, bodyPart, _ := strings.Cut(firstBlock, "\n")
+	if gotBody := utf8.RuneCountInString(bodyPart); gotBody != MaxKGFactBodyRunes+1 {
+		t.Errorf("truncated body = %d runes, want %d + ellipsis", gotBody, MaxKGFactBodyRunes)
 	}
 }
 
@@ -161,13 +174,17 @@ func TestKGQueryEmpty(t *testing.T) {
 
 // TestKGQueryMultibyteFactRenders pins the reviewer's finding: a multibyte-heavy
 // (CJK) fact must render (truncated) rather than collapse to "no matching
-// knowledge". A byte-counted budget on the first block blew past 2000 before
-// anything was written; the budget is counted in runes and the first block is
-// always emitted.
+// knowledge". A byte-counted budget would cut far short of MaxKGToolResultChars
+// (or on a large first block blow the budget before anything was written); the
+// budget is counted in runes and the first block is always emitted.
 func TestKGQueryMultibyteFactRenders(t *testing.T) {
-	body := strings.Repeat("我", 800) // 800 CJK runes = 2400 bytes > 2000-byte budget
-	src := &fakeKG{searchFacts: []KGFact{{Name: "龍", Type: "NPC", Body: body}}}
-	out, err := NewKGQuery(src).Execute(context.Background(), json.RawMessage(`{"query":"dragon"}`), nil)
+	body := strings.Repeat("我", MaxKGFactBodyRunes+100) // CJK runes past per-fact cap (3 bytes each)
+	facts := make([]KGFact, 6)
+	for i := range facts {
+		facts[i] = KGFact{Name: "龍", Type: "NPC", Body: body}
+	}
+	out, err := NewKGQuery(&fakeKG{searchFacts: facts}).Execute(
+		context.Background(), json.RawMessage(`{"query":"dragon"}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,8 +194,14 @@ func TestKGQueryMultibyteFactRenders(t *testing.T) {
 	if !strings.Contains(out, "### 龍 (NPC)") {
 		t.Errorf("fact header missing: %q", out[:min(60, len(out))])
 	}
-	if utf8.RuneCountInString(out) > MaxToolResultChars {
-		t.Errorf("result %d runes exceeds budget %d", utf8.RuneCountInString(out), MaxToolResultChars)
+	if got := utf8.RuneCountInString(out); got > MaxKGToolResultChars {
+		t.Errorf("result %d runes exceeds budget %d", got, MaxKGToolResultChars)
+	}
+	// Multiple CJK facts exceed MaxKGToolResultChars in UTF-8 bytes while staying
+	// within MaxKGToolResultChars in runes — pinning rune-based budget accounting.
+	if len(out) <= MaxKGToolResultChars {
+		t.Errorf("expected CJK output bytes (%d) to exceed rune cap (%d), proving rune-based accounting",
+			len(out), MaxKGToolResultChars)
 	}
 }
 
