@@ -57,7 +57,7 @@ func (c *Client) Complete(ctx context.Context, req llm.Request) (<-chan llm.Stre
 		return nil, fmt.Errorf("%s.Complete: missing API key%s", c.name, c.missingKeyHint())
 	}
 
-	messages := toMessages(req.Messages, c.toolExtras)
+	messages := toMessages(req.Messages, c.toolExtras, c.foldSystemMessages)
 	if len(messages) == 0 {
 		return nil, fmt.Errorf("%s.Complete: request has no messages", c.name)
 	}
@@ -229,20 +229,54 @@ func (c *Client) missingKeyHint() string {
 // expands to one tool-role message PER result, correlated by tool_call_id — the
 // OpenAI shape, where parallel results are separate messages rather than blocks
 // on one message (ADR-0028).
-func toMessages(msgs []llm.Message, extras *toolExtraStore) []openai.ChatCompletionMessageParamUnion {
-	var out []openai.ChatCompletionMessageParamUnion
+//
+// When foldSystem is true, every non-blank [llm.RoleSystem] message (wherever
+// it sits — e.g. the leading Persona plus ADR-0059's trailing volatile tail) is
+// collected in original order, joined with "\n\n", and emitted as a single
+// leading "system"-role message ahead of all non-system messages. This prevents
+// gateways whose OpenAI-compat layer maps multiple system messages onto one
+// systemInstruction by keeping only the last (notably Gemini) from silently
+// dropping earlier system messages. Input msgs is never mutated.
+func toMessages(msgs []llm.Message, extras *toolExtraStore, foldSystem bool) []openai.ChatCompletionMessageParamUnion {
+	if !foldSystem {
+		out := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs))
+		for _, m := range msgs {
+			switch m.Role {
+			case llm.RoleSystem:
+				out = append(out, openai.SystemMessage(m.Text))
+			case llm.RoleAssistant:
+				out = append(out, assistantMessage(m, extras))
+			case llm.RoleTool:
+				out = append(out, toolResultMessages(m)...)
+			default: // RoleUser and any unknown role
+				out = append(out, openai.UserMessage(m.Text))
+			}
+		}
+		return out
+	}
+
+	var systemParts []string
+	nonSystem := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs))
 	for _, m := range msgs {
 		switch m.Role {
 		case llm.RoleSystem:
-			out = append(out, openai.SystemMessage(m.Text))
+			if strings.TrimSpace(m.Text) != "" {
+				systemParts = append(systemParts, m.Text)
+			}
 		case llm.RoleAssistant:
-			out = append(out, assistantMessage(m, extras))
+			nonSystem = append(nonSystem, assistantMessage(m, extras))
 		case llm.RoleTool:
-			out = append(out, toolResultMessages(m)...)
+			nonSystem = append(nonSystem, toolResultMessages(m)...)
 		default: // RoleUser and any unknown role
-			out = append(out, openai.UserMessage(m.Text))
+			nonSystem = append(nonSystem, openai.UserMessage(m.Text))
 		}
 	}
+	if len(systemParts) == 0 {
+		return nonSystem
+	}
+	out := make([]openai.ChatCompletionMessageParamUnion, 0, 1+len(nonSystem))
+	out = append(out, openai.SystemMessage(strings.Join(systemParts, "\n\n")))
+	out = append(out, nonSystem...)
 	return out
 }
 

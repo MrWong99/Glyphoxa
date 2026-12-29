@@ -1391,9 +1391,12 @@ func (r *Replier) hotContextLocked(in hotInputs) []llm.Message {
 // joined by blank lines — as ONE trailing system-role message (ADR-0059). All
 // blocks empty appends nothing, so a turn with no facts, no memory, and no
 // directive stays byte-identical to the plain system+history prompt. A trailing
-// system message is safe across every provider: the OpenAI-compatible adapters
-// (Groq, Gemini) keep it positionally last, and the anthropic adapter folds it
-// into the system field — semantically the pre-0059 placement.
+// system message is safe across every provider: Groq (and default openaicompat
+// callers) keep it positionally last for prefix caching, while the Gemini and
+// Anthropic adapters fold every system message into a single leading system
+// instruction — semantically the pre-0059 placement (Gemini's OpenAI-compat
+// endpoint otherwise overwrites systemInstruction with the last system message,
+// silently dropping the leading Persona).
 func appendVolatileTail(msgs []llm.Message, blocks ...string) []llm.Message {
 	var b strings.Builder
 	for _, block := range blocks {

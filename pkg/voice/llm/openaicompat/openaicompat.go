@@ -79,6 +79,13 @@ type Client struct {
 	// every turn, so a preset only turns it on for endpoints known to honour it
 	// (Groq, OpenAI); Gemini leaves it off.
 	includeUsage bool
+	// foldSystemMessages, when true, collects every non-blank [llm.RoleSystem]
+	// message in original order, joins them with "\n\n", and emits a single
+	// leading "system"-role message ahead of all non-system messages. Off by
+	// default so providers that honour positional system messages for prefix
+	// caching (Groq; ADR-0059) keep the trailing volatile tail intact; enabled by
+	// presets whose OpenAI-compat endpoint drops earlier system messages (Gemini).
+	foldSystemMessages bool
 
 	// toolExtras caches provider-opaque `extra_content` objects emitted on
 	// streamed tool calls (e.g. Gemini thought signatures) so subsequent tool
@@ -110,6 +117,7 @@ type settings struct {
 	reasoningEffortFor func(model string) string
 	extraFields        map[string]any
 	includeUsage       bool
+	foldSystemMessages bool
 	httpClient         *http.Client
 }
 
@@ -165,6 +173,16 @@ func WithExtraFields(f map[string]any) Option { return func(s *settings) { s.ext
 // (Groq, OpenAI). A gateway that rejects the field would 400 every turn, so
 // Gemini leaves it off until verified.
 func WithIncludeUsage(on bool) Option { return func(s *settings) { s.includeUsage = on } }
+
+// WithFoldSystemMessages folds all non-blank [llm.RoleSystem] messages into a
+// single leading "system"-role message (joined in original order with "\n\n")
+// ahead of all non-system messages. Off by default so OpenAI-compatible
+// endpoints that preserve positional system messages for prefix caching (Groq;
+// ADR-0059) keep the trailing volatile tail intact. Enable for gateways such as
+// Gemini's OpenAI-compat endpoint, which maps multiple system messages onto a
+// single systemInstruction by keeping only the last one and silently dropping
+// earlier system messages.
+func WithFoldSystemMessages(on bool) Option { return func(s *settings) { s.foldSystemMessages = on } }
 
 // defaultHTTPClient bounds the connection-establishment phases so a black-holed
 // endpoint fails in seconds instead of hanging a turn. No overall Timeout: that
@@ -282,6 +300,7 @@ func New(opts ...Option) *Client {
 		reasoningEffortFor: s.reasoningEffortFor,
 		extraFields:        s.extraFields,
 		includeUsage:       s.includeUsage,
+		foldSystemMessages: s.foldSystemMessages,
 		toolExtras:         newToolExtraStore(),
 		oai:                openai.NewClient(reqOpts...),
 	}

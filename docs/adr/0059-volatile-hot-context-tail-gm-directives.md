@@ -29,10 +29,13 @@ content trailing the history, everything up to the previous turn is a stable
 prefix again.
 
 **Provider safety.** A trailing system message is legal on every wired adapter:
-the OpenAI-compatible ones (Groq, Gemini) keep it positionally last; the
+Groq (and default `openaicompat` callers) keep it positionally last; the
 anthropic adapter folds every system message into the top-level system field —
 semantically the pre-0059 placement, and Anthropic-side caching is explicit
-(`cache_control`, not wired) so nothing regresses there.
+(`cache_control`, not wired) so nothing regresses there. *(Note: Gemini's
+OpenAI-compat endpoint was later found to drop earlier system messages when a
+trailing one is sent, so the Gemini adapter also folds system messages into one
+leading system message; see the 2026-12-29 amendment below.)*
 
 **Persona-fidelity trade-off.** Facts/memory now arrive after the history
 rather than inside the Persona's system prompt. Accepted: the blocks keep their
@@ -213,3 +216,27 @@ A GM Directive can now be set and cleared from the console: the Direct Table Act
 ## Amendment: the Scene clause shares the location slot (2026-12-11, ADR-0072)
 
 With a Scene active ([ADR-0072](0072-scenes.md)) the location slot carries a Scene clause: which Scene the Agent is in, its GM note, who else is present, and that every other NPC is elsewhere. A Party Marker clause follows on the next line and keeps its own 160-rune bound. The slot as a whole is now bounded by `agent.MaxLocationChars` at 1500 runes instead of 160, which fits the largest Scene the caps allow. It stays in the volatile tail, replaced per turn, and absent when no Scene and no marker apply.
+
+## Amendment: the Gemini adapter folds system messages (2026-12-29)
+
+Section 1 assumed every OpenAI-compatible adapter could keep the trailing
+system-role volatile tail positionally last. Production benchmarking against
+Gemini's OpenAI-compatibility endpoint (`/v1beta/openai/chat/completions`)
+proved that the endpoint maps `role: "system"` messages onto a single native
+`systemInstruction` by keeping only the **last** system message — silently
+dropping System Message #1 (Persona, speaker roster, self-prefix rule,
+spoken-output rule, and audio-markup instruction) on every turn carrying a
+non-empty volatile tail.
+
+- **Adapter-level folding.** `openaicompat.WithFoldSystemMessages(true)`
+  collects every non-blank `llm.RoleSystem` message in original order, joins
+  them with `"\n\n"`, and emits a single leading `role: "system"` message ahead
+  of all non-system messages (preserving user/assistant/tool turn order and
+  leaving the caller's slice untouched). `gemini.New` enables it by default.
+- **Groq unchanged.** `WithFoldSystemMessages` defaults to `false`, so Groq
+  (and default `openaicompat` callers) still send the trailing system message
+  positionally last for automatic prefix caching.
+- **Parity with Anthropic.** Like the Anthropic adapter, Gemini now receives
+  the folded system instruction (stable prefix + volatile tail) ahead of the
+  conversation history — semantically the pre-0059 placement, with zero prompt
+  loss.
