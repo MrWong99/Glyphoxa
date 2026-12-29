@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
+	"github.com/MrWong99/Glyphoxa/internal/scenebackdrop"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
@@ -538,6 +539,8 @@ func (c *IntentControl) SetScene(ctx context.Context, tenantID uuid.UUID, sceneI
 		return st, nil
 	}
 	st.Active.Name, st.Active.Note = sc.Name, sc.Note
+	st.Active.HasBackdrop = sc.HasBackdrop()
+	st.Active.BackdropRev = scenebackdrop.Rev(sc.BackdropBlobKey, sc.BackdropUpdatedAt)
 	offSet := make(map[string]struct{}, len(off))
 	for _, o := range off {
 		offSet[o] = struct{}{}

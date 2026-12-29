@@ -1,12 +1,15 @@
-import { useId, useState, type CSSProperties, type FormEvent } from "react";
-import { useMutation } from "@connectrpc/connect-query";
+import { useId, useMemo, useState, type CSSProperties, type FormEvent } from "react";
+import { useMutation, useQuery } from "@connectrpc/connect-query";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { useQueryClient } from "@tanstack/react-query";
+import { X } from "lucide-react";
 
-import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
+import { CampaignService, NodeType } from "@gen/glyphoxa/management/v1/management_pb";
 import type { Agent, Scene } from "@gen/glyphoxa/management/v1/management_pb";
+import { useCampaignId } from "@/app/CampaignScope";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
+import { Combobox } from "@/components/ui/Combobox";
 import { Dialog, DialogClose } from "@/components/ui/Dialog";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { Input } from "@/components/ui/Input";
@@ -14,6 +17,9 @@ import { Textarea } from "@/components/ui/Textarea";
 import { useI18n } from "@/i18n";
 import { apiErrorMessage, errorMessage, errorReason } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
+import { sceneBackdropURL } from "@/lib/sceneBackdrop";
+import { mapImageURL } from "./mapImage";
+import { portraitURL } from "./NodePortrait";
 
 import "./scenes.css";
 
@@ -72,6 +78,7 @@ export function SceneDialog({
 }) {
   const { t } = useI18n();
   const queryClient = useQueryClient();
+  const campaignId = useCampaignId();
   const formId = useId();
   const nameId = useId();
   const baseId = useId();
@@ -80,9 +87,16 @@ export function SceneDialog({
   const [name, setName] = useState("");
   const [note, setNote] = useState("");
   const [agentIds, setAgentIds] = useState<string[]>([]);
+  const [backdropMapId, setBackdropMapId] = useState("");
+  const [backdropNodeId, setBackdropNodeId] = useState("");
+  const [previewFailedSrc, setPreviewFailedSrc] = useState<string | null>(null);
   const [attempted, setAttempted] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Lazy-load campaign maps and wiki nodes only while the dialog is open.
+  const mapsQ = useQuery(CampaignService.method.listMaps, {}, { enabled: open, retry: false });
+  const nodesQ = useQuery(CampaignService.method.listNodes, {}, { enabled: open, retry: false });
 
   const createScene = useMutation(CampaignService.method.createScene);
   const updateScene = useMutation(CampaignService.method.updateScene);
@@ -98,11 +112,95 @@ export function SceneDialog({
       setName(scene?.name ?? "");
       setNote(scene?.note ?? "");
       setAgentIds(scene ? [...scene.agentIds] : []);
+      setBackdropMapId(scene?.backdropMapId ?? "");
+      setBackdropNodeId(scene?.backdropNodeId ?? "");
+      setPreviewFailedSrc(null);
       setAttempted(false);
       setNameError(null);
       setFormError(null);
     }
   }
+
+  const mapsWithImage = useMemo(
+    () => (mapsQ.data?.maps ?? []).filter((m) => m.hasImage),
+    [mapsQ.data],
+  );
+  const nodesWithPortrait = useMemo(() => {
+    const list = (nodesQ.data?.nodes ?? []).filter((n) => n.hasPortrait);
+    // Prefer Location nodes first, then all other nodes alphabetically.
+    return [...list].sort((a, b) => {
+      const aLoc = a.nodeType === NodeType.LOCATION ? 0 : 1;
+      const bLoc = b.nodeType === NodeType.LOCATION ? 0 : 1;
+      if (aLoc !== bLoc) return aLoc - bLoc;
+      return a.name.localeCompare(b.name);
+    });
+  }, [nodesQ.data]);
+
+  const backdropValue = backdropMapId
+    ? `map:${backdropMapId}`
+    : backdropNodeId
+      ? `node:${backdropNodeId}`
+      : "";
+
+  const backdropOptions = useMemo(() => {
+    const opts: { value: string; label: string }[] = [{ value: "", label: t("scenes.backdropNone") }];
+    for (const m of mapsWithImage) {
+      opts.push({ value: `map:${m.id}`, label: `${m.name} (${t("scenes.backdropSourceMap")})` });
+    }
+    for (const n of nodesWithPortrait) {
+      const kindLabel =
+        n.nodeType === NodeType.LOCATION ? t("scenes.backdropSourceLocation") : t("scenes.backdropSourceWiki");
+      opts.push({ value: `node:${n.id}`, label: `${n.name} (${kindLabel})` });
+    }
+    // Preserve an existing linked backdrop while lists load (showing a loading
+    // label rather than flashing "unavailable") or if its image was removed.
+    if (backdropValue !== "" && !opts.some((o) => o.value === backdropValue)) {
+      const stillLoading =
+        (backdropMapId !== "" && mapsQ.isPending) || (backdropNodeId !== "" && nodesQ.isPending);
+      opts.push({
+        value: backdropValue,
+        label: stillLoading ? t("scenes.backdropLoading") : t("scenes.backdropUnavailable"),
+      });
+    }
+    return opts;
+  }, [mapsWithImage, nodesWithPortrait, backdropValue, backdropMapId, backdropNodeId, mapsQ.isPending, nodesQ.isPending, t]);
+
+  const selectedMap = backdropMapId ? mapsWithImage.find((m) => m.id === backdropMapId) : undefined;
+  const selectedNode = backdropNodeId ? nodesWithPortrait.find((n) => n.id === backdropNodeId) : undefined;
+
+  const previewUrl = useMemo(() => {
+    if (selectedMap) return mapImageURL(selectedMap, campaignId);
+    if (selectedNode) return portraitURL(selectedNode);
+    // While maps/nodes are loading for an existing scene that already has a backdrop,
+    // use the scene backdrop route directly so the preview paints immediately.
+    if (
+      scene?.hasBackdrop &&
+      backdropMapId === scene.backdropMapId &&
+      backdropNodeId === scene.backdropNodeId
+    ) {
+      return sceneBackdropURL(scene.id, { rev: scene.backdropRev, campaignId });
+    }
+    return null;
+  }, [selectedMap, selectedNode, scene, backdropMapId, backdropNodeId, campaignId]);
+
+  const previewName = selectedMap?.name ?? selectedNode?.name ?? (name.trim() || scene?.name || "");
+  const backdropListsLoading = (mapsQ.isPending || nodesQ.isPending) && mapsWithImage.length === 0 && nodesWithPortrait.length === 0;
+  const noBackdropCandidates =
+    !mapsQ.isPending && !nodesQ.isPending && mapsWithImage.length === 0 && nodesWithPortrait.length === 0;
+
+  const pickBackdrop = (val: string) => {
+    setPreviewFailedSrc(null);
+    if (val.startsWith("map:")) {
+      setBackdropMapId(val.slice(4));
+      setBackdropNodeId("");
+    } else if (val.startsWith("node:")) {
+      setBackdropMapId("");
+      setBackdropNodeId(val.slice(5));
+    } else {
+      setBackdropMapId("");
+      setBackdropNodeId("");
+    }
+  };
 
   const nameMissing = name.trim() === "";
   const noteLength = length(note);
@@ -128,7 +226,13 @@ export function SceneDialog({
     if (!rosterReady) return;
     // In roster order, whatever order the boxes were ticked in.
     const ordered = npcs.map((a) => a.id).filter((x) => agentIds.includes(x));
-    const req = { name: name.trim(), note: note.trim(), agentIds: ordered };
+    const req = {
+      name: name.trim(),
+      note: note.trim(),
+      agentIds: ordered,
+      backdropMapId,
+      backdropNodeId,
+    };
     try {
       const res = scene ? await updateScene.mutateAsync({ id: scene.id, ...req }) : await createScene.mutateAsync(req);
       void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
@@ -149,6 +253,9 @@ export function SceneDialog({
         // An NPC that was deleted meanwhile: read the cast again.
         void invalidateMethodQueries(queryClient, CampaignService.method.getCampaignRoster);
         setFormError(t("scenes.errInvalid", { message: apiErrorMessage(err, t) }));
+      } else if (refusal === "backdropInvalid") {
+        void invalidateMethodQueries(queryClient, CampaignService.method.listMaps, CampaignService.method.listNodes);
+        setFormError(t("scenes.errBackdropInvalid"));
       } else if (refusal === "gone") {
         // The Scene was deleted meanwhile: the list that offered it is stale.
         void invalidateMethodQueries(queryClient, CampaignService.method.listScenes);
@@ -230,6 +337,45 @@ export function SceneDialog({
             ) : null
           }
         />
+        <div className="gx-scenes-dialog__backdrop">
+          <div className="gx-scenes-dialog__backdrop-row">
+            <Combobox
+              label={t("scenes.backdropLabel")}
+              options={backdropOptions}
+              value={backdropValue}
+              onValueChange={pickBackdrop}
+              placeholder={backdropListsLoading ? t("scenes.backdropLoading") : t("scenes.backdropPlaceholder")}
+              searchPlaceholder={t("scenes.backdropSearchPlaceholder")}
+              disabled={pending}
+            />
+            {backdropValue !== "" && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                iconStart={<X size={14} />}
+                onClick={() => pickBackdrop("")}
+                disabled={pending}
+                className="gx-scenes-dialog__backdrop-clear"
+              >
+                {t("scenes.backdropClear")}
+              </Button>
+            )}
+          </div>
+          <span className="gx-field__hint">
+            {noBackdropCandidates ? t("scenes.backdropNoneAvailable") : t("scenes.backdropHint")}
+          </span>
+          {previewUrl && previewFailedSrc !== previewUrl && (
+            <div className="gx-scenes-dialog__preview" data-testid="scene-backdrop-preview">
+              <img
+                src={previewUrl}
+                alt={t("scenes.backdropPreviewAlt", { name: previewName })}
+                decoding="async"
+                onError={() => setPreviewFailedSrc(previewUrl)}
+              />
+            </div>
+          )}
+        </div>
         <fieldset className="gx-scenes-dialog__npcs" aria-describedby={`${baseId}-npcs-hint`}>
           <legend className="gx-field__label">{t("scenes.npcsLabel")}</legend>
           <span id={`${baseId}-npcs-hint`} className={"gx-field__hint" + (tooMany ? " gx-field__hint--error" : "")}>
@@ -282,13 +428,14 @@ export function SceneDialog({
   );
 }
 
-type SaveRefusal = "nameTaken" | "nameBlank" | "nameReserved" | "agentInvalid" | "gone" | null;
+type SaveRefusal = "nameTaken" | "nameBlank" | "nameReserved" | "agentInvalid" | "backdropInvalid" | "gone" | null;
 
 const SAVE_REASONS: Record<string, SaveRefusal> = {
   scene_name_taken: "nameTaken",
   scene_name_blank: "nameBlank",
   scene_name_reserved: "nameReserved",
   scene_agent_invalid: "agentInvalid",
+  scene_backdrop_invalid: "backdropInvalid",
   scene_not_found: "gone",
 };
 

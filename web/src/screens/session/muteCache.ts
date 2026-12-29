@@ -13,6 +13,8 @@ export type SceneFrame = {
   name: string;
   agent_ids: string[];
   off_scene_agent_ids: string[];
+  has_backdrop?: boolean;
+  backdrop_rev?: string;
 };
 
 // The Stand-ins whose leaving the live set is already accounted for: the GM
@@ -153,7 +155,13 @@ export function useMuteCache() {
     (frame: SceneFrame) =>
       replaceScene(
         frame.scene_id
-          ? create(ActiveSceneSchema, { id: frame.scene_id, name: frame.name, agentIds: frame.agent_ids ?? [] })
+          ? create(ActiveSceneSchema, {
+              id: frame.scene_id,
+              name: frame.name,
+              agentIds: frame.agent_ids ?? [],
+              hasBackdrop: Boolean(frame.has_backdrop),
+              backdropRev: frame.backdrop_rev ?? "",
+            })
           : undefined,
         frame.scene_id ? (frame.off_scene_agent_ids ?? []) : [],
       ),

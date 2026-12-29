@@ -203,6 +203,33 @@
   min-width: 0;
 }
 
+.gx-planning__header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  flex: none;
+  min-width: 0;
+}
+
+.gx-planning__backdrop-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gx-planning__backdrop-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.gx-planning__backdrop-picker .gx-select {
+  min-height: 28px;
+  padding: 2px 8px;
+  font-size: var(--body-xs);
+  max-width: 200px;
+}
+
 .gx-planning__copy-all {
   flex: none;
 }

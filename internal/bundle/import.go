@@ -396,7 +396,8 @@ func importInTx(
 		return err
 	}
 
-	if err := importMaps(ctx, tx, campaignID, tenantID, b, nodeIDs, imgs, written, res); err != nil {
+	mapIDs, err := importMaps(ctx, tx, campaignID, tenantID, b, nodeIDs, imgs, written, res)
+	if err != nil {
 		return err
 	}
 
@@ -408,7 +409,7 @@ func importInTx(
 		return err
 	}
 
-	if err := importScenes(ctx, tx, campaignID, b, res); err != nil {
+	if err := importScenes(ctx, tx, campaignID, b, mapIDs, nodeIDs, res); err != nil {
 		return err
 	}
 
@@ -550,9 +551,9 @@ func importMaps(
 	imgs MapImageWriter,
 	written *[]string,
 	res *ImportResult,
-) error {
+) (map[string]uuid.UUID, error) {
 	if len(b.Campaign.Maps) == 0 {
-		return nil
+		return nil, nil
 	}
 	mapIDs := make(map[string]uuid.UUID, len(b.Campaign.Maps))
 
@@ -560,13 +561,13 @@ func importMaps(
 	for i := range b.Campaign.Maps {
 		m := &b.Campaign.Maps[i]
 		if _, dup := mapIDs[m.ID]; dup {
-			return fmt.Errorf("%w: duplicate map ref %q", ErrInvalidBundle, m.ID)
+			return nil, fmt.Errorf("%w: duplicate map ref %q", ErrInvalidBundle, m.ID)
 		}
 		anchor := uuid.NullUUID{}
 		if m.AnchorNodeID != "" {
 			id, ok := nodeIDs[m.AnchorNodeID]
 			if !ok {
-				return fmt.Errorf("%w: map %q references unknown anchor entry %q", ErrInvalidBundle, m.Name, m.AnchorNodeID)
+				return nil, fmt.Errorf("%w: map %q references unknown anchor entry %q", ErrInvalidBundle, m.Name, m.AnchorNodeID)
 			}
 			anchor = uuid.NullUUID{UUID: id, Valid: true}
 		}
@@ -588,16 +589,16 @@ func importMaps(
 		var key string
 		if m.ImageBase64 != "" {
 			if imgs == nil {
-				return fmt.Errorf("%w: map %q carries an image but this deployment has no blob store", ErrInvalidBundle, m.Name)
+				return nil, fmt.Errorf("%w: map %q carries an image but this deployment has no blob store", ErrInvalidBundle, m.Name)
 			}
 			k, kerr := blob.Key(tenantID, "map", uuid.New(), "image")
 			if kerr != nil {
-				return fmt.Errorf("bundle: import: map %q blob key: %w", m.Name, kerr)
+				return nil, fmt.Errorf("bundle: import: map %q blob key: %w", m.Name, kerr)
 			}
 			key = k
 			data, derr := base64.StdEncoding.DecodeString(m.ImageBase64)
 			if derr != nil {
-				return fmt.Errorf("%w: map %q image is not valid base64: %w", ErrInvalidBundle, m.Name, derr)
+				return nil, fmt.Errorf("%w: map %q image is not valid base64: %w", ErrInvalidBundle, m.Name, derr)
 			}
 			contentType := m.ContentType
 			if contentType == "" {
@@ -606,10 +607,10 @@ func importMaps(
 			// A bundle is a SHARE format (ADR-0053): its declared content type
 			// is untrusted input and gets the upload RPC's allowlist.
 			if !blob.IsRasterImageType(contentType) {
-				return fmt.Errorf("%w: map %q: image content type %q is not allowed (PNG, JPEG, WebP or GIF only)", ErrInvalidBundle, m.Name, contentType)
+				return nil, fmt.Errorf("%w: map %q: image content type %q is not allowed (PNG, JPEG, WebP or GIF only)", ErrInvalidBundle, m.Name, contentType)
 			}
 			if err := imgs.WriteMapImage(ctx, key, contentType, data); err != nil {
-				return fmt.Errorf("bundle: import: map %q image: %w", m.Name, err)
+				return nil, fmt.Errorf("bundle: import: map %q image: %w", m.Name, err)
 			}
 			*written = append(*written, key)
 		}
@@ -626,7 +627,7 @@ func importMaps(
 			ExternalID:     m.ExternalID,
 		})
 		if err != nil {
-			return fmt.Errorf("bundle: import: create map %q: %w", m.Name, err)
+			return nil, fmt.Errorf("bundle: import: create map %q: %w", m.Name, err)
 		}
 		mapIDs[m.ID] = created.ID
 		res.Maps++
@@ -640,7 +641,7 @@ func importMaps(
 		}
 		parent, ok := mapIDs[m.ParentMapID]
 		if !ok {
-			return fmt.Errorf("%w: map %q references unknown parent %q", ErrInvalidBundle, m.Name, m.ParentMapID)
+			return nil, fmt.Errorf("%w: map %q references unknown parent %q", ErrInvalidBundle, m.Name, m.ParentMapID)
 		}
 		anchor := uuid.NullUUID{}
 		if m.AnchorNodeID != "" {
@@ -656,7 +657,7 @@ func importMaps(
 			AnchorNodeID: anchor,
 			GMPrivate:    m.GMPrivate,
 		}); err != nil {
-			return fmt.Errorf("bundle: import: nest map %q: %w", m.Name, err)
+			return nil, fmt.Errorf("bundle: import: nest map %q: %w", m.Name, err)
 		}
 	}
 
@@ -666,7 +667,7 @@ func importMaps(
 		for _, p := range m.Pins {
 			nodeID, ok := nodeIDs[p.NodeID]
 			if !ok {
-				return fmt.Errorf("%w: pin on map %q references unknown entry %q", ErrInvalidBundle, m.Name, p.NodeID)
+				return nil, fmt.Errorf("%w: pin on map %q references unknown entry %q", ErrInvalidBundle, m.Name, p.NodeID)
 			}
 			if _, err := tx.CreatePin(ctx, storage.NewMapPin{
 				MapID:          mapIDs[m.ID],
@@ -679,18 +680,27 @@ func importMaps(
 				ExternalSource: p.ExternalSource,
 				ExternalID:     p.ExternalID,
 			}); err != nil {
-				return fmt.Errorf("bundle: import: pin on map %q: %w", m.Name, err)
+				return nil, fmt.Errorf("bundle: import: pin on map %q: %w", m.Name, err)
 			}
 			res.Pins++
 		}
 	}
-	return nil
+	return mapIDs, nil
 }
 
-// importScenes recreates the GM's prepared Scenes (ADR-0072, v5), remapping
-// each member from its Agent ref. A ref the bundle does not carry, or one that
-// is not a Character NPC (the Butler), makes the bundle invalid.
-func importScenes(ctx context.Context, tx ImportStore, campaignID uuid.UUID, b *Bundle, res *ImportResult) error {
+// importScenes recreates the GM's prepared Scenes (ADR-0072, v5; backdrop refs
+// v9), remapping each member from its Agent ref and any optional backdrop from
+// its Map or Node ref. An unknown ref, a non-Character member, or both backdrop
+// refs set makes the bundle invalid.
+func importScenes(
+	ctx context.Context,
+	tx ImportStore,
+	campaignID uuid.UUID,
+	b *Bundle,
+	mapIDs map[string]uuid.UUID,
+	nodeIDs map[string]uuid.UUID,
+	res *ImportResult,
+) error {
 	for i := range b.Campaign.Scenes {
 		sc := &b.Campaign.Scenes[i]
 		ids := make([]uuid.UUID, 0, len(sc.AgentIDs))
@@ -701,7 +711,31 @@ func importScenes(ctx context.Context, tx ImportStore, campaignID uuid.UUID, b *
 			}
 			ids = append(ids, id)
 		}
-		_, err := tx.CreateScene(ctx, campaignID, storage.SceneInput{Name: sc.Name, Note: sc.Note, AgentIDs: ids})
+		if sc.BackdropMapID != "" && sc.BackdropNodeID != "" {
+			return fmt.Errorf("%w: scene %q sets both backdrop_map_id and backdrop_node_id", ErrInvalidBundle, sc.Name)
+		}
+		var backdropMapID, backdropNodeID uuid.NullUUID
+		if sc.BackdropMapID != "" {
+			id, ok := mapIDs[sc.BackdropMapID]
+			if !ok {
+				return fmt.Errorf("%w: scene %q references unknown backdrop map %q", ErrInvalidBundle, sc.Name, sc.BackdropMapID)
+			}
+			backdropMapID = uuid.NullUUID{UUID: id, Valid: true}
+		}
+		if sc.BackdropNodeID != "" {
+			id, ok := nodeIDs[sc.BackdropNodeID]
+			if !ok {
+				return fmt.Errorf("%w: scene %q references unknown backdrop node %q", ErrInvalidBundle, sc.Name, sc.BackdropNodeID)
+			}
+			backdropNodeID = uuid.NullUUID{UUID: id, Valid: true}
+		}
+		_, err := tx.CreateScene(ctx, campaignID, storage.SceneInput{
+			Name:           sc.Name,
+			Note:           sc.Note,
+			AgentIDs:       ids,
+			BackdropMapID:  backdropMapID,
+			BackdropNodeID: backdropNodeID,
+		})
 		switch {
 		case errors.Is(err, storage.ErrInvalidScene), errors.Is(err, storage.ErrConflict), errors.Is(err, storage.ErrSceneLimit):
 			return fmt.Errorf("%w: scene %q: %w", ErrInvalidBundle, sc.Name, err)

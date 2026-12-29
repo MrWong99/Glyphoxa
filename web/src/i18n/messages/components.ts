@@ -82,6 +82,14 @@ export const en = {
   "components.recapPresetChronicleLabel": "Bardic chronicle",
   "components.recapPresetChronicleText":
     "Tell the recap like a dramatic tavern ballad or heroic chronicle, with vivid imagery and a short closing hook teasing what awaits the party next.",
+  "components.sceneChannelLabel": "Scene announcements Discord channel",
+  "components.sceneChannelHint":
+    "Switching to a scene with a linked image automatically posts the scene name and image to this channel.",
+  "components.sceneChannelNone": "None (disabled)",
+  "components.sceneChannelLoading": "Loading channels…",
+  "components.sceneChannelEmpty": "No text channels found on the linked Discord server.",
+  "components.sceneChannelUnavailable": "Discord channels unavailable: {message}",
+  "components.sceneChannelSavedUnknown": "#{id} (not in channel list)",
 
   // — ImportCampaignButton (bundle restore, #294) —
   "components.importing": "Importing…",
@@ -356,6 +364,14 @@ export const de: Record<keyof typeof en, string> = {
   "components.recapPresetChronicleLabel": "Barden-Chronik",
   "components.recapPresetChronicleText":
     "Erzähle den Recap wie eine schwungvolle Tavernen-Ballade oder Heldenchronik, mit bildhafter Sprache und einem kurzen Ausblick am Ende auf das, was die Gruppe als Nächstes erwartet.",
+  "components.sceneChannelLabel": "Discord-Kanal für Szenen-Ankündigungen",
+  "components.sceneChannelHint":
+    "Beim Wechsel zu einer Szene mit verknüpftem Bild werden Szenenname und Bild automatisch in diesen Kanal gepostet.",
+  "components.sceneChannelNone": "Keiner (deaktiviert)",
+  "components.sceneChannelLoading": "Kanäle werden geladen…",
+  "components.sceneChannelEmpty": "Auf dem verknüpften Discord-Server wurden keine Textkanäle gefunden.",
+  "components.sceneChannelUnavailable": "Discord-Kanäle nicht verfügbar: {message}",
+  "components.sceneChannelSavedUnknown": "#{id} (nicht in der Kanalliste)",
 
   // — ImportCampaignButton —
   "components.importing": "Wird importiert…",

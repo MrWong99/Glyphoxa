@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@connectrpc/connect";
 import { useQuery, useTransport } from "@connectrpc/connect-query";
-import { ScrollText } from "lucide-react";
+import { ArrowLeft, Drama, Mic, ScrollText } from "lucide-react";
 
 import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
 import { useCan } from "@/app/capabilities";
 import { useCurrentUser } from "@/app/currentUser";
 import { useScreenNav, type ScreenSearch } from "@/app/screenNav";
+import { Alert } from "@/components/ui/Alert";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorState } from "@/components/ui/ErrorState";
@@ -15,6 +18,7 @@ import { QueryBoundary } from "@/components/ui/QueryBoundary";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { errorMessage } from "@/lib/connectError";
+import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
 import { dedupeById, useMorePages } from "@/lib/useMorePages";
 import { useI18n } from "@/i18n";
 import { scrollBehavior } from "@/lib/reducedMotion";
@@ -27,22 +31,20 @@ import { useSessionEvents } from "./useSessionEvents";
 
 import "./session.css";
 
-// SessionArchive is the Session screen of a Campaign Guest (ADR-0065): the
-// campaign's PAST sessions, read-only. It is a screen of its own rather than
-// the GM's Session screen with its controls switched off, because almost
-// nothing of that screen is a guest's: the live session and its controls, the
-// voice channel, the cast and its mutes, preflight, spend, recaps and the prep
-// board are all the GM's, and each is a call a guest would be refused. What a
-// guest may have is two things, each behind its own Guest Right:
+// SessionArchive is the Session screen of a Campaign Guest (ADR-0065 / ADR-0072):
+// read-only past sessions plus — for guests with `transcripts.read` — the live
+// Voice Session transcript and active Scene name/backdrop in real time.
 //
-//   transcripts.read   a session's transcript, and search across all of them
-//   highlights.read    a session's promoted Session Highlights (the server
-//                      never sends a guest a candidate)
+// It stays a separate screen from the GM's Session desk so GM-only controls
+// (Start/Stop, VoicePanel/mute/stand-in, SceneSwitcher, ActionBar, Preflight,
+// spend, Recaps, SessionBoard, and NPC lineup / GM notes) are never imported,
+// rendered, or requested on a guest's behalf.
 //
-// It is built from the same parts the GM's screen uses (SessionHistory,
-// TranscriptPane, TranscriptSearch, HighlightsStrip) and keeps the same URL
-// vocabulary — ?session= is the session on screen, ?line= and ?highlight= are
-// applied once and stripped — so a link into a session works for both.
+//   transcripts.read   live session transcript + active scene + past sessions & search
+//   highlights.read    past sessions' promoted Session Highlights (never candidates)
+//
+// It shares the same URL vocabulary (?session=, ?line=, ?highlight=) so deep
+// links work identically for GMs and Campaign Guests.
 
 type Tab = "transcript" | "highlights";
 
@@ -50,11 +52,26 @@ type Tab = "transcript" | "highlights";
 // read, and lines carry their own speaker names.
 const NO_ROSTER = [] as const;
 
+function GuestSessionClock({ startMs }: { startMs: number | null }) {
+  const elapsed = useElapsedSeconds(startMs);
+  return (
+    <span className="gx-session__timer" data-testid="elapsed">
+      {formatElapsed(elapsed)}
+    </span>
+  );
+}
+
 export function SessionArchive() {
   const { t, lang } = useI18n();
   const nav = useScreenNav();
   const can = useCan();
   const guest = useCurrentUser()?.guest;
+
+  // Live session signal: enabled inside useLiveSession ONLY when can.transcriptsRead
+  // (or can.manage). A highlights.read-only guest never calls GetSession.
+  const liveSession = useLiveSession();
+  const live = can.transcriptsRead && liveSession.live;
+  const liveId = live ? (liveSession.session?.id ?? null) : null;
 
   const sessionTransport = useTransport();
   const sessionClient = useMemo(() => createClient(SessionService, sessionTransport), [sessionTransport]);
@@ -67,18 +84,28 @@ export function SessionArchive() {
       return { page: res.sessions, nextPageToken: res.nextPageToken };
     },
   });
-  // Past sessions only: one that is still running is the GM's live desk.
-  const sessions = useMemo(
+  // Past (ended/failed) sessions for browsing history.
+  const pastSessions = useMemo(
     () =>
       dedupeById([...(sessionsQ.data?.sessions ?? []), ...sessionsPager.extraPages.flat()]).filter(
         (s) => s.status !== "running",
       ),
     [sessionsQ.data, sessionsPager.extraPages],
   );
+  // Sessions offered to TranscriptSearch (includes the live session when active
+  // so hits from the running session resolve to its row).
+  const searchableSessions = useMemo(
+    () => (live && liveSession.session ? dedupeById([liveSession.session, ...pastSessions]) : pastSessions),
+    [live, liveSession.session, pastSessions],
+  );
 
-  // The session on screen is the URL's, else the most recent one.
-  const viewedId = nav.search.session ?? sessions[0]?.id ?? null;
-  const viewed = sessions.find((s) => s.id === viewedId);
+  // The session on screen: explicit ?session= wins, else the live session when
+  // one is running (for transcripts.read), else the most recent past session.
+  const explicitId = nav.search.session ?? null;
+  const viewedId = explicitId ?? (live && liveId ? liveId : (pastSessions[0]?.id ?? null));
+  const viewingLive = live && viewedId !== null && viewedId === liveId;
+  const viewingPast = viewedId !== null && !viewingLive;
+  const viewed = viewingLive ? liveSession.session : pastSessions.find((s) => s.id === viewedId);
   const startedMs = tsMs(viewed?.startedAt);
 
   const tabs = useMemo<Tab[]>(
@@ -91,9 +118,15 @@ export function SessionArchive() {
   const [picked, setPicked] = useState<Tab>("transcript");
   const tab = tabs.includes(picked) ? picked : tabs[0];
 
-  const transcript = useSessionEvents(can.transcriptsRead ? (viewedId ?? undefined) : undefined, false, true);
+  // Open the live SSE tail strictly while viewing the live session; browsing a
+  // past session closes the stream and fetches its immutable snapshot only.
+  const transcript = useSessionEvents(
+    can.transcriptsRead ? (viewedId ?? undefined) : undefined,
+    viewingLive,
+    viewingPast,
+  );
 
-  // ── deep links: a line, a highlight (the GM screen's rules, minus "live") ──
+  // ── deep links: a line, a highlight ──
   const [highlightedLineId, setHighlightedLineId] = useState<string | null>(null);
   useEffect(() => setHighlightedLineId(null), [viewedId]);
   const lineIds = useMemo(() => new Set(transcript.lines.map((l) => l.id)), [transcript.lines]);
@@ -114,57 +147,216 @@ export function SessionArchive() {
   const [focusHighlight, setFocusHighlight] = useState<{ sessionId: string; highlightId: string } | null>(null);
 
   const { setSearch } = nav;
-  const viewSession = (id: string) => {
+  const viewSession = (id: string | null) => {
     setPendingJump(null);
     setFocusHighlight(null);
-    setSearch({ session: id, line: undefined, highlight: undefined });
+    setSearch({ session: id == null || id === liveId ? undefined : id, line: undefined, highlight: undefined });
   };
   const openHit = (sessionId: string, lineId: string) => {
     setPicked("transcript");
     setPendingJump({ sessionId, lineId });
-    if (sessionId !== viewedId) setSearch({ session: sessionId, line: undefined, highlight: undefined });
+    if (sessionId !== viewedId) {
+      setSearch({ session: sessionId === liveId ? undefined : sessionId, line: undefined, highlight: undefined });
+    }
   };
+
+  // Return keyboard focus to the transcript pane after clicking "Back to live".
+  const focusPaneOnReturn = useRef(false);
+  useEffect(() => {
+    if (!focusPaneOnReturn.current || viewingPast) return;
+    focusPaneOnReturn.current = false;
+    document.querySelector<HTMLElement>('[data-testid="transcript-pane"]')?.focus({ preventScroll: true });
+  });
 
   const dlSession = nav.search.session;
   const dlLine = nav.search.line;
   const dlHighlight = nav.search.highlight;
   const applied = useRef("");
   useEffect(() => {
-    if (!dlLine && !dlHighlight) {
+    const patch: ScreenSearch = {};
+    let strip = false;
+    if (dlLine || dlHighlight) {
+      const signature = `${dlSession ?? ""}|${dlLine ?? ""}|${dlHighlight ?? ""}`;
+      if (dlSession && applied.current !== signature) {
+        applied.current = signature;
+        // A link to something the guest's rights do not cover is just dropped.
+        if (dlLine && can.transcriptsRead) {
+          setPendingJump({ sessionId: dlSession, lineId: dlLine });
+          setPicked("transcript");
+        }
+        if (dlHighlight && can.highlightsRead) {
+          setFocusHighlight({ sessionId: dlSession, highlightId: dlHighlight });
+          if (!dlLine || !can.transcriptsRead) setPicked("highlights");
+        }
+      }
+      patch.line = undefined;
+      patch.highlight = undefined;
+      strip = true;
+    } else {
       applied.current = "";
-      return;
     }
-    const signature = `${dlSession ?? ""}|${dlLine ?? ""}|${dlHighlight ?? ""}`;
-    if (dlSession && applied.current !== signature) {
-      applied.current = signature;
-      // A link to something the guest's rights do not cover is just dropped.
-      if (dlLine && can.transcriptsRead) {
-        setPendingJump({ sessionId: dlSession, lineId: dlLine });
-        setPicked("transcript");
-      }
-      if (dlHighlight && can.highlightsRead) {
-        setFocusHighlight({ sessionId: dlSession, highlightId: dlHighlight });
-        if (!dlLine || !can.transcriptsRead) setPicked("highlights");
-      }
+    if (dlSession && dlSession === liveId) {
+      patch.session = undefined;
+      strip = true;
     }
-    const patch: ScreenSearch = { line: undefined, highlight: undefined };
-    setSearch(patch, { replace: true });
+    if (strip) setSearch(patch, { replace: true });
     // The params are the trigger; setSearch and the rights are read as of the run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dlSession, dlLine, dlHighlight]);
+  }, [dlSession, dlLine, dlHighlight, liveId]);
 
-  const paneLabel = t("session.sessionTranscript");
+  const paneLabel = viewingLive ? t("session.liveTranscript") : t("session.sessionTranscript");
+  const showHistoryPicker = live ? pastSessions.length > 0 : pastSessions.length > 1 || sessionsPager.hasMore;
+
+  const content = (
+    <div className="gx-session__main">
+      {live && (
+        <Card accent className="gx-session__control gx-session__guest-live" data-testid="guest-live-bar">
+          <div className="gx-session__bar">
+            <div className="gx-session__status">
+              <Badge variant="live" dot pulse>
+                {t("session.statusLive")}
+              </Badge>
+              <GuestSessionClock startMs={liveSession.startedMs} />
+              {liveSession.activeScene?.name && (
+                <span
+                  className="gx-session__scene-pill"
+                  data-testid="active-scene-pill"
+                  title={t("scenes.activeSceneLabel", { name: liveSession.activeScene.name })}
+                >
+                  <Drama size={13} aria-hidden="true" />
+                  <span className="gx-session__scene-pill-name">{liveSession.activeScene.name}</span>
+                </span>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {viewingPast && live ? (
+        <div data-testid="viewing-past">
+          <Alert
+            tone="info"
+            role="status"
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                iconStart={<ArrowLeft size={14} />}
+                onClick={() => {
+                  focusPaneOnReturn.current = true;
+                  viewSession(null);
+                }}
+              >
+                {t("session.backToLive")}
+              </Button>
+            }
+          >
+            {startedMs != null
+              ? t("session.viewingPast", {
+                  date: formatDay(new Date(startedMs), lang),
+                  time: formatTime(new Date(startedMs), lang),
+                })
+              : t("session.viewingPastUnknown")}
+          </Alert>
+        </div>
+      ) : viewingPast ? (
+        <p className="gx-session__archive-when" role="status">
+          {startedMs != null
+            ? t("session.viewingPast", {
+                date: formatDay(new Date(startedMs), lang),
+                time: formatTime(new Date(startedMs), lang),
+              })
+            : t("session.viewingPastUnknown")}
+        </p>
+      ) : null}
+
+      {tabs.length > 1 && (
+        <div className="gx-session__tabs">
+          <SegmentedControl<Tab>
+            label={t("session.tabsLabel")}
+            value={tab}
+            onChange={setPicked}
+            options={[
+              { value: "transcript", label: t("session.tabTranscript") },
+              { value: "highlights", label: t("session.tabHighlights") },
+            ]}
+          />
+        </div>
+      )}
+
+      {can.transcriptsRead && viewedId && (
+        <section className="gx-session__panel" hidden={tab !== "transcript"}>
+          <div className="gx-session__panel-head">
+            <h2 className="gx-session__panel-title">{paneLabel}</h2>
+          </div>
+          <TranscriptSearch sessions={searchableSessions} currentSessionId={viewedId} onOpen={openHit} />
+          {transcript.snapshotFailed ? (
+            <ErrorState
+              title={t("session.transcriptLoadFailedTitle")}
+              description={
+                viewingPast
+                  ? t("session.transcriptLoadFailedPastInline")
+                  : t("session.transcriptLoadFailedCurrent")
+              }
+              onRetry={transcript.retrySnapshot}
+            />
+          ) : transcript.snapshotLoading ? (
+            <Card className="gx-session__pane-loading">
+              <Skeleton lines={5} />
+            </Card>
+          ) : (
+            <TranscriptPane
+              key={viewedId}
+              lines={transcript.lines}
+              typing={transcript.typing}
+              live={viewingLive}
+              visible={tab === "transcript"}
+              roster={NO_ROSTER}
+              highlightedLineId={highlightedLineId}
+              label={paneLabel}
+              empty={
+                <EmptyState
+                  size="inline"
+                  icon={viewingLive ? <Mic size={16} /> : undefined}
+                  title={viewingLive ? t("session.listening") : t("session.noTranscriptLines")}
+                />
+              }
+            />
+          )}
+        </section>
+      )}
+
+      {can.highlightsRead && viewedId && (
+        <section
+          className="gx-session__panel gx-session__highlights"
+          hidden={tab !== "highlights"}
+          aria-label={t("session.highlightsTitle")}
+        >
+          <h2 className="gx-session__panel-title">{t("session.highlightsTitle")}</h2>
+          <HighlightsStrip
+            sessionId={viewedId}
+            live={viewingLive}
+            sessionEndedMs={tsMs(viewed?.endedAt)}
+            focusHighlightId={
+              focusHighlight && focusHighlight.sessionId === viewedId ? focusHighlight.highlightId : null
+            }
+            onFocusHandled={() => setFocusHighlight(null)}
+          />
+        </section>
+      )}
+    </div>
+  );
 
   return (
-    <Page className="gx-session-screen gx-session-archive">
+    <Page className="gx-session-screen gx-session-archive" data-live={live || undefined}>
       <PageHeader
         eyebrow={guest?.campaignName}
         title={t("access.archiveTitle")}
         description={t("access.archiveLede")}
         actions={
-          (sessions.length > 1 || sessionsPager.hasMore) && (
+          showHistoryPicker && (
             <SessionHistory
-              sessions={sessions}
+              sessions={pastSessions}
               viewedSessionId={viewedId}
               onPick={viewSession}
               hasMore={sessionsPager.hasMore}
@@ -176,95 +368,25 @@ export function SessionArchive() {
         }
       />
 
-      <QueryBoundary
-        query={sessionsQ}
-        skeleton={<Skeleton.Row count={4} avatar={false} />}
-        errorTitle={t("access.archiveLoadError")}
-      >
-        {sessions.length === 0 || !viewedId ? (
-          <EmptyState
-            icon={<ScrollText size={22} />}
-            title={t("access.archiveEmptyTitle")}
-            description={t("access.archiveEmptyDesc")}
-          />
-        ) : (
-          <div className="gx-session__main">
-            <p className="gx-session__archive-when" role="status">
-              {startedMs != null
-                ? t("session.viewingPast", {
-                    date: formatDay(new Date(startedMs), lang),
-                    time: formatTime(new Date(startedMs), lang),
-                  })
-                : t("session.viewingPastUnknown")}
-            </p>
-
-            {tabs.length > 1 && (
-              <div className="gx-session__tabs">
-                <SegmentedControl<Tab>
-                  label={t("session.tabsLabel")}
-                  value={tab}
-                  onChange={setPicked}
-                  options={[
-                    { value: "transcript", label: t("session.tabTranscript") },
-                    { value: "highlights", label: t("session.tabHighlights") },
-                  ]}
-                />
-              </div>
-            )}
-
-            {can.transcriptsRead && (
-              <section className="gx-session__panel" hidden={tab !== "transcript"}>
-                <div className="gx-session__panel-head">
-                  <h2 className="gx-session__panel-title">{paneLabel}</h2>
-                </div>
-                <TranscriptSearch sessions={sessions} currentSessionId={viewedId} onOpen={openHit} />
-                {transcript.snapshotFailed ? (
-                  <ErrorState
-                    title={t("session.transcriptLoadFailedTitle")}
-                    description={t("session.transcriptLoadFailedPastInline")}
-                    onRetry={transcript.retrySnapshot}
-                  />
-                ) : transcript.snapshotLoading ? (
-                  <Card className="gx-session__pane-loading">
-                    <Skeleton lines={5} />
-                  </Card>
-                ) : (
-                  <TranscriptPane
-                    key={viewedId}
-                    lines={transcript.lines}
-                    typing={transcript.typing}
-                    live={false}
-                    visible={tab === "transcript"}
-                    roster={NO_ROSTER}
-                    highlightedLineId={highlightedLineId}
-                    label={paneLabel}
-                    empty={<EmptyState size="inline" title={t("session.noTranscriptLines")} />}
-                  />
-                )}
-              </section>
-            )}
-
-            {can.highlightsRead && (
-              <section
-                className="gx-session__panel gx-session__highlights"
-                hidden={tab !== "highlights"}
-                aria-label={t("session.highlightsTitle")}
-              >
-                <h2 className="gx-session__panel-title">{t("session.highlightsTitle")}</h2>
-                <HighlightsStrip
-                  sessionId={viewedId}
-                  live={false}
-                  sessionEndedMs={tsMs(viewed?.endedAt)}
-                  focusHighlightId={
-                    focusHighlight && focusHighlight.sessionId === viewedId ? focusHighlight.highlightId : null
-                  }
-                  onFocusHandled={() => setFocusHighlight(null)}
-                />
-              </section>
-            )}
-          </div>
-        )}
-      </QueryBoundary>
+      {viewingLive ? (
+        content
+      ) : (
+        <QueryBoundary
+          query={sessionsQ}
+          skeleton={<Skeleton.Row count={4} avatar={false} />}
+          errorTitle={t("access.archiveLoadError")}
+        >
+          {pastSessions.length === 0 || !viewedId ? (
+            <EmptyState
+              icon={<ScrollText size={22} />}
+              title={t("access.archiveEmptyTitle")}
+              description={t("access.archiveEmptyDesc")}
+            />
+          ) : (
+            content
+          )}
+        </QueryBoundary>
+      )}
     </Page>
   );
 }

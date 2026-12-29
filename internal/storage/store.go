@@ -125,7 +125,8 @@ func commitError(err error) error {
 const campaignColumns = `
 	id, tenant_id, gm_member_id, name, system, language,
 	created_at, updated_at, archived_at, tape_armed,
-	highlight_bar, highlight_confirm_windows, recap_style, theme_id`
+	highlight_bar, highlight_confirm_windows, recap_style, theme_id,
+	scene_discord_channel_id`
 
 func scanCampaign(row pgx.Row) (Campaign, error) {
 	var c Campaign
@@ -133,6 +134,7 @@ func scanCampaign(row pgx.Row) (Campaign, error) {
 		&c.ID, &c.TenantID, &c.GMMemberID, &c.Name, &c.System, &c.Language,
 		&c.CreatedAt, &c.UpdatedAt, &c.ArchivedAt, &c.TapeArmed,
 		&c.HighlightBar, &c.HighlightConfirmWindows, &c.RecapStyle, &c.ThemeID,
+		&c.SceneDiscordChannelID,
 	)
 	return c, err
 }

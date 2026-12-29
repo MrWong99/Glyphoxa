@@ -48,6 +48,10 @@ export interface ResolvedWallpaper {
   veil: WallpaperVeil;
   animated: boolean;
   isSvg: boolean;
+  /** Origin of this wallpaper: the active Theme ("theme") or a Scene backdrop ("scene"). */
+  source?: "theme" | "scene";
+  /** Optional human-readable label (e.g. the active Scene's name when `source === "scene"`). */
+  label?: string;
 }
 
 function clampOpacity(raw: number | undefined): number {

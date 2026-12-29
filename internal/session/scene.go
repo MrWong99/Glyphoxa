@@ -10,7 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/scenebackdrop"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
 
@@ -30,6 +32,24 @@ type SceneStore interface {
 	GetScene(ctx context.Context, campaignID, id uuid.UUID) (storage.Scene, error)
 }
 
+// sceneReadModelWriter is the optional split-mode read-model update hook on
+// SceneStore. *storage.Store satisfies it; unit-test fakes need not implement
+// it.
+type sceneReadModelWriter interface {
+	SetVoiceSessionActiveScene(ctx context.Context, sessionID uuid.UUID, sceneID uuid.NullUUID) error
+}
+
+// SceneAnnouncer posts a spoiler-free announcement + backdrop image to the
+// Campaign's configured Discord text channel on a live Scene switch (ADR-0072
+// amendment). Called asynchronously on a detached bounded context so Discord
+// latency or errors never slow down or fail a live switch.
+type SceneAnnouncer interface {
+	AnnounceScene(ctx context.Context, tenantID, campaignID uuid.UUID, sceneName, blobKey string)
+}
+
+// sceneAnnounceTimeout bounds one asynchronous Discord Scene backdrop post.
+const sceneAnnounceTimeout = 10 * time.Second
+
 // SceneMember is one Character NPC present in the active Scene.
 type SceneMember struct {
 	ID   string
@@ -37,12 +57,15 @@ type SceneMember struct {
 }
 
 // ActiveScene is the snapshot of the Scene a live session is switched to.
-// Members are in agent-name order.
+// Members are in agent-name order. Never carries raw image bytes — only
+// lightweight backdrop metadata (HasBackdrop, BackdropRev).
 type ActiveScene struct {
-	ID      string
-	Name    string
-	Note    string
-	Members []SceneMember
+	ID          string
+	Name        string
+	Note        string
+	Members     []SceneMember
+	HasBackdrop bool
+	BackdropRev string
 }
 
 // AgentIDs returns the ids of the NPCs present, in member order.
@@ -77,12 +100,14 @@ func (l *LiveSession) SetScene(ctx context.Context, sceneID string) (SceneState,
 		return SceneState{}, err
 	}
 	var (
-		snap *ActiveScene
-		off  map[string]struct{}
+		snap            *ActiveScene
+		off             map[string]struct{}
+		backdropBlobKey string
+		sceneUUID       uuid.NullUUID
 	)
 	if sceneID != "" {
 		var err error
-		snap, off, err = l.loadScene(ctx, sceneID)
+		snap, off, backdropBlobKey, sceneUUID, err = l.loadScene(ctx, sceneID)
 		if err != nil {
 			return SceneState{}, err
 		}
@@ -92,10 +117,14 @@ func (l *LiveSession) SetScene(ctx context.Context, sceneID string) (SceneState,
 	defer l.as.pubMu.Unlock()
 
 	var (
-		st       SceneState
-		newlyOff []string
+		st          SceneState
+		newlyOff    []string
+		prevSceneID string
 	)
 	if err := l.revalidate(func() {
+		if l.as.scene != nil {
+			prevSceneID = l.as.scene.ID
+		}
 		// Read against the set this write replaces, under the same lock.
 		newlyOff = newlyOffScene(l.as.offScene, off)
 		l.as.scene, l.as.offScene = snap, off
@@ -103,40 +132,91 @@ func (l *LiveSession) SetScene(ctx context.Context, sceneID string) (SceneState,
 	}); err != nil {
 		return SceneState{}, err
 	}
+
+	// Cancel any in-flight Discord announcement from an earlier Scene switch
+	// ONLY when switching away to a different scene (or clearing to "").
+	// Re-selecting the already-active Scene (e.g. double-click or another tab)
+	// must NOT abort an in-flight upload for that exact same Scene.
+	if sceneID != prevSceneID && l.as.sceneAnnounceCancel != nil {
+		l.as.sceneAnnounceCancel()
+		l.as.sceneAnnounceCancel = nil
+	}
+
 	ev := voiceevent.SceneChanged{At: time.Now(), AgentIDs: []string{}, OffAgentIDs: []string{}, NewlyOffAgentIDs: newlyOff}
 	if st.Active != nil {
-		ev.SceneID, ev.Name, ev.AgentIDs = st.Active.ID, st.Active.Name, st.Active.AgentIDs()
+		ev.SceneID = st.Active.ID
+		ev.Name = st.Active.Name
+		ev.AgentIDs = st.Active.AgentIDs()
+		ev.HasBackdrop = st.Active.HasBackdrop
+		ev.BackdropRev = st.Active.BackdropRev
 	}
 	if st.OffAgentIDs != nil {
 		ev.OffAgentIDs = append([]string(nil), st.OffAgentIDs...)
 	}
 	l.as.bus.Publish(ev)
+
+	// Best-effort read-model sync for split-mode web tiers (ADR-0072 amendment):
+	// written only on manual scene switches, never read on the voice hot path.
+	if rm, ok := l.m.scenes.(sceneReadModelWriter); ok {
+		if rerr := rm.SetVoiceSessionActiveScene(ctx, l.as.sessionID, sceneUUID); rerr != nil {
+			l.m.log.Warn("session: update active_scene_id read model failed",
+				"session_id", l.as.sessionID, "scene_id", sceneID, "err", rerr)
+		}
+	}
+
+	// Non-blocking best-effort Discord backdrop announcement: fires ONLY when
+	// switching to a DIFFERENT non-empty Scene that has a resolved backdrop
+	// image. Never posts when ending a Scene, re-selecting the same already-
+	// active Scene, or switching to a Scene without a backdrop image.
+	if sceneID != "" && sceneID != prevSceneID && backdropBlobKey != "" && l.m.sceneAnnouncer != nil {
+		annCtx, cancel := context.WithTimeout(context.Background(), sceneAnnounceTimeout)
+		l.as.sceneAnnounceCancel = cancel
+		announcer := l.m.sceneAnnouncer
+		tenantID := l.as.tenantID
+		campaignID := l.as.campaignID
+		sceneName := snap.Name
+		blobKey := backdropBlobKey
+		go func() {
+			defer cancel()
+			safego.Call(annCtx, safego.ComponentSession, func() {
+				announcer.AnnounceScene(annCtx, tenantID, campaignID, sceneName, blobKey)
+			})
+		}()
+	}
+
 	return st, nil
 }
 
 // loadScene reads the Scene and the roster and builds the snapshot.
-func (l *LiveSession) loadScene(ctx context.Context, sceneID string) (*ActiveScene, map[string]struct{}, error) {
+func (l *LiveSession) loadScene(ctx context.Context, sceneID string) (*ActiveScene, map[string]struct{}, string, uuid.NullUUID, error) {
 	id, err := uuid.Parse(sceneID)
 	if err != nil || l.m.scenes == nil {
-		return nil, nil, ErrSceneNotFound
+		return nil, nil, "", uuid.NullUUID{}, ErrSceneNotFound
 	}
 	sc, err := l.m.scenes.GetScene(ctx, l.as.campaignID, id)
 	if errors.Is(err, storage.ErrNotFound) {
-		return nil, nil, ErrSceneNotFound
+		return nil, nil, "", uuid.NullUUID{}, ErrSceneNotFound
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("session: load scene: %w", err)
+		return nil, nil, "", uuid.NullUUID{}, fmt.Errorf("session: load scene: %w", err)
 	}
 	agents, err := l.m.store.ListAgents(ctx, l.as.campaignID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("session: list agents for scene: %w", err)
+		return nil, nil, "", uuid.NullUUID{}, fmt.Errorf("session: list agents for scene: %w", err)
 	}
 	voiced := voicedAgents(agents)
 	byID := make(map[uuid.UUID]storage.Agent, len(voiced))
 	for _, a := range voiced {
 		byID[a.ID] = a
 	}
-	snap := &ActiveScene{ID: sc.ID.String(), Name: sc.Name, Note: sc.Note, Members: []SceneMember{}}
+	snap := &ActiveScene{
+		ID:          sc.ID.String(),
+		Name:        sc.Name,
+		Note:        sc.Note,
+		Members:     []SceneMember{},
+		HasBackdrop: sc.HasBackdrop(),
+		BackdropRev: scenebackdrop.Rev(sc.BackdropBlobKey, sc.BackdropUpdatedAt),
+	}
 	present := make(map[uuid.UUID]struct{}, len(sc.AgentIDs))
 	for _, mid := range sc.AgentIDs {
 		a, ok := byID[mid]
@@ -152,7 +232,7 @@ func (l *LiveSession) loadScene(ctx context.Context, sceneID string) (*ActiveSce
 			off[a.ID.String()] = struct{}{}
 		}
 	}
-	return snap, off, nil
+	return snap, off, sc.BackdropBlobKey, uuid.NullUUID{UUID: sc.ID, Valid: true}, nil
 }
 
 // Scene reads this session's scene layer; the zero SceneState when the handle

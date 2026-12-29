@@ -841,11 +841,17 @@ button.gx-select__item:focus-visible {
   pointer-events: none;
   user-select: none;
 }
+@keyframes gx-wallpaper-fade {
+  from {
+    opacity: 0;
+  }
+}
 .gx-wallpaper__img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  animation: gx-wallpaper-fade var(--duration-slow) var(--ease-standard);
 }
 .gx-wallpaper[data-rendering="pixelated"] .gx-wallpaper__img {
   image-rendering: pixelated;
@@ -873,6 +879,20 @@ button.gx-select__item:focus-visible {
 :root[data-has-wallpaper="true"] .gx-card--flat {
   background: color-mix(in srgb, var(--surface-raised) 86%, transparent);
   backdrop-filter: blur(8px);
+}
+:root[data-has-wallpaper="true"] .gx-transcript-pane,
+:root[data-has-wallpaper="true"] .gx-planning__messages,
+:root[data-has-wallpaper="true"] .gx-planning__thread {
+  background: color-mix(in srgb, var(--surface-card) 86%, transparent);
+  backdrop-filter: blur(8px);
+}
+:root[data-has-wallpaper="true"] .gx-voice-panel {
+  background: color-mix(in srgb, var(--surface-raised) 86%, transparent);
+  backdrop-filter: blur(8px);
+}
+:root[data-has-wallpaper="true"] .gx-session-screen[data-live] .gx-session__top {
+  background: color-mix(in srgb, var(--surface-base) 78%, transparent);
+  backdrop-filter: blur(12px);
 }
 :root[data-has-wallpaper="true"] .gx-confirm,
 :root[data-has-wallpaper="true"] .gx-dialog,
@@ -1401,6 +1421,9 @@ button.gx-select__item:focus-visible {
   .gx-wallpaper[data-animated="true"] {
     display: none;
   }
+  .gx-wallpaper__img {
+    animation: none;
+  }
 }
 :root[data-reduce-motion="true"] .gx-shell > .gx-sidebar,
 :root[data-reduce-motion="true"] .gx-shell[data-collapsed="true"] > .gx-sidebar,
@@ -1416,6 +1439,9 @@ button.gx-select__item:focus-visible {
 }
 :root[data-reduce-motion="true"] .gx-wallpaper[data-animated="true"] {
   display: none;
+}
+:root[data-reduce-motion="true"] .gx-wallpaper__img {
+  animation: none;
 }
 
 /* ===================== Confirm dialog (#209) ===========================
@@ -2736,6 +2762,11 @@ button.gx-select__item:focus-visible {
   :root[data-has-wallpaper="true"] .gx-topbar,
   :root[data-has-wallpaper="true"] .gx-card,
   :root[data-has-wallpaper="true"] .gx-card--flat,
+  :root[data-has-wallpaper="true"] .gx-transcript-pane,
+  :root[data-has-wallpaper="true"] .gx-planning__messages,
+  :root[data-has-wallpaper="true"] .gx-planning__thread,
+  :root[data-has-wallpaper="true"] .gx-voice-panel,
+  :root[data-has-wallpaper="true"] .gx-session-screen[data-live] .gx-session__top,
   :root[data-has-wallpaper="true"] .gx-confirm,
   :root[data-has-wallpaper="true"] .gx-dialog,
   :root[data-has-wallpaper="true"] .gx-select__content,

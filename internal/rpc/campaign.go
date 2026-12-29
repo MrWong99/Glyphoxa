@@ -20,6 +20,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/gen/glyphoxa/management/v1/managementv1connect"
 	"github.com/MrWong99/Glyphoxa/internal/auth"
 	"github.com/MrWong99/Glyphoxa/internal/blob"
+	"github.com/MrWong99/Glyphoxa/internal/discordshare"
 	"github.com/MrWong99/Glyphoxa/internal/limits"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -290,6 +291,21 @@ func (s *CampaignServer) SetMapPinSuggester(g MapPinSuggester) { s.suggest = g }
 // provider — portraits still upload.
 func (s *CampaignServer) SetPortraitGenerator(g PortraitGenerator) { s.nodePortraits.gen = g }
 
+// TextChannelLister lists the linked guild's Discord text channels so
+// UpdateCampaign can verify that scene_discord_channel_id belongs to THIS
+// Tenant's linked guild (ADR-0057 central-bot-token boundary).
+// *DeploymentSharer satisfies it.
+type TextChannelLister interface {
+	ListTextChannels(ctx context.Context) ([]discordshare.Channel, error)
+}
+
+// SetTextChannels wires the Discord text-channel membership check onto
+// CampaignServer.UpdateCampaign for scene_discord_channel_id. Called once at
+// boot before serving; nil skips the guild check (unit-test posture).
+func (s *CampaignServer) SetTextChannels(lister TextChannelLister) {
+	s.textChannels = lister
+}
+
 // SetThemeGenerator wires the shared AI Theme generator (#876, ADR-0076 §8).
 // Called once at boot before serving; nil leaves GenerateTheme reporting
 // CodeUnavailable while manual Theme CRUD / Theme Package import still work.
@@ -308,9 +324,10 @@ func (s *CampaignServer) SetCampaignBlobSweeper(sw CampaignBlobSweeper) {
 // management surface, the durable /glyphoxa use selection, and the Campaign
 // Language catalog (#268 — a pure registry read).
 type campaignManagement struct {
-	store  campaignManagementStore
-	themes themeStore
-	active *activeCampaignSource
+	store        campaignManagementStore
+	themes       themeStore
+	textChannels TextChannelLister
+	active       *activeCampaignSource
 }
 
 // campaignManagementStore is the narrow campaign-management surface the module
@@ -352,8 +369,14 @@ func (s *campaignManagement) GetActiveCampaign(
 	if err != nil {
 		return nil, err
 	}
+	pb := s.toProtoCampaignWithTheme(ctx, c)
+	if _, guest := auth.Guest(ctx); guest {
+		// Discord channel snowflakes are host-guild operational config, never
+		// exposed to Campaign Guests.
+		pb.SceneDiscordChannelId = ""
+	}
 	return connect.NewResponse(&managementv1.GetActiveCampaignResponse{
-		Campaign: s.toProtoCampaignWithTheme(ctx, c),
+		Campaign: pb,
 	}), nil
 }
 
@@ -388,6 +411,7 @@ func toProtoCampaign(c storage.Campaign) *managementv1.Campaign {
 		HighlightBar:            c.HighlightBar,
 		HighlightConfirmWindows: int32(c.HighlightConfirmWindows),
 		RecapStyle:              c.RecapStyle,
+		SceneDiscordChannelId:   c.SceneDiscordChannelID,
 	}
 	// archived_at is left unset (nil) for an active campaign so the wire "unset =
 	// active" contract holds; set only when the campaign is archived (#269).

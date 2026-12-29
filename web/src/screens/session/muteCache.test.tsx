@@ -105,4 +105,33 @@ describe("useMuteCache patchPartyMarker", () => {
     expect(result.current.session.data).toBeUndefined();
     expect(result.current.session.isPending).toBe(true);
   });
+
+  it("patches activeScene including hasBackdrop and backdropRev from SSE scene frames, and clears on empty scene_id", async () => {
+    const { result } = mount();
+    await waitFor(() => expect(result.current.session.data?.active).toBe(true));
+
+    result.current.cache.patchScene({
+      scene_id: "sc-1",
+      name: "The Yawning Portal",
+      agent_ids: ["a-bart"],
+      off_scene_agent_ids: ["a-zoe"],
+      has_backdrop: true,
+      backdrop_rev: "rev99",
+    });
+
+    await waitFor(() => expect(result.current.session.data?.activeScene?.id).toBe("sc-1"));
+    expect(result.current.session.data?.activeScene?.name).toBe("The Yawning Portal");
+    expect(result.current.session.data?.activeScene?.hasBackdrop).toBe(true);
+    expect(result.current.session.data?.activeScene?.backdropRev).toBe("rev99");
+    expect(result.current.session.data?.offSceneAgentIds).toEqual(["a-zoe"]);
+
+    result.current.cache.patchScene({
+      scene_id: "",
+      name: "",
+      agent_ids: [],
+      off_scene_agent_ids: [],
+    });
+    await waitFor(() => expect(result.current.session.data?.activeScene).toBeUndefined());
+    expect(result.current.session.data?.offSceneAgentIds).toEqual([]);
+  });
 });

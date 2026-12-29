@@ -289,8 +289,8 @@ func TestGuestGate_EndToEnd_DefaultDeny(t *testing.T) {
 			}
 			closed++
 		}
-		if closed != 5 {
-			t.Errorf("%d mounts are closed to guests, want 5 (the SSE relay, the browser planning call WS, the bundle export and import, the Foundry import)", closed)
+		if closed != 4 {
+			t.Errorf("%d mounts are closed to guests, want 4 (the browser planning call WS, the bundle export and import, the Foundry import)", closed)
 		}
 	})
 
@@ -454,13 +454,15 @@ func TestGuestGate_EndToEnd_OneCampaignOnly(t *testing.T) {
 	rpcNotFound("switching to beta", managementv1connect.AuthServiceSwitchWorkspaceProcedure, `{"campaignId":`+id(w.beta)+`}`)
 
 	for name, path := range map[string]string{
-		"beta's session snapshot":  "/api/v1/sessions/" + w.betaSession.String(),
-		"beta's highlight clip":    "/api/v1/highlights/" + w.betaHighlight.String() + "/clip",
-		"beta's highlight image":   "/api/v1/highlights/" + w.betaHighlight.String() + "/image",
-		"beta's highlight sound":   "/api/v1/highlights/" + w.betaHighlight.String() + "/sound",
-		"alpha's candidate's clip": "/api/v1/highlights/" + w.alphaCandidate.String() + "/clip",
-		"beta's map image":         "/api/v1/maps/" + w.betaMap.String() + "/image",
-		"beta's entry's portrait":  "/api/v1/knowledge/nodes/" + w.betaNode.String() + "/portrait",
+		"beta's session snapshot":   "/api/v1/sessions/" + w.betaSession.String(),
+		"beta's session events":     "/api/v1/sessions/" + w.betaSession.String() + "/events",
+		"beta's highlight clip":     "/api/v1/highlights/" + w.betaHighlight.String() + "/clip",
+		"beta's highlight image":    "/api/v1/highlights/" + w.betaHighlight.String() + "/image",
+		"beta's highlight sound":    "/api/v1/highlights/" + w.betaHighlight.String() + "/sound",
+		"alpha's candidate's clip":  "/api/v1/highlights/" + w.alphaCandidate.String() + "/clip",
+		"beta's map image":          "/api/v1/maps/" + w.betaMap.String() + "/image",
+		"beta's entry's portrait":   "/api/v1/knowledge/nodes/" + w.betaNode.String() + "/portrait",
+		"inactive scene's backdrop": "/api/v1/scenes/" + uuid.NewString() + "/backdrop",
 	} {
 		status, body := w.do("tok-guest", http.MethodGet, path, "")
 		notFound(name, status, body)

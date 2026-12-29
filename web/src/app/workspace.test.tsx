@@ -78,6 +78,7 @@ const GUEST_TABLE: Record<string, readonly R[] | "any"> = {
   ListBoards: [R.WIKI_EDIT],
   ListMaps: [R.MAPS_READ],
   GetMapView: [R.MAPS_READ],
+  GetSession: [R.TRANSCRIPTS_READ],
   ListSessions: [R.TRANSCRIPTS_READ, R.HIGHLIGHTS_READ],
   ListHighlights: [R.HIGHLIGHTS_READ],
   SearchTranscriptLines: [R.TRANSCRIPTS_READ],

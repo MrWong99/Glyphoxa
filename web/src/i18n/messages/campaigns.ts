@@ -64,6 +64,9 @@ export const en = {
   "campaigns.sectionHighlights": "Session Highlights",
   "campaigns.highlightsLede":
     "Glyphoxa can clip the best moments of a session. Nothing is recorded until you switch recording on, and then only for the players who consent.",
+  "campaigns.sectionScenes": "Scenes & Discord",
+  "campaigns.scenesLede":
+    "Optionally share scene transitions in a Discord text channel so players see the backdrop image right in chat.",
   "campaigns.nameRequired": "A campaign needs a name.",
   "campaigns.sectionData": "Data",
   "campaigns.dataExportTitle": "Campaign Bundle",
@@ -256,6 +259,9 @@ export const de: Record<keyof typeof en, string> = {
   "campaigns.sectionHighlights": "Session-Highlights",
   "campaigns.highlightsLede":
     "Glyphoxa kann die besten Momente einer Session als Clip festhalten. Aufgenommen wird erst, wenn du die Aufnahme einschaltest — und dann nur, wer zustimmt.",
+  "campaigns.sectionScenes": "Szenen & Discord",
+  "campaigns.scenesLede":
+    "Teile Szenenwechsel optional in einem Discord-Textkanal, damit Spieler das Hintergrundbild direkt im Chat sehen.",
   "campaigns.nameRequired": "Eine Kampagne braucht einen Namen.",
   "campaigns.sectionData": "Daten",
   "campaigns.dataExportTitle": "Kampagnen-Bundle",

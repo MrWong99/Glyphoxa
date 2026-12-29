@@ -45,7 +45,15 @@ func (f *fakeSceneStore) CreateScene(_ context.Context, campaignID uuid.UUID, in
 	if f.err != nil {
 		return storage.Scene{}, f.err
 	}
-	s := storage.Scene{ID: uuid.New(), CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+	s := storage.Scene{
+		ID: uuid.New(), CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs,
+		BackdropMapID: in.BackdropMapID, BackdropNodeID: in.BackdropNodeID,
+	}
+	if in.BackdropMapID.Valid {
+		s.BackdropBlobKey = "t/fake/map/" + in.BackdropMapID.UUID.String() + "/image"
+	} else if in.BackdropNodeID.Valid {
+		s.BackdropBlobKey = "t/fake/node/" + in.BackdropNodeID.UUID.String() + "/portrait"
+	}
 	f.scenes[s.ID] = s
 	return s, nil
 }
@@ -55,7 +63,15 @@ func (f *fakeSceneStore) UpdateScene(_ context.Context, campaignID, id uuid.UUID
 	if f.err != nil {
 		return storage.Scene{}, f.err
 	}
-	s := storage.Scene{ID: id, CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+	s := storage.Scene{
+		ID: id, CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs,
+		BackdropMapID: in.BackdropMapID, BackdropNodeID: in.BackdropNodeID,
+	}
+	if in.BackdropMapID.Valid {
+		s.BackdropBlobKey = "t/fake/map/" + in.BackdropMapID.UUID.String() + "/image"
+	} else if in.BackdropNodeID.Valid {
+		s.BackdropBlobKey = "t/fake/node/" + in.BackdropNodeID.UUID.String() + "/portrait"
+	}
 	f.scenes[id] = s
 	return s, nil
 }
@@ -196,6 +212,73 @@ func TestScenesErrorCodes(t *testing.T) {
 			if strings.HasPrefix(tc.reason, "scene_name_") && tc.reason != "scene_name_taken" && !strings.Contains(err.Error(), "name") {
 				t.Errorf("name refusal message %q lost the word name the web keys on", err)
 			}
+		})
+	}
+}
+
+func TestScenesBackdropLinkAndRefusals(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := newFakeSceneStore()
+	c := sceneClient(t, store)
+
+	mapID, nodeID := uuid.NewString(), uuid.NewString()
+
+	// Create with map backdrop.
+	cr, err := c.CreateScene(ctx, connect.NewRequest(&managementv1.CreateSceneRequest{
+		Name:          "Harbor",
+		BackdropMapId: mapID,
+	}))
+	if err != nil {
+		t.Fatalf("CreateScene(map): %v", err)
+	}
+	sc := cr.Msg.GetScene()
+	if sc.GetBackdropMapId() != mapID || sc.GetBackdropNodeId() != "" || !sc.GetHasBackdrop() || sc.GetBackdropRev() == "" {
+		t.Fatalf("created scene backdrop = %+v", sc)
+	}
+
+	// Update to node backdrop.
+	up, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{
+		Id:             sc.GetId(),
+		Name:           "Harbor",
+		BackdropNodeId: nodeID,
+	}))
+	if err != nil {
+		t.Fatalf("UpdateScene(node): %v", err)
+	}
+	if up.Msg.GetScene().GetBackdropNodeId() != nodeID || up.Msg.GetScene().GetBackdropMapId() != "" || !up.Msg.GetScene().GetHasBackdrop() {
+		t.Fatalf("updated scene backdrop = %+v", up.Msg.GetScene())
+	}
+
+	// Clear backdrop back to none.
+	cl, err := c.UpdateScene(ctx, connect.NewRequest(&managementv1.UpdateSceneRequest{
+		Id:   sc.GetId(),
+		Name: "Harbor",
+	}))
+	if err != nil {
+		t.Fatalf("UpdateScene(clear): %v", err)
+	}
+	if cl.Msg.GetScene().GetBackdropMapId() != "" || cl.Msg.GetScene().GetBackdropNodeId() != "" || cl.Msg.GetScene().GetHasBackdrop() || cl.Msg.GetScene().GetBackdropRev() != "" {
+		t.Fatalf("cleared scene backdrop = %+v", cl.Msg.GetScene())
+	}
+
+	// Refusals carry scene_backdrop_invalid.
+	refusals := []struct {
+		name  string
+		store error
+		req   *managementv1.CreateSceneRequest
+	}{
+		{"both map and node set", nil, &managementv1.CreateSceneRequest{Name: "X", BackdropMapId: mapID, BackdropNodeId: nodeID}},
+		{"invalid map uuid", nil, &managementv1.CreateSceneRequest{Name: "X", BackdropMapId: "not-a-uuid"}},
+		{"invalid node uuid", nil, &managementv1.CreateSceneRequest{Name: "X", BackdropNodeId: "not-a-uuid"}},
+		{"store rejects cross-campaign backdrop", storage.ErrSceneBackdropInvalid, &managementv1.CreateSceneRequest{Name: "X", BackdropMapId: mapID}},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFakeSceneStore()
+			st.err = tc.store
+			_, err := sceneClient(t, st).CreateScene(ctx, connect.NewRequest(tc.req))
+			wantRefusal(t, tc.name, err, connect.CodeInvalidArgument, "scene_backdrop_invalid")
 		})
 	}
 }

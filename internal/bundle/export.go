@@ -522,6 +522,12 @@ func exportScenes(ctx context.Context, st ExportStore, campaignID uuid.UUID) ([]
 		for _, id := range s.AgentIDs {
 			bs.AgentIDs = append(bs.AgentIDs, id.String())
 		}
+		if s.BackdropMapID.Valid {
+			bs.BackdropMapID = s.BackdropMapID.UUID.String()
+		}
+		if s.BackdropNodeID.Valid {
+			bs.BackdropNodeID = s.BackdropNodeID.UUID.String()
+		}
 		out = append(out, bs)
 	}
 	return out, nil

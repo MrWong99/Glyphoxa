@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/scenebackdrop"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
@@ -17,8 +19,9 @@ import (
 
 // fakeScenes is the Scene read the live switch loads from (ADR-0072).
 type fakeScenes struct {
-	mu     sync.Mutex
-	scenes map[uuid.UUID]storage.Scene
+	mu           sync.Mutex
+	scenes       map[uuid.UUID]storage.Scene
+	activeWrites []uuid.NullUUID
 }
 
 func (f *fakeScenes) GetScene(_ context.Context, campaignID, id uuid.UUID) (storage.Scene, error) {
@@ -29,6 +32,13 @@ func (f *fakeScenes) GetScene(_ context.Context, campaignID, id uuid.UUID) (stor
 		return storage.Scene{}, storage.ErrNotFound
 	}
 	return sc, nil
+}
+
+func (f *fakeScenes) SetVoiceSessionActiveScene(_ context.Context, _ uuid.UUID, sceneID uuid.NullUUID) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.activeWrites = append(f.activeWrites, sceneID)
+	return nil
 }
 
 func (f *fakeScenes) put(sc storage.Scene) {
@@ -296,6 +306,204 @@ func agentIDsSorted(agents ...storage.Agent) []string {
 	}
 	sortStrings(out)
 	return out
+}
+
+type fakeSceneAnnouncer struct {
+	mu       sync.Mutex
+	calls    []announceCall
+	blockCh  chan struct{}
+	started  chan struct{}
+	canceled chan struct{}
+}
+
+type announceCall struct {
+	tenantID, campaignID uuid.UUID
+	sceneName, blobKey   string
+}
+
+func (a *fakeSceneAnnouncer) AnnounceScene(ctx context.Context, tenantID, campaignID uuid.UUID, sceneName, blobKey string) {
+	a.mu.Lock()
+	a.calls = append(a.calls, announceCall{tenantID, campaignID, sceneName, blobKey})
+	block := a.blockCh
+	started := a.started
+	canceled := a.canceled
+	a.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			if canceled != nil {
+				select {
+				case canceled <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
+}
+
+func (a *fakeSceneAnnouncer) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.calls)
+}
+
+func (a *fakeSceneAnnouncer) last() announceCall {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.calls[len(a.calls)-1]
+}
+
+// TestSetScene_BackdropMetadataAndDiscordAutoPost pins backdrop metadata
+// propagation, Discord auto-post deduplication, non-blocking execution,
+// cancellation on rapid switch, and split-mode active_scene_id read-model sync.
+func TestSetScene_BackdropMetadataAndDiscordAutoPost(t *testing.T) {
+	store := newFakeStore()
+	tenantID, campaignID := uuid.New(), uuid.New()
+	bart := storage.Agent{ID: uuid.New(), CampaignID: campaignID, Role: storage.AgentRoleCharacter, Name: "Bart"}
+	store.agents = []storage.Agent{bart}
+	scenes := &fakeScenes{scenes: map[uuid.UUID]storage.Scene{}}
+	ann := &fakeSceneAnnouncer{}
+	bus := voiceevent.NewBus()
+
+	mgr := session.NewManager(store, reRunnableRunner,
+		wirenpc.Config{Token: "tok", Bus: bus}, nil, slog.New(slog.DiscardHandler), true,
+		session.Deps{Scenes: scenes, SceneAnnouncer: ann})
+	t.Cleanup(mgr.Shutdown)
+
+	if _, err := mgr.Start(context.Background(), tenantID, campaignID, ""); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	var mu sync.Mutex
+	var events []voiceevent.SceneChanged
+	t.Cleanup(voiceevent.On(bus, func(e voiceevent.SceneChanged) {
+		mu.Lock()
+		events = append(events, e)
+		mu.Unlock()
+	}))
+
+	now := time.Date(2026, 12, 29, 14, 0, 0, 0, time.UTC)
+	tavernKey := "t/" + tenantID.String() + "/map/" + uuid.NewString() + "/image"
+	tavern := storage.Scene{
+		ID: uuid.New(), CampaignID: campaignID, Name: "The Tavern",
+		AgentIDs: []uuid.UUID{bart.ID}, BackdropBlobKey: tavernKey, BackdropUpdatedAt: now,
+	}
+	alley := storage.Scene{
+		ID: uuid.New(), CampaignID: campaignID, Name: "Dark Alley",
+		AgentIDs: []uuid.UUID{bart.ID},
+	}
+	scenes.put(tavern)
+	scenes.put(alley)
+
+	ctx := context.Background()
+	st, err := mgr.SetScene(ctx, tenantID, tavern.ID.String())
+	if err != nil {
+		t.Fatalf("SetScene(tavern): %v", err)
+	}
+	wantRev := scenebackdrop.Rev(tavernKey, now)
+	if st.Active == nil || !st.Active.HasBackdrop || st.Active.BackdropRev != wantRev {
+		t.Fatalf("ActiveScene backdrop = (%v, %q), want (true, %q)", st.Active.HasBackdrop, st.Active.BackdropRev, wantRev)
+	}
+	waitFor(t, time.Second, func() bool { return ann.count() == 1 })
+	got := ann.last()
+	if got.tenantID != tenantID || got.campaignID != campaignID || got.sceneName != "The Tavern" || got.blobKey != tavernKey {
+		t.Fatalf("announce call = %+v", got)
+	}
+
+	// Verify SceneChanged bus event carries HasBackdrop + BackdropRev.
+	mu.Lock()
+	if len(events) != 1 || !events[0].HasBackdrop || events[0].BackdropRev != wantRev {
+		t.Fatalf("SceneChanged = %+v, want HasBackdrop=true BackdropRev=%q", events, wantRev)
+	}
+	mu.Unlock()
+
+	// Re-selecting the exact same already-active Scene MUST NOT re-post to Discord.
+	if _, err := mgr.SetScene(ctx, tenantID, tavern.ID.String()); err != nil {
+		t.Fatalf("SetScene(tavern again): %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if ann.count() != 1 {
+		t.Fatalf("re-selecting same scene posted again: count = %d, want 1", ann.count())
+	}
+
+	// Switching to a Scene WITHOUT a backdrop MUST NOT post to Discord.
+	stAlley, err := mgr.SetScene(ctx, tenantID, alley.ID.String())
+	if err != nil {
+		t.Fatalf("SetScene(alley): %v", err)
+	}
+	if stAlley.Active.HasBackdrop || stAlley.Active.BackdropRev != "" {
+		t.Fatalf("alley should have no backdrop: %+v", stAlley.Active)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if ann.count() != 1 {
+		t.Fatalf("scene without backdrop posted: count = %d, want 1", ann.count())
+	}
+
+	// Ending the scene ("") MUST NOT post to Discord and clears read model.
+	if _, err := mgr.SetScene(ctx, tenantID, ""); err != nil {
+		t.Fatalf("SetScene(clear): %v", err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if ann.count() != 1 {
+		t.Fatalf("ending scene posted: count = %d, want 1", ann.count())
+	}
+
+	// Verify split-mode read-model writes tracked every transition.
+	scenes.mu.Lock()
+	writes := append([]uuid.NullUUID(nil), scenes.activeWrites...)
+	scenes.mu.Unlock()
+	if len(writes) != 4 || writes[0].UUID != tavern.ID || writes[2].UUID != alley.ID || writes[3].Valid {
+		t.Fatalf("active_scene_id writes = %+v", writes)
+	}
+
+	// Rapid switch cancels slow/blocking announcer without blocking SetScene.
+	ann.mu.Lock()
+	ann.blockCh = make(chan struct{})
+	ann.started = make(chan struct{}, 1)
+	ann.canceled = make(chan struct{}, 1)
+	ann.mu.Unlock()
+
+	start := time.Now()
+	if _, err := mgr.SetScene(ctx, tenantID, tavern.ID.String()); err != nil {
+		t.Fatalf("SetScene(tavern slow): %v", err)
+	}
+	if time.Since(start) > 500*time.Millisecond {
+		t.Fatalf("SetScene blocked on slow announcer: %v", time.Since(start))
+	}
+	select {
+	case <-ann.started:
+	case <-time.After(time.Second):
+		t.Fatal("announcer did not start")
+	}
+	// Re-selecting the SAME active Scene while its upload is still in flight
+	// must NEITHER cancel the in-flight upload NOR trigger a second announce.
+	if _, err := mgr.SetScene(ctx, tenantID, tavern.ID.String()); err != nil {
+		t.Fatalf("SetScene(tavern reselect in-flight): %v", err)
+	}
+	select {
+	case <-ann.canceled:
+		t.Fatal("re-selecting the same active scene aborted its in-flight Discord announcement")
+	case <-time.After(40 * time.Millisecond):
+	}
+	if ann.count() != 2 {
+		t.Fatalf("re-selecting same scene during in-flight announce started a duplicate: count = %d, want 2", ann.count())
+	}
+	// Switching to "" cancels the in-flight announcer ctx promptly.
+	if _, err := mgr.SetScene(ctx, tenantID, ""); err != nil {
+		t.Fatalf("SetScene(cancel): %v", err)
+	}
+	select {
+	case <-ann.canceled:
+	case <-time.After(time.Second):
+		t.Fatal("switching scene did not cancel in-flight announcer context")
+	}
 }
 
 func sortStrings(s []string) {

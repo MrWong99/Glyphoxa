@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { setReduceMotionPref } from "@/lib/reducedMotion";
+import { resolveSceneBackdrop } from "@/lib/sceneBackdrop";
 import {
   BUILTIN_THEMES,
   PAINT_CACHE_KEY,
@@ -280,5 +281,147 @@ describe("WallpaperLayer & ThemeProvider integration", () => {
     fireEvent.click(screen.getByText("redirect-login"));
     expect(document.documentElement.dataset.themeMode).toBe("dark");
     expect(document.documentElement.style.getPropertyValue("--surface-base")).toBe("");
+  });
+
+  it("overrides session and planning wallpapers with a Scene backdrop, supports local Planning overrides, and falls back to Theme wallpaper on error", () => {
+    function SceneBackdropProbe({ surface }: { surface: WallpaperSurface }) {
+      useAuthenticatedThemeScope(true, surface);
+      const { setLiveSceneBackdrop, setPlanningSceneBackdrop, setLivePreview, clearLivePreview } = useTheme();
+      return (
+        <div>
+          <WallpaperLayer />
+          <button
+            type="button"
+            onClick={() =>
+              setLiveSceneBackdrop(
+                resolveSceneBackdrop("sc-live", "session", { rev: "r1", campaignId: "c1" }),
+              )
+            }
+          >
+            live-scene-on
+          </button>
+          <button type="button" onClick={() => setLiveSceneBackdrop(null)}>
+            live-scene-off
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setPlanningSceneBackdrop(
+                resolveSceneBackdrop("sc-prep", "planning", { rev: "r2", campaignId: "c1" }),
+              )
+            }
+          >
+            plan-scene-pick
+          </button>
+          <button type="button" onClick={() => setPlanningSceneBackdrop("theme")}>
+            plan-theme-force
+          </button>
+          <button type="button" onClick={() => setPlanningSceneBackdrop(null)}>
+            plan-scene-auto
+          </button>
+          <button type="button" onClick={() => setLivePreview(WALLPAPER_THEME)}>
+            preview-on
+          </button>
+          <button type="button" onClick={() => clearLivePreview()}>
+            preview-off
+          </button>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <ThemeProvider initialCampaignTheme={WALLPAPER_THEME}>
+        <SceneBackdropProbe surface="session" />
+      </ThemeProvider>,
+    );
+
+    // Starts on the Theme's session wallpaper.
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "theme");
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/themes/saltmarsh/assets/session",
+    );
+
+    // Live Scene backdrop overrides the session wallpaper and keeps WCAG veil attrs.
+    fireEvent.click(screen.getByText("live-scene-on"));
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "scene");
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-surface", "session");
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/scenes/sc-live/backdrop?v=r1&campaign=c1",
+    );
+    expect(document.documentElement.getAttribute("data-has-wallpaper")).toBe("true");
+    expect(document.documentElement.getAttribute("data-wallpaper-veil")).toBe("medium");
+
+    // Live Preview in Theme Studio still takes precedence over Scene backdrop.
+    fireEvent.click(screen.getByText("preview-on"));
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/themes/saltmarsh/assets/session",
+    );
+    fireEvent.click(screen.getByText("preview-off"));
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/scenes/sc-live/backdrop?v=r1&campaign=c1",
+    );
+
+    // Navigating to an app surface (e.g. Cast/Wiki) never shows the Scene backdrop.
+    rerender(
+      <ThemeProvider initialCampaignTheme={WALLPAPER_THEME}>
+        <SceneBackdropProbe surface="app" />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "theme");
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/themes/saltmarsh/assets/app",
+    );
+
+    // Planning surface shows the live Scene backdrop by default, can override locally or force Theme.
+    rerender(
+      <ThemeProvider initialCampaignTheme={WALLPAPER_THEME}>
+        <SceneBackdropProbe surface="planning" />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "scene");
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/scenes/sc-live/backdrop?v=r1&campaign=c1",
+    );
+
+    fireEvent.click(screen.getByText("plan-scene-pick"));
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/scenes/sc-prep/backdrop?v=r2&campaign=c1",
+    );
+
+    // If the picked Scene backdrop errors (e.g. 404 or transient 502), fall back cleanly to Theme wallpaper without broken icon.
+    fireEvent.error(screen.getByTestId("wallpaper-layer").querySelector("img")!);
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "theme");
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/themes/saltmarsh/assets/app",
+    );
+
+    // Switching away and back to the previously failed Scene backdrop retries it cleanly (no permanent URL blacklist).
+    fireEvent.click(screen.getByText("plan-scene-auto"));
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/scenes/sc-live/backdrop?v=r1&campaign=c1",
+    );
+    fireEvent.click(screen.getByText("plan-scene-pick"));
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "scene");
+    expect(screen.getByTestId("wallpaper-layer").querySelector("img")).toHaveAttribute(
+      "src",
+      "/api/v1/scenes/sc-prep/backdrop?v=r2&campaign=c1",
+    );
+
+    // Explicit "theme" override suppresses live Scene backdrop; "auto" restores it; clearing live reverts to Theme.
+    fireEvent.click(screen.getByText("plan-theme-force"));
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "theme");
+    fireEvent.click(screen.getByText("plan-scene-auto"));
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "scene");
+    fireEvent.click(screen.getByText("live-scene-off"));
+    expect(screen.getByTestId("wallpaper-layer")).toHaveAttribute("data-source", "theme");
   });
 });

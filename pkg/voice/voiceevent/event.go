@@ -630,6 +630,13 @@ type SceneChanged struct {
 	AgentIDs         []string
 	OffAgentIDs      []string
 	NewlyOffAgentIDs []string
+	// HasBackdrop is true when the switched-to Scene had a resolved backdrop
+	// image at switch time (ADR-0072 amendment). Raw image bytes are NEVER
+	// carried on the event bus.
+	HasBackdrop bool
+	// BackdropRev is the opaque cache-busting revision token for the backdrop
+	// URL (?v=<BackdropRev>), empty when HasBackdrop is false.
+	BackdropRev string
 	// SessionID is the voice_sessions uuid string of the Voice Session this event
 	// originated in (#487, session-scoped attribution). "" means session-local /
 	// pre-stamp — the single-session default before [Forward] stamps it onto the

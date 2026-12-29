@@ -1357,6 +1357,18 @@ message Scene {
   string note = 3;
   // agent_ids are the Character NPCs present, in name order.
   repeated string agent_ids = 4;
+  // backdrop_map_id is the optional Campaign Map linked as this Scene's
+  // backdrop (mutually exclusive with backdrop_node_id). Empty when none.
+  string backdrop_map_id = 5;
+  // backdrop_node_id is the optional Knowledge Graph Node linked as this
+  // Scene's backdrop (mutually exclusive with backdrop_map_id). Empty when none.
+  string backdrop_node_id = 6;
+  // has_backdrop is true when the linked Map has an image or the linked Node
+  // has a portrait, so GET /api/v1/scenes/{id}/backdrop serves bytes.
+  bool has_backdrop = 7;
+  // backdrop_rev is an opaque cache-busting revision token derived from the
+  // linked blob key and version timestamp (empty when has_backdrop is false).
+  string backdrop_rev = 8;
 }
 
 // ListScenesRequest is the (empty) request.
@@ -1381,6 +1393,13 @@ message CreateSceneRequest {
 
   // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
   string campaign_id = 4 [(limit) = {max_len: 64}];
+
+  // backdrop_map_id optionally links a Campaign Map of this Campaign as the
+  // Scene's backdrop. Mutually exclusive with backdrop_node_id.
+  string backdrop_map_id = 5 [(limit) = {max_len: 64}];
+  // backdrop_node_id optionally links a Knowledge Graph Node of this Campaign
+  // as the Scene's backdrop. Mutually exclusive with backdrop_map_id.
+  string backdrop_node_id = 6 [(limit) = {max_len: 64}];
 }
 
 // CreateSceneResponse carries the created Scene.
@@ -1401,6 +1420,13 @@ message UpdateSceneRequest {
 
   // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
   string campaign_id = 5 [(limit) = {max_len: 64}];
+
+  // backdrop_map_id optionally links a Campaign Map of this Campaign as the
+  // Scene's backdrop (empty clears). Mutually exclusive with backdrop_node_id.
+  string backdrop_map_id = 6 [(limit) = {max_len: 64}];
+  // backdrop_node_id optionally links a Knowledge Graph Node of this Campaign
+  // as the Scene's backdrop (empty clears). Mutually exclusive with backdrop_map_id.
+  string backdrop_node_id = 7 [(limit) = {max_len: 64}];
 }
 
 // UpdateSceneResponse carries the updated Scene.
@@ -2035,6 +2061,11 @@ message Campaign {
   // asset surfaces/etags) when theme_id is set, allowing GMs and Campaign
   // Guests to apply the Campaign Theme automatically on campaign reads.
   Theme theme = 14;
+  // scene_discord_channel_id is the optional Discord text channel snowflake
+  // where switching a live Voice Session to a Scene with a backdrop image
+  // automatically posts the scene announcement and backdrop. Empty disables
+  // automatic posting.
+  string scene_discord_channel_id = 15;
 }
 
 // GetActiveCampaignRequest is the (empty) request for GetActiveCampaign; the
@@ -2113,6 +2144,10 @@ message UpdateCampaignRequest {
   // guidance; empty string clears it back to the default Butler style. Absent
   // leaves the current value unchanged.
   optional string recap_style = 8 [(limit) = {max_len: 2000}];
+  // scene_discord_channel_id, when present, sets the Discord text channel
+  // snowflake for automatic Scene backdrop announcements; empty string clears
+  // (disables) it. Absent leaves the current value unchanged.
+  optional string scene_discord_channel_id = 9 [(limit) = {max_len: 64}];
 }
 
 // UpdateCampaignResponse carries the updated campaign.
@@ -4399,8 +4434,14 @@ message ActiveScene {
   // id is the Scene's id at the time of the switch.
   string id = 1;
   string name = 2;
-  // agent_ids are the Character NPCs present.
+  // agent_ids are the Character NPCs present. Empty for Campaign Guests.
   repeated string agent_ids = 3;
+  // has_backdrop is true when the Scene had a resolved backdrop image at the
+  // time of the switch, so GET /api/v1/scenes/{id}/backdrop serves bytes.
+  bool has_backdrop = 4;
+  // backdrop_rev is the opaque cache-busting revision token for the backdrop
+  // URL (?v=<backdrop_rev>), empty when has_backdrop is false.
+  string backdrop_rev = 5;
 }
 
 // SetSceneRequest switches the live Voice Session's Scene (ADR-0072).

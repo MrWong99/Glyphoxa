@@ -93,7 +93,13 @@ type sceneEdit struct {
 }
 
 func (e sceneEdit) input(existing storage.Scene) storage.SceneInput {
-	in := storage.SceneInput{Name: e.name, Note: existing.Note, AgentIDs: existing.AgentIDs}
+	in := storage.SceneInput{
+		Name:           e.name,
+		Note:           existing.Note,
+		AgentIDs:       existing.AgentIDs,
+		BackdropMapID:  existing.BackdropMapID,
+		BackdropNodeID: existing.BackdropNodeID,
+	}
 	if e.note != nil {
 		in.Note = *e.note
 	}

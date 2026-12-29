@@ -12,6 +12,7 @@ import {
   Check,
   Copy,
   History,
+  Image as ImageIcon,
   Lightbulb,
   ListChecks,
   MessageSquarePlus,
@@ -52,10 +53,13 @@ import { IconButton } from "@/components/ui/IconButton";
 import { Markdown } from "@/components/ui/Markdown";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { ReadAloudButton } from "@/components/ui/ReadAloudButton";
+import { Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Textarea } from "@/components/ui/Textarea";
 import { VoiceMicButton } from "@/components/ui/VoiceMicButton";
 import { insertTextIntoElement } from "@/lib/insertText";
+import { resolveSceneBackdrop } from "@/lib/sceneBackdrop";
+import { useTheme } from "@/lib/theme";
 import { ThemeStudioDialog } from "@/components/ThemeStudioDialog";
 import { CHAT_MODEL_ANCHOR } from "@/screens/configuration/chatModelAnchor";
 import { llmProviderLabel } from "@/screens/configuration/llmProviders";
@@ -269,6 +273,75 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
   // screens; for a guest the buttons are not there.
   const onReview = can.manage ? () => nav.goCampaignView("proposals") : undefined;
   const onOpenSetup = can.manage ? () => nav.goScreen("configuration") : undefined;
+
+  // ── Scene backdrop picker (GM local override on the Planning surface) ───
+  // While a live session runs with a Scene backdrop, AppShell supplies it by
+  // default ("auto"). Here a GM can also pick any prepared Scene with a
+  // backdrop (or switch back to the Theme wallpaper) while prepping.
+  const scenesQ = useQuery(CampaignService.method.listScenes, {}, { enabled: can.manage, retry: false });
+  const scenesWithBackdrop = useMemo(
+    () => (scenesQ.data?.scenes ?? []).filter((s) => s.hasBackdrop),
+    [scenesQ.data],
+  );
+  const { liveSceneBackdrop, setPlanningSceneBackdrop } = useTheme();
+  const liveHasBackdrop = liveSceneBackdrop !== null;
+  const [backdropChoice, setBackdropChoice] = useState<string>("auto");
+  const effectiveBackdropChoice =
+    backdropChoice === "theme" && !liveHasBackdrop
+      ? "auto"
+      : backdropChoice !== "auto" &&
+          backdropChoice !== "theme" &&
+          scenesQ.data !== undefined &&
+          !scenesWithBackdrop.some((s) => s.id === backdropChoice)
+        ? "auto"
+        : backdropChoice;
+
+  useEffect(() => {
+    if (!can.manage || effectiveBackdropChoice === "auto") {
+      setPlanningSceneBackdrop(null);
+      return;
+    }
+    if (effectiveBackdropChoice === "theme") {
+      setPlanningSceneBackdrop("theme");
+      return;
+    }
+    const picked = scenesWithBackdrop.find((s) => s.id === effectiveBackdropChoice);
+    if (!picked) {
+      setPlanningSceneBackdrop(null);
+      return;
+    }
+    setPlanningSceneBackdrop(
+      resolveSceneBackdrop(picked.id, "planning", {
+        rev: picked.backdropRev,
+        campaignId,
+        sceneName: picked.name,
+      }),
+    );
+  }, [can.manage, effectiveBackdropChoice, scenesWithBackdrop, campaignId, setPlanningSceneBackdrop]);
+
+  useEffect(() => {
+    return () => setPlanningSceneBackdrop(null);
+  }, [setPlanningSceneBackdrop]);
+
+  const showBackdropPicker = can.manage && (scenesWithBackdrop.length > 0 || liveHasBackdrop);
+  const backdropPickerOptions = useMemo(() => {
+    const opts: { value: string; label: string }[] = [
+      {
+        value: "auto",
+        label:
+          liveHasBackdrop && liveSceneBackdrop?.label
+            ? t("chat.backdropFollowLive", { name: liveSceneBackdrop.label })
+            : t("chat.backdropThemeDefault"),
+      },
+    ];
+    if (liveHasBackdrop) {
+      opts.push({ value: "theme", label: t("chat.backdropThemeDefault") });
+    }
+    for (const s of scenesWithBackdrop) {
+      opts.push({ value: s.id, label: s.name });
+    }
+    return opts;
+  }, [liveHasBackdrop, liveSceneBackdrop?.label, scenesWithBackdrop, t]);
 
   // ── Selection: the URL's ?thread, mirrored locally ──────────────────────
   // Local state is the truth the panel renders from; the URL follows it (and
@@ -835,22 +908,37 @@ export function PlanningPanel({ campaignId }: { campaignId: string }) {
           </Button>
         </div>
 
-        {hasCopyableMessages && (
+        {(hasCopyableMessages || showBackdropPicker) && (
           <div className="gx-planning__header">
             <span className="gx-planning__header-title" title={selected?.title || t("chat.untitledThread")}>
-              {selected?.title || t("chat.untitledThread")}
+              {hasCopyableMessages ? (selected?.title || t("chat.untitledThread")) : ""}
             </span>
-            <button
-              type="button"
-              className="gx-copy gx-planning__copy-all"
-              data-copied={copiedAll ? "true" : undefined}
-              disabled={copyingAll}
-              aria-label={copiedAll ? t("chat.copied") : t("chat.copyAllAria")}
-              onClick={() => void copyAllTranscript()}
-            >
-              {copiedAll ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-              <span>{copiedAll ? t("chat.copied") : copyingAll ? t("chat.copyingAll") : t("chat.copyAll")}</span>
-            </button>
+            <div className="gx-planning__header-actions">
+              {showBackdropPicker && (
+                <div className="gx-planning__backdrop-picker" data-testid="planning-backdrop-picker">
+                  <ImageIcon size={14} className="gx-planning__backdrop-icon" aria-hidden="true" />
+                  <Select
+                    aria-label={t("chat.backdropPickerAria")}
+                    options={backdropPickerOptions}
+                    value={effectiveBackdropChoice}
+                    onValueChange={setBackdropChoice}
+                  />
+                </div>
+              )}
+              {hasCopyableMessages && (
+                <button
+                  type="button"
+                  className="gx-copy gx-planning__copy-all"
+                  data-copied={copiedAll ? "true" : undefined}
+                  disabled={copyingAll}
+                  aria-label={copiedAll ? t("chat.copied") : t("chat.copyAllAria")}
+                  onClick={() => void copyAllTranscript()}
+                >
+                  {copiedAll ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  <span>{copiedAll ? t("chat.copied") : copyingAll ? t("chat.copyingAll") : t("chat.copyAll")}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 

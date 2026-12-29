@@ -9,6 +9,7 @@ import { focusManager, onlineManager } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import {
+  ActiveSceneSchema,
   CampaignService,
   SessionService,
   UserSchema,
@@ -88,12 +89,19 @@ const campaign = create(CampaignSchema, {
 // `failProposalReads` makes the next N proposal reads fail the way a network
 // blip does, and `proposalReads` counts them.
 function shellBackend(
-  opts: { live?: boolean; liveElsewhere?: string; pending?: number; noCampaign?: boolean } = {},
+  opts: {
+    live?: boolean;
+    liveElsewhere?: string;
+    pending?: number;
+    noCampaign?: boolean;
+    activeScene?: { id: string; name: string; hasBackdrop?: boolean; backdropRev?: string };
+  } = {},
 ) {
   const state = {
     live: opts.live ?? false,
     liveElsewhere: opts.liveElsewhere ?? "",
     pending: opts.pending ?? 0,
+    activeScene: opts.activeScene,
     startedAt: new Date(Date.now() - (3600 + 12 * 60 + 40) * 1000), // 01:12:40 ago
     proposalReads: 0,
     failProposalReads: 0,
@@ -127,6 +135,8 @@ function shellBackend(
           session: state.live
             ? create(VoiceSessionSchema, { id: "s1", startedAt: timestampFromDate(state.startedAt) })
             : undefined,
+          activeScene: state.live && state.activeScene ? create(ActiveSceneSchema, state.activeScene) : undefined,
+          sceneKnown: true,
         }),
     });
   });
@@ -1123,5 +1133,47 @@ describe("AppShell pending-suggestions count", () => {
       "src",
       "/api/v1/themes/theme-guest-1/assets/app?v=1234567890ab&campaign=c1",
     );
+  });
+
+  it("renders the live Scene backdrop on Session and Planning for GMs and transcripts.read Guests, and clears when Scene ends", async () => {
+    route.screen = "session";
+    route.view = undefined;
+    const guestUser = toCurrentUser(
+      create(GetCurrentUserResponseSchema, {
+        user: create(UserSchema, { name: "Guest Listener", role: "operator", avatar: "" }),
+        guest: create(GuestWorkspaceSchema, {
+          campaignId: "c1",
+          campaignName: "The Sunless Citadel",
+          tenantName: "Host Table",
+          rights: [GuestRight.TRANSCRIPTS_READ],
+        }),
+      }),
+    ) as CurrentUser;
+
+    const { state, queryClient } = renderShell(
+      {
+        live: true,
+        activeScene: { id: "sc-tavern", name: "The Yawning Portal", hasBackdrop: true, backdropRev: "rev7" },
+      },
+      guestUser,
+    );
+
+    await waitFor(() => {
+      const layer = screen.getByTestId("wallpaper-layer");
+      expect(layer).toHaveAttribute("data-surface", "session");
+      expect(layer).toHaveAttribute("data-source", "scene");
+      expect(layer.querySelector("img")).toHaveAttribute(
+        "src",
+        "/api/v1/scenes/sc-tavern/backdrop?v=rev7&campaign=c1",
+      );
+    });
+    expect(screen.getByTestId("nav-live")).toBeInTheDocument();
+
+    // Ending the Scene clears the backdrop cleanly.
+    state.activeScene = undefined;
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(screen.queryByTestId("wallpaper-layer")).toBeNull());
   });
 });

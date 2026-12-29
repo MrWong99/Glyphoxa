@@ -37,6 +37,10 @@ type ServeOptions struct {
 	// CSP overrides [ServeCSP] when non-empty (e.g. adding "; sandbox" for
 	// Theme SVG/raster wallpapers per ADR-0076 §6).
 	CSP string
+	// CacheControl overrides the default "private, no-cache" header when
+	// non-empty (e.g. "private, max-age=300" for content-versioned ?v=<rev>
+	// scene backdrop URLs).
+	CacheControl string
 }
 
 // Serve answers one GET/HEAD for the blob at key: the shared tail of every
@@ -72,7 +76,11 @@ func Serve(w http.ResponseWriter, req *http.Request, store Store, key string, op
 		csp = ServeCSP
 	}
 	h.Set("Content-Security-Policy", csp)
-	h.Set("Cache-Control", "private, no-cache")
+	cc := opt.CacheControl
+	if cc == "" {
+		cc = "private, no-cache"
+	}
+	h.Set("Cache-Control", cc)
 	etag := ServeETag(key, opt.ModTime)
 	h.Set("ETag", etag)
 	if !opt.ModTime.IsZero() {

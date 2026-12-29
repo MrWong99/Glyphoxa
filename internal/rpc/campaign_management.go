@@ -135,6 +135,21 @@ func (s *campaignManagement) UpdateCampaign(
 		trimmed := strings.TrimSpace(*rs)
 		recapStyle = &trimmed
 	}
+	var sceneDiscordChannelID *string
+	if ch := m.SceneDiscordChannelId; ch != nil {
+		trimmed := strings.TrimSpace(*ch)
+		if trimmed != "" {
+			if !isSnowflake(trimmed) {
+				return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("scene_discord_channel_id must be a Discord channel id"))
+			}
+			if s.textChannels != nil {
+				if err := textChannelLinked(ctx, s.textChannels, s.active.logger(), "UpdateCampaign", trimmed); err != nil {
+					return nil, err
+				}
+			}
+		}
+		sceneDiscordChannelID = &trimmed
+	}
 
 	tenantID, err := requireTenant(ctx)
 	if err != nil {
@@ -155,6 +170,8 @@ func (s *campaignManagement) UpdateCampaign(
 		HighlightConfirmWindows: confirmWindows,
 		// recap_style is `optional` too: absent leaves it unchanged, "" clears it.
 		RecapStyle: recapStyle,
+		// scene_discord_channel_id is `optional`: absent leaves unchanged, "" clears.
+		SceneDiscordChannelID: sceneDiscordChannelID,
 	})
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {

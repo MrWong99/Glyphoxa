@@ -6,10 +6,12 @@ import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import type { ReactNode } from "react";
 
 import {
+  ActiveSceneSchema,
   CampaignService,
   GetCampaignRosterResponseSchema,
   GetCampaignTagsResponseSchema,
   GetMapViewResponseSchema,
+  GetSessionResponseSchema,
   GuestRight as R,
   HighlightSchema,
   ListHighlightsResponseSchema,
@@ -26,6 +28,7 @@ import { Providers } from "@/app/Providers";
 import { MemoryScreenNav } from "@/app/screenNav";
 import { makeQueryClient } from "@/lib/queryClient";
 import { AsGuest } from "@/test/guest";
+import { MockEventSource } from "@/test/mockEventSource";
 import { KnowledgePanel } from "./campaign/KnowledgePanel";
 import { MapsPanel } from "./campaign/MapsPanel";
 import { HighlightsStrip } from "./session/HighlightsStrip";
@@ -215,10 +218,32 @@ const ENDED = create(VoiceSessionSchema, {
   lineCount: 40,
 });
 
-function sessions(statuses: ("promoted" | "candidate")[] = ["promoted"], list: VoiceSession[] = [ENDED]) {
+function sessions(
+  statuses: ("promoted" | "candidate")[] = ["promoted"],
+  list: VoiceSession[] = [ENDED],
+  live?: {
+    sessionId?: string;
+    activeScene?: { id: string; name: string; hasBackdrop?: boolean; backdropRev?: string };
+  },
+) {
   const rec = recorder();
+  const running = live
+    ? create(VoiceSessionSchema, {
+        id: live.sessionId ?? "vs-live",
+        status: "running",
+        startedAt: timestampFromDate(new Date("2026-07-12T19:00:00Z")),
+      })
+    : undefined;
   const transport = createRouterTransport(({ service }) => {
     service(SessionService, {
+      getSession: () =>
+        create(GetSessionResponseSchema, {
+          active: live !== undefined,
+          session: running ?? list[0],
+          liveCampaignId: live ? "c-guest" : "",
+          activeScene: live?.activeScene ? create(ActiveSceneSchema, live.activeScene) : undefined,
+          sceneKnown: true,
+        }),
       listSessions: () => create(ListSessionsResponseSchema, { sessions: list }),
       listHighlights: () =>
         create(ListHighlightsResponseSchema, {
@@ -275,13 +300,17 @@ describe("Session Highlights with nothing to show", () => {
 
 describe("Session archive (a guest's Session screen)", () => {
   const realFetch = globalThis.fetch;
+  const realEventSource = globalThis.EventSource;
   afterEach(() => {
     globalThis.fetch = realFetch;
+    globalThis.EventSource = realEventSource;
+    MockEventSource.reset();
   });
 
   it("with highlights.read: the past session's highlights, no transcript, and nothing of the GM's live desk", async () => {
     const fetchMock = vi.fn();
     globalThis.fetch = fetchMock as unknown as typeof fetch;
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
     const { transport, calls } = sessions();
     mount(transport, <SessionArchive />, [R.HIGHLIGHTS_READ]);
 
@@ -290,15 +319,17 @@ describe("Session archive (a guest's Session screen)", () => {
     expect(screen.queryByRole("button", { name: /start session/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /recap/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Session transcript" })).not.toBeInTheDocument();
-    // The live session, the cast and the transcript snapshot were never asked for.
+    // The live session, the cast, EventSource and the transcript snapshot were never asked for.
     expect(calls).not.toContain("GetSession");
     expect(calls).not.toContain("GetCampaignRoster");
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(MockEventSource.instances).toHaveLength(0);
   });
 
-  it("with transcripts.read: the transcript and its search, and no highlights are asked for", async () => {
+  it("with transcripts.read when idle: the past transcript and its search, and no highlights are asked for", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ lines: [] }), { status: 200 }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
     const { transport, calls } = sessions();
     mount(transport, <SessionArchive />, [R.TRANSCRIPTS_READ]);
 
@@ -307,7 +338,88 @@ describe("Session archive (a guest's Session screen)", () => {
     expect(screen.getByRole("heading", { name: "Session transcript" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Highlights" })).not.toBeInTheDocument();
     expect(calls).not.toContain("ListHighlights");
-    expect(calls).not.toContain("GetSession");
+    expect(calls).not.toContain("GetCampaignRoster");
+    expect(MockEventSource.instances).toHaveLength(0);
+  });
+
+  it("with transcripts.read during a live session: streams live lines, typing, active Scene updates, and lets guest browse past sessions without any GM controls", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === "/api/v1/sessions/vs-live") {
+        return new Response(
+          JSON.stringify({
+            lines: [{ id: "u:1", who: "Player", kind: "player", ts: "2026-07-12T19:01:00Z", text: "We push open the tavern door." }],
+            status: "live",
+            typing: { active: false, label: "" },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          lines: [{ id: "u:9", who: "Old Line", kind: "player", ts: "2026-07-11T19:05:00Z", text: "Last week at the dock." }],
+          status: "idle",
+          typing: { active: false, label: "" },
+        }),
+        { status: 200 },
+      );
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+
+    const { transport, calls } = sessions(["promoted"], [ENDED], {
+      sessionId: "vs-live",
+      activeScene: { id: "sc-1", name: "The Yawning Portal", hasBackdrop: true, backdropRev: "r1" },
+    });
+    mount(transport, <SessionArchive />, [R.TRANSCRIPTS_READ]);
+
+    // Live badge, active scene pill, live transcript heading & initial line appear.
+    const liveBar = await screen.findByTestId("guest-live-bar");
+    expect(within(liveBar).getByText("Live")).toBeInTheDocument();
+    expect(within(liveBar).getByTestId("active-scene-pill")).toHaveTextContent("The Yawning Portal");
+    expect(await screen.findByText("We push open the tavern door.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Live transcript" })).toBeInTheDocument();
+
+    // Strictly NO GM-only controls anywhere.
+    expect(screen.queryByRole("button", { name: /start session/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /stop session/i })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("clip-highlight-button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /recap/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /voice/i })).not.toBeInTheDocument();
+    expect(calls).not.toContain("GetCampaignRoster");
+    expect(calls).not.toContain("ListScenes");
+
+    // Live SSE delivers new line, typing indicator, and Scene switch in real time.
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+    const es = MockEventSource.instances[0];
+    expect(es.url).toBe("/api/v1/sessions/vs-live/events");
+
+    es.emit("line", { id: "a:1", who: "Flo", kind: "npc", ts: "2026-07-12T19:01:05Z", text: "Welcome inside, travellers!" });
+    es.emit("status", { status: "live", typing: { active: true, state: "speaking", who: "Flo", label: "Flo is speaking…" } });
+    es.emit("scene", {
+      scene_id: "sc-2",
+      name: "The Undermountain Well",
+      agent_ids: [],
+      off_scene_agent_ids: [],
+      has_backdrop: true,
+      backdrop_rev: "r2",
+    });
+
+    expect(await screen.findByText("Welcome inside, travellers!")).toBeInTheDocument();
+    expect(await screen.findByText("Flo is speaking…")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByTestId("active-scene-pill")).toHaveTextContent("The Undermountain Well"),
+    );
+
+    // Guest can still browse past sessions seamlessly and return to live.
+    fireEvent.click(screen.getByTestId("session-history-open"));
+    const picker = await screen.findByTestId("session-picker");
+    fireEvent.click(within(picker).getByRole("button", { name: /40 lines/ }));
+    expect(await screen.findByText("Last week at the dock.")).toBeInTheDocument();
+    expect(es.closed).toBe(true);
+
+    const backBtn = screen.getByRole("button", { name: "Back to live" });
+    fireEvent.click(backBtn);
+    expect(await screen.findByText("We push open the tavern door.")).toBeInTheDocument();
   });
 
   // The server withholds a session's end reason from a guest (it is the host's

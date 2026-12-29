@@ -1,11 +1,13 @@
 package transcript_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,9 +157,6 @@ func TestSnapshot_GuestIsScopedToTheirCampaign(t *testing.T) {
 	})
 
 	t.Run("the SSE stream applies the same scope before it opens", func(t *testing.T) {
-		// The production mount table gives the SSE route no guest posture at
-		// all (a guest never reaches it); the handler still must not stream
-		// another campaign's session if one did.
 		r, _, _ := newRelay()
 		rec := httptest.NewRecorder()
 		guestMux(r, tenantID, guestCampaign).ServeHTTP(rec,
@@ -166,4 +165,153 @@ func TestSnapshot_GuestIsScopedToTheirCampaign(t *testing.T) {
 			t.Errorf("guest opening another campaign's SSE stream: %d, want 404", rec.Code)
 		}
 	})
+}
+
+// TestServeEvents_GuestFilteringAndRedaction pins that a Campaign Guest
+// watching a live Voice Session over SSE receives ONLY status, redacted line
+// (no speaker_id), and redacted scene (scene_id, name, has_backdrop,
+// backdrop_rev, empty agent_ids/off_scene_agent_ids) — on BOTH replay and live
+// frames — and NEVER receives GM-only frames (mute, standin, spendcap,
+// connection).
+func TestServeEvents_GuestFilteringAndRedaction(t *testing.T) {
+	bus := voiceevent.NewBus()
+	fs := &fakeSessions{id: uuid.New(), active: true}
+	relay := transcript.NewRelay(fwd(t, bus, fs), fs, nil, nil)
+	relay.SetCampaignScope(func(context.Context, uuid.UUID, uuid.UUID) (bool, error) { return true, nil })
+	t.Cleanup(relay.CloseStreams)
+
+	// Pre-populate replay buffer with both allowed and GM-only events.
+	bus.Publish(voiceevent.ConnectionStateChanged{At: time.Now(), State: voiceevent.ConnectionConnected, Detail: "secret-gateway-detail"})
+	bus.Publish(voiceevent.STTFinal{At: time.Now(), Text: "Replay line", TurnID: "t1", SpeakerID: "999888777666555444"})
+	bus.Publish(voiceevent.MuteChanged{At: time.Now(), AgentID: "agent-secret", Muted: true})
+	bus.Publish(voiceevent.StandInChanged{At: time.Now(), CharacterID: "char-1", Name: "Kira", Active: true, Reason: "gm"})
+	bus.Publish(voiceevent.SpendCapReached{At: time.Now(), Level: voiceevent.SpendCapSoft})
+	bus.Publish(voiceevent.SceneChanged{
+		At: time.Now(), SceneID: "scene-1", Name: "The Tavern",
+		AgentIDs: []string{"npc-1"}, OffAgentIDs: []string{"npc-2"},
+		HasBackdrop: true, BackdropRev: "rev-abc",
+	})
+
+	// Also verify guest snapshot blanks connection alongside speaker_id.
+	snapRec := httptest.NewRecorder()
+	guestMux(relay, uuid.New(), uuid.New()).ServeHTTP(snapRec,
+		httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+fs.id.String(), nil))
+	var view transcript.View
+	if err := json.NewDecoder(snapRec.Body).Decode(&view); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if view.Connection != "" {
+		t.Errorf("guest snapshot leaked connection = %q", view.Connection)
+	}
+
+	// Open a live guest SSE stream against an httptest.Server.
+	srv := httptest.NewServer(guestMux(relay, uuid.New(), uuid.New()))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/sessions/"+fs.id.String()+"/events", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET events: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("guest SSE status = %d, want 200", resp.StatusCode)
+	}
+
+	type sseFrame struct {
+		event string
+		data  string
+	}
+	frames := make(chan sseFrame, 32)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		var cur sseFrame
+		for sc.Scan() {
+			line := sc.Text()
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				cur.event = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				cur.data = strings.TrimPrefix(line, "data: ")
+			case line == "" && cur.event != "":
+				frames <- cur
+				cur = sseFrame{}
+			}
+		}
+		close(frames)
+	}()
+
+	// Wait for the replayed scene frame (after status + line).
+	var got []sseFrame
+	collectUntil := func(wantEvent, wantSubstr string) {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case f, ok := <-frames:
+				if !ok {
+					t.Fatalf("SSE stream closed before seeing %s (%s); got %+v", wantEvent, wantSubstr, got)
+				}
+				got = append(got, f)
+				if f.event == wantEvent && strings.Contains(f.data, wantSubstr) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s (%s); got %+v", wantEvent, wantSubstr, got)
+			}
+		}
+	}
+	collectUntil("scene", `"scene-1"`)
+
+	// Now publish LIVE GM-only + allowed frames and verify live filtering too.
+	bus.Publish(voiceevent.MuteChanged{At: time.Now(), AgentID: "agent-live-secret", Muted: true})
+	bus.Publish(voiceevent.SpendCapReached{At: time.Now(), Level: voiceevent.SpendCapHard})
+	bus.Publish(voiceevent.ConnectionStateChanged{At: time.Now(), State: voiceevent.ConnectionFailed, Detail: "live-err"})
+	bus.Publish(voiceevent.STTFinal{At: time.Now(), Text: "Live line", TurnID: "t2", SpeakerID: "111222333444555666"})
+	bus.Publish(voiceevent.SceneChanged{
+		At: time.Now(), SceneID: "scene-2", Name: "The Dungeon",
+		AgentIDs: []string{"boss-npc"}, OffAgentIDs: []string{"npc-1"},
+		HasBackdrop: true, BackdropRev: "rev-def",
+	})
+	collectUntil("scene", `"scene-2"`)
+	cancel()
+
+	var sawLine1, sawLine2, sawScene1, sawScene2 bool
+	for _, f := range got {
+		switch f.event {
+		case "status":
+			// Allowed.
+		case "line":
+			if strings.Contains(f.data, "speaker_id") || strings.Contains(f.data, "999888777") || strings.Contains(f.data, "111222333") {
+				t.Errorf("guest line frame leaked speaker_id: %s", f.data)
+			}
+			if strings.Contains(f.data, "Replay line") {
+				sawLine1 = true
+			}
+			if strings.Contains(f.data, "Live line") {
+				sawLine2 = true
+			}
+		case "scene":
+			if strings.Contains(f.data, "npc-1") || strings.Contains(f.data, "npc-2") || strings.Contains(f.data, "boss-npc") {
+				t.Errorf("guest scene frame leaked NPC line-up: %s", f.data)
+			}
+			if strings.Contains(f.data, `"scene-1"`) && strings.Contains(f.data, `"has_backdrop":true`) && strings.Contains(f.data, `"backdrop_rev":"rev-abc"`) {
+				sawScene1 = true
+			}
+			if strings.Contains(f.data, `"scene-2"`) && strings.Contains(f.data, `"has_backdrop":true`) && strings.Contains(f.data, `"backdrop_rev":"rev-def"`) {
+				sawScene2 = true
+			}
+		default:
+			t.Errorf("guest SSE received forbidden GM event %q: %s", f.event, f.data)
+		}
+	}
+	if !sawLine1 || !sawLine2 || !sawScene1 || !sawScene2 {
+		t.Fatalf("missing expected guest frames: line1=%v line2=%v scene1=%v scene2=%v; got=%+v",
+			sawLine1, sawLine2, sawScene1, sawScene2, got)
+	}
 }

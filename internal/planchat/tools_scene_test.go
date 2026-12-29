@@ -51,7 +51,10 @@ func (f *fakeStore) CreateScene(_ context.Context, campaignID uuid.UUID, in stor
 	if f.sceneErr != nil {
 		return storage.Scene{}, f.sceneErr
 	}
-	s := storage.Scene{ID: uuid.New(), CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+	s := storage.Scene{
+		ID: uuid.New(), CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs,
+		BackdropMapID: in.BackdropMapID, BackdropNodeID: in.BackdropNodeID,
+	}
 	f.scenes = append(f.scenes, s)
 	return s, nil
 }
@@ -62,7 +65,10 @@ func (f *fakeStore) UpdateScene(_ context.Context, campaignID, id uuid.UUID, in 
 	}
 	for i, s := range f.scenes {
 		if s.ID == id && s.CampaignID == campaignID {
-			f.scenes[i] = storage.Scene{ID: id, CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs}
+			f.scenes[i] = storage.Scene{
+				ID: id, CampaignID: campaignID, Name: in.Name, Note: in.Note, AgentIDs: in.AgentIDs,
+				BackdropMapID: in.BackdropMapID, BackdropNodeID: in.BackdropNodeID,
+			}
 			return f.scenes[i], nil
 		}
 	}
@@ -237,6 +243,33 @@ func TestListScenes_ReadsScenesAndTheCast(t *testing.T) {
 	out, _ = runTool(t, eng, context.Background(), c.campaignID, "list_scenes", `{}`)
 	if !strings.Contains(out, "The pub") || !strings.Contains(out, "Smoky.") || !strings.Contains(out, "Greta") {
 		t.Fatalf("list = %q", out)
+	}
+}
+
+// TestPrepareScene_PreservesBackdropLink: updating an existing Scene via the
+// planning chat's prepare_scene tool must never wipe a GM-linked backdrop Map
+// or Wiki Node.
+func TestPrepareScene_PreservesBackdropLink(t *testing.T) {
+	c := newSceneCast()
+	eng, _, _ := newTestEngine(t, c.st, &scriptedProvider{})
+	nodeID := uuid.New()
+	c.st.scenes = []storage.Scene{{
+		ID:             uuid.New(),
+		CampaignID:     c.campaignID,
+		Name:           "The pub",
+		Note:           "Quiet.",
+		AgentIDs:       []uuid.UUID{c.bart.ID},
+		BackdropNodeID: uuid.NullUUID{UUID: nodeID, Valid: true},
+	}}
+
+	if _, err := runTool(t, eng, context.Background(), c.campaignID, "prepare_scene", `{"name":"The pub","note":"Rowdy now."}`); err != nil {
+		t.Fatalf("prepare_scene update: %v", err)
+	}
+	if got := c.st.scenes[0].BackdropNodeID; !got.Valid || got.UUID != nodeID {
+		t.Fatalf("prepare_scene wiped BackdropNodeID: got %+v, want %s", got, nodeID)
+	}
+	if c.st.scenes[0].Note != "Rowdy now." {
+		t.Fatalf("note = %q, want updated note", c.st.scenes[0].Note)
 	}
 }
 

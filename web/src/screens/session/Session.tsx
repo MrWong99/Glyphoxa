@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createClient } from "@connectrpc/connect";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Copy, Download, Mic, Play, Scissors, ScrollText, Square, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Copy, Download, Drama, Mic, Play, Scissors, ScrollText, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { SessionService, CampaignService, ProviderService } from "@gen/glyphoxa/management/v1/management_pb";
@@ -777,6 +777,16 @@ export function Session() {
               {/* The clock only means something while a session runs; idle, a
                   frozen 00:00:00 reads as a stuck timer. */}
               {active && <SessionClock startMs={startedMs} />}
+              {active && data?.activeScene?.name && (
+                <span
+                  className="gx-session__scene-pill"
+                  data-testid="active-scene-pill"
+                  title={t("scenes.activeSceneLabel", { name: data.activeScene.name })}
+                >
+                  <Drama size={13} aria-hidden="true" />
+                  <span className="gx-session__scene-pill-name">{data.activeScene.name}</span>
+                </span>
+              )}
               {active && estimatedSpendUsd > 0 && (
                 <span className="gx-session__spend" data-testid="spend-inline">
                   {t("session.spendInline", { usd: formatUsd(estimatedSpendUsd, lang) })}

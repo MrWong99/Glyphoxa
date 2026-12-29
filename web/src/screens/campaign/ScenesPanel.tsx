@@ -6,6 +6,7 @@ import { Drama, Pencil, Play, Plus, Square, Trash2, Users } from "lucide-react";
 
 import { CampaignService } from "@gen/glyphoxa/management/v1/management_pb";
 import type { Agent, Scene } from "@gen/glyphoxa/management/v1/management_pb";
+import { useCampaignId } from "@/app/CampaignScope";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -16,6 +17,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { useI18n, type TFunc } from "@/i18n";
 import { apiErrorMessage, errorMessage } from "@/lib/connectError";
 import { invalidateMethodQueries } from "@/lib/queryClient";
+import { sceneBackdropURL } from "@/lib/sceneBackdrop";
 import { useLiveSession } from "@/lib/useLiveSession";
 import { isSceneGone, sceneError } from "@/screens/session/sceneError";
 import { useVoiceControls } from "@/screens/session/useVoiceControls";
@@ -44,6 +46,7 @@ type Editing = { scene: Scene | null } | null;
 export function ScenesPanel() {
   const { t } = useI18n();
   const { openView } = useCampaignScreen();
+  const campaignId = useCampaignId();
   const rosterQuery = useQuery(CampaignService.method.getCampaignRoster, {}, { retry: rosterRetry });
   const scenesQuery = useQuery(CampaignService.method.listScenes, {});
   const [editing, setEditing] = useState<Editing>(null);
@@ -143,6 +146,7 @@ export function ScenesPanel() {
             <li key={s.id}>
               <SceneCard
                 scene={s}
+                campaignId={campaignId}
                 npcsById={npcsById}
                 rosterLoaded={rosterLoaded}
                 t={t}
@@ -196,6 +200,7 @@ export function ScenesPanel() {
 
 function SceneCard({
   scene,
+  campaignId,
   npcsById,
   rosterLoaded,
   t,
@@ -204,6 +209,7 @@ function SceneCard({
   onDelete,
 }: {
   scene: Scene;
+  campaignId?: string;
   npcsById: Map<string, Agent>;
   rosterLoaded: boolean;
   t: TFunc;
@@ -212,12 +218,28 @@ function SceneCard({
   onDelete: () => void;
 }) {
   const active = live !== null && live.activeSceneId === scene.id;
+  const [thumbFailedSrc, setThumbFailedSrc] = useState<string | null>(null);
+  const backdropUrl = scene.hasBackdrop
+    ? sceneBackdropURL(scene.id, { rev: scene.backdropRev, campaignId })
+    : null;
+  const showThumb = backdropUrl !== null && thumbFailedSrc !== backdropUrl;
   return (
     <article
       className={"gx-card gx-scenes__card" + (active ? " gx-card--live" : "")}
       data-scene-id={scene.id}
       data-active={active ? "true" : undefined}
     >
+      {showThumb && (
+        <div className="gx-scenes__thumb" data-testid="scene-card-backdrop">
+          <img
+            src={backdropUrl}
+            alt=""
+            decoding="async"
+            loading="lazy"
+            onError={() => setThumbFailedSrc(backdropUrl)}
+          />
+        </div>
+      )}
       <div className="gx-scenes__head">
         <h3 className="gx-scenes__name">{scene.name}</h3>
         {active && (

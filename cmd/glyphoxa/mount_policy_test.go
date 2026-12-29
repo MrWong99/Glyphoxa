@@ -36,6 +36,8 @@ func TestPlainMountPolicy(t *testing.T) {
 		// Node portraits (#590) — the third blob owner's byte route, same posture
 		// for the same reason.
 		"GET /api/v1/knowledge/nodes/{id}/portrait": auth.TenantRequired,
+		// Scene backdrops (ADR-0072 amendment) — guarded byte mount.
+		"GET /api/v1/scenes/{id}/backdrop": auth.TenantRequired,
 		// Theme wallpaper assets (ADR-0076, #874) — guarded byte mount.
 		"GET /api/v1/themes/{themeId}/assets/{surface}": auth.TenantRequired,
 		// Browser Planning Call WebSocket (ADR-0079) — GM-only full-duplex voice.
@@ -70,12 +72,14 @@ func TestPlainMountPolicy(t *testing.T) {
 func TestPlainMountGuestPolicy(t *testing.T) {
 	t.Parallel()
 	want := map[string][]auth.GuestRight{
+		"GET /api/v1/sessions/{id}/events":              {auth.RightTranscriptsRead},
 		"GET /api/v1/sessions/{id}":                     {auth.RightTranscriptsRead},
 		"GET /api/v1/highlights/{id}/clip":              {auth.RightHighlightsRead},
 		"GET /api/v1/highlights/{id}/image":             {auth.RightHighlightsRead},
 		"GET /api/v1/highlights/{id}/sound":             {auth.RightHighlightsRead},
 		"GET /api/v1/maps/{id}/image":                   {auth.RightMapsRead},
 		"GET /api/v1/knowledge/nodes/{id}/portrait":     {auth.RightWikiRead},
+		"GET /api/v1/scenes/{id}/backdrop":              {auth.RightTranscriptsRead},
 		"GET /api/v1/themes/{themeId}/assets/{surface}": nil,
 	}
 	if len(plainMountGuestPolicy) != len(want) {
@@ -106,10 +110,9 @@ func TestPlainMountGuestPolicy(t *testing.T) {
 			t.Errorf("%s: a state-changing mount is open to guests (%v)", pattern, posture.Rights())
 		}
 	}
-	// The five that must stay closed, named — so removing one from this list
+	// The four that must stay closed, named — so removing one from this list
 	// is as deliberate as adding a row above.
 	for _, pattern := range []string{
-		"GET /api/v1/sessions/{id}/events",
 		"GET /api/v1/campaigns/{id}/export",
 		browserPlanningCallWSPattern,
 		importMountPattern,
@@ -158,6 +161,7 @@ func TestPlainMountCampaignScoped(t *testing.T) {
 	want := map[string]bool{
 		"GET /api/v1/maps/{id}/image":                   true,
 		"GET /api/v1/knowledge/nodes/{id}/portrait":     true,
+		"GET /api/v1/scenes/{id}/backdrop":              true,
 		"GET /api/v1/highlights/{id}/clip":              true,
 		"GET /api/v1/highlights/{id}/image":             true,
 		"GET /api/v1/highlights/{id}/sound":             true,
