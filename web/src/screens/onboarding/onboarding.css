@@ -1,26 +1,42 @@
 /* Onboarding's "Next" list: the Setup checklist's steps, in order, on the
  * login card (login.css). */
 .gx-login__next {
-  margin: 0 0 8px;
+  width: 100%;
+  margin: var(--spacing-xs) 0;
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
   text-align: left;
 }
 
 .gx-login__next-title {
-  margin: 0 0 4px;
-  font-size: var(--body-sm);
+  margin: 0 0 var(--spacing-sm);
+  font-size: var(--body-xs);
   font-weight: var(--weight-semibold);
-  color: var(--text-strong);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
 }
 
 .gx-login__next-list {
-  margin: 0 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 var(--spacing-sm);
   padding-left: var(--spacing-lg);
   font-size: var(--body-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--body-line-tight);
   color: var(--text-default);
+}
+
+.gx-login__next-list li::marker {
+  color: var(--gold);
+  font-weight: var(--weight-semibold);
 }
 
 .gx-login__next-hint {
   margin: 0;
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
+  line-height: var(--body-line-tight);
   color: var(--text-muted);
 }

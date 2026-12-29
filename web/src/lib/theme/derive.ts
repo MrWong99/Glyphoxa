@@ -181,11 +181,11 @@ export interface DerivedTheme {
   contrast: ThemeContrastReport;
 }
 
-const DEFAULT_DARK_SPEAKERS = ["#00ddff", "#3fe1b0", "#ab71ff", "#ffbd4f", "#ff4aa2", "#ff8a50"] as const;
-const DEFAULT_LIGHT_SPEAKERS = ["#00698c", "#007a5e", "#7542e5", "#945a00", "#b8146b", "#b84414"] as const;
+const DEFAULT_DARK_SPEAKERS = ["#5ad9ef", "#42d9a8", "#b58aff", "#e6b655", "#f578b8", "#f59362"] as const;
+const DEFAULT_LIGHT_SPEAKERS = ["#0b6782", "#0c7559", "#6136cc", "#8a5506", "#ad1866", "#b04215"] as const;
 
-const DEFAULT_DARK_NODES = ["#4fa9ff", "#ab71ff", "#35c48d", "#ffbd4f", "#ff7139", "#ff4f5e", "#8b93a7"] as const;
-const DEFAULT_LIGHT_NODES = ["#0258b8", "#6835dc", "#0a7a56", "#945a00", "#b84414", "#c50042", "#585f72"] as const;
+const DEFAULT_DARK_NODES = ["#64b5ff", "#b58aff", "#42d9a8", "#e6b655", "#f58b58", "#f46875", "#9ca3b8"] as const;
+const DEFAULT_LIGHT_NODES = ["#1156ad", "#6136cc", "#0c7559", "#8a5506", "#b04215", "#bf1545", "#52586b"] as const;
 
 /**
  * Deterministically derives the full semantic CSS custom-property map from a

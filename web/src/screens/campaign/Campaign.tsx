@@ -198,6 +198,7 @@ function CampaignHost({ view }: { view: CampaignView }) {
             the view is for. The Overview renders its own. */}
         {view !== "overview" && (
           <PageHeader
+            className="gx-campaign-header"
             eyebrow={campaign?.system || undefined}
             title={campaign?.name ?? t("campaign.fallbackTitle")}
             description={t(campaignLede(view, can.guest))}

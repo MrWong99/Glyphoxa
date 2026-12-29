@@ -16,16 +16,30 @@
  * sticky inside the content scroller (.gx-content), and the transcript
  * scrolls in its own bounded pane — so Stop and mute never leave the screen.
  */
+.gx-session-screen .gx-page-header {
+  align-items: center;
+  gap: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
+}
+
+.gx-session-screen .gx-page-header__text {
+  gap: 2px;
+}
+
+.gx-session-screen .gx-page-header__title {
+  font-size: var(--display-xs);
+}
+
 .gx-session__layout {
   /* The measured height of the sticky bar (set from Session.tsx); the fallback
    * is the one-row bar. */
   --gx-session-bar: var(--gx-session-bar-h, 72px);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 308px;
+  grid-template-columns: minmax(0, 1fr) 296px;
   grid-template-areas:
     "top top"
     "main rail";
-  column-gap: var(--spacing-xl);
+  column-gap: var(--spacing-lg);
   row-gap: var(--spacing-md);
   align-items: start;
 }
@@ -43,16 +57,22 @@
   gap: var(--spacing-md);
 }
 
-/* Live: the bar sticks to the top of the content area. The wrapper carries the
- * page colour so a scrolling line never shows above the card or around its
- * rounded corners; the negative margin gives that padding back to the layout. */
+/* Live: the bar sticks to the top of the content area. The wrapper carries a
+ * calm frosted-glass surface so scrolling lines recede cleanly behind the
+ * console; the negative margin gives that padding back to the layout. */
 .gx-session-screen[data-live] .gx-session__top {
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
-  padding-block: var(--spacing-sm);
-  margin-block: calc(-1 * var(--spacing-sm));
+  padding-block: var(--spacing-xs);
+  margin-block: calc(-1 * var(--spacing-xs));
   background: var(--surface-base);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-session-screen[data-live] .gx-session__top {
+    background: var(--surface-glass);
+    backdrop-filter: blur(12px);
+  }
 }
 
 /* The Action bar's suggestion list opens in place, inside this sticky layer.
@@ -66,17 +86,39 @@
 }
 
 /* Control card: the bar (status + clock on the left, Start/Stop on the right)
- * and, while idle, the pre-flight list under it. */
+ * and, while idle, the pre-flight list under it. When paired with the wide
+ * Action bar below, both merge into one cohesive Studio Console separated by
+ * crisp 1px hairlines instead of nested floating boxes. */
 .gx-session__control {
-  padding: var(--spacing-md) var(--spacing-lg);
-  gap: var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  gap: var(--spacing-sm);
+}
+
+.gx-session-screen[data-live] .gx-session__control.gx-card--accent::before {
+  background: linear-gradient(90deg, var(--status-live), var(--rune), var(--arcane));
+  opacity: 0.9;
+}
+
+.gx-session__control:has(+ .gx-actionbar:not(.gx-actionbar--compact)) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  box-shadow: var(--shadow-inset);
+}
+
+.gx-session__control + .gx-actionbar:not(.gx-actionbar--compact) {
+  margin-top: 0;
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  background: var(--surface-card-subtle);
+  box-shadow: var(--shadow-sm);
 }
 
 .gx-session__bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--spacing-md) var(--spacing-lg);
+  gap: var(--spacing-sm) var(--spacing-md);
   flex-wrap: wrap;
 }
 
@@ -95,16 +137,18 @@
 /* Large monospace count-up, HH:MM:SS. */
 .gx-session__timer {
   font-family: var(--font-mono);
-  font-size: var(--body-xl);
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-size: var(--body-lg);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.03em;
+  color: var(--text-strong);
   font-variant-numeric: tabular-nums;
 }
 
 /* "Estimated spend $x" beside the clock — an estimate, so it stays quiet. */
 .gx-session__spend {
+  font-family: var(--font-mono);
   color: var(--text-subtle);
-  font-size: var(--body-sm);
+  font-size: var(--mono-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -116,12 +160,17 @@
   max-width: 240px;
   padding: 3px 10px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-default);
-  background: var(--surface-raised);
+  border: 1px solid var(--border-gold);
+  background: var(--gold-soft);
   color: var(--text-strong);
   font-size: var(--body-xs);
   font-weight: var(--weight-semibold);
   line-height: var(--body-line-tight);
+}
+
+.gx-session__scene-pill > svg {
+  flex: 0 0 auto;
+  color: var(--gold);
 }
 
 .gx-session__scene-pill-name {
@@ -162,11 +211,11 @@
 .gx-preflight {
   list-style: none;
   margin: 0;
-  padding: var(--spacing-md) 0 0;
+  padding: var(--spacing-sm) 0 0;
   border-top: 1px solid var(--border-subtle);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--spacing-sm) var(--spacing-lg);
+  gap: var(--spacing-xs) var(--spacing-lg);
 }
 
 .gx-preflight__row {
@@ -174,6 +223,7 @@
   align-items: flex-start;
   gap: var(--spacing-sm);
   min-width: 0;
+  padding-block: 4px;
 }
 
 .gx-preflight__icon {
@@ -181,19 +231,27 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   margin-top: 1px;
+  border-radius: var(--radius-pill);
   color: var(--text-subtle);
 }
 .gx-preflight__row[data-tone="ok"] .gx-preflight__icon {
+  background: var(--status-live-bg);
   color: var(--status-success);
 }
 .gx-preflight__row[data-tone="warn"] .gx-preflight__icon {
+  background: var(--status-warning-bg);
   color: var(--status-warning);
 }
 .gx-preflight__row[data-tone="block"] .gx-preflight__icon {
+  background: var(--status-danger-bg);
   color: var(--status-danger);
+}
+.gx-preflight__row[data-tone="info"] .gx-preflight__icon {
+  background: var(--status-info-bg);
+  color: var(--status-info);
 }
 
 .gx-preflight__text {
@@ -207,14 +265,15 @@
 }
 
 .gx-preflight__title {
-  font-size: var(--body-sm);
-  font-weight: 700;
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
   color: var(--text-strong);
 }
 
 .gx-preflight__detail {
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 .gx-preflight__row[data-tone="block"] .gx-preflight__detail {
@@ -239,25 +298,34 @@
   grid-area: rail;
   position: sticky;
   top: var(--spacing-md);
-  max-height: calc(100dvh - 60px - 2 * var(--spacing-md) - var(--gx-assist-room, 0px));
+  max-height: calc(100dvh - var(--topbar-height) - 2 * var(--spacing-md) - var(--gx-assist-room, 0px));
   overflow-y: auto;
-  padding: var(--spacing-lg);
+  padding: var(--spacing-md);
   border: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
+  background: var(--surface-card-subtle);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm);
 }
 .gx-session-screen[data-live] .gx-voice-panel {
-  top: calc(var(--gx-session-bar) + var(--spacing-md));
-  max-height: calc(100dvh - 60px - var(--gx-session-bar) - 2 * var(--spacing-md) - var(--gx-assist-room, 0px));
+  top: calc(var(--gx-session-bar) + var(--spacing-sm));
+  max-height: calc(
+    100dvh - var(--topbar-height) - var(--gx-session-bar) - var(--spacing-md) - var(--spacing-sm) -
+      var(--gx-assist-room, 0px)
+  );
 }
 
 .gx-voice-panel__head {
   display: flex;
-  flex-direction: column;
-  gap: var(--spacing-md);
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  padding-bottom: var(--spacing-sm);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .gx-voice-panel__titles {
@@ -265,43 +333,52 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .gx-voice-panel__title {
   margin: 0;
-  font-size: var(--body-md);
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
 }
 
 .gx-voice-panel__count {
   margin: 0;
   font-size: var(--body-xs);
   color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
 }
 
-/* Full-width Mute all / Unmute all button. */
+/* Compact inline Mute all / Unmute all control. */
 .gx-voice-panel__all {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--spacing-sm);
-  width: 100%;
-  min-height: 36px;
-  padding: var(--spacing-sm) var(--spacing-md);
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-md);
-  background: var(--surface-inset);
+  gap: 5px;
+  flex: 0 0 auto;
+  min-height: var(--control-sm);
+  padding: 4px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
   color: var(--text-default);
   font: inherit;
-  font-size: var(--mono-sm);
-  font-weight: 600;
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
   cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 .gx-voice-panel__all:hover:not(:disabled) {
-  border-color: var(--border-control-hover);
+  border-color: var(--border-strong);
+  background: var(--surface-card-hover);
   color: var(--text-strong);
 }
 .gx-voice-panel__all:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -314,7 +391,7 @@
 .gx-voice-panel__body {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm);
 }
 
 .gx-voice-panel__rows {
@@ -323,16 +400,19 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: 2px;
 }
 
 .gx-voice-row {
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);
-  padding: var(--spacing-xs) var(--spacing-sm);
-  margin-inline: calc(-1 * var(--spacing-sm));
-  border-radius: var(--radius-md);
+  padding: 6px var(--spacing-sm);
+  margin-inline: calc(-1 * var(--spacing-xs));
+  border-radius: var(--radius-sm);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 .gx-voice-row[data-muted] .gx-voice-row__meta,
 .gx-voice-row[data-muted] .gx-voice-row__dot {
@@ -352,30 +432,30 @@
   margin-inline-start: var(--spacing-xs);
   vertical-align: middle;
 }
-/* The Agent that is speaking right now: tinted in its own colour, so the mute
- * target is the row that is lit. */
+/* The Agent that is speaking right now: clean left accent bar + soft tint in
+ * its own speaker colour so the mute target stands out without heavy glow. */
 .gx-voice-row[data-speaking] {
-  background: color-mix(in srgb, var(--gx-speaker, var(--rune)) 12%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gx-speaker, var(--rune)) 45%, transparent) inset;
+  background: color-mix(in oklab, var(--gx-speaker, var(--rune)) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--gx-speaker, var(--rune));
 }
 
 .gx-voice-row__dot {
   flex: 0 0 auto;
-  width: 12px;
-  height: 12px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--gx-speaker, var(--text-muted));
 }
 .gx-voice-row__dot[data-speaking] {
-  animation: gx-speaker-pulse 1.4s ease-out infinite;
+  animation: gx-speaker-pulse 1.5s var(--ease-out) infinite;
 }
 
 @keyframes gx-speaker-pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--gx-speaker, var(--rune)) 60%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--gx-speaker, var(--rune)) 48%, transparent);
   }
   100% {
-    box-shadow: 0 0 0 8px transparent;
+    box-shadow: 0 0 0 6px transparent;
   }
 }
 
@@ -387,8 +467,8 @@
 }
 
 .gx-voice-row__name {
-  font-size: var(--mono-sm);
-  font-weight: 600;
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
   color: var(--text-default);
   overflow-wrap: anywhere;
 }
@@ -402,34 +482,39 @@
 }
 .gx-voice-row[data-speaking] .gx-voice-row__state {
   color: var(--gx-speaker, var(--rune));
-  font-weight: 700;
+  font-weight: var(--weight-semibold);
 }
 
-/* Square icon toggle; the muted state is red-tinted. */
+/* Clean ghost icon toggle; the muted state gets a subtle danger tint. */
 .gx-voice-row__toggle {
   flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-default);
+  color: var(--text-muted);
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 .gx-voice-row__toggle:hover:not(:disabled) {
-  border-color: var(--border-control-hover);
+  background: color-mix(in oklab, var(--arcane) 10%, transparent);
+  border-color: var(--border-subtle);
   color: var(--text-strong);
 }
 .gx-voice-row__toggle[data-muted] {
-  border-color: color-mix(in srgb, var(--status-danger) 42%, transparent);
-  background: color-mix(in srgb, var(--status-danger) 9%, transparent);
+  border-color: color-mix(in oklab, var(--status-danger) 36%, transparent);
+  background: var(--status-danger-bg);
   color: var(--status-danger);
 }
 .gx-voice-row__toggle:disabled {
-  opacity: 0.5;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -465,13 +550,13 @@
 }
 
 /* The Scene switcher (ADR-0072): above the NPC rows while live. One pill per
- * Scene plus Everyone; the pressed one is the Scene the session is in. The
- * pills are the wiki editor's board chips (boards.css), restated here: the
- * Session chunk does not load the campaign sheets. */
+ * Scene plus Everyone; the pressed one is the Scene the session is in. */
 .gx-scene-switch {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
+  padding-bottom: var(--spacing-sm);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .gx-scene-switch__options {
   display: flex;
@@ -481,27 +566,37 @@
 .gx-scene-switch__option {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-xs);
-  min-height: 32px;
-  padding: 3px 12px;
-  border: 1px solid var(--border-default);
+  gap: 5px;
+  min-height: var(--control-sm);
+  padding: 3px 10px;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
   background: transparent;
   font: inherit;
   font-size: var(--body-xs);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
   line-height: var(--body-line-tight);
-  color: var(--text-default);
+  color: var(--text-muted);
   cursor: pointer;
   overflow-wrap: anywhere;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 .gx-scene-switch__option:hover {
-  border-color: var(--border-strong);
+  border-color: var(--border-default);
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
+  color: var(--text-strong);
 }
 .gx-scene-switch__option[aria-pressed="true"] {
-  border-color: var(--border-strong);
-  background: color-mix(in srgb, var(--arcane) 26%, var(--surface-card));
+  border-color: var(--border-gold);
+  background: var(--gold-soft);
   color: var(--text-strong);
+  font-weight: var(--weight-semibold);
+}
+.gx-scene-switch__option[aria-pressed="true"] > svg {
+  color: var(--gold);
 }
 .gx-scene-switch__option[aria-disabled="true"] {
   opacity: 0.6;
@@ -518,18 +613,20 @@
   display: flex;
   flex-direction: column;
   gap: var(--spacing-xs);
-  padding-top: var(--spacing-md);
-  border-top: 1px solid var(--border-default);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--border-subtle);
 }
 .gx-voice-panel__subtitle {
   margin: 0;
-  font-size: var(--body-sm);
-  font-weight: 700;
-  color: var(--text-strong);
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: var(--overline-tracking);
+  text-transform: uppercase;
+  color: var(--text-subtle);
 }
 .gx-voice-row[data-on] .gx-voice-row__state {
   color: var(--rune);
-  font-weight: 700;
+  font-weight: var(--weight-semibold);
 }
 /* Why a Character has no stand-in yet; it opens Players, where that is fixed. */
 .gx-voice-row__fix {
@@ -558,10 +655,12 @@
  * a warning under it when the session ended by itself, and Recap at the end. */
 .gx-session__last {
   padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-inset);
-  color: var(--text-subtle);
+  background: var(--surface-raised);
+  color: var(--text-muted);
   font-size: var(--body-sm);
+  font-variant-numeric: tabular-nums;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -618,6 +717,8 @@
 .gx-session__recap {
   padding: var(--spacing-md) var(--spacing-lg);
   gap: var(--spacing-sm);
+  border-color: var(--border-gold);
+  background: var(--wash-gold), var(--surface-card);
 }
 
 .gx-session__recap-head {
@@ -626,19 +727,23 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--spacing-xs) var(--spacing-md);
+  padding-bottom: var(--spacing-xs);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .gx-session__recap-label {
-  color: var(--text-subtle);
-  font-size: var(--body-xs);
+  color: var(--gold);
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--overline-tracking);
+  font-variant-numeric: tabular-nums;
 }
 
 .gx-session__recap-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--spacing-xs);
+  gap: 2px;
 }
 
 /* Read aloud while there is no live session to speak in: dimmed like a
@@ -664,13 +769,16 @@
 
 .gx-session__recap-text {
   margin: 0;
-  line-height: 1.55;
+  line-height: 1.62;
+  color: var(--text-default);
+  text-wrap: pretty;
 }
 
 .gx-session__recap-note {
   margin: 0;
   color: var(--text-subtle);
   font-size: var(--body-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- Tabs and their panels ---------------------------------------------------- */
@@ -683,7 +791,7 @@
 .gx-session__panel {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm);
   min-width: 0;
 }
 /* A panel that is not the selected tab stays mounted (a clip keeps playing);
@@ -702,7 +810,9 @@
 
 .gx-session__panel-title {
   margin: 0;
-  font-size: var(--body-lg);
+  font-size: var(--body-md);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
 }
 
 .gx-session__export {
@@ -730,23 +840,34 @@
  * escape its clip, and stretch the PAGE to the transcript's full height. */
 .gx-transcript-pane {
   position: relative;
-  /* What stands above the pane: the topbar, the header, the control card and
-   * the tab strip (a literal), plus the Action bar under the control card,
-   * which is measured (Session.tsx) — it wraps, and grows by a row when it has
-   * a result to show. Without a bar the variable is unset. */
-  --gx-pane-chrome: calc(380px + var(--gx-session-actionbar-h, 0px));
+  /* What stands above the pane: the topbar, the compact header, the control
+   * card and the tab strip (a literal), plus the Action bar under the control
+   * card, which is measured (Session.tsx) — it wraps, and grows by a row when
+   * it has a result to show. Without a bar the variable is unset. */
+  --gx-pane-chrome: calc(310px + var(--gx-session-actionbar-h, 0px));
   max-height: max(280px, calc(100dvh - var(--gx-pane-chrome) - var(--gx-assist-room, 0px)));
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: var(--spacing-md) var(--spacing-lg);
-  background: var(--surface-card);
+  background:
+    linear-gradient(var(--surface-card) 30%, transparent) center top,
+    linear-gradient(transparent, var(--surface-card) 70%) center bottom,
+    radial-gradient(farthest-side at 50% 0, color-mix(in oklab, var(--surface-void) 48%, transparent), transparent)
+      center top,
+    radial-gradient(farthest-side at 50% 100%, color-mix(in oklab, var(--surface-void) 48%, transparent), transparent)
+      center bottom;
+  background-color: var(--surface-card);
+  background-repeat: no-repeat;
+  background-size: 100% 32px, 100% 32px, 100% 12px, 100% 12px;
+  background-attachment: local, local, scroll, scroll;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 .gx-transcript-pane:focus-visible {
-  outline: 2px solid var(--focus-outline-color);
-  outline-offset: 2px;
+  outline: var(--focus-outline-width) solid var(--focus-outline-color);
+  outline-offset: var(--focus-outline-offset);
 }
 
 /* "Jump to latest": floats over the foot of the pane once the GM has scrolled
@@ -760,16 +881,26 @@
   align-items: center;
   gap: var(--spacing-xs);
   max-width: calc(100% - 2 * var(--spacing-md));
-  padding: var(--spacing-xs) var(--spacing-md);
+  padding: 6px var(--spacing-md);
   border: 1px solid var(--border-rune);
   border-radius: var(--radius-pill);
   background: var(--surface-overlay);
   color: var(--text-strong);
   font: inherit;
-  font-size: var(--body-sm);
-  font-weight: 600;
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
   box-shadow: var(--shadow-md);
   cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-transcript-pane__jump {
+    background: var(--surface-glass-strong);
+    backdrop-filter: blur(10px);
+  }
 }
 .gx-transcript-pane__jump:hover {
   border-color: var(--rune);
@@ -783,10 +914,10 @@
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: minmax(96px, 168px) minmax(0, 1fr);
+  grid-template-columns: minmax(104px, 168px) minmax(0, 1fr);
   column-gap: var(--spacing-md);
-  row-gap: 2px;
-  line-height: 1.5;
+  row-gap: 3px;
+  line-height: var(--body-line);
 }
 
 .gx-line {
@@ -796,24 +927,27 @@
   align-items: baseline;
   padding-block: 1px;
 }
-/* A new speaker starts a new paragraph. */
+/* A new speaker starts a new beat, subtly separated by a whisper hairline. */
 .gx-line--first:not(:first-child) {
   margin-top: var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid color-mix(in oklab, var(--border-subtle) 65%, transparent);
 }
 
 .gx-line__speaker {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 2px var(--spacing-xs);
+  gap: 2px 6px;
   min-width: 0;
 }
 
-/* Speaker name, bold, in the speaker's colour: an NPC's is its colour in the
- * voice rail, a named player's a stable one from the same palette
+/* Speaker name, semibold, in the speaker's colour: an NPC's is its colour in
+ * the voice rail, a named player's a stable one from the same palette
  * (--gx-speaker, set per line); the rest fall back to the kind's. */
 .gx-line__who {
-  font-weight: 700;
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
   color: var(--gx-speaker, var(--text-default));
   overflow-wrap: anywhere;
 }
@@ -833,39 +967,44 @@
   color: var(--gx-speaker, var(--rune));
 }
 
-/* Tiny uppercase pill beside an Agent's name: gold for the Butler, subtle for
- * a Character NPC. */
+/* Tiny uppercase pill beside an Agent's name: burnished gold for the Butler,
+ * subtle hairline for a Character NPC. */
 .gx-line__tag {
   font-size: var(--body-2xs);
-  font-weight: 700;
+  font-weight: var(--weight-semibold);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
   color: var(--text-subtle);
 }
 .gx-line__tag[data-kind="butler"] {
-  border-color: var(--gold);
+  border-color: var(--border-gold);
+  background: var(--gold-soft);
   color: var(--gold);
 }
 /* Dashed: an AI speaking in a player's place must never read as the player. */
 .gx-line__tag[data-kind="standin"] {
   border-style: dashed;
-  border-color: var(--rune);
+  border-color: var(--border-rune);
+  background: var(--rune-soft);
   color: var(--rune);
 }
 
 .gx-line__ts {
   font-family: var(--font-mono);
-  font-size: var(--body-xs);
+  font-size: var(--mono-xs);
   color: var(--text-subtle);
   font-variant-numeric: tabular-nums;
 }
 
 .gx-line__text {
   min-width: 0;
+  font-size: var(--body-sm);
+  line-height: var(--body-line);
   color: var(--text-default);
+  text-wrap: pretty;
   overflow-wrap: anywhere;
 }
 /* An expressive-TTS audio tag ("[cheerfully]") rendered as a stage direction:
@@ -886,8 +1025,8 @@
 .gx-line--highlighted {
   background: var(--rune-soft);
   border-radius: var(--radius-sm);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--rune) 45%, transparent) inset;
-  /* Breathing room between the ring and the text, with a compensating
+  box-shadow: inset 2px 0 0 var(--rune);
+  /* Breathing room between the bar and the text, with a compensating
    * negative margin so the line stays column-aligned with its neighbours. */
   padding-inline: var(--spacing-sm);
   margin-inline: calc(-1 * var(--spacing-sm));
@@ -979,13 +1118,14 @@
   padding: var(--spacing-sm);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-inset);
+  background: var(--surface-raised);
 }
 
 .gx-tsearch__count {
   margin: 0;
   font-size: var(--body-xs);
   color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
 }
 
 .gx-tsearch__group-title {
@@ -994,10 +1134,12 @@
   flex-wrap: wrap;
   gap: var(--spacing-xs) var(--spacing-sm);
   margin: 0 0 var(--spacing-xs);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
   font-family: var(--font-base);
-  font-size: var(--body-xs);
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-subtle);
 }
@@ -1070,11 +1212,11 @@
 .gx-session-history__title {
   margin: var(--spacing-xs) var(--spacing-sm) var(--spacing-sm);
   font-family: var(--font-base);
-  font-size: var(--body-xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: var(--overline-tracking);
   text-transform: uppercase;
-  color: var(--text-subtle);
+  color: var(--gold);
 }
 
 .gx-session-history__list {
@@ -1083,7 +1225,10 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+}
+
+.gx-session-history__list > li + li {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-session-history__row {
@@ -1100,15 +1245,16 @@
   font-size: var(--body-sm);
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 .gx-session-history__row:hover,
 .gx-session-history__row:focus-visible {
-  background: var(--surface-raised);
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
 }
 /* The session on screen. */
 .gx-session-history__row[aria-current="true"] {
   background: var(--rune-soft);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--rune) 45%, transparent) inset;
+  box-shadow: inset 2px 0 0 var(--rune);
 }
 
 .gx-session-history__when {
@@ -1118,16 +1264,19 @@
   gap: var(--spacing-xs) var(--spacing-sm);
 }
 .gx-session-history__day {
-  font-weight: 700;
+  font-weight: var(--weight-semibold);
   color: var(--text-strong);
 }
 .gx-session-history__time {
   color: var(--text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
   font-variant-numeric: tabular-nums;
 }
 .gx-session-history__facts {
   color: var(--text-subtle);
   font-size: var(--body-xs);
+  font-variant-numeric: tabular-nums;
 }
 .gx-session-history__reason {
   color: var(--status-warning);
@@ -1175,10 +1324,12 @@
 .gx-session-board__name {
   margin: 0;
   font-size: var(--body-md);
+  font-weight: var(--weight-semibold);
 }
 .gx-session-board__count {
   color: var(--text-subtle);
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .gx-session-board__list {
@@ -1187,23 +1338,41 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-session-board__entry {
   display: flex;
   align-items: flex-start;
   gap: var(--spacing-sm);
-  padding: var(--spacing-xs) var(--spacing-sm);
-  border: 1px solid var(--border-subtle);
+  padding: var(--spacing-xs) var(--spacing-md);
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.gx-session-board__entry:first-child {
+  border-top: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+.gx-session-board__entry:last-child {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+.gx-session-board__entry:only-child {
   border-radius: var(--radius-md);
-  background: var(--surface-raised);
+}
+.gx-session-board__entry:hover {
+  background: color-mix(in oklab, var(--arcane) 5%, transparent);
 }
 .gx-session-board__entry[data-open] {
-  border-color: var(--border-default);
+  background: color-mix(in oklab, var(--gold) 5%, var(--surface-card));
+  box-shadow: inset 2px 0 0 var(--gold);
 }
 .gx-session-board__entry--missing {
   align-items: center;
+  padding-block: var(--spacing-sm);
   color: var(--text-subtle);
   font-size: var(--body-sm);
 }
@@ -1317,21 +1486,21 @@
     position: sticky;
     top: var(--gx-session-bar);
     z-index: var(--z-sticky);
-    max-height: calc(100dvh - 60px - var(--gx-session-bar) - var(--gx-assist-room, 0px));
+    max-height: calc(100dvh - var(--topbar-height) - var(--gx-session-bar) - var(--gx-assist-room, 0px));
     overflow-y: auto;
     box-shadow: var(--shadow-md);
   }
 
   .gx-voice-panel__head {
     flex-direction: row;
+    flex-wrap: nowrap;
     align-items: center;
     gap: var(--spacing-sm);
+    padding-bottom: 0;
+    border-bottom: 0;
   }
   .gx-voice-panel__titles {
     flex: 1 1 auto;
-  }
-  .gx-voice-panel__titles .gx-overline {
-    display: none;
   }
   .gx-voice-panel__all {
     width: auto;
@@ -1339,16 +1508,20 @@
   }
   .gx-voice-panel__fold {
     flex: 0 0 auto;
-    width: 36px;
-    height: 36px;
+    width: 32px;
+    height: 32px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border: 1px solid var(--border-control);
-    border-radius: var(--radius-md);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--text-default);
+    color: var(--text-muted);
     cursor: pointer;
+  }
+  .gx-voice-panel__fold:hover {
+    border-color: var(--border-strong);
+    color: var(--text-strong);
   }
 
   .gx-voice-panel[data-collapsed] .gx-voice-panel__body {
@@ -1365,14 +1538,14 @@
     flex: 1 1 auto;
     min-width: 0;
     font-size: var(--body-sm);
-    font-weight: 600;
+    font-weight: var(--weight-semibold);
     color: var(--gx-speaker, var(--text-default));
     overflow-wrap: anywhere;
   }
 
   /* The strip is on screen too, so the pane gets less of the viewport. */
   .gx-transcript-pane {
-    --gx-pane-chrome: calc(420px + var(--gx-session-actionbar-h, 0px));
+    --gx-pane-chrome: calc(360px + var(--gx-session-actionbar-h, 0px));
   }
 
   .gx-preflight {
@@ -1447,7 +1620,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm);
 }
 
 .gx-highlight {
@@ -1457,7 +1630,13 @@
   padding: var(--spacing-md);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-raised);
+  background: var(--surface-card-subtle);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+}
+
+.gx-highlight[data-status="promoted"] {
+  border-color: var(--border-gold);
+  box-shadow: inset 2px 0 0 var(--gold), var(--shadow-sm);
 }
 
 .gx-highlight__head {
@@ -1469,29 +1648,33 @@
 
 .gx-highlight__clock {
   font-family: var(--font-mono);
-  font-size: var(--mono-sm);
+  font-size: var(--mono-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--text-subtle);
 }
 
 .gx-highlight__score {
   margin-left: auto;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 0.8125rem;
+  font-size: var(--mono-xs);
   color: var(--text-muted);
 }
 
 .gx-highlight__excerpt {
   margin: 0;
   padding-left: var(--spacing-md);
-  border-left: 2px solid var(--border-default);
-  line-height: 1.5;
-  color: var(--text-default);
+  border-left: 2px solid var(--border-gold);
+  line-height: var(--body-line);
+  color: var(--text-strong);
+  text-wrap: pretty;
 }
 
 .gx-highlight__reason {
   margin: 0;
   font-size: var(--body-sm);
   color: var(--text-muted);
+  text-wrap: pretty;
 }
 
 .gx-highlight__audio {
@@ -1501,58 +1684,58 @@
 .gx-highlight__image {
   max-width: 100%;
   border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
 }
 
 .gx-highlight__actions {
   display: flex;
-  gap: var(--spacing-sm);
+  gap: var(--spacing-xs) var(--spacing-sm);
   flex-wrap: wrap;
   align-items: flex-start;
+  padding-top: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* Generated highlight sound (#312): the requested-but-unlanded note under the
- * players, and the Add-sound choice panel (the share panel's compact shape). */
+ * players, and the Add-sound choice panel (flattened into a hairline tray). */
 .gx-highlight__sound-pending {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--body-xs);
   color: var(--text-subtle);
 }
 
 .gx-highlight-sound {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-sm);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-inset);
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) 0 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
   width: 100%;
 }
 
 .gx-highlight-sound__hint {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--body-xs);
   color: var(--text-subtle);
 }
 
 .gx-highlight-sound__choices {
   display: flex;
-  gap: var(--spacing-sm);
+  gap: var(--spacing-xs) var(--spacing-sm);
   align-items: center;
   flex-wrap: wrap;
 }
 
-/* Highlight share surface (#310): the GM's Discord-delivery panel, opened from the
- * per-row Share action. A compact column so the channel picker, replay, and
- * download read as one group. */
+/* Highlight share surface (#310): the GM's Discord-delivery panel, flattened
+ * into a clean hairline-separated tray inside the highlight row. */
 .gx-highlight-share {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-sm);
-  padding: var(--spacing-sm);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--surface-inset);
+  padding: var(--spacing-sm) 0 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
   width: 100%;
 }
 
@@ -1567,7 +1750,7 @@
 .gx-highlight-share__hint,
 .gx-highlight-share__error {
   color: var(--text-subtle);
-  font-size: 0.8125rem;
+  font-size: var(--body-xs);
 }
 
 .gx-highlight-share__error {
@@ -1600,7 +1783,7 @@
  * unmount a playing clip); a small muted notice flags the staleness. */
 .gx-highlights__stale {
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--body-xs);
   color: var(--text-subtle);
 }
 
@@ -1610,4 +1793,51 @@
   margin: 0;
   color: var(--text-muted);
   font-size: var(--body-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Touch targets & forced colours ---------------------------------------- */
+@media (pointer: coarse) {
+  .gx-voice-row__toggle,
+  .gx-voice-panel__fold {
+    min-width: var(--target-coarse);
+    min-height: var(--target-coarse);
+  }
+  .gx-voice-panel__all,
+  .gx-scene-switch__option,
+  .gx-session-board__toggle {
+    min-height: var(--target-coarse);
+  }
+}
+
+@media (forced-colors: active) {
+  .gx-session-screen[data-live] .gx-session__top,
+  .gx-transcript-pane__jump {
+    background: Canvas;
+    backdrop-filter: none;
+  }
+  .gx-session__scene-pill,
+  .gx-voice-panel,
+  .gx-voice-panel__all,
+  .gx-voice-row__toggle,
+  .gx-scene-switch__option,
+  .gx-transcript-pane,
+  .gx-transcript-pane__jump,
+  .gx-session-board__list,
+  .gx-highlight {
+    border-color: CanvasText;
+  }
+  .gx-voice-row[data-speaking],
+  .gx-line--highlighted,
+  .gx-session-board__entry[data-open] {
+    outline: 1px solid Highlight;
+  }
+  .gx-session-history__row[aria-current="true"] {
+    border-left: 3px solid Highlight;
+  }
+  .gx-scene-switch__option[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
 }

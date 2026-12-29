@@ -206,12 +206,17 @@ describe("built-in theme invariants", () => {
   it("derived border, status tint, glow, gradient, wash, and grid tokens derive from semantic seeds via color-mix()", () => {
     for (const name of [
       "--rune-soft",
+      "--gold-soft",
+      "--surface-glass",
+      "--surface-glass-strong",
+      "--surface-card-subtle",
       "--scrollbar-thumb",
       "--scrollbar-thumb-hover",
       "--border-subtle",
       "--border-default",
       "--border-strong",
       "--border-rune",
+      "--border-gold",
       "--status-live-bg",
       "--status-warning-bg",
       "--status-danger-bg",
@@ -224,7 +229,9 @@ describe("built-in theme invariants", () => {
       "--glow-gold",
       "--gradient-arcane",
       "--gradient-arcane-diag",
+      "--gradient-gold",
       "--wash-arcane",
+      "--wash-gold",
       "--rune-grid",
     ]) {
       const value = darkTokens.get(name);
@@ -239,6 +246,14 @@ describe("built-in theme invariants", () => {
       expect(value, `${name} must exist in :root`).toBeDefined();
       expect(value, `${name} must derive from semantic tokens`).not.toMatch(/--color-|rgba?\(|#[0-9a-f]{3,8}\b/i);
     }
+    expect(darkTokens.has("--topbar-height")).toBe(true);
+    expect(darkTokens.has("--scrollbar-track")).toBe(true);
+  });
+
+  it("uses standard scrollbar-color with @supports fallback and balanced heading wrapping in base.css", () => {
+    expect(baseCss).toMatch(/scrollbar-color:\s*var\(--scrollbar-thumb\)\s+var\(--scrollbar-track\);/);
+    expect(baseCss).toMatch(/@supports\s+not\s*\(scrollbar-color:\s*auto\)\s*\{[\s\S]*::-webkit-scrollbar/);
+    expect(baseCss).toMatch(/h1,\s*h2,\s*h3,\s*h4,\s*h5,\s*h6\s*\{[\s\S]*text-wrap:\s*balance;/);
   });
 });
 

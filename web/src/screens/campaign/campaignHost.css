@@ -6,10 +6,78 @@
  * single-class rules, so the result does not depend on which stylesheet loads
  * last. */
 
+/* Use the shared responsive page gutter horizontally while giving dense
+ * non-overview workspaces (Wiki, Cast, Maps, Scenes, Planning) a tighter top
+ * edge so content starts higher in the viewport. */
+.gx-page.gx-campaign-screen {
+  padding: var(--spacing-lg) var(--page-gutter) var(--page-gutter);
+}
+
+.gx-page.gx-campaign-screen:not([data-view="overview"]) {
+  padding-top: var(--spacing-md);
+}
+
 /* Views that are read or filled in line by line — the Suggestions inbox, the
  * campaign's settings — get the narrow page: their header and their content
  * share one centred column instead of a short column pinned to the left of a
  * wide one. */
 .gx-page.gx-campaign-screen.gx-page--narrow {
   max-width: var(--page-width-narrow);
+}
+
+/* Compact non-overview campaign header: preserves h1, system badge, and lede
+ * for accessibility and orientation while reclaiming ~55-70px of vertical room
+ * for dense studio workspaces. */
+.gx-page.gx-campaign-screen > .gx-page-header.gx-campaign-header {
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+  padding-bottom: var(--spacing-sm);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.gx-page.gx-campaign-screen > .gx-campaign-header .gx-page-header__text {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px var(--spacing-sm);
+}
+
+.gx-page.gx-campaign-screen > .gx-campaign-header .gx-page-header__title {
+  order: 1;
+  margin: 0;
+  font-size: var(--body-lg);
+  font-weight: var(--weight-semibold);
+  line-height: var(--body-line-tight);
+  letter-spacing: var(--display-tracking);
+}
+
+.gx-page.gx-campaign-screen > .gx-campaign-header .gx-overline {
+  order: 2;
+  align-self: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-gold);
+  background: var(--gold-soft);
+  color: var(--gold);
+  font-size: var(--body-2xs);
+  line-height: 1.25;
+  letter-spacing: 0.08em;
+}
+
+.gx-page.gx-campaign-screen > .gx-campaign-header .gx-page-header__desc {
+  order: 3;
+  flex: 1 0 100%;
+  margin: 0;
+  max-width: 72ch;
+  font-size: var(--body-xs);
+  line-height: var(--body-line-tight);
+  color: var(--text-muted);
+}
+
+@media (max-width: 640px) {
+  .gx-page.gx-campaign-screen {
+    padding: var(--spacing-md) var(--page-gutter) var(--page-gutter);
+  }
 }

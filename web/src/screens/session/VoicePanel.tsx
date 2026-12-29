@@ -219,7 +219,6 @@ export function VoicePanel({
     >
       <div className="gx-voice-panel__head">
         <div className="gx-voice-panel__titles">
-          <span className="gx-overline">{t("session.voiceControl")}</span>
           <h2 className="gx-voice-panel__title">{t("session.npcVoices")}</h2>
           <p className="gx-voice-panel__count" data-testid="voicing-count">
             {voicing === 1

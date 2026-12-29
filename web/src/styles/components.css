@@ -1,12 +1,10 @@
-/* Component styles (ADR-0017) — the gx- class vocabulary lifted VERBATIM from
- * the handoff component CSS (components/*.jsx useGxStyle blocks) so future Claude
- * Design bundles drop in. The handoff injects each block at runtime; we lift them
- * into one plain-CSS file (no CSS-in-JS) and back the primitives with React /
- * Radix wrappers that emit the same gx- classes. Shell/topbar layout classes
- * (.gx-shell*, .gx-topbar*) port the inline-styled shell.jsx onto stable classes.
+/* Component styles (ADR-0017) — Atmospheric TTRPG Studio primitives.
+ * Consumes ONLY semantic tokens from tokens.css so Arcane Dark, Arcane Light,
+ * and ADR-0076 custom Themes stay synchronized. All gx- class names remain
+ * stable across screens and tests.
  */
 
-/* ===================== Button (components/core/Button.jsx) ============== */
+/* ===================== Button (components/ui/Button.tsx) ================ */
 .gx-btn {
   -webkit-appearance: none;
   appearance: none;
@@ -14,11 +12,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5ch;
+  gap: 0.55ch;
   font-family: var(--font-base);
-  font-weight: 700;
+  font-weight: var(--weight-semibold);
   line-height: 1.25;
-  border: 2px solid transparent;
+  letter-spacing: -0.005em;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
   text-decoration: none;
@@ -30,7 +29,7 @@
     transform var(--duration-fast) var(--ease-standard);
 }
 .gx-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   pointer-events: none;
 }
 .gx-btn:active {
@@ -38,45 +37,50 @@
 }
 .gx-btn--sm {
   font-size: var(--body-xs);
+  min-block-size: 30px;
   padding: 5px 12px;
 }
 .gx-btn--md {
   font-size: var(--body-sm);
-  padding: 8px 16px;
+  min-block-size: 36px;
+  padding: 7px 15px;
 }
 .gx-btn--lg {
   font-size: var(--body-md);
-  padding: 11px 22px;
+  min-block-size: 44px;
+  padding: 10px 20px;
 }
 .gx-btn--block {
   display: flex;
   width: 100%;
 }
-/* The fill is --arcane-fill, not --arcane: white on violet-50 is 4.15:1, on
- * the fill pair 5.7:1 and 8.0:1 (tokens.test.ts). Hover goes one step darker
- * and gains the glow, so the label stays AA in every state. */
+/* Primary action uses --arcane-fill (clears WCAG AA with white text at rest
+ * and hover; tokens.test.ts). Crisp hairline highlight + restrained hover. */
 .gx-btn--primary {
   background: var(--arcane-fill);
-  border-color: var(--arcane-fill);
+  border-color: color-mix(in oklab, var(--arcane-hover) 32%, var(--arcane-fill));
   color: var(--text-on-arcane);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 .gx-btn--primary:hover {
   background: var(--arcane-fill-hover);
-  border-color: var(--arcane-fill-hover);
-  box-shadow: var(--glow-arcane-soft);
+  border-color: color-mix(in oklab, var(--arcane-hover) 45%, var(--arcane-fill-hover));
+  box-shadow: var(--shadow-sm), var(--glow-arcane-soft);
 }
 .gx-btn--primary:active {
   background: var(--arcane-fill-hover);
+  box-shadow: none;
 }
 .gx-btn--secondary {
-  background: transparent;
-  border-color: var(--border-strong);
+  background: var(--surface-card-subtle);
+  border-color: var(--border-default);
   color: var(--text-default);
+  box-shadow: var(--shadow-inset);
 }
 .gx-btn--secondary:hover {
-  border-color: var(--arcane);
+  border-color: var(--border-strong);
   color: var(--text-strong);
-  background: color-mix(in srgb, var(--arcane) 10%, transparent);
+  background: color-mix(in oklab, var(--arcane) 9%, var(--surface-card));
 }
 .gx-btn--ghost {
   background: transparent;
@@ -84,24 +88,27 @@
   color: var(--text-muted);
 }
 .gx-btn--ghost:hover {
-  background: color-mix(in srgb, var(--arcane) 12%, transparent);
+  background: color-mix(in oklab, var(--arcane) 10%, transparent);
   color: var(--text-strong);
 }
 .gx-btn--gold {
   background: var(--gold);
-  border-color: var(--gold);
+  border-color: color-mix(in oklab, var(--text-strong) 14%, var(--gold));
   color: var(--text-on-gold);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 .gx-btn--gold:hover {
-  box-shadow: var(--glow-gold);
+  background: color-mix(in oklab, var(--gold) 88%, var(--text-strong));
+  box-shadow: var(--shadow-sm), var(--glow-gold);
 }
 .gx-btn--danger {
-  background: transparent;
-  border-color: var(--status-danger);
+  background: color-mix(in oklab, var(--status-danger) 7%, transparent);
+  border-color: color-mix(in oklab, var(--status-danger) 55%, transparent);
   color: var(--status-danger);
 }
 .gx-btn--danger:hover {
   background: var(--status-danger);
+  border-color: var(--status-danger);
   color: var(--text-on-danger);
 }
 .gx-btn__icon {
@@ -115,26 +122,24 @@
   height: 100%;
 }
 /* Icon-only: a square box at the size's own height (the name is the
- * aria-label). The padding is the size's vertical padding on all four sides,
- * and the icon box is one line tall, so the button is as high as a labelled
- * one beside it. */
+ * aria-label). */
 .gx-btn--icon.gx-btn--sm {
+  min-inline-size: 30px;
   padding: 5px;
 }
 .gx-btn--icon.gx-btn--md {
-  padding: 8px;
+  min-inline-size: 36px;
+  padding: 7px;
 }
 .gx-btn--icon.gx-btn--lg {
-  padding: 11px;
+  min-inline-size: 44px;
+  padding: 10px;
 }
 .gx-btn--icon .gx-btn__icon {
   width: 1.25em;
   height: 1.25em;
 }
-/* Loading: the label and icons stay in flow at opacity 0, so the button keeps
- * its width and its accessible name, and the spinner sits over them. The
- * button is disabled while it loads; it is dimmed less than a plain disabled
- * one so the spinner stays legible. */
+/* Loading: keep label in flow at opacity 0 so width and accessible name stay stable. */
 .gx-btn[data-loading="true"] {
   position: relative;
 }
@@ -157,7 +162,7 @@
 
 /* ===================== IconButton (components/ui/IconButton.tsx) =========
  * A square, borderless button around one icon: row actions, close buttons,
- * toolbars. 28px (sm) and 36px (md) boxes; the icon is sized by the caller.
+ * toolbars. 28px (sm) and 36px (md) boxes.
  */
 .gx-icon-btn {
   -webkit-appearance: none;
@@ -175,7 +180,9 @@
   color: var(--text-muted);
   cursor: pointer;
   transition: background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
 }
 .gx-icon-btn--sm {
   width: var(--control-sm);
@@ -187,15 +194,18 @@
 }
 .gx-icon-btn:hover,
 .gx-icon-btn[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--arcane) 14%, transparent);
+  background: color-mix(in oklab, var(--arcane) 12%, transparent);
   color: var(--text-strong);
+}
+.gx-icon-btn:active {
+  transform: scale(0.96);
 }
 .gx-icon-btn--danger:hover {
   background: var(--status-danger-bg);
   color: var(--status-danger);
 }
 .gx-icon-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   pointer-events: none;
 }
 .gx-icon-btn[data-loading="true"]:disabled {
@@ -205,7 +215,7 @@
   opacity: 0;
 }
 
-/* ===================== Card (components/core/Card.jsx) ================== */
+/* ===================== Card (components/ui/Card.tsx) ==================== */
 .gx-card {
   position: relative;
   display: flex;
@@ -215,6 +225,7 @@
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm), var(--shadow-inset);
   transition: border-color var(--duration-base) var(--ease-standard),
+    background-color var(--duration-base) var(--ease-standard),
     box-shadow var(--duration-base) var(--ease-standard),
     transform var(--duration-base) var(--ease-standard);
 }
@@ -223,11 +234,15 @@
 }
 .gx-card--interactive:hover {
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-md), var(--glow-arcane-soft);
-  transform: translateY(-2px);
+  background: color-mix(in oklab, var(--surface-card-hover) 55%, var(--surface-card));
+  box-shadow: var(--shadow-md), var(--shadow-inset);
+  transform: translateY(-1px);
+}
+.gx-card--interactive:active {
+  transform: translateY(0);
 }
 .gx-card--live {
-  border-color: color-mix(in srgb, var(--status-live) 34%, transparent);
+  border-color: color-mix(in oklab, var(--status-live) 34%, transparent);
 }
 .gx-card--live:hover {
   box-shadow: var(--shadow-md), var(--glow-live);
@@ -235,6 +250,7 @@
 .gx-card--flat {
   box-shadow: none;
   background: var(--surface-raised);
+  border-color: var(--border-subtle);
 }
 .gx-card--accent::before {
   content: "";
@@ -243,29 +259,30 @@
   height: 2px;
   background: var(--gradient-arcane);
   border-radius: var(--radius-md) var(--radius-md) 0 0;
+  opacity: 0.85;
 }
 .gx-card__body {
   padding: var(--spacing-lg);
 }
 
-/* ===================== Badge (components/core/Badge.jsx) ================ */
+/* ===================== Badge (components/ui/Badge.tsx) ================== */
 .gx-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-family: var(--font-base);
   font-size: var(--body-2xs);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   line-height: 1;
   padding: 4px 9px;
   border-radius: var(--radius-pill);
   border: 1px solid transparent;
   white-space: nowrap;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.02em;
 }
 .gx-badge--sm {
-  font-size: 10px;
-  padding: 3px 7px;
+  font-size: 0.625rem;
+  padding: 2px 7px;
 }
 .gx-badge__dot {
   width: 6px;
@@ -283,58 +300,58 @@
   inset: 0;
   border-radius: 999px;
   background: currentColor;
-  animation: gx-badge-ping 1.4s var(--ease-out) infinite;
+  animation: gx-badge-ping 1.6s var(--ease-out) infinite;
 }
 @keyframes gx-badge-ping {
   0% {
     transform: scale(1);
-    opacity: 0.7;
+    opacity: 0.65;
   }
   80%,
   100% {
-    transform: scale(2.6);
+    transform: scale(2.5);
     opacity: 0;
   }
 }
 .gx-badge--arcane {
-  background: color-mix(in srgb, var(--arcane) 16%, transparent);
+  background: color-mix(in oklab, var(--arcane) 14%, transparent);
   color: var(--arcane-text);
-  border-color: color-mix(in srgb, var(--arcane) 30%, transparent);
+  border-color: color-mix(in oklab, var(--arcane) 28%, transparent);
 }
 .gx-badge--live {
   background: var(--status-live-bg);
   color: var(--status-live);
-  border-color: color-mix(in srgb, var(--status-live) 32%, transparent);
+  border-color: color-mix(in oklab, var(--status-live) 30%, transparent);
 }
 .gx-badge--success {
   background: var(--status-live-bg);
   color: var(--status-success);
-  border-color: color-mix(in srgb, var(--status-success) 32%, transparent);
+  border-color: color-mix(in oklab, var(--status-success) 30%, transparent);
 }
 .gx-badge--warning {
   background: var(--status-warning-bg);
   color: var(--status-warning);
-  border-color: color-mix(in srgb, var(--status-warning) 32%, transparent);
+  border-color: color-mix(in oklab, var(--status-warning) 30%, transparent);
 }
 .gx-badge--danger {
   background: var(--status-danger-bg);
-  color: var(--status-danger);
-  border-color: color-mix(in srgb, var(--status-danger) 32%, transparent);
+  color: var(--status-danger-text);
+  border-color: color-mix(in oklab, var(--status-danger) 30%, transparent);
 }
 .gx-badge--info {
   background: var(--status-info-bg);
   color: var(--rune);
-  border-color: color-mix(in srgb, var(--status-info) 32%, transparent);
+  border-color: color-mix(in oklab, var(--status-info) 30%, transparent);
 }
 .gx-badge--gold {
-  background: color-mix(in srgb, var(--gold) 14%, transparent);
+  background: var(--gold-soft);
   color: var(--gold);
-  border-color: color-mix(in srgb, var(--gold) 34%, transparent);
+  border-color: var(--border-gold);
 }
 .gx-badge--neutral {
-  background: color-mix(in srgb, var(--text-strong) 6%, transparent);
+  background: color-mix(in oklab, var(--text-strong) 5%, transparent);
   color: var(--text-muted);
-  border-color: var(--border-default);
+  border-color: var(--border-subtle);
 }
 .gx-badge--solid {
   background: var(--arcane-fill);
@@ -342,7 +359,7 @@
   border-color: var(--arcane-fill);
 }
 
-/* ===================== Avatar (components/core/Avatar.jsx) ============== */
+/* ===================== Avatar (components/ui/Avatar.tsx) ================ */
 .gx-avatar {
   position: relative;
   display: inline-flex;
@@ -352,10 +369,10 @@
   border-radius: var(--radius-pill);
   overflow: hidden;
   font-family: var(--font-display);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-on-accent);
   background: var(--gradient-arcane-diag);
-  border: 1px solid color-mix(in srgb, var(--text-strong) 14%, transparent);
+  border: 1px solid color-mix(in oklab, var(--text-strong) 14%, transparent);
   user-select: none;
 }
 .gx-avatar--rounded {
@@ -370,43 +387,43 @@
 .gx-avatar--xs {
   width: 24px;
   height: 24px;
-  font-size: 10px;
+  font-size: 0.625rem;
 }
 .gx-avatar--sm {
   width: 32px;
   height: 32px;
-  font-size: 12px;
+  font-size: var(--body-xs);
 }
 .gx-avatar--md {
   width: 40px;
   height: 40px;
-  font-size: 15px;
+  font-size: 0.9375rem;
 }
 .gx-avatar--lg {
   width: 56px;
   height: 56px;
-  font-size: 20px;
+  font-size: var(--display-xs);
 }
 .gx-avatar--xl {
   width: 80px;
   height: 80px;
-  font-size: 28px;
+  font-size: 1.75rem;
 }
 .gx-avatar--speaking {
   box-shadow: var(--glow-rune);
-  animation: gx-avatar-pulse 1.5s var(--ease-out) infinite;
+  animation: gx-avatar-pulse 1.6s var(--ease-out) infinite;
 }
 @keyframes gx-avatar-pulse {
   0%,
   100% {
     box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--rune) 50%, transparent),
-      0 0 12px color-mix(in srgb, var(--rune) 35%, transparent);
+      0 0 0 1px color-mix(in oklab, var(--rune) 48%, transparent),
+      0 0 10px color-mix(in oklab, var(--rune) 26%, transparent);
   }
   50% {
     box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--rune) 70%, transparent),
-      0 0 22px color-mix(in srgb, var(--rune) 60%, transparent);
+      0 0 0 2px color-mix(in oklab, var(--rune) 68%, transparent),
+      0 0 18px color-mix(in oklab, var(--rune) 42%, transparent);
   }
 }
 .gx-avatar__status {
@@ -421,7 +438,7 @@
   border: 2px solid var(--surface-card);
 }
 
-/* ===================== Input (components/forms/Input.jsx) =============== */
+/* ===================== Input (components/ui/Input.tsx) ================== */
 .gx-field {
   display: flex;
   flex-direction: column;
@@ -429,7 +446,7 @@
 }
 .gx-field__label {
   font-size: var(--body-xs);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-default);
 }
 .gx-field__hint {
@@ -464,13 +481,14 @@
   font-size: var(--body-sm);
   color: var(--text-strong);
   background: var(--surface-inset);
-  /* --border-control, not --border-default: the edge of a control has to
-   * reach 3:1 against the card it sits on (WCAG 1.4.11). */
+  /* --border-control clears WCAG 1.4.11 >= 3:1 on surrounding & inset surfaces. */
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
-  padding: 9px 12px;
-  line-height: 1.4;
+  min-block-size: 38px;
+  padding: 8px 12px;
+  line-height: 1.45;
   transition: border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-base) var(--ease-standard);
 }
 .gx-input::placeholder {
@@ -479,26 +497,24 @@
 .gx-input:hover {
   border-color: var(--border-control-hover);
 }
-/* Focus on a text control is the brighter border plus the glow (it shows for
- * a mouse click too, which is right for a field you are about to type in).
- * The border steps up to violet-40 now that the resting border is itself a
- * visible violet. */
 .gx-input:focus {
   outline: none;
   border-color: var(--arcane-hover);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--arcane) 32%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--arcane) 24%, transparent);
 }
 .gx-input--has-icon {
   padding-left: 34px;
 }
-.gx-input--invalid {
+.gx-input--invalid,
+.gx-input:not([type="range"]):user-invalid {
   border-color: var(--status-danger);
 }
-.gx-input--invalid:focus {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-danger) 22%, transparent);
+.gx-input--invalid:focus,
+.gx-input:not([type="range"]):user-invalid:focus {
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--status-danger) 20%, transparent);
 }
 .gx-input:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 textarea.gx-input {
@@ -506,9 +522,6 @@ textarea.gx-input {
   min-height: 84px;
   line-height: 1.5;
 }
-/* Textarea autoGrow: the height follows the text (set inline by the
- * component), so there is no resize handle, and no inner scrollbar until the
- * component caps the height at maxRows. */
 textarea.gx-input--autogrow {
   resize: none;
   overflow-y: hidden;
@@ -517,14 +530,10 @@ textarea.gx-input--autogrow {
 textarea.gx-input--autogrow[data-capped="true"] {
   overflow-y: auto;
 }
-/* Required marker beside a field label. Decorative: the control itself
- * carries aria-required. */
 .gx-field__required {
   margin-left: 2px;
   color: var(--status-danger);
 }
-/* A field whose control is a group (a SegmentedControl, a set of checkboxes)
- * rather than one labelable element. */
 .gx-field--group {
   border: 0;
   margin: 0;
@@ -532,10 +541,9 @@ textarea.gx-input--autogrow[data-capped="true"] {
   min-width: 0;
 }
 
-/* ===================== Select (components/forms/Select.jsx) =============
- * Ported onto a Radix Select wrapper (ADR-0017). The trigger keeps .gx-select;
- * the field wrapper/label keep the handoff class names; the popover content +
- * items are styled for the Radix portal.
+/* ===================== Select (components/ui/Select.tsx) ================
+ * Radix Select wrapper (ADR-0017). The trigger keeps .gx-select; the portalled
+ * listbox sits above the modal pair (--z-popover).
  */
 .gx-select-field {
   display: flex;
@@ -544,14 +552,10 @@ textarea.gx-input--autogrow[data-capped="true"] {
 }
 .gx-select-field__label {
   font-size: var(--body-xs);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   color: var(--text-default);
 }
 .gx-select {
-  /* The trigger anchors its own absolutely-positioned chevron: the old
-   * .gx-select-wrap that used to carry position:relative did not survive the
-   * Radix port, and without a positioned ancestor the chevron escaped to the
-   * viewport edge (visible on /login). */
   position: relative;
   width: 100%;
   box-sizing: border-box;
@@ -563,11 +567,13 @@ textarea.gx-input--autogrow[data-capped="true"] {
   background: var(--surface-inset);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
-  padding: 9px 34px 9px 12px;
-  line-height: 1.4;
+  min-block-size: 38px;
+  padding: 8px 34px 8px 12px;
+  line-height: 1.45;
   cursor: pointer;
   text-align: left;
   transition: border-color var(--duration-fast) var(--ease-standard),
+    background-color var(--duration-fast) var(--ease-standard),
     box-shadow var(--duration-base) var(--ease-standard);
 }
 .gx-select:hover {
@@ -577,11 +583,11 @@ textarea.gx-input--autogrow[data-capped="true"] {
 .gx-select[data-state="open"] {
   outline: none;
   border-color: var(--arcane-hover);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--arcane) 32%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--arcane) 24%, transparent);
 }
 .gx-select:disabled,
 .gx-select[data-disabled] {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 .gx-select-chevron {
@@ -597,64 +603,52 @@ textarea.gx-input--autogrow[data-capped="true"] {
 .gx-select__content {
   background: var(--surface-overlay);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
   padding: 4px;
-  /* This class is also the surface of the panels that open IN PLACE under
-   * their trigger (the Combobox list, the campaign switcher panel, the
-   * row-actions menu). Those stay below the modal pair, as they always were:
-   * a dialog opened while one is up covers and dims it. */
   z-index: var(--z-dropdown);
 }
-/* The Radix Select list itself is portalled to <body>, so a select inside a
- * dialog needs to open above the modal pair. (Radix copies this z-index onto
- * the wrapper it positions.) */
+/* Portalled Radix Select listbox opens above the modal pair. */
 .gx-select__content[role="listbox"] {
   z-index: var(--z-popover);
+  transform-origin: var(--radix-select-content-transform-origin);
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+@starting-style {
+  .gx-select__content[role="listbox"][data-state="open"] {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }
 .gx-select__item {
   font-family: var(--font-base);
   font-size: var(--body-sm);
   color: var(--text-default);
   padding: 7px 10px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
-/* An OPTION (a Radix Select item, a cmdk Combobox item) shows where the
- * keyboard is with its highlight below, so it drops the focus outline. The
- * reset is scoped to role=option on purpose: this class is also on real
- * buttons (the campaign switcher's rows, the row-actions menu's items) whose
- * only focus indicator IS the global outline. A bare `outline: none` here,
- * at the same specificity as :focus-visible and later in the bundle, left
- * those with no visible focus at all. */
+/* Only role=option drops the focus outline (buttons using .gx-select__item
+ * keep the global :focus-visible outline). */
 .gx-select__item[role="option"] {
   outline: none;
 }
-/* On those buttons the outline is drawn inside the row: they sit in a
- * scrolling list that would clip one drawn outside. */
 button.gx-select__item:focus-visible {
   outline-offset: calc(-1 * var(--focus-outline-width));
 }
 .gx-select__item[data-highlighted] {
-  background: color-mix(in srgb, var(--arcane) 18%, transparent);
+  background: color-mix(in oklab, var(--arcane) 16%, transparent);
   color: var(--text-strong);
 }
-/* An option that cannot be picked (Select's `disabled` option): still
- * readable, because its label says why, but plainly not a choice. */
-/* By value, not by presence: a Combobox's cmdk items always carry the
- * attribute, as data-disabled="false" on every option that can be picked. */
 .gx-select__item[data-disabled]:not([data-disabled="false"]) {
   color: var(--text-subtle);
   cursor: not-allowed;
 }
-/* A Radix Select popup is as wide as its longest option (Radix puts
- * min-width: max-content on the popper wrapper), so one long label — a
- * provider with a model id in it — ran past the edge of a phone screen and
- * was cut off. Cap the popup at the room the viewport leaves and let the
- * label wrap inside it. The variable only exists inside a Radix Select and
- * the selector only matches its listbox, so the other popovers that borrow
- * these classes (Combobox, campaign switcher, row actions) are unaffected. */
 .gx-select__content[role="listbox"] {
   max-width: var(--radix-select-content-available-width);
 }
@@ -662,14 +656,7 @@ button.gx-select__item:focus-visible {
   overflow-wrap: anywhere;
 }
 
-/* ===================== Combobox (components/ui/Combobox.tsx) =============
- * A filterable, height-bounded picker (cmdk) for large/growing option lists —
- * the live ElevenLabs voice catalog (#88 slice 2). Reuses the .gx-select trigger
- * + .gx-select__content popover vocabulary; adds the filter input + bounded list.
- */
-/* In a flex row the field may shrink below the width of a long option name
- * (the trigger text is nowrap and ellipsises); without this the voice picker
- * pushed its row wider than a phone screen. */
+/* ===================== Combobox (components/ui/Combobox.tsx) ============= */
 .gx-combobox {
   min-width: 0;
 }
@@ -712,12 +699,10 @@ button.gx-select__item:focus-visible {
   padding: var(--spacing-sm);
   border-bottom: 1px solid var(--border-subtle);
 }
-/* The filter field has no box of its own to outline (it fills this row), so
- * the row carries the focus indicator, drawn inside the popover's edge. */
 .gx-combobox__search:focus-within {
   outline: var(--focus-outline-width) solid var(--focus-outline-color);
   outline-offset: calc(-1 * var(--focus-outline-width));
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
 .gx-combobox__search-icon {
   color: var(--text-muted);
@@ -736,7 +721,6 @@ button.gx-select__item:focus-visible {
 .gx-combobox__input::placeholder {
   color: var(--text-subtle);
 }
-/* Bound the list so a 28+ catalog scrolls instead of running off-screen. */
 .gx-combobox__list {
   max-height: calc(var(--layout-2xl) + var(--layout-xl));
   overflow-y: auto;
@@ -749,7 +733,7 @@ button.gx-select__item:focus-visible {
   gap: var(--spacing-sm);
 }
 .gx-combobox__item[data-selected="true"] {
-  background: color-mix(in srgb, var(--arcane) 18%, transparent);
+  background: color-mix(in oklab, var(--arcane) 16%, transparent);
   color: var(--text-strong);
 }
 .gx-combobox__empty {
@@ -758,11 +742,7 @@ button.gx-select__item:focus-visible {
   font-size: var(--body-sm);
 }
 
-/* ===================== Switch (components/forms/Switch.jsx) =============
- * Ported onto a Radix Switch wrapper (ADR-0017): the Radix root carries
- * .gx-switch__track, the thumb .gx-switch__thumb; [data-state=checked] replaces
- * the handoff's `input:checked + track` selector.
- */
+/* ===================== Switch (components/ui/Switch.tsx) ================ */
 .gx-switch {
   display: inline-flex;
   align-items: center;
@@ -772,7 +752,7 @@ button.gx-select__item:focus-visible {
 }
 .gx-switch__track {
   position: relative;
-  width: 38px;
+  width: 40px;
   height: 22px;
   border-radius: var(--radius-pill);
   background: var(--surface-inset);
@@ -793,21 +773,22 @@ button.gx-select__item:focus-visible {
   height: 16px;
   border-radius: 999px;
   background: var(--text-muted);
+  box-shadow: var(--shadow-sm);
   transition: transform var(--duration-base) var(--ease-out),
     background var(--duration-base) var(--ease-standard);
 }
 .gx-switch__track[data-state="checked"] {
-  background: var(--arcane);
+  background: var(--arcane-fill);
   border-color: var(--arcane);
   box-shadow: var(--glow-arcane-soft);
 }
 .gx-switch__track[data-state="checked"] .gx-switch__thumb {
-  transform: translateX(16px);
+  transform: translateX(18px);
   background: var(--text-on-arcane);
 }
 .gx-switch__track:disabled,
 .gx-switch__track[data-disabled] {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 .gx-switch__label {
@@ -865,33 +846,35 @@ button.gx-select__item:focus-visible {
  * active, keeping dense content crisp without handing translucency to untrusted
  * CSS (ADR-0076 §1, §4). */
 :root[data-has-wallpaper="true"] .gx-sidebar {
-  background: color-mix(in srgb, var(--surface-raised) 84%, transparent);
+  background: color-mix(in oklab, var(--surface-raised) 84%, transparent);
   backdrop-filter: blur(12px);
 }
 :root[data-has-wallpaper="true"] .gx-topbar {
-  background: color-mix(in srgb, var(--surface-base) 78%, transparent);
+  background: color-mix(in oklab, var(--surface-base) 78%, transparent);
   backdrop-filter: blur(12px);
 }
-:root[data-has-wallpaper="true"] .gx-card {
-  background: color-mix(in srgb, var(--surface-card) 86%, transparent);
+:root[data-has-wallpaper="true"] .gx-card:not(.gx-wiki-card, .gx-inbox__row) {
+  background: color-mix(in oklab, var(--surface-card) 86%, transparent);
   backdrop-filter: blur(8px);
 }
 :root[data-has-wallpaper="true"] .gx-card--flat {
-  background: color-mix(in srgb, var(--surface-raised) 86%, transparent);
+  background: color-mix(in oklab, var(--surface-raised) 86%, transparent);
   backdrop-filter: blur(8px);
 }
 :root[data-has-wallpaper="true"] .gx-transcript-pane,
 :root[data-has-wallpaper="true"] .gx-planning__messages,
-:root[data-has-wallpaper="true"] .gx-planning__thread {
-  background: color-mix(in srgb, var(--surface-card) 86%, transparent);
+:root[data-has-wallpaper="true"] .gx-planning__thread-list,
+:root[data-has-wallpaper="true"] .gx-wiki-cards,
+:root[data-has-wallpaper="true"] .gx-inbox__list {
+  background: color-mix(in oklab, var(--surface-card) 86%, transparent);
   backdrop-filter: blur(8px);
 }
 :root[data-has-wallpaper="true"] .gx-voice-panel {
-  background: color-mix(in srgb, var(--surface-raised) 86%, transparent);
+  background: color-mix(in oklab, var(--surface-raised) 86%, transparent);
   backdrop-filter: blur(8px);
 }
 :root[data-has-wallpaper="true"] .gx-session-screen[data-live] .gx-session__top {
-  background: color-mix(in srgb, var(--surface-base) 78%, transparent);
+  background: color-mix(in oklab, var(--surface-base) 78%, transparent);
   backdrop-filter: blur(12px);
 }
 :root[data-has-wallpaper="true"] .gx-confirm,
@@ -899,7 +882,7 @@ button.gx-select__item:focus-visible {
 :root[data-has-wallpaper="true"] .gx-select__content,
 :root[data-has-wallpaper="true"] .gx-popover,
 :root[data-has-wallpaper="true"] .gx-menu {
-  background: color-mix(in srgb, var(--surface-overlay) 92%, transparent);
+  background: color-mix(in oklab, var(--surface-overlay) 92%, transparent);
   backdrop-filter: blur(12px);
 }
 /* Collapsed (#88 slice 4): the topbar toggle hides the sidebar. On wide
@@ -929,7 +912,7 @@ button.gx-select__item:focus-visible {
   border-right: 1px solid var(--border-subtle);
 }
 .gx-sidebar__brand {
-  height: 60px;
+  height: var(--topbar-height);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -937,30 +920,28 @@ button.gx-select__item:focus-visible {
   border-bottom: 1px solid var(--border-subtle);
 }
 .gx-sidebar__sigil {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--gradient-arcane-diag);
-  box-shadow: var(--glow-arcane-soft);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
   color: var(--text-on-accent);
 }
 .gx-sidebar__wordmark {
   font-family: var(--font-display);
-  font-weight: 700;
-  font-size: 21px;
-  letter-spacing: -0.01em;
+  font-weight: var(--weight-bold);
+  font-size: var(--display-xs);
+  letter-spacing: var(--display-tracking);
 }
 .gx-nav {
   flex: 1;
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  /* The Campaign sub-navigation (ADR-0063) lengthens the list; on a short
-   * phone viewport the nav scrolls instead of pushing the user footer out. */
+  gap: 2px;
   min-height: 0;
   overflow-y: auto;
 }
@@ -968,29 +949,29 @@ button.gx-select__item:focus-visible {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
-  padding: 9px 12px;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
   border: none;
   cursor: pointer;
   font-family: var(--font-base);
-  font-size: 14px;
-  font-weight: 500;
+  font-size: var(--body-sm);
+  font-weight: var(--weight-medium);
   text-align: left;
   text-decoration: none;
   background: transparent;
   color: var(--text-muted);
-  transition: background var(--duration-base) var(--ease-standard),
-    color var(--duration-base) var(--ease-standard);
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 .gx-nav__item:hover {
-  background: color-mix(in srgb, var(--arcane) 7%, transparent);
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
   color: var(--text-default);
   text-decoration: none;
 }
 .gx-nav__item[data-active="true"] {
-  background: color-mix(in srgb, var(--arcane) 14%, transparent);
+  background: color-mix(in oklab, var(--arcane) 13%, transparent);
   color: var(--arcane-text);
 }
 .gx-nav__item[data-active="true"]::before {
@@ -999,15 +980,12 @@ button.gx-select__item:focus-visible {
   left: 0;
   top: 50%;
   transform: translateY(-50%);
-  height: 20px;
-  width: 3px;
+  height: 18px;
+  width: 2px;
   border-radius: 999px;
-  background: var(--gradient-arcane);
+  background: var(--arcane);
 }
-/* Campaign sub-navigation (ADR-0063): the screen's former in-page tabs as an
- * indented group under the active Campaign item, with a guide line standing in
- * for the tab bar's frame. Same hover/active language as .gx-nav__item, one
- * step smaller. */
+/* Campaign sub-navigation (ADR-0063) base rules */
 .gx-nav__sub {
   display: flex;
   flex-direction: column;
@@ -1016,8 +994,6 @@ button.gx-select__item:focus-visible {
   padding-left: 26px;
   position: relative;
 }
-/* The guide runs under the parent item's icon column (item padding 12px +
- * half the 18px icon ≈ 20px), just left of the indented sub-items. */
 .gx-nav__sub::before {
   content: "";
   position: absolute;
@@ -1032,25 +1008,24 @@ button.gx-select__item:focus-visible {
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 6px 10px;
   border-radius: var(--radius-sm);
   font-family: var(--font-base);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--body-xs);
+  font-weight: var(--weight-medium);
   color: var(--text-muted);
   text-decoration: none;
 }
 .gx-nav__subitem:hover {
-  background: color-mix(in srgb, var(--arcane) 7%, transparent);
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
   color: var(--text-default);
   text-decoration: none;
 }
 .gx-nav__subitem[data-active="true"] {
-  background: color-mix(in srgb, var(--arcane) 14%, transparent);
+  background: color-mix(in oklab, var(--arcane) 13%, transparent);
   color: var(--arcane-text);
 }
-/* The sidebar footer: the signed-in user, and the trigger of the account menu
- * (components/SidebarUser.tsx). The whole row is the button. */
+/* The sidebar footer: the signed-in user, and the trigger of the account menu. */
 .gx-sidebar__user {
   padding: var(--spacing-sm);
   border-top: 1px solid var(--border-subtle);
@@ -1068,11 +1043,11 @@ button.gx-select__item:focus-visible {
   font-family: var(--font-base);
   text-align: left;
   cursor: pointer;
-  transition: background var(--duration-base) var(--ease-standard);
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 .gx-sidebar__account:hover,
 .gx-sidebar__account[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--arcane) 10%, transparent);
+  background: color-mix(in oklab, var(--arcane) 9%, transparent);
 }
 .gx-sidebar__user-meta {
   display: flex;
@@ -1096,7 +1071,6 @@ button.gx-select__item:focus-visible {
   flex: 0 0 auto;
   color: var(--text-subtle);
 }
-/* The account menu opens upward from the footer and is as wide as the row. */
 .gx-menu.gx-account-menu {
   min-width: 224px;
 }
@@ -1108,21 +1082,22 @@ button.gx-select__item:focus-visible {
   flex-direction: column;
 }
 .gx-topbar {
-  height: 60px;
-  flex: 0 0 60px;
+  height: var(--topbar-height);
+  flex: 0 0 var(--topbar-height);
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   padding: 0 24px;
   border-bottom: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-base) 86%, transparent);
-  backdrop-filter: blur(8px);
-  /* backdrop-filter makes the bar its own stacking context. Without a z-index
-     it paints in document order, so any positioned element in the page below
-     (a relative-positioned button, a sticky bar) showed THROUGH the campaign
-     switcher panel that opens out of the bar. */
+  background: var(--surface-base);
   position: relative;
   z-index: var(--z-sticky);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-topbar {
+    background: var(--surface-glass);
+    backdrop-filter: blur(10px);
+  }
 }
 .gx-topbar__titles {
   flex: 1;
@@ -1130,27 +1105,19 @@ button.gx-select__item:focus-visible {
 }
 .gx-topbar__title {
   font-family: var(--font-display);
-  font-size: 19px;
-  font-weight: 600;
+  font-size: var(--body-lg);
+  font-weight: var(--weight-semibold);
   color: var(--text-strong);
-  line-height: 1.1;
+  line-height: 1.15;
 }
-.gx-topbar__divider {
-  width: 1px;
-  height: 24px;
-  background: var(--border-subtle);
-}
-/* The scrolling area under the topbar: the screen, then the legal footer
- * (#518). A column so the footer sits at the bottom edge under a short screen
- * and simply follows a long one — it scrolls WITH the content instead of
- * being a fixed strip over it. The screen keeps the layout it would have as a
- * block: full width (its own max-width and auto margins still centre it),
- * never squeezed, and a screen that asks for height: 100% gets exactly the
- * visible area, with the footer one scroll below. */
+/* Scrolling area under the topbar: scrollbar-gutter prevents layout shift and
+ * scroll-padding-top keeps keyboard focus clear of sticky headers (WCAG 2.4.11). */
 .gx-content {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-top: var(--spacing-lg);
   display: flex;
   flex-direction: column;
 }
@@ -1221,11 +1188,10 @@ button.gx-select__item:focus-visible {
   margin-top: 2px;
 }
 .gx-provider-row__name {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
   color: var(--text-strong);
   margin-top: 2px;
-  /* Room for the "In use" badge beside a voice-LLM slot's name (#702). */
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1256,8 +1222,8 @@ button.gx-select__item:focus-visible {
 
 .gx-section-title {
   font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 600;
+  font-size: var(--body-lg);
+  font-weight: var(--weight-semibold);
   color: var(--text-strong);
   margin: 28px 0 12px;
 }
@@ -1300,7 +1266,7 @@ button.gx-select__item:focus-visible {
   font-size: var(--body-sm);
 }
 
-/* Inert skeleton bar while the campaign RPC is pending. */
+/* Inert skeleton bar while RPCs are pending — calm studio shimmer. */
 .gx-skeleton {
   display: inline-block;
   height: 1em;
@@ -1308,12 +1274,12 @@ button.gx-select__item:focus-visible {
   border-radius: var(--radius-xs);
   background: linear-gradient(
     90deg,
-    var(--surface-card-hover),
-    var(--surface-overlay),
-    var(--surface-card-hover)
+    color-mix(in oklab, var(--text-strong) 6%, var(--surface-card)),
+    color-mix(in oklab, var(--text-strong) 12%, var(--surface-card)),
+    color-mix(in oklab, var(--text-strong) 6%, var(--surface-card))
   );
   background-size: 200% 100%;
-  animation: gx-skeleton 1.4s ease-in-out infinite;
+  animation: gx-skeleton 1.5s ease-in-out infinite;
 }
 @keyframes gx-skeleton {
   0% {
@@ -1465,8 +1431,8 @@ button.gx-select__item:focus-visible {
   flex-direction: column;
   background: var(--surface-overlay);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg), var(--shadow-inset);
 }
 .gx-confirm {
   top: 50%;
@@ -1479,9 +1445,10 @@ button.gx-select__item:focus-visible {
 .gx-confirm__title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 1.15rem;
-  font-weight: 700;
+  font-size: var(--display-xs);
+  font-weight: var(--weight-bold);
   color: var(--text-strong);
+  text-wrap: balance;
 }
 .gx-confirm__desc {
   margin: 0;
@@ -1524,13 +1491,13 @@ button.gx-select__item:focus-visible {
   transform: rotate(90deg);
 }
 .gx-advanced__title {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
   color: var(--text-strong);
   white-space: nowrap;
 }
 .gx-advanced__hint {
-  font-size: 12px;
+  font-size: var(--body-xs);
   color: var(--text-subtle);
   min-width: 0;
   overflow: hidden;
@@ -1551,9 +1518,6 @@ button.gx-select__item:focus-visible {
   .gx-topbar {
     padding: 0 12px;
     gap: 8px;
-  }
-  .gx-topbar__divider {
-    display: none;
   }
   .gx-topbar__titles {
     visibility: hidden;
@@ -1802,9 +1766,15 @@ button.gx-select__item:focus-visible {
   transform: translate(-50%, -50%);
   width: min(var(--gx-dialog-width), calc(100vw - 2 * var(--page-gutter)));
   max-height: calc(100dvh - 2 * var(--page-gutter));
+  transition:
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-base) var(--ease-out);
 }
-.gx-dialog--modal[data-state="open"] {
-  animation: gx-dialog-in var(--duration-base) var(--ease-out);
+@starting-style {
+  .gx-dialog--modal[data-state="open"] {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 8px)) scale(0.985);
+  }
 }
 .gx-dialog--sheet {
   top: 0;
@@ -1813,12 +1783,24 @@ button.gx-select__item:focus-visible {
   width: min(var(--gx-dialog-width), 100vw);
   border-width: 0 0 0 1px;
   border-radius: 0;
+  transition:
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-slow) var(--ease-out);
 }
-.gx-dialog--sheet[data-state="open"] {
-  animation: gx-sheet-in-right var(--duration-slow) var(--ease-out);
+@starting-style {
+  .gx-dialog--sheet[data-state="open"] {
+    opacity: 0;
+    transform: translateX(100%);
+  }
 }
-.gx-confirm__overlay[data-state="open"] {
-  animation: gx-fade-in var(--duration-base) var(--ease-standard);
+.gx-confirm__overlay {
+  backdrop-filter: blur(3px);
+  transition: opacity var(--duration-base) var(--ease-standard);
+}
+@starting-style {
+  .gx-confirm__overlay[data-state="open"] {
+    opacity: 0;
+  }
 }
 .gx-dialog__header {
   display: flex;
@@ -1856,8 +1838,11 @@ button.gx-select__item:focus-visible {
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
-  .gx-dialog--sheet[data-state="open"] {
-    animation-name: gx-sheet-in-bottom;
+  @starting-style {
+    .gx-dialog--sheet[data-state="open"] {
+      opacity: 0;
+      transform: translateY(100%);
+    }
   }
 }
 @media (max-width: 640px) {
@@ -1875,22 +1860,6 @@ button.gx-select__item:focus-visible {
     opacity: 0;
   }
 }
-@keyframes gx-dialog-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, calc(-50% + 8px));
-  }
-}
-@keyframes gx-sheet-in-right {
-  from {
-    transform: translateX(100%);
-  }
-}
-@keyframes gx-sheet-in-bottom {
-  from {
-    transform: translateY(100%);
-  }
-}
 
 /* ===================== Popover (components/ui/Popover.tsx) ===============
  * A Radix Popover: non-modal, anchored to its trigger, portalled to <body>.
@@ -1904,30 +1873,37 @@ button.gx-select__item:focus-visible {
   background: var(--surface-overlay);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
   color: var(--text-default);
   font-size: var(--body-sm);
+  transform-origin: var(--radix-popover-content-transform-origin);
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
 }
 /* Like the dialog surface: Radix focuses the panel itself (a popover with
- * nothing focusable; a menu when the pointer leaves its items), and a ring
- * around the whole surface would say nothing. */
+ * nothing focusable; a menu when the pointer leaves its items). */
 .gx-popover:focus-visible,
 .gx-menu:focus-visible {
   outline: none;
 }
-.gx-popover[data-state="open"],
-.gx-menu[data-state="open"],
+@starting-style {
+  .gx-popover[data-state="open"],
+  .gx-menu[data-state="open"] {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
 .gx-tooltip {
   animation: gx-fade-in var(--duration-fast) var(--ease-standard);
 }
 
 /* ===================== Menu (components/ui/Menu.tsx) =====================
- * A Radix DropdownMenu. Rows read like .gx-select__item; the highlighted row
- * (hover or arrow keys) is the tinted one.
+ * A Radix DropdownMenu.
  */
 .gx-menu {
   z-index: var(--z-popover);
-  min-width: 180px;
+  min-width: 184px;
   max-width: min(320px, calc(100vw - 2 * var(--spacing-md)));
   max-height: var(--radix-dropdown-menu-content-available-height);
   overflow-y: auto;
@@ -1935,7 +1911,11 @@ button.gx-select__item:focus-visible {
   background: var(--surface-overlay);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
 }
 .gx-menu__item {
   display: flex;
@@ -1951,9 +1931,11 @@ button.gx-select__item:focus-visible {
   cursor: pointer;
   user-select: none;
   outline: none;
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 .gx-menu__item[data-highlighted] {
-  background: color-mix(in srgb, var(--arcane) 18%, transparent);
+  background: color-mix(in oklab, var(--arcane) 15%, transparent);
   color: var(--text-strong);
 }
 .gx-menu__item[data-disabled] {
@@ -1990,7 +1972,7 @@ button.gx-select__item:focus-visible {
   padding: 6px 10px 4px;
   font-size: var(--body-2xs);
   font-weight: var(--weight-semibold);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-subtle);
 }
@@ -2004,12 +1986,12 @@ button.gx-select__item:focus-visible {
 .gx-tooltip {
   z-index: var(--z-tooltip);
   max-width: min(260px, calc(100vw - 2 * var(--spacing-md)));
-  padding: 5px var(--spacing-sm);
-  background: var(--surface-void);
-  border: 1px solid var(--border-strong);
+  padding: 5px 9px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
-  color: var(--text-default);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
+  color: var(--text-strong);
   font-family: var(--font-base);
   font-size: var(--body-xs);
   line-height: var(--body-line-tight);
@@ -2078,6 +2060,7 @@ button.gx-select__item:focus-visible {
 }
 .gx-empty--panel {
   padding: var(--spacing-2xl) var(--spacing-lg);
+  background: color-mix(in oklab, var(--surface-card) 42%, transparent);
   border: 1px dashed var(--border-default);
   border-radius: var(--radius-md);
 }
@@ -2097,7 +2080,8 @@ button.gx-select__item:focus-visible {
   height: 44px;
   border-radius: var(--radius-pill);
   background: var(--surface-inset);
-  color: var(--arcane-hover);
+  border: 1px solid var(--border-subtle);
+  color: var(--gold);
 }
 .gx-empty--inline .gx-empty__icon {
   width: 32px;
@@ -2191,10 +2175,11 @@ button.gx-select__item:focus-visible {
   display: flex;
   align-items: flex-start;
   gap: var(--spacing-sm);
-  padding: var(--spacing-sm) var(--spacing-md);
+  padding: 11px var(--spacing-md);
   border: 1px solid var(--gx-alert-edge);
   border-radius: var(--radius-md);
   background: var(--gx-alert-bg);
+  box-shadow: inset 3px 0 0 var(--gx-alert-fg);
   color: var(--text-default);
   font-size: var(--body-sm);
   line-height: var(--body-line);
@@ -2202,22 +2187,22 @@ button.gx-select__item:focus-visible {
 .gx-alert--danger {
   --gx-alert-bg: var(--status-danger-bg);
   --gx-alert-fg: var(--status-danger);
-  --gx-alert-edge: color-mix(in srgb, var(--status-danger) 34%, transparent);
+  --gx-alert-edge: color-mix(in oklab, var(--status-danger) 30%, transparent);
 }
 .gx-alert--warning {
   --gx-alert-bg: var(--status-warning-bg);
   --gx-alert-fg: var(--status-warning);
-  --gx-alert-edge: color-mix(in srgb, var(--status-warning) 34%, transparent);
+  --gx-alert-edge: color-mix(in oklab, var(--status-warning) 30%, transparent);
 }
 .gx-alert--info {
   --gx-alert-bg: var(--status-info-bg);
   --gx-alert-fg: var(--rune);
-  --gx-alert-edge: color-mix(in srgb, var(--status-info) 40%, transparent);
+  --gx-alert-edge: color-mix(in oklab, var(--status-info) 34%, transparent);
 }
 .gx-alert--success {
   --gx-alert-bg: var(--status-live-bg);
   --gx-alert-fg: var(--status-success);
-  --gx-alert-edge: color-mix(in srgb, var(--status-success) 34%, transparent);
+  --gx-alert-edge: color-mix(in oklab, var(--status-success) 30%, transparent);
 }
 .gx-alert__icon {
   display: inline-flex;
@@ -2288,11 +2273,23 @@ button.gx-select__item:focus-visible {
 .gx-page-header__title {
   font-size: var(--display-sm);
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .gx-page-header__desc {
   margin: 0;
-  max-width: 68ch;
+  max-width: 64ch;
+  font-size: var(--body-sm);
   color: var(--text-muted);
+}
+
+/* Reusable responsive table region wrapper (container-query ready). */
+.gx-table-wrap {
+  container-type: inline-size;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 .gx-page-header__actions {
   display: flex;
@@ -2324,7 +2321,7 @@ button.gx-select__item:focus-visible {
   padding: 3px;
   gap: 2px;
   background: var(--surface-inset);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
 .gx-seg__item {
@@ -2347,18 +2344,21 @@ button.gx-select__item:focus-visible {
   white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 .gx-seg--sm .gx-seg__item {
-  padding: 3px 10px;
+  padding: 4px 10px;
   font-size: var(--body-xs);
 }
 .gx-seg__item:hover {
   color: var(--text-strong);
 }
 .gx-seg__item[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--arcane) 26%, var(--surface-card));
-  border-color: var(--border-strong);
+  background: var(--surface-card);
+  border-color: var(--border-default);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
   color: var(--text-strong);
 }
 .gx-seg__item:disabled {
@@ -2367,6 +2367,7 @@ button.gx-select__item:focus-visible {
 }
 .gx-seg__count {
   font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 .gx-seg--block {
@@ -2399,13 +2400,13 @@ button.gx-select__item:focus-visible {
 }
 .gx-chipinput:focus-within {
   border-color: var(--arcane-hover);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--arcane) 32%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--arcane) 24%, transparent);
 }
 .gx-chipinput[data-invalid="true"] {
   border-color: var(--status-danger);
 }
 .gx-chipinput[data-disabled="true"] {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 .gx-chipinput__list {
@@ -2422,7 +2423,7 @@ button.gx-select__item:focus-visible {
   padding: 2px 4px 2px var(--spacing-sm);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--arcane) 14%, transparent);
+  background: color-mix(in oklab, var(--arcane) 12%, transparent);
   color: var(--text-default);
   font-size: var(--body-xs);
   font-weight: var(--weight-medium);
@@ -2451,7 +2452,7 @@ button.gx-select__item:focus-visible {
   cursor: pointer;
 }
 .gx-chip__remove:hover {
-  background: color-mix(in srgb, var(--arcane) 24%, transparent);
+  background: color-mix(in oklab, var(--arcane) 20%, transparent);
   color: var(--text-strong);
 }
 .gx-chipinput__input {
@@ -2483,32 +2484,27 @@ button.gx-select__item:focus-visible {
 [data-sonner-toast] {
   --normal-bg: var(--surface-overlay);
   --normal-bg-hover: var(--surface-card-hover);
-  --normal-border: var(--border-strong);
+  --normal-border: var(--border-default);
   --normal-border-hover: var(--border-strong);
   --normal-text: var(--text-default);
-  --success-bg: color-mix(in srgb, var(--status-success) 12%, var(--surface-overlay));
-  --success-border: color-mix(in srgb, var(--status-success) 40%, var(--surface-overlay));
+  --success-bg: color-mix(in oklab, var(--status-success) 11%, var(--surface-overlay));
+  --success-border: color-mix(in oklab, var(--status-success) 38%, var(--surface-overlay));
   --success-text: var(--status-success);
-  --info-bg: color-mix(in srgb, var(--status-info) 14%, var(--surface-overlay));
-  --info-border: color-mix(in srgb, var(--status-info) 46%, var(--surface-overlay));
+  --info-bg: color-mix(in oklab, var(--status-info) 12%, var(--surface-overlay));
+  --info-border: color-mix(in oklab, var(--status-info) 42%, var(--surface-overlay));
   --info-text: var(--rune);
-  --warning-bg: color-mix(in srgb, var(--status-warning) 12%, var(--surface-overlay));
-  --warning-border: color-mix(in srgb, var(--status-warning) 40%, var(--surface-overlay));
+  --warning-bg: color-mix(in oklab, var(--status-warning) 11%, var(--surface-overlay));
+  --warning-border: color-mix(in oklab, var(--status-warning) 38%, var(--surface-overlay));
   --warning-text: var(--status-warning);
-  --error-bg: color-mix(in srgb, var(--status-danger) 14%, var(--surface-overlay));
-  --error-border: color-mix(in srgb, var(--status-danger) 44%, var(--surface-overlay));
+  --error-bg: color-mix(in oklab, var(--status-danger) 12%, var(--surface-overlay));
+  --error-border: color-mix(in oklab, var(--status-danger) 42%, var(--surface-overlay));
   --error-text: var(--status-danger-text);
   --border-radius: var(--radius-md);
   font-family: var(--font-base);
-  /* A modal dialog switches pointer events off for everything outside it
-   * (Radix sets pointer-events: none on <body>). A toast is not part of the
-   * page under the dialog: its Undo must stay clickable. */
   pointer-events: auto;
 }
-/* The rules below need the toaster in the selector to outrank sonner's own,
- * which are injected after this stylesheet. */
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
   font-size: var(--body-sm);
   line-height: var(--body-line-tight);
 }
@@ -2521,11 +2517,11 @@ button.gx-select__item:focus-visible {
   color: var(--text-strong);
   font-family: var(--font-base);
   font-size: var(--body-xs);
-  font-weight: var(--weight-bold);
+  font-weight: var(--weight-semibold);
 }
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button]:hover {
   border-color: var(--arcane-hover);
-  background: color-mix(in srgb, var(--arcane) 18%, transparent);
+  background: color-mix(in oklab, var(--arcane) 16%, transparent);
 }
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-button]:focus-visible,
 [data-sonner-toaster] [data-sonner-toast][data-styled="true"] [data-close-button]:focus-visible {
@@ -2563,7 +2559,7 @@ button.gx-select__item:focus-visible {
   flex-wrap: wrap;
   gap: var(--spacing-sm) var(--spacing-md);
   padding: var(--spacing-sm) var(--page-gutter);
-  border-bottom: 1px solid color-mix(in srgb, var(--status-warning) 40%, transparent);
+  border-bottom: 1px solid color-mix(in oklab, var(--status-warning) 36%, transparent);
   background: var(--status-warning-bg);
   color: var(--text-default);
   font-size: var(--body-sm);
@@ -2693,6 +2689,13 @@ button.gx-select__item:focus-visible {
   .gx-chipinput {
     min-height: var(--target-coarse);
   }
+  /* Prevent iOS Safari auto-zoom on form fields under coarse pointer input. */
+  .gx-input,
+  .gx-select,
+  .gx-combobox__input,
+  .gx-chipinput__input {
+    font-size: max(1rem, 1em);
+  }
 }
 
 /* ===================== Forced colours ====================================
@@ -2754,17 +2757,23 @@ button.gx-select__item:focus-visible {
     border-color: GrayText;
     border-top-color: CanvasText;
   }
-  /* Wallpapers are disabled under forced-colors so system contrast wins. */
+  /* Wallpapers & glass bars are disabled under forced-colors so system contrast wins. */
   .gx-wallpaper {
     display: none;
   }
+  .gx-topbar {
+    background: Canvas;
+    backdrop-filter: none;
+  }
   :root[data-has-wallpaper="true"] .gx-sidebar,
   :root[data-has-wallpaper="true"] .gx-topbar,
-  :root[data-has-wallpaper="true"] .gx-card,
+  :root[data-has-wallpaper="true"] .gx-card:not(.gx-wiki-card, .gx-inbox__row),
   :root[data-has-wallpaper="true"] .gx-card--flat,
   :root[data-has-wallpaper="true"] .gx-transcript-pane,
   :root[data-has-wallpaper="true"] .gx-planning__messages,
-  :root[data-has-wallpaper="true"] .gx-planning__thread,
+  :root[data-has-wallpaper="true"] .gx-planning__thread-list,
+  :root[data-has-wallpaper="true"] .gx-wiki-cards,
+  :root[data-has-wallpaper="true"] .gx-inbox__list,
   :root[data-has-wallpaper="true"] .gx-voice-panel,
   :root[data-has-wallpaper="true"] .gx-session-screen[data-live] .gx-session__top,
   :root[data-has-wallpaper="true"] .gx-confirm,

@@ -267,7 +267,7 @@ export function CampaignSwitcher() {
         onClick={onTriggerClick}
       >
         <span className="gx-campaign-switcher__sigil" aria-hidden>
-          <Swords size={15} />
+          <Swords size={14} />
           {/* The live marker: a Voice Session is running in this campaign. */}
           {live && activeCampaign && <span className="gx-campaign-switcher__live" />}
         </span>

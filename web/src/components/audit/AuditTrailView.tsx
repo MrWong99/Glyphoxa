@@ -356,7 +356,12 @@ export function AuditTrailView({ mode }: { mode: "admin" | "tenant" }) {
         />
       ) : (
         <>
-          <div className="gx-audit__table-wrap">
+          <div
+            className="gx-table-wrap gx-audit__table-wrap"
+            tabIndex={0}
+            role="region"
+            aria-label={t("audit.tableCaption")}
+          >
             <table className="gx-audit__table">
               <caption>{t("audit.tableCaption")}</caption>
               <thead>

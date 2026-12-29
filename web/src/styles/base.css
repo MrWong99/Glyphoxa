@@ -1,8 +1,6 @@
-/* Base elements + gx- utilities (ADR-0017) — ported from
- * web/design-handoff/2026-06-24/tokens/base.css. Arcane theme defaults +
- * the gx-namespaced utilities the app uses (.gx-overline / .gx-gradient-text);
- * the handoff's unused .gx-wash / .gx-runegrid / .gx-display / .gx-mono were
- * dropped (their tokens stay in tokens.css).
+/* Base elements + gx- utilities (ADR-0017) — Atmospheric TTRPG Studio defaults.
+ * Consumes ONLY semantic tokens from tokens.css so Arcane Dark, Arcane Light,
+ * and ADR-0076 custom Themes stay synchronized.
  */
 
 *,
@@ -13,6 +11,13 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  accent-color: var(--arcane);
+  /* Standard scrollbar styling (Baseline Newly Available 2025-12-12);
+   * ::-webkit-scrollbar fallback lives below inside @supports not.
+   * Never animate/transition scrollbar-color (WebKit flicker bug 311752). */
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  /* WCAG 2.4.11: keep keyboard-focused controls clear of sticky headers. */
+  scroll-padding-top: calc(var(--topbar-height) + var(--spacing-md));
 }
 
 body {
@@ -20,6 +25,7 @@ body {
   font-family: var(--font-base);
   font-size: var(--body-md);
   line-height: var(--body-line);
+  font-optical-sizing: auto;
   color: var(--text-default);
   background-color: var(--surface-void);
   -webkit-font-smoothing: antialiased;
@@ -32,7 +38,8 @@ body,
   height: 100%;
 }
 
-/* Headings default to the Zilla Slab display family */
+/* Headings default to the Zilla Slab display family with balanced wrapping
+ * (Baseline Widely Available 2024-05-13). */
 h1,
 h2,
 h3,
@@ -45,22 +52,21 @@ h6 {
   line-height: var(--display-line);
   letter-spacing: var(--display-tracking);
   color: var(--text-strong);
-  text-wrap: pretty;
+  text-wrap: balance;
 }
 
-/* Heading scale for the app screens. Without it h1 to h4 rendered at the
- * browser's own sizes (an h1 at 2em) and every screen picked a size by hand.
- * Scoped to the shell's content area and the Page primitive, so the landing,
- * login and legal pages keep their own headings; wrapped in :where() so it
- * adds no specificity and any class a screen puts on a heading still wins.
+th {
+  text-wrap: balance;
+}
+
+/* Heading scale for the app screens. Scoped to the shell's content area and
+ * the Page primitive in :where() so specificity stays zero and any screen-
+ * specific class still wins.
  *
  *   h1      --display-sm   the page title
  *   h2      --display-xs   a section
  *   h3, h4  --body-md      a card or group title: body size, semibold
- *
- * Only the size steps down. The family stays the display face for every
- * level, as the rule above sets it, so the h2 and h4 card titles the screens
- * already have keep matching each other. */
+ */
 :where(.gx-content, .gx-page) h1 {
   font-size: var(--display-sm);
 }
@@ -78,9 +84,15 @@ p {
   text-wrap: pretty;
 }
 
+blockquote,
+li {
+  text-wrap: pretty;
+}
+
 a {
   color: var(--text-link);
   text-decoration: none;
+  text-underline-offset: 0.18em;
   transition: color var(--duration-fast) var(--ease-standard);
 }
 
@@ -94,60 +106,60 @@ kbd,
 samp,
 pre {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--arcane) 40%, transparent);
+  background: color-mix(in oklab, var(--arcane) 36%, transparent);
   color: var(--text-strong);
 }
 
-/* Keyboard focus: an outline, on every focusable element. It was a box-shadow
- * plus a forced border-radius, which a selected row's own box-shadow replaced
- * (focus vanished on exactly the item you were on), which reshaped whatever
- * was focused, and which a forced-colors theme drops altogether. */
+/* Keyboard focus: an outline, on every focusable element. An outline sits
+ * outside the box so a selected row's inset accent shadow or a forced-colors
+ * theme cannot erase it. */
 :focus-visible {
   outline: var(--focus-outline-width) solid var(--focus-outline-color);
   outline-offset: var(--focus-outline-offset);
 }
-/* A focusable SVG group (a node, a proposed node or a fact mark in the
- * knowledge graph) marks focus on its own shape, with a ring around its
- * circle. The outline above would add a second one: a rectangle around the
- * whole group, label included. A new focusable <g> has to bring its own mark
- * the same way. */
+/* A focusable SVG group (knowledge graph nodes/marks) draws its own shape
+ * ring; suppress the bounding-box rectangle outline. */
 svg g:focus-visible {
   outline: none;
 }
 
-/* Custom scrollbar — arcane stone */
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
+/* Fallback scrollbar styling for engines without standard scrollbar-color. */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
 
-::-webkit-scrollbar-track {
-  background: var(--surface-base);
-}
+  ::-webkit-scrollbar-track {
+    background: var(--surface-base);
+  }
 
-::-webkit-scrollbar-thumb {
-  background: var(--scrollbar-thumb);
-  border-radius: var(--radius-pill);
-  border: 2px solid var(--surface-base);
-}
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: var(--radius-pill);
+    border: 2px solid var(--surface-base);
+  }
 
-::-webkit-scrollbar-thumb:hover {
-  background: var(--scrollbar-thumb-hover);
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
 }
 
 /* ---- Utilities ---------------------------------------------------------- */
 
-/* Runic small-caps eyebrow */
+/* Studio small-caps eyebrow in burnished antique gold (clears >= 4.5:1 AA on
+ * both Arcane Dark and Arcane Light surfaces, and follows custom accent). */
 .gx-overline {
   font-family: var(--font-base);
   font-size: var(--overline-size);
   font-weight: var(--overline-weight);
   letter-spacing: var(--overline-tracking);
   text-transform: uppercase;
-  color: var(--rune);
+  color: var(--gold);
 }
 
 /* Gradient text — for the wordmark / hero numerals */
@@ -158,11 +170,18 @@ svg g:focus-visible {
   color: transparent;
 }
 
+/* Tabular numeral alignment for counters, timers, latency & cost readouts. */
+.gx-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Container query scope helper for modular component-level responsiveness. */
+.gx-container {
+  container-type: inline-size;
+}
+
 /* Selected row. One recipe for "this is the item the detail pane shows":
- * a strong border, an accent bar set into the leading edge and the hover fill.
- * Put .gx-selectable on the row (a button, a link or a list item) and set
- * data-active="true" on the selected one. Focus stays visible on a selected
- * row because focus is an outline and this only uses border and box-shadow. */
+ * a crisp hairline, a refined leading accent bar, and a gentle tonal hover. */
 .gx-selectable {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -178,26 +197,21 @@ svg g:focus-visible {
 .gx-selectable[data-active="true"] {
   border-color: var(--border-strong);
   background: var(--surface-card-hover);
-  box-shadow: inset 3px 0 0 var(--arcane);
+  box-shadow: inset 2px 0 0 var(--arcane);
 }
 
-/* Spinner: the one busy indicator (Button loading, the boot placeholder).
- * Sized in em so it follows the text it sits beside; set font-size or
- * --gx-spinner-size on it for a fixed box. The ring is currentColor, so it
- * takes the colour of the label next to it. */
+/* Spinner: the one busy indicator (Button loading, boot placeholder). */
 .gx-spinner {
   display: inline-block;
   flex: 0 0 auto;
   width: var(--gx-spinner-size, 1em);
   height: var(--gx-spinner-size, 1em);
   border-radius: 50%;
-  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border: 2px solid color-mix(in oklab, currentColor 26%, transparent);
   border-top-color: currentColor;
   animation: gx-spinner-turn 0.9s linear infinite;
 }
-/* Named apart from the Session screen's own gx-spin keyframes: keyframe names
- * are global and the last one loaded wins, so two rules sharing a name would
- * silently change each other. */
+/* Named apart from the Session screen's own gx-spin keyframes. */
 @keyframes gx-spinner-turn {
   to {
     transform: rotate(360deg);
@@ -205,12 +219,9 @@ svg g:focus-visible {
 }
 
 /* Boot placeholder — AuthGate / RootEntry / CreateTenant render this bare div
- * while the session resolves. A themed surface with a small spinner instead of
- * a flash of unstyled blank (the class previously had no definition at all).
- * The pseudo-element repeats the .gx-spinner recipe (a pseudo-element cannot
- * carry a class) in the brand colour. */
+ * while the session resolves. Uses 100dvh (Widely Available). */
 .gx-auth-boot {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: grid;
   place-items: center;
   background: var(--surface-base);
@@ -225,8 +236,22 @@ svg g:focus-visible {
   animation: gx-spinner-turn 0.9s linear infinite;
 }
 
-/* Text for screen readers only. */
+/* Text for screen readers only (unconditionally hidden — also used for
+ * hidden file inputs driven programmatically, e.g. FoundryImportDialog). */
 .gx-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Focusable screen-reader-only utility for skip links: reveals on focus/active. */
+.gx-visually-hidden--focusable:where(:not(:focus-within, :active)) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -247,6 +272,12 @@ svg g:focus-visible {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0.001ms !important;
+  }
 }
 
 :root[data-reduce-motion="true"],
@@ -257,4 +288,10 @@ svg g:focus-visible {
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
   scroll-behavior: auto !important;
+}
+
+:root[data-reduce-motion="true"]::view-transition-group(*),
+:root[data-reduce-motion="true"]::view-transition-old(*),
+:root[data-reduce-motion="true"]::view-transition-new(*) {
+  animation-duration: 0.001ms !important;
 }

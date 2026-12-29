@@ -1,8 +1,7 @@
-/* The join page of an invitation link (ADR-0065). It is the login card
-   (login.css) with a little more to say, so the card is a touch wider and the
-   list of Guest Rights reads left-aligned inside the centred card. */
+/* The join page of an invitation link (ADR-0065). Reuses the studio login card
+   (login.css) slightly wider, with hairline-separated Guest Rights inside. */
 .gx-join .gx-login__card {
-  max-width: 420px;
+  max-width: 440px;
 }
 
 /* "<inviter> invited you to …" — the page's h1 is the wordmark above it. */
@@ -10,8 +9,10 @@
   margin: 0;
   font-family: var(--font-display);
   font-size: var(--body-lg);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
+  line-height: var(--body-line-tight);
   color: var(--text-strong);
+  text-wrap: balance;
   /* A long campaign or display name wraps rather than widening the card. */
   overflow-wrap: anywhere;
 }
@@ -28,38 +29,47 @@
 }
 
 .gx-join__rights-title {
-  margin: 0;
-  color: var(--text-subtle);
-  font-size: var(--body-sm);
+  margin: var(--spacing-xs) 0 0;
+  color: var(--text-muted);
+  font-size: var(--body-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
   text-align: left;
 }
 
+/* Clean hairline-separated list rather than a nested inset card box. */
 .gx-join__rights {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
   margin: 0;
-  padding: var(--spacing-md);
+  padding: 0;
   list-style: none;
   text-align: left;
-  background: var(--surface-inset);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .gx-join__rights li {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  padding: 10px 0;
+}
+
+.gx-join__rights li + li {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-join__right {
-  color: var(--text-default);
+  color: var(--text-strong);
   font-size: var(--body-sm);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
+  line-height: var(--body-line-tight);
 }
 
 .gx-join__right-desc {
   color: var(--text-muted);
   font-size: var(--body-xs);
+  line-height: var(--body-line-tight);
 }

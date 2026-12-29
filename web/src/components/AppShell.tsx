@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Outlet, useParams } from "@tanstack/react-router";
 import { useQuery } from "@connectrpc/connect-query";
 import { Toaster } from "sonner";
@@ -48,7 +48,7 @@ import {
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { formatElapsed, useElapsedSeconds, useLiveSession } from "@/lib/useLiveSession";
 import { resolveSceneBackdrop } from "@/lib/sceneBackdrop";
-import { isCampaignView } from "@/screens/campaign/views";
+import { isCampaignView, type CampaignView } from "@/screens/campaign/views";
 
 import "./appShell.css";
 
@@ -77,6 +77,24 @@ import "./appShell.css";
 // their Workspace names — the shell reads nothing a guest is refused (no
 // Active Campaign, no suggestions count, no live-session poll) — and the
 // switcher in the topbar says whose guest they are, on every screen.
+
+// Visual chapters inside the campaign views group (Overview | World & Cast |
+// Table & Prep | Manage | Guest's My character). Dividers are decorative
+// (aria-hidden) and only appear when adjacent rendered items cross a boundary,
+// so Campaign Guests never see stray leading, trailing, or empty dividers.
+const CAMPAIGN_VIEW_GROUP: Record<CampaignView, number> = {
+  overview: 0,
+  cast: 1,
+  scenes: 1,
+  knowledge: 1,
+  maps: 1,
+  players: 2,
+  proposals: 2,
+  planning: 2,
+  sharing: 3,
+  settings: 3,
+  character: 4,
+};
 
 // The desktop sidebar's hidden/shown choice, kept across reloads. It is a
 // per-browser preference like the display language, and only the DESKTOP
@@ -408,9 +426,9 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
           onClick={closeDrawerOnMobile}
         >
           <span className="gx-sidebar__sigil">
-            <Dices size={17} />
+            <Dices size={16} />
           </span>
-          <span className="gx-sidebar__wordmark gx-gradient-text">Glyphoxa</span>
+          <span className="gx-sidebar__wordmark">Glyphoxa</span>
         </ScreenLink>
 
         <nav className="gx-nav" aria-label={t("shell.navLabel")}>
@@ -441,34 +459,39 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
                 )}
               </div>
               <div className="gx-nav__sub">
-                {campaignViews.map((d) => {
+                {campaignViews.map((d, index) => {
                   const Icon = d.icon;
                   const label = t(d.label);
                   const isActive = activeView === d.view;
                   const count = d.view === "proposals" ? pendingSuggestions : 0;
+                  const prev = index > 0 ? campaignViews[index - 1] : undefined;
+                  const showDivider =
+                    prev !== undefined && CAMPAIGN_VIEW_GROUP[d.view] !== CAMPAIGN_VIEW_GROUP[prev.view];
                   return (
-                    <ScreenLink
-                      key={d.view}
-                      className="gx-nav__subitem"
-                      scope={scope}
-                      screen="campaign"
-                      view={d.view}
-                      data-guide-target={`nav.${d.view}`}
-                      data-active={isActive ? "true" : undefined}
-                      aria-current={isActive ? "page" : undefined}
-                      // The count rides in the accessible name ("Suggestions,
-                      // 3 pending"); the pill below is its visual twin.
-                      aria-label={count > 0 ? t("shell.suggestionsPending", { label, count }) : undefined}
-                      onClick={closeDrawerOnMobile}
-                    >
-                      <Icon size={18} aria-hidden="true" />
-                      <span className="gx-nav__label">{label}</span>
-                      {count > 0 && (
-                        <span className="gx-nav__count" aria-hidden="true">
-                          {count > 99 ? "99+" : count}
-                        </span>
-                      )}
-                    </ScreenLink>
+                    <Fragment key={d.view}>
+                      {showDivider && <div className="gx-nav__subrule" aria-hidden="true" />}
+                      <ScreenLink
+                        className="gx-nav__subitem"
+                        scope={scope}
+                        screen="campaign"
+                        view={d.view}
+                        data-guide-target={`nav.${d.view}`}
+                        data-active={isActive ? "true" : undefined}
+                        aria-current={isActive ? "page" : undefined}
+                        // The count rides in the accessible name ("Suggestions,
+                        // 3 pending"); the pill below is its visual twin.
+                        aria-label={count > 0 ? t("shell.suggestionsPending", { label, count }) : undefined}
+                        onClick={closeDrawerOnMobile}
+                      >
+                        <Icon size={16} aria-hidden="true" />
+                        <span className="gx-nav__label">{label}</span>
+                        {count > 0 && (
+                          <span className="gx-nav__count" aria-hidden="true">
+                            {count > 99 ? "99+" : count}
+                          </span>
+                        )}
+                      </ScreenLink>
+                    </Fragment>
                   );
                 })}
               </div>
@@ -489,7 +512,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
                   aria-current={screen === d.screen ? "page" : undefined}
                   onClick={closeDrawerOnMobile}
                 >
-                  <Icon size={18} aria-hidden="true" />
+                  <Icon size={16} aria-hidden="true" />
                   <span className="gx-nav__label">{t(d.label)}</span>
                   {live && <NavLiveMarker startedMs={startedMs} />}
                 </ScreenLink>
@@ -512,7 +535,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
                   aria-current={screen === d.screen ? "page" : undefined}
                   onClick={closeDrawerOnMobile}
                 >
-                  <Icon size={18} aria-hidden="true" />
+                  <Icon size={16} aria-hidden="true" />
                   <span className="gx-nav__label">{t(d.label)}</span>
                 </ScreenLink>
               );
@@ -546,10 +569,9 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
               aria-expanded={!collapsed}
               aria-controls={sidebarId}
               onClick={toggleSidebar}
-              iconStart={<PanelLeft size={18} />}
+              iconStart={<PanelLeft size={17} />}
             />
           </Tooltip>
-          <div className="gx-topbar__divider" />
           <div className="gx-topbar__titles">
             {pageTitle && crumbCampaign ? (
               // "<Campaign> / <View>": which campaign this page is about, then
@@ -608,7 +630,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
               aria-haspopup="dialog"
               onClick={() => openPalette()}
             >
-              <Search size={16} aria-hidden="true" />
+              <Search size={14} aria-hidden="true" />
               <span className="gx-topbar__search-label">{t("palette.searchButton")}</span>
               <PaletteShortcut className="gx-topbar__search-kbd" decorative />
             </button>
@@ -685,7 +707,7 @@ function Shell({ scope, user }: { scope: ShellScope; user: CurrentUser }) {
         richColors
         position={drawer ? "top-center" : "bottom-right"}
         // Bottom-right toasts rise above the assistant bar's row.
-        offset={drawer ? undefined : { bottom: assistantMode === "minimized" ? 64 : 88 }}
+        offset={drawer ? undefined : { bottom: assistantMode === "minimized" ? 58 : 74 }}
         closeButton={drawer}
         toastOptions={{ closeButtonAriaLabel: t("common.dismiss") }}
       />

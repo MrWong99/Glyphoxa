@@ -18,8 +18,8 @@ export const DEFAULT_THEME_MODE: ThemeMode = "dark";
 
 /** Canonical `--surface-base` hex colours for the two built-in reference themes. */
 export const BUILTIN_THEME_COLORS: Record<ThemeMode, string> = {
-  dark: "#1d1133",
-  light: "#f7f5fc",
+  dark: "#110e1a",
+  light: "#f8f5ef",
 };
 
 const listeners = new Set<() => void>();

@@ -28,6 +28,7 @@
   font-size: var(--display-xs);
   font-weight: var(--weight-semibold);
   line-height: var(--body-line-tight);
+  letter-spacing: var(--display-tracking);
   color: var(--text-strong);
 }
 
@@ -69,13 +70,14 @@
   font-weight: var(--weight-semibold);
   line-height: var(--body-line-tight);
   color: var(--text-muted);
-  background: var(--surface-inset);
+  background: var(--surface-card-subtle);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-pill);
   overflow-wrap: anywhere;
   cursor: pointer;
   transition:
     background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard);
 }
 
@@ -88,12 +90,13 @@
  * control is; the others stay at full strength so they do not look disabled. */
 .gx-inbox .gx-inbox__chip[aria-pressed="true"] {
   color: var(--text-strong);
-  background: color-mix(in srgb, var(--arcane) 26%, var(--surface-card));
+  background: color-mix(in oklab, var(--arcane) 20%, var(--surface-card));
   border-color: var(--border-strong);
 }
 
 .gx-inbox .gx-inbox__chip-count {
   font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -108,10 +111,16 @@
   flex-wrap: wrap;
   gap: var(--spacing-sm) var(--spacing-md);
   padding: var(--spacing-sm) var(--spacing-md);
-  background: var(--surface-raised);
+  background: var(--surface-overlay);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-inbox .gx-inbox__bulk {
+    background: var(--surface-glass-strong);
+    backdrop-filter: blur(10px);
+  }
 }
 
 .gx-inbox .gx-inbox__select-all {
@@ -126,7 +135,8 @@
 .gx-inbox .gx-inbox__selected {
   font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
-  color: var(--rune);
+  font-variant-numeric: tabular-nums;
+  color: var(--gold);
 }
 
 .gx-inbox .gx-inbox__bulk-actions {
@@ -179,7 +189,7 @@
 .gx-inbox .gx-inbox__bar > span {
   display: block;
   height: 100%;
-  background: var(--gradient-rune);
+  background: var(--gradient-arcane);
   transition: width var(--duration-base) var(--ease-standard);
 }
 
@@ -200,7 +210,7 @@
 .gx-inbox .gx-inbox__group {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: var(--spacing-xs);
   min-width: 0;
 }
 
@@ -221,35 +231,72 @@
   font-family: var(--font-mono);
   font-size: var(--mono-sm);
   font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
+/* Unified group container: hairline-divided proposal rows instead of stacked
+ * repetitive boxes. */
 .gx-inbox .gx-inbox__list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  gap: 0;
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 /* ---- Row ----------------------------------------------------------------- */
 
-.gx-inbox .gx-inbox__row {
+.gx-inbox .gx-card.gx-inbox__row {
   min-width: 0;
   /* Room for the sticky selection bar when J/K scroll a row into view. */
   scroll-margin-top: var(--layout-lg);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: var(--spacing-md);
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 
-/* The row the keyboard acts on. A left edge, so it reads apart from both the
- * focus outline and the selected tint. */
-.gx-inbox .gx-inbox__row[aria-current="true"] {
-  border-color: var(--border-rune);
-  box-shadow: inset 3px 0 0 var(--rune), var(--shadow-sm);
+.gx-inbox .gx-card.gx-inbox__row + .gx-card.gx-inbox__row {
+  border-top: 1px solid var(--border-subtle);
 }
 
-.gx-inbox .gx-inbox__row[data-selected="true"] {
-  background: color-mix(in srgb, var(--arcane) 10%, var(--surface-card));
+.gx-inbox .gx-card.gx-inbox__row:first-child {
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.gx-inbox .gx-card.gx-inbox__row:last-child {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+.gx-inbox .gx-card.gx-inbox__row:only-child {
+  border-radius: var(--radius-md);
+}
+
+.gx-inbox .gx-card.gx-inbox__row:hover {
+  background: color-mix(in oklab, var(--arcane) 5%, transparent);
+}
+
+/* The row the keyboard acts on. A crisp left accent bar + tonal fill, distinct
+ * from the focus outline and selected tint. */
+.gx-inbox .gx-card.gx-inbox__row[aria-current="true"] {
+  background: color-mix(in oklab, var(--arcane) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--arcane);
+}
+
+.gx-inbox .gx-card.gx-inbox__row[data-selected="true"] {
+  background: color-mix(in oklab, var(--arcane) 13%, transparent);
+}
+
+.gx-inbox .gx-card.gx-inbox__row[aria-current="true"][data-selected="true"] {
+  box-shadow: inset 3px 0 0 var(--arcane);
 }
 
 .gx-inbox .gx-proposal-card__write {
@@ -312,11 +359,24 @@
 
 @media (prefers-reduced-motion: reduce) {
   .gx-inbox .gx-inbox__chip,
+  .gx-inbox .gx-card.gx-inbox__row,
   .gx-inbox .gx-inbox__bar > span {
     transition: none;
   }
 }
 :root[data-reduce-motion="true"] .gx-inbox .gx-inbox__chip,
+:root[data-reduce-motion="true"] .gx-inbox .gx-card.gx-inbox__row,
 :root[data-reduce-motion="true"] .gx-inbox .gx-inbox__bar > span {
   transition: none;
+}
+
+@media (forced-colors: active) {
+  .gx-inbox .gx-inbox__bulk {
+    background: Canvas;
+    backdrop-filter: none;
+    border-color: CanvasText;
+  }
+  .gx-inbox .gx-card.gx-inbox__row[aria-current="true"] {
+    border-left: 3px solid Highlight;
+  }
 }

@@ -21,6 +21,7 @@
   font-size: var(--display-xs);
   font-weight: var(--weight-semibold);
   line-height: var(--body-line-tight);
+  letter-spacing: var(--display-tracking);
   color: var(--text-strong);
 }
 
@@ -37,13 +38,13 @@
 .gx-overview .gx-overview__section {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm);
   min-width: 0;
   padding: var(--spacing-lg);
   background: var(--surface-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-inset);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-overview .gx-overview__section-head {
@@ -52,6 +53,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--spacing-sm);
+  padding-bottom: var(--spacing-xs);
 }
 
 /* Attention and Next steps sit side by side when there is room for both, and
@@ -71,7 +73,9 @@
   flex-wrap: wrap;
   gap: var(--spacing-md);
   padding: var(--spacing-md) var(--spacing-lg);
-  background: var(--status-live-bg);
+  background: color-mix(in oklab, var(--status-live) 9%, var(--surface-card));
+  border-color: color-mix(in oklab, var(--status-live) 34%, transparent);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-overview .gx-overview__live-text {
@@ -79,12 +83,13 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: 2px;
 }
 
 .gx-overview .gx-overview__clock {
   font-family: var(--font-mono);
   font-size: var(--mono-md);
+  font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
   color: var(--status-live);
 }
@@ -93,11 +98,11 @@
 
 .gx-overview .gx-overview__attn-list {
   list-style: none;
-  margin: 0;
+  margin: 0 calc(-1 * var(--spacing-sm));
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-sm);
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* A source that is loading behind another one's placeholder renders nothing,
@@ -109,20 +114,31 @@
   display: none;
 }
 
+.gx-overview .gx-overview__attn-list > li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+
 .gx-overview .gx-overview__attn-item {
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
   gap: var(--spacing-sm) var(--spacing-md);
-  padding: var(--spacing-md);
-  background: var(--surface-inset);
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--status-warning);
-  border-radius: var(--radius-sm);
+  padding: var(--spacing-sm) var(--spacing-sm) var(--spacing-sm) var(--spacing-md);
+  background: transparent;
+  box-shadow: inset 3px 0 0 var(--status-warning);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.gx-overview .gx-overview__attn-item:hover {
+  background: color-mix(in oklab, var(--status-warning) 6%, transparent);
 }
 
 .gx-overview .gx-overview__attn-item[data-tone="danger"] {
-  border-left-color: var(--status-danger);
+  box-shadow: inset 3px 0 0 var(--status-danger);
+}
+
+.gx-overview .gx-overview__attn-item[data-tone="danger"]:hover {
+  background: color-mix(in oklab, var(--status-danger) 7%, transparent);
 }
 
 .gx-overview .gx-overview__attn-icon {
@@ -137,8 +153,8 @@
 }
 
 .gx-overview .gx-overview__attn-icon svg {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
 }
 
 .gx-overview .gx-overview__attn-text {
@@ -146,11 +162,12 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  gap: 2px;
 }
 
 .gx-overview .gx-overview__attn-title {
   margin: 0;
+  font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
   color: var(--text-strong);
   overflow-wrap: anywhere;
@@ -179,6 +196,7 @@
   align-items: center;
   gap: var(--spacing-sm);
   margin: 0;
+  font-size: var(--body-sm);
   color: var(--text-muted);
 }
 
@@ -194,44 +212,50 @@
 .gx-overview .gx-overview__progress {
   font-family: var(--font-mono);
   font-size: var(--mono-sm);
-  color: var(--rune);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--gold);
 }
 
 .gx-overview .gx-overview__steps {
   list-style: none;
-  margin: 0;
+  margin: 0 calc(-1 * var(--spacing-sm));
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-overview .gx-overview__steps > li + li {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-overview .gx-overview__step {
   display: flex;
   align-items: flex-start;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm);
   width: 100%;
-  padding: var(--spacing-sm) var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-sm);
   text-align: left;
   font: inherit;
   color: var(--text-default);
   background: transparent;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-sm);
 }
 
 .gx-overview button.gx-overview__step {
-  background: var(--surface-inset);
-  border-color: var(--border-subtle);
   cursor: pointer;
-  transition:
-    background var(--duration-base) var(--ease-standard),
-    border-color var(--duration-base) var(--ease-standard);
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-overview button.gx-overview__step:hover {
-  background: var(--surface-card-hover);
-  border-color: var(--border-strong);
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
+}
+
+.gx-overview button.gx-overview__step:hover .gx-overview__chevron {
+  color: var(--text-strong);
+  transform: translateX(2px);
 }
 
 .gx-overview .gx-overview__step-mark {
@@ -242,8 +266,8 @@
 }
 
 .gx-overview .gx-overview__step-mark svg {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
 }
 
 .gx-overview .gx-overview__step[data-done="true"] .gx-overview__step-mark {
@@ -259,6 +283,7 @@
 }
 
 .gx-overview .gx-overview__step-label {
+  font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
   color: var(--text-strong);
   overflow-wrap: anywhere;
@@ -272,7 +297,7 @@
 }
 
 .gx-overview .gx-overview__step-hint {
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   color: var(--text-muted);
 }
 
@@ -282,6 +307,9 @@
   width: 16px;
   height: 16px;
   color: var(--text-subtle);
+  transition:
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
 }
 
 /* ---- Stat tiles ---------------------------------------------------------- */
@@ -298,9 +326,9 @@
   margin: 0;
   padding: 0;
   display: grid;
-  /* Two across on a phone, six across where there is room. */
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 148px), 1fr));
-  gap: var(--spacing-md);
+  /* Two across on a phone, up to seven across where there is room. */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 144px), 1fr));
+  gap: var(--spacing-sm);
 }
 
 .gx-overview .gx-overview__tiles > li {
@@ -321,16 +349,24 @@
   background: var(--surface-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-inset);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
   cursor: pointer;
   transition:
-    background var(--duration-base) var(--ease-standard),
-    border-color var(--duration-base) var(--ease-standard);
+    background-color var(--duration-base) var(--ease-standard),
+    border-color var(--duration-base) var(--ease-standard),
+    box-shadow var(--duration-base) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
 }
 
 .gx-overview .gx-overview__tile:hover {
-  background: var(--surface-card-hover);
+  background: color-mix(in oklab, var(--surface-card-hover) 58%, var(--surface-card));
   border-color: var(--border-strong);
+  box-shadow: var(--shadow-md), var(--shadow-inset);
+  transform: translateY(-1px);
+}
+
+.gx-overview .gx-overview__tile:active {
+  transform: translateY(0);
 }
 
 .gx-overview .gx-overview__tile-head {
@@ -340,6 +376,9 @@
   min-width: 0;
 }
 
+/* Warm antique gold studio icons by default; table/planning views pair with
+ * calm arcane violet so the row reads with atmospheric rhythm rather than
+ * repetitive neon cyan. */
 .gx-overview .gx-overview__icon {
   flex: 0 0 auto;
   display: inline-flex;
@@ -348,16 +387,30 @@
   width: var(--layout-xs);
   height: var(--layout-xs);
   border-radius: var(--radius-sm);
-  background: var(--rune-soft);
-  color: var(--rune);
+  background: var(--gold-soft);
+  border: 1px solid var(--border-gold);
+  color: var(--gold);
+}
+
+.gx-overview .gx-overview__tile[data-view="players"] .gx-overview__icon,
+.gx-overview .gx-overview__tile[data-view="planning"] .gx-overview__icon,
+.gx-overview .gx-overview__tile[data-view="proposals"] .gx-overview__icon {
+  background: color-mix(in oklab, var(--arcane) 13%, transparent);
+  border-color: color-mix(in oklab, var(--arcane) 26%, transparent);
+  color: var(--arcane-text);
 }
 
 .gx-overview .gx-overview__tile-label {
   min-width: 0;
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   font-weight: var(--weight-semibold);
+  letter-spacing: 0.02em;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+
+.gx-overview .gx-overview__tile:hover .gx-overview__tile-label {
+  color: var(--text-default);
 }
 
 .gx-overview .gx-overview__tile-figure {
@@ -372,6 +425,7 @@
   font-size: var(--display-md);
   font-weight: var(--weight-semibold);
   line-height: 1;
+  letter-spacing: var(--display-tracking);
   font-variant-numeric: tabular-nums;
   color: var(--text-strong);
 }
@@ -387,7 +441,7 @@
 }
 
 .gx-overview .gx-overview__tile-unit {
-  font-size: var(--body-sm);
+  font-size: var(--body-xs);
   color: var(--text-muted);
 }
 
@@ -395,11 +449,15 @@
 
 .gx-overview .gx-overview__session-list {
   list-style: none;
-  margin: 0;
+  margin: 0 calc(-1 * var(--spacing-sm));
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-overview .gx-overview__session-list > li + li {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .gx-overview .gx-overview__session {
@@ -408,27 +466,30 @@
   flex-wrap: wrap;
   gap: var(--spacing-xs) var(--spacing-md);
   width: 100%;
-  padding: var(--spacing-sm) var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-sm);
   text-align: left;
   font: inherit;
   color: var(--text-default);
-  background: var(--surface-inset);
-  border: 1px solid var(--border-subtle);
+  background: transparent;
+  border: 0;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition:
-    background var(--duration-base) var(--ease-standard),
-    border-color var(--duration-base) var(--ease-standard);
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-overview .gx-overview__session:hover {
-  background: var(--surface-card-hover);
-  border-color: var(--border-strong);
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
+}
+
+.gx-overview .gx-overview__session:hover .gx-overview__chevron {
+  color: var(--text-strong);
+  transform: translateX(2px);
 }
 
 .gx-overview .gx-overview__session-when {
   flex: 1 1 180px;
   min-width: 0;
+  font-size: var(--body-sm);
   font-weight: var(--weight-semibold);
   color: var(--text-strong);
 }
@@ -439,6 +500,7 @@
   gap: var(--spacing-xs) var(--spacing-md);
   font-family: var(--font-mono);
   font-size: var(--mono-sm);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -469,12 +531,35 @@
 @media (prefers-reduced-motion: reduce) {
   .gx-overview .gx-overview__tile,
   .gx-overview .gx-overview__step,
-  .gx-overview .gx-overview__session {
+  .gx-overview .gx-overview__session,
+  .gx-overview .gx-overview__attn-item,
+  .gx-overview .gx-overview__chevron {
     transition: none;
+  }
+  .gx-overview .gx-overview__tile:hover,
+  .gx-overview button.gx-overview__step:hover .gx-overview__chevron,
+  .gx-overview .gx-overview__session:hover .gx-overview__chevron {
+    transform: none;
   }
 }
 :root[data-reduce-motion="true"] .gx-overview .gx-overview__tile,
 :root[data-reduce-motion="true"] .gx-overview .gx-overview__step,
-:root[data-reduce-motion="true"] .gx-overview .gx-overview__session {
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__session,
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__attn-item,
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__chevron {
   transition: none;
+}
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__tile:hover,
+:root[data-reduce-motion="true"] .gx-overview button.gx-overview__step:hover .gx-overview__chevron,
+:root[data-reduce-motion="true"] .gx-overview .gx-overview__session:hover .gx-overview__chevron {
+  transform: none;
+}
+
+@media (forced-colors: active) {
+  .gx-overview .gx-overview__attn-item {
+    border-left: 3px solid Highlight;
+  }
+  .gx-overview .gx-overview__tile {
+    border-color: ButtonBorder;
+  }
 }

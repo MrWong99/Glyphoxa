@@ -92,6 +92,17 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-maps .gx-maps__tools {
+    background: var(--surface-glass);
+    backdrop-filter: blur(10px);
+  }
 }
 .gx-maps .gx-maps__zoom,
 .gx-maps .gx-maps__actions {
@@ -122,9 +133,9 @@
   gap: var(--spacing-sm);
   margin: 0;
   padding: var(--spacing-xs) var(--spacing-sm);
-  border: 1px solid color-mix(in srgb, var(--gold) 45%, transparent);
+  border: 1px solid var(--border-gold);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--gold) 10%, transparent);
+  background: var(--gold-soft);
   font-size: var(--body-sm);
   color: var(--text-default);
 }
@@ -166,10 +177,11 @@
 .gx-maps .gx-maps__frame {
   position: relative;
   overflow: auto;
-  max-height: clamp(320px, 65vh, 820px);
+  max-height: clamp(320px, calc(100dvh - var(--topbar-height) - 210px), 820px);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface-inset);
+  box-shadow: var(--shadow-sm);
 }
 .gx-maps .gx-maps__frame:focus-visible {
   outline-offset: calc(-1 * var(--focus-outline-width));
@@ -301,7 +313,7 @@
 .gx-maps .gx-maps__pin-label {
   padding: 1px 6px;
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--surface-void) 82%, transparent);
+  background: color-mix(in oklab, var(--surface-void) 82%, transparent);
   font-size: var(--body-xs);
   font-weight: var(--weight-semibold);
   line-height: var(--body-line-tight);
@@ -365,7 +377,7 @@
 }
 .gx-maps .gx-maps__chip[aria-pressed="true"] {
   border-color: currentColor;
-  background: color-mix(in srgb, currentColor 16%, transparent);
+  background: color-mix(in oklab, currentColor 16%, transparent);
 }
 
 /* ── Tray ────────────────────────────────────────────────────────────────── */
@@ -379,6 +391,13 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface-card);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+}
+@supports (backdrop-filter: blur(8px)) {
+  .gx-maps .gx-maps__tray {
+    background: var(--surface-glass);
+    backdrop-filter: blur(10px);
+  }
 }
 .gx-maps .gx-maps__tray-head {
   display: flex;
@@ -398,6 +417,7 @@
 }
 .gx-maps .gx-maps__tray-count {
   font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 .gx-maps .gx-maps__tray-note {
@@ -427,7 +447,7 @@
 @media (min-width: 1100px) {
   /* Beside the map: as tall as the map's frame may get, scrolling inside. */
   .gx-maps .gx-maps__tray {
-    max-height: clamp(320px, 65vh, 820px);
+    max-height: clamp(320px, calc(100dvh - var(--topbar-height) - 210px), 820px);
   }
   .gx-maps .gx-maps__tray-list {
     flex: 1 1 auto;
@@ -449,18 +469,22 @@
   color: var(--text-default);
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard);
 }
 .gx-maps .gx-maps__tray-item:hover {
-  background: var(--surface-card-hover);
+  background: color-mix(in oklab, var(--arcane) 8%, transparent);
 }
 /* A suggested entry is MARKED in place, not moved into a second list. */
 .gx-maps .gx-maps__tray-item[data-suggested] {
-  border-color: color-mix(in srgb, var(--gold) 50%, transparent);
+  border-color: var(--border-gold);
 }
 /* The armed entry: the one the next click on the map places. */
 .gx-maps .gx-maps__tray-item[aria-pressed="true"] {
   border-color: var(--gold);
-  background: color-mix(in srgb, var(--gold) 14%, transparent);
+  background: var(--gold-soft);
+  box-shadow: inset 3px 0 0 var(--gold);
   color: var(--text-strong);
 }
 .gx-maps .gx-maps__tray-icon {
@@ -608,4 +632,13 @@
   gap: var(--spacing-sm);
   padding-top: var(--spacing-sm);
   border-top: 1px solid var(--border-subtle);
+}
+
+@media (forced-colors: active) {
+  .gx-maps .gx-maps__tools,
+  .gx-maps .gx-maps__tray {
+    background: Canvas;
+    backdrop-filter: none;
+    border-color: CanvasText;
+  }
 }

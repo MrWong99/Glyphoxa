@@ -36,8 +36,8 @@
   cursor: progress;
 }
 
-/* One board: a framed card, so where one ends and the next begins is not a
- * matter of counting gaps. */
+/* One board: a framed studio card, so where one ends and the next begins is
+ * clear without nested boxes inside it. */
 .gx-boards .gx-boards__board {
   display: flex;
   flex-direction: column;
@@ -47,6 +47,7 @@
   background: var(--surface-card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .gx-boards .gx-boards__head {
@@ -54,16 +55,18 @@
   align-items: center;
   gap: var(--spacing-xs);
   min-width: 0;
+  padding-bottom: var(--spacing-xs);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .gx-boards .gx-boards__name {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0;
-  font-family: var(--font-base);
-  font-size: var(--body-md);
+  font-family: var(--font-display);
+  font-size: var(--body-lg);
   font-weight: var(--weight-semibold);
   line-height: var(--body-line-tight);
-  letter-spacing: normal;
+  letter-spacing: var(--display-tracking);
   color: var(--text-strong);
 }
 /* The name IS the rename control: it looks like the heading it is, and shows a
@@ -129,8 +132,8 @@
   display: flex;
   flex-direction: column;
   flex-wrap: nowrap;
-  gap: 2px;
-  margin: 0;
+  gap: 0;
+  margin: 0 calc(-1 * var(--spacing-xs));
   padding: 0;
   list-style: none;
   counter-reset: gx-board-entry;
@@ -140,13 +143,17 @@
   align-items: center;
   gap: var(--spacing-sm);
   min-width: 0;
-  padding: 2px 0 2px var(--spacing-xs);
+  padding: 4px var(--spacing-xs);
   border-radius: var(--radius-sm);
   counter-increment: gx-board-entry;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.gx-boards .gx-boards__entry + .gx-boards__entry {
+  border-top: 1px solid var(--border-subtle);
 }
 .gx-boards .gx-boards__entry:hover,
 .gx-boards .gx-boards__entry:focus-within {
-  background: var(--surface-card-hover);
+  background: color-mix(in oklab, var(--arcane) 7%, transparent);
 }
 .gx-boards .gx-boards__entry::before {
   content: counter(gx-board-entry) ".";
@@ -156,7 +163,7 @@
   font-size: var(--mono-sm);
   font-variant-numeric: tabular-nums;
   text-align: right;
-  color: var(--text-muted);
+  color: var(--gold);
 }
 .gx-boards .gx-boards__entry-name {
   flex: 1 1 auto;
@@ -246,7 +253,7 @@
 }
 .gx-node-boards .gx-node-boards__chip[aria-pressed="true"] {
   border-color: var(--border-strong);
-  background: color-mix(in srgb, var(--arcane) 26%, var(--surface-card));
+  background: color-mix(in oklab, var(--arcane) 20%, var(--surface-card));
   color: var(--text-strong);
 }
 .gx-node-boards .gx-node-boards__chip[aria-disabled="true"] {

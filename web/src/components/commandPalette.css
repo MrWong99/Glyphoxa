@@ -7,33 +7,63 @@
   inset: 0;
   z-index: var(--z-overlay);
   background: var(--surface-scrim);
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+@supports (backdrop-filter: blur(3px)) {
+  .gx-palette__overlay {
+    backdrop-filter: blur(3px);
+  }
+}
+@starting-style {
+  .gx-palette__overlay {
+    opacity: 0;
+  }
 }
 
 .gx-palette {
   position: fixed;
-  top: 12vh;
+  top: 12dvh;
   left: 50%;
   transform: translateX(-50%);
   z-index: var(--z-modal);
-  width: min(620px, calc(100vw - 2 * var(--spacing-lg)));
+  width: min(600px, calc(100vw - 2 * var(--spacing-lg)));
   background: var(--surface-overlay);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg), var(--shadow-inset);
   overflow: hidden;
+  transition:
+    opacity var(--duration-base) var(--ease-out),
+    transform var(--duration-base) var(--ease-out);
+}
+@supports (backdrop-filter: blur(16px)) {
+  .gx-palette {
+    background: var(--surface-glass-strong);
+    backdrop-filter: blur(16px);
+  }
+}
+@starting-style {
+  .gx-palette {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px) scale(0.985);
+  }
 }
 
 .gx-palette__search {
   display: flex;
   align-items: center;
-  gap: var(--spacing-sm);
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .gx-palette__search-icon {
   color: var(--text-subtle);
   flex-shrink: 0;
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+.gx-palette__search:focus-within .gx-palette__search-icon {
+  color: var(--gold);
 }
 
 .gx-palette__input {
@@ -52,14 +82,15 @@
 }
 
 .gx-palette__list {
-  max-height: min(52vh, 460px);
+  max-height: min(52dvh, 460px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
 }
 
 .gx-palette__hint,
 .gx-palette__empty {
-  padding: 14px 12px;
+  padding: 16px 12px;
   color: var(--text-muted);
   font-size: var(--body-sm);
   text-align: center;
@@ -80,8 +111,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-xs) var(--spacing-md);
-  padding: var(--spacing-sm) var(--spacing-md);
+  padding: var(--spacing-sm) 16px;
   border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-card-subtle);
 }
 
 .gx-palette__result-text {
@@ -108,7 +140,7 @@
 }
 
 .gx-palette__result[data-kind="refused"] .gx-palette__result-text {
-  color: var(--status-danger);
+  color: var(--status-danger-text);
 }
 
 .gx-palette__result[data-kind="unconfirmed"] .gx-palette__result-text {
@@ -117,7 +149,7 @@
 
 .gx-palette__error {
   margin: 4px 6px;
-  padding: 6px 8px;
+  padding: 6px 10px;
   border-radius: var(--radius-sm);
   background: var(--status-danger-bg);
   color: var(--text-default);
@@ -128,7 +160,7 @@
    server answered in keyword mode because semantic search is unavailable. */
 .gx-palette__degraded {
   margin: 2px 6px 4px;
-  padding: 4px 8px;
+  padding: 4px 10px;
   border-radius: var(--radius-sm);
   background: var(--status-warning-bg);
   color: var(--text-muted);
@@ -136,11 +168,11 @@
 }
 
 .gx-palette [cmdk-group-heading] {
-  padding: 8px 8px 4px;
+  padding: 10px 10px 4px;
   color: var(--text-subtle);
-  font-size: var(--body-xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: 0.06em;
+  font-size: var(--overline-size);
+  font-weight: var(--overline-weight);
+  letter-spacing: 0.1em;
   text-transform: uppercase;
 }
 
@@ -153,10 +185,12 @@
   color: var(--text-default);
   font-size: var(--body-sm);
   cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard);
 }
 
 .gx-palette__item[data-selected="true"] {
-  background: color-mix(in srgb, var(--arcane) 18%, transparent);
+  background: color-mix(in oklab, var(--arcane) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--arcane);
 }
 
 .gx-palette__item[data-disabled="true"] {
@@ -190,6 +224,7 @@
 .gx-palette__item-title {
   min-width: 0;
   color: var(--text-strong);
+  font-weight: var(--weight-medium);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -229,8 +264,9 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--spacing-xs) var(--spacing-md);
-  padding: var(--spacing-sm) 14px;
+  padding: var(--spacing-sm) 16px;
   border-top: 1px solid var(--border-subtle);
+  background: var(--surface-card-subtle);
   color: var(--text-subtle);
   font-size: var(--body-xs);
 }
@@ -249,13 +285,13 @@
   min-width: 20px;
   height: 20px;
   padding: 0 5px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  background: var(--surface-inset);
-  color: var(--text-muted);
-  font-family: var(--font-base);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-raised);
+  color: var(--text-subtle);
+  font-family: var(--font-mono);
   font-size: var(--body-2xs);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
   line-height: 1;
   white-space: nowrap;
 }
@@ -276,6 +312,12 @@
    on; the system's own selection colours take its place. The Table Action
    rows also get an edge, as they have in the Action bar. */
 @media (forced-colors: active) {
+  .gx-palette {
+    background: Canvas;
+    backdrop-filter: none;
+    border: 1px solid CanvasText;
+  }
+
   .gx-palette__item[data-action-row] {
     border: 1px solid CanvasText;
   }
@@ -284,6 +326,7 @@
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+    box-shadow: none;
   }
 
   .gx-palette__item[data-selected="true"] * {
@@ -298,4 +341,19 @@
   .gx-palette__item {
     min-height: var(--target-coarse);
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gx-palette__overlay,
+  .gx-palette,
+  .gx-palette__search-icon,
+  .gx-palette__item {
+    transition: none;
+  }
+}
+:root[data-reduce-motion="true"] .gx-palette__overlay,
+:root[data-reduce-motion="true"] .gx-palette,
+:root[data-reduce-motion="true"] .gx-palette__search-icon,
+:root[data-reduce-motion="true"] .gx-palette__item {
+  transition: none;
 }

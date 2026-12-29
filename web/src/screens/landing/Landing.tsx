@@ -421,6 +421,7 @@ function ShotFigure({
           width={SHOT_WIDTH}
           height={SHOT_HEIGHT}
           loading={eager ? "eager" : "lazy"}
+          fetchPriority={eager ? "high" : undefined}
           decoding="async"
         />
       </button>

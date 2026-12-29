@@ -15,10 +15,10 @@
 .gx-guide__ring {
   position: fixed;
   border-radius: var(--radius-md);
-  border: 2px solid var(--rune);
+  border: 2px solid var(--gold);
   box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--rune) 28%, transparent),
-    0 0 0 100vmax color-mix(in srgb, var(--surface-scrim) 65%, transparent);
+    0 0 0 4px color-mix(in oklab, var(--gold) 24%, transparent),
+    0 0 0 100vmax color-mix(in oklab, var(--surface-scrim) 62%, transparent);
   transition:
     top var(--duration-fast) var(--ease-out),
     left var(--duration-fast) var(--ease-out),
@@ -30,18 +30,18 @@
   position: absolute;
   inset: -2px;
   border-radius: inherit;
-  border: 2px solid var(--rune);
+  border: 2px solid var(--gold);
   animation: gx-guide-pulse 1.6s var(--ease-out) infinite;
 }
 
 @keyframes gx-guide-pulse {
   0% {
-    opacity: 0.9;
+    opacity: 0.85;
     transform: scale(1);
   }
   100% {
     opacity: 0;
-    transform: scale(1.08);
+    transform: scale(1.07);
   }
 }
 
@@ -50,7 +50,7 @@
 .gx-guide__dim {
   position: fixed;
   inset: 0;
-  background: color-mix(in srgb, var(--surface-scrim) 40%, transparent);
+  background: color-mix(in oklab, var(--surface-scrim) 38%, transparent);
 }
 
 .gx-guide__callout {
@@ -59,11 +59,17 @@
   box-sizing: border-box;
   padding: var(--spacing-md);
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border-rune);
+  border: 1px solid var(--border-gold);
   background: var(--surface-overlay);
   color: var(--text-default);
-  box-shadow: var(--shadow-lg), var(--glow-rune-soft);
+  box-shadow: var(--shadow-lg), var(--shadow-inset);
   animation: gx-guide-in var(--duration-base) var(--ease-out);
+}
+@supports (backdrop-filter: blur(14px)) {
+  .gx-guide__callout {
+    background: var(--surface-glass-strong);
+    backdrop-filter: blur(14px);
+  }
 }
 .gx-guide__callout[data-placement="floating"] {
   left: 50%;
@@ -108,6 +114,9 @@
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 .gx-guide__close:hover {
   background: var(--surface-card-hover);
@@ -138,11 +147,17 @@
     border-color: Highlight;
     box-shadow: none;
   }
+  .gx-guide__callout {
+    background: Canvas;
+    backdrop-filter: none;
+    border: 1px solid CanvasText;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .gx-guide__ring,
-  .gx-guide__callout {
+  .gx-guide__callout,
+  .gx-guide__close {
     transition: none;
     animation: none;
   }
@@ -151,7 +166,8 @@
   }
 }
 :root[data-reduce-motion="true"] .gx-guide__ring,
-:root[data-reduce-motion="true"] .gx-guide__callout {
+:root[data-reduce-motion="true"] .gx-guide__callout,
+:root[data-reduce-motion="true"] .gx-guide__close {
   transition: none;
   animation: none;
 }
