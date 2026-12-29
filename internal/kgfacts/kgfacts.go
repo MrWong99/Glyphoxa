@@ -42,10 +42,10 @@ const (
 	// is sub-ms, so this is a generous ceiling that only fires on a wedged DB.
 	DefaultBudget = 50 * time.Millisecond
 	// MaxFacts caps how many Node facts are injected in one turn.
-	MaxFacts = 20
+	MaxFacts = 40
 	// MaxFactChars caps one fact's body length in runes; a longer body is
 	// rune-safe-truncated with a trailing ellipsis.
-	MaxFactChars = 500
+	MaxFactChars = 800
 	// MaxNameChars caps a fact's Node-name length in runes. Without it a single
 	// pathological name could push one fact past MaxBlockChars — and since the read
 	// is newest-first, that oversized fact would land first and the deterministic
@@ -53,7 +53,7 @@ const (
 	MaxNameChars = 200
 	// MaxBlockChars bounds the whole assembled facts block (header + joins + facts)
 	// so the prompt budget holds regardless of wiki size (#126 AC4).
-	MaxBlockChars = 4000
+	MaxBlockChars = 16000
 )
 
 // factsHeader is the block header the agent's factsBlock prepends. kgfacts does
@@ -336,7 +336,7 @@ const MinBodyShare = 0.4
 //
 // When the two together exceed MaxFactChars, each is trimmed to its own share
 // rather than the composite being cut from the end: cutting the tail would drop
-// the body wholesale for any Node with 500 runes of Aspects. Whichever side needs
+// the body wholesale for any Node with MaxFactChars runes of Aspects. Whichever side needs
 // less than its share donates the slack to the other, so a short body still leaves
 // the Aspects nearly all of the budget.
 //

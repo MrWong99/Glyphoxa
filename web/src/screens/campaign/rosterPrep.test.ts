@@ -14,7 +14,7 @@ const ready = (o: Partial<Readiness> = {}): Readiness => ({
   linked: true,
   factCount: 3,
   chars: 400,
-  maxChars: 4000,
+  maxChars: 16000,
   truncated: false,
   ...o,
 });

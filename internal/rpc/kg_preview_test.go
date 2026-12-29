@@ -126,7 +126,7 @@ func TestGetAgentFactPreview_ReportsTruncation(t *testing.T) {
 	store.linked[agentID] = own
 
 	nodes := []storage.KGNode{own}
-	for range 12 {
+	for range (kgfacts.MaxBlockChars / kgfacts.MaxFactChars) + 5 {
 		nodes = append(nodes, storage.KGNode{
 			ID: uuid.New(), Type: storage.KGNodeNote, Name: "Wall",
 			Body: strings.Repeat("x", kgfacts.MaxFactChars),

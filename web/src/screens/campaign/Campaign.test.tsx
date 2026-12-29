@@ -134,7 +134,7 @@ function mockTransport(opts: { proposals?: KnowledgeProposal[] } = {}) {
         }),
       getRosterReadiness: () =>
         create(GetRosterReadinessResponseSchema, {
-          agents: [{ agentId: "npc-1", linked: true, factCount: 3, chars: 400, maxChars: 4000 }],
+          agents: [{ agentId: "npc-1", linked: true, factCount: 3, chars: 400, maxChars: 16000 }],
         }),
     });
   });

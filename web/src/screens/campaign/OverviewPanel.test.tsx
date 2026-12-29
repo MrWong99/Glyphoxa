@@ -184,7 +184,7 @@ function mockTransport(world: World) {
               linked: true,
               factCount: world.withFacts.includes(a.id) ? 3 : 0,
               chars: 300,
-              maxChars: 4000,
+              maxChars: 16000,
             })),
         }),
       listCharacters: () =>

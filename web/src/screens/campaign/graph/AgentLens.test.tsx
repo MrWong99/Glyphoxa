@@ -90,13 +90,13 @@ function renderWithLens(
           includedNodeIds: ["bart", "town"],
           droppedNodeIds: [],
           chars: 1840,
-          maxChars: 4000,
-          maxFacts: 20,
+          maxChars: 16000,
+          maxFacts: 40,
           truncated: false,
           linked: true,
           linkedNodeId: "bart",
           neighbourhoodClipped: false,
-          maxNeighbours: 50,
+          maxNeighbours: 100,
           ...preview,
         }),
       createEdge: () => create(CreateEdgeResponseSchema, { edge: create(EdgeSchema, {}) }),
@@ -156,7 +156,7 @@ describe("agent-knowledge lens", () => {
   it("reports the real budget consumption", async () => {
     renderWithLens();
     await pickBart();
-    expect(await screen.findByText(/1,840 \/ 4,000 chars · 2 \/ 20 facts/)).toBeInTheDocument();
+    expect(await screen.findByText(/1,840 \/ 16,000 chars · 2 \/ 40 facts/)).toBeInTheDocument();
   });
 
   // The prefix-stop is a silent quality cliff; the whole point of the lens is to
@@ -214,7 +214,7 @@ describe("agent-knowledge lens", () => {
   // NPC's extra neighbours would look merely "not adjacent" and the GM would go
   // hunting for an Edge that is not missing.
   it("reports when the read cap clipped the neighbourhood", async () => {
-    renderWithLens({ neighbourhoodClipped: true, maxNeighbours: 50 });
+    renderWithLens({ neighbourhoodClipped: true, maxNeighbours: 100 });
     await pickBart();
     expect(
       await screen.findByText(/more connections than/),

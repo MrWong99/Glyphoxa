@@ -71,8 +71,8 @@ function renderPrep(
                 agentId: "a1",
                 linked: true,
                 factCount: opts.factCount ?? 3,
-                chars: opts.truncated ? 4000 : 400,
-                maxChars: 4000,
+                chars: opts.truncated ? 16000 : 400,
+                maxChars: 16000,
                 truncated: opts.truncated ?? false,
                 lastSpokeAt: opts.lastSpokeAt ? timestampFromDate(opts.lastSpokeAt) : undefined,
               },
@@ -157,8 +157,8 @@ describe("RosterPrep headline and modes", () => {
     // The read answers with a row for EVERY Character NPC, linked or not.
     readiness: {
       agents: [
-        { agentId: "a1", linked: true, factCount: 3, chars: 400, maxChars: 4000 },
-        { agentId: "a2", linked: false, maxChars: 4000 },
+        { agentId: "a1", linked: true, factCount: 3, chars: 400, maxChars: 16000 },
+        { agentId: "a2", linked: false, maxChars: 16000 },
       ],
     },
   };
@@ -220,7 +220,7 @@ describe("RosterPrep headline and modes", () => {
     const { onOpenNode, onOpenKnowledge } = renderPrep({
       roster: [BUTLER, MIRA],
       graph: { nodes: [{ id: "mira-entry", nodeType: NodeType.NPC, name: "Mira", agentId: "" }], edges: [] },
-      readiness: { agents: [{ agentId: "a2", linked: false, maxChars: 4000 }] },
+      readiness: { agents: [{ agentId: "a2", linked: false, maxChars: 16000 }] },
     });
     fireEvent.click(await screen.findByLabelText("Mira: Wiki entry linked — missing, fix it"));
     expect(onOpenNode).toHaveBeenCalledWith("mira-entry");
@@ -231,7 +231,7 @@ describe("RosterPrep headline and modes", () => {
     const { onOpenNode, onOpenKnowledge } = renderPrep({
       roster: [BUTLER, MIRA],
       graph: { nodes: [], edges: [] },
-      readiness: { agents: [{ agentId: "a2", linked: false, maxChars: 4000 }] },
+      readiness: { agents: [{ agentId: "a2", linked: false, maxChars: 16000 }] },
     });
     fireEvent.click(await screen.findByLabelText("Mira: Wiki entry linked — missing, fix it"));
     expect(onOpenKnowledge).toHaveBeenCalled();
@@ -252,7 +252,7 @@ describe("RosterPrep headline and modes", () => {
     const blank = create(AgentSchema, { id: "a3", name: "Blank", role: "character" });
     const { onSelectAgent } = renderPrep({
       roster: [BUTLER, blank],
-      readiness: { agents: [{ agentId: "a3", linked: false, maxChars: 4000 }] },
+      readiness: { agents: [{ agentId: "a3", linked: false, maxChars: 16000 }] },
     });
     fireEvent.click(await screen.findByLabelText("Blank: Voice configured — missing, fix it"));
     expect(onSelectAgent).toHaveBeenCalledWith("a3");
@@ -264,8 +264,8 @@ describe("RosterPrep knowledge budget", () => {
   // check), but the GM should know, with the figures the read already carries.
   it("warns when an NPC's knowledge was trimmed, and opens its entry", async () => {
     const { onOpenNode } = renderPrep({ truncated: true });
-    const warning = await screen.findByRole("button", { name: "Bart: Knowledge trimmed 4000/4000" });
-    expect(warning).toHaveTextContent("Knowledge trimmed 4000/4000");
+    const warning = await screen.findByRole("button", { name: "Bart: Knowledge trimmed 16000/16000" });
+    expect(warning).toHaveTextContent("Knowledge trimmed 16000/16000");
     // Trimmed is a warning, not a failure: Bart still counts as ready.
     expect(screen.getByText("1 of 1 NPC ready")).toBeInTheDocument();
 

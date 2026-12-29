@@ -162,7 +162,7 @@ func TestFacts_TruncatesBodyByRunes(t *testing.T) {
 // still surface.
 func TestFacts_TruncatesLongName(t *testing.T) {
 	camp := uuid.New()
-	huge := strings.Repeat("A", 5000) // one name larger than MaxBlockChars
+	huge := strings.Repeat("A", kgfacts.MaxBlockChars+1000) // one name larger than MaxBlockChars
 	nodes := &fakeNodes{nodes: []storage.KGNode{
 		{ID: uuid.New(), CampaignID: camp, Type: storage.KGNodeNote, Name: huge, Body: "short"},
 		{ID: uuid.New(), CampaignID: camp, Type: storage.KGNodeNote, Name: "Small", Body: "also short"},
@@ -526,7 +526,7 @@ func TestRenderPreview_ReportsPrefixStop(t *testing.T) {
 		Body: strings.Repeat("x", kgfacts.MaxFactChars),
 	}
 	nodes := []storage.KGNode{}
-	for range 12 { // 12 × ~500 chars overruns the 4000-char block
+	for range (kgfacts.MaxBlockChars / kgfacts.MaxFactChars) + 5 { // overruns MaxBlockChars before MaxFacts
 		n := big
 		n.ID = uuid.New()
 		nodes = append(nodes, n)
