@@ -355,3 +355,148 @@ func TestComplete_MultiRoundToolCall_PreservesThoughtSignature(t *testing.T) {
 		t.Errorf("round 1 text = %q, want %q", text.String(), "Here is your Saltmarsh theme.")
 	}
 }
+
+// TestComplete_GeminiPreset_FoldsSystemMessages pins the ADR-0059 Gemini fix:
+// Gemini's OpenAI-compat endpoint overwrites systemInstruction with the last
+// role:"system" message, dropping earlier ones. The Gemini preset must fold all
+// non-blank RoleSystem messages (e.g. Persona + trailing volatile tail) into a
+// single leading "system"-role message while preserving non-system turn order.
+func TestComplete_GeminiPreset_FoldsSystemMessages(t *testing.T) {
+	var capture atomic.Value
+	srv := captureServer(t, &capture)
+	defer srv.Close()
+
+	c := gemini.New("k", gemini.WithBaseURL(srv.URL))
+	orig := []llm.Message{
+		{Role: llm.RoleSystem, Text: "persona"},
+		{Role: llm.RoleUser, Text: "hi"},
+		{Role: llm.RoleAssistant, Text: "hey"},
+		{Role: llm.RoleUser, Text: "q"},
+		{Role: llm.RoleSystem, Text: "volatile tail"},
+	}
+	snapshot := append([]llm.Message(nil), orig...)
+
+	ch, err := c.Complete(context.Background(), llm.Request{Messages: orig})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	drain(ch)
+
+	raw, _ := capture.Load().([]byte)
+	var body struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("request body not JSON: %v\nbody: %s", err, raw)
+	}
+	want := []struct{ role, content string }{
+		{"system", "persona\n\nvolatile tail"},
+		{"user", "hi"},
+		{"assistant", "hey"},
+		{"user", "q"},
+	}
+	if len(body.Messages) != len(want) {
+		t.Fatalf("len(messages) = %d, want %d\nbody: %s", len(body.Messages), len(want), raw)
+	}
+	for i, w := range want {
+		if body.Messages[i].Role != w.role || body.Messages[i].Content != w.content {
+			t.Errorf("messages[%d] = {%q, %q}, want {%q, %q}", i, body.Messages[i].Role, body.Messages[i].Content, w.role, w.content)
+		}
+	}
+	for i := range snapshot {
+		if orig[i].Role != snapshot[i].Role || orig[i].Text != snapshot[i].Text {
+			t.Errorf("caller messages[%d] mutated: got %+v, want %+v", i, orig[i], snapshot[i])
+		}
+	}
+}
+
+// TestComplete_GeminiPreset_FoldsSystemMessages_MultiRoundToolCalls pins that
+// when a voice turn carries a volatile tail AND enters a second tool-call round
+// (where assistant tool_calls and RoleTool results follow the tail), Gemini
+// folds the system messages into index 0 while preserving exact user/assistant/
+// tool ordering and reattaching the thought_signature on round 1.
+func TestComplete_GeminiPreset_FoldsSystemMessages_MultiRoundToolCalls(t *testing.T) {
+	var round atomic.Int32
+	var round1Body atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := readBody(r)
+		if round.Add(1) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(
+				sse(`{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_kg_1","type":"function","function":{"name":"kg_query","arguments":"{\"q\":\"inn\"}"},"extra_content":{"google":{"thought_signature":"sig_fold_1"}}}]}}]}`) +
+					sse(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			))
+			return
+		}
+		round1Body.Store(body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{"content":"Welcome to the Pony."},"finish_reason":"stop"}]}`)))
+	}))
+	defer srv.Close()
+
+	c := gemini.New("k", gemini.WithBaseURL(srv.URL))
+	baseMsgs := []llm.Message{
+		{Role: llm.RoleSystem, Text: "persona"},
+		{Role: llm.RoleUser, Text: "What inn is this?"},
+		{Role: llm.RoleSystem, Text: "volatile tail"},
+	}
+	ch0, err := c.Complete(context.Background(), llm.Request{Messages: baseMsgs})
+	if err != nil {
+		t.Fatalf("round 0 Complete: %v", err)
+	}
+	var calls []llm.ToolCall
+	for ev := range ch0 {
+		if ev.Type == llm.EventToolCall {
+			calls = append(calls, ev.ToolCall)
+		}
+	}
+	if len(calls) != 1 || calls[0].ID != "call_kg_1" {
+		t.Fatalf("round 0 calls = %+v, want call_kg_1", calls)
+	}
+
+	round1Msgs := append(append([]llm.Message(nil), baseMsgs...),
+		llm.Message{Role: llm.RoleAssistant, ToolCalls: calls},
+		llm.Message{Role: llm.RoleTool, ToolResults: []llm.ToolResult{{CallID: "call_kg_1", Content: `{"name":"Pony"}`}}},
+	)
+	ch1, err := c.Complete(context.Background(), llm.Request{Messages: round1Msgs})
+	if err != nil {
+		t.Fatalf("round 1 Complete: %v", err)
+	}
+	drain(ch1)
+
+	raw, _ := round1Body.Load().([]byte)
+	var body struct {
+		Messages []struct {
+			Role       string                       `json:"role"`
+			Content    string                       `json:"content"`
+			ToolCallID string                       `json:"tool_call_id"`
+			ToolCalls  []map[string]json.RawMessage `json:"tool_calls"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("unmarshal round 1: %v\nbody: %s", err, raw)
+	}
+	if len(body.Messages) != 4 {
+		t.Fatalf("round 1 len(messages) = %d, want 4\nbody: %s", len(body.Messages), raw)
+	}
+	if body.Messages[0].Role != "system" || body.Messages[0].Content != "persona\n\nvolatile tail" {
+		t.Errorf("messages[0] = {%q, %q}, want folded system", body.Messages[0].Role, body.Messages[0].Content)
+	}
+	if body.Messages[1].Role != "user" || body.Messages[1].Content != "What inn is this?" {
+		t.Errorf("messages[1] = {%q, %q}", body.Messages[1].Role, body.Messages[1].Content)
+	}
+	if body.Messages[2].Role != "assistant" || len(body.Messages[2].ToolCalls) != 1 {
+		t.Fatalf("messages[2] = %+v, want assistant with 1 tool_call", body.Messages[2])
+	}
+	if got := string(body.Messages[2].ToolCalls[0]["extra_content"]); got != `{"google":{"thought_signature":"sig_fold_1"}}` {
+		t.Errorf("replayed extra_content = %s, want thought_signature sig_fold_1", got)
+	}
+	if body.Messages[3].Role != "tool" || body.Messages[3].ToolCallID != "call_kg_1" || body.Messages[3].Content != `{"name":"Pony"}` {
+		t.Errorf("messages[3] = %+v", body.Messages[3])
+	}
+}

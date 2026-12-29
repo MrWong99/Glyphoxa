@@ -153,6 +153,12 @@ func New(apiKey string, opts ...Option) *Client {
 		openaicompat.WithModel(DefaultModel),
 		openaicompat.WithDefaultMaxTokens(DefaultMaxTokens),
 		openaicompat.WithIncludeUsage(true),
+		// Gemini's OpenAI-compat endpoint maps role:"system" messages onto a
+		// single systemInstruction by keeping only the last one, silently
+		// dropping earlier system messages (e.g. the leading Persona whenever
+		// ADR-0059 appends a trailing volatile tail). Fold them into one
+		// leading system message, matching the Anthropic adapter.
+		openaicompat.WithFoldSystemMessages(true),
 	}
 
 	// Apply the thinking cap (ADR-0035). thinking_budget and reasoning_effort

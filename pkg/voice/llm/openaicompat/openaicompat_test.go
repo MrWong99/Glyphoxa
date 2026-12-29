@@ -1846,3 +1846,251 @@ func TestComplete_ParallelToolCalls_CollidingIndex_SameNameAndNoID(t *testing.T)
 		}
 	})
 }
+
+// TestComplete_WithFoldSystemMessages pins opt-in system-message folding:
+// default openaicompat keeps positional system messages intact (ADR-0059 prefix
+// caching on Groq), while WithFoldSystemMessages(true) collects all non-blank
+// RoleSystem messages in order into one leading "system"-role message without
+// mutating the caller's slice or disturbing user/assistant/tool turn order.
+func TestComplete_WithFoldSystemMessages(t *testing.T) {
+	type wireMsg struct {
+		Role       string `json:"role"`
+		Content    string `json:"content"`
+		ToolCallID string `json:"tool_call_id"`
+		ToolCalls  []struct {
+			ID       string `json:"id"`
+			Function struct {
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+			} `json:"function"`
+		} `json:"tool_calls"`
+	}
+	decodeMessages := func(t *testing.T, raw []byte) []wireMsg {
+		t.Helper()
+		var body struct {
+			Messages []wireMsg `json:"messages"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("request body not JSON: %v\nbody: %s", err, raw)
+		}
+		return body.Messages
+	}
+
+	t.Run("default preserves positional system messages", func(t *testing.T) {
+		req := llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Text: "persona"},
+				{Role: llm.RoleUser, Text: "hi"},
+				{Role: llm.RoleAssistant, Text: "hey"},
+				{Role: llm.RoleUser, Text: "q"},
+				{Role: llm.RoleSystem, Text: "volatile tail"},
+			},
+		}
+		msgs := decodeMessages(t, captureBody(t, req))
+		if len(msgs) != 5 {
+			t.Fatalf("len(messages) = %d, want 5: %+v", len(msgs), msgs)
+		}
+		want := []struct{ role, content string }{
+			{"system", "persona"},
+			{"user", "hi"},
+			{"assistant", "hey"},
+			{"user", "q"},
+			{"system", "volatile tail"},
+		}
+		for i, w := range want {
+			if msgs[i].Role != w.role || msgs[i].Content != w.content {
+				t.Errorf("messages[%d] = {%q, %q}, want {%q, %q}", i, msgs[i].Role, msgs[i].Content, w.role, w.content)
+			}
+		}
+	})
+
+	t.Run("folds leading and trailing system messages without mutating input", func(t *testing.T) {
+		orig := []llm.Message{
+			{Role: llm.RoleSystem, Text: "persona"},
+			{Role: llm.RoleUser, Text: "hi"},
+			{Role: llm.RoleAssistant, Text: "hey"},
+			{Role: llm.RoleUser, Text: "q"},
+			{Role: llm.RoleSystem, Text: "volatile tail"},
+		}
+		snapshot := append([]llm.Message(nil), orig...)
+
+		msgs := decodeMessages(t, captureBody(t, llm.Request{Messages: orig}, openaicompat.WithFoldSystemMessages(true)))
+		if len(msgs) != 4 {
+			t.Fatalf("len(messages) = %d, want 4: %+v", len(msgs), msgs)
+		}
+		want := []struct{ role, content string }{
+			{"system", "persona\n\nvolatile tail"},
+			{"user", "hi"},
+			{"assistant", "hey"},
+			{"user", "q"},
+		}
+		for i, w := range want {
+			if msgs[i].Role != w.role || msgs[i].Content != w.content {
+				t.Errorf("messages[%d] = {%q, %q}, want {%q, %q}", i, msgs[i].Role, msgs[i].Content, w.role, w.content)
+			}
+		}
+		// Verify caller's slice was never mutated.
+		if len(orig) != len(snapshot) {
+			t.Fatalf("caller slice len mutated: %d != %d", len(orig), len(snapshot))
+		}
+		for i := range snapshot {
+			if orig[i].Role != snapshot[i].Role || orig[i].Text != snapshot[i].Text {
+				t.Errorf("caller slice[%d] mutated: got %+v, want %+v", i, orig[i], snapshot[i])
+			}
+		}
+	})
+
+	t.Run("zero system messages emits no system message", func(t *testing.T) {
+		req := llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleUser, Text: "hi"},
+				{Role: llm.RoleAssistant, Text: "hey"},
+			},
+		}
+		msgs := decodeMessages(t, captureBody(t, req, openaicompat.WithFoldSystemMessages(true)))
+		if len(msgs) != 2 {
+			t.Fatalf("len(messages) = %d, want 2: %+v", len(msgs), msgs)
+		}
+		if msgs[0].Role != "user" || msgs[0].Content != "hi" || msgs[1].Role != "assistant" || msgs[1].Content != "hey" {
+			t.Errorf("unexpected messages: %+v", msgs)
+		}
+	})
+
+	t.Run("single leading system message is byte-identical", func(t *testing.T) {
+		req := llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Text: "  You are Bart.\n"},
+				{Role: llm.RoleUser, Text: "hi"},
+			},
+		}
+		unfolded := captureBody(t, req)
+		folded := captureBody(t, req, openaicompat.WithFoldSystemMessages(true))
+		if string(folded) != string(unfolded) {
+			t.Errorf("single leading system message differed:\nfolded:   %s\nunfolded: %s", folded, unfolded)
+		}
+	})
+
+	t.Run("three or more system messages join in original order", func(t *testing.T) {
+		req := llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Text: "part1"},
+				{Role: llm.RoleUser, Text: "u1"},
+				{Role: llm.RoleSystem, Text: "part2"},
+				{Role: llm.RoleAssistant, Text: "a1"},
+				{Role: llm.RoleSystem, Text: "part3"},
+			},
+		}
+		msgs := decodeMessages(t, captureBody(t, req, openaicompat.WithFoldSystemMessages(true)))
+		if len(msgs) != 3 {
+			t.Fatalf("len(messages) = %d, want 3: %+v", len(msgs), msgs)
+		}
+		if msgs[0].Role != "system" || msgs[0].Content != "part1\n\npart2\n\npart3" {
+			t.Errorf("messages[0] = {%q, %q}, want system part1\\n\\npart2\\n\\npart3", msgs[0].Role, msgs[0].Content)
+		}
+		if msgs[1].Role != "user" || msgs[1].Content != "u1" || msgs[2].Role != "assistant" || msgs[2].Content != "a1" {
+			t.Errorf("non-system order = %+v", msgs[1:])
+		}
+	})
+
+	t.Run("empty and whitespace-only system messages are skipped", func(t *testing.T) {
+		reqMixed := llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Text: "persona"},
+				{Role: llm.RoleSystem, Text: ""},
+				{Role: llm.RoleUser, Text: "u1"},
+				{Role: llm.RoleSystem, Text: "  \n\t "},
+				{Role: llm.RoleSystem, Text: "tail"},
+			},
+		}
+		msgs := decodeMessages(t, captureBody(t, reqMixed, openaicompat.WithFoldSystemMessages(true)))
+		if len(msgs) != 2 {
+			t.Fatalf("mixed: len(messages) = %d, want 2: %+v", len(msgs), msgs)
+		}
+		if msgs[0].Role != "system" || msgs[0].Content != "persona\n\ntail" {
+			t.Errorf("mixed: messages[0] = {%q, %q}, want system persona\\n\\ntail", msgs[0].Role, msgs[0].Content)
+		}
+		if msgs[1].Role != "user" || msgs[1].Content != "u1" {
+			t.Errorf("mixed: messages[1] = {%q, %q}, want user u1", msgs[1].Role, msgs[1].Content)
+		}
+
+		reqOnlyBlankSys := llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Text: ""},
+				{Role: llm.RoleSystem, Text: "   "},
+				{Role: llm.RoleUser, Text: "u1"},
+			},
+		}
+		msgs = decodeMessages(t, captureBody(t, reqOnlyBlankSys, openaicompat.WithFoldSystemMessages(true)))
+		if len(msgs) != 1 || msgs[0].Role != "user" || msgs[0].Content != "u1" {
+			t.Errorf("only-blank system: got %+v, want single user u1", msgs)
+		}
+
+		// Request with only blank system messages leaves nothing to send.
+		srv := sseServer(t, nil, sse(`{"choices":[{"delta":{},"finish_reason":"stop"}]}`))
+		defer srv.Close()
+		c := newClient(srv.URL, openaicompat.WithFoldSystemMessages(true))
+		_, err := c.Complete(context.Background(), llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Text: ""},
+				{Role: llm.RoleSystem, Text: " \n "},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "no messages") {
+			t.Errorf("only blank system messages: err = %v, want no-messages error", err)
+		}
+	})
+
+	t.Run("multi-round tool-call history preserves exact turn order", func(t *testing.T) {
+		req := llm.Request{
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Text: "persona"},
+				{Role: llm.RoleUser, Text: "roll d20 and check the inn"},
+				{Role: llm.RoleSystem, Text: "volatile tail"},
+				{
+					Role: llm.RoleAssistant,
+					Text: "Let me check.",
+					ToolCalls: []llm.ToolCall{
+						{ID: "call_1", Name: "roll", Input: json.RawMessage(`{"expr":"1d20"}`)},
+						{ID: "call_2", Name: "kg_query", Input: json.RawMessage(`{"q":"inn"}`)},
+					},
+				},
+				{
+					Role: llm.RoleTool,
+					ToolResults: []llm.ToolResult{
+						{CallID: "call_1", Content: `{"total":17}`},
+						{CallID: "call_2", Content: `{"name":"Pony"}`},
+					},
+				},
+				{Role: llm.RoleAssistant, Text: "Seventeen at the Pony."},
+				{Role: llm.RoleUser, Text: "great"},
+				{Role: llm.RoleSystem, Text: "directive"},
+			},
+		}
+		msgs := decodeMessages(t, captureBody(t, req, openaicompat.WithFoldSystemMessages(true)))
+		if len(msgs) != 7 {
+			t.Fatalf("len(messages) = %d, want 7: %+v", len(msgs), msgs)
+		}
+		if msgs[0].Role != "system" || msgs[0].Content != "persona\n\nvolatile tail\n\ndirective" {
+			t.Errorf("messages[0] = {%q, %q}", msgs[0].Role, msgs[0].Content)
+		}
+		if msgs[1].Role != "user" || msgs[1].Content != "roll d20 and check the inn" {
+			t.Errorf("messages[1] = %+v", msgs[1])
+		}
+		if msgs[2].Role != "assistant" || msgs[2].Content != "Let me check." || len(msgs[2].ToolCalls) != 2 ||
+			msgs[2].ToolCalls[0].ID != "call_1" || msgs[2].ToolCalls[1].ID != "call_2" {
+			t.Errorf("messages[2] = %+v", msgs[2])
+		}
+		if msgs[3].Role != "tool" || msgs[3].ToolCallID != "call_1" || msgs[3].Content != `{"total":17}` {
+			t.Errorf("messages[3] = %+v", msgs[3])
+		}
+		if msgs[4].Role != "tool" || msgs[4].ToolCallID != "call_2" || msgs[4].Content != `{"name":"Pony"}` {
+			t.Errorf("messages[4] = %+v", msgs[4])
+		}
+		if msgs[5].Role != "assistant" || msgs[5].Content != "Seventeen at the Pony." {
+			t.Errorf("messages[5] = %+v", msgs[5])
+		}
+		if msgs[6].Role != "user" || msgs[6].Content != "great" {
+			t.Errorf("messages[6] = %+v", msgs[6])
+		}
+	})
+}

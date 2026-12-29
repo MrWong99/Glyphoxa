@@ -224,3 +224,58 @@ func TestComplete_ReasoningEffort_OnlyForReasoningModels(t *testing.T) {
 		t.Errorf("non-reasoning model: reasoning_effort = %s, want omitted", v)
 	}
 }
+
+// TestComplete_GroqPreset_PreservesPositionalSystemMessages guards ADR-0059 on
+// Groq: unlike Gemini, Groq keeps multiple role:"system" messages positionally
+// intact so the trailing volatile tail does not invalidate the cached prefix.
+func TestComplete_GroqPreset_PreservesPositionalSystemMessages(t *testing.T) {
+	var capture atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capture.Store(readBody(r))
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(sse(`{"choices":[{"delta":{},"finish_reason":"stop"}]}`)))
+	}))
+	defer srv.Close()
+
+	c := groq.New("k", groq.WithBaseURL(srv.URL))
+	ch, err := c.Complete(context.Background(), llm.Request{
+		Messages: []llm.Message{
+			{Role: llm.RoleSystem, Text: "persona"},
+			{Role: llm.RoleUser, Text: "hi"},
+			{Role: llm.RoleAssistant, Text: "hey"},
+			{Role: llm.RoleUser, Text: "q"},
+			{Role: llm.RoleSystem, Text: "volatile tail"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	drain(ch)
+
+	raw, _ := capture.Load().([]byte)
+	var body struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("request body not JSON: %v\nbody: %s", err, raw)
+	}
+	want := []struct{ role, content string }{
+		{"system", "persona"},
+		{"user", "hi"},
+		{"assistant", "hey"},
+		{"user", "q"},
+		{"system", "volatile tail"},
+	}
+	if len(body.Messages) != len(want) {
+		t.Fatalf("len(messages) = %d, want %d\nbody: %s", len(body.Messages), len(want), raw)
+	}
+	for i, w := range want {
+		if body.Messages[i].Role != w.role || body.Messages[i].Content != w.content {
+			t.Errorf("messages[%d] = {%q, %q}, want {%q, %q}", i, body.Messages[i].Role, body.Messages[i].Content, w.role, w.content)
+		}
+	}
+}
