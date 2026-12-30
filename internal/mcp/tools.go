@@ -172,7 +172,7 @@ var legacyTools = []toolSpec{
 	},
 }
 
-// allTools merges the 7 existing MCP tools with the 26 additional tools from
+// allTools merges the 7 existing MCP tools with the 27 additional tools from
 // internal/glyphoxatools (set_party_marker stays in legacyTools with map:write
 // or session:write and delegates to Handler.Tools when wired).
 var allTools = buildAllTools()
@@ -208,7 +208,8 @@ func glyphoxaToolScopes(name string) ([]string, bool) {
 		return []string{storage.TokenScopeCampaignWrite}, true
 	case glyphoxatools.ToolSwitchScene,
 		glyphoxatools.ToolSetAgentMute,
-		glyphoxatools.ToolSetStandIn:
+		glyphoxatools.ToolSetStandIn,
+		glyphoxatools.ToolSetRecording:
 		return []string{storage.TokenScopeSessionWrite}, true
 	default:
 		return nil, false

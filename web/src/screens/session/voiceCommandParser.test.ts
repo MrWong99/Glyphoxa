@@ -423,6 +423,69 @@ describe("parseVoiceCommand — Smart Command mode (EN + DE)", () => {
     }
   });
 
+  it("parses EN and DE session audio recording start and stop commands (ADR-0081)", () => {
+    const starts = [
+      "start recording",
+      "start the recording",
+      "start session recording",
+      "record start",
+      "begin recording",
+      "record session",
+      "record the session",
+      "start audio recording",
+      "Aufnahme starten",
+      "Sitzungsaufnahme starten",
+      "Starte die Aufnahme",
+      "Starte Aufnahme",
+      "aufnehmen",
+      "Aufzeichnung starten",
+      "Starte die Aufzeichnung",
+      "Session aufnehmen",
+    ];
+    for (const phrase of starts) {
+      expect(parse({ transcript: phrase }), phrase).toEqual({
+        confidence: "high",
+        transcript: phrase,
+        action: { kind: "record", mode: "start" },
+      });
+    }
+
+    const stops = [
+      "stop recording",
+      "stop the recording",
+      "stop session recording",
+      "record stop",
+      "end recording",
+      "end the recording",
+      "finish recording",
+      "save recording",
+      "save the recording",
+      "Aufnahme beenden",
+      "Aufnahme stoppen",
+      "Aufnahme anhalten",
+      "Aufnahme speichern",
+      "Sitzungsaufnahme beenden",
+      "Beende die Aufnahme",
+      "Stoppe Aufnahme",
+      "Halte die Aufnahme",
+      "Halte die Aufnahme an",
+      "Aufzeichnung beenden",
+      "Aufzeichnung stoppen",
+      "Aufzeichnung anhalten",
+      "Aufzeichnung speichern",
+      "Beende die Aufzeichnung",
+      "Stoppe Aufzeichnung",
+      "Halte die Aufzeichnung an",
+    ];
+    for (const phrase of stops) {
+      expect(parse({ transcript: phrase }), phrase).toEqual({
+        confidence: "high",
+        transcript: phrase,
+        action: { kind: "record", mode: "stop" },
+      });
+    }
+  });
+
   it("falls back to unknown cleanly for unrecognized utterances", () => {
     expect(parse({ transcript: "The weather looks lovely tonight" })).toEqual({
       confidence: "unknown",

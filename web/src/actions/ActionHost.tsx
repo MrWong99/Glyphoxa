@@ -30,6 +30,7 @@ import { discordCheck } from "@/screens/session/Preflight";
 import { formatDuration, formatStamp } from "@/screens/session/sessionFormat";
 import { standInBlocker, standInNotice } from "@/screens/session/standIn";
 import { readRecap, recapSettled, useGenerateRecapAsync, type Recap } from "@/screens/session/useRecap";
+import { useRecordingControls } from "@/screens/session/useRecordings";
 import { startChannel, stopNeedsConfirm, useSessionControls } from "@/screens/session/useSessionControls";
 import { useVoiceControls } from "@/screens/session/useVoiceControls";
 import { invocationAvailability, type ActionEnv } from "./availability";
@@ -143,6 +144,7 @@ function Host({ children }: { children: ReactNode }) {
 
   // ---- the calls -------------------------------------------------------------
   const { setAgentMute, setAllMute, setStandIn, setScene } = useVoiceControls();
+  const { startRecording, stopRecording } = useRecordingControls();
   const controls = useSessionControls({ readsEnabled: false, active: live.live, startedMs: live.startedMs });
   const generateRecap = useGenerateRecapAsync();
   const { patchPartyMarker } = useMuteCache();
@@ -590,6 +592,14 @@ function Host({ children }: { children: ReactNode }) {
           const res = await clipHighlight.mutateAsync({ seconds: inv.seconds });
           void invalidateMethodQueries(queryClient, SessionService.method.listHighlights);
           return done(t("actions.clipped", { seconds: res.seconds }));
+        }
+        case "record": {
+          if (inv.mode === "start") {
+            await startRecording.mutateAsync({});
+            return done(t("actions.recordStarted"));
+          }
+          await stopRecording.mutateAsync({});
+          return done(t("actions.recordStopped"));
         }
         case "standin":
           return await runStandIn(inv);

@@ -32,6 +32,10 @@ func (fakeSessionCtl) SetStandIn(context.Context, uuid.UUID, uuid.UUID, uuid.UUI
 	return nil
 }
 
+func (fakeSessionCtl) SetRecording(_ context.Context, _, _ uuid.UUID, active bool) (glyphoxatools.RecordingState, error) {
+	return glyphoxatools.RecordingState{RecordingID: uuid.NewString(), Active: active}, nil
+}
+
 func TestGlyphoxaTools_ChatGatingAndDirectWrite(t *testing.T) {
 	tenantID, campaignID := uuid.New(), uuid.New()
 	st := newFakeStore(campaignID)
@@ -42,14 +46,14 @@ func TestGlyphoxaTools_ChatGatingAndDirectWrite(t *testing.T) {
 		WithGlyphoxaTools(gxt, true),
 	)
 
-	// GM greeting facts include all 8 newly added tools.
+	// GM greeting facts include all 9 newly added tools.
 	gmFacts, err := eng.VoiceGreetingFacts(context.Background(), tenantID, ms.campaign)
 	if err != nil {
 		t.Fatalf("VoiceGreetingFacts GM: %v", err)
 	}
 	for _, want := range []string{
 		"glyphoxa_help", "get_session_state", "list_highlights",
-		"list_proposals", "switch_scene", "set_agent_mute", "set_standin", "set_party_marker",
+		"list_proposals", "switch_scene", "set_agent_mute", "set_standin", "set_party_marker", "set_recording",
 	} {
 		if !slices.Contains(gmFacts.Tools, want) {
 			t.Errorf("GM greeting facts missing %q: %v", want, gmFacts.Tools)
@@ -65,7 +69,7 @@ func TestGlyphoxaTools_ChatGatingAndDirectWrite(t *testing.T) {
 		t.Errorf("guest greeting facts missing glyphoxa_help: %v", guestFacts.Tools)
 	}
 	for _, forbidden := range []string{
-		"get_session_state", "list_proposals", "list_voices", "switch_scene", "set_agent_mute", "set_standin", "set_party_marker",
+		"get_session_state", "list_proposals", "list_voices", "switch_scene", "set_agent_mute", "set_standin", "set_party_marker", "set_recording",
 	} {
 		if slices.Contains(guestFacts.Tools, forbidden) {
 			t.Errorf("WithoutManagement leaked GM tool %q: %v", forbidden, guestFacts.Tools)
@@ -137,7 +141,7 @@ func TestOpenCall_PrepareSceneExecutesOnGMTurnAndWithholdsManagement(t *testing.
 	}
 	for _, forbidden := range []string{
 		"create_npc", "list_voices", "list_proposals", "get_session_state",
-		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker",
+		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker", "set_recording",
 	} {
 		if slices.Contains(req0Tools, forbidden) {
 			t.Errorf("open call leaked GM-only tool %q: %v", forbidden, req0Tools)

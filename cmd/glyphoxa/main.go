@@ -54,6 +54,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/presence"
 	"github.com/MrWong99/Glyphoxa/internal/recall"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
 	"github.com/MrWong99/Glyphoxa/internal/scenebackdrop"
 	"github.com/MrWong99/Glyphoxa/internal/search"
@@ -638,9 +639,9 @@ func runVoiceWorker(log *slog.Logger, cfg wirenpc.Config, metrics *observe.Prome
 	intentControl.SetScenes(store) // names a relayed Scene switch's result (ADR-0072)
 
 	// Register the full tenant command surface (start/end/search/mute/say/recap/
-	// standin), then seed the standing clients so the commands appear with no
-	// session live.
-	reg.Register(voiceWorkerCommands(mgr, store, intentControl, recapEngine)...)
+	// standin/record), then seed the standing clients so the commands appear with
+	// no session live.
+	reg.Register(voiceWorkerCommands(mgr, store, intentControl, recapEngine, publicBaseURL(os.Getenv), recordingTTLFromEnv(os.Getenv))...)
 	// Seed + reconcile the standing clients in the background (#642): Run ensures
 	// every Tenant at once, and an unreachable Discord must not hold up the claim
 	// loop below — a claimed session ensures its Tenant's client on demand.
@@ -795,6 +796,11 @@ func buildVoiceDeps(store *storage.Store, cipher *crypto.Cipher, metrics *observ
 		// Begun/Finalized per session by the Manager. metrics feeds the persist-
 		// outcome funnel next to the detector's classify counter.
 		Highlights: highlight.NewSaver(store, blobStore, jobEnqueuer{store}, metrics, log),
+		// Voice Session audio recordings (ADR-0081): chunked encrypted Ogg/Opus
+		// blob storage + configurable retention TTL, wired identically for both
+		// -mode voice workers and -mode all.
+		BlobStore:    blobStore,
+		RecordingTTL: recordingTTLFromEnv(os.Getenv),
 		// Per-Campaign Speaker-Lane attribution (#488): the Manager rebinds
 		// cfg.SpeakerName per Start with the session's Campaign so N concurrent
 		// sessions each attribute user lines against their own roster.
@@ -1528,6 +1534,17 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		log.Warn("highlight enrichment reconciliation sweep failed at boot", "err", err)
 	}
 
+	// Boot-time Session Recording orphan blob sweep + hourly reconciliation/TTL
+	// purge loop (ADR-0081): runs in web and all modes (never standalone voice).
+	// RunPurgeLoop immediately reconciles crash-orphaned active recordings and
+	// purges expired rows on boot, then repeats hourly (and sweeps orphan blobs
+	// every 6h).
+	recTTL := recordingTTLFromEnv(os.Getenv)
+	if err := recording.SweepOrphanedBlobs(ctx, store, blobStore, log); err != nil {
+		log.Warn("recording orphan blob sweep failed at boot", "err", err)
+	}
+	go recording.RunPurgeLoop(ctx, store, blobStore, recTTL, log)
+
 	// Terminal job housekeeping (#827): prune done and dead job rows older than
 	// retention (default 30d, overridable via GLYPHOXA_JOB_RETENTION) now and
 	// then daily. Started after the boot reconciliation sweeps; safe across
@@ -1545,7 +1562,7 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 		// it resolves the Active Campaign through the SAME shared slash resolver
 		// (resolveActiveCampaign over the store + Manager), so it can never diverge
 		// from /glyphoxa start.
-		reg.Register(allModeCommands(mgr, store, recapEngine)...)
+		reg.Register(allModeCommands(mgr, store, recapEngine, publicBaseURL(os.Getenv), recTTL)...)
 		// Seed the per-tenant registry at boot (AC: the commands appear with no Voice
 		// Session), one standing client per distinct Bot token (#489, ADR-0039
 		// presence-before-request), then reconcile out-of-band changes (a raw DB
@@ -1665,8 +1682,8 @@ func runWeb(log *slog.Logger, cfg wirenpc.Config, metrics *observe.PrometheusRec
 // controls drive the local Manager when this worker hosts the session and relay
 // through intentControl otherwise. It mirrors [allModeCommands] command for
 // command — a function of its own so a test can hold the two side by side.
-func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentControl *session.IntentControl, recapEngine *recap.Engine) []presence.Command {
-	return []presence.Command{
+func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentControl *session.IntentControl, recapEngine *recap.Engine, publicURL string, recTTL time.Duration) []presence.Command {
+	cmds := []presence.Command{
 		presence.UseCommand(store),
 		presence.StartCommand(store, intentControl),
 		presence.EndCommand(intentControl),
@@ -1683,13 +1700,15 @@ func voiceWorkerCommands(mgr *session.Manager, store *storage.Store, intentContr
 		presence.SceneCommand(mgr, store, intentControl),
 		presence.ClipCommand(mgr, intentControl),
 	}
+	cmds = append(cmds, presence.RecordCommand(mgr, intentControl, publicURL, recTTL)...)
+	return cmds
 }
 
 // allModeCommands is the tenant command surface of the `all` Mode process, which
 // hosts every Voice Session itself: each command drives the in-process Manager
 // directly.
-func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *recap.Engine) []presence.Command {
-	return []presence.Command{
+func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *recap.Engine, publicURL string, recTTL time.Duration) []presence.Command {
+	cmds := []presence.Command{
 		presence.UseCommand(store),
 		presence.StartCommand(store, mgr),
 		presence.EndCommand(mgr),
@@ -1737,6 +1756,8 @@ func allModeCommands(mgr *session.Manager, store *storage.Store, recapEngine *re
 		presence.SceneCommand(mgr, store, nil),
 		presence.ClipCommand(mgr, nil),
 	}
+	cmds = append(cmds, presence.RecordCommand(mgr, nil, publicURL, recTTL)...)
+	return cmds
 }
 
 // jobRegistrar is the registration half of the job runner, so a test can read
@@ -1862,6 +1883,10 @@ func (s campaignBlobSweeper) CampaignPortraitKeys(ctx context.Context, campaignI
 	return s.store.ListCampaignPortraitKeys(ctx, campaignID)
 }
 
+func (s campaignBlobSweeper) CampaignRecordingChunkKeys(ctx context.Context, campaignID uuid.UUID) ([]string, error) {
+	return s.store.ListCampaignRecordingChunkKeys(ctx, campaignID)
+}
+
 func (s campaignBlobSweeper) DeleteBlob(ctx context.Context, key string) error {
 	return s.blobs.Delete(ctx, key)
 }
@@ -1878,11 +1903,14 @@ func (s campaignBlobSweeper) DeleteBlob(ctx context.Context, key string) error {
 var plainMountPolicy = map[string]auth.TenantMode{
 	// The SSE relay + snapshot and the byte streams (clip/image/export) all
 	// need the caller's Tenant to scope their reads (#439): session AND tenant.
-	"GET /api/v1/sessions/{id}/events":              auth.TenantRequired,
-	"GET /api/v1/sessions/{id}":                     auth.TenantRequired,
-	"GET /api/v1/highlights/{id}/clip":              auth.TenantRequired,
-	"GET /api/v1/highlights/{id}/image":             auth.TenantRequired,
-	"GET /api/v1/highlights/{id}/sound":             auth.TenantRequired,
+	"GET /api/v1/sessions/{id}/events":  auth.TenantRequired,
+	"GET /api/v1/sessions/{id}":         auth.TenantRequired,
+	"GET /api/v1/highlights/{id}/clip":  auth.TenantRequired,
+	"GET /api/v1/highlights/{id}/image": auth.TenantRequired,
+	"GET /api/v1/highlights/{id}/sound": auth.TenantRequired,
+	// Voice Session audio recordings (ADR-0081): strictly GM-only byte stream
+	// (omitted from plainMountGuestPolicy).
+	"GET /api/v1/recordings/{id}/audio":             auth.TenantRequired,
 	"GET /api/v1/maps/{id}/image":                   auth.TenantRequired,
 	"GET /api/v1/knowledge/nodes/{id}/portrait":     auth.TenantRequired,
 	"GET /api/v1/scenes/{id}/backdrop":              auth.TenantRequired,
@@ -1954,6 +1982,7 @@ var plainMountCampaignScoped = map[string]bool{
 	"GET /api/v1/highlights/{id}/clip":              true,
 	"GET /api/v1/highlights/{id}/image":             true,
 	"GET /api/v1/highlights/{id}/sound":             true,
+	"GET /api/v1/recordings/{id}/audio":             true,
 	"GET /api/v1/themes/{themeId}/assets/{surface}": true,
 }
 
@@ -2046,6 +2075,9 @@ type sessionControl interface {
 	Scene(tenantID uuid.UUID) (session.SceneState, bool)
 	// ClipHighlight is rpc.ClipControl (#694): manual GM `/clip [seconds]`.
 	ClipHighlight(ctx context.Context, tenantID uuid.UUID, seconds int) (session.ClipResult, error)
+	// StartRecording and StopRecording are rpc.RecordingControl (ADR-0081):
+	// GM-controlled live Voice Session audio recording.
+	rpc.RecordingControl
 	// ActiveVoiceChannelID reports the channel the Tenant's LIVE session joined
 	// (per-start selection may differ from the stored Default Voice Channel);
 	// ok=false falls back to the deployment config's stored default.
@@ -2398,7 +2430,7 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// the voiced and public delivery of /glyphoxa recap. The sharer that posts
 	// Highlights also posts the Recap text; PostRecap remembers its channel
 	// through the share store SetSharing wired just above.
-	wireTableActions(sessionSrv, mgr, store, deploymentSharer)
+	wireTableActions(sessionSrv, mgr, store, blobStore, deploymentSharer)
 	// The Session screen's voice-channel picker (ListSessionVoiceChannels): the
 	// SAME sharer instance lists the linked guild's voice channels, and the store
 	// carries the linked guild + Default Voice Channel it pre-selects.
@@ -2463,6 +2495,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 	// SessionServer's read-side resolution so a foreign-campaign clip id is 404 just
 	// like the Highlight RPCs.
 	clipServer := highlight.NewClipServer(store, blobStore, sessionSrv.ResolveActiveCampaign, log)
+	// Voice Session audio recordings (ADR-0081): GET /api/v1/recordings/{id}/audio,
+	// strictly GM-only chunked Ogg/Opus streaming with Range and ?download=1.
+	recordingAudio := recording.NewAudioServer(store, blobStore, sessionSrv.ResolveActiveCampaign, log)
 	// Campaign Map images (#538, ADR-0060): the second blob owner after Highlights,
 	// serving bytes over the same guarded plain-mount posture.
 	mapImages := worldmap.NewImageServer(store, blobStore, sessionSrv.ResolveActiveCampaign, log)
@@ -2530,6 +2565,9 @@ func managementMounts(ctx context.Context, store *storage.Store, blobStore blob.
 		// Session Highlight generated sound (#312): operator-gated audio byte
 		// stream, same posture; no sound landed yet → 404.
 		"GET /api/v1/highlights/{id}/sound": http.HandlerFunc(clipServer.ServeSound),
+		// Voice Session audio recordings (ADR-0081): strictly GM-only chunked
+		// Ogg/Opus streaming with Range and ?download=1 support.
+		"GET /api/v1/recordings/{id}/audio": http.HandlerFunc(recordingAudio.ServeAudio),
 		// Campaign Map images (#538, ADR-0060) — the second blob owner's byte route,
 		// same posture as the Highlight clip/image mounts.
 		"GET /api/v1/maps/{id}/image": http.HandlerFunc(mapImages.ServeImage),

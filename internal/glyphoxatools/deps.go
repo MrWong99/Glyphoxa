@@ -94,6 +94,17 @@ type PartyMarkerDTO struct {
 	Y        *float64 `json:"y,omitempty"`
 }
 
+// RecordingState summarizes a live Voice Session audio recording transition.
+type RecordingState struct {
+	RecordingID string     `json:"recording_id,omitempty"`
+	Active      bool       `json:"active"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
+	DurationMs  int64      `json:"duration_ms,omitempty"`
+	SizeBytes   int64      `json:"size_bytes,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+}
+
 // SessionState summarizes a campaign's live Voice Session state (or the last
 // ended session when idle).
 type SessionState struct {
@@ -105,17 +116,22 @@ type SessionState struct {
 	MutedAgentIDs      []string        `json:"muted_agent_ids,omitempty"`
 	ActiveStandInIDs   []string        `json:"active_standin_ids,omitempty"`
 	PartyMarker        *PartyMarkerDTO `json:"party_marker,omitempty"`
+	RecordingActive    bool            `json:"recording_active,omitempty"`
+	RecordingID        string          `json:"recording_id,omitempty"`
+	RecordingStartedAt *time.Time      `json:"recording_started_at,omitempty"`
 	LastSessionEndedAt *time.Time      `json:"last_session_ended_at,omitempty"`
 	LastSessionLines   int             `json:"last_session_lines,omitempty"`
 }
 
 // SessionControl is the optional live-session control seam for reading live
-// runtime state and switching scenes, muting NPCs, or toggling stand-ins.
+// runtime state and switching scenes, muting NPCs, toggling stand-ins, or
+// starting/stopping session audio recordings.
 type SessionControl interface {
 	GetSessionState(ctx context.Context, tenantID, campaignID uuid.UUID) (SessionState, error)
 	SwitchScene(ctx context.Context, tenantID, campaignID uuid.UUID, sceneID uuid.NullUUID) (SessionState, error)
 	SetAgentMute(ctx context.Context, tenantID, campaignID, agentID uuid.UUID, muted bool) error
 	SetStandIn(ctx context.Context, tenantID, campaignID, characterID uuid.UUID, active bool) error
+	SetRecording(ctx context.Context, tenantID, campaignID uuid.UUID, active bool) (RecordingState, error)
 }
 
 // VoiceLister lists available TTS voices for a tenant.

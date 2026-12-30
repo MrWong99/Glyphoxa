@@ -26,6 +26,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/presence"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -676,6 +677,47 @@ func deploymentLLMDefault(getenv func(string) string, log *slog.Logger) (llmbuil
 // right, and a typo must never keep the disclosure itself off the channel.
 func privacyPolicyURL(getenv func(string) string) string {
 	return strings.TrimSpace(getenv("GLYPHOXA_PRIVACY_POLICY_URL"))
+}
+
+// recordingTTLFromEnv parses GLYPHOXA_RECORDING_TTL (ADR-0081), defaulting to
+// [recording.DefaultTTL] (7 days) on a blank, malformed, or non-positive value.
+func recordingTTLFromEnv(getenv func(string) string) time.Duration {
+	return envDuration(getenv, "GLYPHOXA_RECORDING_TTL", recording.DefaultTTL)
+}
+
+// urlOrigin extracts "scheme://host" from an http(s) URL, or "" if invalid.
+func urlOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return scheme + "://" + u.Host
+}
+
+// publicBaseURL resolves the deployment's public web origin for Discord links
+// (such as /record stop listen/download URLs, ADR-0081). Resolution order:
+//  1. GLYPHOXA_PUBLIC_URL (trailing slashes trimmed)
+//  2. origin of DISCORD_OAUTH_REDIRECT_URL
+//  3. origin of GLYPHOXA_PRIVACY_POLICY_URL
+//  4. "" (Discord falls back to directing the GM to Session -> Recordings)
+func publicBaseURL(getenv func(string) string) string {
+	if raw := strings.TrimSpace(getenv("GLYPHOXA_PUBLIC_URL")); raw != "" {
+		if u, err := url.Parse(raw); err == nil && u.Host != "" &&
+			(strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) {
+			return strings.TrimRight(raw, "/")
+		}
+	}
+	if origin := urlOrigin(getenv("DISCORD_OAUTH_REDIRECT_URL")); origin != "" {
+		return origin
+	}
+	if origin := urlOrigin(getenv("GLYPHOXA_PRIVACY_POLICY_URL")); origin != "" {
+		return origin
+	}
+	return ""
 }
 
 // defaultGatewayIdentifyWarn is the per-application 24h IDENTIFY count above which

@@ -35,12 +35,14 @@ import { DEFAULT_CAMPAIGN_VIEW, type CampaignView } from "@/screens/campaign/vie
  *   session   a Voice Session (Session)
  *   line      a Transcript Line within `session` (Session; one-shot)
  *   highlight a Session Highlight within `session` (Session; one-shot)
+ *   tab       a Session screen tab ("transcript" | "highlights" | "recordings" | "board")
  */
 export type ScreenSearch = {
   node?: string;
   session?: string;
   line?: string;
   highlight?: string;
+  tab?: string;
   map?: string;
   thread?: string;
   agent?: string;
@@ -51,6 +53,7 @@ export const SCREEN_SEARCH_KEYS = [
   "session",
   "line",
   "highlight",
+  "tab",
   "map",
   "thread",
   "agent",

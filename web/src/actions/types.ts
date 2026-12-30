@@ -16,6 +16,7 @@ export type ActionId =
   | "where"
   | "scene"
   | "clip"
+  | "record"
   | "standin"
   | "use"
   | "start"
@@ -30,6 +31,7 @@ export type ArgKind =
   | "rest"
   | "turns"
   | "clipSeconds"
+  | "recordMode"
   | "flag"
   | "puppet"
   | "muteTarget"
@@ -156,6 +158,8 @@ export type Invocation =
   | { action: "scene"; sceneId: string; name: string }
   /** seconds 0 = server default (45s); otherwise 15..120 (#694). */
   | { action: "clip"; seconds: number }
+  /** Start or stop Voice Session Audio Recording (ADR-0081). */
+  | { action: "record"; mode: "start" | "stop" }
   | { action: "standin"; characterId: string; name: string; active: boolean }
   | { action: "use"; campaignId: string; name: string }
   /** channelId "" = the Session screen's precedence. */

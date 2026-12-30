@@ -289,8 +289,8 @@ func TestGuestGate_EndToEnd_DefaultDeny(t *testing.T) {
 			}
 			closed++
 		}
-		if closed != 4 {
-			t.Errorf("%d mounts are closed to guests, want 4 (the browser planning call WS, the bundle export and import, the Foundry import)", closed)
+		if closed != 5 {
+			t.Errorf("%d mounts are closed to guests, want 5 (the session recording audio stream, the browser planning call WS, the bundle export and import, the Foundry import)", closed)
 		}
 	})
 

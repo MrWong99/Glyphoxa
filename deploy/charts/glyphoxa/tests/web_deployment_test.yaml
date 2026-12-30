@@ -1284,3 +1284,82 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "pprof.blockRate must be a non-negative integer"
+
+  - it: derives GLYPHOXA_PUBLIC_URL from web.oauth.redirectUrl origin by default (ADR-0081)
+    # ci-values.yaml sets web.oauth.redirectUrl to http://localhost:8080/auth/discord/callback.
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PUBLIC_URL
+            value: http://localhost:8080
+
+  - it: derives GLYPHOXA_PUBLIC_URL from the Ingress host and scheme when oauth redirectUrl is empty (ADR-0081)
+    set:
+      web:
+        oauth:
+          redirectUrl: ""
+      ingress:
+        enabled: true
+        host: glyphoxa.example.com
+        certManager:
+          enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PUBLIC_URL
+            value: https://glyphoxa.example.com
+
+  - it: lets an explicit publicUrl win over web.oauth.redirectUrl and Ingress (ADR-0081)
+    set:
+      publicUrl: "https://console.example.org/"
+      ingress:
+        enabled: true
+        host: glyphoxa.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PUBLIC_URL
+            value: https://console.example.org
+
+  - it: emits GLYPHOXA_RECORDING_TTL with the 168h (7d) default on web Deployment (ADR-0081)
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+            value: "168h"
+
+  - it: honours an overridden recordings.ttl on web Deployment (ADR-0081)
+    set:
+      recordings:
+        ttl: "48h"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+            value: "48h"
+
+  - it: omits GLYPHOXA_RECORDING_TTL when recordings.ttl is empty on web Deployment (ADR-0081)
+    set:
+      recordings:
+        ttl: ""
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+          any: true
+
+  - it: renders without a recordings block on web Deployment (--reuse-values upgrade safety, ADR-0081)
+    set:
+      recordings: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+          any: true

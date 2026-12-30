@@ -425,6 +425,58 @@ Voice Session from starting.
 {{- end }}
 
 {{/*
+The public web-console origin the Bot uses for Discord links such as `/record stop`
+playback and download URLs (GLYPHOXA_PUBLIC_URL, ADR-0081).
+
+Precedence mirrors glyphoxa.web.oauthRedirectURL and glyphoxa.privacyPolicyURL:
+  1. Explicit publicUrl (trimmed, trailing slash stripped).
+  2. Origin (scheme://host[:port]) extracted from web.oauth.redirectUrl when set
+     — covers deployments behind an external TLS-terminating proxy/tunnel where
+     Ingress is disabled or plain HTTP.
+  3. Ingress host + scheme when ingress.enabled and ingress.host are set.
+With none available, renders EMPTY and callers omit GLYPHOXA_PUBLIC_URL rather
+than emitting a broken link.
+*/}}
+{{- define "glyphoxa.publicURL" -}}
+{{- $explicit := .Values.publicUrl | default "" | trim | trimSuffix "/" -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else -}}
+{{- $web := .Values.web | default dict -}}
+{{- $oauth := $web.oauth | default dict -}}
+{{- $redir := $oauth.redirectUrl | default "" | trim -}}
+{{- $origin := regexFind "^https?://[^/?#]+" $redir -}}
+{{- if $origin -}}
+{{- $origin -}}
+{{- else -}}
+{{- $ingress := .Values.ingress | default dict -}}
+{{- if and $ingress.enabled $ingress.host -}}
+{{- printf "%s://%s" (include "glyphoxa.web.ingressScheme" .) $ingress.host -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Voice Session Audio Recording retention env (GLYPHOXA_RECORDING_TTL, ADR-0081),
+shared by the voice and web pods so recording expiry assignment and the periodic
+purge loop always agree. Emitted when recordings.ttl is non-empty; missing
+recordings block (--reuse-values upgrade safety) or empty string omits the env
+var so the binary's 168h (7d) default applies.
+*/}}
+{{- define "glyphoxa.recordingEnv" -}}
+{{- with .Values.recordings }}
+{{- $ttl := "" -}}
+{{- if not (kindIs "invalid" .ttl) }}{{- $ttl = toString .ttl | trim -}}{{- end -}}
+{{- if $ttl }}
+# Retention TTL for GM-controlled Voice Session Audio Recordings (ADR-0081).
+- name: GLYPHOXA_RECORDING_TTL
+  value: {{ $ttl | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
 The platform key VALUE behind a default LLM provider (#702): the chart value
 whose env var that provider's adapter falls back to. Empty output for a provider
 this build does not have.

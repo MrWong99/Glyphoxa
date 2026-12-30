@@ -38,7 +38,7 @@ Globaler App-Assistent (unten zentrierte Leiste, Strg+Umschalt+A / Cmd+Shift+A):
 		ID:      "commands",
 		TitleEN: "Slash Commands & Table Actions",
 		TitleDE: "Slash-Befehle & Table Actions",
-		Keys:    []string{"slash", "command", "table action", "discord", "ctrl+k", "cmd+k", "palette", "action bar", "/glyphoxa", "/roll", "/say", "/direct", "/where", "/scene", "/clip", "/standin", "/use", "/start", "/end", "/stop", "/mute", "/muteall", "/recap", "/search", "befehl"},
+		Keys:    []string{"slash", "command", "table action", "discord", "ctrl+k", "cmd+k", "palette", "action bar", "/glyphoxa", "/roll", "/say", "/direct", "/where", "/scene", "/clip", "/record", "record", "recording", "aufnahme", "/standin", "/use", "/start", "/end", "/stop", "/mute", "/muteall", "/recap", "/search", "befehl"},
 		BodyEN: `Discord Slash Commands (registered per Guild; available even when idle):
 - /roll <dice> (anyone): roll NdM (e.g. 2d6, d20).
 - /glyphoxa use <campaign>: set active campaign.
@@ -51,7 +51,8 @@ Globaler App-Assistent (unten zentrierte Leiste, Strg+Umschalt+A / Cmd+Shift+A):
 - /standin character:<name> [off:True]: start/stop a consented Stand-in.
 - /where map:<map> [at:<pin>]: move party marker (use "none" to clear).
 - /scene scene:<name>: switch live Scene ("none" ends the Scene).
-Browser Table Actions (GM-only, press "/" on Session or Ctrl+K / Cmd+K anywhere): /roll, /say, /direct, /where, /scene, /clip [seconds] (15-120s highlight clip), /standin [off], /use, /start [channel], /end (/stop), /mute [off], /muteall [off], /recap [session] [me|aloud|post], /search <query>.`,
+- /record start | stop | status: start, stop & save (with listen/download links), or check the live Session Audio Recording (GM-only; also voice-controllable via the Butler with "start recording" / "stop recording").
+Browser Table Actions (GM-only, press "/" on Session or Ctrl+K / Cmd+K anywhere): /roll, /say, /direct, /where, /scene, /clip [seconds] (15-120s highlight clip), /record start | stop, /standin [off], /use, /start [channel], /end (/stop), /mute [off], /muteall [off], /recap [session] [me|aloud|post], /search <query>.`,
 		BodyDE: `Discord-Slash-Befehle (pro Server registriert, auch ohne laufende Session nutzbar):
 - /roll <dice> (alle): würfelt NdM (z. B. 2d6, d20).
 - /glyphoxa use <campaign>: aktive Kampagne festlegen.
@@ -64,7 +65,8 @@ Browser Table Actions (GM-only, press "/" on Session or Ctrl+K / Cmd+K anywhere)
 - /standin character:<name> [off:True]: startet/stoppt einen erlaubten Stand-in.
 - /where map:<map> [at:<pin>]: versetzt den Party-Marker („none" zum Entfernen).
 - /scene scene:<name>: wechselt die aktive Szene („none" beendet die Szene).
-Browser Table Actions (nur SL, „/" auf der Session-Seite oder Strg+K / Cmd+K): /roll, /say, /direct, /where, /scene, /clip [Sekunden] (15–120s), /standin [off], /use, /start [Kanal], /end (/stop), /mute [off], /muteall [off], /recap [Session] [me|aloud|post], /search <Suche>.`,
+- /record start | stop | status: startet, beendet & speichert (mit Hör-/Download-Links) oder prüft die Live-Session-Audioaufnahme (nur SL; auch per Sprachbefehl an den Butler wie „Aufnahme starten" / „Aufnahme beenden").
+Browser Table Actions (nur SL, „/" auf der Session-Seite oder Strg+K / Cmd+K): /roll, /say, /direct, /where, /scene, /clip [Sekunden] (15–120s), /record start | stop, /standin [off], /use, /start [Kanal], /end (/stop), /mute [off], /muteall [off], /recap [Session] [me|aloud|post], /search <Suche>.`,
 	},
 	{
 		ID:      "agents",
@@ -75,13 +77,13 @@ Browser Table Actions (nur SL, „/" auf der Session-Seite oder Strg+K / Cmd+K):
 - Aliases help Address Detection match nicknames or STT spellings.
 - Address-Only forces explicit name/alias addressing (no follow-up continuation).
 - Tool Grants control per-agent voice tools separately from chat grants; changes apply on the next Voice Session.
-- Built-in voice tools: core tools (dice, kg_query, transcript_search, remember_knowledge, locate_entity, whats_nearby, recap, web_search — default-on for Butler, opt-in for Character NPCs), 7 NPC-opt-in read/help tools (glyphoxa_help, list_agents, list_characters, list_scenes, get_campaign, get_session_state, list_highlights — redacted for non-GMs), and 16 Butler-only GM tools (list_proposals, list_voices, create_npc, update_agent, set_tool_grant, create_character, update_character, update_campaign, prepare_scene, create_node, update_node, manage_edge, switch_scene, set_agent_mute, set_standin, set_party_marker). Destructive delete_* tools are never exposed in voice sessions.
+- Built-in voice tools: core tools (dice, kg_query, transcript_search, remember_knowledge, locate_entity, whats_nearby, recap, web_search — default-on for Butler, opt-in for Character NPCs), 7 NPC-opt-in read/help tools (glyphoxa_help, list_agents, list_characters, list_scenes, get_campaign, get_session_state, list_highlights — redacted for non-GMs), and 17 Butler-only GM tools (list_proposals, list_voices, create_npc, update_agent, set_tool_grant, create_character, update_character, update_campaign, prepare_scene, create_node, update_node, manage_edge, switch_scene, set_agent_mute, set_standin, set_party_marker, set_recording). Destructive delete_* tools are never exposed in voice sessions.
 - Barge-in cuts an Agent off after ~250 ms of voiced speech; short backchannels do not interrupt.`,
 		BodyDE: `Jede Kampagne hat genau einen Butler (nicht löschbar, immer address_only=true; antwortet im Sprachkanal nur dem SL bei Namensnennung) und beliebig viele Charakter-NSCs.
 - Aliase helfen der Adressierung bei Spitznamen und Transkriptions-Varianten.
 - Address-Only erzwingt explizite Namensnennung pro Antwort.
 - Tool-Freigaben (Tool Grants) steuern Sprach-Tools pro Agent getrennt von Chat-Tools; Änderungen greifen ab der nächsten Sprach-Session.
-- Eingebaute Sprach-Tools: Basis-Tools (dice, kg_query, transcript_search, remember_knowledge, locate_entity, whats_nearby, recap, web_search — Standard aktiv beim Butler, Opt-in für Charakter-NSCs), 7 Opt-in-Lese-/Hilfe-Tools für NSCs (glyphoxa_help, list_agents, list_characters, list_scenes, get_campaign, get_session_state, list_highlights — für Nicht-SLs redigiert) sowie 16 reine Butler-/SL-Tools (list_proposals, list_voices, create_npc, update_agent, set_tool_grant, create_character, update_character, update_campaign, prepare_scene, create_node, update_node, manage_edge, switch_scene, set_agent_mute, set_standin, set_party_marker). Destruktive delete_*-Tools sind in Sprach-Sessions gesperrt.
+- Eingebaute Sprach-Tools: Basis-Tools (dice, kg_query, transcript_search, remember_knowledge, locate_entity, whats_nearby, recap, web_search — Standard aktiv beim Butler, Opt-in für Charakter-NSCs), 7 Opt-in-Lese-/Hilfe-Tools für NSCs (glyphoxa_help, list_agents, list_characters, list_scenes, get_campaign, get_session_state, list_highlights — für Nicht-SLs redigiert) sowie 17 reine Butler-/SL-Tools (list_proposals, list_voices, create_npc, update_agent, set_tool_grant, create_character, update_character, update_campaign, prepare_scene, create_node, update_node, manage_edge, switch_scene, set_agent_mute, set_standin, set_party_marker, set_recording). Destruktive delete_*-Tools sind in Sprach-Sessions gesperrt.
 - Barge-in unterbricht einen Agenten nach ~250 ms durchgehender Sprache; kurze Einwürfe unterbrechen nicht.`,
 	},
 	{
@@ -140,17 +142,19 @@ Browser Table Actions (nur SL, „/" auf der Session-Seite oder Strg+K / Cmd+K):
 	},
 	{
 		ID:      "highlights",
-		TitleEN: "Rollover Tape & Session Highlights",
-		TitleDE: "Rollover-Tape & Session-Highlights",
-		Keys:    []string{"highlight", "highlights", "tape", "tape_armed", "clip", "candidate", "promoted", "sting", "music", "enrichment", "image", "sound", "purge", "7-day"},
+		TitleEN: "Rollover Tape, Session Highlights & Audio Recordings",
+		TitleDE: "Rollover-Tape, Session-Highlights & Audioaufnahmen",
+		Keys:    []string{"highlight", "highlights", "tape", "tape_armed", "clip", "candidate", "promoted", "sting", "music", "enrichment", "image", "sound", "purge", "7-day", "record", "recording", "recordings", "ogg", "opus", "aufnahme", "aufnahmen", "aufzeichnung"},
 		BodyEN: `Rollover Tape capture is opt-in per campaign (tape_armed, default off). When armed, the detector monitors audio windows against highlight_bar (default 8.0, 0-10) and highlight_confirm_windows (default 2, 0-10).
 - Detected moments or manual /clip [15..120s] commands start as candidates (purged after 7 days unless promoted).
 - Promoting a Highlight keeps it indefinitely and can enrich it with an AI scene image and optional ElevenLabs sound (sting or music).
-- Only promoted highlights are visible to guests/non-GM callers; raw blob keys are never exposed.`,
+- Only promoted highlights are visible to guests/non-GM callers; raw blob keys are never exposed.
+- Session Recordings (independent of tape_armed): GMs can record a live Voice Session as mixed mono Ogg/Opus (.ogg) via Discord (/record start | stop | status), the Session screen button, browser /record Table Action, Voice Desk, or by asking the Butler (set_recording). Only participants who pressed Consent on the channel disclosure (plus NPC/Butler voices) are recorded. Recordings are GM-only (listen/download/delete in Session -> Recordings), auto-stop when the session ends, and expire automatically after the configured TTL (default 7 days).`,
 		BodyDE: `Das Rollover-Tape ist pro Kampagne Opt-in (tape_armed, Standard aus). Wenn aktiviert, bewertet der Detektor Audio-Fenster anhand von highlight_bar (Standard 8.0, 0–10) und highlight_confirm_windows (Standard 2, 0–10).
 - Erkannte Momente oder manuelle /clip [15–120s]-Befehle entstehen als Kandidaten (werden nach 7 Tagen gelöscht, sofern nicht behalten).
 - Behaltene (promoted) Highlights bleiben dauerhaft und können mit KI-Bild sowie optionalem ElevenLabs-Sound (sting oder music) angereichert werden.
-- Nur behaltene Highlights sind für Gäste/Nicht-SLs sichtbar; Blob-Schlüssel werden nie preisgegeben.`,
+- Nur behaltene Highlights sind für Gäste/Nicht-SLs sichtbar; Blob-Schlüssel werden nie preisgegeben.
+- Session-Audioaufnahmen (unabhängig von tape_armed): SLs können laufende Sprach-Sessions als gemischte Mono-Ogg/Opus-Datei (.ogg) über Discord (/record start | stop | status), den Session-Button, Browser-Table-Action /record, das Voice Desk oder per Sprachbefehl an den Butler (set_recording) aufnehmen. Es werden nur Teilnehmende mit Einwilligung (Consent-Button) sowie NSC-/Butler-Stimmen aufgenommen. Aufnahmen sind nur für SLs zugänglich (anhören/herunterladen/löschen unter Session -> Aufnahmen), enden automatisch mit der Session und laufen nach der konfigurierten Aufbewahrungsdauer (Standard 7 Tage) ab.`,
 	},
 	{
 		ID:      "planning",

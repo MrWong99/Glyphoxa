@@ -268,3 +268,104 @@ func TestTranscriptionDisclosure_NamesAIProcessing(t *testing.T) {
 		t.Errorf("combined disclosure = %q, want the AI-processing sentence", got)
 	}
 }
+
+// TestRecordingDisclosure_DeduplicatesAgainstTapeArmedSession pins ADR-0081:
+// a tape-armed session already posted the Consent/Revoke buttons at session
+// start, so bindRecordingDisclosure is a no-op and OnConsentDisclosed fires
+// once on the session-start post.
+func TestRecordingDisclosure_DeduplicatesAgainstTapeArmedSession(t *testing.T) {
+	spy := &disclosureSpy{}
+	spy.install(t)
+
+	tp := tape.New(tape.Window, nil, discard())
+	t.Cleanup(tp.Close)
+	var callbacks int
+	cfg := Config{
+		CampaignID:         uuid.New(),
+		PrivacyPolicyURL:   "https://glyphoxa.example/privacy",
+		Tape:               tp,
+		OnConsentDisclosed: func() { callbacks++ },
+	}
+	var disclosed sessionOnce
+	discloseSession(context.Background(), nil, snowflake.ID(7), cfg, &disclosed, discard())
+
+	if !disclosed.consentDisclosed.Load() {
+		t.Fatal("consentDisclosed = false after tape-armed session disclosure")
+	}
+	if callbacks != 1 {
+		t.Fatalf("OnConsentDisclosed calls = %d, want 1", callbacks)
+	}
+
+	postRec := bindRecordingDisclosure(nil, snowflake.ID(7), cfg, &disclosed, discard())
+	if err := postRec(context.Background()); err != nil {
+		t.Fatalf("postRec: %v", err)
+	}
+	if len(spy.posts) != 1 {
+		t.Fatalf("posted %d messages, want 1 (recording disclosure must not duplicate tape-armed consent buttons)", len(spy.posts))
+	}
+}
+
+// TestRecordingDisclosure_UnarmedSessionPostsWithButtonsAndDistinctNonce pins
+// ADR-0081 for an unarmed Campaign: session start posts only the transcription
+// notice (consentDisclosed stays false); mid-session recording start posts the
+// recording disclosure WITH Consent/Revoke buttons using a distinct nonce,
+// retries cleanly on failure, and deduplicates subsequent calls after success.
+func TestRecordingDisclosure_UnarmedSessionPostsWithButtonsAndDistinctNonce(t *testing.T) {
+	spy := &disclosureSpy{}
+	spy.install(t)
+
+	var callbacks int
+	cfg := Config{
+		CampaignID:         uuid.New(),
+		PrivacyPolicyURL:   "https://glyphoxa.example/privacy",
+		OnConsentDisclosed: func() { callbacks++ },
+	}
+	var disclosed sessionOnce
+	discloseSession(context.Background(), nil, snowflake.ID(7), cfg, &disclosed, discard())
+	if disclosed.consentDisclosed.Load() {
+		t.Fatal("unarmed session disclosure unexpectedly set consentDisclosed = true")
+	}
+	if callbacks != 0 {
+		t.Fatalf("OnConsentDisclosed calls = %d, want 0", callbacks)
+	}
+
+	postRec := bindRecordingDisclosure(nil, snowflake.ID(7), cfg, &disclosed, discard())
+
+	// First attempt fails: error returned, consentDisclosed remains false so a retry runs.
+	spy.err = errors.New("discord 403")
+	if err := postRec(context.Background()); err == nil {
+		t.Fatal("postRec error = nil, want failure")
+	}
+	if disclosed.consentDisclosed.Load() {
+		t.Fatal("consentDisclosed = true after failed recording disclosure post")
+	}
+
+	// Second attempt succeeds: sets consentDisclosed, invokes callback, uses distinct nonce.
+	spy.err = nil
+	if err := postRec(context.Background()); err != nil {
+		t.Fatalf("postRec retry: %v", err)
+	}
+	if !disclosed.consentDisclosed.Load() {
+		t.Fatal("consentDisclosed = false after successful recording disclosure post")
+	}
+	if callbacks != 1 {
+		t.Fatalf("OnConsentDisclosed calls = %d, want 1", callbacks)
+	}
+
+	// Third attempt is a no-op.
+	if err := postRec(context.Background()); err != nil {
+		t.Fatalf("postRec third call: %v", err)
+	}
+	if len(spy.posts) != 3 { // 1 session-start + 1 failed recording + 1 succeeded recording
+		t.Fatalf("total posts = %d, want 3", len(spy.posts))
+	}
+	if !spy.buttons[2] {
+		t.Error("recording disclosure posted without Consent/Revoke buttons")
+	}
+	if !strings.Contains(spy.posts[2], "https://glyphoxa.example/privacy") {
+		t.Errorf("recording disclosure = %q, want privacy policy link", spy.posts[2])
+	}
+	if spy.nonces[0] == spy.nonces[2] || spy.nonces[1] != spy.nonces[2] {
+		t.Errorf("nonces = %q, want distinct nonce from session-start and shared nonce across recording retries", spy.nonces)
+	}
+}

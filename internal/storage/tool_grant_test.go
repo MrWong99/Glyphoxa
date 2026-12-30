@@ -52,7 +52,7 @@ func TestButlerDefaultGrantsSeeded(t *testing.T) {
 		"create_npc", "update_agent", "set_tool_grant", "list_voices",
 		"create_character", "update_character", "update_campaign", "prepare_scene",
 		"create_node", "update_node", "manage_edge", "switch_scene",
-		"set_agent_mute", "set_standin", "set_party_marker",
+		"set_agent_mute", "set_standin", "set_party_marker", "set_recording",
 	}
 	if len(grants) != len(want) {
 		t.Fatalf("auto-Butler has %d grants, want %d (%v): %+v", len(grants), len(want), want, grants)
@@ -95,8 +95,8 @@ func TestButlerKnowledgeGrantBackfillIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListToolGrants(butler): %v", err)
 	}
-	if len(grants) != 28 {
-		t.Fatalf("after re-running the backfill the Butler has %d grants, want 28 (no duplicates): %+v", len(grants), grants)
+	if len(grants) != 29 {
+		t.Fatalf("after re-running the backfill the Butler has %d grants, want 29 (no duplicates): %+v", len(grants), grants)
 	}
 }
 

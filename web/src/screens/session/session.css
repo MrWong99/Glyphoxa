@@ -144,6 +144,26 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Active Voice Session Recording indicator + elapsed clock (ADR-0081). */
+.gx-session__rec-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.gx-session__rec-timer {
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--status-danger);
+  font-variant-numeric: tabular-nums;
+}
+
+.gx-session__rec-dot {
+  color: var(--status-danger);
+  fill: var(--status-danger);
+}
+
 /* "Estimated spend $x" beside the clock — an estimate, so it stays quiet. */
 .gx-session__spend {
   font-family: var(--font-mono);

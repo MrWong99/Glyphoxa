@@ -797,6 +797,26 @@ type ToolExecuted struct {
 // EventName implements [Event].
 func (ToolExecuted) EventName() string { return "tool.executed" }
 
+// RecordingStateChanged marks the start or stop of a GM-controlled Voice
+// Session Audio Recording. Published by the session Manager / recorder AFTER
+// the durable state change lands so consumers (the SSE relay) always observe
+// consistent state. RecordingID is the recording's UUID string; StartedAt is
+// set when Active is true and zero when Active is false.
+type RecordingStateChanged struct {
+	At          time.Time
+	RecordingID string
+	Active      bool
+	StartedAt   time.Time
+	// SessionID is the voice_sessions uuid string of the Voice Session this event
+	// originated in (#487, session-scoped attribution). "" means session-local /
+	// pre-stamp — the single-session default before [Forward] stamps it onto the
+	// process bus. Additive per ADR-0020 (wire names unchanged).
+	SessionID string
+}
+
+// EventName implements [Event].
+func (RecordingStateChanged) EventName() string { return "recording.state_changed" }
+
 // Bus is an in-process pub/sub channel. Subscribers register a callback;
 // Publish invokes every callback synchronously in the calling goroutine.
 //

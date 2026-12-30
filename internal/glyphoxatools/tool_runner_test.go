@@ -42,8 +42,8 @@ func TestBuiltinRegistryMatchesGlyphoxaTools(t *testing.T) {
 			t.Errorf("%s: InputSchema drifted between pkg/tool and internal/glyphoxatools", spec.Name)
 		}
 	}
-	if voiceCount != 23 {
-		t.Fatalf("voice tool count = %d, want 23", voiceCount)
+	if voiceCount != 24 {
+		t.Fatalf("voice tool count = %d, want 24", voiceCount)
 	}
 }
 

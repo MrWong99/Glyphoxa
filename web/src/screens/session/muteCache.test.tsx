@@ -134,4 +134,27 @@ describe("useMuteCache patchPartyMarker", () => {
     await waitFor(() => expect(result.current.session.data?.activeScene).toBeUndefined());
     expect(result.current.session.data?.offSceneAgentIds).toEqual([]);
   });
+
+  it("patches activeRecording from SSE recording frames and clears when inactive", async () => {
+    const { result } = mount();
+    await waitFor(() => expect(result.current.session.data?.active).toBe(true));
+    expect(result.current.session.data?.activeRecording).toBeUndefined();
+
+    result.current.cache.patchRecording({
+      recording_id: "rec-99",
+      active: true,
+      started_at: "2026-12-30T20:15:00Z",
+    });
+
+    await waitFor(() => expect(result.current.session.data?.activeRecording?.id).toBe("rec-99"));
+    expect(result.current.session.data?.activeRecording?.startedAt).toBeDefined();
+    expect(result.current.session.data?.mutedAgentIds).toEqual(["a-bart"]);
+
+    result.current.cache.patchRecording({
+      recording_id: "rec-99",
+      active: false,
+    });
+
+    await waitFor(() => expect(result.current.session.data?.activeRecording).toBeUndefined());
+  });
 });

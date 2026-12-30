@@ -568,7 +568,7 @@ func (f *fakeStore) InTx(_ context.Context, fn func(tx bundle.ImportStore) error
 }
 
 // butlerDefaultGrants is the auto-Butler trigger's default voice grant set as of
-// migration 00081 (the 5 core tools + 8 read/help + 15 management/live-session
+// migration 00084 (the 5 core tools + 8 read/help + 16 management/live-session
 // non-destructive tools), tool names only — every default grant carries a NULL
 // config.
 var butlerDefaultGrants = []string{
@@ -580,7 +580,7 @@ var butlerDefaultGrants = []string{
 	"manage_edge",
 	"prepare_scene",
 	"recap",
-	"set_agent_mute", "set_party_marker", "set_standin", "set_tool_grant", "switch_scene",
+	"set_agent_mute", "set_party_marker", "set_recording", "set_standin", "set_tool_grant", "switch_scene",
 	"transcript_search",
 	"update_agent", "update_campaign", "update_character", "update_node",
 	"web_search",

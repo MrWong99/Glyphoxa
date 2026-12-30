@@ -85,6 +85,7 @@ const (
 	ToolSetAgentMute   = "set_agent_mute"
 	ToolSetStandIn     = "set_standin"
 	ToolSetPartyMarker = "set_party_marker"
+	ToolSetRecording   = "set_recording"
 )
 
 // Sentinel errors returned by Service.Execute so adapters (tool.Tool, MCP,
@@ -203,7 +204,7 @@ var toolSpecs = []ToolSpec{
 	},
 	{
 		Name:        ToolGetSessionState,
-		Description: "Read the current live Voice Session state (active status, current scene, muted NPCs, active stand-ins, party marker) or the last session summary when idle. Non-GM callers never receive GM-private map or pin markers.",
+		Description: "Read the current live Voice Session state (active status, current scene, muted NPCs, active stand-ins, party marker, and GM recording status) or the last session summary when idle. Non-GM callers never receive GM-private map or pin markers or recording status.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {}, "additionalProperties": false}`),
 		ReadOnly:    true,
 	},
@@ -579,6 +580,19 @@ var toolSpecs = []ToolSpec{
     "y": {"type": "number", "minimum": 0, "maximum": 1, "description": "Optional normalized vertical coordinate [0,1]."},
     "clear": {"type": "boolean", "description": "If true, clears the live session's Party Marker."}
   },
+  "additionalProperties": false
+}`),
+		GMOnly: true,
+	},
+	{
+		Name:        ToolSetRecording,
+		Description: "Start or stop recording the live Voice Session's audio (Ogg/Opus). Use when the GM asks to start, begin, stop, end, or save a session audio recording (e.g. \"start recording\", \"stop recording\", \"Aufnahme starten\", \"Aufnahme beenden\"). Only consented participants plus NPC and Butler voices are recorded.",
+		InputSchema: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "active": {"type": "boolean", "description": "true to start recording, false to stop and save."}
+  },
+  "required": ["active"],
   "additionalProperties": false
 }`),
 		GMOnly: true,

@@ -1119,6 +1119,47 @@ describe("search", () => {
   });
 });
 
+describe("record action (ADR-0081)", () => {
+  it("starts and stops recording in a live session and surfaces reason-coded refusals", async () => {
+    const h = mountHost({ live: true });
+    await untilLive(h);
+
+    expect((await run(h, { action: "record", mode: "start" })).outcome).toEqual({
+      kind: "done",
+      message: "Recording started.",
+    });
+    expect(h.of("startRecording")).toHaveLength(1);
+
+    expect((await run(h, { action: "record", mode: "stop" })).outcome).toEqual({
+      kind: "done",
+      message: "Recording saved.",
+    });
+    expect(h.of("stopRecording")).toHaveLength(1);
+
+    const errHost = mountHost({
+      live: true,
+      fail: {
+        startRecording: new ConnectError("already active", Code.AlreadyExists, {
+          "Glyphoxa-Error-Reason": "recording_already_active",
+        }),
+        stopRecording: new ConnectError("not active", Code.FailedPrecondition, {
+          "Glyphoxa-Error-Reason": "no_active_recording",
+        }),
+      },
+    });
+    await untilLive(errHost);
+
+    expect((await run(errHost, { action: "record", mode: "start" })).outcome).toEqual({
+      kind: "refused",
+      message: "A recording is already running in this session.",
+    });
+    expect((await run(errHost, { action: "record", mode: "stop" })).outcome).toEqual({
+      kind: "refused",
+      message: "No recording is currently active in this session.",
+    });
+  });
+});
+
 describe("forms and history", () => {
   it("asks for a form, each time anew, and withdraws the request", () => {
     const h = mountHost();

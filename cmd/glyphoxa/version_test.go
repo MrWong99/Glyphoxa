@@ -5,6 +5,9 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
+	"github.com/MrWong99/Glyphoxa/pkg/voice/wire/codec"
 )
 
 func TestStubBuildWarnings(t *testing.T) {
@@ -34,12 +37,13 @@ func TestStubBuildWarnings(t *testing.T) {
 }
 
 // TestLogBuildInfo_WarnsOnlyForVoiceModes pins that the stub-build WARN fires
-// for the Modes that host the voice loop and stays quiet for a web replica.
-// The test binary is built without the voice tags, so it IS a stub build.
+// for the Modes that host the voice loop when voice capabilities are stubbed,
+// and stays quiet for a web replica or a live (opus+dave) build.
 func TestLogBuildInfo_WarnsOnlyForVoiceModes(t *testing.T) {
+	isStub := !codec.Available || !gxvoice.DaveAvailable()
 	for _, tc := range []struct {
-		mode string
-		warn bool
+		mode      string
+		voiceMode bool
 	}{{"all", true}, {"voice", true}, {"web", false}} {
 		var buf bytes.Buffer
 		logBuildInfo(slog.New(slog.NewTextHandler(&buf, nil)), tc.mode)
@@ -47,8 +51,9 @@ func TestLogBuildInfo_WarnsOnlyForVoiceModes(t *testing.T) {
 		if !strings.Contains(out, "version=") {
 			t.Errorf("mode %s: boot log lacks the version: %s", tc.mode, out)
 		}
-		if got := strings.Contains(out, "level=WARN"); got != tc.warn {
-			t.Errorf("mode %s: WARN logged = %t, want %t:\n%s", tc.mode, got, tc.warn, out)
+		wantWarn := tc.voiceMode && isStub
+		if got := strings.Contains(out, "level=WARN"); got != wantWarn {
+			t.Errorf("mode %s: WARN logged = %t, want %t:\n%s", tc.mode, got, wantWarn, out)
 		}
 	}
 }

@@ -393,6 +393,30 @@ export function analyze(
     i++;
   }
 
+  function takeRecordMode(arg: ArgSpec, tok: Token, viaKey: boolean): void {
+    const raw = viaKey ? tok.value : plain(tok);
+    const quoted = viaKey ? tok.quoted : isQuoted(tok);
+    const word = raw.toLowerCase();
+    if (!quoted && (word === "start" || word === "stop")) {
+      values[arg.name] = { kind: "keyword", keyword: word };
+      spans.push({ arg, start: tok.start, end: tok.end });
+      i++;
+      return;
+    }
+    const typing = tok === last && !trailingSpace && !quoted;
+    if (typing && (arg.keywords ?? []).some((k) => k.startsWith(word))) {
+      end = {
+        arg,
+        typed: raw,
+        start: viaKey ? tok.valueStart : tok.start,
+        end: lineEnd,
+        unresolved: true,
+      };
+    }
+    problem = t("actions.badRecordMode", { text: raw });
+    i++;
+  }
+
   function takeDelivery(arg: ArgSpec, tok: Token, viaKey: boolean): void {
     const word = viaKey ? tok.value : plain(tok);
     const delivery = deliveryOf(word);
@@ -441,6 +465,7 @@ export function analyze(
     else if (arg.kind === "dice") takeDice(arg, tok, true);
     else if (arg.kind === "turns") takeTurns(arg, tok);
     else if (arg.kind === "clipSeconds") takeClipSeconds(arg, tok, true);
+    else if (arg.kind === "recordMode") takeRecordMode(arg, tok, true);
     else if (arg.kind === "delivery") takeDelivery(arg, tok, true);
     else if (isEntityKind(arg.kind)) takeEntity(arg, i);
     else i++;
@@ -462,6 +487,7 @@ export function analyze(
     if (arg.kind === "rest") takeRest(arg, false);
     else if (arg.kind === "dice") takeDice(arg, tok, false);
     else if (arg.kind === "clipSeconds") takeClipSeconds(arg, tok, false);
+    else if (arg.kind === "recordMode") takeRecordMode(arg, tok, false);
     else if (arg.kind === "flag") takeFlag(arg, tok);
     else if (arg.kind === "delivery") takeDelivery(arg, tok, false);
     else if (isEntityKind(arg.kind)) takeEntity(arg, i);
@@ -486,7 +512,7 @@ export function analyze(
         typed: "",
         start: lineEnd,
         end: lineEnd,
-        unresolved: next.required && isEntityKind(next.kind),
+        unresolved: next.required && (isEntityKind(next.kind) || next.kind === "recordMode"),
       };
     }
   }
@@ -575,6 +601,8 @@ function build(def: ActionDef, values: Record<string, Value>, t: TFunc): Invocat
       const sec = values.seconds;
       return { action: "clip", seconds: sec?.kind === "number" ? sec.n : 0 };
     }
+    case "record":
+      return { action: "record", mode: keyword("mode") as "start" | "stop" };
     case "standin": {
       const character = entity("character")!;
       return { action: "standin", characterId: character.id, name: character.label, active: keyword("off") === null };

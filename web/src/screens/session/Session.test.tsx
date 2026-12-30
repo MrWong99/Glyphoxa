@@ -13,6 +13,7 @@ vi.mock("sonner", () => ({
 }));
 
 import {
+  ActiveRecordingSchema,
   ActiveSceneSchema,
   SessionService,
   CampaignService,
@@ -21,6 +22,10 @@ import {
   GetSessionResponseSchema,
   StartSessionResponseSchema,
   StopSessionResponseSchema,
+  StartRecordingResponseSchema,
+  StopRecordingResponseSchema,
+  ListRecordingsResponseSchema,
+  RecordingSchema,
   GetActiveCampaignResponseSchema,
   CampaignSchema,
   TranscriptLineMatchSchema,
@@ -2934,5 +2939,151 @@ describe("Session without Table Actions (ADR-0070)", () => {
       await invalidateMethodQueries(qc, SessionService.method.getSession);
     });
     await waitFor(() => expect(screen.queryByTestId("active-scene-pill")).not.toBeInTheDocument());
+  });
+
+  it("toggles live audio recording in the control bar and opens the Recordings tab via ?tab=recordings", async () => {
+    globalThis.fetch = snapshotFetch(CONNECTED);
+    let activeRec: ReturnType<typeof create<typeof ActiveRecordingSchema>> | undefined;
+    const savedRec = create(RecordingSchema, {
+      id: "rec-1",
+      voiceSessionId: "vs1",
+      campaignId: "c1",
+      status: "ready",
+      contentType: "audio/ogg",
+      sizeBytes: BigInt(2048),
+      durationMs: BigInt(30_000),
+      startedAt: timestampFromDate(new Date("2026-12-30T19:00:00Z")),
+      expiresAt: timestampFromDate(new Date(Date.now() + 5 * 24 * 3600_000)),
+    });
+    const recordings: ReturnType<typeof create<typeof RecordingSchema>>[] = [savedRec];
+
+    const transport = createRouterTransport(({ service }) => {
+      service(SessionService, {
+        listHighlights: () => create(ListHighlightsResponseSchema, { highlights: [] }),
+        listRecordings: () => create(ListRecordingsResponseSchema, { recordings }),
+        getSession: () =>
+          create(GetSessionResponseSchema, {
+            active: true,
+            session: create(VoiceSessionSchema, {
+              id: "vs1",
+              campaignId: "c1",
+              status: "running",
+              startedAt: timestampFromDate(new Date()),
+            }),
+            activeRecording: activeRec,
+          }),
+        startRecording: () => {
+          const startedAt = timestampFromDate(new Date());
+          activeRec = create(ActiveRecordingSchema, { id: "rec-live", startedAt });
+          return create(StartRecordingResponseSchema, {
+            recording: create(RecordingSchema, {
+              id: "rec-live",
+              voiceSessionId: "vs1",
+              campaignId: "c1",
+              status: "recording",
+              startedAt,
+            }),
+          });
+        },
+        stopRecording: () => {
+          activeRec = undefined;
+          return create(StopRecordingResponseSchema, { recording: savedRec });
+        },
+      });
+      service(CampaignService, {
+        getActiveCampaign: () =>
+          create(GetActiveCampaignResponseSchema, {
+            campaign: create(CampaignSchema, { id: "c1", name: "The Sunless Citadel" }),
+          }),
+      });
+    });
+
+    render(
+      <Providers transport={transport} queryClient={makeQueryClient()}>
+        <Screen search={{ tab: "recordings" }} />
+      </Providers>,
+    );
+
+    // Deep-linked ?tab=recordings opens the Recordings tab immediately.
+    const recTab = await screen.findByRole("button", { name: /^Recordings/ });
+    expect(recTab).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("link", { name: /Download recording from .+ \(\.ogg\)/i })).toHaveAttribute(
+      "href",
+      "/api/v1/recordings/rec-1/audio?campaign=c1&download=1",
+    );
+
+    // Live control bar starts without recording indicator and shows Start recording.
+    expect(screen.queryByTestId("recording-indicator")).toBeNull();
+    fireEvent.click(await screen.findByTestId("record-start-button"));
+
+    // Pulsing recording indicator, elapsed timer, and Stop recording button appear.
+    expect(await screen.findByTestId("recording-indicator")).toHaveTextContent("Recording");
+    expect(screen.getByTestId("recording-elapsed")).toBeInTheDocument();
+    const stopRecBtn = await screen.findByTestId("record-stop-button");
+    fireEvent.click(stopRecBtn);
+
+    await waitFor(() => expect(screen.queryByTestId("recording-indicator")).toBeNull());
+    expect(await screen.findByTestId("record-start-button")).toBeInTheDocument();
+  });
+
+  it("invalidates listRecordings when polled activeRecording id transitions without SSE (split mode)", async () => {
+    globalThis.fetch = snapshotFetch(CONNECTED);
+    let activeRec: ReturnType<typeof create<typeof ActiveRecordingSchema>> | undefined;
+    let listRecordingsCalls = 0;
+
+    const transport = createRouterTransport(({ service }) => {
+      service(SessionService, {
+        listHighlights: () => create(ListHighlightsResponseSchema, { highlights: [] }),
+        listRecordings: () => {
+          listRecordingsCalls += 1;
+          return create(ListRecordingsResponseSchema, { recordings: [] });
+        },
+        getSession: () =>
+          create(GetSessionResponseSchema, {
+            active: true,
+            session: create(VoiceSessionSchema, {
+              id: "vs1",
+              campaignId: "c1",
+              status: "running",
+              startedAt: timestampFromDate(new Date()),
+            }),
+            activeRecording: activeRec,
+          }),
+      });
+      service(CampaignService, {
+        getActiveCampaign: () =>
+          create(GetActiveCampaignResponseSchema, {
+            campaign: create(CampaignSchema, { id: "c1", name: "The Sunless Citadel" }),
+          }),
+      });
+    });
+
+    const qc = makeQueryClient();
+    render(
+      <Providers transport={transport} queryClient={qc}>
+        <Screen />
+      </Providers>,
+    );
+
+    await screen.findByTestId("record-start-button");
+    await waitFor(() => expect(listRecordingsCalls).toBe(1));
+
+    // External start (e.g. Discord /record start in split mode) shows up on next GetSession poll.
+    // Only GetSession is invalidated here; Session.tsx's activeRecording?.id effect must
+    // invalidate ListRecordings automatically.
+    activeRec = create(ActiveRecordingSchema, { id: "rec-ext-1", startedAt: timestampFromDate(new Date()) });
+    await act(async () => {
+      await invalidateMethodQueries(qc, SessionService.method.getSession);
+    });
+    await screen.findByTestId("recording-indicator");
+    await waitFor(() => expect(listRecordingsCalls).toBe(2));
+
+    // External stop (e.g. /record stop or quota auto-stop) transitions activeRecording back to undefined.
+    activeRec = undefined;
+    await act(async () => {
+      await invalidateMethodQueries(qc, SessionService.method.getSession);
+    });
+    await waitFor(() => expect(screen.queryByTestId("recording-indicator")).toBeNull());
+    await waitFor(() => expect(listRecordingsCalls).toBe(3));
   });
 });

@@ -221,6 +221,17 @@ type connectionFrame struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// recordingFrame is the payload of a "recording" SSE frame: the live Voice
+// Session's audio recording started or stopped, so the GM Session screen flips
+// its recording badge and button without a reload. StartedAt is RFC3339 when
+// Active is true and omitted when Active is false. The reload truth is
+// GetSession.active_recording.
+type recordingFrame struct {
+	RecordingID string `json:"recording_id"`
+	Active      bool   `json:"active"`
+	StartedAt   string `json:"started_at,omitempty"`
+}
+
 // View is the snapshot the JSON endpoint returns and the unit tests assert on:
 // the current coalesced lines plus the derived status/typing and the live
 // connection state (#123).
@@ -740,6 +751,20 @@ func (r *Relay) fold(e voiceevent.Event) {
 		// failed session's reload truth is GetSession (status + end_reason).
 		st.connection = string(ev.State)
 		r.emit(st, sid, Frame{Event: "connection", Data: mustJSON(connectionFrame{State: string(ev.State), Detail: ev.Detail})})
+	case voiceevent.RecordingStateChanged:
+		// The GM started or stopped an audio recording of the live Voice Session:
+		// forward a "recording" frame so the GM Session screen updates its badge
+		// and controls live. It rides the ring for Last-Event-ID replay with NO
+		// transcript-line change; a reload reads GetSession.active_recording.
+		// guestFilterFrame's allowlist drops "recording" for Campaign Guests.
+		f := recordingFrame{
+			RecordingID: ev.RecordingID,
+			Active:      ev.Active,
+		}
+		if ev.Active && !ev.StartedAt.IsZero() {
+			f.StartedAt = ev.StartedAt.UTC().Format(time.RFC3339)
+		}
+		r.emit(st, sid, Frame{Event: "recording", Data: mustJSON(f)})
 	}
 }
 

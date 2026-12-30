@@ -34,9 +34,9 @@ func (t glyphoxaToolWrapper) Execute(ctx context.Context, args json.RawMessage, 
 }
 
 // glyphoxaDirectWriteWrapper wraps non-read-only live-session control tools
-// (switch_scene, set_agent_mute, set_standin, set_party_marker) so they satisfy
-// tool.DirectWrite and execute inline only when Loop.AllowButlerDirectWrite is
-// enabled on a GM-authorized exchange.
+// (switch_scene, set_agent_mute, set_standin, set_party_marker, set_recording)
+// so they satisfy tool.DirectWrite and execute inline only when
+// Loop.AllowButlerDirectWrite is enabled on a GM-authorized exchange.
 type glyphoxaDirectWriteWrapper struct {
 	glyphoxaToolWrapper
 }

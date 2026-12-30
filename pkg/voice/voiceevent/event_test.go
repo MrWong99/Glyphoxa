@@ -426,3 +426,12 @@ func TestReplayRequested_EventName(t *testing.T) {
 		t.Errorf("EventName = %q, want %q", got, "replay.requested")
 	}
 }
+
+func TestRecordingStateChanged_EventName(t *testing.T) {
+	t.Parallel()
+
+	got := RecordingStateChanged{}.EventName()
+	if got != "recording.state_changed" {
+		t.Errorf("EventName = %q, want %q", got, "recording.state_changed")
+	}
+}

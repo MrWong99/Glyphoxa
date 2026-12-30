@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/bridge"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 )
 
@@ -350,4 +353,115 @@ func (s *Service) execSetPartyMarker(ctx context.Context, caller Caller, args js
 		Text:    text,
 		Targets: targets,
 	}, nil
+}
+
+// --- set_recording (GM-only) ------------------------------------------------
+
+func (s *Service) execSetRecording(ctx context.Context, caller Caller, args json.RawMessage) (Result, error) {
+	var a struct {
+		Active *bool `json:"active"`
+	}
+	if err := decodeStrict(args, &a); err != nil {
+		return Result{}, err
+	}
+	if a.Active == nil {
+		return Result{}, fmt.Errorf("%w: active is required", ErrInvalidArgs)
+	}
+	if s.session == nil {
+		return Result{}, ErrSessionControlUnavailable
+	}
+
+	st, err := s.session.SetRecording(ctx, caller.TenantID, caller.CampaignID, *a.Active)
+	if err != nil {
+		switch {
+		case errors.Is(err, recording.ErrAlreadyActive), errors.Is(err, storage.ErrRecordingActive):
+			return Result{}, fmt.Errorf("set_recording: %w: %w", ErrConflict, err)
+		case errors.Is(err, recording.ErrNotActive):
+			return Result{}, fmt.Errorf("set_recording: %w: %w", ErrConflict, err)
+		case errors.Is(err, recording.ErrQuotaExceeded):
+			return Result{}, fmt.Errorf("set_recording: %w: %w", ErrConflict, err)
+		case errors.Is(err, recording.ErrCodecUnavailable):
+			return Result{}, fmt.Errorf("set_recording: %w: %w", ErrSessionControlUnavailable, err)
+		default:
+			return Result{}, fmt.Errorf("set_recording: %w", err)
+		}
+	}
+
+	targets := map[string]string{
+		"active": strconv.FormatBool(*a.Active),
+	}
+	if st.RecordingID != "" {
+		targets["recording_id"] = st.RecordingID
+	}
+
+	var text string
+	if *a.Active {
+		if st.RecordingID != "" {
+			text = fmt.Sprintf("Started recording the live voice session (recording id: %s). Only participants who gave consent (plus NPC and Butler voices) are recorded.", st.RecordingID)
+		} else {
+			text = "Started recording the live voice session. Only participants who gave consent (plus NPC and Butler voices) are recorded."
+		}
+	} else {
+		var details []string
+		if st.DurationMs > 0 {
+			details = append(details, formatRecordingDuration(time.Duration(st.DurationMs)*time.Millisecond))
+		} else if st.StartedAt != nil && st.EndedAt != nil && st.EndedAt.After(*st.StartedAt) {
+			details = append(details, formatRecordingDuration(st.EndedAt.Sub(*st.StartedAt)))
+		}
+		if st.SizeBytes > 0 {
+			details = append(details, formatRecordingBytes(st.SizeBytes))
+		}
+		if st.ExpiresAt != nil && !st.ExpiresAt.IsZero() {
+			details = append(details, "expires "+st.ExpiresAt.UTC().Format("2006-01-02"))
+		}
+		if len(details) > 0 {
+			text = fmt.Sprintf("Stopped and saved the voice session recording (%s). It is available in the Session Recordings tab.", strings.Join(details, ", "))
+		} else {
+			text = "Stopped and saved the voice session recording. It is available in the Session Recordings tab."
+		}
+	}
+
+	return Result{
+		Data:    st,
+		Text:    text,
+		Targets: targets,
+	}, nil
+}
+
+func formatRecordingDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	if d < time.Second {
+		return "0s"
+	}
+	h := d / time.Hour
+	d -= h * time.Hour
+	m := d / time.Minute
+	d -= m * time.Minute
+	s := d / time.Second
+	switch {
+	case h > 0:
+		return fmt.Sprintf("%dh %dm %ds", h, m, s)
+	case m > 0:
+		return fmt.Sprintf("%dm %ds", m, s)
+	default:
+		return fmt.Sprintf("%ds", s)
+	}
+}
+
+func formatRecordingBytes(n int64) string {
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case n >= gb:
+		return fmt.Sprintf("%.1f GB", float64(n)/float64(gb))
+	case n >= mb:
+		return fmt.Sprintf("%.1f MB", float64(n)/float64(mb))
+	case n >= kb:
+		return fmt.Sprintf("%.1f KB", float64(n)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }

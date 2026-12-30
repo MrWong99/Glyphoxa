@@ -79,6 +79,8 @@ export const en = {
   "voice.deskActionUnmute": "Unmute · {name}",
   "voice.deskActionMuteAll": "Mute all",
   "voice.deskActionUnmuteAll": "Unmute all",
+  "voice.deskActionRecordStart": "Record · Start",
+  "voice.deskActionRecordStop": "Record · Stop",
   "voice.deskReasonNoTarget": "Pick an NPC target before sending.",
   "voice.deskReasonTargetNotFound": "No matching NPC found. Pick one below or edit in the form.",
   "voice.deskReasonTargetAmbiguous": "More than one NPC matched. Pick who you meant:",
@@ -213,6 +215,8 @@ export const de: Record<keyof typeof en, string> = {
   "voice.deskActionUnmute": "Laut · {name}",
   "voice.deskActionMuteAll": "Alle stumm",
   "voice.deskActionUnmuteAll": "Alle laut",
+  "voice.deskActionRecordStart": "Aufnahme · Starten",
+  "voice.deskActionRecordStop": "Aufnahme · Stoppen",
   "voice.deskReasonNoTarget": "Wähle zuerst einen Ziel-NSC aus.",
   "voice.deskReasonTargetNotFound":
     "Kein passender NSC gefunden. Wähle unten einen aus oder bearbeite den Befehl im Formular.",

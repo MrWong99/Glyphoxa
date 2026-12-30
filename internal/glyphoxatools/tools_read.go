@@ -421,15 +421,27 @@ func (s *Service) execGetSessionState(ctx context.Context, caller Caller, args j
 		}
 	}
 
-	// Defense in depth: never leak a gm_private map or pin marker to !IsGM.
-	if !caller.IsGM && st.PartyMarker != nil {
-		st.PartyMarker = s.redactPartyMarkerForPlayer(ctx, caller.CampaignID, st.PartyMarker)
+	// Defense in depth: never leak a gm_private map/pin marker or GM recording
+	// state to !IsGM.
+	if !caller.IsGM {
+		if st.PartyMarker != nil {
+			st.PartyMarker = s.redactPartyMarkerForPlayer(ctx, caller.CampaignID, st.PartyMarker)
+		}
+		st.RecordingActive = false
+		st.RecordingID = ""
+		st.RecordingStartedAt = nil
 	}
 
 	return Result{
 		Data: st,
 		Text: formatSessionState(st),
 	}, nil
+}
+
+// activeRecordingStore is an optional extension of Store for reading an active
+// recording in fallbackSessionState when SessionControl is not wired.
+type activeRecordingStore interface {
+	GetActiveRecordingForSession(ctx context.Context, voiceSessionID uuid.UUID) (storage.VoiceSessionRecording, error)
 }
 
 func (s *Service) fallbackSessionState(ctx context.Context, caller Caller) (SessionState, error) {
@@ -440,6 +452,16 @@ func (s *Service) fallbackSessionState(ctx context.Context, caller Caller) (Sess
 			Active:    true,
 			SessionID: vs.ID.String(),
 			StartedAt: &started,
+		}
+		if caller.IsGM {
+			if rs, ok := s.store.(activeRecordingStore); ok {
+				if rec, rerr := rs.GetActiveRecordingForSession(ctx, vs.ID); rerr == nil {
+					recStarted := rec.StartedAt
+					st.RecordingActive = true
+					st.RecordingID = rec.ID.String()
+					st.RecordingStartedAt = &recStarted
+				}
+			}
 		}
 		if pm, perr := s.store.GetPartyMarker(ctx, caller.CampaignID, vs.ID); perr == nil && pm.Set() {
 			if caller.IsGM || !pm.MapGMPrivate {
@@ -527,6 +549,15 @@ func formatSessionState(st SessionState) string {
 		}
 		if st.PartyMarker.X != nil && st.PartyMarker.Y != nil {
 			fmt.Fprintf(&b, " (%.2f, %.2f)", *st.PartyMarker.X, *st.PartyMarker.Y)
+		}
+	}
+	if st.RecordingActive {
+		b.WriteString("\n- Recording: ACTIVE")
+		if st.RecordingID != "" {
+			fmt.Fprintf(&b, " (id: %s)", st.RecordingID)
+		}
+		if st.RecordingStartedAt != nil {
+			fmt.Fprintf(&b, " since %s", st.RecordingStartedAt.UTC().Format(time.RFC3339))
 		}
 	}
 	return b.String()

@@ -2,7 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createRouterTransport } from "@connectrpc/connect";
+import { useQuery } from "@connectrpc/connect-query";
+import { create } from "@bufbuild/protobuf";
 
+import {
+  GetSessionResponseSchema,
+  ListRecordingsResponseSchema,
+  SessionService,
+} from "@gen/glyphoxa/management/v1/management_pb";
 import { Providers } from "@/app/Providers";
 import { makeQueryClient } from "@/lib/queryClient";
 import { MockEventSource } from "@/test/mockEventSource";
@@ -208,5 +215,65 @@ describe("useSessionEvents resync (W14)", () => {
     await waitFor(() => expect(result.current.lines).toHaveLength(3));
     expect(result.current.lines.map((l) => l.text)).toEqual(["one", "two (final)", "three"]);
     expect(result.current.typing).toEqual({ active: true, label: "Flo is speaking…" });
+  });
+});
+
+describe("useSessionEvents recording frame (ADR-0081)", () => {
+  it("patches activeRecording and invalidates listRecordings on both start and stop", async () => {
+    const { calls } = deferredFetch();
+    let listRecordingsCalls = 0;
+    const queryClient = makeQueryClient();
+    const transport = createRouterTransport(({ service }) => {
+      service(SessionService, {
+        getSession: () => create(GetSessionResponseSchema, { active: true }),
+        listRecordings: () => {
+          listRecordingsCalls += 1;
+          return create(ListRecordingsResponseSchema, { recordings: [] });
+        },
+      });
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <Providers transport={transport} queryClient={queryClient}>
+        {children}
+      </Providers>
+    );
+
+    const { result } = renderHook(
+      () => ({
+        events: useSessionEvents("s1", true),
+        session: useQuery(SessionService.method.getSession, {}),
+        recordings: useQuery(SessionService.method.listRecordings, { voiceSessionId: "" }),
+      }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await waitFor(() => expect(result.current.session.data?.active).toBe(true));
+    await waitFor(() => expect(listRecordingsCalls).toBe(1));
+    await act(async () => calls[0]!.resolve(snapshot([])));
+    await waitFor(() => expect(MockEventSource.instances).toHaveLength(1));
+
+    const es = MockEventSource.last()!;
+    act(() =>
+      es.emit("recording", {
+        recording_id: "rec-sse-1",
+        active: true,
+        started_at: "2026-12-30T20:30:00Z",
+      }),
+    );
+
+    await waitFor(() => expect(result.current.session.data?.activeRecording?.id).toBe("rec-sse-1"));
+    await waitFor(() => expect(listRecordingsCalls).toBeGreaterThanOrEqual(2));
+    const afterStart = listRecordingsCalls;
+
+    act(() =>
+      es.emit("recording", {
+        recording_id: "rec-sse-1",
+        active: false,
+      }),
+    );
+
+    await waitFor(() => expect(result.current.session.data?.activeRecording).toBeUndefined());
+    await waitFor(() => expect(listRecordingsCalls).toBeGreaterThan(afterStart));
   });
 });

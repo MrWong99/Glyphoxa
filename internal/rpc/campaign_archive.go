@@ -66,6 +66,7 @@ type CampaignBlobSweeper interface {
 	CampaignClipKeys(ctx context.Context, campaignID uuid.UUID) ([]string, error)
 	CampaignMapImageKeys(ctx context.Context, campaignID uuid.UUID) ([]string, error)
 	CampaignPortraitKeys(ctx context.Context, campaignID uuid.UUID) ([]string, error)
+	CampaignRecordingChunkKeys(ctx context.Context, campaignID uuid.UUID) ([]string, error)
 	DeleteBlob(ctx context.Context, key string) error
 }
 
@@ -215,6 +216,11 @@ func (s *campaignArchive) DeleteCampaign(
 			return nil, internalErr(s.active.logger(), "DeleteCampaign: list portrait keys failed", err, "campaign_id", id)
 		}
 		blobKeys = append(blobKeys, portraitKeys...)
+		recordingKeys, err := s.campaignBlobs.CampaignRecordingChunkKeys(ctx, id)
+		if err != nil {
+			return nil, internalErr(s.active.logger(), "DeleteCampaign: list recording chunk keys failed", err, "campaign_id", id)
+		}
+		blobKeys = append(blobKeys, recordingKeys...)
 	}
 
 	// The blob sweep is a DURABLE job enqueued in the delete's OWN transaction

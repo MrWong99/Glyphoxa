@@ -85,6 +85,9 @@ func WithSessionID(e Event, sessionID string) Event {
 	case ToolExecuted:
 		ev.SessionID = sessionID
 		return ev
+	case RecordingStateChanged:
+		ev.SessionID = sessionID
+		return ev
 	default:
 		return e
 	}
@@ -141,6 +144,8 @@ func SessionIDOf(e Event) string {
 	case SceneChanged:
 		return ev.SessionID
 	case ToolExecuted:
+		return ev.SessionID
+	case RecordingStateChanged:
 		return ev.SessionID
 	default:
 		return ""

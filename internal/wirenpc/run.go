@@ -116,12 +116,19 @@ func RunFromDB(ctx context.Context, cfg Config, pool *pgxpool.Pool, cipher *cryp
 	// name list AND the player half of the STT keyterm list (#701) from it.
 	cfg.players = chars
 
+	// Consent wiring (ADR-0051, ADR-0081): always attach the durable consent
+	// store and cross-pod reconcile cadence on Voice Sessions regardless of
+	// campaign.TapeArmed, so mid-session audio recordings reconcile speaker
+	// consent and standalone voice mode answers Consent/Revoke buttons even when
+	// Rollover Tape / Session Highlights is off.
+	cfg.TapeConsent = st
+	cfg.TapeConsentReconcileInterval = tapeConsentReconcileInterval(os.Getenv)
+
 	// Rollover tape (#306, ADR-0051): armed ONLY when the Campaign opted in
 	// (tape_armed). Seed it with the individually-consenting Speakers; agent speech
 	// is always captured regardless. The tape lives across reconnect cycles for the
 	// whole session and is discarded here at session end — only promoted Highlights
-	// outlive it (a later slice). Default OFF: an unarmed campaign gets no tape, no
-	// taps, no capture whatsoever.
+	// outlive it (a later slice). Default OFF: an unarmed campaign gets no tape.
 	if campaign.TapeArmed {
 		consented, err := st.ListTapeConsent(ctx, cfg.CampaignID)
 		if err != nil {
@@ -132,8 +139,6 @@ func RunFromDB(ctx context.Context, cfg Config, pool *pgxpool.Pool, cipher *cryp
 		hlState := highlight.NewSessionState()
 		cfg.Tape = tp
 		cfg.HighlightState = hlState
-		cfg.TapeConsent = st
-		cfg.TapeConsentReconcileInterval = tapeConsentReconcileInterval(os.Getenv)
 		if cfg.BindTape != nil {
 			cfg.BindTape(tp, hlState)
 			defer cfg.BindTape(nil, nil)

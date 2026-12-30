@@ -82,6 +82,7 @@ export type VoiceCommandAction =
       keep?: "kh1" | "kl1";
     }
   | { kind: "clip"; label?: string; seconds: number }
+  | { kind: "record"; mode: "start" | "stop" }
   | { kind: "mute"; agentId: string; agentName: string; muted: boolean }
   | { kind: "muteall"; muted: boolean };
 
@@ -1164,6 +1165,22 @@ function parseCommandMode(input: VoiceParserInput): ParsedVoiceCommand {
   // 8. Clip / Highlight (EN + DE).
   if ((m = /^(?:clip(?:pe|pen)?|highlight|moment\s+merken|mark(?:\s+a)?\s+moment|markiere?\s+moment)\b(.*)$/i.exec(clean))) {
     return parseClipCommand(m[1]!, transcript);
+  }
+
+  // 8b. Session Audio Recording start / stop (EN + DE, ADR-0081).
+  if (
+    /^(?:(?:start|begin)\s+(?:the\s+)?(?:(?:session|audio)\s+)?recording|record\s+(?:start|(?:the\s+)?session)|(?:sitzungs|session)?(?:aufnahme|aufzeichnung)\s+starten|starte\s+(?:die\s+)?(?:sitzungs|session)?(?:aufnahme|aufzeichnung)|aufnehmen|(?:die\s+)?(?:session|sitzung)\s+aufnehmen)$/.test(
+      foldedClean,
+    )
+  ) {
+    return { confidence: "high", transcript, action: { kind: "record", mode: "start" } };
+  }
+  if (
+    /^(?:(?:stop|end|finish|save)\s+(?:the\s+)?(?:(?:session|audio)\s+)?recording|record\s+stop|(?:sitzungs|session)?(?:aufnahme|aufzeichnung)\s+(?:beenden|stoppen|anhalten|speichern)|(?:beende|stoppe)\s+(?:die\s+)?(?:sitzungs|session)?(?:aufnahme|aufzeichnung)|halte\s+(?:die\s+)?(?:sitzungs|session)?(?:aufnahme|aufzeichnung)(?:\s+an)?)$/.test(
+      foldedClean,
+    )
+  ) {
+    return { confidence: "high", transcript, action: { kind: "record", mode: "stop" } };
   }
 
   // 9. Bare dice expression (e.g. "2W20 plus 5", "1d20 mit Vorteil", "2d6").

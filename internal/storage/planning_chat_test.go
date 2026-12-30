@@ -142,9 +142,10 @@ func TestButlerChatGrantsSeeded(t *testing.T) {
 		"get_campaign", "get_session_state", "glyphoxa_help", "kg_query",
 		"list_agents", "list_characters", "list_highlights", "list_proposals",
 		"list_scenes", "list_voices", "manage_edge", "prepare_scene",
-		"recap", "set_agent_mute", "set_party_marker", "set_standin",
-		"set_tool_grant", "switch_scene", "transcript_search", "update_agent",
-		"update_campaign", "update_character", "update_node", "web_search",
+		"recap", "set_agent_mute", "set_party_marker", "set_recording",
+		"set_standin", "set_tool_grant", "switch_scene", "transcript_search",
+		"update_agent", "update_campaign", "update_character", "update_node",
+		"web_search",
 	}
 	if len(voice) != len(wantVoice) {
 		t.Fatalf("voice grants = %+v, want %v", voice, wantVoice)

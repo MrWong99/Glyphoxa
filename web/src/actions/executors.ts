@@ -98,6 +98,7 @@ const WHAT: Record<ActionId, MessageKey> = {
   where: "actions.whatWhere",
   scene: "actions.whatScene",
   clip: "actions.whatClip",
+  record: "actions.whatRecord",
   standin: "actions.whatStandin",
   use: "actions.whatUse",
   start: "actions.whatStart",
@@ -120,6 +121,10 @@ const REASONS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   ["discord_post_partial", "actions.errPostPartial"],
   ["tape_disabled", "actions.errTapeDisabled"],
   ["no_consented_audio", "actions.errNoConsentedAudio"],
+  ["recording_already_active", "actions.errAlreadyRecording"],
+  ["no_active_recording", "actions.errNotRecording"],
+  ["recording_unavailable", "actions.errRecordingUnavailable"],
+  ["recording_quota_exceeded", "actions.errRecordingQuotaExceeded"],
 ]);
 
 /** The actions whose call names one NPC or Character that may be gone by now. */

@@ -319,7 +319,7 @@ func TestBuildGrantSet_GMWithCampaignExcludesDeleteTools(t *testing.T) {
 		"navigate_ui", "highlight_ui", "open_ui", "propose_action",
 		"glyphoxa_help", "list_campaigns", "get_setup_status", "list_voice_channels",
 		"find_node", "search_transcripts",
-		"get_campaign", "list_agents", "create_npc", "prepare_scene", "switch_scene", "set_party_marker",
+		"get_campaign", "list_agents", "create_npc", "prepare_scene", "switch_scene", "set_party_marker", "set_recording",
 	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("GM with campaign missing expected tool %q (got %v)", want, names)

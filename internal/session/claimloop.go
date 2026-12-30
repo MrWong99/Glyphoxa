@@ -558,9 +558,18 @@ func (l *ClaimLoop) dispatchControls(ctx context.Context, intent storage.VoiceSe
 // heartbeat goroutine (#503; mirrors dbOpCap's posture).
 const controlExecTimeout = 5 * time.Second
 
+// recordStopExecTimeout gives record_stop extra headroom (10s, below the
+// default 15s ControlBudget and 30s Expiry) so final Ogg/Opus chunk encoding
+// and persistence always complete cleanly inside the control call (ADR-0081).
+const recordStopExecTimeout = 10 * time.Second
+
 // executeControl runs one control verb against the local Manager.
 func (l *ClaimLoop) executeControl(ctx context.Context, tenantID uuid.UUID, c storage.VoiceSessionControl) ([]string, error) {
-	execCtx, cancel := context.WithTimeout(ctx, controlExecTimeout)
+	timeout := controlExecTimeout
+	if c.Kind == storage.VoiceControlRecordStop {
+		timeout = recordStopExecTimeout
+	}
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	switch c.Kind {
 	case storage.VoiceControlMuteAgent:
@@ -590,6 +599,18 @@ func (l *ClaimLoop) executeControl(ctx context.Context, tenantID uuid.UUID, c st
 			return nil, err
 		}
 		return []string{strconv.Itoa(res.Seconds)}, nil
+	case storage.VoiceControlRecordStart:
+		rec, err := l.mgr.StartRecording(execCtx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		return []string{rec.ID.String()}, nil
+	case storage.VoiceControlRecordStop:
+		rec, err := l.mgr.StopRecording(execCtx, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		return []string{rec.ID.String()}, nil
 	default:
 		// A future verb this binary does not know: fail it honestly rather than
 		// leave it pending forever (the requester surfaces the message verbatim).

@@ -118,7 +118,7 @@ func TestCampaignManagement_Integration(t *testing.T) {
 		"list_voices", "create_npc", "update_agent", "set_tool_grant",
 		"create_character", "update_character", "update_campaign",
 		"prepare_scene", "create_node", "update_node", "manage_edge",
-		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker",
+		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker", "set_recording",
 	}
 	for _, want := range wantDefaults {
 		if !gotGrants[want] {
@@ -126,7 +126,7 @@ func TestCampaignManagement_Integration(t *testing.T) {
 		}
 	}
 	if len(grants) != len(wantDefaults) {
-		t.Errorf("auto-Butler grants = %d (%+v), want %d default voice grants (migration 00081)", len(grants), grants, len(wantDefaults))
+		t.Errorf("auto-Butler grants = %d (%+v), want %d default voice grants (migration 00084)", len(grants), grants, len(wantDefaults))
 	}
 
 	// --- List returns every campaign name-ordered: Alpha Quest, Lost Mine, Zeta Reach.

@@ -24,7 +24,7 @@ func TestBuiltinRegistryRegistersKnowledgeTools(t *testing.T) {
 		"manage_edge",
 		"prepare_scene",
 		"recap", "remember_knowledge",
-		"set_agent_mute", "set_party_marker", "set_standin", "set_tool_grant", "switch_scene",
+		"set_agent_mute", "set_party_marker", "set_recording", "set_standin", "set_tool_grant", "switch_scene",
 		"transcript_search",
 		"update_agent", "update_campaign", "update_character", "update_node",
 		"web_search", "whats_nearby",

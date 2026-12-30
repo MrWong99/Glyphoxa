@@ -314,6 +314,68 @@ func TestProjection_SpendCapFrame(t *testing.T) {
 	}
 }
 
+// TestProjection_RecordingFrame pins the recording SSE relay: a
+// RecordingStateChanged projects a "recording" frame carrying recording_id,
+// active, and RFC3339 started_at (omitted when !Active), rides the ring for
+// Last-Event-ID replay, adds no transcript line, and is dropped by
+// guestFilterFrame for Campaign Guests.
+func TestProjection_RecordingFrame(t *testing.T) {
+	bus, r, _, id := liveRelay(t)
+
+	recID := uuid.New().String()
+	started := time.Date(2026, 6, 27, 18, 5, 10, 0, time.UTC)
+
+	bus.Publish(voiceevent.RecordingStateChanged{
+		At:          started,
+		RecordingID: recID,
+		Active:      true,
+		StartedAt:   started,
+	})
+	bus.Publish(voiceevent.RecordingStateChanged{
+		At:          started.Add(30 * time.Second),
+		RecordingID: recID,
+		Active:      false,
+	})
+
+	var frames []Frame
+	for _, f := range r.Frames(id, 0) {
+		if f.Event == "recording" {
+			frames = append(frames, f)
+		}
+	}
+	if len(frames) != 2 {
+		t.Fatalf("recording frames = %d, want 2", len(frames))
+	}
+
+	var m0, m1 map[string]json.RawMessage
+	if err := json.Unmarshal(frames[0].Data, &m0); err != nil {
+		t.Fatalf("unmarshal active recording frame: %v", err)
+	}
+	wantActive := fmt.Sprintf(`{"active":true,"recording_id":%q,"started_at":"2026-06-27T18:05:10Z"}`, recID)
+	if got := mustCanon(t, m0); got != wantActive {
+		t.Fatalf("active recording frame = %s, want %s", got, wantActive)
+	}
+
+	if err := json.Unmarshal(frames[1].Data, &m1); err != nil {
+		t.Fatalf("unmarshal stopped recording frame: %v", err)
+	}
+	wantStopped := fmt.Sprintf(`{"active":false,"recording_id":%q}`, recID)
+	if got := mustCanon(t, m1); got != wantStopped {
+		t.Fatalf("stopped recording frame = %s, want %s", got, wantStopped)
+	}
+
+	// Campaign Guests must never receive recording frames.
+	for i, f := range frames {
+		if _, keep := guestFilterFrame(f); keep {
+			t.Errorf("recording frame %d passed guestFilterFrame, want dropped", i)
+		}
+	}
+
+	if v := r.View(id); len(v.Lines) != 0 {
+		t.Fatalf("recording frame added %d transcript lines, want 0 (reload truth is GetSession)", len(v.Lines))
+	}
+}
+
 // connFrame is the decoded payload of a "connection" SSE frame.
 type connFrame struct {
 	State  string `json:"state"`

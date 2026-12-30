@@ -190,6 +190,49 @@ func TestDefinitionsMergesMultipleSubcommands(t *testing.T) {
 	}
 }
 
+func TestDefinitionsMultipleGroupsDeterministicOrder(t *testing.T) {
+	reg := testRegistry(testGuild, "")
+	reg.Register(
+		Command{Path: "roll", Description: "Roll dice"},
+		Command{Path: "glyphoxa start", Description: "start session"},
+		Command{Path: "record start", Description: "start recording"},
+		Command{Path: "unknown sub", Description: "should be dropped"},
+		Command{Path: "glyphoxa end", Description: "end session"},
+		Command{Path: "record stop", Description: "stop recording"},
+		Command{Path: "record status", Description: "recording status"},
+		Command{Path: "clip", Description: "clip highlight"},
+	)
+	defs := reg.Definitions()
+	if len(defs) != 4 {
+		t.Fatalf("Definitions len = %d, want 4 (roll, clip, glyphoxa, record)", len(defs))
+	}
+	wantOrder := []string{"roll", "clip", "glyphoxa", "record"}
+	for i, want := range wantOrder {
+		sc := defs[i].(discord.SlashCommandCreate)
+		if sc.Name != want {
+			t.Errorf("defs[%d].Name = %q, want %q", i, sc.Name, want)
+		}
+	}
+	glyphoxaCmd := defs[2].(discord.SlashCommandCreate)
+	if len(glyphoxaCmd.Options) != 2 {
+		t.Fatalf("/glyphoxa options = %d, want 2", len(glyphoxaCmd.Options))
+	}
+	recordCmd := defs[3].(discord.SlashCommandCreate)
+	if recordCmd.Description != commandGroups[recordCommandGroup] {
+		t.Errorf("/record description = %q, want %q", recordCmd.Description, commandGroups[recordCommandGroup])
+	}
+	if len(recordCmd.Options) != 3 {
+		t.Fatalf("/record options = %d, want 3 (start, stop, status)", len(recordCmd.Options))
+	}
+	wantSubs := []string{"start", "stop", "status"}
+	for i, wantSub := range wantSubs {
+		sub := recordCmd.Options[i].(discord.ApplicationCommandOptionSubCommand)
+		if sub.Name != wantSub {
+			t.Errorf("/record sub[%d] = %q, want %q", i, sub.Name, wantSub)
+		}
+	}
+}
+
 func TestDispatchRoutesWithParsedOption(t *testing.T) {
 	reg := testRegistry(testGuild, "")
 	var gotArg string

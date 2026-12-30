@@ -189,6 +189,13 @@ type SessionServer struct {
 	puppetRoster PuppetRoster     // Say's target check (SetPuppetry)
 	partyMarkers PartyMarkerStore // SetPartyMarker, GetSession (SetPartyMarkers)
 	recapPoster  RecapPoster      // PostRecap (SetRecapPoster)
+
+	// Voice Session Audio Recordings seams (ADR-0081, recording.go), wired via
+	// SetRecordings after construction. Nil (unwired) makes the recording RPCs
+	// report CodeUnimplemented and GetSession report no active_recording.
+	recordings     RecordingControl
+	recordingStore RecordingStore
+	recordingBlobs RecordingBlobs
 }
 
 var _ managementv1connect.SessionServiceHandler = (*SessionServer)(nil)
@@ -253,6 +260,7 @@ func (s *SessionServer) GetSession(
 				StandinCharacterIds: s.standInIDs(ctx, vs.ID),
 				LiveCampaignId:      liveCampaignID,
 				PartyMarker:         s.partyMarker(ctx, vs),
+				ActiveRecording:     s.activeRecording(ctx, vs.ID),
 			}), nil
 		}
 	}

@@ -8,13 +8,15 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/wirenpc"
 )
 
-// ConsentButtons handles the rollover-tape disclosure's Consent/Revoke buttons in
-// the all/web topology (#306, ADR-0051). A press writes (or deletes) the
+// ConsentButtons handles the audio-capture disclosure's Consent/Revoke buttons
+// (covering both Session Recordings and Session Highlights) in the all/web
+// topology (#306, ADR-0051, ADR-0081). A press writes (or deletes) the
 // interacting Speaker's consent row, then routes [voiceevent.TapeConsentChanged]
 // into the live Voice Session running the button's Campaign (#487) so that
-// session's tape reconciles, and confirms with an ephemeral reply. It delegates to
-// [wirenpc.ApplyTapeConsent] so the standalone voice-mode client (which has no
-// presence) answers the same buttons identically.
+// session's tape and active recorder reconcile, and confirms with an ephemeral
+// reply. It delegates to [wirenpc.ApplyTapeConsentPressWithCleanup] so the
+// standalone voice-mode client (which has no presence) answers the same buttons
+// identically.
 type ConsentButtons struct {
 	store wirenpc.TapeConsentStore
 	blobs wirenpc.BlobDeleter

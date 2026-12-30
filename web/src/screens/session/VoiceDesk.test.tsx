@@ -510,4 +510,26 @@ describe("VoiceDesk", () => {
     fireEvent.keyDown(autoSendSwitch(), { key: "Enter" });
     expect(h.of("rollDice")).toHaveLength(0);
   });
+
+  it("previews and executes start/stop session recording voice commands (EN + DE)", async () => {
+    installFakeRecorder();
+    installFakeStt("start recording");
+    const h = mountHost({ live: true, children: <VoiceDesk /> });
+    await untilLive(h);
+
+    await speakViaButton(cmdButton());
+    const startPreview = await screen.findByRole("region", { name: "Voice command preview" });
+    expect(startPreview).toHaveAttribute("data-confidence", "high");
+    expect(startPreview).toHaveTextContent("Record · Start");
+    fireEvent.click(within(startPreview).getByRole("button", { name: "Execute" }));
+    await waitFor(() => expect(h.of("startRecording")).toHaveLength(1));
+
+    installFakeStt("Aufnahme stoppen");
+    await speakViaButton(cmdButton());
+    const stopPreview = await screen.findByRole("region", { name: "Voice command preview" });
+    expect(stopPreview).toHaveAttribute("data-confidence", "high");
+    expect(stopPreview).toHaveTextContent("Record · Stop");
+    fireEvent.click(within(stopPreview).getByRole("button", { name: "Execute" }));
+    await waitFor(() => expect(h.of("stopRecording")).toHaveLength(1));
+  });
 });

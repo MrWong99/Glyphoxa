@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/disgoorg/disgo/bot"
@@ -65,6 +67,22 @@ func transcriptionDisclosure(privacyPolicyURL string) string {
 		return transcriptionDisclosureContent + " Privacy policy: <" + u + ">"
 	}
 	return transcriptionDisclosureContent
+}
+
+// recordingDisclosureContent is the in-channel notice posted when the GM
+// starts an audio recording mid-session on a Campaign that did not already
+// display the Consent/Revoke buttons at session start (ADR-0081).
+const recordingDisclosureContent = "**Session audio recording has started.** " +
+	"The GM is recording this voice session's audio (NPC and Butler voices are always included). " +
+	"Only players who press **Consent** have their audio recorded — press **Consent** to opt in, or **Revoke** to opt out at any time."
+
+// recordingDisclosure renders the mid-session recording notice, appending the
+// deployment's privacy-policy URL when configured.
+func recordingDisclosure(privacyPolicyURL string) string {
+	if u := strings.TrimSpace(privacyPolicyURL); u != "" {
+		return recordingDisclosureContent + " Privacy policy: <" + u + ">"
+	}
+	return recordingDisclosureContent
 }
 
 // sessionDisclosureContent is the ONE message posted at Voice Session start: the
@@ -173,18 +191,97 @@ func discloseSession(ctx context.Context, client *bot.Client, channel snowflake.
 				"remedy", disclosureFailureRemedy(err))
 			return false
 		}
+		if tapeArmed {
+			if disclosed != nil {
+				disclosed.consentDisclosed.Store(true)
+			}
+			if cfg.OnConsentDisclosed != nil {
+				cfg.OnConsentDisclosed()
+			}
+		}
 		return true
 	})
+}
+
+// PostRecordingDisclosure posts the in-channel audio recording consent
+// disclosure (with the campaign's Consent and Revoke buttons) to the voice
+// channel's text chat. If consentDisclosed is non-nil and already true, it is a
+// no-op; on success it marks consentDisclosed true.
+func PostRecordingDisclosure(ctx context.Context, client *bot.Client, channel snowflake.ID, campaignID uuid.UUID, privacyPolicyURL string, consentDisclosed *atomic.Bool, log *slog.Logger) error {
+	return postRecordingDisclosureWithNonce(ctx, client, channel, campaignID, privacyPolicyURL, "", consentDisclosed, log)
+}
+
+func postRecordingDisclosureWithNonce(ctx context.Context, client *bot.Client, channel snowflake.ID, campaignID uuid.UUID, privacyPolicyURL, nonce string, consentDisclosed *atomic.Bool, log *slog.Logger) error {
+	if consentDisclosed != nil && consentDisclosed.Load() {
+		return nil
+	}
+	content := recordingDisclosure(privacyPolicyURL)
+	if err := postSessionDisclosure(ctx, client, channel, campaignID, content, true, nonce); err != nil {
+		if log != nil {
+			log.Warn("players were not shown the recording consent notice: posting it to the voice channel's text chat failed",
+				"err", err, "channel", channel, "campaign", campaignID,
+				"remedy", disclosureFailureRemedy(err))
+		}
+		return err
+	}
+	if consentDisclosed != nil {
+		consentDisclosed.Store(true)
+	}
+	return nil
+}
+
+// bindRecordingDisclosure returns a cycle-scoped closure that posts the
+// recording consent disclosure over this cycle's borrowed Discord client and
+// voice channel text chat, deduplicated per session via disclosed.
+func bindRecordingDisclosure(client *bot.Client, channel snowflake.ID, cfg Config, disclosed *sessionOnce, log *slog.Logger) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var flag *atomic.Bool
+		var nonce string
+		if disclosed != nil {
+			flag = &disclosed.consentDisclosed
+			nonce = disclosed.recordingNonceValue()
+		}
+		if err := postRecordingDisclosureWithNonce(ctx, client, channel, cfg.CampaignID, cfg.PrivacyPolicyURL, nonce, flag, log); err != nil {
+			return err
+		}
+		if cfg.OnConsentDisclosed != nil {
+			cfg.OnConsentDisclosed()
+		}
+		return nil
+	}
 }
 
 // sessionOnce guards a once-per-Voice-Session side effect across the reconnect
 // cycles of one [Run] (#519). Run owns the value and hands a pointer to each
 // cycle; cycles are strictly sequential on one goroutine (runWithReconnect), so
-// no lock is needed. A nil receiver never fires — the paths that build a cycle
-// outside Run stay unchanged.
+// no lock is needed for done/nonce. consentDisclosed and recNonce are also
+// accessed from StartRecording on another goroutine, so they are synchronized.
+// A nil receiver never fires — the paths that build a cycle outside Run stay
+// unchanged.
 type sessionOnce struct {
 	done  bool
 	nonce string // one per Voice Session, shared by every retry (see disclosureMessage)
+
+	consentDisclosed atomic.Bool
+	recNonceMu       sync.Mutex
+	recNonce         string
+}
+
+// recordingNonceValue mints a dedicated nonce for the mid-session recording
+// disclosure (distinct from nonceValue so Discord's enforce_nonce never
+// deduplicates it against the session-start transcription notice).
+func (o *sessionOnce) recordingNonceValue() string {
+	if o == nil {
+		return ""
+	}
+	o.recNonceMu.Lock()
+	defer o.recNonceMu.Unlock()
+	if o.recNonce == "" {
+		var b [10]byte
+		_, _ = rand.Read(b[:])
+		o.recNonce = hex.EncodeToString(b[:])
+	}
+	return o.recNonce
 }
 
 // nonceValue is this session's disclosure nonce, minted on first use: 20 hex

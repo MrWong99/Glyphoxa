@@ -1126,3 +1126,93 @@ tests:
           content:
             name: GLYPHOXA_GOROUTINE_LEAK_SAMPLE_INTERVAL
             value: "5m"
+
+  - it: omits GLYPHOXA_PUBLIC_URL when publicUrl, web.oauth.redirectUrl, and Ingress host are unset (ADR-0081)
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PUBLIC_URL
+          any: true
+
+  - it: derives GLYPHOXA_PUBLIC_URL from the origin of web.oauth.redirectUrl (ADR-0081)
+    set:
+      web:
+        oauth:
+          redirectUrl: https://glyphoxa.com/auth/discord/callback
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PUBLIC_URL
+            value: https://glyphoxa.com
+
+  - it: derives GLYPHOXA_PUBLIC_URL from the Ingress host and scheme when oauth redirectUrl is unset (ADR-0081)
+    set:
+      ingress:
+        enabled: true
+        host: glyphoxa.example.com
+        certManager:
+          enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PUBLIC_URL
+            value: https://glyphoxa.example.com
+
+  - it: lets an explicit publicUrl win over web.oauth.redirectUrl and Ingress and strips trailing slash (ADR-0081)
+    set:
+      publicUrl: "https://console.example.org/"
+      web:
+        oauth:
+          redirectUrl: https://glyphoxa.com/auth/discord/callback
+      ingress:
+        enabled: true
+        host: glyphoxa.example.com
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_PUBLIC_URL
+            value: https://console.example.org
+
+  - it: emits GLYPHOXA_RECORDING_TTL with the 168h (7d) default on voice Deployment (ADR-0081)
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+            value: "168h"
+
+  - it: honours an overridden recordings.ttl on voice Deployment (ADR-0081)
+    set:
+      recordings:
+        ttl: "72h"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+            value: "72h"
+
+  - it: omits GLYPHOXA_RECORDING_TTL when recordings.ttl is empty on voice Deployment (ADR-0081)
+    set:
+      recordings:
+        ttl: ""
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+          any: true
+
+  - it: renders without a recordings block (--reuse-values upgrade safety, ADR-0081)
+    set:
+      recordings: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GLYPHOXA_RECORDING_TTL
+          any: true

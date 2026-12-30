@@ -162,12 +162,13 @@ func TestDeleteCampaign_HappyPath(t *testing.T) {
 // fakeClipSweeper records the blob sweep a campaign hard delete runs, per owning
 // kind so a test can tell which lister was consulted.
 type fakeClipSweeper struct {
-	keys         []string
-	mapKeys      []string
-	portraitKeys []string
-	deleted      []string
-	listErr      error
-	listed       int // how many key listings were requested, across all kinds
+	keys          []string
+	mapKeys       []string
+	portraitKeys  []string
+	recordingKeys []string
+	deleted       []string
+	listErr       error
+	listed        int // how many key listings were requested, across all kinds
 }
 
 func (f *fakeClipSweeper) CampaignClipKeys(context.Context, uuid.UUID) ([]string, error) {
@@ -192,6 +193,14 @@ func (f *fakeClipSweeper) CampaignPortraitKeys(context.Context, uuid.UUID) ([]st
 		return nil, f.listErr
 	}
 	return f.portraitKeys, nil
+}
+
+func (f *fakeClipSweeper) CampaignRecordingChunkKeys(context.Context, uuid.UUID) ([]string, error) {
+	f.listed++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return f.recordingKeys, nil
 }
 
 func (f *fakeClipSweeper) DeleteBlob(_ context.Context, key string) error {
@@ -256,6 +265,42 @@ func TestDeleteCampaign_SweepsMapImages(t *testing.T) {
 	}
 	payload := string(store.deleteJobPayload)
 	for _, k := range []string{"clip-1", "map-1", "map-2"} {
+		if !strings.Contains(payload, k) {
+			t.Errorf("durable sweep payload omits %q: %s", k, payload)
+		}
+	}
+}
+
+// TestDeleteCampaign_SweepsRecordingChunks: a hard delete drops every recording
+// chunk blob too, and carries them in the durable sweep job payload (ADR-0081,
+// ADR-0048) before the row cascade removes voice_session_recording_chunk.
+func TestDeleteCampaign_SweepsRecordingChunks(t *testing.T) {
+	t.Parallel()
+	store := newFakeArchiveStore()
+	id := uuid.New()
+	sweeper := &fakeClipSweeper{
+		keys:          []string{"clip-1"},
+		recordingKeys: []string{"rec-chunk-0", "rec-chunk-1"},
+	}
+	srv := rpc.NewCampaignServerWith(rpc.CampaignStores{Active: store, Campaigns: store, Archive: store})
+	srv.SetCampaignBlobSweeper(sweeper)
+
+	if _, err := srv.DeleteCampaign(auth.WithTenant(context.Background(), uuid.New()),
+		connect.NewRequest(&managementv1.DeleteCampaignRequest{Id: id.String()})); err != nil {
+		t.Fatalf("DeleteCampaign: %v", err)
+	}
+	want := map[string]bool{"clip-1": true, "rec-chunk-0": true, "rec-chunk-1": true}
+	for _, k := range sweeper.deleted {
+		delete(want, k)
+	}
+	if len(want) != 0 {
+		t.Fatalf("recording chunk blobs left behind by sweep: %v (swept %v)", want, sweeper.deleted)
+	}
+	if store.deleteJobKind != highlight.JobKindSweepCampaignClips {
+		t.Fatalf("durable sweep job kind = %q, want %q", store.deleteJobKind, highlight.JobKindSweepCampaignClips)
+	}
+	payload := string(store.deleteJobPayload)
+	for _, k := range []string{"clip-1", "rec-chunk-0", "rec-chunk-1"} {
 		if !strings.Contains(payload, k) {
 			t.Errorf("durable sweep payload omits %q: %s", k, payload)
 		}
@@ -496,7 +541,11 @@ func TestDeleteCampaign_ForeignCampaignBlobKeysAreNeverListed(t *testing.T) {
 	foreign := uuid.New()
 	store := newFakeArchiveStore()
 	store.notOwned = map[uuid.UUID]bool{foreign: true}
-	sweeper := &fakeClipSweeper{keys: []string{"foreign-clip"}, mapKeys: []string{"foreign-map"}}
+	sweeper := &fakeClipSweeper{
+		keys:          []string{"foreign-clip"},
+		mapKeys:       []string{"foreign-map"},
+		recordingKeys: []string{"foreign-rec-chunk"},
+	}
 	srv := rpc.NewCampaignServerWith(rpc.CampaignStores{Active: store, Campaigns: store, Archive: store})
 	srv.SetCampaignBlobSweeper(sweeper)
 

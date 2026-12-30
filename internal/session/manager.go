@@ -21,10 +21,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MrWong99/Glyphoxa/internal/billing"
+	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
 	"github.com/MrWong99/Glyphoxa/internal/idleclose"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/recap"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/storage/crypto"
@@ -379,6 +381,22 @@ type activeSession struct {
 	tape           *tape.Tape
 	highlightState *highlight.SessionState
 	highlightSink  highlight.Sink
+	// recorder is this session's GM-controlled Ogg/Opus audio recorder
+	// (ADR-0081), non-nil when BlobStore and RecordingStore are wired. Bound
+	// onto cfg.Recorder before loop launch and finalized in runLoop teardown.
+	recorder *recording.Recorder
+	// consentDisclosed tracks whether Consent/Revoke buttons have already been
+	// posted to Discord during this Voice Session (either at session start for
+	// a tape-armed Campaign or on an earlier StartRecording).
+	consentDisclosed atomic.Bool
+	// postRecordingDisclosure is bound per Discord reconnect cycle via
+	// cfg.OnRecordingDisclosure (nil outside an active cycle). Guarded by
+	// Manager.mu.
+	postRecordingDisclosure func(context.Context) error
+	// recPubMu and stoppedRecordings deduplicate RecordingStateChanged{Active: false}
+	// between explicit StopRecording and Recorder.WithOnStateChanged.
+	recPubMu          sync.Mutex
+	stoppedRecordings map[uuid.UUID]struct{}
 	// endReasonOverride records a deliberate policy end_reason for a session that
 	// ended cleanly (status 'ended') rather than by a fault — set by the hard-cap
 	// trip before it cancels the run ctx (#130). runLoop reads it under Manager.mu
@@ -438,16 +456,20 @@ const ceilingHardReason = "platform_budget_exhausted: estimated spend crossed th
 // Manager owns up to MaxSessions concurrent live Voice Sessions, at most one per
 // Tenant (the per-Tenant single-active guard, #488). It is safe for concurrent use.
 type Manager struct {
-	store      Store
-	run        LoopRunner
-	base       wirenpc.Config      // Token (env fallback)/Logger/Metrics template; Guild/Channel come from saved config. Immutable after NewManager (#448), so lock-free reads (e.g. base.Bus) are safe.
-	cipher     *crypto.Cipher      // decrypts the saved deployment Bot token (#87); nil without $GLYPHOXA_SECRET
-	transcript TranscriptFinalizer // finalizes persisted lines on Stop (#74); nil keeps line_count at 0
-	chunker    ChunkFinalizer      // closes the open Transcript Chunk on Stop (#104); nil = no chunking
-	highlights Highlighter         // persists Session Highlights + schedules purge on Stop (#308); nil = highlights off
-	usage      UsageWriter         // persists the Usage Ledger at loop exit (ADR-0054); nil = no durable usage
-	allowance  AllowanceChecker    // the Start-time plan-allowance gate (ADR-0055 gate (b)); nil = no gate
-	clients    ClientSource        // resolves the Tenant's standing Discord client per session (#489); nil = base provider
+	store           Store
+	run             LoopRunner
+	base            wirenpc.Config      // Token (env fallback)/Logger/Metrics template; Guild/Channel come from saved config. Immutable after NewManager (#448), so lock-free reads (e.g. base.Bus) are safe.
+	cipher          *crypto.Cipher      // decrypts the saved deployment Bot token (#87); nil without $GLYPHOXA_SECRET
+	transcript      TranscriptFinalizer // finalizes persisted lines on Stop (#74); nil keeps line_count at 0
+	chunker         ChunkFinalizer      // closes the open Transcript Chunk on Stop (#104); nil = no chunking
+	highlights      Highlighter         // persists Session Highlights + schedules purge on Stop (#308); nil = highlights off
+	blobStore       blob.Store          // encrypted blob store for per-session audio recordings (ADR-0081); nil = recordings off
+	recordingStore  RecordingStore      // recording + consent persistence surface (auto-detected from store when nil)
+	recordingTTL    time.Duration       // retention TTL for saved audio recordings (default recording.DefaultTTL)
+	recorderOptions []recording.RecorderOption
+	usage           UsageWriter      // persists the Usage Ledger at loop exit (ADR-0054); nil = no durable usage
+	allowance       AllowanceChecker // the Start-time plan-allowance gate (ADR-0055 gate (b)); nil = no gate
+	clients         ClientSource     // resolves the Tenant's standing Discord client per session (#489); nil = base provider
 	// appearances enqueues the end-of-session KG appearance index (#545); nil off.
 	appearances AppearanceIndexer
 	// journals enqueues the end-of-session Session Journal (ADR-0066); nil off.
@@ -696,6 +718,24 @@ type Deps struct {
 	// open to all with ErrVoiceUnavailable (there is no wider gate to fall back
 	// to), and withholds the Scene tools from every exchange of an open one.
 	PlanningSpeakerForTenant func(tenantID uuid.UUID, discordUserID string) bool
+	// BlobStore is the encrypted blob store backing per-session Ogg/Opus audio
+	// recordings (ADR-0081). When non-nil (and a RecordingStore is available,
+	// either explicitly via RecordingStore or by type-asserting store), each
+	// started Voice Session constructs a *recording.Recorder and attaches it to
+	// wirenpc.Config. nil disables audio recordings.
+	BlobStore blob.Store
+	// RecordingTTL is how long saved Voice Session audio recordings are kept
+	// before automatic expiry (GLYPHOXA_RECORDING_TTL). <= 0 uses
+	// [recording.DefaultTTL] (7 days).
+	RecordingTTL time.Duration
+	// RecordingStore overrides the recording + consent store for session audio
+	// recordings. When nil, NewManager uses store automatically if it satisfies
+	// [RecordingStore] (*storage.Store does).
+	RecordingStore RecordingStore
+	// RecorderOptions are optional [recording.RecorderOption] hooks passed when
+	// constructing each session's *recording.Recorder (used in tests to inject
+	// deterministic Opus codecs).
+	RecorderOptions []recording.RecorderOption
 }
 
 // NewManager wraps the store, loop runner, base config and collaborator deps in
@@ -716,6 +756,16 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 		log = slog.Default()
 	}
 	maxSessions := max(deps.MaxSessions, 1) // unset / invalid ⇒ today's single-session default (byte-identical)
+	recTTL := deps.RecordingTTL
+	if recTTL <= 0 {
+		recTTL = recording.DefaultTTL
+	}
+	recStore := deps.RecordingStore
+	if recStore == nil {
+		if rs, ok := store.(RecordingStore); ok {
+			recStore = rs
+		}
+	}
 	m := &Manager{
 		store:                  store,
 		run:                    run,
@@ -724,6 +774,10 @@ func NewManager(store Store, run LoopRunner, base wirenpc.Config, cipher *crypto
 		transcript:             deps.Transcript,
 		chunker:                deps.Chunker,
 		highlights:             deps.Highlights,
+		blobStore:              deps.BlobStore,
+		recordingStore:         recStore,
+		recordingTTL:           recTTL,
+		recorderOptions:        slices.Clone(deps.RecorderOptions),
 		usage:                  deps.Usage,
 		allowance:              deps.Allowance,
 		clients:                deps.Clients,
@@ -1020,19 +1074,20 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 	}
 
 	as := &activeSession{
-		campaignID:   campaignID,
-		tenantID:     tenantID,
-		channelID:    channelID,
-		sessionID:    vs.ID,
-		session:      vs,
-		cancel:       cancel,
-		done:         make(chan struct{}),
-		bus:          sessionBus,
-		stopForward:  stopForward,
-		muted:        map[string]struct{}{},        // fresh: every new session starts all-unmuted (AC5)
-		directives:   map[string]*directiveState{}, // fresh: no directive survives a session boundary (ADR-0059)
-		standIns:     map[string]wirenpc.StandIn{}, // fresh: a Stand-in lasts one session at most (ADR-0066)
-		standInDrops: map[string]uint64{},
+		campaignID:        campaignID,
+		tenantID:          tenantID,
+		channelID:         channelID,
+		sessionID:         vs.ID,
+		session:           vs,
+		cancel:            cancel,
+		done:              make(chan struct{}),
+		bus:               sessionBus,
+		stopForward:       stopForward,
+		muted:             map[string]struct{}{},        // fresh: every new session starts all-unmuted (AC5)
+		directives:        map[string]*directiveState{}, // fresh: no directive survives a session boundary (ADR-0059)
+		standIns:          map[string]wirenpc.StandIn{}, // fresh: a Stand-in lasts one session at most (ADR-0066)
+		standInDrops:      map[string]uint64{},
+		stoppedRecordings: map[uuid.UUID]struct{}{},
 	}
 
 	// Isolate panics in every goroutine spawned under runCtx to THIS Voice
@@ -1151,6 +1206,26 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 		as.highlightSink = sink
 	}
 
+	// Construct this session's GM-controlled Ogg/Opus audio recorder (ADR-0081)
+	// when a blob store and recording store are wired. Idle until StartRecording
+	// is called; taps are always attached so mid-session recording start works
+	// without reconnecting Discord, and runLoop calls Finalize on every exit.
+	if m.blobStore != nil && m.recordingStore != nil {
+		recOpts := make([]recording.RecorderOption, 0, len(m.recorderOptions)+2)
+		recOpts = append(recOpts, recording.WithLogger(m.log))
+		recOpts = append(recOpts, m.recorderOptions...)
+		recOpts = append(recOpts, recording.WithOnStateChanged(func(ev recording.StateChangeEvent) {
+			if ev.Active {
+				as.publishRecordingStarted(ev.RecordingID, ev.StartedAt)
+			} else {
+				as.publishRecordingStopped(ev.RecordingID)
+			}
+		}))
+		rec := recording.NewRecorder(m.recordingStore, m.blobStore, recOpts...)
+		as.recorder = rec
+		cfg.Recorder = rec
+	}
+
 	// COMMIT (#488 review item 3): re-take mu only now, after all the store I/O, to
 	// swap this Tenant's reservation for its live session and launch the loop. The
 	// reservation blocked any concurrent same-Tenant Start and held the cap slot the
@@ -1206,6 +1281,14 @@ func (m *Manager) Start(ctx context.Context, tenantID, campaignID uuid.UUID, voi
 		m.mu.Lock()
 		as.tape = t
 		as.highlightState = state
+		m.mu.Unlock()
+	}
+	cfg.OnConsentDisclosed = func() {
+		as.consentDisclosed.Store(true)
+	}
+	cfg.OnRecordingDisclosure = func(fn func(context.Context) error) {
+		m.mu.Lock()
+		as.postRecordingDisclosure = fn
 		m.mu.Unlock()
 	}
 	go m.runLoop(runCtx, as, cfg)
@@ -1460,6 +1543,19 @@ func (m *Manager) runLoop(ctx context.Context, as *activeSession, cfg wirenpc.Co
 		defer m.mu.Unlock()
 		override = as.endReasonOverride
 	}()
+
+	// Auto-stop and finalize any active audio recording (ADR-0081) on EVERY
+	// session exit path (GM stop, /end, idle close, spend hard cap, fatal
+	// disconnect, SIGTERM drain) BEFORE CloseVoiceSession stamps the session
+	// ended so ReconcileOrphanedRecordings never mistakes a live teardown for
+	// a crashed session. Idempotent no-op when not recording.
+	if as.recorder != nil {
+		recCtx, recCancel := context.WithTimeout(base, m.endTimeout)
+		if err := as.recorder.Finalize(recCtx); err != nil {
+			m.log.Warn("finalize audio recording before end", "err", err, "voice_session", as.session.ID)
+		}
+		recCancel()
+	}
 
 	// A FRESH deadline for the terminal write, regardless of what Finalize consumed
 	// (#143): the row landing terminal is the invariant that matters, which is also

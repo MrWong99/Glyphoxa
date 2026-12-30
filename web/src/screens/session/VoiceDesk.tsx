@@ -127,6 +127,8 @@ function actionToInvocation(action: VoiceCommandAction): Invocation {
       return { action: "roll", expression: action.baseExpression };
     case "clip":
       return { action: "clip", seconds: action.seconds };
+    case "record":
+      return { action: "record", mode: action.mode };
     case "mute":
       return { action: "mute", agentId: action.agentId, name: action.agentName, muted: action.muted };
     case "muteall":
@@ -189,6 +191,8 @@ function actionBadgeLabel(parsed: ParsedVoiceCommand, t: TFunc): string | null {
       return t("voice.deskActionRoll", { expr: act.expression });
     case "clip":
       return act.label ? t("voice.deskActionClipLabel", { label: act.label }) : t("voice.deskActionClip");
+    case "record":
+      return t(act.mode === "start" ? "voice.deskActionRecordStart" : "voice.deskActionRecordStop");
     case "mute":
       return act.agentName
         ? t(act.muted ? "voice.deskActionMute" : "voice.deskActionUnmute", { name: act.agentName })
@@ -273,6 +277,8 @@ function slashLineFor(parsed: ParsedVoiceCommand): string {
       return act.sceneName ? `/scene ${act.sceneName}` : "/scene ";
     case "clip":
       return act.seconds > 0 ? `/clip ${act.seconds}` : "/clip ";
+    case "record":
+      return `/record ${act.mode}`;
     case "mute":
       return act.agentName ? `/mute ${act.agentName}${act.muted ? "" : " off"}` : "/mute ";
     case "muteall":

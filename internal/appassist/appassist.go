@@ -571,6 +571,7 @@ func (e *Engine) buildGrantSet(caller Caller, sink Events) (*tool.GrantSet, erro
 					glyphoxatools.ToolSwitchScene,
 					glyphoxatools.ToolSetAgentMute,
 					glyphoxatools.ToolSetStandIn,
+					glyphoxatools.ToolSetRecording,
 				)
 			}
 			for _, name := range gmCampaignTools {
