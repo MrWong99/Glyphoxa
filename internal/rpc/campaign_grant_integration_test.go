@@ -54,7 +54,7 @@ func TestToolGrants_Integration(t *testing.T) {
 	}
 	// The catalog lists every built-in; assert by the GRANTED set, not by catalog
 	// index — the auto-Butler is seeded with the 5 core tools (migrations 00025,
-	// 00027, 00067) plus the 23 non-destructive glyphoxatools voice grants (00081).
+	// 00027, 00067) plus the 24 non-destructive glyphoxatools voice grants (00081, 00084).
 	wantButlerGrants := []string{
 		"create_character", "create_node", "create_npc",
 		"dice",
@@ -64,7 +64,7 @@ func TestToolGrants_Integration(t *testing.T) {
 		"manage_edge",
 		"prepare_scene",
 		"recap",
-		"set_agent_mute", "set_party_marker", "set_standin", "set_tool_grant", "switch_scene",
+		"set_agent_mute", "set_party_marker", "set_recording", "set_standin", "set_tool_grant", "switch_scene",
 		"transcript_search",
 		"update_agent", "update_campaign", "update_character", "update_node",
 		"web_search",

@@ -223,6 +223,17 @@ spec:
             {{- with (include "glyphoxa.pprofEnv" .) }}
             {{- . | nindent 12 }}
             {{- end }}
+            {{- with (include "glyphoxa.recordingEnv" .) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with (include "glyphoxa.publicURL" .) }}
+            # Public origin of the web console (ADR-0081), used by the Bot for
+            # Discord links (e.g. `/record stop` playback/download URLs).
+            # Explicit publicUrl, else origin of web.oauth.redirectUrl, else
+            # Ingress host; omitted when none is available.
+            - name: GLYPHOXA_PUBLIC_URL
+              value: {{ . | quote }}
+            {{- end }}
             {{- with (include "glyphoxa.privacyPolicyURL" .) }}
             # The privacy-policy page the Bot links from the Voice Session
             # transcription disclosure it posts in the voice channel (#519).

@@ -275,7 +275,7 @@ func WithSessionControl(sc glyphoxatools.SessionControl) Option {
 
 // WithGlyphoxaTools injects a shared *glyphoxatools.Service backing
 // glyphoxa_help, get_session_state, list_proposals, list_highlights,
-// switch_scene, set_agent_mute, set_standin, and set_party_marker.
+// switch_scene, set_agent_mute, set_standin, set_party_marker, and set_recording.
 func WithGlyphoxaTools(svc *glyphoxatools.Service, hasSessionControl bool) Option {
 	return func(e *Engine) {
 		e.glyphoxaTools = svc
@@ -746,6 +746,7 @@ func (e *Engine) exchangeGrantSet(
 					glyphoxatools.ToolSwitchScene,
 					glyphoxatools.ToolSetAgentMute,
 					glyphoxatools.ToolSetStandIn,
+					glyphoxatools.ToolSetRecording,
 				} {
 					if err := addTool(newGlyphoxaTool(gxtSvc, caller, name)); err != nil {
 						return nil, err

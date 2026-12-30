@@ -97,7 +97,27 @@ type IntentControl struct {
 	// scenes names a relayed Scene switch's result (ADR-0072); nil reports the
 	// Scene by id and off-scene ids only.
 	scenes SceneRoster
+	// recordings loads VoiceSessionRecording rows for relayed StartRecording /
+	// StopRecording and DB-backed ActiveRecording reads (ADR-0081).
+	// Auto-detected from store in NewIntentControl when store satisfies
+	// [IntentRecordingReader] (*storage.Store does).
+	recordings IntentRecordingReader
 }
+
+// IntentRecordingReader is the optional recording read surface used by
+// IntentControl.StartRecording, StopRecording, and ActiveRecording (ADR-0081).
+// *storage.Store satisfies it.
+type IntentRecordingReader interface {
+	GetRecording(ctx context.Context, tenantID, id uuid.UUID) (storage.VoiceSessionRecording, error)
+	GetActiveRecordingForSession(ctx context.Context, voiceSessionID uuid.UUID) (storage.VoiceSessionRecording, error)
+}
+
+var _ IntentRecordingReader = (*storage.Store)(nil)
+
+// SetRecordingReader wires the recording read surface for split-mode recording
+// controls. Called automatically in NewIntentControl when store satisfies
+// [IntentRecordingReader]; exposed for tests.
+func (c *IntentControl) SetRecordingReader(r IntentRecordingReader) { c.recordings = r }
 
 // SceneRoster is the read a relayed Scene switch names its result with: the
 // Scene and the Campaign's Agents. *storage.Store satisfies it.
@@ -131,7 +151,11 @@ func NewIntentControl(store IntentControlStore, log *slog.Logger, cfg IntentCont
 	if cfg.ControlBudget <= 0 {
 		cfg.ControlBudget = 15 * time.Second
 	}
-	return &IntentControl{store: store, log: log, cfg: cfg}
+	ic := &IntentControl{store: store, log: log, cfg: cfg}
+	if r, ok := store.(IntentRecordingReader); ok {
+		ic.recordings = r
+	}
+	return ic
 }
 
 // StartBudget is how long Start waits for a worker before ErrIntentPending.
@@ -506,6 +530,74 @@ func (c *IntentControl) ClipHighlight(ctx context.Context, tenantID uuid.UUID, s
 		}
 	}
 	return ClipResult{Seconds: sec}, nil
+}
+
+// StartRecording relays a GM recording start to the hosting voice worker
+// (ADR-0081) and loads the created voice_session_recording row returned in
+// result_ids[0].
+func (c *IntentControl) StartRecording(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSessionRecording, error) {
+	resIDs, err := c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
+		Kind: storage.VoiceControlRecordStart,
+	})
+	if err != nil {
+		return storage.VoiceSessionRecording{}, err
+	}
+	return c.loadRelayedRecording(ctx, tenantID, resIDs)
+}
+
+// StopRecording relays a GM recording stop to the hosting voice worker
+// (ADR-0081) and loads the finalized voice_session_recording row returned in
+// result_ids[0].
+func (c *IntentControl) StopRecording(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSessionRecording, error) {
+	resIDs, err := c.relayControl(ctx, tenantID, storage.VoiceSessionControl{
+		Kind: storage.VoiceControlRecordStop,
+	})
+	if err != nil {
+		return storage.VoiceSessionRecording{}, err
+	}
+	return c.loadRelayedRecording(ctx, tenantID, resIDs)
+}
+
+// ActiveRecording reads the live Voice Session's active recording directly
+// from durable Postgres storage (ADR-0081), so split-mode web replicas report
+// the exact same active recording status as -mode all with zero degradation.
+func (c *IntentControl) ActiveRecording(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSessionRecording, bool, error) {
+	live, err := c.liveSessionIntent(ctx, tenantID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return storage.VoiceSessionRecording{}, false, nil
+	}
+	if err != nil {
+		return storage.VoiceSessionRecording{}, false, fmt.Errorf("session: load live intent for active recording: %w", err)
+	}
+	if live.Status != storage.VoiceIntentLive || !live.VoiceSessionID.Valid || c.recordings == nil {
+		return storage.VoiceSessionRecording{}, false, nil
+	}
+	rec, err := c.recordings.GetActiveRecordingForSession(ctx, live.VoiceSessionID.UUID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return storage.VoiceSessionRecording{}, false, nil
+	}
+	if err != nil {
+		return storage.VoiceSessionRecording{}, false, fmt.Errorf("session: load active recording: %w", err)
+	}
+	return rec, true, nil
+}
+
+func (c *IntentControl) loadRelayedRecording(ctx context.Context, tenantID uuid.UUID, resIDs []string) (storage.VoiceSessionRecording, error) {
+	if len(resIDs) == 0 {
+		return storage.VoiceSessionRecording{}, fmt.Errorf("session: voice worker returned no recording id")
+	}
+	id, err := uuid.Parse(resIDs[0])
+	if err != nil {
+		return storage.VoiceSessionRecording{}, fmt.Errorf("session: invalid recording id %q from worker: %w", resIDs[0], err)
+	}
+	if c.recordings == nil {
+		return storage.VoiceSessionRecording{ID: id, TenantID: tenantID}, nil
+	}
+	rec, err := c.recordings.GetRecording(ctx, tenantID, id)
+	if err != nil {
+		return storage.VoiceSessionRecording{}, fmt.Errorf("session: load recording %s: %w", id, err)
+	}
+	return rec, nil
 }
 
 // SetScene relays a Scene switch to the hosting worker (ADR-0072): the row

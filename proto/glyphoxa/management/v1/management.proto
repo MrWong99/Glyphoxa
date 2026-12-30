@@ -4000,7 +4000,120 @@ service SessionService {
   // transcript lines, chunks, recaps, or human Transcript Search (#902).
   // GM-only; state-changing.
   rpc ForgetSessionMemory(ForgetSessionMemoryRequest) returns (ForgetSessionMemoryResponse);
+  // StartRecording begins a GM-controlled, consent-gated Ogg/Opus audio
+  // recording of the live Voice Session. Only participants who consented via
+  // the channel disclosure (plus NPC/Butler voices) are captured. GM-only;
+  // state-changing.
+  rpc StartRecording(StartRecordingRequest) returns (StartRecordingResponse);
+  // StopRecording stops and finalizes the active audio recording of the live
+  // Voice Session, persisting the closing Ogg EOS page and returning the
+  // finalized Recording metadata. GM-only; state-changing.
+  rpc StopRecording(StopRecordingRequest) returns (StopRecordingResponse);
+  // ListRecordings returns the Campaign's Session Recordings newest-first,
+  // optionally filtered to one Voice Session. Internal blob keys are never
+  // exposed; audio streams from GET /api/v1/recordings/{id}/audio. GM-only;
+  // read-only.
+  rpc ListRecordings(ListRecordingsRequest) returns (ListRecordingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
+  // DeleteRecording permanently removes a finalized ("ready" or "failed")
+  // Session Recording and its encrypted audio chunks. Refuses an actively
+  // running recording (CodeFailedPrecondition). GM-only; state-changing.
+  rpc DeleteRecording(DeleteRecordingRequest) returns (DeleteRecordingResponse);
 }
+
+// Recording is the wire view of a Voice Session Audio Recording row: a
+// GM-controlled, consent-gated mixed mono Ogg/Opus recording of a Voice
+// Session. Internal blob keys are never exposed; audio streams from
+// GET /api/v1/recordings/{id}/audio.
+message Recording {
+  // id is the recording's UUID.
+  string id = 1;
+  // voice_session_id is the Voice Session that was recorded.
+  string voice_session_id = 2;
+  // campaign_id is the Campaign the session ran for.
+  string campaign_id = 3;
+  // status is "recording", "ready", or "failed".
+  string status = 4;
+  // content_type is the MIME type of the recording ("audio/ogg").
+  string content_type = 5;
+  // size_bytes is the total concatenated size across all persisted chunks.
+  int64 size_bytes = 6;
+  // duration_ms is the recorded audio duration in milliseconds.
+  int64 duration_ms = 7;
+  // started_at is when the recording started.
+  google.protobuf.Timestamp started_at = 8;
+  // ended_at is when the recording stopped or failed; unset while recording.
+  google.protobuf.Timestamp ended_at = 9;
+  // expires_at is when the recording becomes eligible for automatic TTL purge.
+  google.protobuf.Timestamp expires_at = 10;
+  // created_at is when the recording row was created.
+  google.protobuf.Timestamp created_at = 11;
+  // last_error carries a human-readable cause when recording failed or stopped
+  // early (e.g. storage quota reached); empty otherwise.
+  string last_error = 12;
+}
+
+// ActiveRecording is the live-session indicator on GetSessionResponse when a
+// Voice Session Recording is currently running.
+message ActiveRecording {
+  // id is the active recording's UUID.
+  string id = 1;
+  // started_at is when the active recording started.
+  google.protobuf.Timestamp started_at = 2;
+}
+
+// StartRecordingRequest starts a recording in the live Voice Session.
+message StartRecordingRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
+
+// StartRecordingResponse carries the newly started Recording row.
+message StartRecordingResponse {
+  // recording is the newly created recording in status "recording".
+  Recording recording = 1;
+}
+
+// StopRecordingRequest stops and finalizes the active recording in the live
+// Voice Session.
+message StopRecordingRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+}
+
+// StopRecordingResponse carries the finalized Recording row.
+message StopRecordingResponse {
+  // recording is the finalized recording row.
+  Recording recording = 1;
+}
+
+// ListRecordingsRequest lists a Campaign's recordings newest-first, optionally
+// narrowed to a single Voice Session.
+message ListRecordingsRequest {
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 1 [(limit) = {max_len: 64}];
+  // voice_session_id optionally filters recordings to one Voice Session UUID.
+  string voice_session_id = 2 [(limit) = {max_len: 64}];
+}
+
+// ListRecordingsResponse carries the matching Recordings newest-first.
+message ListRecordingsResponse {
+  // recordings are the matching recordings, newest started_at first.
+  repeated Recording recordings = 1;
+}
+
+// DeleteRecordingRequest names the finalized Recording to delete.
+message DeleteRecordingRequest {
+  // id is the Recording's UUID.
+  string id = 1 [(limit) = {max_len: 64}];
+  // campaign_id scopes the request to one Campaign of the caller's Workspace. Empty = the caller's Active Campaign.
+  string campaign_id = 2 [(limit) = {max_len: 64}];
+}
+
+// DeleteRecordingResponse is empty: the recording row and its encrypted audio
+// chunks were deleted.
+message DeleteRecordingResponse {}
 
 // ForgetSessionMemoryRequest names the Voice Session whose chunks should be
 // excluded from NPC and Stand-in Hot Context recall (#902).
@@ -4492,6 +4605,10 @@ message GetSessionResponse {
   // (ADR-0072): a client then keeps what the last SetScene answer or `scene`
   // frame told it for this session instead of reading "no Scene" from here.
   bool scene_known = 11;
+  // active_recording is set ONLY while active is true and a Voice Session
+  // Recording is currently running — DB-backed reload truth for both all and
+  // split mode. Never populated for Campaign Guests.
+  ActiveRecording active_recording = 12;
 }
 
 // SetAgentMuteRequest toggles one Agent's mute in the live Voice Session (#211).

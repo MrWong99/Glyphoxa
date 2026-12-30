@@ -234,3 +234,17 @@ func TestApplyTapeConsentWithBlobs_GrantDoesNotRevokeCandidates(t *testing.T) {
 		t.Fatalf("grant unexpectedly revoked candidates or deleted blobs: speaker=%q deleted=%v", store.revokedSpeaker, blobs.deleted)
 	}
 }
+
+// TestTapeConsentReplies_CoverRecordingsAndHighlights pins ADR-0081 copy: both
+// grant and revoke replies tell players the shared consent covers both Session
+// Recordings and Session Highlights.
+func TestTapeConsentReplies_CoverRecordingsAndHighlights(t *testing.T) {
+	for name, reply := range map[string]string{
+		"grant":  tapeConsentGrantedReply,
+		"revoke": tapeConsentRevokedReply,
+	} {
+		if !strings.Contains(reply, "Session Recordings") || !strings.Contains(reply, "Session Highlights") {
+			t.Errorf("%s reply = %q, want both Session Recordings and Session Highlights", name, reply)
+		}
+	}
+}

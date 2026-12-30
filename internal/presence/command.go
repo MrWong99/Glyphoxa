@@ -34,14 +34,22 @@ const interactionTimeout = 2500 * time.Millisecond
 // a clean ErrWrongGuild reject.
 const gateAuthTimeout = 2 * time.Second
 
-// commandGroup is the single grouped-command prefix v1.0 ships (ADR-0010):
-// admin/session commands register as `/glyphoxa <sub>`, merged into one
-// SlashCommandCreate. High-frequency commands (e.g. /roll) stay flat.
+// commandGroup is the primary grouped-command prefix (ADR-0010): admin/session
+// commands register as `/glyphoxa <sub>`, merged into one SlashCommandCreate.
+// High-frequency commands (e.g. /roll) stay flat.
 const commandGroup = "glyphoxa"
 
-// commandGroupDescription is the top-level description Discord requires for the
-// merged /glyphoxa command (its subcommands carry their own descriptions).
-const commandGroupDescription = "Glyphoxa game-master commands"
+// recordCommandGroup is the grouped-command prefix for Session Audio Recording
+// commands (`/record start|stop|status`, ADR-0081).
+const recordCommandGroup = "record"
+
+// commandGroups maps each allowed top-level grouped slash command prefix to the
+// top-level description Discord requires for the merged command (its
+// subcommands carry their own descriptions).
+var commandGroups = map[string]string{
+	commandGroup:       "Glyphoxa game-master commands",
+	recordCommandGroup: "Record the live voice session audio.",
+}
 
 // Handler runs one slash-command interaction. It owns the user-facing reply:
 // domain errors (a malformed argument) are reported with ic.ReplyEphemeral and
@@ -55,8 +63,9 @@ type Handler func(ctx context.Context, ic *Interaction) error
 type AutocompleteHandler func(ctx context.Context, ac *Autocomplete) ([]discord.AutocompleteChoice, error)
 
 // Command is one registered slash command. Path is either a flat name ("roll")
-// or a grouped `"glyphoxa <sub>"` (ADR-0010) — the Registry merges every
-// "glyphoxa *" Path into ONE /glyphoxa SlashCommandCreate whose subcommands are
+// or a grouped `"<group> <sub>"` (e.g. `"glyphoxa start"` or `"record start"`,
+// ADR-0010/ADR-0081) — the Registry merges every `"<group> *"` Path for a known
+// group in [commandGroups] into ONE SlashCommandCreate whose subcommands are
 // the individual Paths.
 type Command struct {
 	Path        string
@@ -183,16 +192,17 @@ func (r *Registry) HandleComponent(e *events.ComponentInteractionCreate) {
 }
 
 // Definitions is the per-Guild registration payload: flat commands as their own
-// SlashCommandCreate, and every "glyphoxa <sub>" merged into ONE /glyphoxa
-// command carrying each sub as a SubCommand option (ADR-0010). Flat commands
-// come first, then the merged group, in registration order.
+// SlashCommandCreate, and every `"<group> <sub>"` merged into ONE command per
+// known group in [commandGroups] carrying each sub as a SubCommand option
+// (ADR-0010/ADR-0081). Flat commands come first, then the merged groups, in
+// deterministic registration order.
 func (r *Registry) Definitions() []discord.ApplicationCommandCreate {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
 	var flat []discord.ApplicationCommandCreate
-	group := discord.SlashCommandCreate{Name: commandGroup, Description: commandGroupDescription}
-	haveGroup := false
+	groups := make(map[string]*discord.SlashCommandCreate, len(commandGroups))
+	var groupOrder []string
 
 	for _, path := range r.order {
 		c := r.cmds[path]
@@ -205,24 +215,30 @@ func (r *Registry) Definitions() []discord.ApplicationCommandCreate {
 			})
 			continue
 		}
-		if prefix != commandGroup {
-			// Only the /glyphoxa group exists in v1.0; a stray grouped Path is a
-			// programming error, but drop it rather than emit a bad command.
+		desc, known := commandGroups[prefix]
+		if !known {
+			// A stray grouped Path not listed in commandGroups is a programming
+			// error; drop it rather than emit a bad command.
 			r.log.Warn("presence: ignoring command with unknown group prefix", "path", path)
 			continue
 		}
-		haveGroup = true
-		group.Options = append(group.Options, discord.ApplicationCommandOptionSubCommand{
+		g, ok := groups[prefix]
+		if !ok {
+			g = &discord.SlashCommandCreate{Name: prefix, Description: desc}
+			groups[prefix] = g
+			groupOrder = append(groupOrder, prefix)
+		}
+		g.Options = append(g.Options, discord.ApplicationCommandOptionSubCommand{
 			Name:        sub,
 			Description: c.Description,
 			Options:     c.Options,
 		})
 	}
 
-	defs := make([]discord.ApplicationCommandCreate, 0, len(flat)+1)
+	defs := make([]discord.ApplicationCommandCreate, 0, len(flat)+len(groupOrder))
 	defs = append(defs, flat...)
-	if haveGroup {
-		defs = append(defs, group)
+	for _, prefix := range groupOrder {
+		defs = append(defs, *groups[prefix])
 	}
 	return defs
 }

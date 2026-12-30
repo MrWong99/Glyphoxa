@@ -596,6 +596,7 @@ func TestIsButlerOnly(t *testing.T) {
 		"set_agent_mute":   true,
 		"set_standin":      true,
 		"set_party_marker": true,
+		"set_recording":    true,
 	}
 	for _, tl := range BuiltinRegistry(Deps{}).Tools() {
 		got := IsButlerOnly(tl.Name())

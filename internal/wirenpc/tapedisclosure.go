@@ -99,11 +99,12 @@ const tapeDisclosureContent = "**Session Highlights are enabled.** With your con
 // the always-on transcription notice and — for a tape-armed Campaign — this text
 // plus the Consent/Revoke buttons.
 
-// Consent reply text (#306). Centralised here so both the all-mode presence
-// handler and the voice-mode listener reply identically.
+// Consent reply text (#306, ADR-0081). Centralised here so both the all-mode
+// presence handler and the voice-mode listener reply identically, covering both
+// Session Recordings and Session Highlights.
 const (
-	tapeConsentGrantedReply = "You're now included in Session Highlights for this campaign. You can press **Revoke** any time to opt out."
-	tapeConsentRevokedReply = "You've opted out of Session Highlights. Your audio won't be recorded, anything already buffered is discarded, and any unpromoted clips including your voice have been removed."
+	tapeConsentGrantedReply = "You're now included in Session Recordings and Session Highlights for this campaign. You can press **Revoke** any time to opt out."
+	tapeConsentRevokedReply = "You've opted out of Session Recordings and Session Highlights. Your audio won't be recorded going forward, anything already buffered is discarded, and any unpromoted highlight clips including your voice have been removed."
 	tapeConsentFailedReply  = "Sorry — could not update your choice. Please try again."
 )
 

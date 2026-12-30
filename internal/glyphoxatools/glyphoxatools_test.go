@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/kgvocab"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -29,6 +30,7 @@ type fakeStore struct {
 	nodeTags   map[uuid.UUID][]string
 	proposals  []storage.KnowledgeProposal
 	sessions   []storage.VoiceSession
+	activeRecs map[uuid.UUID]storage.VoiceSessionRecording
 	highlights []storage.Highlight
 	maps       []storage.CampaignMap
 	pins       []storage.MapPin
@@ -52,9 +54,10 @@ func newFakeStore(tenantID, campaignID uuid.UUID) *fakeStore {
 			HighlightConfirmWindows: 3,
 			TapeArmed:               true,
 		},
-		grants:   map[uuid.UUID][]storage.ToolGrant{},
-		nodeTags: map[uuid.UUID][]string{},
-		markers:  map[uuid.UUID]storage.PartyMarker{},
+		grants:     map[uuid.UUID][]storage.ToolGrant{},
+		nodeTags:   map[uuid.UUID][]string{},
+		activeRecs: map[uuid.UUID]storage.VoiceSessionRecording{},
+		markers:    map[uuid.UUID]storage.PartyMarker{},
 	}
 }
 
@@ -684,6 +687,14 @@ func (f *fakeStore) SetPartyMarker(_ context.Context, campaignID, sessionID uuid
 	return nil
 }
 
+func (f *fakeStore) GetActiveRecordingForSession(_ context.Context, voiceSessionID uuid.UUID) (storage.VoiceSessionRecording, error) {
+	rec, ok := f.activeRecs[voiceSessionID]
+	if !ok {
+		return storage.VoiceSessionRecording{}, storage.ErrNotFound
+	}
+	return rec, nil
+}
+
 // fakeSessionControl tracks calls to SessionControl.
 type fakeSessionControl struct {
 	state           SessionState
@@ -697,6 +708,9 @@ type fakeSessionControl struct {
 		id     uuid.UUID
 		active bool
 	}
+	recordCalls []bool
+	recordState RecordingState
+	recordErr   error
 }
 
 func (f *fakeSessionControl) GetSessionState(_ context.Context, _, _ uuid.UUID) (SessionState, error) {
@@ -732,6 +746,16 @@ func (f *fakeSessionControl) SetStandIn(_ context.Context, _, _ uuid.UUID, charI
 		active bool
 	}{id: charID, active: active})
 	return nil
+}
+
+func (f *fakeSessionControl) SetRecording(_ context.Context, _, _ uuid.UUID, active bool) (RecordingState, error) {
+	f.recordCalls = append(f.recordCalls, active)
+	if f.recordErr != nil {
+		return RecordingState{}, f.recordErr
+	}
+	st := f.recordState
+	st.Active = active
+	return st, nil
 }
 
 type fakeSpeakers struct{ count int }
@@ -807,6 +831,22 @@ func TestHelpTopicsAndSearch(t *testing.T) {
 	}
 	if !strings.Contains(res.Text, "/mcp") {
 		t.Fatalf("expected /mcp in search result, got: %s", res.Text)
+	}
+
+	// Search query for /record (EN and DE).
+	res, err = svc.Execute(context.Background(), caller, ToolHelp, json.RawMessage(`{"query":"/record recording"}`))
+	if err != nil {
+		t.Fatalf("help search record: %v", err)
+	}
+	if !strings.Contains(res.Text, "/record") || !strings.Contains(res.Text, "set_recording") {
+		t.Fatalf("expected /record and set_recording in help result, got: %s", res.Text)
+	}
+	res, err = svc.Execute(context.Background(), caller, ToolHelp, json.RawMessage(`{"query":"aufnahme","language":"de"}`))
+	if err != nil {
+		t.Fatalf("help search aufnahme DE: %v", err)
+	}
+	if !strings.Contains(res.Text, "/record") {
+		t.Fatalf("expected /record in DE help result, got: %s", res.Text)
 	}
 
 	// Invalid language rejected.
@@ -982,6 +1022,10 @@ func TestNonGMRedaction(t *testing.T) {
 	}
 
 	sess.state.PartyMarker = &PartyMarkerDTO{MapID: pubMap.ID.String(), MapName: pubMap.Name, PinID: hidPin.ID.String(), PinLabel: hidPin.Label()}
+	recStarted := time.Now().UTC()
+	sess.state.RecordingActive = true
+	sess.state.RecordingID = uuid.NewString()
+	sess.state.RecordingStartedAt = &recStarted
 	res, err = svc.Execute(context.Background(), nonGM, ToolGetSessionState, nil)
 	if err != nil {
 		t.Fatalf("get_session_state hidden pin !GM: %v", err)
@@ -989,6 +1033,17 @@ func TestNonGMRedaction(t *testing.T) {
 	raw = mustJSON(t, res.Data) + res.Text
 	if strings.Contains(raw, "Hidden Trapdoor") {
 		t.Fatalf("get_session_state leaked hidden pin to !GM: %s", raw)
+	}
+	if strings.Contains(raw, sess.state.RecordingID) || strings.Contains(raw, "recording_active") {
+		t.Fatalf("get_session_state leaked recording status to !GM: %s", raw)
+	}
+	// GM caller sees recording state.
+	gmSessRes, err := svc.Execute(context.Background(), gm, ToolGetSessionState, nil)
+	if err != nil {
+		t.Fatalf("get_session_state GM: %v", err)
+	}
+	if !strings.Contains(gmSessRes.Text, "Recording: ACTIVE") || !strings.Contains(gmSessRes.Text, sess.state.RecordingID) {
+		t.Fatalf("get_session_state GM missing recording details: %s", gmSessRes.Text)
 	}
 
 	// list_highlights hides candidates and blob keys from !GM; denies include_candidates.
@@ -1351,5 +1406,84 @@ func TestSessionControlTools(t *testing.T) {
 	noSess := New(Deps{Store: store})
 	if _, err := noSess.Execute(context.Background(), gm, ToolSwitchScene, json.RawMessage(`{"scene":"Harbor"}`)); !errors.Is(err, ErrSessionControlUnavailable) {
 		t.Fatalf("expected ErrSessionControlUnavailable, got %v", err)
+	}
+	if _, err := noSess.Execute(context.Background(), gm, ToolSetRecording, json.RawMessage(`{"active":true}`)); !errors.Is(err, ErrSessionControlUnavailable) {
+		t.Fatalf("set_recording with nil SessionControl: want ErrSessionControlUnavailable, got %v", err)
+	}
+
+	// set_recording: missing active arg rejected.
+	if _, err := svc.Execute(context.Background(), gm, ToolSetRecording, json.RawMessage(`{}`)); !errors.Is(err, ErrInvalidArgs) {
+		t.Fatalf("set_recording missing active: want ErrInvalidArgs, got %v", err)
+	}
+
+	// set_recording start & stop happy paths.
+	started := time.Now().UTC().Add(-2 * time.Minute)
+	ended := time.Now().UTC()
+	expires := ended.Add(7 * 24 * time.Hour)
+	recID := uuid.NewString()
+	sess.recordState = RecordingState{
+		RecordingID: recID,
+		StartedAt:   &started,
+	}
+	startRes, err := svc.Execute(context.Background(), gm, ToolSetRecording, json.RawMessage(`{"active":true}`))
+	if err != nil {
+		t.Fatalf("set_recording start: %v", err)
+	}
+	if !strings.Contains(startRes.Text, recID) || startRes.Targets["recording_id"] != recID || startRes.Targets["active"] != "true" {
+		t.Fatalf("unexpected set_recording start result: text=%q targets=%v", startRes.Text, startRes.Targets)
+	}
+
+	sess.recordState = RecordingState{
+		RecordingID: recID,
+		StartedAt:   &started,
+		EndedAt:     &ended,
+		DurationMs:  125_000,
+		SizeBytes:   2 * 1024 * 1024,
+		ExpiresAt:   &expires,
+	}
+	stopRes, err := svc.Execute(context.Background(), gm, ToolSetRecording, json.RawMessage(`{"active":false}`))
+	if err != nil {
+		t.Fatalf("set_recording stop: %v", err)
+	}
+	if !strings.Contains(stopRes.Text, "2m 5s") || !strings.Contains(stopRes.Text, "2.0 MB") || !strings.Contains(stopRes.Text, expires.UTC().Format("2006-01-02")) {
+		t.Fatalf("unexpected set_recording stop text: %q", stopRes.Text)
+	}
+
+	// set_recording sentinel error mapping.
+	errCases := []struct {
+		name     string
+		recErr   error
+		wantWrap error
+	}{
+		{"already active", recording.ErrAlreadyActive, ErrConflict},
+		{"not active", recording.ErrNotActive, ErrConflict},
+		{"quota exceeded", recording.ErrQuotaExceeded, ErrConflict},
+		{"codec unavailable", recording.ErrCodecUnavailable, ErrSessionControlUnavailable},
+		{"no live session", ErrNoLiveSession, ErrNoLiveSession},
+	}
+	for _, tc := range errCases {
+		sess.recordErr = tc.recErr
+		_, err := svc.Execute(context.Background(), gm, ToolSetRecording, json.RawMessage(`{"active":true}`))
+		if !errors.Is(err, tc.wantWrap) || !errors.Is(err, tc.recErr) {
+			t.Errorf("set_recording(%s): err=%v, want both %v and %v", tc.name, err, tc.wantWrap, tc.recErr)
+		}
+	}
+	sess.recordErr = nil
+
+	// Fallback get_session_state populates active recording for GM only.
+	store.sessions = []storage.VoiceSession{vs}
+	store.activeRecs[vs.ID] = storage.VoiceSessionRecording{
+		ID:        uuid.MustParse(recID),
+		StartedAt: started,
+		Status:    storage.RecordingStatusRecording,
+	}
+	fbGM, err := noSess.Execute(context.Background(), gm, ToolGetSessionState, nil)
+	if err != nil || !strings.Contains(fbGM.Text, recID) {
+		t.Fatalf("fallback GM get_session_state: err=%v text=%q", err, fbGM.Text)
+	}
+	nonGM := Caller{TenantID: tenantID, CampaignID: campaignID, IsGM: false, Surface: SurfaceVoice}
+	fbPlayer, err := noSess.Execute(context.Background(), nonGM, ToolGetSessionState, nil)
+	if err != nil || strings.Contains(fbPlayer.Text, recID) {
+		t.Fatalf("fallback non-GM get_session_state leaked recording: err=%v text=%q", err, fbPlayer.Text)
 	}
 }

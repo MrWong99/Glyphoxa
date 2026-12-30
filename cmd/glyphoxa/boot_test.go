@@ -26,6 +26,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/presence"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -2033,4 +2034,92 @@ func TestNewSoundFactory_PlatformAndBYOKResolution(t *testing.T) {
 			t.Fatalf("factory error = %v, want nil", err)
 		}
 	})
+}
+
+func TestRecordingTTLFromEnv(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		val  string
+		want time.Duration
+	}{
+		{"default when unset", "", recording.DefaultTTL},
+		{"default when whitespace", "   ", recording.DefaultTTL},
+		{"valid duration", "72h", 72 * time.Hour},
+		{"valid duration with whitespace", " 336h ", 336 * time.Hour},
+		{"zero falls back to default", "0s", recording.DefaultTTL},
+		{"negative falls back to default", "-24h", recording.DefaultTTL},
+		{"malformed falls back to default", "7days", recording.DefaultTTL},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := recordingTTLFromEnv(envMap(map[string]string{"GLYPHOXA_RECORDING_TTL": tc.val}))
+			if got != tc.want {
+				t.Errorf("recordingTTLFromEnv(%q) = %v, want %v", tc.val, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPublicBaseURL(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "explicit GLYPHOXA_PUBLIC_URL wins and trims trailing slashes",
+			env: map[string]string{
+				"GLYPHOXA_PUBLIC_URL":         " https://glyphoxa.com/// ",
+				"DISCORD_OAUTH_REDIRECT_URL":  "https://oauth.example/auth/discord/callback",
+				"GLYPHOXA_PRIVACY_POLICY_URL": "https://privacy.example/privacy",
+			},
+			want: "https://glyphoxa.com",
+		},
+		{
+			name: "explicit GLYPHOXA_PUBLIC_URL preserves subpath",
+			env: map[string]string{
+				"GLYPHOXA_PUBLIC_URL": "https://example.com:8443/app/",
+			},
+			want: "https://example.com:8443/app",
+		},
+		{
+			name: "falls back to origin of DISCORD_OAUTH_REDIRECT_URL",
+			env: map[string]string{
+				"DISCORD_OAUTH_REDIRECT_URL":  "https://glyphoxa.com/auth/discord/callback?foo=bar",
+				"GLYPHOXA_PRIVACY_POLICY_URL": "https://privacy.example/privacy",
+			},
+			want: "https://glyphoxa.com",
+		},
+		{
+			name: "falls back to origin of GLYPHOXA_PRIVACY_POLICY_URL",
+			env: map[string]string{
+				"GLYPHOXA_PRIVACY_POLICY_URL": "https://glyphoxa.com/legal/privacy",
+			},
+			want: "https://glyphoxa.com",
+		},
+		{
+			name: "invalid GLYPHOXA_PUBLIC_URL falls back to OAuth origin",
+			env: map[string]string{
+				"GLYPHOXA_PUBLIC_URL":        "ftp://bad.example",
+				"DISCORD_OAUTH_REDIRECT_URL": "http://localhost:8080/auth/discord/callback",
+			},
+			want: "http://localhost:8080",
+		},
+		{
+			name: "empty when none set",
+			env:  map[string]string{},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := publicBaseURL(envMap(tc.env)); got != tc.want {
+				t.Errorf("publicBaseURL() = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

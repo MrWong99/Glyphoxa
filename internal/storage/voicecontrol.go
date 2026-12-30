@@ -66,6 +66,14 @@ const (
 	// carries the requested duration in seconds (0 = default 45s, clamped
 	// 15..120), and ResultIDs returns [clampedSeconds]. Free-text kind, no migration.
 	VoiceControlClip VoiceSessionControlKind = "clip"
+	// VoiceControlRecordStart begins a GM-controlled audio recording of the live
+	// Voice Session (Manager.StartRecording): ResultIDs returns [recordingID].
+	// Free-text kind, no migration.
+	VoiceControlRecordStart VoiceSessionControlKind = "record_start"
+	// VoiceControlRecordStop stops and finalizes the active audio recording of
+	// the live Voice Session (Manager.StopRecording): ResultIDs returns
+	// [recordingID]. Free-text kind, no migration.
+	VoiceControlRecordStop VoiceSessionControlKind = "record_stop"
 )
 
 // VoiceSessionControlStatus is a control row's lifecycle state.

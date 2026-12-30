@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/MrWong99/Glyphoxa/internal/blob"
 	"github.com/MrWong99/Glyphoxa/internal/rpc"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -23,14 +24,15 @@ import (
 //
 // It is its own function so a test can pin the wiring for BOTH control
 // surfaces: an unwired seam only shows as CodeUnimplemented at request time.
-func wireTableActions(srv *rpc.SessionServer, ctl sessionControl, store *storage.Store, poster rpc.RecapPoster) {
+func wireTableActions(srv *rpc.SessionServer, ctl sessionControl, store *storage.Store, blobs blob.Store, poster rpc.RecapPoster) {
 	srv.SetDice(tool.NewDice())
 	srv.SetPuppetry(ctl, puppetTargets(store))
 	srv.SetPartyMarkers(store)
 	srv.SetRecapPoster(poster)
-	// The Scene switch (ADR-0072) and manual Highlight clip (#694) act through
-	// the same control surface: the Manager in all Mode, the claim-plane relay
-	// on a split web tier.
+	// The Scene switch (ADR-0072), manual Highlight clip (#694), and Voice
+	// Session audio recordings (ADR-0081) act through the same control surface:
+	// the Manager in all Mode, the claim-plane relay on a split web tier.
 	srv.SetScenes(ctl)
 	srv.SetClips(ctl)
+	srv.SetRecordings(ctl, store, blobs)
 }

@@ -144,6 +144,8 @@ func (s *Service) Execute(ctx context.Context, caller Caller, name string, args 
 		return s.execSetStandIn(ctx, caller, args)
 	case ToolSetPartyMarker:
 		return s.execSetPartyMarker(ctx, caller, args)
+	case ToolSetRecording:
+		return s.execSetRecording(ctx, caller, args)
 	default:
 		return Result{}, fmt.Errorf("%w: %s", ErrUnknownTool, name)
 	}
@@ -253,7 +255,7 @@ func voiceToolCatalog() *tool.Registry {
 func requiresTenantID(name string) bool {
 	switch name {
 	case ToolGetCampaign, ToolUpdateCampaign, ToolGetSessionState, ToolListHighlights,
-		ToolListVoices, ToolSwitchScene, ToolSetAgentMute, ToolSetStandIn:
+		ToolListVoices, ToolSwitchScene, ToolSetAgentMute, ToolSetStandIn, ToolSetRecording:
 		return true
 	default:
 		return false

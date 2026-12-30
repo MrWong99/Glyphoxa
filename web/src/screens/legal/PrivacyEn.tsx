@@ -167,12 +167,13 @@ export function PrivacyEn() {
       </Section>
 
       <Section
-        heading="4. Session Highlights (audio recording, optional)"
+        heading="4. Session Highlights and Session Recordings (audio recording, optional)"
         id="session-highlights-audioaufnahme-freiwillig"
       >
         <p>
-          A GM can optionally switch on “Session Highlights”. Only then is any audio buffered
-          at all, as follows:
+          A GM can optionally switch on “Session Highlights” or start a full{" "}
+          <strong>session recording</strong> during a voice session. Only then is any audio
+          buffered or recorded at all, as follows:
         </p>
         <ul>
           <li>
@@ -180,19 +181,33 @@ export function PrivacyEn() {
             <strong> Consent</strong> and <strong>Revoke</strong>.
           </li>
           <li>
-            Only the audio of people who have pressed <strong>Consent</strong> enters a
-            volatile ring buffer of about 120 seconds (Art. 6(1)(a) GDPR). Without your
-            consent, your audio is never copied into this buffer. You can withdraw your
-            consent at any time with effect for the future.
+            Only the audio of people who have pressed <strong>Consent</strong> enters the
+            volatile ring buffer (about 120 seconds for highlights) or an active session
+            recording (Art. 6(1)(a) GDPR). Without your consent, your audio is never
+            buffered or recorded. You can withdraw your consent at any time with effect for
+            the future; from the moment of withdrawal, your audio is no longer recorded.
           </li>
-          <li>The ring buffer is discarded completely at the end of the voice session.</li>
+          <li>
+            The ring buffer for highlights is discarded completely at the end of the voice
+            session.
+          </li>
           <li>
             Candidate clips cut from it are kept until the GM has reviewed them and are
             deleted automatically after 7 days at the latest.
           </li>
           <li>
             Only highlights the GM has explicitly kept are stored permanently, until they are
-            deleted. Nothing leaves this instance without an explicit action by the GM.
+            deleted.
+          </li>
+          <li>
+            <strong>Session recordings:</strong> When the GM starts a session recording,
+            the audio of consenting participants and the agents is mixed into a single audio
+            file (Ogg/Opus) and stored in encrypted chunks; any active recording stops
+            automatically when the voice session ends. Only the GM can play, download or
+            delete session recordings; they are excluded from campaign exports and are
+            deleted automatically once the configured retention period expires (default: 7
+            days, section 7). Nothing leaves this instance without an explicit action by the
+            GM.
           </li>
         </ul>
         <p>The voices of agents/NPCs are synthetic and contain no personal data of the participants.</p>
@@ -286,8 +301,9 @@ export function PrivacyEn() {
               process the contents of the web interface in plain text. The <em>live</em> audio
               of a voice session does not take this route: it flows directly between this
               instance, Discord and the speech providers named in this section. Stored highlight
-              clips (section 4), however, are delivered through this provider like any other web
-              content when the GM plays them in the web interface.
+              clips and session recordings (section 4), however, are delivered through this
+              provider like any other web content when the GM plays or downloads them in the
+              web interface.
             </li>
           )}
         </ul>
@@ -302,14 +318,14 @@ export function PrivacyEn() {
 
       <Section heading="6. Where data is stored" id="speicherort">
         <p>
-          The database of this instance — accounts, campaigns, transcripts, embeddings and
-          stored highlights — is located at: <OperatorValue value={operator.hostingLocation} />.
-          Data is only sent to the providers named in section 5 to provide the function
-          concerned.
+          The database of this instance — accounts, campaigns, transcripts, embeddings,
+          stored highlights and session recordings — is located at:{" "}
+          <OperatorValue value={operator.hostingLocation} />. Data is only sent to the
+          providers named in section 5 to provide the function concerned.
         </p>
         <p>
-          Highlight clips, stored images and access keys for external providers are encrypted
-          by the application before they are stored.{" "}
+          Highlight clips, session recordings, stored images and access keys for external
+          providers are encrypted by the application before they are stored.{" "}
           {operator.encryptedStorage && (
             <>
               In addition, the disk that holds the database is encrypted. Backups of the
@@ -355,6 +371,12 @@ export function PrivacyEn() {
           </li>
           <li>
             <strong>Candidate clips:</strong> until reviewed, 7 days at most.
+          </li>
+          <li>
+            <strong>Session recordings (section 4):</strong> until deleted manually by the
+            GM (or until the campaign is deleted), and at most until the configured
+            retention period expires (default: 7 days after the recording ends), after
+            which they are deleted automatically.
           </li>
           <li>
             <strong>Login sessions:</strong> until you log out or they expire (30 days), then

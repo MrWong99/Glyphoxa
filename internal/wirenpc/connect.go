@@ -14,6 +14,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/MrWong99/Glyphoxa/internal/observe"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	gxvoice "github.com/MrWong99/Glyphoxa/pkg/voice"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/orchestrator"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/safego"
@@ -301,12 +302,17 @@ func connectAndServe(ctx context.Context, cfg Config, guild, channel snowflake.I
 	// publish FirstAudio and the pump FirstOpus onto the same bus the conversation's
 	// stages publish on and the metrics/SSE subscribers read) and already carries
 	// this cycle's connection.state{connecting}/{connected} (#123).
-	// tapePumpOptions adds the outbound (agent-speech) tape tap when the campaign is
-	// armed (#306); nil tape → no option → unchanged playback.
+	// audioPumpTapOptions adds the outbound (agent-speech) tap for the rollover
+	// tape (when armed) and/or session audio recorder (when wired on a Voice
+	// Session); nil tape + nil recorder → no option → unchanged playback.
 	// pumpRecorderOptions adds the #606 inter-sentence gap histogram and look-ahead
 	// lane counters against cfg.StageMetrics, the same recorder codec.WithMetrics
 	// above stamps its per-frame costs on; a no-op recorder adds no option.
-	pumpOpts := append(tapePumpOptions(cfg.Tape), pumpRecorderOptions(cfg.StageMetrics)...)
+	var rec *recording.Recorder
+	if cfg.planning == nil {
+		rec = cfg.Recorder
+	}
+	pumpOpts := append(audioPumpTapOptions(cfg.Tape, rec), pumpRecorderOptions(cfg.StageMetrics)...)
 	pumpOpts = append(pumpOpts, wire.WithPumpContext(cycleCtx))
 	pump := wire.NewPlaybackPump(sess, cdc, log, bus, pumpOpts...)
 	defer pump.Close()
@@ -366,12 +372,15 @@ func serveJoined(bus *voiceevent.Bus, log *slog.Logger, cfg Config, synth tts.Sy
 // ([Config.planning]) it also runs the cycle's opening and makes the inbound
 // loop deaf to everyone the call does not hear.
 func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, log *slog.Logger, client *bot.Client, guild, channel snowflake.ID, disclosed *sessionOnce, conv *orchestrator.Conversation, cdc *codec.Codec, sess *gxvoice.Session) error {
-	// Rollover-tape consent (#306, ADR-0051): reseed the tape from the durable
-	// consent rows at cycle start and reconcile on every (campaign-filtered)
-	// TapeConsentChanged. A nil Tape (campaign not armed) makes it inert. The
-	// in-channel consent disclosure itself rides the #519 session-start message
-	// posted just below.
-	defer wireTapeConsent(cycleCtx, bus, cfg.Tape, cfg.CampaignID, cfg.TapeConsent, cfg.TapeConsentReconcileInterval, log)()
+	// Rollover-tape & session-recording consent (#306, ADR-0051, ADR-0081):
+	// reconcile Tape and/or Recorder against the durable consent rows on every
+	// (campaign-filtered) TapeConsentChanged and via the cross-pod poller when
+	// capture is active. Planning Calls never carry a Tape or Recorder.
+	var rec *recording.Recorder
+	if cfg.planning == nil {
+		rec = cfg.Recorder
+	}
+	defer wireTapeConsent(cycleCtx, bus, consentReconcilers(cfg.Tape, rec), cfg.CampaignID, cfg.TapeConsent, cfg.TapeConsentReconcileInterval, log)()
 
 	// Session-start disclosure (#519, and #306's consent flow folded into it): the
 	// voice channel is the only surface that reaches the players, and transcription
@@ -383,6 +392,14 @@ func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, lo
 	// are taped) — so it is logged with the remedy, the loop continues, and the
 	// next reconnect cycle tries the post again.
 	discloseSession(cycleCtx, client, channel, cfg, disclosed, log)
+
+	// Bind this cycle's recording disclosure poster for mid-session /record start
+	// (ADR-0081). Cleared when the cycle exits so a stale Discord client is never
+	// used across reconnects.
+	if cfg.planning == nil && cfg.OnRecordingDisclosure != nil {
+		cfg.OnRecordingDisclosure(bindRecordingDisclosure(client, channel, cfg, disclosed, log))
+		defer cfg.OnRecordingDisclosure(nil)
+	}
 
 	// Inbound (hear): the pipeline pumps Session.Inbound through the same Codec's
 	// DecodeInbound into the orchestrator. It tags its inbound counters (A2) with
@@ -406,12 +423,13 @@ func servePipeline(cycleCtx context.Context, cfg Config, bus *voiceevent.Bus, lo
 		defer detector.Close()
 	}
 
-	// tapeInboundOptions adds the inbound (consented Speaker) tape tap when armed
-	// (#306); nil tape → no option → byte-identical inbound loop. highlightPCMOptions
-	// adds the detector's decoded-PCM tap (#307) when the detector is built.
+	// audioInboundTapOptions adds the inbound (consented Speaker) fan-out tap for
+	// the rollover tape (when armed) and/or session audio recorder (when wired on
+	// a Voice Session); nil tape + nil recorder → no option → byte-identical loop.
+	// highlightPCMOptions adds the detector's decoded-PCM tap (#307) when built.
 	// activityInboundOptions adds the Idle Close activity mark (ADR-0061) when the
 	// Voice Instance armed a watchdog; nil Activity → no option → unchanged loop.
-	pipeOpts := append([]wire.Option{wire.WithSilenceClock(vadSampleRate, vadFrameMs)}, tapeInboundOptions(cfg.Tape)...)
+	pipeOpts := append([]wire.Option{wire.WithSilenceClock(vadSampleRate, vadFrameMs)}, audioInboundTapOptions(cfg.Tape, rec)...)
 	pipeOpts = append(pipeOpts, highlightPCMOptions(detector)...)
 	pipeOpts = append(pipeOpts, activityInboundOptions(cfg.Activity)...)
 	// planningInboundOptions adds a Planning Call's speaker filter (ADR-0074); a

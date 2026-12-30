@@ -102,7 +102,7 @@ type webSearchArgs struct {
 // The 7 read/help tools (glyphoxa_help, list_agents, list_characters,
 // list_scenes, get_campaign, get_session_state, list_highlights) are also
 // opt-in for Character NPCs (with strict !IsGM redaction).
-// The 16 GM-only read, management, and live-session control tools are
+// The 17 GM-only read, management, and live-session control tools are
 // strictly Butler-only.
 func IsButlerOnly(toolName string) bool {
 	switch toolName {
@@ -112,7 +112,7 @@ func IsButlerOnly(toolName string) bool {
 		"update_campaign",
 		"prepare_scene",
 		"create_node", "update_node", "manage_edge",
-		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker":
+		"switch_scene", "set_agent_mute", "set_standin", "set_party_marker", "set_recording":
 		return true
 	default:
 		return false

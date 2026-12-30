@@ -156,8 +156,8 @@ describe("ActionBar", () => {
       expect(list()).toHaveAccessibleName("Table actions");
       expect(line()).toHaveAttribute("aria-controls", list().id);
       expect(await option(/^\/roll/)).toBeInTheDocument();
-      // All fourteen, and the first is the one Enter takes.
-      expect(within(list()).getAllByRole("option")).toHaveLength(14);
+      // All fifteen, and the first is the one Enter takes.
+      expect(within(list()).getAllByRole("option")).toHaveLength(15);
       expect(highlighted()).toHaveTextContent("/roll");
       await waitFor(() => expect(onListOpenChange).toHaveBeenLastCalledWith(true));
 
@@ -642,8 +642,8 @@ describe("ActionBar", () => {
       const h = await mountLive();
       fireEvent.keyDown(screen.getByRole("button", { name: "More" }), { key: "Enter" });
       const items = await screen.findAllByRole("menuitem");
-      // The ten actions without a tile, each with what to type for it.
-      expect(items).toHaveLength(10);
+      // The eleven actions without a tile, each with what to type for it.
+      expect(items).toHaveLength(11);
       fireEvent.click(screen.getByRole("menuitem", { name: /^Mute\b(?! all)/ }));
       await waitFor(() => expect(line()).toHaveValue("/mute "));
       expect(await option(/^Bart/)).toBeInTheDocument();

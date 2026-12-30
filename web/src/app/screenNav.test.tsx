@@ -50,8 +50,8 @@ describe("useScreenNav outside a provider", () => {
 describe("compactSearch", () => {
   it("keeps the known ids and drops empty, undefined and unknown keys", () => {
     expect(
-      compactSearch({ node: "n1", agent: "", map: undefined, bogus: "x" } as never),
-    ).toEqual({ node: "n1" });
+      compactSearch({ node: "n1", tab: "recordings", agent: "", map: undefined, bogus: "x" } as never),
+    ).toEqual({ node: "n1", tab: "recordings" });
   });
 });
 

@@ -1,0 +1,120 @@
+/* Voice Session Audio Recordings panel (ADR-0081) — co-located CSS matching
+ * the Session screen's Highlights strip tokens and card rhythm. */
+
+.gx-recordings__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.gx-recording {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-card-subtle);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
+}
+
+.gx-recording[data-status="recording"] {
+  border-color: var(--status-danger);
+  box-shadow: inset 2px 0 0 var(--status-danger), var(--shadow-sm);
+}
+
+.gx-recording__head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.gx-recording__stamp {
+  font-size: var(--body-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.gx-recording__meta {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.gx-recording__stat {
+  font-family: var(--font-mono);
+  font-size: var(--mono-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.gx-recording__expiry {
+  font-size: var(--body-xs);
+  color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.gx-recording__expiry--urgent {
+  color: var(--status-warning);
+  font-weight: var(--weight-semibold);
+}
+
+.gx-recording__notice {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--radius-sm);
+  background: var(--status-warning-bg);
+  color: var(--status-warning);
+  font-size: var(--body-xs);
+  line-height: var(--body-line-tight);
+}
+
+.gx-recording__notice > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.gx-recording__audio {
+  width: 100%;
+}
+
+.gx-recording__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+  flex-wrap: wrap;
+  padding-top: var(--spacing-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.gx-recording__download {
+  text-decoration: none;
+}
+
+.gx-recordings__error {
+  margin: 0;
+  color: var(--status-danger);
+  font-size: var(--body-sm);
+}
+
+.gx-recordings__stale {
+  margin: 0;
+  font-size: var(--body-xs);
+  color: var(--text-subtle);
+}
+
+@media (forced-colors: active) {
+  .gx-recording {
+    border-color: CanvasText;
+  }
+}

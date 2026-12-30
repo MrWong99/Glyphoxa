@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createClient } from "@connectrpc/connect";
 import { useQuery, useMutation, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Copy, Download, Drama, Eraser, Mic, Play, Scissors, ScrollText, Square, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Circle, Copy, Download, Drama, Eraser, Mic, Play, Scissors, ScrollText, Square, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { SessionService, CampaignService, ProviderService } from "@gen/glyphoxa/management/v1/management_pb";
@@ -38,6 +38,7 @@ import { failureText, reasonNeedsSetup } from "./failureText";
 import { HighlightsStrip } from "./HighlightsStrip";
 import { Preflight, discordCheck } from "./Preflight";
 import { RecapCard, copyText } from "./RecapCard";
+import { RecordingsPanel } from "./RecordingsPanel";
 import { SessionBindAffordance, type BindPrefill } from "./SessionBindAffordance";
 import { SessionBoard } from "./SessionBoard";
 import { SessionHistory } from "./SessionHistory";
@@ -51,6 +52,7 @@ import { TranscriptSearch } from "./TranscriptSearch";
 import { UnlinkedVoiceNotice } from "./UnlinkedVoiceNotice";
 import { useHighlights } from "./useHighlights";
 import { useGenerateRecap, useRecapResult, useRecapsInFlight } from "./useRecap";
+import { recordingErrorMessage, useRecordingControls, useRecordings } from "./useRecordings";
 import { STOP_CONFIRM_AFTER_S, useSessionControls } from "./useSessionControls";
 import { useSessionEvents } from "./useSessionEvents";
 import { VoicePanel } from "./VoicePanel";
@@ -97,7 +99,11 @@ export function sessionRefetchInterval(query: { state: { data?: { active?: boole
   return query.state.data?.active ? SESSION_REFETCH_MS : false;
 }
 
-type Tab = "transcript" | "highlights" | "board";
+type Tab = "transcript" | "highlights" | "recordings" | "board";
+
+function isTab(value: string | undefined): value is Tab {
+  return value === "transcript" || value === "highlights" || value === "recordings" || value === "board";
+}
 
 // lastSummary renders the idle "Last session ended …" line from an ended session.
 // The clock follows the display language rather than a hand-rolled 24-hour stamp,
@@ -127,6 +133,17 @@ function SessionClock({ startMs }: { startMs: number | null }) {
   const elapsed = useElapsedSeconds(startMs);
   return (
     <span className="gx-session__timer" data-testid="elapsed">
+      {formatElapsed(elapsed)}
+    </span>
+  );
+}
+
+// RecordingClock is the active recording's live elapsed counter, isolated from
+// Session so the 1s tick never re-renders the whole screen.
+function RecordingClock({ startMs }: { startMs: number | null }) {
+  const elapsed = useElapsedSeconds(startMs);
+  return (
+    <span className="gx-session__rec-timer" data-testid="recording-elapsed">
       {formatElapsed(elapsed)}
     </span>
   );
@@ -293,15 +310,52 @@ export function Session() {
 
   // ---- tabs --------------------------------------------------------------------
   //
-  // One pane, three views. A view is mounted the first time it is opened and
-  // then kept (hidden) — a clip keeps playing while the GM reads the
-  // transcript, and the board does not refetch on every glance.
-  const [tab, setTab] = useState<Tab>("transcript");
-  const [visited, setVisited] = useState<ReadonlySet<Tab>>(() => new Set<Tab>(["transcript"]));
+  // One pane, four views. A view is mounted the first time it is opened and
+  // then kept (hidden) — a clip or recording keeps playing while the GM reads
+  // the transcript, and the board does not refetch on every glance.
+  const initialTab: Tab = isTab(nav.search.tab) ? nav.search.tab : "transcript";
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [visited, setVisited] = useState<ReadonlySet<Tab>>(() => new Set<Tab>([initialTab]));
   const showTab = (next: Tab) => {
     setTab(next);
     setVisited((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
   };
+  const dlTab = nav.search.tab;
+  useEffect(() => {
+    if (isTab(dlTab)) showTab(dlTab);
+  }, [dlTab]);
+
+  // ---- recordings (ADR-0081, GM-only) ----------------------------------------
+  const activeRecording = active ? data?.activeRecording : undefined;
+  const activeRecordingId = activeRecording?.id;
+  const recordingActive = Boolean(activeRecordingId);
+  const recordingStartedMs = recordingActive ? tsMs(activeRecording?.startedAt) : null;
+  const recordingsQ = useRecordings();
+  const recordingsCount = recordingsQ.data ? recordingsQ.data.recordings.length : undefined;
+  // In split mode (or while browsing a past session when the live EventSource
+  // is closed), GetSession's 5s poll is what observes external start/stop
+  // transitions from Discord /record, Butler set_recording, or quota auto-stop.
+  // Invalidate ListRecordings whenever activeRecording?.id transitions.
+  const prevActiveRecordingId = useRef<string | undefined | null>(null);
+  useEffect(() => {
+    if (sessionPending) return;
+    if (prevActiveRecordingId.current === null) {
+      prevActiveRecordingId.current = activeRecordingId;
+      return;
+    }
+    if (prevActiveRecordingId.current !== activeRecordingId) {
+      prevActiveRecordingId.current = activeRecordingId;
+      void invalidateMethodQueries(queryClient, SessionService.method.listRecordings);
+    }
+  }, [sessionPending, activeRecordingId, queryClient]);
+  const { startRecording, stopRecording } = useRecordingControls({
+    onStartSuccess: () => toast.success(t("session.recordingStartedToast")),
+    onStartError: (err) =>
+      toast.error(t("session.couldntStartRecording", { message: recordingErrorMessage(err, t) })),
+    onStopSuccess: () => toast.success(t("session.recordingStoppedToast")),
+    onStopError: (err) =>
+      toast.error(t("session.couldntStopRecording", { message: recordingErrorMessage(err, t) })),
+  });
 
   // ---- deep links: jump to a line, focus a highlight ---------------------------
   //
@@ -443,7 +497,7 @@ export function Session() {
     if (prev != null && prev !== activeCampaignId) {
       setPendingJump(null);
       setFocusHighlight(null);
-      setSearch({ session: undefined, line: undefined, highlight: undefined }, { replace: true });
+      setSearch({ session: undefined, line: undefined, highlight: undefined, tab: undefined }, { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCampaignId]);
@@ -840,6 +894,14 @@ export function Session() {
               {/* The clock only means something while a session runs; idle, a
                   frozen 00:00:00 reads as a stuck timer. */}
               {active && <SessionClock startMs={startedMs} />}
+              {active && recordingActive && (
+                <span className="gx-session__rec-status">
+                  <Badge variant="danger" dot pulse data-testid="recording-indicator">
+                    {t("session.recordingBadge")}
+                  </Badge>
+                  <RecordingClock startMs={recordingStartedMs} />
+                </span>
+              )}
               {active && data?.activeScene?.name && (
                 <span
                   className="gx-session__scene-pill"
@@ -860,7 +922,31 @@ export function Session() {
             <div className="gx-session__actions">
               {active ? (
                 <>
+                  {recordingActive ? (
+                    <Button
+                      key="record-stop"
+                      variant="danger"
+                      iconStart={<Square size={14} />}
+                      onClick={() => stopRecording.mutate({})}
+                      loading={stopRecording.isPending}
+                      data-testid="record-stop-button"
+                    >
+                      {stopRecording.isPending ? t("session.recordingStopping") : t("session.recordStop")}
+                    </Button>
+                  ) : (
+                    <Button
+                      key="record-start"
+                      variant="secondary"
+                      iconStart={<Circle size={13} className="gx-session__rec-dot" />}
+                      onClick={() => startRecording.mutate({})}
+                      loading={startRecording.isPending}
+                      data-testid="record-start-button"
+                    >
+                      {startRecording.isPending ? t("session.recordingStarting") : t("session.recordStart")}
+                    </Button>
+                  )}
                   <Button
+                    key="clip-highlight"
                     variant="secondary"
                     iconStart={<Scissors size={15} />}
                     onClick={() => clipHighlight.mutate({ seconds: 45 })}
@@ -870,6 +956,7 @@ export function Session() {
                     {t("session.clipButton")}
                   </Button>
                   <Button
+                    key="stop-session"
                     ref={primaryRef}
                     variant="danger"
                     iconStart={<Square size={15} />}
@@ -910,6 +997,7 @@ export function Session() {
                     </div>
                   )}
                   <Button
+                    key="start-session"
                     ref={primaryRef}
                     variant="primary"
                     iconStart={<Play size={15} />}
@@ -1085,13 +1173,21 @@ export function Session() {
             <SegmentedControl<Tab>
               label={t("session.tabsLabel")}
               value={tab}
-              onChange={showTab}
+              onChange={(next) => {
+                showTab(next);
+                if (nav.search.tab) setSearch({ tab: undefined }, { replace: true });
+              }}
               options={[
                 { value: "transcript", label: t("session.tabTranscript") },
                 {
                   value: "highlights",
                   label: t("session.tabHighlights"),
                   count: highlightsQ.data ? highlights.length : undefined,
+                },
+                {
+                  value: "recordings",
+                  label: t("session.tabRecordings"),
+                  count: recordingsCount,
                 },
                 { value: "board", label: t("session.tabBoard") },
               ]}
@@ -1243,6 +1339,18 @@ export function Session() {
                   }
                 />
               )}
+            </section>
+          )}
+
+          {/* Voice Session Audio Recordings (ADR-0081, GM-only). */}
+          {visited.has("recordings") && (
+            <section
+              className="gx-session__panel gx-session__recordings"
+              hidden={tab !== "recordings"}
+              aria-label={t("session.recordingsTitle")}
+            >
+              <h2 className="gx-session__panel-title">{t("session.recordingsTitle")}</h2>
+              <RecordingsPanel />
             </section>
           )}
 

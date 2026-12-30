@@ -7,7 +7,7 @@ import (
 )
 
 // glyphoxaToolSpec describes one built-in Glyphoxa voice tool registered in
-// [BuiltinRegistry]. It mirrors the 23 non-destructive tools in
+// [BuiltinRegistry]. It mirrors the 24 non-destructive tools in
 // internal/glyphoxatools (destructive delete_* tools are never registered on
 // the voice surface).
 type glyphoxaToolSpec struct {
@@ -97,7 +97,7 @@ var glyphoxaVoiceSpecs = []glyphoxaToolSpec{
 	},
 	{
 		name:        "get_session_state",
-		description: "Read the current live Voice Session state (active status, current scene, muted NPCs, active stand-ins, party marker) or the last session summary when idle. Non-GM callers never receive GM-private map or pin markers.",
+		description: "Read the current live Voice Session state (active status, current scene, muted NPCs, active stand-ins, party marker, and GM recording status) or the last session summary when idle. Non-GM callers never receive GM-private map or pin markers or recording status.",
 		inputSchema: json.RawMessage(`{"type": "object", "properties": {}, "additionalProperties": false}`),
 		readOnly:    true,
 	},
@@ -402,6 +402,18 @@ var glyphoxaVoiceSpecs = []glyphoxaToolSpec{
     "y": {"type": "number", "minimum": 0, "maximum": 1, "description": "Optional normalized vertical coordinate [0,1]."},
     "clear": {"type": "boolean", "description": "If true, clears the live session's Party Marker."}
   },
+  "additionalProperties": false
+}`),
+	},
+	{
+		name:        "set_recording",
+		description: "Start or stop recording the live Voice Session's audio (Ogg/Opus). Use when the GM asks to start, begin, stop, end, or save a session audio recording (e.g. \"start recording\", \"stop recording\", \"Aufnahme starten\", \"Aufnahme beenden\"). Only consented participants plus NPC and Butler voices are recorded.",
+		inputSchema: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "active": {"type": "boolean", "description": "true to start recording, false to stop and save."}
+  },
+  "required": ["active"],
   "additionalProperties": false
 }`),
 	},

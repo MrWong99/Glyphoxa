@@ -261,6 +261,27 @@ cloudflared:
 # when the policy lives on another host (a company site, a static page).
 privacyPolicyUrl: ""
 
+# Public base URL (origin, e.g. "https://glyphoxa.com") of this deployment's web
+# console (GLYPHOXA_PUBLIC_URL, ADR-0081). Used when the Bot posts web playback
+# and download links in Discord (e.g. `/record stop`). Precedence:
+#   1. Explicit `publicUrl` (trailing slash stripped).
+#   2. Origin (`scheme://host[:port]`) of `web.oauth.redirectUrl` when set.
+#   3. `ingress.host` + Ingress scheme (`https`/`http`) when `ingress.enabled`.
+# Left empty with none of the above set, the env var is omitted so Discord
+# replies direct the GM to the web app without emitting a broken link.
+publicUrl: ""
+
+# GM-controlled Voice Session Audio Recordings (ADR-0081). Shared by BOTH the
+# voice and web pods so recording expiry calculation (`expires_at` on start and
+# finalize) and the periodic purge job use the same retention policy.
+recordings:
+  # Retention period for finished or failed Session Recordings
+  # (GLYPHOXA_RECORDING_TTL), as a Go duration (default "168h" = 7 days).
+  # Recordings past `expires_at` are purged automatically along with their
+  # encrypted audio chunks. Leave empty to omit the env var and take the
+  # binary's 168h default.
+  ttl: "168h"
+
 # Go GC soft memory limit (GOMEMLIMIT, #608), shared by the web and voice pods.
 # Without GOMEMLIMIT, a container near its memory limit can OOM-kill before the
 # Go GC reacts (Go's runtime does not auto-read cgroup memory limits, and

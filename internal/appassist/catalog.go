@@ -409,7 +409,7 @@ func ValidateUIAction(caller Caller, rawAction string) (string, error) {
 // allowedTableActionCommands are the canonical browser Table Action prefixes
 // (ADR-0070) accepted by run_table_action action cards.
 var allowedTableActionCommands = []string{
-	"/roll", "/say", "/direct", "/where", "/scene", "/clip", "/standin",
+	"/roll", "/say", "/direct", "/where", "/scene", "/clip", "/record", "/standin",
 	"/use", "/start", "/end", "/stop", "/mute", "/muteall", "/recap", "/search",
 }
 

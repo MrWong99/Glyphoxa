@@ -3,9 +3,10 @@ import { createConnectQueryKey, useTransport } from "@connectrpc/connect-query";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { create } from "@bufbuild/protobuf";
+import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 
-import { ActiveSceneSchema, SessionService } from "@gen/glyphoxa/management/v1/management_pb";
-import type { ActiveScene, GetSessionResponse, PartyMarker } from "@gen/glyphoxa/management/v1/management_pb";
+import { ActiveRecordingSchema, ActiveSceneSchema, SessionService } from "@gen/glyphoxa/management/v1/management_pb";
+import type { ActiveRecording, ActiveScene, GetSessionResponse, PartyMarker } from "@gen/glyphoxa/management/v1/management_pb";
 
 /** The live session's `scene` SSE frame (ADR-0072): scene_id "" = the Scene ended. */
 export type SceneFrame = {
@@ -15,6 +16,13 @@ export type SceneFrame = {
   off_scene_agent_ids: string[];
   has_backdrop?: boolean;
   backdrop_rev?: string;
+};
+
+/** The live session's `recording` SSE frame (ADR-0081): active false = recording stopped. */
+export type RecordingFrame = {
+  recording_id: string;
+  active: boolean;
+  started_at?: string;
 };
 
 // The Stand-ins whose leaving the live set is already accounted for: the GM
@@ -168,11 +176,43 @@ export function useMuteCache() {
     [replaceScene],
   );
 
+  // The live Voice Session Recording (ADR-0081) lives on the same getSession
+  // entry: replaceRecording takes a StartRecording / StopRecording response's
+  // authoritative activeRecording (or undefined), and patchRecording applies
+  // an SSE "recording" frame (e.g. from Discord /record or the Butler tool).
+  const replaceRecording = useCallback(
+    (activeRecording: ActiveRecording | undefined) =>
+      queryClient.setQueryData<GetSessionResponse>(key, (prev) =>
+        prev ? { ...prev, activeRecording } : prev,
+      ),
+    [queryClient, key],
+  );
+
+  const patchRecording = useCallback(
+    (frame: RecordingFrame) => {
+      if (!frame.active || !frame.recording_id) {
+        replaceRecording(undefined);
+        return;
+      }
+      const parsed = frame.started_at ? new Date(frame.started_at) : null;
+      const startedAt = parsed && !Number.isNaN(parsed.getTime()) ? timestampFromDate(parsed) : undefined;
+      replaceRecording(
+        create(ActiveRecordingSchema, {
+          id: frame.recording_id,
+          startedAt,
+        }),
+      );
+    },
+    [replaceRecording],
+  );
+
   return {
     replace,
     patchOne,
     replaceScene,
     patchScene,
+    replaceRecording,
+    patchRecording,
     patchSpendCap,
     replaceStandIns,
     patchStandIn,

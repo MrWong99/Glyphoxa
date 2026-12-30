@@ -12,7 +12,8 @@ import { PrivacyEn } from "./PrivacyEn";
 // the code: Discord OAuth (ADR-0016), always-on transcription into Transcript
 // Lines/Chunks + embeddings (ADR-0011/0040), the Planning Call, which is heard
 // selectively and stored without a speaker in a planning thread (ADR-0074),
-// the opt-in Rollover Tape (ADR-0051), the provider subprocessors (ADR-0004),
+// the opt-in Rollover Tape (ADR-0051) and GM-controlled Session Recordings
+// (ADR-0081), the provider subprocessors (ADR-0004),
 // and the GM-as-controller / operator-as-processor framing for table
 // participants.
 
@@ -189,10 +190,15 @@ function PrivacyDe() {
         </p>
       </Section>
 
-      <Section heading="4. Session Highlights (Audioaufnahme, freiwillig)">
+      <Section
+        heading="4. Session Highlights und Sitzungsaufnahmen (Audioaufnahme, freiwillig)"
+        id="session-highlights-audioaufnahme-freiwillig"
+      >
         <p>
-          Optional kann eine Spielleitung „Session Highlights“ aktivieren. Erst dann wird
-          Audio überhaupt zwischengespeichert, und zwar so:
+          Optional kann eine Spielleitung in einer Voice Session „Session Highlights“
+          aktivieren oder eine vollständige <strong>Sitzungsaufnahme</strong> starten.
+          Erst dann wird Audio überhaupt zwischengespeichert oder aufgezeichnet, und zwar
+          so:
         </p>
         <ul>
           <li>
@@ -200,20 +206,35 @@ function PrivacyDe() {
             <strong> Consent</strong> und <strong>Revoke</strong>.
           </li>
           <li>
-            In einen flüchtigen Ringspeicher von rund 120 Sekunden gelangt ausschließlich
-            das Audio derjenigen Personen, die zuvor <strong>Consent</strong> gedrückt haben
+            Sowohl in den flüchtigen Ringspeicher (rund 120 Sekunden für Highlights) als
+            auch in eine gestartete Sitzungsaufnahme gelangt ausschließlich das Audio
+            derjenigen Personen, die zuvor <strong>Consent</strong> gedrückt haben
             (Art. 6 Abs. 1 lit. a DSGVO). Ohne Einwilligung wird Ihr Audio zu keinem
-            Zeitpunkt in diesen Speicher kopiert. Die Einwilligung ist jederzeit mit
-            Wirkung für die Zukunft widerrufbar.
+            Zeitpunkt zwischengespeichert oder aufgezeichnet. Die Einwilligung ist
+            jederzeit mit Wirkung für die Zukunft widerrufbar; ab dem Widerruf wird Ihr
+            Audio nicht weiter aufgezeichnet.
           </li>
-          <li>Der Ringspeicher wird am Ende der Sprachsitzung vollständig verworfen.</li>
+          <li>
+            Der Ringspeicher für Highlights wird am Ende der Sprachsitzung vollständig
+            verworfen.
+          </li>
           <li>
             Daraus geschnittene Clip-Kandidaten werden bis zur Durchsicht durch die
             Spielleitung aufbewahrt und spätestens nach 7 Tagen automatisch gelöscht.
           </li>
           <li>
             Nur von der Spielleitung ausdrücklich übernommene Highlights bleiben dauerhaft
-            gespeichert, bis sie gelöscht werden. Nichts verlässt diese Instanz ohne eine
+            gespeichert, bis sie gelöscht werden.
+          </li>
+          <li>
+            <strong>Sitzungsaufnahmen:</strong> Startet die Spielleitung eine
+            Sitzungsaufnahme, werden die Audiospuren der einwilligenden Teilnehmenden und
+            der Agenten in einer gemeinsamen Audiodatei (Ogg/Opus) in verschlüsselten
+            Abschnitten gespeichert; am Ende der Sprachsitzung wird eine laufende Aufnahme
+            automatisch beendet. Nur die Spielleitung kann Sitzungsaufnahmen anhören,
+            herunterladen oder löschen; sie werden nicht in Kampagnenexporte aufgenommen
+            und nach Ablauf der konfigurierten Aufbewahrungsfrist (Standard: 7 Tage,
+            Ziffer 7) automatisch gelöscht. Nichts verlässt diese Instanz ohne eine
             ausdrückliche Aktion der Spielleitung.
           </li>
         </ul>
@@ -311,9 +332,9 @@ function PrivacyDe() {
               verarbeiten. Das <em>Live</em>-Audio einer Sprachsitzung läuft nicht
               über diesen Weg: es fließt unmittelbar zwischen dieser Instanz,
               Discord und den unter dieser Ziffer genannten Sprach-Anbietern.
-              Gespeicherte Highlight-Clips (Ziffer 4) werden dagegen wie jeder
-              andere Web-Inhalt über diesen Anbieter ausgeliefert, sobald die
-              Spielleitung sie in der Web-Oberfläche abspielt.
+              Gespeicherte Highlight-Clips und Sitzungsaufnahmen (Ziffer 4) werden dagegen
+              wie jeder andere Web-Inhalt über diesen Anbieter ausgeliefert, sobald die
+              Spielleitung sie in der Web-Oberfläche abspielt oder herunterlädt.
             </li>
           )}
         </ul>
@@ -328,15 +349,15 @@ function PrivacyDe() {
 
       <Section heading="6. Speicherort">
         <p>
-          Die Datenbank dieser Instanz — Konten, Kampagnen, Transkripte, Einbettungen und
-          gespeicherte Highlights — liegt an folgendem Ort:{" "}
+          Die Datenbank dieser Instanz — Konten, Kampagnen, Transkripte, Einbettungen,
+          gespeicherte Highlights und Sitzungsaufnahmen — liegt an folgendem Ort:{" "}
           <OperatorValue value={OPERATOR.hostingLocation} />. Eine Übermittlung an die
           unter Ziffer 5 genannten Anbieter findet nur zur Erbringung der jeweiligen Funktion
           statt.
         </p>
         <p>
-          Highlight-Clips, gespeicherte Bilder und Zugangsschlüssel für externe Anbieter
-          verschlüsselt die Anwendung, bevor sie gespeichert werden.{" "}
+          Highlight-Clips, Sitzungsaufnahmen, gespeicherte Bilder und Zugangsschlüssel für
+          externe Anbieter verschlüsselt die Anwendung, bevor sie gespeichert werden.{" "}
           {OPERATOR.encryptedStorage && (
             <>
               Zusätzlich ist der Datenträger, auf dem die Datenbank liegt, verschlüsselt.
@@ -385,6 +406,12 @@ function PrivacyDe() {
           </li>
           <li>
             <strong>Clip-Kandidaten:</strong> bis zur Durchsicht, spätestens 7 Tage.
+          </li>
+          <li>
+            <strong>Sitzungsaufnahmen (Ziffer 4):</strong> bis zur manuellen Löschung
+            durch die Spielleitung (oder Löschung der Kampagne), spätestens jedoch bis
+            zum Ablauf der konfigurierten Aufbewahrungsfrist (Standard: 7 Tage nach
+            Aufnahmeende), wonach sie automatisch gelöscht werden.
           </li>
           <li>
             <strong>Anmeldesitzungen:</strong> bis zum Abmelden bzw. Ablauf (30 Tage),

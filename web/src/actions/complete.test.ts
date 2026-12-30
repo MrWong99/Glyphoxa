@@ -29,14 +29,14 @@ const kinds = (rows: ActionRow[]) => rows.map((r) => r.kind);
 const accept = (text: string, row: CompletionRow) => text.slice(0, row.start) + row.insert + text.slice(row.end);
 
 describe("name completion", () => {
-  it("lists all fourteen for a bare slash", () => {
+  it("lists all fifteen for a bare slash", () => {
     const rows = rowsFor("/");
-    expect(rows).toHaveLength(14);
+    expect(rows).toHaveLength(15);
     expect(kinds(rows).every((k) => k === "action")).toBe(true);
   });
 
   it("lists them for an empty line too (the Action bar opens its list on ArrowDown)", () => {
-    expect(rowsFor("")).toHaveLength(14);
+    expect(rowsFor("")).toHaveLength(15);
   });
 
   it("puts the usable ones first and keeps the others, with their reason", () => {
@@ -52,6 +52,7 @@ describe("name completion", () => {
       "where",
       "scene",
       "clip",
+      "record",
       "standin",
       "end",
       "mute",
@@ -63,9 +64,10 @@ describe("name completion", () => {
 
   it("filters by name prefix", () => {
     expect(actionNames(rowsFor("/mu"))).toEqual(["mute", "muteall"]);
-    // Names and aliases that begin with it (stop is an alias of end); start is
-    // last because a session is already live.
-    expect(actionNames(rowsFor("/s"))).toEqual(["say", "scene", "standin", "end", "search", "start"]);
+    // Names and aliases that begin with it (stop is an alias of end); record
+    // matches via its translated title ("Record session"); start is last
+    // because a session is already live.
+    expect(actionNames(rowsFor("/s"))).toEqual(["say", "scene", "standin", "end", "search", "record", "start"]);
     // From three letters on, a name that contains it counts too.
     expect(actionNames(rowsFor("/all"))).toEqual(["muteall"]);
     expect(actionNames(rowsFor("/s", IDLE)).slice(0, 2)).toEqual(["start", "search"]);
@@ -89,8 +91,26 @@ describe("name completion", () => {
     expect(actionNames(rowsFor("/glyph")).sort()).toEqual(
       ["use", "start", "end", "mute", "muteall", "recap", "search"].sort(),
     );
-    expect(rowsFor("/glyphoxa ")).toHaveLength(14);
-    expect(actionNames(rowsFor("/glyphoxa re"))).toEqual(["recap"]);
+    expect(rowsFor("/glyphoxa ")).toHaveLength(15);
+    expect(actionNames(rowsFor("/glyphoxa re"))).toEqual(["record", "recap"]);
+  });
+
+  it("completes and labels /record start and /record stop (ADR-0081)", () => {
+    const blank = rowsFor("/record ");
+    expect(labels(blank)).toEqual(["start", "stop"]);
+    expect(kinds(blank)).toEqual(["completion", "completion", "run"]);
+
+    const partial = rowsFor("/record st");
+    expect(labels(partial)).toEqual(["start", "stop"]);
+    expect(accept("/record st", completions(partial)[0]!)).toBe("/record start ");
+
+    const startRun = runOf(rowsFor("/record start"));
+    expect(startRun?.bound).toEqual({ state: "ready", invocation: { action: "record", mode: "start" } });
+    expect(startRun?.label).toBe("Start recording the session");
+
+    const stopRun = runOf(rowsFor("/record stop"));
+    expect(stopRun?.bound).toEqual({ state: "ready", invocation: { action: "record", mode: "stop" } });
+    expect(stopRun?.label).toBe("Stop and save the recording");
   });
 
   it("binds /clip with default or explicit 15-120 seconds (#694)", () => {

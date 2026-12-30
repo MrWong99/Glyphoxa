@@ -133,6 +133,21 @@ func (a sessionControlAdapter) GetSessionState(ctx context.Context, tenantID, ca
 					dto.Y = pm.Y
 					st.PartyMarker = dto
 				}
+				if rec, err := a.store.GetActiveRecordingForSession(ctx, vs.ID); err == nil {
+					recStarted := rec.StartedAt
+					st.RecordingActive = true
+					st.RecordingID = rec.ID.String()
+					st.RecordingStartedAt = &recStarted
+				}
+			} else if rc, ok := ctl.(interface {
+				ActiveRecording(ctx context.Context, tenantID uuid.UUID) (storage.VoiceSessionRecording, bool, error)
+			}); ok {
+				if rec, recActive, err := rc.ActiveRecording(ctx, tenantID); err == nil && recActive {
+					recStarted := rec.StartedAt
+					st.RecordingActive = true
+					st.RecordingID = rec.ID.String()
+					st.RecordingStartedAt = &recStarted
+				}
 			}
 			return st, nil
 		}
@@ -206,6 +221,46 @@ func (a sessionControlAdapter) SetStandIn(ctx context.Context, tenantID, campaig
 		return mapSessionControlErr(err)
 	}
 	return nil
+}
+
+func (a sessionControlAdapter) SetRecording(ctx context.Context, tenantID, campaignID uuid.UUID, active bool) (glyphoxatools.RecordingState, error) {
+	_, ctl, live, err := a.activeCampaignSession(ctx, tenantID, campaignID)
+	if err != nil {
+		return glyphoxatools.RecordingState{}, err
+	}
+	if !live {
+		return glyphoxatools.RecordingState{}, glyphoxatools.ErrNoLiveSession
+	}
+	var rec storage.VoiceSessionRecording
+	if active {
+		rec, err = ctl.StartRecording(ctx, tenantID)
+	} else {
+		rec, err = ctl.StopRecording(ctx, tenantID)
+	}
+	if err != nil {
+		return glyphoxatools.RecordingState{}, mapSessionControlErr(err)
+	}
+	st := glyphoxatools.RecordingState{
+		Active:     active,
+		DurationMs: rec.DurationMs,
+		SizeBytes:  rec.SizeBytes,
+	}
+	if rec.ID != uuid.Nil {
+		st.RecordingID = rec.ID.String()
+	}
+	if !rec.StartedAt.IsZero() {
+		started := rec.StartedAt
+		st.StartedAt = &started
+	}
+	if rec.EndedAt != nil && !rec.EndedAt.IsZero() {
+		ended := *rec.EndedAt
+		st.EndedAt = &ended
+	}
+	if !rec.ExpiresAt.IsZero() {
+		exp := rec.ExpiresAt
+		st.ExpiresAt = &exp
+	}
+	return st, nil
 }
 
 func mapSessionControlErr(err error) error {

@@ -3,8 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { toast } from "sonner";
 
+import { SessionService } from "@gen/glyphoxa/management/v1/management_pb";
 import { useI18n } from "@/i18n";
-import { useMuteCache, type SceneFrame } from "./muteCache";
+import { invalidateMethodQueries } from "@/lib/queryClient";
+import { useMuteCache, type RecordingFrame, type SceneFrame } from "./muteCache";
 
 // useSessionEvents is the SSE transcript client (#73, ADR-0014 Hop-B). When a
 // voice session is live it seeds a TanStack query from the JSON snapshot
@@ -145,7 +147,7 @@ export function useSessionEvents(
   // The SSE "mute" frame patches the SHARED getSession cache (not the transcript
   // cache), so the Voice panel reflects a mute from EITHER surface without a
   // reload (#211, AC5). patchOne is referentially stable, so it is a safe effect dep.
-  const { patchOne, patchSpendCap, patchStandIn, patchScene } = useMuteCache();
+  const { patchOne, patchSpendCap, patchStandIn, patchScene, patchRecording } = useMuteCache();
   // The standin frame raises a toast; a ref keeps the stream from being torn
   // down and reopened when the display language changes.
   const { t } = useI18n();
@@ -333,6 +335,15 @@ export function useSessionEvents(
         // state again.
         patchScene(JSON.parse((e as MessageEvent).data) as SceneFrame);
       });
+      source.addEventListener("recording", (e) => {
+        seen(e);
+        // A Voice Session Recording started or stopped (ADR-0081): patch
+        // activeRecording on the shared getSession cache and refresh the
+        // recordings list on both start and stop transitions.
+        const r = JSON.parse((e as MessageEvent).data) as RecordingFrame;
+        patchRecording(r);
+        void invalidateMethodQueries(queryClient, SessionService.method.listRecordings);
+      });
       source.addEventListener("spendcap", (e) => {
         seen(e);
         // The session's estimated spend crossed a cap (#130): flip the spend-cap
@@ -361,7 +372,7 @@ export function useSessionEvents(
       clearTimeout(retryTimer);
       es?.close();
     };
-  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap, patchStandIn, patchScene]);
+  }, [active, sessionId, hasSnapshot, queryClient, patchOne, patchSpendCap, patchStandIn, patchScene, patchRecording]);
 
   // snapshotFailed only counts for a session that exists — a null id is the
   // never-run state, not a failure — and only when the snapshot NEVER landed (no

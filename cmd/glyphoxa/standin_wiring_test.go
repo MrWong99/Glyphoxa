@@ -15,6 +15,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/observe"
 	"github.com/MrWong99/Glyphoxa/internal/presence"
 	"github.com/MrWong99/Glyphoxa/internal/recall"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/session"
 	"github.com/MrWong99/Glyphoxa/internal/spend"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
@@ -59,12 +60,12 @@ func TestStandInCommand_RegisteredOnBothCommandSurfaces(t *testing.T) {
 	intentControl := session.NewIntentControl(store, log, session.IntentControlConfig{})
 
 	surfaces := map[string][]presence.Command{
-		"voice worker": voiceWorkerCommands(mgr, store, intentControl, vd.recapEngine),
-		"all mode":     allModeCommands(mgr, store, vd.recapEngine),
+		"voice worker": voiceWorkerCommands(mgr, store, intentControl, vd.recapEngine, "", recording.DefaultTTL),
+		"all mode":     allModeCommands(mgr, store, vd.recapEngine, "", recording.DefaultTTL),
 	}
 	for name, cmds := range surfaces {
 		paths := commandPaths(cmds)
-		for _, want := range []string{"standin", "say", "direct", "scene"} {
+		for _, want := range []string{"standin", "say", "direct", "scene", "record start", "record stop", "record status"} {
 			if !paths[want] {
 				t.Errorf("%s command surface has no /%s; got %v", name, want, paths)
 			}
@@ -117,6 +118,9 @@ func TestBuildVoiceDeps_StandInWiring(t *testing.T) {
 	}
 	if deps.Journals == nil {
 		t.Error("Journals is nil; no Session Journal is scheduled at session end")
+	}
+	if deps.RecordingTTL <= 0 {
+		t.Errorf("RecordingTTL = %v, want positive default", deps.RecordingTTL)
 	}
 
 	clients := presence.NewClients(storage.New(nil), nil, nil, "", slog.New(slog.DiscardHandler))

@@ -29,6 +29,8 @@ func TestPlainMountPolicy(t *testing.T) {
 		// Session Highlight generated sound (#312) — same byte-mount posture as
 		// the clip and image for the same #408 reason.
 		"GET /api/v1/highlights/{id}/sound": auth.TenantRequired,
+		// Voice Session audio recordings (ADR-0081) — GM-only guarded byte mount.
+		"GET /api/v1/recordings/{id}/audio": auth.TenantRequired,
 		// Campaign Map images (#538, ADR-0060) — the second blob owner's byte route.
 		// TenantRequired like every other byte mount: the handler re-reads the
 		// injected tenant to scope its row load, and a session-only gate would 401.
@@ -110,9 +112,10 @@ func TestPlainMountGuestPolicy(t *testing.T) {
 			t.Errorf("%s: a state-changing mount is open to guests (%v)", pattern, posture.Rights())
 		}
 	}
-	// The four that must stay closed, named — so removing one from this list
+	// The five that must stay closed, named — so removing one from this list
 	// is as deliberate as adding a row above.
 	for _, pattern := range []string{
+		"GET /api/v1/recordings/{id}/audio",
 		"GET /api/v1/campaigns/{id}/export",
 		browserPlanningCallWSPattern,
 		importMountPattern,
@@ -165,6 +168,7 @@ func TestPlainMountCampaignScoped(t *testing.T) {
 		"GET /api/v1/highlights/{id}/clip":              true,
 		"GET /api/v1/highlights/{id}/image":             true,
 		"GET /api/v1/highlights/{id}/sound":             true,
+		"GET /api/v1/recordings/{id}/audio":             true,
 		"GET /api/v1/themes/{themeId}/assets/{surface}": true,
 	}
 	if !maps.Equal(plainMountCampaignScoped, want) {

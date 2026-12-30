@@ -28,6 +28,7 @@ import {
   PinSchema,
   PostRecapResponseSchema,
   ProviderService,
+  RecordingSchema,
   RollDiceResponseSchema,
   SearchTranscriptLinesResponseSchema,
   SessionService,
@@ -35,6 +36,8 @@ import {
   SetAllMuteResponseSchema,
   SetPartyMarkerResponseSchema,
   SetStandInResponseSchema,
+  StartRecordingResponseSchema,
+  StopRecordingResponseSchema,
   TextChannelSchema,
   TranscriptLineMatchSchema,
   VoiceChannelSchema,
@@ -237,6 +240,29 @@ export function mountHost(opts: HostOpts = {}): Harness {
         clipHighlight: async (req) => {
           await on("clipHighlight", { seconds: req.seconds });
           return create(ClipHighlightResponseSchema, { seconds: req.seconds > 0 ? req.seconds : 45 });
+        },
+        startRecording: async () => {
+          await on("startRecording", {});
+          return create(StartRecordingResponseSchema, {
+            recording: create(RecordingSchema, {
+              id: "rec-1",
+              voiceSessionId: "vs-live",
+              campaignId: "c1",
+              status: "recording",
+              startedAt: timestampFromDate(new Date()),
+            }),
+          });
+        },
+        stopRecording: async () => {
+          await on("stopRecording", {});
+          return create(StopRecordingResponseSchema, {
+            recording: create(RecordingSchema, {
+              id: "rec-1",
+              voiceSessionId: "vs-live",
+              campaignId: "c1",
+              status: "ready",
+            }),
+          });
         },
         rollDice: async (req) => {
           await on("rollDice", { expression: req.expression });

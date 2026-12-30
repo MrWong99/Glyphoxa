@@ -93,3 +93,41 @@ func TestHandleAutocompleteEndToEndGroupedSubcommand(t *testing.T) {
 		t.Errorf("grouped autocomplete result = %+v, want one 'li-hit'", got.Choices)
 	}
 }
+
+func TestHandleCommandEndToEndRecordSubcommand(t *testing.T) {
+	reg := testRegistry(testGuild, operatorID)
+	ran := false
+	reg.Register(Command{Path: "record start", GMOnly: true, Handle: func(_ context.Context, ic *Interaction) error {
+		ran = true
+		return ic.ReplyEphemeral("recording started")
+	}})
+
+	payload := `{
+		"id": "10", "application_id": "2", "type": 2, "token": "t", "version": 1,
+		"guild_id": "` + testGuild + `",
+		"member": {"user": {"id": "` + operatorID + `", "username": "gm"}},
+		"data": {"id": "11", "name": "record", "type": 1,
+			"options": [{"type": 1, "name": "start"}]}
+	}`
+	var aci discord.ApplicationCommandInteraction
+	if err := json.Unmarshal([]byte(payload), &aci); err != nil {
+		t.Fatalf("unmarshal record interaction: %v", err)
+	}
+
+	var reply discord.MessageCreate
+	e := &events.ApplicationCommandInteractionCreate{
+		ApplicationCommandInteraction: aci,
+		Respond: func(_ discord.InteractionResponseType, data discord.InteractionResponseData, _ ...rest.RequestOpt) error {
+			reply = data.(discord.MessageCreate)
+			return nil
+		},
+	}
+	reg.HandleCommand(e)
+
+	if !ran {
+		t.Fatal("record start subcommand handler did not run")
+	}
+	if reply.Content != "recording started" {
+		t.Errorf("reply = %q, want 'recording started'", reply.Content)
+	}
+}

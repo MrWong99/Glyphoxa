@@ -340,6 +340,7 @@ const validateScreenSearch = (search: Record<string, unknown>): ScreenSearch => 
   session: str(search.session),
   line: str(search.line),
   highlight: str(search.highlight),
+  tab: str(search.tab),
   map: str(search.map),
   thread: str(search.thread),
   agent: str(search.agent),

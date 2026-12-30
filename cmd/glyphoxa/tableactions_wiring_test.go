@@ -63,18 +63,28 @@ func tableActionProbes(client managementv1connect.SessionServiceClient) map[stri
 			_, err := client.PostRecap(ctx, connect.NewRequest(&managementv1.PostRecapRequest{Text: " ", ChannelId: "1"}))
 			return code(err)
 		},
+		"ListRecordings": func(ctx context.Context) (connect.Code, error) {
+			_, err := client.ListRecordings(ctx, connect.NewRequest(&managementv1.ListRecordingsRequest{VoiceSessionId: "not-a-uuid"}))
+			return code(err)
+		},
+		"DeleteRecording": func(ctx context.Context) (connect.Code, error) {
+			_, err := client.DeleteRecording(ctx, connect.NewRequest(&managementv1.DeleteRecordingRequest{Id: "not-a-uuid"}))
+			return code(err)
+		},
 	}
 }
 
 // wantTableActionCodes is what a WIRED server answers the probes with.
 var wantTableActionCodes = map[string]connect.Code{
-	"RollDice":       0,
-	"Say":            connect.CodeInvalidArgument,
-	"Direct":         connect.CodeInvalidArgument,
-	"SetPartyMarker": connect.CodeInvalidArgument,
-	"SetScene":       connect.CodeNotFound,
-	"SpeakRecap":     connect.CodeInvalidArgument,
-	"PostRecap":      connect.CodeInvalidArgument,
+	"RollDice":        0,
+	"Say":             connect.CodeInvalidArgument,
+	"Direct":          connect.CodeInvalidArgument,
+	"SetPartyMarker":  connect.CodeInvalidArgument,
+	"SetScene":        connect.CodeNotFound,
+	"SpeakRecap":      connect.CodeInvalidArgument,
+	"PostRecap":       connect.CodeInvalidArgument,
+	"ListRecordings":  connect.CodeInvalidArgument,
+	"DeleteRecording": connect.CodeInvalidArgument,
 }
 
 // serveSessionService mounts srv for a signed-in GM and returns its client.
@@ -111,7 +121,7 @@ func TestWireTableActions_BothControlSurfaces(t *testing.T) {
 		sharer := rpc.NewDeploymentSharer(store, nil, log)
 		srv := rpc.NewSessionServer(ctl, store, nil, log)
 		srv.SetSharing(sharer, ctl, store)
-		wireTableActions(srv, ctl, store, sharer)
+		wireTableActions(srv, ctl, store, nil, sharer)
 
 		for action, probe := range tableActionProbes(serveSessionService(t, srv)) {
 			got, err := probe(context.Background())

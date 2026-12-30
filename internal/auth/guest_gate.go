@@ -326,6 +326,11 @@ var gmOnlyProcedures = map[string]struct{}{
 	managementv1connect.SessionServiceSetStandInProcedure:               {},
 	managementv1connect.SessionServiceGenerateRecapProcedure:            {},
 	managementv1connect.SessionServiceForgetSessionMemoryProcedure:      {},
+	// Voice Session Audio Recordings: strictly GM-only, never exposed to Campaign Guests.
+	managementv1connect.SessionServiceStartRecordingProcedure:  {},
+	managementv1connect.SessionServiceStopRecordingProcedure:   {},
+	managementv1connect.SessionServiceListRecordingsProcedure:  {},
+	managementv1connect.SessionServiceDeleteRecordingProcedure: {},
 	// The Table Actions (ADR-0070). RollDice is here too: `/roll` is anyone's
 	// on Discord (ADR-0010), but the web roll is the GM's.
 	managementv1connect.SessionServiceRollDiceProcedure:       {},

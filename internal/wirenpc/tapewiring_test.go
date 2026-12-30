@@ -3,12 +3,14 @@ package wirenpc
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/goleak"
 
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/tape"
 	"github.com/MrWong99/Glyphoxa/pkg/voice/voiceevent"
 )
@@ -113,7 +115,7 @@ func TestTapeWiring_ArmedTapeNoStoreDoesNotPanic(t *testing.T) {
 	defer tp.Close()
 	bus := voiceevent.NewBus()
 
-	unsub := wireTapeConsent(context.Background(), bus, tp, uuid.New(), nil, 0, discardLog())
+	unsub := wireTapeConsent(context.Background(), bus, []ConsentReconciler{tp}, uuid.New(), nil, 0, discardLog())
 	// Publishing must not reach a nil-store reconcile.
 	bus.Publish(voiceevent.TapeConsentChanged{CampaignID: uuid.New().String(), SpeakerID: "111", Granted: true})
 	unsub()
@@ -136,7 +138,7 @@ func TestTapeWiring_ReseedsAndReconcilesAuthoritatively(t *testing.T) {
 	// bus fast path; a cancellable ctx stops the poller goroutine at test end.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	unsub := wireTapeConsent(ctx, bus, tp, cid, store, time.Hour, discardLog())
+	unsub := wireTapeConsent(ctx, bus, []ConsentReconciler{tp}, cid, store, time.Hour, discardLog())
 	defer unsub()
 
 	// Reseed at cycle start armed 111 from the store (finding 2).
@@ -167,7 +169,7 @@ func TestTapeWiring_IgnoresOtherCampaign(t *testing.T) {
 	bus := voiceevent.NewBus()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	unsub := wireTapeConsent(ctx, bus, tp, sessionCID, store, time.Hour, discardLog())
+	unsub := wireTapeConsent(ctx, bus, []ConsentReconciler{tp}, sessionCID, store, time.Hour, discardLog())
 	defer unsub()
 
 	if !laneCaptured(tp, "111", time.Now()) {
@@ -225,7 +227,7 @@ func TestTapeWiring_PollerConvergesCrossPod(t *testing.T) {
 	bus := voiceevent.NewBus()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	unsub := wireTapeConsent(ctx, bus, tp, cid, store, 10*time.Millisecond, discardLog())
+	unsub := wireTapeConsent(ctx, bus, []ConsentReconciler{tp}, cid, store, 10*time.Millisecond, discardLog())
 	defer unsub()
 
 	// A grant lands in the DB out of band (the button was dispatched on ANOTHER pod),
@@ -260,7 +262,7 @@ func TestTapeWiring_PollerStopsOnCtxCancel(t *testing.T) {
 	bus := voiceevent.NewBus()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	unsub := wireTapeConsent(ctx, bus, tp, cid, store, 5*time.Millisecond, discardLog())
+	unsub := wireTapeConsent(ctx, bus, []ConsentReconciler{tp}, cid, store, 5*time.Millisecond, discardLog())
 
 	// Let the poller run a few ticks, then cancel: the goroutine must exit.
 	time.Sleep(20 * time.Millisecond)
@@ -283,7 +285,7 @@ func TestTapeWiring_PollerContinuesAfterError(t *testing.T) {
 	bus := voiceevent.NewBus()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	unsub := wireTapeConsent(ctx, bus, tp, cid, store, 10*time.Millisecond, discardLog())
+	unsub := wireTapeConsent(ctx, bus, []ConsentReconciler{tp}, cid, store, 10*time.Millisecond, discardLog())
 	defer unsub()
 
 	base.set(cid, "111") // durable grant, but the next read(s) still error
@@ -336,7 +338,7 @@ func TestTapeWiring_ReconcileReadsAreBounded(t *testing.T) {
 	bus := voiceevent.NewBus()
 	ctx, cancel := context.WithCancel(context.Background()) // cycle ctx: NO deadline of its own
 	defer cancel()
-	unsub := wireTapeConsent(ctx, bus, tp, cid, store, time.Hour, discardLog())
+	unsub := wireTapeConsent(ctx, bus, []ConsentReconciler{tp}, cid, store, time.Hour, discardLog())
 	defer unsub()
 
 	// The seed reconcile plus one bus-event reconcile must both be bounded.
@@ -393,5 +395,130 @@ func TestParseTapeConsentCustomID(t *testing.T) {
 		if _, _, ok := ParseTapeConsentCustomID(foreign); ok {
 			t.Errorf("ParseTapeConsentCustomID(%q) ok = true, want false", foreign)
 		}
+	}
+}
+
+type fakeRecorderTarget struct {
+	recording atomic.Bool
+	mu        sync.Mutex
+	consented []string
+	calls     int
+}
+
+func (f *fakeRecorderTarget) IsRecording() bool {
+	return f.recording.Load()
+}
+
+func (f *fakeRecorderTarget) ReconcileConsent(ids []string) {
+	f.mu.Lock()
+	f.consented = append([]string(nil), ids...)
+	f.calls++
+	f.mu.Unlock()
+}
+
+func (f *fakeRecorderTarget) snapshot() ([]string, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.consented...), f.calls
+}
+
+// TestTapeWiring_AudioTapOptionsFanOut pins ADR-0081 tap installation: taps are
+// installed when either Tape or Recorder is present (so mid-session recording
+// start works without reconnecting Discord even when TapeArmed is false), and
+// omitted only when both are nil.
+func TestTapeWiring_AudioTapOptionsFanOut(t *testing.T) {
+	if got := audioInboundTapOptions(nil, nil); got != nil {
+		t.Errorf("audioInboundTapOptions(nil, nil) = %v, want nil", got)
+	}
+	if got := audioPumpTapOptions(nil, nil); got != nil {
+		t.Errorf("audioPumpTapOptions(nil, nil) = %v, want nil", got)
+	}
+	if got := consentReconcilers(nil, nil); len(got) != 0 {
+		t.Errorf("consentReconcilers(nil, nil) = %v, want empty", got)
+	}
+
+	rec := recording.NewRecorder(nil, nil)
+	if got := len(audioInboundTapOptions(nil, rec)); got != 1 {
+		t.Errorf("audioInboundTapOptions(nil, rec) = %d options, want 1", got)
+	}
+	if got := len(audioPumpTapOptions(nil, rec)); got != 1 {
+		t.Errorf("audioPumpTapOptions(nil, rec) = %d options, want 1", got)
+	}
+	if got := len(consentReconcilers(nil, rec)); got != 1 {
+		t.Errorf("consentReconcilers(nil, rec) = %d targets, want 1", got)
+	}
+
+	tp := tape.New(tape.Window, nil, nil)
+	defer tp.Close()
+	if got := len(audioInboundTapOptions(tp, rec)); got != 1 {
+		t.Errorf("audioInboundTapOptions(tp, rec) = %d options, want 1", got)
+	}
+	if got := len(audioPumpTapOptions(tp, rec)); got != 1 {
+		t.Errorf("audioPumpTapOptions(tp, rec) = %d options, want 1", got)
+	}
+	if got := len(consentReconcilers(tp, rec)); got != 2 {
+		t.Errorf("consentReconcilers(tp, rec) = %d targets, want 2", got)
+	}
+}
+
+// TestTapeWiring_RecorderConsentPollsOnlyWhileRecording pins ADR-0081 consent
+// decoupling: when only a Recorder is wired (TapeArmed == false), the cross-pod
+// poller stays quiet while idle, begins reconciling as soon as IsRecording()
+// turns true, and same-pod TapeConsentChanged events always reconcile both Tape
+// and Recorder.
+func TestTapeWiring_RecorderConsentPollsOnlyWhileRecording(t *testing.T) {
+	cid := uuid.New()
+	base := newFakeConsentStore()
+	base.set(cid, "speaker-1")
+	store := &errConsentStore{fakeConsentStore: base}
+
+	rec := &fakeRecorderTarget{}
+	bus := voiceevent.NewBus()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	unsub := wireTapeConsent(ctx, bus, []ConsentReconciler{rec}, cid, store, 10*time.Millisecond, discardLog())
+	defer unsub()
+
+	// While idle, several poll intervals pass with zero DB reads.
+	time.Sleep(45 * time.Millisecond)
+	if reads := store.readCount(); reads != 0 {
+		t.Fatalf("idle recorder triggered %d store reads, want 0", reads)
+	}
+
+	// Same-pod TapeConsentChanged still reconciles immediately even while idle.
+	bus.Publish(voiceevent.TapeConsentChanged{CampaignID: cid.String(), SpeakerID: "speaker-1", Granted: true})
+	if ids, _ := rec.snapshot(); len(ids) != 1 || ids[0] != "speaker-1" {
+		t.Fatalf("same-pod bus event consented = %v, want [speaker-1]", ids)
+	}
+
+	// Cross-pod change while recording is active converges via poller.
+	base.set(cid, "speaker-1", "speaker-2")
+	rec.recording.Store(true)
+	deadline := time.After(2 * time.Second)
+	for {
+		if ids, _ := rec.snapshot(); len(ids) == 2 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("poller did not reconcile active recorder after cross-pod consent update")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+
+	// Both tape and recorder receive updates together when both are wired.
+	tp := tape.New(tape.Window, nil, nil)
+	defer tp.Close()
+	rec2 := &fakeRecorderTarget{}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	unsub2 := wireTapeConsent(ctx2, bus, []ConsentReconciler{tp, rec2}, cid, base, time.Hour, discardLog())
+	defer unsub2()
+	if !laneCaptured(tp, "speaker-2", time.Now()) {
+		t.Fatal("tape did not receive cycle-start reseed when paired with recorder")
+	}
+	if ids, _ := rec2.snapshot(); len(ids) != 2 {
+		t.Fatalf("recorder did not receive cycle-start reseed when paired with tape: %v", ids)
 	}
 }

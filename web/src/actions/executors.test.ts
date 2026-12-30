@@ -67,6 +67,34 @@ describe("errorOutcome", () => {
     ["PostRecap", Code.PermissionDenied, "not_guild_member", "recap", "", "refused", "actions.errNotGuildMember"],
     ["PostRecap", Code.Unavailable, "discord_post_failed", "recap", "", "refused", "actions.errPostFailed"],
     ["PostRecap", Code.Unavailable, "discord_post_partial", "recap", "", "refused", "actions.errPostPartial"],
+    [
+      "StartRecording",
+      Code.AlreadyExists,
+      "recording_already_active",
+      "record",
+      "",
+      "refused",
+      "actions.errAlreadyRecording",
+    ],
+    ["StopRecording", Code.FailedPrecondition, "no_active_recording", "record", "", "refused", "actions.errNotRecording"],
+    [
+      "StartRecording",
+      Code.Unavailable,
+      "recording_unavailable",
+      "record",
+      "",
+      "refused",
+      "actions.errRecordingUnavailable",
+    ],
+    [
+      "StartRecording",
+      Code.ResourceExhausted,
+      "recording_quota_exceeded",
+      "record",
+      "",
+      "refused",
+      "actions.errRecordingQuotaExceeded",
+    ],
   ] as const;
 
   it("translates every reason the Table Action procedures mark, in both languages", () => {

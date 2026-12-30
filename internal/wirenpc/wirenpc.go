@@ -21,6 +21,7 @@ import (
 	"github.com/MrWong99/Glyphoxa/internal/highlight"
 	"github.com/MrWong99/Glyphoxa/internal/llmbuild"
 	"github.com/MrWong99/Glyphoxa/internal/observe"
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 	"github.com/MrWong99/Glyphoxa/internal/storage"
 	"github.com/MrWong99/Glyphoxa/internal/tape"
 	"github.com/MrWong99/Glyphoxa/pkg/tool"
@@ -505,6 +506,25 @@ type Config struct {
 	// exit) so the session Manager can cut manual GM `/clip [seconds]` snapshots
 	// from the live tape (#694).
 	BindTape func(t *tape.Tape, state *highlight.SessionState)
+
+	// Recorder, when non-nil, is the session's GM-controlled Ogg/Opus audio
+	// recorder (ADR-0081). connectAndServe fans inbound Speaker Opus frames and
+	// outbound agent Opus frames out to both Tape (if armed) and Recorder (if
+	// non-nil), independent of campaign.TapeArmed so mid-session recording start
+	// works without reconnecting Discord. wireTapeConsent also reconciles
+	// Recorder's consent set alongside Tape. Always ignored on Planning Calls.
+	Recorder *recording.Recorder
+	// OnRecordingDisclosure, when non-nil, is called on each Voice Session
+	// reconnect cycle with a closure bound to that cycle's Discord client and
+	// voice channel text chat that posts the recording consent disclosure (with
+	// the shared Consent/Revoke buttons), and with nil when the cycle ends.
+	// Ignored on Planning Calls.
+	OnRecordingDisclosure func(fn func(context.Context) error)
+	// OnConsentDisclosed, when non-nil, is called whenever the session posts a
+	// disclosure carrying the Consent/Revoke buttons (either the combined
+	// session-start disclosure for a tape-armed Campaign or a mid-session
+	// recording disclosure), so the session Manager avoids duplicate notices.
+	OnConsentDisclosed func()
 
 	// ClipReplayLoader, when non-nil, loads a promoted Session Highlight's clip by
 	// its blob key and decodes it into playable chunks for the voice-replay path

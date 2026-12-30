@@ -3,6 +3,8 @@ package session
 import (
 	"errors"
 	"strings"
+
+	"github.com/MrWong99/Glyphoxa/internal/recording"
 )
 
 // Start-precondition fail codes (#483 M4). In a split deployment a worker's
@@ -78,6 +80,11 @@ var controlFailCodes = []struct {
 	// Manual Highlight clipping (#694).
 	{"tape_disabled", ErrTapeDisabled},
 	{"no_consented_audio", ErrNoConsentedAudio},
+	// Voice Session audio recordings (ADR-0081).
+	{"recording_already_active", recording.ErrAlreadyActive},
+	{"no_active_recording", recording.ErrNotActive},
+	{"recording_unavailable", recording.ErrCodecUnavailable},
+	{"recording_quota_exceeded", recording.ErrQuotaExceeded},
 }
 
 // EncodeControlFailure renders a Manager live-control refusal for

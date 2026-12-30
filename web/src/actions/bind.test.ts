@@ -417,6 +417,20 @@ describe("/recap", () => {
   });
 });
 
+describe("/record (ADR-0081)", () => {
+  it("binds start and stop positional or keyed", () => {
+    expect(ready("/record start")).toEqual({ action: "record", mode: "start" });
+    expect(ready("/record stop")).toEqual({ action: "record", mode: "stop" });
+    expect(ready("/record mode:start")).toEqual({ action: "record", mode: "start" });
+    expect(ready("/record mode:stop")).toEqual({ action: "record", mode: "stop" });
+  });
+
+  it("reports missing or invalid mode", () => {
+    expect(incomplete("/record ").missing.name).toBe("mode");
+    expect(problem("/record pause")).toBe("Use “start” or “stop”, not “pause”.");
+  });
+});
+
 describe("exactMatches", () => {
   it("compares folded, with inner space collapsed, and never matches nothing", () => {
     expect(exactMatches([OLD_BART], "old   bart")).toEqual([OLD_BART]);

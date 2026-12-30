@@ -36,6 +36,8 @@ export const KEYWORD_ID = "keyword:";
 const KEYWORD_HINTS: Partial<Record<string, MessageKey>> = {
   "where.none": "actions.kwWhereNone",
   "scene.none": "actions.kwSceneNone",
+  "record.start": "actions.kwRecordStart",
+  "record.stop": "actions.kwRecordStop",
   "direct.off": "actions.kwDirectOff",
   "standin.off": "actions.kwStandinOff",
   "mute.off": "actions.kwMuteOff",
@@ -181,6 +183,8 @@ function readyLabel(inv: Invocation, lookup: Lookup, t: TFunc): string {
       return inv.seconds > 0
         ? t("actions.runClipSeconds", { seconds: inv.seconds })
         : t("actions.runClip");
+    case "record":
+      return t(inv.mode === "start" ? "actions.runRecordStart" : "actions.runRecordStop");
     case "standin":
       return t(inv.active ? "actions.runStandinOn" : "actions.runStandinOff", { name: inv.name });
     case "use":

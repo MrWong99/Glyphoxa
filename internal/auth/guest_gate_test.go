@@ -295,6 +295,29 @@ func TestGuestGate_AgentMemoryProceduresAreGMOnly(t *testing.T) {
 	}
 }
 
+// TestGuestGate_RecordingProceduresAreGMOnly pins that Voice Session Audio
+// Recording RPCs are strictly GM-only — refused even for a Campaign Guest
+// holding transcripts.read or every Guest Right.
+func TestGuestGate_RecordingProceduresAreGMOnly(t *testing.T) {
+	t.Parallel()
+	everyRight := auth.NewRightSet(auth.GuestRights()...)
+	transcriptRight := auth.NewRightSet(auth.RightTranscriptsRead)
+	for _, proc := range []string{
+		"/glyphoxa.management.v1.SessionService/StartRecording",
+		"/glyphoxa.management.v1.SessionService/StopRecording",
+		"/glyphoxa.management.v1.SessionService/ListRecordings",
+		"/glyphoxa.management.v1.SessionService/DeleteRecording",
+	} {
+		if !auth.GMOnlyProcedure(proc) {
+			t.Errorf("%s is not classified GM-only", proc)
+		}
+		posture := auth.GuestProcedurePosture(proc)
+		if posture.Reachable() || posture.Admits(transcriptRight) || posture.Admits(everyRight) {
+			t.Errorf("%s is guest-reachable", proc)
+		}
+	}
+}
+
 // TestGuestGate_AdminServiceIgnoresTheWorkspace: a Platform Admin who is
 // acting as someone's guest must still be able to administer the instance, so
 // the gate lets every AdminService procedure through for any guest. (Its

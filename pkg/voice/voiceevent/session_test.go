@@ -38,6 +38,7 @@ func taxonomy() []Event {
 		StandInChanged{},
 		SceneChanged{},
 		ToolExecuted{},
+		RecordingStateChanged{},
 	}
 }
 

@@ -603,7 +603,7 @@ func TestMCP_ExpandedScopes_VisibilityAndDelegation(t *testing.T) {
 		"create_character", "update_character", "delete_character",
 		"update_campaign", "prepare_scene", "delete_scene",
 		"create_node", "update_node", "delete_node", "manage_edge",
-		"switch_scene", "set_agent_mute", "set_standin",
+		"switch_scene", "set_agent_mute", "set_standin", "set_recording",
 	} {
 		if pNames[forbidden] {
 			t.Errorf("player tools/list must hide GM-only tool %q", forbidden)
@@ -611,7 +611,7 @@ func TestMCP_ExpandedScopes_VisibilityAndDelegation(t *testing.T) {
 	}
 
 	// 2. Player direct call to GM-only tools is denied and audited.
-	for _, toolName := range []string{"list_proposals", "list_voices", "create_npc", "delete_agent", "switch_scene", "set_party_marker"} {
+	for _, toolName := range []string{"list_proposals", "list_voices", "create_npc", "delete_agent", "switch_scene", "set_party_marker", "set_recording"} {
 		before := len(aud.events)
 		rec := postMCP(t, mux, playerTok, map[string]any{
 			"jsonrpc": "2.0", "id": 2, "method": "tools/call",
