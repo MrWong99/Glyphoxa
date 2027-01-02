@@ -41,15 +41,35 @@ if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
 
-// jsdom implements none of the Pointer Capture APIs that Radix Select (the KG
-// entry Type picker, #129) probes when opening its listbox. Stub them so the
-// dropdown mounts and its options are selectable under test — the observable
+// jsdom 31.1+ implements Pointer Capture APIs on Element.prototype, but its
+// simulated mouse has no pressed buttons so setPointerCapture throws
+// NotFoundError when Radix Select (the KG entry Type picker, #129) opens its
+// listbox under synthetic events. Override unconditionally so the dropdown
+// mounts and its options remain selectable under test — the observable
 // behaviour is the chosen NodeType, not pointer capture.
 if (typeof Element !== "undefined") {
   const el = Element.prototype as unknown as Record<string, unknown>;
-  el.hasPointerCapture ??= () => false;
-  el.setPointerCapture ??= () => {};
-  el.releasePointerCapture ??= () => {};
+  el.hasPointerCapture = () => false;
+  el.setPointerCapture = () => {};
+  el.releasePointerCapture = () => {};
+}
+
+// jsdom 31.1+ implements window.matchMedia against a fixed 1024px viewport,
+// which matches BREAKPOINTS.stack (1100px) and flips desktop component tests
+// into stacked/sheet mode. Default tests to a desktop viewport (matches: false);
+// responsive and reduced-motion tests stub window.matchMedia explicitly.
+if (typeof window !== "undefined") {
+  window.matchMedia = (query: string) =>
+    ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }) as MediaQueryList;
 }
 
 // jsdom has no EventSource; the Session screen opens one for the live transcript

@@ -128,7 +128,7 @@ ollama:
     # Pinned to an immutable release tag for reproducible installs: the model
     # cache below outlives the pod, so a floating tag could silently bump the
     # engine across restarts (#826).
-    tag: "0.40.25"
+    tag: "0.40.26"
     pullPolicy: IfNotPresent
   port: 11434
   # The embedding model pulled on first start (ADR-0011: v1.0 embeds through
@@ -213,7 +213,7 @@ backup:
     image:
       repository: amazon/aws-cli
       # Pinned to an immutable release tag for reproducible offsite backups (#826).
-      tag: "2.44.5"
+      tag: "2.44.11"
       pullPolicy: IfNotPresent
 
 # cloudflared Tunnel (#517) — outbound-only public exposure for a deployment
@@ -409,7 +409,9 @@ postgres:
   image:
     repository: pgvector/pgvector
     # Pinned >= 0.8.0 so hnsw.iterative_scan is guaranteed on every deploy (#691).
-    tag: 0.8.7-pg17
+    # Keep the -bookworm variant (matching 0.8.7-pg17's Debian Bookworm base) so
+    # in-place upgrades of existing PVCs do not hit a glibc collation mismatch.
+    tag: 1.0.0-pg17-bookworm
     pullPolicy: IfNotPresent
   service:
     port: 5432
@@ -1080,7 +1082,7 @@ monitoring:
   image:
     repository: victoriametrics/victoria-metrics
     # Pinned VictoriaMetrics single-node release tag (verified active).
-    tag: v1.158.0
+    tag: v1.159.0
     pullPolicy: IfNotPresent
 
   # ClusterIP Service and container HTTP port (vmui + PromQL API + /health).

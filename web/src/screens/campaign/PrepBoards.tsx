@@ -478,6 +478,9 @@ function BoardCard({
   const nameButton = useRef<HTMLButtonElement | null>(null);
   // Where focus goes when the rename row closes: back to the name it replaced.
   const refocusName = useRef(false);
+  // Set when "Rename" was picked from the board menu so onCloseAutoFocus does
+  // not return focus to the menu trigger over the newly mounted rename input.
+  const focusRenameAfterMenu = useRef(false);
 
   const startRename = () => {
     setDraft(name);
@@ -495,9 +498,6 @@ function BoardCard({
     endRename();
   };
 
-  // "Rename" in the menu closes the menu, and the menu hands focus back to its
-  // trigger a tick later — so the field takes focus a frame after that, not on
-  // mount.
   useEffect(() => {
     if (!renaming) return;
     const frame = requestAnimationFrame(() => {
@@ -622,8 +622,21 @@ function BoardCard({
               <MoreVertical size={15} />
             </IconButton>
           }
+          onCloseAutoFocus={(event) => {
+            if (!focusRenameAfterMenu.current) return;
+            focusRenameAfterMenu.current = false;
+            event.preventDefault();
+            renameInput.current?.focus();
+            renameInput.current?.select();
+          }}
         >
-          <MenuItem icon={<Pencil size={14} />} onSelect={startRename}>
+          <MenuItem
+            icon={<Pencil size={14} />}
+            onSelect={() => {
+              focusRenameAfterMenu.current = true;
+              startRename();
+            }}
+          >
             {t("boards.rename")}
           </MenuItem>
           <MenuItem icon={<Copy size={14} />} onSelect={() => onDuplicate(nodeIds)}>

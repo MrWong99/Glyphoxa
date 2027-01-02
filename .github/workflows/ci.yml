@@ -115,15 +115,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: gen
-          key: proto-gen-v1.75.0-${{ hashFiles('proto/**', 'buf.yaml', 'buf.gen.yaml') }}
+          key: proto-gen-v1.76.0-${{ hashFiles('proto/**', 'buf.yaml', 'buf.gen.yaml') }}
 
       # Pinned buf CLI (not @latest) so a buf release can't change what CI
-      # generates without a reviewed bump. Matches the local 1.75.0.
+      # generates without a reviewed bump. Matches the local 1.76.0.
       - name: Setup buf
         if: steps.gen-cache.outputs.cache-hit != 'true'
         uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
         with:
-          version: 1.75.0
+          version: 1.76.0
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
       # buf authenticates to the BSR via BUF_TOKEN. The remote plugins in
@@ -164,7 +164,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
@@ -212,7 +212,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
@@ -728,19 +728,19 @@ jobs:
       # template-time correctness only. The real cluster e2e (helm install →
       # Postgres Ready → migrate Job Completed) is issue #37's job and is NOT run
       # here, so an unrelated PR's chart feedback stays seconds, not minutes.
-      # Helm >= 3.18 is required: helm-unittest v1.2.1's plugin.yaml uses the
+      # Helm >= 3.18 is required: helm-unittest's plugin.yaml uses the
       # `platformHooks` field, which older Helm (<= 3.17) refuses to parse,
       # leaving the plugin installed-but-unusable. Keep these two pins in step.
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v3.18.4
+          version: v3.22.2
 
       # helm-unittest renders the templates and asserts the hook ordering,
       # images, and Secret wiring (deploy/charts/glyphoxa/tests/*). Pinned (not
       # @latest) so a plugin release can't silently change what CI enforces.
       - name: Install helm-unittest plugin
-        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.2.1
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v1.3.0
 
       # kubeconform validates the rendered manifests against the upstream
       # Kubernetes JSON schemas — the structural gate `helm lint`/unittest don't
@@ -845,14 +845,14 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v3.18.4
+          version: v3.22.2
 
       # Pinned release binary, fetched without piping a script to a shell (same
       # discipline as the kubeconform install in the `helm` job).
       - name: Install k3d
         run: |
           curl -fsSL -o /tmp/k3d \
-            https://github.com/k3d-io/k3d/releases/download/v5.7.5/k3d-linux-amd64
+            https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
           sudo install -m 0755 /tmp/k3d /usr/local/bin/k3d
           k3d version
 
@@ -931,7 +931,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/bin/golangci-lint
-          key: golangci-lint-bin-${{ runner.os }}-go-${{ steps.go.outputs.go-version }}-v2.15.0
+          key: golangci-lint-bin-${{ runner.os }}-go-${{ steps.go.outputs.go-version }}-v2.16.0
 
       # Install golangci-lint v2 from source rather than via the official
       # action: the action's v6 release pins golangci-lint v1, which can't
@@ -943,7 +943,7 @@ jobs:
       # enforces — or what code it runs — without a reviewed bump.
       - name: Install golangci-lint v2
         if: steps.lint-bin-cache.outputs.cache-hit != 'true'
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 
       # Cache golangci-lint's incremental analysis cache across runs so
       # unchanged packages aren't re-analyzed from scratch.
@@ -976,7 +976,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "26"
 
       - name: Test Foundry VTT module
         run: node --test foundry-module/test/*.test.mjs
