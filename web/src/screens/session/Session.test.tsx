@@ -1983,7 +1983,9 @@ const recapStartISO = "2026-07-08T20:15:00Z";
 // the label assertion is timezone-consistent with the render (both run in this env).
 // The screen formats in the display language's locale — "en" without a provider.
 function recapStampLabel(iso: string): string {
-  return new Date(iso).toLocaleString("en", {
+  const d = new Date(iso);
+  return d.toLocaleString("en", {
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
     month: "short",
     day: "numeric",
     hour: "2-digit",

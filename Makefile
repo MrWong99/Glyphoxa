@@ -66,7 +66,7 @@ lint:
 # Install golangci-lint v2 into GOPATH/bin, at the version CI's lint job pins
 # (.github/workflows/ci.yml) so local and CI lint agree. Build it with the
 # project's Go toolchain: a binary built by an older Go cannot lint 1.27 code.
-GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 install-lint:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
